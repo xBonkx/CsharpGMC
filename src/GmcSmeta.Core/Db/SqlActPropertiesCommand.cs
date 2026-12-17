@@ -36,6 +36,8 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
         var h=n.Identity;
         structural=edit.Number!=h.ActNumber || edit.Date!=h.Date || edit.PeriodFrom!=h.From ||
             edit.PeriodTo!=h.To || edit.GroupTransfer is not null;
+        if(structural && h.DocumentKind=="dop" && n.Adjusted?.OrdinaryTaggedPeers is not null)
+            throw new SqlWriteDependencyException("Изменения номера, дат и группы КС-2 допсоглашения требуют отдельного точного подтверждения КС-3.");
         var changes=Fields(n,edit);
         if(edit.GroupTransfer is not null)
         {
@@ -125,7 +127,7 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
             evidence=new(count,SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,count,token),
                 protectedHeader,tag,budget,Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Smr)]),
                 Bits(header.UnselectedAmounts[Array.IndexOf(fields,SqlActChargeField.Transport)]),Bits(header.Value),
-                ordinaryTagged?ReadOrdinaryTaggedPeers(conn,tx,header.Identity,act,token):null);
+                ordinaryTagged?ReadOrdinaryTaggedPeers(conn,tx,header,token):null);
         }
         else if(header.Identity.ManualTotalCents>=0)
             throw new SqlWriteDependencyException("Для ручного итога КС-2 требуется точный исходный снимок.");
@@ -142,22 +144,49 @@ internal sealed class SqlActPropertiesCommand : ISqlWriteAdapter
     }
 
     private static string ReadOrdinaryTaggedPeers(SqlConnection conn,SqlTransaction tx,
-        SqlActChargeOriginal.Scope h,long act,CancellationToken token)
+        SqlActChargeOriginal header,CancellationToken token)
     {
-        if(h.SpecialForm is null || h.ManualTotalCents!=-1 || h.GrossAdjustmentCents!=0 || h.DocumentKind!="main")
+        var h=header.Identity;
+        var act=header.ActId;
+        if(h.SpecialForm is null || h.ManualTotalCents!=-1 || h.GrossAdjustmentCents!=0)
             throw new SqlWriteDependencyException("Нет точной формы обычного КС-2.");
         var legal=SqlServerKsContractScope.Read(conn,h.ContractId,32,token,tx,requireOverview:true);
-        if(legal.LegalAgreementId!=h.AgreementId || legal.Documents.Count!=1 ||
-            legal.Documents[0].Id!=h.ContractId || !legal.Acts.Any(a=>a.Id==act && a.ContractId==h.ContractId))
+        if(legal.LegalAgreementId!=h.AgreementId || legal.SelectedDocumentId!=h.ContractId ||
+            !MatchesOrdinaryTaggedDocuments(legal.Documents,h.ObjectId,h.ContractId,h.DocumentKind,h.BaseContractId,h.Form) ||
+            !legal.Acts.Any(a=>a.Id==act && a.ContractId==h.ContractId))
             throw new SqlWriteDependencyException("Изменился состав договора для реквизитов КС-2.");
         var peers=legal.Acts.Where(a=>a.Id!=act).ToArray();
         var rows=peers.Sum(a=>(long)a.Lines);
-        if(peers.Length>128 || rows>4096L || peers.Any(a=>a.Lines<0 || a.ContractId!=h.ContractId))
+        if(peers.Length>128 || rows>4096L || peers.Any(a=>a.Lines<0 || !(a.ContractId==h.ContractId || a.ContractId==h.BaseContractId)))
             throw new SqlWriteDependencyException("Состав соседних КС-2 превышает допустимый объём.");
         // The rounded overview cannot detect native money/line drift (including
         // changes made by a journal trigger). Reuse the exact peer witness.
+        if(h.DocumentKind=="dop")
+        {
+            if(legal.Storage is null)
+                throw new SqlWriteDependencyException("Нет исходных данных КС-3 допсоглашения.");
+            // Peer-only excludes the selected act's mutable DS text; its own
+            // rows and financial header are independently witnessed above.
+            var graph=SqlActChargeCommand.ReadLinkedInitialNativeGraph(conn,tx,header,token,peerOnly:true);
+            return SqlActSignatureCommand.Digest(new { graph, legal.Documents, legal.Storage });
+        }
         return SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,
             (int)rows,token,agreementId:h.AgreementId,expectedPeerActs:peers.Length);
+    }
+
+    internal static bool MatchesOrdinaryTaggedDocuments(IReadOnlyList<SqlServerKsContractScope.Document> documents,
+        long objectId,long contractId,string kind,long? baseId,string form)
+    {
+        if(form.Length==0 || documents.Any(d=>d.ObjectId!=objectId) ||
+            documents.Count(d=>d.Id==contractId && d.Kind==kind && d.BaseContractId==baseId && d.Form==form)!=1)
+            return false;
+        return kind switch
+        {
+            "main" => baseId is null && documents.Count==1,
+            "dop" => baseId is long parent && parent!=contractId && documents.Count==2 &&
+                documents.Any(d=>d.Id==parent && d.Kind=="main" && d.BaseContractId is null && d.Form.Length==0),
+            _ => false
+        };
     }
 
     private static string Digest(SqlServerKsContractScope.Scope scope)=>SqlActSignatureCommand.Digest(new {

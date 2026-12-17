@@ -465,6 +465,11 @@ public partial class ShipmentsPane
         {
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded ||
                 !ReceiptVisitCurrent()) return;
+            bool ScopedFailureCurrent() => !token.IsCancellationRequested &&
+                generation == _loadGeneration && attachment == _attachmentGeneration &&
+                IsLoaded && IsVisible && ReadAdmissionCurrent && ReceiptVisitCurrent() &&
+                ReferenceEquals(displayed, _scopedShipmentCursor);
+            if (nonce is not null && !ScopedFailureCurrent()) return;
             _objectSnapshot = null;
             _snapshotCanWrite = false;
             _revision = "";
@@ -475,7 +480,9 @@ public partial class ShipmentsPane
                 SetStatus(ShipmentReadbackFailure(readback, ex));
                 return;
             }
-            ClearShipment(ShipmentReadbackFailure(readback, ex));
+            _bindingOrdinaryScopedShipment = bindingOrdinaryScopedShipment = nonce is not null && cancellation is not null;
+            ClearShipment(ShipmentReadbackFailure(readback, ex), nonce is null ? null : ScopedFailureCurrent);
+            if (nonce is not null && !ScopedFailureCurrent()) return;
             _shipmentId = targetId;
             NewShipmentButton.IsEnabled = false;
             StartupTrace.Mark("shipment_load_failed");

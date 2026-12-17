@@ -47,6 +47,31 @@ public sealed class ShipmentReadLifecycleTests
     }
 
     [Fact]
+    public void ScopedFailedReloadKeepsVisitOwnershipWhileClearing()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ShipmentsPane.Loading.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var loader = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "ShipmentsPane.Loading.cs"));
+        var reload = loader.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal);
+        var failureStart = loader.IndexOf("catch (Exception ex)", reload, StringComparison.Ordinal);
+        var failure = loader[failureStart..loader.IndexOf("finally", failureStart, StringComparison.Ordinal)];
+        const string fence = "if (nonce is not null && !ScopedFailureCurrent()) return;";
+        var before = failure.IndexOf(fence, StringComparison.Ordinal);
+        var revoke = failure.IndexOf("_objectSnapshot = null;", StringComparison.Ordinal);
+        var reserve = failure.IndexOf("_bindingOrdinaryScopedShipment = bindingOrdinaryScopedShipment", StringComparison.Ordinal);
+        var clear = failure.IndexOf("ClearShipment(ShipmentReadbackFailure(readback, ex), nonce is null ? null : ScopedFailureCurrent);", StringComparison.Ordinal);
+        var after = failure.LastIndexOf(fence, StringComparison.Ordinal);
+        var target = failure.IndexOf("_shipmentId = targetId;", StringComparison.Ordinal);
+        Assert.True(before >= 0 && before < revoke && revoke < reserve && reserve < clear && clear < after && after < target);
+        Assert.Contains("attachment == _attachmentGeneration", failure);
+        Assert.Contains("IsLoaded && IsVisible && ReadAdmissionCurrent && ReceiptVisitCurrent()", failure);
+        Assert.Contains("ReferenceEquals(displayed, _scopedShipmentCursor)", failure);
+        Assert.DoesNotContain("_shipmentReadback = null", failure);
+    }
+
+    [Fact]
     public void NavigationCancelsOnlyOrdinaryReadsAndRetainsRequestedId()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
