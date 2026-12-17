@@ -110,6 +110,22 @@ internal static class SqlSchema32LinkedStageBoundaryChecks
             },default).GetAwaiter().GetResult();
             if(native!=1d) throw new InvalidOperationException("Rejected quantity changed the native act line.");
             var before=ReadDependentAmounts();
+            // The legal owner's full graph needs no artificial extra row.
+            var graph=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlActQuantityCommand.Read(conn,tx,annex,act,[position],ct,fullFormulaScope:true,
+                    tryExtraFinancialMetadata:true),default).GetAwaiter().GetResult();
+            if(!graph.AllowChildStage || graph.FixedExtras.Count!=0)
+                throw new InvalidOperationException("Missing ordinary child-stage graph without extras.");
+            var formula=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,graph,Guid.NewGuid(),session,
+                [new(position,2m,"=2",false)],Guid.NewGuid());
+            var formulaAck=SqlWriteExecutor.Execute(cs,formula.Intent,formula);
+            if(!SqlWriteReceipt.IsConfirmed(session,formula.Intent,formulaAck) ||
+                !before.ContractMoney.SequenceEqual(ReadDependentAmounts().ContractMoney))
+                throw new InvalidOperationException("Child-stage formula changed owner or stage money.");
+            var formulaUndo=formula.CreateInverse(session,formulaAck,Guid.NewGuid());
+            if(!SqlWriteReceipt.IsConfirmed(session,formulaUndo.Intent,SqlWriteExecutor.Execute(cs,formulaUndo.Intent,formulaUndo)) ||
+                ReadDependentAmounts().Act!=before.Act)
+                throw new InvalidOperationException("Child-stage formula inverse did not restore act money.");
             const decimal stagedPnr=23.25m;
             var stageWrite=SqlActChargeCommand.CreateOwnedSchema32(nonce,staged,Guid.NewGuid(),session,stagedPnr);
             var stageAck=SqlWriteExecutor.Execute(cs,stageWrite.Intent,stageWrite);

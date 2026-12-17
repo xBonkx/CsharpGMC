@@ -87,6 +87,8 @@ internal sealed class SqlActChargeOriginal
     internal bool FullRestOnly { get; private set; }
     internal string? OrdinaryInitialSignedPeer { get; private set; }
     internal SqlActChargeCommand.LinkedInitialNativeGraph? DisplayedOpeningGraph { get; private set; }
+    // Historical name: the same reporting witness also covers an ordinary
+    // legal form carrying KS-3 opening/initial/deduction metadata.
     internal bool SpecialFinancialCharge { get; private set; }
 
     internal SqlActChargeOriginal WithOrdinaryInitialSignedPeer(SqlConnection conn,SqlTransaction tx,CancellationToken token)
@@ -366,7 +368,6 @@ internal sealed class SqlActChargeOriginal
         {
             var h=fullRestGraph.Header;
             if(!fullRestGraph.FullFormulaScope || !fullRestGraph.AllowExtraFinancialMetadata ||
-                fullRestGraph.FixedExtras.Count==0 && h.Identity.SpecialForm is null ||
                 h.Identity.SectionJson.Length!=0 || requireUnstaged==fullRestGraph.AllowChildStage ||
                 h.ActId!=actId || h.Identity.ContractId!=contractId ||
                 !selection.Order().SequenceEqual(SqlActQuantityCommand.FullRestFields(fullRestGraph)))
@@ -417,8 +418,7 @@ internal sealed class SqlActChargeOriginal
                 throw new ArgumentException("Exact direct financial charge header required.");
             // These markers affect reporting, not the selected native charge
             // assignment. Their exact graph is bound separately below.
-            eligibility=DocumentOwnerEligibility+" AND (DATALENGTH(c.form)>0 AND ft.id IS NOT NULL OR (DATALENGTH(c.form)=0 "+
-                (linkedInitialNet?LinkedInitialNetEligibility:FinancialMetadataEligibility)+"))";
+            eligibility=DocumentOwnerEligibility+" AND (DATALENGTH(c.form)=0 OR ft.id IS NOT NULL) ";
         }
         if(linkedInitialNet || allowOrdinaryInitialOnly)
             formProjection+=",CASE WHEN DATALENGTH(initial_net.[value])<=@maxTextBytes THEN initial_net.[value] END";
@@ -459,8 +459,7 @@ internal sealed class SqlActChargeOriginal
         cmd.Parameters.Add("@extras",SqlDbType.Bit).Value=allowExtras;
         cmd.Parameters.Add("@grossAdjustment",SqlDbType.BigInt).Value=expectedGrossAdjustmentCents;
         // Form/gross eligibility and child-stage eligibility are independent.
-        // Each writer still opts into adjusted special forms explicitly; only
-        // the extra metadata writer can do so without the unstaged predicate.
+        // Each writer still opts into adjusted special forms explicitly.
         if(linkedInitialNet) cmd.Parameters.Add("@openingSpecialSmr",SqlDbType.Bit).Value=openingSpecialSmr;
         cmd.Parameters.Add("@adjustedSpecialForm",SqlDbType.Bit).Value=
             allowAdjustedSpecialForms && allowSpecialForms;
@@ -496,7 +495,7 @@ internal sealed class SqlActChargeOriginal
                 ? SqlActSignatureCommand.ReadNativeFinancialSettingsValues(reader,financial+6+unselected.Length+3) : null;
             var initialOrdinal=financial+6+unselected.Length+(allowSpecialForms?5:0)+(captureNativeLineCount?1:0);
             if((linkedInitialNet || allowOrdinaryInitialOnly) && !reader.IsDBNull(initialOrdinal) &&
-                !(allowSpecialFinancialCharges && scope.SpecialForm is not null))
+                !allowSpecialFinancialCharges)
                 scope=scope with { LinkedInitialNet=RequireLinkedInitialNet(reader.GetString(initialOrdinal)) };
             if(independentEditors && expectedGrossAdjustmentCents!=0 && scope.SpecialForm is null)
                 throw new SqlWriteDependencyException("Нет проверенной особой формы корректировки КС.");
@@ -529,7 +528,7 @@ internal sealed class SqlActChargeOriginal
                     throw new SqlWriteDependencyException("Exact reversible native charge unavailable.");
                 }
                 result[resultCount++]=new(scope,actId,selection[i],SqlWriteValue.From(amount),allowExtras,unselectedAmounts,nativeLineCount,signatureFinancialSettings)
-                    { NativeRequisites=nativeRequisites,SpecialFinancialCharge=allowSpecialFinancialCharges && scope.SpecialForm is not null };
+                    { NativeRequisites=nativeRequisites,SpecialFinancialCharge=allowSpecialFinancialCharges };
             }
             ledger=reader.IsDBNull(15+selection.Length)?null:reader.GetString(15+selection.Length);
             if(reader.Read() || reader.NextResult())
@@ -989,7 +988,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Связанное начисление требует собственного точного журнала.");
         }
         var linked=original.Identity.BaseContractId.HasValue;
-        var allowSpecialForms=original.Identity.SpecialForm is not null;
+        var allowSpecialForms=original.Identity.SpecialForm is not null || original.SpecialFinancialCharge;
         var grossAdjustment=original.Identity.GrossAdjustmentCents;
         var linkedInitialNet=original.Identity.LinkedInitialNet is not null;
         var proveManualRequisites=allowSpecialForms && record is not null &&

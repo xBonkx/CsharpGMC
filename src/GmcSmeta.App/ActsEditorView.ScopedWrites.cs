@@ -214,7 +214,7 @@ public partial class ActsEditorView
                 {
                     graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true,
                         expectedGrossAdjustmentCents:details.SmrMode=="pos" || adjustedExtraGraph ? grossAdjustment : 0L,
-                        tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind) || sheet.Form.Length!=0,
+                        tryExtraFinancialMetadata:true,
                         tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum");
                 }
                 catch(SqlWriteDependencyException) { /* incomplete graph stays unsupported */ }

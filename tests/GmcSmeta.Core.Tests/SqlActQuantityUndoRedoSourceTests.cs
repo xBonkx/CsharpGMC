@@ -152,7 +152,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("allowExtraFinancialMetadata:original.AllowExtraFinancialMetadata",apply);
         Assert.True(apply.IndexOf("afterHeader.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest",StringComparison.Ordinal)>journal);
         Assert.DoesNotContain("ExtraFinancialStorageDigest",quantity[quantity.IndexOf("internal static void RequireDisplayedGraph",StringComparison.Ordinal)..quantity.IndexOf("private static Original CaptureExtraEvidence",StringComparison.Ordinal)]);
-        Assert.Contains("tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind)",scoped);
+        Assert.Contains("tryExtraFinancialMetadata:true",scoped);
         Assert.Contains("graph?.AllowExtraFinancialMetadata!=true && graph?.AllowChildStage!=true;",scoped);
         Assert.Contains("_scopedInputs?.FormulaGraph is {AllowExtraFinancialMetadata:true}",scoped);
         Assert.Contains("!after.Header.Identity.SameNative(header.Identity)",apply);
@@ -210,6 +210,8 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("allowChildStage:original.AllowChildStage",quantity);
         Assert.Contains("requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header",quantity);
         Assert.Contains("extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>",quantity);
+        Assert.DoesNotContain("original.FullFormulaScope || original.FixedExtras.Count==0",quantity);
+        Assert.DoesNotContain("child stage requires an existing extra",quantity);
         Assert.Contains("edit.Position.Unsafe &&",quantity);
         Assert.DoesNotContain("selectedClears",quantity);
         Assert.Contains("!edit.Position.RetainOnDelete || stagePlan.Evidence.ProtectedLinks is not {Count:>0}",quantity);

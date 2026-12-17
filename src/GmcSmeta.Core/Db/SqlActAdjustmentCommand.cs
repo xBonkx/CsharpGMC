@@ -93,7 +93,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         SqlConnection conn,SqlTransaction tx,long contract,long act,long grossAdjustmentCents,CancellationToken token=default)
     {
         var header=SqlActChargeOriginal.ReadGroup(conn,tx,contract,act,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,captureUnselected:true,allowSpecialForms:true,allowExtras:true,
+            requireUnstaged:false,captureUnselected:true,allowSpecialForms:true,allowExtras:true,
             expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true,allowSpecialFinancialCharges:true).Single();
         var h=header.Identity;
         var fields=SqlActChargeOriginal.UnselectedFields([SqlActChargeField.Pnr]);
@@ -274,8 +274,8 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         new(nonce,original.Basis,null,original,SqlServerActs.ValidateSections(original.Sections,amounts),null,operation,session);
     // Only the existing draft flag is admitted here. Manual section allocation
     // owns the flag (ApplySections forces it on). A nonempty form requires the
-    // exact native tag/rules evidence already bound by ReadBasis/SupportsForm;
-    // stage forms keep their existing routes open in R07.03/R07.05.
+    // exact native tag/rules evidence already bound by ReadBasis/SupportsForm.
+    // A legal owner may have a child stage; physical stage KP remains excluded.
     internal static SqlActAdjustmentCommand BySystem(string nonce,Original original,bool value,Guid operation,Guid session)
     {
         var h=original.Identity;
@@ -325,7 +325,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             inverseBudget is { } reviewedBudget && initialBudget!=reviewedBudget)
             throw new SqlWriteDependencyException("Суммы или реквизиты КС изменились после проверки.");
         var n=current.Values;
-        var financialStorage=h.SpecialForm is not null ? SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,h,default) : null;
+        var financialStorage=SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,h,default);
         var financialPeers=financialStorage is not null
             ? SqlActChargeOriginal.ReadFinancialPeers(conn,tx,h,act,capturedFinancialStorage:financialStorage) : null;
         if(IsDiscountInverse)
@@ -360,7 +360,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
             .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
         if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         var persisted=ReadBasis(conn,tx,h.ContractId,act,original.GrossAdjustmentCents);
-        var afterStorage=h.SpecialForm is not null ? SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,persisted.Identity,default) : null;
+        var afterStorage=SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,persisted.Identity,default);
         if(financialStorage!=afterStorage || financialPeers is not null &&
             financialPeers!=SqlActChargeOriginal.ReadFinancialPeers(conn,tx,persisted.Identity,act,capturedFinancialStorage:afterStorage))
             throw new SqlWriteDependencyException("При корректировке изменились связанные КС или финансовые реквизиты договора.");

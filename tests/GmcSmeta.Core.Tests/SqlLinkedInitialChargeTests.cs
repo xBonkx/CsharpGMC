@@ -5,12 +5,13 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlLinkedInitialChargeTests
 {
     private static SqlActChargeOriginal FinancialOriginal(string mode,SqlActChargeField field,
-        SqlActChargeCommand.LinkedInitialNativeGraph? graph,bool main=false)
+        SqlActChargeCommand.LinkedInitialNativeGraph? graph,bool main=false,bool special=true)
     {
         var date=new DateTime(2026,12,17);
         var scope=new SqlActChargeOriginal.Scope(Guid.Parse("7c2053a7-cbfd-4fee-b102-1621293eecf1"),1,2,3,"v","MAIN","custom",
             "1",date,date,date,mode,main?"main":"dop",main?null:4,main?"":"D",main?null:"MAIN",false,
             SmrBySystem:true,SpecialForm:SqlActChargeOriginal.RequireSpecialForm("custom",5,"custom","{}",20,true));
+        if(!special) scope=scope with { Form="",SpecialForm=null };
         var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
         var original=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(flags).Single().Invoke(
             [scope,10L,field,SqlWriteValue.From(10d),true,Array.Empty<SqlWriteValue>(),null,null]);
@@ -20,16 +21,21 @@ public sealed class SqlLinkedInitialChargeTests
     }
 
     [Theory]
-    [InlineData("sum","Smr",false)]
-    [InlineData("percent","Smr",false)]
-    [InlineData("systems","Smr",true)]
-    [InlineData("pos","Pnr",false)]
-    [InlineData("pos","Transport",true)]
-    public void LinkedFinancialChargeKeepsOnlyItsOwnChangeAndConfirmedUndo(string mode,string fieldName,bool main)
+    [InlineData("sum","Smr",false,true)]
+    [InlineData("percent","Smr",false,true)]
+    [InlineData("systems","Smr",true,true)]
+    [InlineData("pos","Pnr",false,true)]
+    [InlineData("pos","Transport",true,true)]
+    [InlineData("sum","Smr",false,false)]
+    [InlineData("percent","Smr",false,false)]
+    [InlineData("systems","Smr",true,false)]
+    [InlineData("pos","Pnr",false,false)]
+    [InlineData("pos","Transport",true,false)]
+    public void LinkedFinancialChargeKeepsOnlyItsOwnChangeAndConfirmedUndo(string mode,string fieldName,bool main,bool special)
     {
         var field=Enum.Parse<SqlActChargeField>(fieldName);
         var owner=Guid.NewGuid();
-        var basis=FinancialOriginal(mode,field,new("headers","own-lines","signed-and-draft-peers","exact-five-keys"),main);
+        var basis=FinancialOriginal(mode,field,new("headers","own-lines","signed-and-draft-peers","exact-five-keys"),main,special);
         var command=SqlActChargeCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),basis,Guid.NewGuid(),owner,12.25m);
         Assert.True(SqlActChargeOriginal.SupportsMode(field,mode));
         Assert.Single(command.Intent.Changes);
@@ -64,12 +70,46 @@ public sealed class SqlLinkedInitialChargeTests
             Assert.NotEqual(expected,Fingerprint(changed));
     }
 
+    [Theory]
+    [InlineData("sum",false)]
+    [InlineData("pos",false)]
+    [InlineData("sum",true)]
+    [InlineData("pos",true)]
+    public void ChildStageGraphWithoutExtrasRetainsHistoricalRatesAndOwnFormulaHistory(string mode,bool special)
+    {
+        var header=FinancialOriginal(mode,SqlActChargeField.Pnr,null,special:special);
+        var row=new SqlActQuantityCommand.Row(7,31,3,SqlWriteValue.From(4d),SqlWriteValue.From(8d),
+            SqlWriteValue.From(15d),SqlWriteValue.From(12d),"=4",14d,11d);
+        var graph=new SqlActQuantityCommand.Original(header,[row],[],true,
+            mode=="pos"?SqlWriteValue.From(44d):null)
+            {AllowChildStage=true,AllowExtraFinancialMetadata=true};
+        var session=Guid.NewGuid();
+        var command=SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),graph,
+            Guid.NewGuid(),session,[new(31,5m,"=5",false)],Guid.NewGuid());
+        Assert.True(command.RequiresTerminalGraph);
+        Assert.False(command.IsStructural);
+        Assert.Contains(command.Intent.Changes,c=>c.Target==row.Target && c.Desired.Equals(SqlWriteValue.From(5d)));
+        Assert.Contains(command.Intent.Changes,c=>c.Target==row.HistoricalPriceTarget && c.Desired.Equals(SqlWriteValue.From(14d)));
+        SqlWriteExecutionResult Confirm(SqlActQuantityCommand step)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(step.Intent,step.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undo=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.True(undo.RequiresTerminalGraph);
+        Assert.Contains(undo.Intent.Changes,c=>c.Target==row.FormulaTarget && c.Desired.Equals(SqlWriteValue.From("=4")));
+        var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
+        Assert.Equal(command.Intent.Changes,redo.Intent.Changes);
+        Assert.Throws<ArgumentException>(()=>SqlActQuantityCommand.CreateOwnedSchema32(
+            Guid.NewGuid().ToString("N"),graph with {FullFormulaScope=false},Guid.NewGuid(),session,
+            new Dictionary<long,decimal>{{31,5m}}));
+    }
+
     [Fact]
     public void SpecialFinancialChargesUseTheDisplayedGraphForAllLegacyDirectFields()
     {
         var db=Path.Combine(Directory.GetParent(AppResourceSource.AppDirectory())!.FullName,"GmcSmeta.Core","Db");
         var charge=File.ReadAllText(Path.Combine(db,"SqlActChargeCommand.cs"));
         Assert.Contains("allowSpecialFinancialCharges:true",charge);
+        Assert.Contains("SpecialFinancialCharge=allowSpecialFinancialCharges }",charge);
+        Assert.Contains("original.Identity.SpecialForm is not null || original.SpecialFinancialCharge",charge);
         Assert.Contains("SpecialFinancialCharge=SpecialFinancialCharge",charge);
         Assert.Contains("if(original.SpecialFinancialCharge)",charge);
         Assert.Contains("FinancialStorage",charge);

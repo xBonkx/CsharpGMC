@@ -185,6 +185,7 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
     {
         foreach(var (mode,field) in new[]{("sum",SqlActChargeField.Smr),("percent",SqlActChargeField.Smr),
             ("systems",SqlActChargeField.Smr),("pos",SqlActChargeField.Pnr),("pos",SqlActChargeField.Transport)})
+        foreach(var special in new[]{false,true})
         foreach(var fault in new[]{"","peer-after-snapshot","metadata-after-journal","own-line-after-journal","peer-after-noop"})
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -194,13 +195,14 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
             var tag="qa_"+Guid.NewGuid().ToString("N")[..20];
             using(var setup=new SqlCommand("""
                 INSERT dbo.tags([key],name,rules) VALUES(@tag,N'QA linked special charge',N'{"vat_top":true}');
-                UPDATE dbo.contracts SET form=@tag,smr_mode=@mode WHERE id=@doc;
+                UPDATE dbo.contracts SET form=CASE WHEN @special=1 THEN @tag ELSE N'' END,smr_mode=@mode WHERE id=@doc;
                 UPDATE dbo.acts SET smr_by_system=1,smr_amount=10.25,transport_amount=5.5,pnr_amount=1.25 WHERE id=@act AND contract_id=@doc;
                 DELETE dbo.meta WHERE [key] IN (@initial,@deductions);
                 INSERT dbo.meta([key],[value]) VALUES(@initial,N'{"Year":2026,"StartNet":1200.15,"YearNet":1.02}'),(@deductions,@withholding);
                 """,conn,tx))
             {
                 setup.Parameters.Add("@tag",SqlDbType.NVarChar,32).Value=tag;
+                setup.Parameters.Add("@special",SqlDbType.Bit).Value=special;
                 setup.Parameters.Add("@mode",SqlDbType.NVarChar,32).Value=mode;
                 setup.Parameters.Add("@doc",SqlDbType.BigInt).Value=annex;
                 setup.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
@@ -282,26 +284,15 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
             using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
             SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
             SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
-            // The seeded agreement includes a signed historical act. First
-            // prove that it blocks this narrow path, then use an unsigned
-            // variant in the same rollback-only owned transaction.
+            // Signed peers remain immutable evidence in the shared financial
+            // graph; their presence does not forbid a draft's direct charge.
             SqlServerKsExplicitGroups.WriteMeta(conn,tx,key,initial);
             SqlActChargeOriginal[] Read()=>SqlActChargeOriginal.ReadEditable(conn,tx,annex,act,
                 [SqlActChargeField.Pnr,SqlActChargeField.Transport]);
-            var signedRefused=false;
-            try { _=Read(); } catch(SqlWriteDependencyException) { signedRefused=true; }
-            if(!signedRefused) throw new InvalidOperationException("Signed peer did not fence the linked initial-net edit.");
-            using(var unlock=new SqlCommand("""
-                UPDATE dbo.acts SET signed=0 WHERE signed=1 AND contract_id IN
-                    (SELECT id FROM dbo.contracts WHERE agreement_id=@agreement AND kind IN (N'main',N'dop'));
-                """,conn,tx))
-            {
-                unlock.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreement;
-                unlock.ExecuteNonQuery();
-            }
-            var basis=Read().Single();
-            if(basis.Field!=SqlActChargeField.Pnr || basis.Identity.LinkedInitialNet!=initial)
-                throw new InvalidOperationException("Initial-net editor admitted another charge or normalized the raw operand.");
+            var basis=Read().Single(row=>row.Field==SqlActChargeField.Pnr);
+            if(!basis.SpecialFinancialCharge || basis.DisplayedOpeningGraph is null ||
+                Read().Length!=2)
+                throw new InvalidOperationException("Initial-net editor did not capture both independent financial fields.");
             var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,271.25m);
             void Prepare(SqlActChargeCommand command)
             {
@@ -337,7 +328,7 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
             {
                 var ack=write.ApplyAndRecord(conn,tx,write.Intent);
                 if(fault.Length!=0) throw new InvalidOperationException("Initial-net charge missed "+fault);
-                if(!Read().Single().Value.Equals(SqlWriteValue.From(271.25d)))
+                if(!Read().Single(row=>row.Field==SqlActChargeField.Pnr).Value.Equals(SqlWriteValue.From(271.25d)))
                     throw new InvalidOperationException("Initial-net charge did not store only native PNR.");
                 // Trusted provider execution is exercised by the existing linked
                 // fixture above; this local receipt is the verified in-transaction
@@ -345,8 +336,8 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
                 var undo=write.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,ack),Guid.NewGuid());
                 Prepare(undo);
                 _=undo.ApplyAndRecord(conn,tx,undo.Intent);
-                var restored=Read().Single();
-                if(!restored.Value.Equals(basis.Value) || restored.Identity.LinkedInitialNet!=initial)
+                var restored=Read().Single(row=>row.Field==SqlActChargeField.Pnr);
+                if(!restored.Value.Equals(basis.Value) || restored.DisplayedOpeningGraph!=basis.DisplayedOpeningGraph)
                     throw new InvalidOperationException("Initial-net inverse lost original PNR or financial metadata.");
             }
             catch(Exception ex) when(fault.Length!=0 && ex is SqlWriteDependencyException or InvalidDataException)

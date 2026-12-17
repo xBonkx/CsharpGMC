@@ -206,11 +206,11 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var quantity=Source("SqlActQuantityCommand");
         Assert.Contains("bool allowChildStage=false", quantity);
         Assert.Contains("(allowExtraFinancialMetadata || tryExtraFinancialMetadata || allowChildStage) && !fullFormulaScope", quantity);
-        Assert.Contains("(allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0", quantity);
+        Assert.DoesNotContain("(allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0", quantity);
         Assert.Contains("requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges", quantity);
         Assert.Contains("requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header", quantity);
         Assert.Contains("requireUnstaged:true,expectedSigned:signed", Source("SqlActSignatureCommand"));
-        Assert.Contains("requireUnstaged:true,captureUnselected:true,allowSpecialForms:true", Source("SqlActAdjustmentCommand"));
+        Assert.Contains("requireUnstaged:false,captureUnselected:true,allowSpecialForms:true", Source("SqlActAdjustmentCommand"));
         Assert.Contains("@grossAdjustment=0 OR DATALENGTH(c.form)=0 OR @adjustedSpecialForm=1", charge);
         Assert.Contains("else if(identity.Form.Length!=0 || original.GrossAdjustmentCents!=0)", Source("SqlActLifecycleCommand"));
     }

@@ -193,7 +193,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // Opt-in is a route capability, not a financial storage CAS operand.
         // Keep it through recapture and inverse even if the three keys disappear.
         internal bool AllowExtraFinancialMetadata { get; init; }
-        // Child-stage admission is limited to the complete existing-extra graph.
+        // Child-stage admission requires the complete legal owner's graph.
         internal bool AllowChildStage { get; init; }
         internal IEnumerable<FixedExtra> EvidenceExtras
         {
@@ -344,7 +344,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // proves those links; RetainOnDelete is false for stage_src/unknown references.
         // The same protected-link witness is required for structural clears.
         // Actual stage_src and unknown FK links remain unsafe, not retained.
-        if(original.AllowChildStage && (!original.FullFormulaScope || original.FixedExtras.Count==0 ||
+        if(original.AllowChildStage && (!original.FullFormulaScope ||
             extraPlan is { } stagePlan && stagePlan.Edits.Any(edit=>
                 edit.Position.Unsafe &&
                     (!edit.Position.RetainOnDelete || stagePlan.Evidence.ProtectedLinks is not {Count:>0}))))
@@ -649,9 +649,6 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             (!fullFormulaScope || header.Identity.SpecialForm is null))
             throw new SqlWriteDependencyException("Корректировка требует полного проверенного графа особой формы.");
         var graph=ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
-        if((allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0 &&
-            (allowChildStage || header.Identity.SpecialForm is null))
-            throw new SqlWriteDependencyException("Extra financial metadata or child stage requires an existing extra.");
         return graph with { AllowExtraFinancialMetadata=allowExtraFinancialMetadata,AllowChildStage=allowChildStage };
     }
 
@@ -1270,7 +1267,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
             throw new SqlWriteDependencyException("Act legal identity, positional SMR or other-act remaining quantity changed.");
-        var financialPeers=original.AllowExtraFinancialMetadata && header.Identity.SpecialForm is not null
+        var financialPeers=original.AllowExtraFinancialMetadata &&
+            (header.Identity.SpecialForm is not null || current.Header.ExtraFinancialStorageDigest is not null)
             ? SqlActChargeOriginal.ReadFinancialPeers(conn,tx,current.Header.Identity,header.ActId) : null;
         // The common executor already holds the shared protocol lock.
         // Mixed operations must not bypass a disabled constituent writer.
