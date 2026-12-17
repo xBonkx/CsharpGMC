@@ -449,4 +449,24 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("_scopedMaterialsSupplier?.Locked != true", supplier);
         Assert.Contains("\"purchase_price\" or \"cost_note\" or \"cost_color\" or \"supplier\"", view);
     }
+
+    [Fact]
+    public void MaterialSupplierClearAdmitsOnlyGenuineStageCopiesAndKeepsRowsLocal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlPlainPositionRead.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var plain = File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.Core/Db/SqlPlainPositionRead.cs"));
+        Assert.Contains("GenuineLinkedStageCopiesSql", plain);
+        Assert.Contains("MaterialSupplierKpSourcePosition", plain);
+        Assert.Contains("MaterialSupplierDerivedOwner", plain);
+        Assert.Contains("MaterialSupplierDerivedPosition", plain);
+        Assert.Contains("MaterialSupplierDerivedOwner + \" \" + MaterialSupplierDerivedPosition", plain);
+        Assert.Contains("d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'", plain);
+        Assert.Contains("sy.stage_sys_src=ss.id AND ss.stage_sys_src IS NULL", plain);
+        Assert.Contains("sc.id=c.stage_of AND sc.object_id=c.object_id AND sc.stage_of IS NULL", plain);
+        Assert.Contains("c.locked IN (0,1) AND ISNULL(c.stage_rest,0)=0 AND o.archived=0", plain);
+        Assert.DoesNotContain("meta.rev", plain);
+    }
 }

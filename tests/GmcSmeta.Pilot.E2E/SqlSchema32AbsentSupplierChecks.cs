@@ -123,6 +123,32 @@ internal static class SqlSchema32AbsentSupplierChecks
                 LockedLegalComponent: lockedLegalComponent);
         }, default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
 
+        var stageRows = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            using var cmd = new SqlCommand("""
+                SELECT c.id,c.name,p.id,p.parent_id FROM dbo.contracts c
+                JOIN dbo.systems sy ON sy.contract_id=c.id JOIN dbo.positions p ON p.system_id=sy.id
+                WHERE c.name IN (N'S1 stage supplier KP',N'S1 stage supplier KP copy',
+                    N'S1 stage supplier legal main',N'S1 stage supplier legal copy',
+                    N'S1 stage supplier invalid KP',N'S1 stage supplier wrong copy')
+                ORDER BY c.id,p.id;
+                """, conn, tx);
+            using var reader = cmd.ExecuteReader();
+            var rows = new List<(int Document, string Name, long Position, long? Parent)>();
+            while (reader.Read())
+                rows.Add((SqlInteger.ReadInt32(reader, 0), reader.GetString(1), SqlInteger.ReadInt64(reader, 2),
+                    reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3)));
+            return rows.ToArray();
+        }, default).WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        (int Document, long Root, long Comp) Stage(string name)
+        {
+            var rows = stageRows.Where(r => r.Name == name).ToArray();
+            var comps = rows.Where(r => r.Parent is not null).Select(r => r.Position).ToArray();
+            return (rows.Select(r => r.Document).Distinct().Single(),
+                rows.Single(r => r.Parent is null).Position,
+                comps.Length == 0 ? 0 : comps.Single());
+        }
+
         var materialBefore = MaterialSuppliers(fixture.MaterialDocument, fixture.MaterialIds);
         var materialChild = materialBefore.Single(o => o.NativeParentId is not null);
         var materialRoots = materialBefore.Where(o => o.NativeParentId is null).ToArray();
@@ -323,6 +349,88 @@ internal static class SqlSchema32AbsentSupplierChecks
         Refuse<SqlWriteDependencyException>(() => SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
             [lockedLegalRootOriginal], Guid.NewGuid(), session, choice, Guid.NewGuid(), []));
         Pass("s1_schema32_material_supplier_locked_clear_lifecycle_and_no_assignment");
+
+        // Linked/derived stage copies keep the legacy local supplier clear on
+        // both sides of the genuine stage edge. A wrong system/source link stays
+        // ineligible; no source or copy row is modified through another row.
+        var kpFull = Stage("S1 stage supplier KP");
+        var kpStage = Stage("S1 stage supplier KP copy");
+        var legalMain = Stage("S1 stage supplier legal main");
+        var legalStage = Stage("S1 stage supplier legal copy");
+        var invalidKp = Stage("S1 stage supplier invalid KP");
+        var wrongCopy = Stage("S1 stage supplier wrong copy");
+        var kpFullOriginals = MaterialSuppliers(kpFull.Document, [kpFull.Root, kpFull.Comp]);
+        Check(kpFullOriginals.Length == 2 && kpFullOriginals.All(o => Equals(o.Value.Value, choice.Id) &&
+            !o.DocumentLocked && o.LegalOwner is null),
+            "KP stage source supplier originals lost exact ownership.");
+        var kpStageOriginals = MaterialSuppliers(kpStage.Document, [kpStage.Root, kpStage.Comp]);
+        Check(kpStageOriginals.Length == 2 && kpStageOriginals.All(o => Equals(o.Value.Value, choice.Id) &&
+            !o.DocumentLocked && o.LegalOwner is null),
+            "KP derived stage supplier originals lost exact ownership.");
+        var legalMainOriginals = MaterialSuppliers(legalMain.Document, [legalMain.Root, legalMain.Comp]);
+        Check(legalMainOriginals.Length == 2 && legalMainOriginals.All(o => Equals(o.Value.Value, choice.Id) &&
+            !o.DocumentLocked && o.LegalOwner is not null),
+            "Legal stage source supplier originals lost legal ownership.");
+        var legalStageOriginals = MaterialSuppliers(legalStage.Document, [legalStage.Root, legalStage.Comp]);
+        Check(legalStageOriginals.Length == 2 && legalStageOriginals.All(o => Equals(o.Value.Value, choice.Id) &&
+            o.LegalOwner is null && o.DocumentLocked && o.DocumentLockedBy == "S1 signer" &&
+            o.DocumentLockedAt == new DateTime(2026, 12, 16, 10, 0, 0)),
+            "Locked legal stage copy supplier originals lost signature lifecycle.");
+        Check(MaterialSuppliers(invalidKp.Document, [invalidKp.Root]).Length == 0 &&
+            MaterialSuppliers(wrongCopy.Document, [wrongCopy.Root]).Length == 0,
+            "Wrong stage system/source link admitted a material supplier original.");
+        var kpFullRoot = kpFullOriginals.Single(o => o.NativeParentId is null);
+        var kpFullComp = kpFullOriginals.Single(o => o.NativeParentId is not null);
+        var kpStageRoot = kpStageOriginals.Single(o => o.NativeParentId is null);
+        var kpStageComp = kpStageOriginals.Single(o => o.NativeParentId is not null);
+        var kpStageClear = ClearMaterials([kpStageRoot], session, false);
+        var kpStageAck = Save(kpStageClear);
+        Check(MaterialSuppliers(kpStage.Document, [kpStageRoot.PositionId]).Single().Value.Value is null &&
+            MaterialSuppliers(kpFull.Document, [kpFullRoot.PositionId]).Single().SameEvidence(kpFullRoot),
+            "Derived KP stage supplier clear changed the source row or did not clear.");
+        Save(kpStageClear.CreateInverse(session, kpStageAck, Guid.NewGuid()));
+        Check(kpStageRoot.SameEvidence(MaterialSuppliers(kpStage.Document, [kpStageRoot.PositionId]).Single()),
+            "Derived KP stage supplier clear inverse lost exact evidence.");
+        var kpSourceClear = ClearMaterials([kpFullComp], session, false);
+        var kpSourceAck = Save(kpSourceClear);
+        Check(MaterialSuppliers(kpFull.Document, [kpFullComp.PositionId]).Single().Value.Value is null &&
+            MaterialSuppliers(kpStage.Document, [kpStageComp.PositionId]).Single().SameEvidence(kpStageComp),
+            "KP stage source supplier clear changed the copy row or did not clear.");
+        Save(kpSourceClear.CreateInverse(session, kpSourceAck, Guid.NewGuid()));
+        Check(kpFullComp.SameEvidence(MaterialSuppliers(kpFull.Document, [kpFullComp.PositionId]).Single()),
+            "KP stage source supplier clear inverse lost exact evidence.");
+        var legalStageRoot = legalStageOriginals.Single(o => o.NativeParentId is null);
+        var legalStageComp = legalStageOriginals.Single(o => o.NativeParentId is not null);
+        var legalMainRoot = legalMainOriginals.Single(o => o.NativeParentId is null);
+        var legalStageClear = ClearMaterials([legalStageRoot], session, false);
+        var legalStageAck = Save(legalStageClear);
+        var legalStageAfter = MaterialSuppliers(legalStage.Document, [legalStageRoot.PositionId]).Single();
+        Check(legalStageAfter.Value.Value is null && legalStageAfter.DocumentLocked &&
+            legalStageAfter.DocumentLockedBy == "S1 signer" &&
+            MaterialSuppliers(legalMain.Document, [legalMainRoot.PositionId]).Single().SameEvidence(legalMainRoot),
+            "Locked legal stage copy supplier clear lost NULL, signature or source row.");
+        Save(legalStageClear.CreateInverse(session, legalStageAck, Guid.NewGuid()));
+        Check(legalStageRoot.SameEvidence(MaterialSuppliers(legalStage.Document, [legalStageRoot.PositionId]).Single()),
+            "Locked legal stage copy supplier clear inverse lost exact evidence.");
+        Refuse<SqlWriteDependencyException>(() => SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            [legalStageRoot], Guid.NewGuid(), session, choice, Guid.NewGuid(), []));
+        var legalStageCompClear = ClearMaterials([legalStageComp], session, false);
+        var legalStageCompAck = Save(legalStageCompClear);
+        Check(MaterialSuppliers(legalStage.Document, [legalStageComp.PositionId]).Single().Value.Value is null,
+            "Locked legal stage copy component supplier clear did not clear.");
+        Save(legalStageCompClear.CreateInverse(session, legalStageCompAck, Guid.NewGuid()));
+        Check(legalStageComp.SameEvidence(MaterialSuppliers(legalStage.Document, [legalStageComp.PositionId]).Single()),
+            "Locked legal stage copy component supplier clear inverse lost exact evidence.");
+        var legalMainRootClear = ClearMaterials([legalMainRoot], session, false);
+        var legalMainRootAck = Save(legalMainRootClear);
+        Check(MaterialSuppliers(legalMain.Document, [legalMainRoot.PositionId]).Single().Value.Value is null &&
+            MaterialSuppliers(legalStage.Document, [legalStageRoot.PositionId]).Single().SameEvidence(legalStageRoot),
+            "Legal stage source supplier clear changed the copy row or did not clear.");
+        Save(legalMainRootClear.CreateInverse(session, legalMainRootAck, Guid.NewGuid()));
+        Check(legalMainRoot.SameEvidence(MaterialSuppliers(legalMain.Document, [legalMainRoot.PositionId]).Single()),
+            "Legal stage source supplier clear inverse lost exact evidence.");
+        Pass("s1_schema32_material_supplier_stage_copy_clear_and_invalid_link_refusal");
+
         return outcomes.ToArray();
     }
 }

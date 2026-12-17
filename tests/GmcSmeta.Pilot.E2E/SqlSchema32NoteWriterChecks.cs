@@ -512,6 +512,131 @@ internal static class SqlSchema32NoteWriterChecks
                 INSERT dbo.procurement(position_id,stage)
                     SELECT id,N'plan' FROM dbo.positions WHERE name=N'AGR10 existing procurement';
                 """,tx);
+            // Material supplier stage-copy fixtures: local scalar clear on derived
+            // stage documents and their genuine source rows (KP and legal forms).
+            Exec("""
+                INSERT dbo.objects(name,customer,address,folder,note,created_at,customer_full,site_full,
+                    cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,work_title,
+                    archived,form,works_start)
+                    VALUES(N'S1 stage supplier KP object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N''),
+                          (N'S1 stage supplier legal object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N''),
+                          (N'S1 stage supplier invalid object',N'',N'',N'',N'',SYSUTCDATETIME(),N'',N'',N'',N'',N'',N'',N'',N'',N'',N'',0,N'',N'');
+                DECLARE @kpObj bigint=(SELECT id FROM dbo.objects WHERE name=N'S1 stage supplier KP object');
+                DECLARE @legalObj bigint=(SELECT id FROM dbo.objects WHERE name=N'S1 stage supplier legal object');
+                DECLARE @badObj bigint=(SELECT id FROM dbo.objects WHERE name=N'S1 stage supplier invalid object');
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by)
+                    VALUES(@kpObj,N'kp',N'S1 stage supplier KP',N'',N'',N'',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'');
+                DECLARE @kpFull bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@kpFull,N'S1 stage supplier KP system',0,N'',N'');
+                DECLARE @kpSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                    VALUES(@kpSys,N'S1 stage supplier root',N'шт',10,2,0,0);
+                DECLARE @kpRoot bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],parent_id)
+                    VALUES(@kpSys,N'S1 stage supplier root',N'шт',1,1,0,1,@kpRoot);
+                DECLARE @kpComp bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT p.id,s.id,CASE WHEN p.parent_id IS NULL THEN N'buy' ELSE N'shop' END,N'plan'
+                    FROM dbo.positions p CROSS JOIN dbo.suppliers s
+                    WHERE p.id IN(@kpRoot,@kpComp) AND s.name=N'S1 fixture supplier';
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing KP stage supplier source procurement',1;
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,stage_of,stage_no,stage_sum)
+                    VALUES(@kpObj,N'kp',N'S1 stage supplier KP copy',N'',N'',N'',22,0,0,N'',N'',1,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@kpFull,1,NULL);
+                DECLARE @kpStage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    VALUES(@kpStage,N'S1 stage supplier KP system',0,N'',N'',@kpSys);
+                DECLARE @kpStageSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],stage_src)
+                    VALUES(@kpStageSys,N'S1 stage supplier root',N'шт',2,2,0,0,@kpRoot);
+                DECLARE @kpStageRoot bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],parent_id,stage_src)
+                    VALUES(@kpStageSys,N'S1 stage supplier root',N'шт',1,1,0,1,@kpStageRoot,@kpComp);
+                DECLARE @kpStageComp bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT p.id,s.id,CASE WHEN p.parent_id IS NULL THEN N'buy' ELSE N'shop' END,N'plan'
+                    FROM dbo.positions p CROSS JOIN dbo.suppliers s
+                    WHERE p.id IN(@kpStageRoot,@kpStageComp) AND s.name=N'S1 fixture supplier';
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing KP stage supplier copy procurement',1;
+                INSERT dbo.agreements(object_id,number) VALUES(@legalObj,N'S1-STAGE-SUPPLIER');
+                DECLARE @legalAgreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                    VALUES(@legalObj,N'main',N'S1 stage supplier legal main',N'',N'S1-STAGE-SUPPLIER',N'14.12.2026',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@legalAgreement,N'');
+                DECLARE @legalMain bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.agreement_migration_links(document_id,agreement_id) VALUES(@legalMain,@legalAgreement);
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,locked_at,agreement_id,annex_number,stage_of,stage_no,stage_sum)
+                    VALUES(@legalObj,N'kp',N'S1 stage supplier legal copy',N'',N'',N'',22,0,0,N'',N'',1,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',1,N'S1 signer',CONVERT(datetime2(7),'2026-12-16T10:00:00'),
+                    @legalAgreement,N'',@legalMain,1,NULL);
+                DECLARE @legalStage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@legalMain,N'S1 stage supplier legal system',0,N'',N'');
+                DECLARE @legalSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                    VALUES(@legalSys,N'S1 stage supplier legal root',N'шт',10,2,0,0);
+                DECLARE @legalRoot bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],parent_id)
+                    VALUES(@legalSys,N'S1 stage supplier legal root',N'шт',1,1,0,1,@legalRoot);
+                DECLARE @legalComp bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT p.id,s.id,CASE WHEN p.parent_id IS NULL THEN N'buy' ELSE N'shop' END,N'plan'
+                    FROM dbo.positions p CROSS JOIN dbo.suppliers s
+                    WHERE p.id IN(@legalRoot,@legalComp) AND s.name=N'S1 fixture supplier';
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing legal stage supplier source procurement',1;
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num,stage_sys_src)
+                    VALUES(@legalStage,N'S1 stage supplier legal system',0,N'',N'',@legalSys);
+                DECLARE @legalStageSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],stage_src)
+                    VALUES(@legalStageSys,N'S1 stage supplier legal root',N'шт',2,2,0,0,@legalRoot);
+                DECLARE @legalStageRoot bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],parent_id,stage_src)
+                    VALUES(@legalStageSys,N'S1 stage supplier legal root',N'шт',1,1,0,1,@legalStageRoot,@legalComp);
+                DECLARE @legalStageComp bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT p.id,s.id,CASE WHEN p.parent_id IS NULL THEN N'buy' ELSE N'shop' END,N'plan'
+                    FROM dbo.positions p CROSS JOIN dbo.suppliers s
+                    WHERE p.id IN(@legalStageRoot,@legalStageComp) AND s.name=N'S1 fixture supplier';
+                IF @@ROWCOUNT<>2 THROW 51007,'Missing legal stage supplier copy procurement',1;
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by)
+                    VALUES(@badObj,N'kp',N'S1 stage supplier invalid KP',N'',N'',N'',22,0,0,N'',N'',0,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'');
+                DECLARE @badFull bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@badFull,N'S1 stage supplier invalid system',0,N'',N'');
+                DECLARE @badSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order])
+                    VALUES(@badSys,N'S1 stage supplier invalid root',N'шт',10,2,0,0);
+                DECLARE @badSrc bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT @badSrc,s.id,N'buy',N'plan' FROM dbo.suppliers s WHERE s.name=N'S1 fixture supplier';
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,smr_mode,smr_percent,note,kp_phase,stage_rest,form,m2_mode,
+                    pnr_amount,transport_note,locked,locked_by,stage_of,stage_no,stage_sum)
+                    VALUES(@badObj,N'kp',N'S1 stage supplier wrong copy',N'',N'',N'',22,0,0,N'',N'',1,
+                    SYSUTCDATETIME(),N'sum',0,N'',N'',0,N'',N'',0,N'',0,N'',@badFull,1,NULL);
+                DECLARE @wrongStage bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.systems(contract_id,name,[order],heading,source_num)
+                    VALUES(@wrongStage,N'S1 stage supplier wrong system',0,N'',N'');
+                DECLARE @wrongSys bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.positions(system_id,name,unit,qty,price,work_price,[order],stage_src)
+                    VALUES(@wrongSys,N'S1 stage supplier wrong root',N'шт',2,2,0,0,@badSrc);
+                DECLARE @wrongCopy bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.procurement(position_id,supplier_id,source,stage)
+                    SELECT @wrongCopy,s.id,N'buy',N'plan' FROM dbo.suppliers s WHERE s.name=N'S1 fixture supplier';
+                """,tx);
             // Independent stage group, before business guards. No changes to
             // existing ordinary estimate or legal KS fixture identities.
             Exec("""

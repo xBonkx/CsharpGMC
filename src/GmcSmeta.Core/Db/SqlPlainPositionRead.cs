@@ -597,6 +597,35 @@ internal static class SqlPlainPositionRead
 
     private static readonly string ProcurementTemplate = WithProcurementRow(CandidateSql);
 
+    // Every linked stage copy of the selected source row must be a genuine
+    // child stage of this contract with the same system and root/component
+    // source mapping. Shared by legal and KP source supplier eligibility.
+    private const string GenuineLinkedStageCopiesSql = """
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked
+            WHERE linked.stage_src=p.id AND NOT EXISTS(
+                SELECT 1 FROM dbo.systems dest JOIN dbo.contracts d ON d.id=dest.contract_id
+                WHERE dest.id=linked.system_id AND dest.stage_sys_src=p.system_id
+                  AND ((sy.parent_id IS NULL AND dest.parent_id IS NULL) OR EXISTS(
+                      SELECT 1 FROM dbo.systems root
+                      WHERE root.id=dest.parent_id AND root.contract_id=d.id
+                        AND root.stage_sys_src=sy.parent_id))
+                  AND d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'
+                  AND d.base_contract_id IS NULL AND DATALENGTH(d.annex_number)=0
+                  AND (d.company_id=c.company_id OR (d.company_id IS NULL AND c.company_id IS NULL))
+                  AND (d.agreement_id=c.agreement_id OR (d.agreement_id IS NULL AND
+                      (c.agreement_id IS NULL OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                      WHERE ml.document_id=c.id AND ml.agreement_id=c.agreement_id))))
+                  AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                      WHERE ml.document_id=d.id AND (d.agreement_id IS NULL OR ml.agreement_id<>d.agreement_id))
+                  AND ISNULL(linked.out_of_kp,0)=0 AND ISNULL(p.out_of_kp,0)=0
+                  AND ((p.parent_id IS NULL AND linked.parent_id IS NULL) OR EXISTS(
+                      SELECT 1 FROM dbo.positions parent
+                      WHERE parent.id=linked.parent_id AND parent.system_id=linked.system_id
+                        AND parent.stage_src=p.parent_id AND parent.parent_id IS NULL))))
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
+            WHERE linked.stage_src=p.id GROUP BY dest.contract_id HAVING COUNT(*)>1)
+        """;
+
     // Direct edits of existing legal-document procurement rows are not
     // estimate-price or act writers. Keep the narrow KP branch unchanged;
     // a separate explicit legal branch proves agreement/base ownership.
@@ -611,29 +640,7 @@ internal static class SqlPlainPositionRead
         -- Existing source procurement is independent of stage quantities.
         -- Require every copy to be a genuine child of this full document,
         -- with the same system and root/component source mapping.
-        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked
-            WHERE linked.stage_src=p.id AND NOT EXISTS(
-                SELECT 1 FROM dbo.systems dest JOIN dbo.contracts d ON d.id=dest.contract_id
-                WHERE dest.id=linked.system_id AND dest.stage_sys_src=p.system_id
-                  AND ((sy.parent_id IS NULL AND dest.parent_id IS NULL) OR EXISTS(
-                      SELECT 1 FROM dbo.systems root
-                      WHERE root.id=dest.parent_id AND root.contract_id=d.id
-                        AND root.stage_sys_src=sy.parent_id))
-                  AND d.stage_of=c.id AND d.object_id=c.object_id AND d.kind=N'kp'
-                  AND d.base_contract_id IS NULL AND DATALENGTH(d.annex_number)=0
-                  AND (d.company_id=c.company_id OR (d.company_id IS NULL AND c.company_id IS NULL))
-                  AND (d.agreement_id=c.agreement_id OR (d.agreement_id IS NULL AND EXISTS(
-                      SELECT 1 FROM dbo.agreement_migration_links ml
-                      WHERE ml.document_id=c.id AND ml.agreement_id=c.agreement_id)))
-                  AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
-                      WHERE ml.document_id=d.id AND (d.agreement_id IS NULL OR ml.agreement_id<>d.agreement_id))
-                  AND ISNULL(linked.out_of_kp,0)=0 AND ISNULL(p.out_of_kp,0)=0
-                  AND ((p.parent_id IS NULL AND linked.parent_id IS NULL) OR EXISTS(
-                      SELECT 1 FROM dbo.positions parent
-                      WHERE parent.id=linked.parent_id AND parent.system_id=linked.system_id
-                        AND parent.stage_src=p.parent_id AND parent.parent_id IS NULL))))
-        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked JOIN dbo.systems dest ON dest.id=linked.system_id
-            WHERE linked.stage_src=p.id GROUP BY dest.contract_id HAVING COUNT(*)>1)
+        """ + "\n" + GenuineLinkedStageCopiesSql + "\n" + """
         AND g.id IS NOT NULL AND g.object_id=c.object_id AND g.archived=0
         AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL)
             OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
@@ -675,7 +682,65 @@ internal static class SqlPlainPositionRead
     // ownership predicate, preserving the existing absence and legal guards.
     // Supplier (unlike assignment/other fields) is cleared on signed documents;
     // the original carries exact locked/locked_by/locked_at evidence.
-    private static readonly string OwnedMaterialSupplierTemplate = BuildOwnedProcurementTemplate(EstimateColorPositionEligibility)
+    // Material supplier clear stays local scalar metadata also on ordinary KP,
+    // genuine linked stage copies and derived stage copy documents. Each row
+    // proves its exact stage contract/system/source edge; a wrong link is refused.
+    private const string MaterialSupplierKpSourcePosition = """
+        AND ISNULL(p.out_of_kp,0)=0
+        AND p.stage_src IS NULL
+        AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions cp
+            WHERE cp.id=p.parent_id AND cp.system_id=p.system_id
+              AND cp.parent_id IS NULL AND cp.stage_src IS NULL AND ISNULL(cp.out_of_kp,0)=0))
+        AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id AND
+            (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL))
+        AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+        """ + " " + GenuineLinkedStageCopiesSql;
+    private const string MaterialSupplierDerivedOwner = """
+        c.kind=N'kp' AND c.stage_of IS NOT NULL AND c.base_contract_id IS NULL
+        AND c.locked IN (0,1) AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
+        """ + " " + ActiveKpArchive + " " + """
+        AND EXISTS(SELECT 1 FROM dbo.contracts sc WHERE sc.id=c.stage_of
+            AND sc.object_id=c.object_id AND sc.stage_of IS NULL
+            AND (c.agreement_id IS NULL OR sc.agreement_id=c.agreement_id)
+            AND (c.company_id IS NULL OR sc.company_id=c.company_id))
+        AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+            WHERE ml.document_id=c.id AND (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id))
+        """;
+    private const string MaterialSupplierDerivedPosition = """
+        AND ISNULL(p.out_of_kp,0)=0
+        AND p.stage_src IS NOT NULL
+        AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions cp
+            WHERE cp.id=p.parent_id AND cp.system_id=p.system_id AND cp.parent_id IS NULL
+              AND cp.stage_src IS NOT NULL))
+        AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id OR
+            (ch.parent_id=p.id AND (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NULL)))
+        AND EXISTS(SELECT 1 FROM dbo.positions src
+            JOIN dbo.systems ss ON ss.id=src.system_id
+            JOIN dbo.contracts sc ON sc.id=ss.contract_id
+            WHERE src.id=p.stage_src AND ss.contract_id=c.stage_of
+              AND sc.id=c.stage_of AND sc.object_id=c.object_id AND sc.stage_of IS NULL
+              AND sy.stage_sys_src=ss.id AND ss.stage_sys_src IS NULL
+              AND src.stage_src IS NULL AND ISNULL(src.out_of_kp,0)=0
+              AND ((p.parent_id IS NULL AND src.parent_id IS NULL) OR
+                   (p.parent_id IS NOT NULL AND src.parent_id IS NOT NULL AND EXISTS(
+                       SELECT 1 FROM dbo.positions np WHERE np.id=p.parent_id
+                         AND np.system_id=p.system_id AND np.parent_id IS NULL
+                         AND np.stage_src=src.parent_id))))
+        """;
+    private static readonly string OwnedMaterialSupplierTemplate = WithProcurementRow(CandidateSql
+        .Replace(PlainEligibility, "AND ((1=1 " + PlainOwnerEligibility + " " + MaterialSupplierKpSourcePosition +
+            " AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)) OR (" +
+            MaterialSupplierDerivedOwner + " " + MaterialSupplierDerivedPosition + ") OR (" +
+            LegalProcurementEligibility + "))")
+        .Replace("AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
+            "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ")")
+        .Replace("CROSS JOIN dbo.gmc_write_protocol pm",
+            "LEFT JOIN dbo.agreements g ON g.id=c.agreement_id LEFT JOIN dbo.contracts b ON b.id=c.base_contract_id CROSS JOIN dbo.gmc_write_protocol pm"))
         .Replace("AND c.locked=0 AND p.stage_src IS NULL", "AND c.locked IN (0,1) AND p.stage_src IS NULL", StringComparison.Ordinal);
     // Same owned supplier eligibility without an existing procurement row.
     // The LEFT JOIN plus pr.id IS NULL proves absence without inserting a row.
