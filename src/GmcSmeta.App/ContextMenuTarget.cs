@@ -144,13 +144,7 @@ internal static class ContextMenuTarget
             {
                 if (ItemsControl.ItemsControlFromItemContainer(row) != grid ||
                     row.Item is not T item || !GridSelectionScope.IsCurrentRow(grid, item)) return null;
-                if (!GridSelectionScope.IsSelectedRow(grid, item))
-                {
-                    grid.UnselectAll();
-                    grid.SelectedItem = item;
-                }
-                return GridSelectionScope.IsCurrentRow(grid, item) &&
-                    GridSelectionScope.IsSelectedRow(grid, item) ? item : null;
+                return GridSelectionScope.SelectSingleRow(grid, item) ? item : null;
             }
             node = node is Visual || node is Visual3D
                 ? VisualTreeHelper.GetParent(node)

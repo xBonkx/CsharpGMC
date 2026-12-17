@@ -92,6 +92,22 @@ internal static class GridSelectionScope
         return IsCurrentRow(grid, cell.Item);
     }
 
+    internal static bool SelectSingleRow(DataGrid grid, object item)
+    {
+        if (!IsCurrentRow(grid, item)) return false;
+        if (IsSelectedRow(grid, item)) return true;
+
+        // UnselectAll and SelectedItem notify synchronously. A new source,
+        // refresh, edit or explicit selection from those events owns the grid.
+        using var fence = new CellRestoreFence(grid, () => grid.IsLoaded && grid.IsVisible && grid.IsEnabled);
+        if (!fence.IsCurrent) return false;
+        grid.UnselectAll();
+        if (!fence.IsCurrent || grid.SelectedItems.Count != 0 || !IsCurrentRow(grid, item)) return false;
+        grid.SelectedItem = item;
+        return fence.IsCurrent && grid.SelectedItems.Count == 1 &&
+            IsCurrentRow(grid, item) && IsSelectedRow(grid, item);
+    }
+
     internal static bool SelectSingleCell(DataGrid grid, DataGridCellInfo cell)
     {
         if (!IsCurrentVisibleCell(grid, cell)) return false;

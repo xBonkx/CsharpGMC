@@ -29,14 +29,34 @@ public sealed class ContextTargetReadinessTests
     }
 
     [Fact]
+    public void RetargetingFullRowMenuRechecksOwnerBetweenWpfSelectionEvents()
+    {
+        var target = Source("ContextMenuTarget.cs");
+        Assert.Contains("GridSelectionScope.SelectSingleRow(grid, item)", target);
+        var scope = Source("GridSelectionScope.cs");
+        var begin = scope.IndexOf("internal static bool SelectSingleRow(", StringComparison.Ordinal);
+        Assert.True(begin >= 0);
+        var end = scope.IndexOf("internal static ", begin + 10, StringComparison.Ordinal);
+        var method = scope[begin..end];
+        var clear = method.IndexOf("grid.UnselectAll();", StringComparison.Ordinal);
+        var set = method.IndexOf("grid.SelectedItem = item;", StringComparison.Ordinal);
+        Assert.True(clear >= 0 && set > clear);
+        Assert.Contains("new CellRestoreFence", method[..clear]);
+        Assert.Contains("!fence.IsCurrent", method[clear..set]);
+        Assert.Contains("grid.SelectedItems.Count != 0", method[clear..set]);
+        Assert.Contains("fence.IsCurrent", method[set..]);
+        Assert.Contains("grid.SelectedItems.Count == 1", method[set..]);
+    }
+
+    [Fact]
     public void ActMenuRetainsSelectionAndRejectsChangedSnapshotOrSignedAct()
     {
         var target = Source("ContextMenuTarget.cs");
-        Assert.Contains("if (!GridSelectionScope.IsSelectedRow(grid, item))", target);
-        Assert.Contains("grid.UnselectAll();", target);
+        var scope = Source("GridSelectionScope.cs");
+        Assert.Contains("if (IsSelectedRow(grid, item)) return true;", scope);
+        Assert.Contains("grid.UnselectAll();", scope);
         Assert.Contains("grid.InputHitTest(point)", target);
-        Assert.Contains("return GridSelectionScope.IsCurrentRow(grid, item) &&", target);
-        Assert.Contains("GridSelectionScope.IsSelectedRow(grid, item) ? item : null;", target);
+        Assert.Contains("return GridSelectionScope.SelectSingleRow(grid, item) ? item : null;", target);
         var editor = Source("ActsEditorView.xaml.cs");
         var start = editor.IndexOf("private void ActGrid_ContextMenuOpening", StringComparison.Ordinal);
         var end = editor.IndexOf("private List<KsBatchPosition> SelectedPositionStates", start, StringComparison.Ordinal);

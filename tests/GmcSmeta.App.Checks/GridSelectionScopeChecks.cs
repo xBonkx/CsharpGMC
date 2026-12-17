@@ -253,6 +253,19 @@ internal static class GridSelectionScopeChecks
         Require(!restored && ownerChecks == 2 && ReferenceEquals(grid.ItemsSource, replacementDuringOwnerCheck) &&
             ReferenceEquals(grid.SelectedItem, c),
             "An owner callback that rebinds the same row instances must not lose the new selection.");
+        grid.ItemsSource = new[] { a, b, c };
+        grid.SelectedItem = a;
+        var replacementDuringRetarget = new[] { c, a, b };
+        void OnRetargetUnselect(object sender, SelectionChangedEventArgs e)
+        {
+            grid.SelectionChanged -= OnRetargetUnselect;
+            grid.ItemsSource = replacementDuringRetarget;
+            grid.SelectedItem = c;
+        }
+        grid.SelectionChanged += OnRetargetUnselect;
+        Require(!GridSelectionScope.SelectSingleRow(grid, b) &&
+            ReferenceEquals(grid.ItemsSource, replacementDuringRetarget) && ReferenceEquals(grid.SelectedItem, c),
+            "A grid rebound during row retargeting must keep its own selection.");
         host.Close();
         Console.WriteLine("Grid selection scope checks passed (no SQL).");
     }
