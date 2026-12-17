@@ -1,3 +1,10 @@
+## 17.12.2026 — S-01 №007/R10: CODE READY, не опубликовано
+
+Прежний scoped маршрут отвергал связанный/этапный transfer и более 256 систем; direct system amount запрещал сохранённые КС/valid stage links, SAFE mode имел лишний KP-only допуск и не проверял journaled no-op после журнала. Теперь существующий ownership и native witness из R09 подключены к прежним агрегату/DML/округлению/FIFO/receipt/readback/own inverse; точный source witness добавлен в прежний batch. Исключительный scope локален договору, no-op не пишет business DML. Разрушающие conversions, которых нет в действующем C# legacy, не добавлены; SAFE и подтверждаемый transfer сохраняют прежние правила.
+
+Файлы: EstimateView.ScopedDiscount/ScopedStructure.cs; SqlServerSmrMode.cs; SqlSmrModeCommand.cs; SqlSystemSmrTransfer.cs/.Witness.cs/Command.cs; SqlTotalsArticleCommand.cs; видимость общего SqlStageTargetCommand.ReadArticleFinancialWitness; профильные unit/source/Pilot checks. Код de473da46/937af946f/478bbc089. 142/142 адресных xUnit; Release App.Checks 99w/0e, Pilot 1w/0e, только компиляция. SQL/WPF/COMMIT/два клиента/нагрузка не запускались; полный прогон отложен до отдельно разрешённого релиза. Версия v1.35.31 без изменения, установки/публикации нет. [Передача №575](S1_TOTALS_ARTICLES_20261213.md#s01-r10-code-ready-1712).
+
+
 ## 17.12.2026 — S-01 №006/R09: scoped финансовые статьи legal/stage — CODE READY, не опубликовано
 
 Прежде новый режим запрещал финансовые статьи при КС/юридическом parent и использовал KP-only rename guard. Теперь две существующие UI точки получают точный финансовый owner через общий direct-article reader; legal KP/main/dop и этапные суммы идут через прежние SqlTotalsArticleCommand/SqlStageTargetCommand/StageMoneyAllocation и caller-owned DML. Lifecycle/подпись/immutable target границы сохранены. После всех DML/журнала проверяются native peer КС/строки/metadata и нетронутые расходы/notes; compound cost/note проверяет прежний exact postimage. Metadata fingerprint переведён с JSON на общий exact native UTF-16 codec; NULL/длина/непарный суррогат различимы. Нового калькулятора/очереди/DDL/fallback нет.

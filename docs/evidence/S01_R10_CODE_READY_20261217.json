@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-17",
+  "task": "R10",
+  "original_number": "007",
+  "acceptance_number": 575,
+  "status": "CODE READY",
+  "code_commits": [
+    "de473da46",
+    "937af946f",
+    "478bbc089b7e531940108cb0ade2d640f0f1ad4b"
+  ],
+  "reviewed_main": "a9f5179a98b72a639e46f5514c88ecc22c15298d",
+  "tests": {
+    "focused_xunit": {
+      "passed": 142,
+      "failed": 0,
+      "skipped": 0
+    },
+    "App.Checks_Release": {
+      "warnings": 99,
+      "errors": 0,
+      "execution": "compile only"
+    },
+    "Pilot.E2E_Release": {
+      "warnings": 1,
+      "errors": 0,
+      "execution": "compile only"
+    }
+  },
+  "not_run": [
+    "live SQL",
+    "WPF",
+    "COMMIT recovery",
+    "two clients",
+    "performance and lock plans",
+    "full suite (release only)"
+  ],
+  "legacy_boundary": "Current C# SmrModeSwitchPlanning.Build is shared; no new destructive/Python-only conversion. Existing explicit transfer supports legal and physical stages.",
+  "version": "v1.35.31",
+  "published": false,
+  "installed": false,
+  "production_db_access": false,
+  "context7": "SQL Server resolve: monthly quota reached; Microsoft Learn OUTPUT/table hints read",
+  "details": "docs/S1_TOTALS_ARTICLES_20261213.md#s01-r10-code-ready-1712",
+  "local_evidence_sha256": {
+    "xunit": "6089d60d63b225162d40f4a0b0a030304ab703636da143f7d289f3819809761e",
+    "App.Checks": "ae4e9684687566cf4b4093b3500f0e759b3c33143320cb38250eaf8e0804b415",
+    "Pilot.E2E": "d54fedfe0744f7929c1c591a95d1d846473f664fa4e1ca840ff21eff2f2be217"
+  },
+  "focused_filter": "SqlSystemSmrTransferTests|SmrModeSwitch|SqlFinancialArticleSnapshotTests|ScopedSummaryFeedSourceTests|StageFinancialArticleTests|StageProportionalTerminalTests",
+  "counts": {
+    "mandatory_parents": 37,
+    "mandatory_open_micro_ids": 159,
+    "acceptance_cards": 76
+  }
+}
