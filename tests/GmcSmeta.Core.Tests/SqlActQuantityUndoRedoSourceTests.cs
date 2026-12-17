@@ -122,7 +122,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("graph.AllowChildStage && !graph.AllowExtraFinancialMetadata",quantity);
         Assert.Contains("e.Original.FullRestOnly || e.Original.Identity.Signed",charge);
         Assert.Contains("o.FullRestOnly!=(fullRestGraph is not null)",charge);
-        Assert.Contains("{ FullRestOnly=FullRestOnly }",charge);
+        Assert.Contains("{ FullRestOnly=FullRestOnly,DisplayedOpeningGraph=DisplayedOpeningGraph,SpecialFinancialCharge=SpecialFinancialCharge }",charge);
         Assert.Contains("_scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);
         Assert.Contains("_scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0}",scoped);
         Assert.Contains("!(positional && fullFormulaScope)",quantity);
@@ -134,7 +134,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         var apply=quantity[quantity.IndexOf("private SqlWriteReceipt ApplyCore(",StringComparison.Ordinal)..];
         var audit=apply.IndexOf("SqlServerActs.LogQuantityBatch",StringComparison.Ordinal);
         var journal=apply.IndexOf("SqlWriteReceiptStore.Record",StringComparison.Ordinal);
-        var read=apply.IndexOf("var afterHeader=SqlActChargeOriginal.ReadGroup",StringComparison.Ordinal);
+        var read=apply.IndexOf("var afterHeader=initialOnly",StringComparison.Ordinal);
         var graph=apply.IndexOf("var after=ReadRows",StringComparison.Ordinal);
         var ds=apply.IndexOf("!current.SpecialWork.Equals(after.SpecialWork)",StringComparison.Ordinal);
         var actual=apply.IndexOf("return Receipt(intent,current,after,chargeChanges);",StringComparison.Ordinal);

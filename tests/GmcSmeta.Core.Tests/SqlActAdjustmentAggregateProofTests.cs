@@ -5,6 +5,28 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlActAdjustmentAggregateProofTests
 {
     [Theory]
+    [InlineData("dns","{\"vat_top\":true}")]
+    [InlineData("custom","{\"ks_dns\":true}")]
+    public void FlagOnlySpecialFormsKeepTheirLegacyCheckboxWithoutAdmittingDiscounts(string key,string rules)
+    {
+        var date=new DateTime(2026,12,17);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v","MAIN",key,
+            "1",date,date,date,"sum","dop",4,"1","MAIN",false,
+            SpecialForm:SqlActChargeOriginal.RequireSpecialForm(key,5,key,rules,20,true));
+        Assert.False(SqlActAdjustmentCommand.SupportsForm(scope,"Object"));
+        Assert.True(SqlActAdjustmentCommand.SupportsBySystemForm(scope));
+        Assert.False(SqlActAdjustmentCommand.SupportsBySystemForm(scope with {SpecialForm=null}));
+        var basis=new SqlActAdjustmentCommand.Original(scope,6,new(false,-1,0,0,10,5,false,"",1),
+            "projection",0,"lines","header",5,BySystemOnly:true);
+        var nonce=Guid.NewGuid().ToString("N"); var owner=Guid.NewGuid();
+        var command=SqlActAdjustmentCommand.BySystem(nonce,basis,true,Guid.NewGuid(),owner);
+        var change=Assert.Single(command.Intent.Changes);
+        Assert.Equal("smr_by_system",change.Target.Field);
+        Assert.Equal(SqlWriteValue.From(true),change.Desired);
+        Assert.Throws<ArgumentException>(()=>SqlActAdjustmentCommand.Discount(nonce,basis,"percent",5m,Guid.NewGuid(),owner));
+    }
+
+    [Theory]
     [InlineData(0x4000000000000000L)]
     [InlineData(0x4000000000000001L)]
     [InlineData(long.MinValue)]
@@ -181,7 +203,7 @@ public sealed class SqlActAdjustmentAggregateProofTests
         var receipt=route.IndexOf("return receipt;",StringComparison.Ordinal);
         Assert.True(discount>=0 && section>discount && bySystem>section && journal>bySystem && proof>journal && receipt>proof);
         Assert.Contains("Read(conn,tx,h.ContractId,act,out initialBudget)",route);
-        Assert.Contains("ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget)",route);
+        Assert.Contains("ReadProtectedHeader(conn,tx,persisted.Identity,act,out _,out var persistedBudget,bySystemOnly:original.BySystemOnly)",route);
         Assert.Contains("column<headerColumns",source);
         Assert.Contains("initialBudget!=reviewedBudget",route);
         Assert.True(route.IndexOf("discountPostimage=(",StringComparison.Ordinal)>proof);

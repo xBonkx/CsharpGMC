@@ -250,7 +250,7 @@ public sealed class SqlActQuantityPeerEvidenceTests
         var proof=route.IndexOf("RequireFullRestMoney(current.RestMoneyDigest,after.RestMoneyDigest)",StringComparison.Ordinal);
         var receipt=route.IndexOf("return Receipt(intent,current,after",StringComparison.Ordinal);
         Assert.True(charges>=0 && chargeOnly>charges && audit>chargeOnly && journal>audit && proof>journal && receipt>proof);
-        Assert.Contains("if(wroteQuantity)\n            SqlServerActs.LogQuantityBatch",route);
+        Assert.Contains("if(wroteQuantity)\n            SqlServerActs.LogQuantityBatch",route.Replace("\r\n","\n",StringComparison.Ordinal));
     }
 
     [Fact]

@@ -71,7 +71,7 @@ public sealed class ActMutationLineScopeTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
         var apply = source.IndexOf("internal static IReadOnlyList<SqlWriteAppliedChange> ApplySelected(", StringComparison.Ordinal);
         Assert.True(apply >= 0);
-        var evidence = source[apply..];
+        var evidence = source[apply..source.IndexOf("internal sealed record LinkedInitialNativeGraph",apply,StringComparison.Ordinal)];
         var original = evidence.IndexOf("var current=SqlActChargeOriginal.ReadGroup", StringComparison.Ordinal);
         var output = evidence.IndexOf("OUTPUT", StringComparison.Ordinal);
         var reread = evidence.IndexOf("var persisted=SqlActChargeOriginal.ReadGroup", StringComparison.Ordinal);
@@ -91,7 +91,7 @@ public sealed class ActMutationLineScopeTests
         var noOp = evidence.IndexOf("if(changed.Count==0)", StringComparison.Ordinal);
         var nativeBefore = evidence.IndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
         var nativeAfter = evidence.LastIndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
-        Assert.True(count > original && noOp > count && nativeBefore > noOp && nativeBefore < output &&
+        Assert.True(count > original && noOp > count && nativeBefore < noOp && nativeBefore < output &&
             nativeAfter > reread && nativeAfter < result);
         Assert.Contains("if(nativeLines is not null && nativeLines!=", evidence[reread..result]);
         Assert.Contains("SqlWriteScopeRole.Aggregate,\"quantity_graph\"),SqlWriteLockMode.Exclusive", source);
@@ -118,14 +118,15 @@ public sealed class ActMutationLineScopeTests
             .Split("internal static IReadOnlyList", StringSplitOptions.None)[0];
         Assert.Contains("ApplySelectedCore(conn,tx,originals,intent,actual=>", terminal);
         Assert.Contains("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", terminal);
-        var core = source.Split("private static IReadOnlyList<SqlWriteAppliedChange> ApplySelectedCore(", StringSplitOptions.None)[1];
+        var core = source.Split("private static IReadOnlyList<SqlWriteAppliedChange> ApplySelectedCore(", StringSplitOptions.None)[1]
+            .Split("internal sealed record LinkedInitialNativeGraph",StringSplitOptions.None)[0];
         var close = core.IndexOf("reader.Close();", StringComparison.Ordinal);
         var record = core.LastIndexOf("record?.Invoke(actual)", StringComparison.Ordinal);
         var verify = core.LastIndexOf("SqlActLifecycleCommand.ReadNativeDeletionLines", StringComparison.Ordinal);
         Assert.True(close >= 0 && record > close && verify > record && core.LastIndexOf("return actual;", StringComparison.Ordinal) > verify);
         var transaction = executor.IndexOf("tx.Commit()", StringComparison.Ordinal);
         Assert.True(executor.IndexOf("var outcome = work(", StringComparison.Ordinal) is var work && work >= 0 && transaction > work);
-        Assert.Equal(2, source.Split("SqlActLifecycleCommand.ReadNativeDeletionLines", StringSplitOptions.None).Length - 1);
+        Assert.Equal(3, core.Split("SqlActLifecycleCommand.ReadNativeDeletionLines", StringSplitOptions.None).Length - 1);
         Assert.False(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr, "pos"));
         Assert.True(SqlActChargeOriginal.SupportsMode(SqlActChargeField.Pnr, "pos"));
     }
@@ -141,7 +142,7 @@ public sealed class ActMutationLineScopeTests
         var apply = source.IndexOf("internal static IReadOnlyList<SqlWriteAppliedChange> ApplySelected(",StringComparison.Ordinal);
         Assert.True(apply>=0);
         var evidence=source[apply..];
-        Assert.Contains("allowSpecialForms ? new[] { \"ds_no\", \"ds_date\", \"ds_extra\" }",evidence);
+        Assert.Contains("allowSpecialForms ? SqlActChargeOriginal.RequisiteColumns",evidence);
         Assert.Contains("CONVERT(varbinary(max),{alias}.{field}),DATALENGTH({alias}.{field})",evidence);
         Assert.Contains("NativeRequisites(\"deleted\")",evidence);
         Assert.Contains("FROM dbo.acts a CROSS JOIN @actual orig",evidence);

@@ -214,7 +214,7 @@ public partial class ActsEditorView
                 {
                     graph=SqlActQuantityCommand.Read(conn,tx,contractId,actId,ids,token,fullFormulaScope:true,
                         expectedGrossAdjustmentCents:details.SmrMode=="pos" || adjustedExtraGraph ? grossAdjustment : 0L,
-                        tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind),
+                        tryExtraFinancialMetadata:hasExistingExtra && enabled.Contains(SqlActExtraCommand.FixtureKind) || sheet.Form.Length!=0,
                         tryOrdinaryInitialOnly:!hasExistingExtra && details.SmrMode=="sum");
                 }
                 catch(SqlWriteDependencyException) { /* incomplete graph stays unsupported */ }
@@ -260,7 +260,7 @@ public partial class ActsEditorView
             try { properties=SqlActPropertiesCommand.ReadNative(conn,tx,contractId,actId,token,propertiesAct,sheet.Form); }
             catch(SqlWriteDependencyException) { /* unsupported properties scope */ }
         SqlActAdjustmentCommand.Original? adjustment=null;
-        if(!details.Signed && details.SupportsAdjustment && enabled.Contains(SqlActAdjustmentCommand.FixtureKind))
+        if(!details.Signed && enabled.Contains(SqlActAdjustmentCommand.FixtureKind))
             try { adjustment=SqlActAdjustmentCommand.FromProjection(conn,tx,contractId,actId,
                 acts.Single(a=>a.Id==actId),details,sheet,token); }
             catch(SqlWriteDependencyException) { /* unsupported financial shape */ }

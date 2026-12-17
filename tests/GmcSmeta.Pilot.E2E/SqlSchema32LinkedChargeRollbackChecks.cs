@@ -105,6 +105,7 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
             throw new InvalidOperationException("Valid linked charge inverse did not restore the original.");
 
         VerifyLinkedInitialNet(cs,nonce,annex,act,session,original.Identity.AgreementId,name);
+        VerifySpecialFinancialCharges(cs,nonce,annex,act,session,original.Identity.AgreementId);
 
         // Use the existing linked act with actual historical lines. Change
         // its form only inside a rollback-only owned fixture transaction;
@@ -178,6 +179,96 @@ internal static class SqlSchema32LinkedChargeRollbackChecks
         if(!final.Identity.SameNative(original.Identity) || !final.Value.Equals(original.Value) ||
             !Collateral().Equals(originalTransport) || Audits()!=afterInverseAudits)
             throw new InvalidOperationException("Rollback-only special-form probes changed the ordinary linked fixture.");
+    }
+
+    private static void VerifySpecialFinancialCharges(string cs,string nonce,long annex,long act,Guid session,long agreement)
+    {
+        foreach(var (mode,field) in new[]{("sum",SqlActChargeField.Smr),("percent",SqlActChargeField.Smr),
+            ("systems",SqlActChargeField.Smr),("pos",SqlActChargeField.Pnr),("pos",SqlActChargeField.Transport)})
+        foreach(var fault in new[]{"","peer-after-snapshot","metadata-after-journal","own-line-after-journal","peer-after-noop"})
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+            SqlWriteScopeLocks.Acquire(conn,tx,new([new(SqlWriteScopeKey.ForProtocol(),SqlWriteLockMode.Exclusive)]));
+            var tag="qa_"+Guid.NewGuid().ToString("N")[..20];
+            using(var setup=new SqlCommand("""
+                INSERT dbo.tags([key],name,rules) VALUES(@tag,N'QA linked special charge',N'{"vat_top":true}');
+                UPDATE dbo.contracts SET form=@tag,smr_mode=@mode WHERE id=@doc;
+                UPDATE dbo.acts SET smr_by_system=1,smr_amount=10.25,transport_amount=5.5,pnr_amount=1.25 WHERE id=@act AND contract_id=@doc;
+                DELETE dbo.meta WHERE [key] IN (@initial,@deductions);
+                INSERT dbo.meta([key],[value]) VALUES(@initial,N'{"Year":2026,"StartNet":1200.15,"YearNet":1.02}'),(@deductions,@withholding);
+                """,conn,tx))
+            {
+                setup.Parameters.Add("@tag",SqlDbType.NVarChar,32).Value=tag;
+                setup.Parameters.Add("@mode",SqlDbType.NVarChar,32).Value=mode;
+                setup.Parameters.Add("@doc",SqlDbType.BigInt).Value=annex;
+                setup.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+                setup.Parameters.Add("@initial",SqlDbType.NVarChar,512).Value=SqlServerKsInitialCosts.Key(agreement);
+                setup.Parameters.Add("@deductions",SqlDbType.NVarChar,512).Value=SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement);
+                setup.Parameters.Add("@withholding",SqlDbType.NVarChar,-1).Value="["+act.ToString(CultureInfo.InvariantCulture)+"]";
+                setup.ExecuteNonQuery();
+            }
+            SqlActChargeOriginal Read()=>SqlActChargeOriginal.ReadEditable(conn,tx,annex,act,[field]).Single();
+            var basis=Read();
+            if(!basis.SpecialFinancialCharge || basis.DisplayedOpeningGraph is null)
+                throw new InvalidOperationException("Missing special financial graph.");
+            var noOp=fault=="peer-after-noop";
+            var amount=Convert.ToDecimal(basis.Value.Value,CultureInfo.InvariantCulture)+(noOp?0m:1.25m);
+            var write=SqlActChargeCommand.CreateOwnedSchema32(nonce,basis,Guid.NewGuid(),session,amount);
+            void Prepare(SqlActChargeCommand command)
+            {
+                var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+                SqlWriteScopeLocks.Acquire(conn,tx,prepared.ExecutionScope);
+                if(SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,prepared.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State!=SqlWriteJournalState.NotRecorded)
+                    throw new InvalidOperationException("Expected a fresh special financial operation.");
+            }
+            Prepare(write);
+            var peerSql=$"UPDATE a SET pnr_amount=COALESCE(pnr_amount,0)+0.0000001 FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id WHERE c.agreement_id={agreement} AND c.kind=N'main';";
+            if(fault=="peer-after-snapshot")
+            {
+                using var stale=new SqlCommand(peerSql,conn,tx);
+                if(stale.ExecuteNonQuery()==0) throw new InvalidOperationException("Missing main peer control.");
+            }
+            else if(fault.Length!=0)
+            {
+                var sql=fault switch
+                {
+                    "metadata-after-journal"=>$"UPDATE dbo.meta SET [value]=[value]+N' ' WHERE [key]=N'{SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement)}';",
+                    "own-line-after-journal"=>$"UPDATE dbo.act_lines SET work_price=COALESCE(work_price,0)+0.0000001 WHERE act_id={act};",
+                    _=>peerSql
+                };
+                using var poison=new SqlCommand($"""
+                    CREATE TRIGGER dbo.[qa_special_{Guid.NewGuid():N}] ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{write.Intent.OperationId:D}') BEGIN {sql} END;
+                    END
+                    """,conn,tx);
+                poison.ExecuteNonQuery();
+            }
+            try
+            {
+                var ack=write.ApplyAndRecord(conn,tx,write.Intent);
+                if(fault.Length!=0) throw new InvalidOperationException("Special charge missed "+fault);
+                if(!Read().Value.Equals(SqlActChargeOriginal.Prepare(amount)))
+                    throw new InvalidOperationException("Special financial charge did not store its native value.");
+                // This models the confirmed in-transaction postimage only;
+                // the entire fixture is rolled back, not a COMMIT acceptance.
+                var undo=write.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,ack),Guid.NewGuid());
+                Prepare(undo);
+                var undone=undo.ApplyAndRecord(conn,tx,undo.Intent);
+                if(!Read().Value.Equals(basis.Value)) throw new InvalidOperationException("Special financial inverse lost its value.");
+                var redo=undo.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,undone),Guid.NewGuid());
+                Prepare(redo);
+                _=redo.ApplyAndRecord(conn,tx,redo.Intent);
+                if(!Read().Value.Equals(SqlActChargeOriginal.Prepare(amount))) throw new InvalidOperationException("Special financial redo lost its value.");
+            }
+            catch(Exception ex) when(fault.Length!=0 && ex is SqlWriteDependencyException or InvalidDataException)
+            { /* Expected exact stale/collateral refusal before COMMIT. */ }
+            finally { tx.Rollback(); }
+        }
     }
 
     private static void VerifyLinkedInitialNet(string cs,string nonce,long annex,long act,Guid session,

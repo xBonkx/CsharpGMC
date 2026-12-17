@@ -342,7 +342,9 @@ internal static class SqlActReceiptReadback
                 if(!change.After.MatchesNative(values.GetValueOrDefault(key))) return false;
             }
         }
-        return !reader.NextResult();
+        if(reader.NextResult()) return false;
+        reader.Close();
+        return command.Adapter is not SqlActChargeCommand financialCharge || financialCharge.MatchesFinancialReadback(conn,tx,token);
 
         void AddPosition(long id,SqlWriteAppliedChange change,string field)
         {

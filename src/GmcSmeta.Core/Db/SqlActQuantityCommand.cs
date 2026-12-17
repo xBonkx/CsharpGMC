@@ -416,11 +416,12 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
                 new(new(SqlWriteEntity.Contract,original.Header.Identity.ContractId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
             })
-            .Concat(original.Header.Identity is { LinkedInitialNet:not null,BaseContractId:long linkedMain }
+            .Concat(original.Header.Identity.LinkedInitialNet is not null ||
+                original.AllowExtraFinancialMetadata && original.Header.Identity.SpecialForm is not null
                 ? new SqlWriteScopeRequest[]
                 {
                     new(new(SqlWriteEntity.Agreement,original.Header.Identity.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
-                    new(new(SqlWriteEntity.Contract,linkedMain,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)
+                    new(new(SqlWriteEntity.Contract,original.Header.Identity.BaseContractId??original.Header.Identity.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)
                 }
                 : Array.Empty<SqlWriteScopeRequest>())
             .Concat(extraPlan is null ? Array.Empty<SqlWriteScopeRequest>() : new SqlWriteScopeRequest[]
@@ -648,7 +649,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             (!fullFormulaScope || header.Identity.SpecialForm is null))
             throw new SqlWriteDependencyException("Корректировка требует полного проверенного графа особой формы.");
         var graph=ReadRows(conn,tx,header,ids,token,fullFormulaScope,extraTargets:extraTargets,captureRestMoney:captureRestMoney);
-        if((allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0)
+        if((allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0 &&
+            (allowChildStage || header.Identity.SpecialForm is null))
             throw new SqlWriteDependencyException("Extra financial metadata or child stage requires an existing extra.");
         return graph with { AllowExtraFinancialMetadata=allowExtraFinancialMetadata,AllowChildStage=allowChildStage };
     }
@@ -1268,6 +1270,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             !SqlActExtraCommand.SameFormulaEvidence(current.LinkedExtraEvidence,original.LinkedExtraEvidence) ||
             !Equals(current.PositionalSmr,original.PositionalSmr))
             throw new SqlWriteDependencyException("Act legal identity, positional SMR or other-act remaining quantity changed.");
+        var financialPeers=original.AllowExtraFinancialMetadata && header.Identity.SpecialForm is not null
+            ? SqlActChargeOriginal.ReadFinancialPeers(conn,tx,current.Header.Identity,header.ActId) : null;
         // The common executor already holds the shared protocol lock.
         // Mixed operations must not bypass a disabled constituent writer.
         if(fullRest is not null) RequireConstituent(SqlActChargeCommand.FixtureKind);
@@ -1394,6 +1398,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         // metadata or Undo's old header. Earlier independent KS-3 edits survive.
         if(afterHeader.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest)
             throw new SqlWriteDependencyException("Quantity graph changed unjournaled KS-3 financial metadata.");
+        if(financialPeers is not null && financialPeers!=SqlActChargeOriginal.ReadFinancialPeers(conn,tx,afterHeader.Identity,header.ActId))
+            throw new SqlWriteDependencyException("При изменении начислений изменились связанные КС или финансовые реквизиты договора.");
         if(captureCharges)
         {
             SqlWriteValue ExpectedCharge(SqlActChargeField field,SqlWriteValue before)
