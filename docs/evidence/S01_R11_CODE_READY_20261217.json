@@ -44,5 +44,24 @@
     "SQL Server 2012",
     "full suite only for separately authorized release"
   ],
-  "profile": "../S1_PURCHASE_PRICE_20261213.md#s01-r11-code-ready-1712"
+  "profile": "../S1_PURCHASE_PRICE_20261213.md#s01-r11-code-ready-1712",
+  "implementation_commit": "f18a131406f14953da9c604c5cc6f809bc1692c8",
+  "handoff_queue": 577,
+  "source_diff": {
+    "application": {
+      "files": 33,
+      "additions": 1587,
+      "deletions": 195
+    },
+    "tests": {
+      "files": 8,
+      "additions": 549,
+      "deletions": 51
+    },
+    "documentation": {
+      "files": 5,
+      "additions": 93,
+      "deletions": 0
+    }
+  }
 }

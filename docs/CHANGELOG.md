@@ -1,3 +1,7 @@
+## 17.12.2026 — S-01 №008/R11: CODE READY
+
+Цены и массовые наценки теперь имеют полный scoped маршрут с исходным native графом, предварительным расчётом desired, прежними калькуляторами/DML и точным terminal proof после журнала. Материалы поддерживают оба направления и прежние fact/plan/skip/formula правила; СМР включает supplier rows и прежний sync актов. Собственный inverse восстанавливает только подтверждённые native значения; большой пакет сохраняет один COMMIT и точные scopes. [Код f18a13140](https://github.com/xBonkx/CsharpGMC/commit/f18a131406f14953da9c604c5cc6f809bc1692c8), [критерии и приёмка №577](S1_PURCHASE_PRICE_20261213.md#s01-r11-code-ready-1712). 140/140 адресных xUnit и 6 SQL случаев; WPF/два клиента/нагрузка/финальный LOB-read и полный suite не выданы за выполненную приёмку. Версия и выпуск не менялись.
+
 ## 17.12.2026 — S-01 №007/R10: CODE READY, не опубликовано
 
 Прежний scoped маршрут отвергал связанный/этапный transfer и более 256 систем; direct system amount запрещал сохранённые КС/valid stage links, SAFE mode имел лишний KP-only допуск и не проверял journaled no-op после журнала. Теперь существующий ownership и native witness из R09 подключены к прежним агрегату/DML/округлению/FIFO/receipt/readback/own inverse; точный source witness добавлен в прежний batch. Исключительный scope локален договору, no-op не пишет business DML. Разрушающие conversions, которых нет в действующем C# legacy, не добавлены; SAFE и подтверждаемый transfer сохраняют прежние правила.
