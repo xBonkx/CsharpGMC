@@ -23,6 +23,8 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
     private readonly FileProof[] expected;
     private readonly SqlWriteScopePlan scope;
     private readonly AttachmentReadbackOwner owner;
+    private SqlServerAttachments.RegistrationAudit[]? provisionalAudit;
+    private SqlServerAttachments.RegistrationAudit[]? verifiedAudit;
 
     private SqlAttachmentRegisterCommand(string cs, string nonce, SqlServerAttachments.ScopedSnapshot original,
         IReadOnlyList<SqlServerAttachments.NewFile> files, bool signed, Guid operation, Guid session)
@@ -82,12 +84,16 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         if (signed && !SqlServerAttachments.SignedPrimaryIds(current).SequenceEqual(
                 primaryIds.Length == 0 ? new[] { ids[0] } : primaryIds))
             return false;
-        return RowsMatchGeneratedIds(current.Entries, ids, expected);
+        // Historical/reconstructed v1 receipts retain their original scope:
+        // the durable ordinal→ID payload and FileProof are unchanged. For the
+        // live command, direct and journal ACKs also carry the local terminal proof.
+        return RowsMatchGeneratedIds(current.Entries, ids, expected, Volatile.Read(ref verifiedAudit));
     }
 
-    internal static bool RowsMatchGeneratedIds(IReadOnlyList<SqlServerAttachments.Entry> rows, long[] ids, FileProof[] expected)
+    internal static bool RowsMatchGeneratedIds(IReadOnlyList<SqlServerAttachments.Entry> rows, long[] ids, FileProof[] expected,
+        SqlServerAttachments.RegistrationAudit[]? audit = null)
     {
-        if (ids.Length != expected.Length) return false;
+        if (ids.Length != expected.Length || audit is not null && audit.Length != ids.Length) return false;
         var offsets = new Dictionary<long, int>(ids.Length);
         for (var i = 0; i < ids.Length; i++) offsets.Add(ids[i], i);
         foreach (var row in rows)
@@ -96,7 +102,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
             // Apply reads these fields as non-null. Display defaults are not SQL proof.
             const SqlServerAttachments.NullMetadata proven = SqlServerAttachments.NullMetadata.Note |
                 SqlServerAttachments.NullMetadata.Role | SqlServerAttachments.NullMetadata.IsPrimary;
-            if ((row.Nulls & proven) != 0) return false;
+            if ((row.Nulls & proven) != 0 || audit is not null && !audit[ordinal].Matches(row)) return false;
             if (new FileProof(row.Name, row.Path, row.Size, row.Role, row.IsPrimary, row.Note) != expected[ordinal])
                 return false;
         }
@@ -143,9 +149,14 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var ids = SqlServerAttachments.ApplyRegistration(conn, tx, contractId, files, signed, folder);
-        if (ids.Length != expected.Length || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
+        var audit = new SqlServerAttachments.RegistrationAudit[expected.Length];
+        var ordinal = 0;
+        var ids = SqlServerAttachments.ApplyRegistration(conn, tx, contractId, files, signed, folder,
+            stamp => audit[ordinal++] = stamp);
+        if (ids.Length != expected.Length || ordinal != ids.Length ||
+            ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
             throw new InvalidDataException("Неверные ID зарегистрированных вложений.");
+        provisionalAudit = audit;
         var change = intent.Changes.Single();
         return new(intent, [new(change.Target, SqlWriteValue.From(null),
             SqlWriteValue.From(SqlActSignatureCommand.Digest(expected)))])
@@ -157,6 +168,9 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         var ids = SqlWriteGeneratedIds.Decode(receipt.GeneratedIdentity ??
             throw new InvalidDataException("Нет подтверждения ID зарегистрированных вложений."),
             Intent, FixtureNonce, expected.Length);
+        var audit = provisionalAudit;
+        if (audit is null || !audit.Select(stamp => stamp.Id).SequenceEqual(ids))
+            throw new InvalidDataException("Нет исходного аудита зарегистрированных вложений.");
         // Prove the provisional receipt after business DML and the journal INSERT.
         // Chunk only reads, not the transaction or user operation.
         const int rowsPerRead = 200;
@@ -172,7 +186,7 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
                 offsets.Add(ids[start + i], start + i);
                 cmd.Parameters.Add("@id" + i, SqlDbType.BigInt).Value = ids[start + i];
             }
-            cmd.CommandText = "SELECT id,name,path,size,role,is_primary,note FROM dbo.attachments WHERE contract_id=@c AND id IN (" +
+            cmd.CommandText = "SELECT id,name,path,size,role,is_primary,note,added_by,added_at FROM dbo.attachments WHERE contract_id=@c AND id IN (" +
                 string.Join(",", Enumerable.Range(0, count).Select(i => "@id" + i)) + ")";
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -181,6 +195,8 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
                     throw new InvalidDataException("Неожиданный ID вложения.");
                 actual[offset] = new(reader.GetString(1), reader.GetString(2), SqlInteger.ReadInt64(reader, 3),
                     reader.GetString(4), reader.GetBoolean(5), reader.GetString(6));
+                if (SqlServerAttachments.ReadRegistrationAudit(reader, 7, 8) != audit[offset])
+                    throw new InvalidDataException("SQL не подтвердил точного автора или дату вложения.");
             }
             if (offsets.Count != 0 || reader.NextResult())
                 throw new InvalidDataException("Неполная регистрация вложений.");
@@ -201,5 +217,11 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         if (finalContext.Archived || finalContext.ObjectId != objectId ||
             !string.Equals(finalContext.Folder, objectFolder, StringComparison.Ordinal))
             throw new SqlWriteDependencyException("Карточка, владелец или папка вложений изменились после записи.");
+        // The confirmation still requires the transaction's own ACK. Keep
+        // these exact fields for the same command even if that ACK is lost.
+        if (Interlocked.CompareExchange(ref verifiedAudit, audit, null) is { } earlier &&
+            !earlier.SequenceEqual(audit))
+            throw new InvalidDataException("Аудит этой операции вложений уже закреплён.");
+        provisionalAudit = null;
     }
 }

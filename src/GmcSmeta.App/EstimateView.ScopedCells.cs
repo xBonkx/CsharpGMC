@@ -12,6 +12,14 @@ public partial class EstimateView
         IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> Numbers,
         IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> AdditionalText)
     {
+        internal bool MatchesEstimateTextReceipt(SqlSchema32NoteCommand text, SqlWriteReceipt receipt)
+        {
+            var target = text.Intent.Changes[0].Target;
+            var current = target.Field == "note" ? Notes.GetValueOrDefault(target.Id) :
+                AdditionalText.GetValueOrDefault((target.Id, target.Field));
+            return current is not null && text.MatchesEstimateTextReadback(receipt, current);
+        }
+
         internal bool Matches(SqlWriteAppliedChange change)
         {
             var target = change.Target;

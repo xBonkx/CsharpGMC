@@ -5,6 +5,82 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlScopedPurchasePriceTests
 {
+    [Theory]
+    [InlineData("null-with-formula")]
+    [InlineData("native-float")]
+    [InlineData("all-no-op")]
+    public void FilteredSummarySameSaleOwnsNativePriceAndFormulaButNotHiddenTargets(string form)
+    {
+        var epoch=Guid.NewGuid();
+        var native=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
+            .GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
+            .GetField($"<{property}>k__BackingField",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(native,value);
+        Set(nameof(native.Schema32Fixture),true);
+        Set(nameof(native.ProtocolEpoch),epoch);
+        Set(nameof(native.ContractId),12L);
+        Set(nameof(native.ObjectId),13L);
+        Set(nameof(native.SystemId),14L);
+        Set(nameof(native.PositionId),15L);
+        Set(nameof(native.Field),"note");
+        Set(nameof(native.Name),SqlWriteValue.From("Фланец"));
+        Set(nameof(native.Unit),SqlWriteValue.From("шт"));
+        Set(nameof(native.CatalogId),SqlWriteValue.From(null));
+        Set(nameof(native.Form),SqlWriteValue.From(""));
+        var value=SqlWriteValue.From(form switch { "null-with-formula" => (double?)null,
+            "native-float" => Math.BitIncrement(100d), _ => 44.25d });
+        var formula=SqlFormulaKeyEvidence.Read(SqlWriteValue.From(form=="all-no-op" ?
+            "{\"qty\":\"=3*4\"}" : "{\"qty\":\"=3*4\",\"price\":\"=50*2\"}"),"price");
+        var cell=new SqlScopedNumericCell(native,SqlPositionNumericField.SalePrice,value,formula);
+        var full=SqlCostGroupOriginal.FromOwnedSummary([cell],SqlCostGroupMode.Same,name:"ФЛАНЕЦ",unit:"шт",fullGroupIds:[16,15]);
+        var differentHidden=SqlCostGroupOriginal.FromOwnedSummary([cell],SqlCostGroupMode.Same,name:"ФЛАНЕЦ",unit:"шт",fullGroupIds:[15,19]);
+        Assert.NotEqual(full.Evidence,differentHidden.Evidence);
+        var nonce=Guid.NewGuid().ToString("N");
+        var session=Guid.NewGuid();
+        var inputs=new Dictionary<long,string>{{15,"44.25"}};
+        var command=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,[cell],Guid.NewGuid(),session,
+            inputs,Guid.NewGuid(),full,requireInEstimate:true);
+        Assert.True(command.RequiresOwnedSummarySameSaleJournalProof);
+        Assert.False(command.IsOwnedSummarySupplierWorkCost || command.RequiresOwnedMaterialsJournalProof);
+        Assert.False(SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,"44.25",
+            requireInEstimate:true).RequiresOwnedSummarySameSaleJournalProof);
+        Assert.False(SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,[cell],Guid.NewGuid(),session,inputs,Guid.NewGuid(),
+            SqlCostGroupOriginal.FromOwnedSummary([cell],SqlCostGroupMode.System,systemId:14,fullGroupIds:[15,16]),
+            requireInEstimate:true).RequiresOwnedSummarySameSaleJournalProof);
+        Assert.Equal(15L,Assert.Single(command.PositionIds));
+        Assert.Contains(full.Evidence,command.Intent.Expectations);
+        Assert.All(command.Intent.Changes,change=>Assert.Equal(15L,change.Target.Id));
+        Assert.Equal(value,command.Intent.Changes.Single(c=>c.Target.Field=="price").Expected);
+        Assert.Equal(44.25d,command.Intent.Changes.Single(c=>c.Target.Field=="price").Desired.Value);
+        Assert.Equal(formula,command.Intent.Changes.Single(c=>c.Target.Field=="formula_price").Expected);
+        Assert.Throws<InvalidOperationException>(()=>command.Apply(null!,null!,command.Intent));
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand write)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(write.Intent,write.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var confirmed=Confirm(command);
+        var readback=new Dictionary<(long Id,string Field),SqlScopedNumericCell>
+        {
+            [(15,"price")]=new(native,SqlPositionNumericField.SalePrice,SqlWriteValue.From(44.25d),SqlWriteValue.From(null)),
+            [(15,"qty")]=new(native,SqlPositionNumericField.Quantity,SqlWriteValue.From(7d),SqlWriteValue.From(null))
+        };
+        Assert.True(command.MatchesOwnedReadback(confirmed.Receipt!,readback));
+        readback[(15,"price")]=new(native,SqlPositionNumericField.SalePrice,SqlWriteValue.From(Math.BitIncrement(44.25d)),SqlWriteValue.From(null));
+        Assert.False(command.MatchesOwnedReadback(confirmed.Receipt!,readback));
+        if(form=="all-no-op")
+        {
+            Assert.All(command.Intent.Changes,change=>Assert.Equal(change.Expected,change.Desired));
+            return;
+        }
+        var undo=command.CreateInverse(session,confirmed,Guid.NewGuid());
+        var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
+        Assert.True(undo.RequiresOwnedSummarySameSaleJournalProof && redo.RequiresOwnedSummarySameSaleJournalProof);
+        Assert.Contains(full.Evidence,undo.Intent.Expectations);
+        Assert.All(undo.Intent.Changes,change=>Assert.Equal(15L,change.Target.Id));
+        Assert.Equal(value,undo.Intent.Changes.Single(c=>c.Target.Field=="price").Desired);
+        Assert.Equal(formula,undo.Intent.Changes.Single(c=>c.Target.Field=="formula_price").Desired);
+        Assert.Equal(command.Intent.Changes.ToArray(),redo.Intent.Changes.ToArray());
+    }
+
     [Fact]
     public void SupplierWorkSellWithInvoiceFactUsesNativeMembersInEveryPhaseWithoutWideningWorkCost()
     {

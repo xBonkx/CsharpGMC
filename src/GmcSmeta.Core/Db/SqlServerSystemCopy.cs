@@ -112,19 +112,17 @@ public static class SqlServerSystemCopy
         var subsection = same && srcParent is not null;
         var existing = ReadSectionOrder(conn, tx, targetContractId);
         var children = srcParent is null ? SubsectionsOf(conn, tx, sourceSystemId, sourceContractId) : new();
-        var mappedPositions = same ? null : new Dictionary<long, long>();
-        if (mappedPositions is not null) SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
-        var newId = InsertSystem(conn, tx, targetContractId, subsection ? srcParent : null,
-            newName, 0, srcSmr);
-        if (mappedPositions is null) CopyPositions(conn, tx, sourceSystemId, newId);
-        else SqlPositionCopy.CopyCrossDocumentSection(conn, tx, sourceSystemId, newId, srcParent, null, mappedPositions);
+        var mappedPositions = new Dictionary<long, long>();
+        SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
+        var targetParent = subsection ? srcParent : null;
+        var newId = InsertSystem(conn, tx, targetContractId, targetParent, newName, 0, srcSmr);
+        SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId, srcParent, targetParent, mappedPositions);
         var newChildren = new List<long>();
         foreach (var (subId, _, subName, subSmr, _) in children)
         {
             var subCopy = InsertSystem(conn, tx, targetContractId, newId, subName, 0, subSmr);
             newChildren.Add(subCopy);
-            if (mappedPositions is null) CopyPositions(conn, tx, subId, subCopy);
-            else SqlPositionCopy.CopyCrossDocumentSection(conn, tx, subId, subCopy, sourceSystemId, newId, mappedPositions);
+            SqlPositionCopy.CopyMappedSection(conn, tx, subId, subCopy, sourceSystemId, newId, mappedPositions);
         }
         var order = SystemCopySource.InsertCopyOrder(existing, same ? sourceSystemId : null,
             newId, newChildren, subsection);
@@ -146,12 +144,16 @@ public static class SqlServerSystemCopy
             ? new SqlServerDatabase.SaveResult(true, null, updated)
             : SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)targetContractId,
                 expectedRevision, rev, updated, targetBefore);
-        IReadOnlyDictionary<long, long>? positionMap = null;
-        if (mappedPositions is not null)
+        // A legacy document receipt can describe state changed by a late trigger.
+        // Confirm only our physical map before committing or returning that receipt.
+        try { SqlPositionCopy.VerifySectionMap(conn, tx, sourceContractId, targetContractId, objectId, mappedPositions.Count); }
+        catch (SqlException ex) when (same && ex.Number == 51007)
         {
-            SqlPositionCopy.VerifyCrossDocumentMap(conn, tx, sourceContractId, targetContractId, objectId, mappedPositions.Count);
-            positionMap = new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(mappedPositions);
+            // This read-only proof raised a known conflict before COMMIT, not a lost save reply.
+            if (tx.Connection is not null) tx.Rollback();
+            return Fail("Скопированные строки или подразделы изменились при сохранении.");
         }
+        var positionMap = same ? null : new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(mappedPositions);
         tx.Commit();
         return new(receipt, newId) { PositionMap = positionMap };
     }
@@ -226,8 +228,4 @@ public static class SqlServerSystemCopy
         insert.Parameters.AddWithValue("@smr", smrAmount is null ? DBNull.Value : (object)(double)smrAmount.Value);
         return SqlInteger.RequireInt64(insert.ExecuteScalar());
     }
-
-    /// <summary>Shared exact physical copier; the caller owns the source/target scope.</summary>
-    private static void CopyPositions(SqlConnection conn, SqlTransaction tx, long srcSystemId, long dstSystemId) =>
-        SqlPositionCopy.Copy(conn, tx, srcSystemId, dstSystemId);
 }

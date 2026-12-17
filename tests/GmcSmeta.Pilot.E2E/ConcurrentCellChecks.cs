@@ -276,6 +276,66 @@ internal static class ConcurrentCellChecks
                     "F61 refused copies leave target unchanged");
             }
 
+            // Same-document root and subsection copies retain the legacy receipt, but must
+            // reject an audit trigger that changes their exact new physical graph.
+            {
+                var copyDoc = Create("S1 same-document copy proof");
+                var original = SqlServerDatabase.AddSection(cs, copyDoc, "Source", false, null, Rev()).SystemId!.Value;
+                var subsection = SqlServerDatabase.AddSection(cs, copyDoc, "Source subsection", true, original, Rev()).SystemId!.Value;
+                Execute($"INSERT dbo.positions(system_id,name,formulas,[order]) VALUES({subsection},N'Original root',N'{{}} ',1)");
+                var originalPosition = Scalar($"SELECT id FROM dbo.positions WHERE system_id={subsection}");
+                Execute($"INSERT dbo.positions(system_id,parent_id,name,formulas,[order]) VALUES({subsection},{originalPosition},N'Original child',N'',2)");
+                foreach (var (sourceSection, name, copyingRoot) in new[]
+                {
+                    (original, "Complete root copy", true), (subsection, "Just a subsection", false)
+                })
+                {
+                    var copy = SqlServerSystemCopy.CopySystemTo(cs, copyDoc, sourceSection, copyDoc, name, Rev(), Baseline(copyDoc));
+                    Require(copy.Save.Saved && copy.SystemId.HasValue && copy.PositionMap is null &&
+                        copy.Save.CellBefore is not null && copy.Save.CellAfter is not null, "S1 same-document copy retains native ID and legacy undo image");
+                    var generated = copy.SystemId!.Value;
+                    var targetSubsection = copyingRoot
+                        ? Scalar($"SELECT id FROM dbo.systems WHERE parent_id={generated}") : generated;
+                    Require(Scalar($"SELECT parent_id FROM dbo.systems WHERE id={targetSubsection}") ==
+                        (copyingRoot ? generated : original), "S1 nested copy has exact expected parent section");
+                    Require(Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.positions root ON root.id=p.parent_id WHERE p.system_id={targetSubsection} AND root.system_id={targetSubsection} AND root.id<>{originalPosition} AND DATALENGTH(p.formulas)=0 AND DATALENGTH(root.formulas)=DATALENGTH(N'{{}} ') AND CONVERT(varbinary(max),root.formulas)=CONVERT(varbinary(max),N'{{}} ')") == 1,
+                        "S1 same-document child follows new root and formula bytes/empty survive");
+                }
+
+                var priorRevision = Rev();
+                var priorBaseline = Baseline(copyDoc);
+                var auditCount = Scalar($"SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id={copyDoc}");
+                var systemCount = Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id={copyDoc}");
+                var positionCount = Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={copyDoc}");
+                foreach (var mutation in new[] { "parent_id=" + originalPosition, "formulas=N' '" })
+                {
+                    Execute($"""
+                        CREATE TRIGGER dbo.qa_f61_same_copy_map ON dbo.change_log AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            UPDATE p SET {mutation}
+                            FROM dbo.positions p JOIN inserted a ON a.entity_id=p.system_id
+                            WHERE a.contract_id={copyDoc} AND a.entity=N'system' AND a.action=N'copy'
+                              AND p.name=N'Original child';
+                        END
+                        """);
+                    try
+                    {
+                        var rejected = SqlServerSystemCopy.CopySystemTo(cs, copyDoc, subsection, copyDoc,
+                            "Corrupted copy", priorRevision, priorBaseline);
+                        Require(!rejected.Save.Saved && rejected.Save.Error == "Скопированные строки или подразделы изменились при сохранении." &&
+                            rejected.SystemId is null && rejected.PositionMap is null && rejected.Save.CellBefore is null &&
+                            rejected.Save.CellAfter is null && rejected.Save.Revision == priorRevision && Rev() == priorRevision &&
+                            Scalar($"SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id={copyDoc}") == auditCount &&
+                            Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id={copyDoc}") == systemCount &&
+                            Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={copyDoc}") == positionCount &&
+                            Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id={subsection} AND parent_id={originalPosition} AND DATALENGTH(formulas)=0") == 1,
+                            "S1 same-document copy rolls back tampered child parent or formula, audit and revision");
+                    }
+                    finally { Execute("DROP TRIGGER dbo.qa_f61_same_copy_map"); }
+                }
+            }
+
             // Exercise the new bounded copy across root and component batches.
             {
                 var bulkDoc = Create("S1 bulk copy");

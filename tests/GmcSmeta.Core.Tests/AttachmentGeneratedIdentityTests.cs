@@ -161,4 +161,52 @@ public sealed class AttachmentGeneratedIdentityTests
         Assert.Same(old, SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId, intent, new(SqlWriteExecutionState.ConfirmedApplied, old)));
         Assert.Throws<InvalidOperationException>(() => SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId, intent, new(SqlWriteExecutionState.Unconfirmed)));
     }
+
+    [Theory]
+    [InlineData("author")]
+    [InlineData("timestamp")]
+    [InlineData("null-author")]
+    [InlineData("null-timestamp")]
+    public void RegistrationReadbackDoesNotCertifyChangedNativeAuditMetadata(string change)
+    {
+        SqlServerAttachments.Entry exact = new(7, "a.pdf", "a-path", 10, "Operator ",
+            new DateTime(2026, 12, 17).AddTicks(1234567), "", "", false);
+        var altered = change switch
+        {
+            "author" => exact with { AddedBy = "Operator" },
+            "timestamp" => exact with { AddedAt = exact.AddedAt.AddTicks(1) },
+            "null-author" => exact with { AddedBy = "", Nulls = SqlServerAttachments.NullMetadata.AddedBy },
+            _ => exact with { AddedAt = default, Nulls = SqlServerAttachments.NullMetadata.AddedAt }
+        };
+        SqlAttachmentRegisterCommand.FileProof[] expected = [new(exact.Name, exact.Path, exact.Size, "", false, "")];
+        SqlServerAttachments.RegistrationAudit[] audit = [new(exact.Id, exact.AddedBy, exact.AddedAt)];
+        Assert.True(SqlAttachmentRegisterCommand.RowsMatchGeneratedIds([exact], [7], expected, audit));
+        Assert.False(SqlAttachmentRegisterCommand.RowsMatchGeneratedIds([altered], [7], expected, audit));
+        Assert.False(SqlAttachmentRegisterCommand.RowsMatchGeneratedIds([exact with { Id = 9 }], [9], expected, audit));
+    }
+
+    [Fact]
+    public void RegistrationOutputRequiresExactlyOneNativeAuditAndUsesItsFullTimestamp()
+    {
+        using var rows = new System.Data.DataTable();
+        rows.Columns.Add("id", typeof(long));
+        rows.Columns.Add("added_by", typeof(string));
+        rows.Columns.Add("added_at", typeof(DateTime)).DateTimeMode = System.Data.DataSetDateTime.Unspecified;
+        var timestamp = new DateTime(2026, 12, 17).AddTicks(1234567);
+        rows.Rows.Add(7L, "оператор ", timestamp);
+        SqlServerAttachments.RegistrationAudit Read()
+        {
+            using var reader = rows.CreateDataReader();
+            return SqlServerAttachments.ReadRegistrationOutput(reader);
+        }
+        Assert.Equal(new SqlServerAttachments.RegistrationAudit(7, "оператор ", timestamp), Read());
+        rows.Rows.Add(9L, "оператор ", timestamp);
+        Assert.Throws<InvalidDataException>(() => Read());
+        rows.Rows.RemoveAt(1);
+        rows.Rows[0]["added_by"] = DBNull.Value;
+        Assert.Throws<InvalidDataException>(() => Read());
+        rows.Rows[0]["added_by"] = "";
+        rows.Rows[0]["added_at"] = DBNull.Value;
+        Assert.Throws<InvalidDataException>(() => Read());
+    }
 }

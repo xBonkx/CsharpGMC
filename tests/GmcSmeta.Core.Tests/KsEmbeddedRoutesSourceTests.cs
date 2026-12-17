@@ -480,8 +480,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         var selection = Source("AllContractActsWindow.Selection.cs");
         var tree = Source("AllContractActsWindow.xaml.cs");
-        Assert.Contains("_pendingGroupSelection = _allActs?.CaptureGroupSelection(report);", host);
-        Assert.Contains("CloseEditorGroupReport(refresh: false);", host);
+        Assert.Contains("overview.CaptureGroupSelection(report) is { } selection", host);
+        Assert.Contains("CloseEditorGroupReport(visit, refresh: false);", host);
         Assert.Contains("!_pendingGroupSnapshotReady", host);
         Assert.Contains("!EmbeddedEditor.CanNavigateWorkspace", host);
         Assert.Contains("overview.OverviewReadCompleted +=", workspace);

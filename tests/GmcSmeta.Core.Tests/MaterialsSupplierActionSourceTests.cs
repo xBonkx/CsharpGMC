@@ -1,3 +1,6 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class MaterialsSupplierActionSourceTests
@@ -132,6 +135,9 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("sourceGroup.Any(row => !Equals(basis.Originals[row.Id].Value.Value, from.Id))", owned);
         Assert.Contains("affected.TryGetValue(MaterialsMerge.IdentityKey(p.Name, p.Unit)", owned);
         Assert.Contains("suppliers.Contains(p.Supplier)", owned);
+        Assert.Contains("if (!basis.Locked && !targets.Contains(p.Id) && p.NativeProcurementId is null", owned);
+        Assert.Contains("basis.Absent.TryGetValue(p.Id, out var absent)", owned);
+        Assert.Contains("absentPeers.Add(absent);", owned);
         var core = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlCostGroupOriginal.cs"));
         Assert.Contains("!Includes(row.Name, row.Unit, row.Supplier)", core);
         Assert.Contains("!Includes(name, unit, supplier)", core);
@@ -363,6 +369,115 @@ public sealed class MaterialsSupplierActionSourceTests
         transition.Reverse().RequireMembers(undoBefore, after: false);
         using var undoAfter = old.CreateDataReader();
         transition.Reverse().RequireMembers(undoAfter, after: true);
+    }
+
+    [Fact]
+    public void AssignFromUnassignedGroupKeepsTheUntargetedMissingProcurementInTheExactCohort()
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var choice = new SqlSupplierChoice(32, "B", epoch);
+        var selected = Root(1, 21, null, null);
+        var destination = Root(3, 23, 32, "B");
+        var absent = new SqlMaterialSupplierAbsence(5, 2, epoch, 10, 6, null, "Material", "ea",
+            false, null, null);
+        var absentById = new Dictionary<long, SqlMaterialSupplierAbsence> { [2] = absent };
+        var targets = new HashSet<long> { 1 };
+        var transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(
+            [selected, destination], targets, choice, [absent]);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.SupplierTransition.CreateMultiple(
+            [selected, destination], new HashSet<long> { 1, 2 }, choice, [absent]));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.SupplierTransition.CreateMultiple(
+            [selected, destination], targets, choice, [absent with { ObjectId = 9 }]));
+
+        var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(Guid.NewGuid().ToString("N"),
+            [selected], Guid.NewGuid(), session, choice, Guid.NewGuid(), [], transition);
+        var expectedScope = new SqlWriteScopeKey(SqlWriteEntity.Contract, 5, SqlWriteScopeRole.Membership);
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,
+            lockRequest => lockRequest.Key == expectedScope && lockRequest.Mode == SqlWriteLockMode.Exclusive);
+        Assert.All(command.Intent.Changes, change =>
+        {
+            Assert.Equal(21L, change.Target.Id);
+            if (change.Target.Field == "source") Assert.Equal(change.Expected, change.Desired);
+        });
+        var receipt = Confirm(command);
+        var inverse = command.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.All(inverse.Intent.Changes, change => Assert.Equal(21L, change.Target.Id));
+        Assert.Null(Assert.Single(inverse.Intent.Changes, change => change.Target.Field == "supplier_id").Desired.Value);
+        var reverse = inverse.MaterialSupplierTransition!;
+        Assert.NotEqual(transition.Evidence.Expected, reverse.Evidence.Expected);
+        using var nativeBefore = MembershipRows(null);
+        using var nativeAfter = MembershipRows(32);
+        using (var preimage = nativeBefore.CreateDataReader()) transition.RequireMembers(preimage, after: false);
+        using (var terminal = nativeAfter.CreateDataReader()) transition.RequireMembers(terminal, after: true);
+        using (var inversePreimage = nativeAfter.CreateDataReader()) reverse.RequireMembers(inversePreimage, after: false);
+        using (var inverseTerminal = nativeBefore.CreateDataReader()) reverse.RequireMembers(inverseTerminal, after: true);
+        using var replaced = MembershipRows(32, peerProcurement: 22);
+        using (var readsAsSameDisplay = replaced.CreateDataReader())
+            Assert.Throws<SqlWriteDependencyException>(() => transition.RequireMembers(readsAsSameDisplay, after: true));
+        using (var foreignHistory = replaced.CreateDataReader())
+            Assert.Throws<SqlCostGroupOriginal.SupplierTransition.BeforeInverseMembershipChangedException>(
+                () => reverse.RequireMembers(foreignHistory, after: false));
+
+        var assigned = selected.WithConfirmed(SqlWriteValue.From(choice.Id), selected.Companion, choice.Name);
+        var published = ToData(assigned, destination);
+        Assert.True(command.MatchesMaterialSupplierPublication(published, ById(assigned, destination), absentById,
+            epoch, receipt, CancellationToken.None));
+        Assert.True(inverse.MatchesMaterialSupplierPublication(ToData(selected, destination), ById(selected, destination),
+            absentById, epoch, Confirm(inverse), CancellationToken.None));
+        // A peer can acquire a physical row while displaying the same blank supplier.
+        var lateInsert = Root(2, 22, null, null);
+        Assert.False(command.MatchesMaterialSupplierPublication(ToData(assigned, destination, lateInsert),
+            ById(assigned, lateInsert, destination), absentById, epoch, receipt, CancellationToken.None));
+        var replacedDestination = Root(3, 99, 32, "B");
+        Assert.False(command.MatchesMaterialSupplierPublication(ToData(assigned, replacedDestination),
+            ById(assigned, replacedDestination), absentById, epoch, receipt, CancellationToken.None));
+
+        DataTable MembershipRows(long? supplier, long? peerProcurement = null)
+        {
+            var data = new DataTable();
+            foreach (var type in new[] { typeof(long), typeof(long), typeof(long), typeof(string), typeof(string),
+                         typeof(long), typeof(string), typeof(Guid), typeof(long), typeof(bool) })
+                data.Columns.Add(null, type);
+            data.Rows.Add(1L, 10L, 21L, "Material", "ea", supplier, supplier.HasValue ? "B" : null, epoch, 6L, false);
+            data.Rows.Add(2L, 10L, peerProcurement, "Material", "ea", null, null, epoch, 6L, false);
+            data.Rows.Add(3L, 10L, 23L, "Material", "ea", 32L, "B", epoch, 6L, false);
+            return data;
+        }
+
+        SqlProcurementFieldOriginal Root(long id, long procurement, long? supplier, string? name)
+        {
+            // Frozen native view shape, no provider and no real database.
+            var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
+                .GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+            void Set(string property, object value) => typeof(SqlNoteWriteBaseline)
+                .GetField($"<{property}>k__BackingField",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(identity, value);
+            Set("Field", "note");
+            Set("ProtocolEpoch", epoch);
+            Set("Schema32Fixture", true);
+            Set("ContractId", 5L);
+            Set("PositionId", id);
+            Set("SystemId", 10L);
+            Set("ObjectId", 6L);
+            Set("Name", SqlWriteValue.From("Material"));
+            Set("Unit", SqlWriteValue.From("ea"));
+            Set("CatalogId", SqlWriteValue.From(null));
+            Set("Form", SqlWriteValue.From("kp"));
+            return new(identity, procurement, SqlProcurementField.Supplier, SqlWriteValue.From(supplier),
+                SqlWriteValue.From("shop"), name, materialSupplier: true);
+        }
+        static SqlWriteReceipt Confirm(SqlProcurementFieldCommand cmd) => new(cmd.Intent,
+            cmd.Intent.Changes.Select(change => new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired)));
+        static IReadOnlyDictionary<long, SqlProcurementFieldOriginal> ById(params SqlProcurementFieldOriginal[] rows) =>
+            rows.ToDictionary(row => row.PositionId);
+        static CostMaterialsData ToData(SqlProcurementFieldOriginal picked, SqlProcurementFieldOriginal dest,
+            SqlProcurementFieldOriginal? alternate = null) =>
+            new([], [Material(1, picked), Material(2, alternate), Material(3, dest)], 0, null, false);
+        static CostMaterialsPosition Material(long id, SqlProcurementFieldOriginal? row) =>
+            new(id, 10, null, "Material", "ea", 1, 0, null, null, row?.SupplierName ?? "", "", "", false)
+            { NativeProcurementId = row?.ProcurementId };
     }
 
     [Fact]

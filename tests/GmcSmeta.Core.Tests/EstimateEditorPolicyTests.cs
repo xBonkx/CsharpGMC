@@ -65,6 +65,18 @@ public sealed class EstimateEditorPolicyTests
     }
 
     [Fact]
+    public void DirectEstimateTextUsesTheExactOwnerForBurstAndHistoryReadback()
+    {
+        var proof=Source("EstimateView.ScopedDiscount.cs");
+        var burst=proof[proof.IndexOf("private bool VerifyScopedFinancialReadback",StringComparison.Ordinal)..];
+        var clear=burst.IndexOf("_scopedCellReadbacks.Clear();",StringComparison.Ordinal);
+        Assert.Contains("burstCells.MatchesEstimateTextReceipt(burstText, cell.Receipt)",burst[..clear]);
+        Assert.Contains("loaded.Cells?.MatchesEstimateTextReceipt(text, pending.Receipt) == true",burst[clear..]);
+        Assert.Contains("loaded.MaterialNoteReadbackOperation == pending.Command.Intent.OperationId",burst);
+        Assert.Contains("cell.Receipt.Changes.All(burstCells.Matches)",burst);
+    }
+
+    [Fact]
     public void ScopedGridCellsUseExistingQueueAndNeverFallThroughToLegacy()
     {
         var grid = Source("EstimateView.Cells.cs");

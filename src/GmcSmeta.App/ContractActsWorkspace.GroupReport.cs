@@ -4,8 +4,12 @@ namespace GmcSmeta.App;
 
 public partial class ContractActsWorkspace
 {
-    private AllContractActsWindow.GroupSelection? _pendingGroupSelection;
+    private sealed record PendingGroup(AllContractActsWindow Owner, AllContractActsWindow.GroupSelection Selection);
+    private PendingGroup? _pendingGroupSelection;
     private bool _pendingGroupSnapshotReady;
+    private long _groupPresentationVersion;
+    private KsGroupReportWindow? _publishedGroupReport;
+    private PendingGroup? _publishedSavedGroup;
 
     private void ClearPendingGroup()
     {
@@ -13,90 +17,153 @@ public partial class ContractActsWorkspace
         _pendingGroupSnapshotReady = false;
     }
 
+    private bool GroupVisitCurrent(long visit, AllContractActsWindow? overview) =>
+        visit == _groupPresentationVersion && ReferenceEquals(overview, _allActs) && _bound && IsLoaded && IsVisible &&
+        ActsPage.IsVisible && overview?.IsMutating != true;
+
     private void SyncVisibleDocumentSelection(AllContractActsWindow? overview)
     {
-        if (EditorGroupHost.Content is KsGroupReportWindow report)
+        if (EditorGroupHost.Content is KsGroupReportWindow report && ReferenceEquals(report, _publishedGroupReport))
             overview?.SyncGroupSelection(report.GroupKey);
-        else if (_pendingGroupSelection is { } pending)
-            overview?.SyncGroupSelection(pending.Key);
+        else if (_pendingGroupSelection is { } pending && ReferenceEquals(pending.Owner, overview))
+            overview?.SyncGroupSelection(pending.Selection.Key);
         else
             overview?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
     }
 
-    // Cancel hidden report/export work, but retain the identity of a saved group.
-    // Never replay an export or a draft preview on a tab return.
+    // Suspend only a previously installed saved group. A partial install,
+    // draft preview or old auto-export is never resumed after a tab visit.
     private void SuspendEditorGroupReport()
     {
-        if (EditorGroupHost.Content is not KsGroupReportWindow report) return;
-        _pendingGroupSelection = _allActs?.CaptureGroupSelection(report);
-        _pendingGroupSnapshotReady = false;
-        CloseEditorGroupReport(refresh: false);
-        SyncVisibleDocumentSelection(_allActs);
+        var overview = _allActs;
+        var visit = ++_groupPresentationVersion;
+        var report = EditorGroupHost?.Content as KsGroupReportWindow;
+        if (report is not null)
+        {
+            _pendingGroupSelection = ReferenceEquals(report, _publishedGroupReport) ? _publishedSavedGroup : null;
+            _pendingGroupSnapshotReady = false;
+        }
+        CloseEditorGroupReport(visit, refresh: false);
+        if (report is not null && visit == _groupPresentationVersion && ReferenceEquals(overview, _allActs))
+            SyncVisibleDocumentSelection(overview);
     }
 
     private void AbandonPendingGroup()
     {
+        var overview = _allActs;
+        var visit = _groupPresentationVersion;
         ClearPendingGroup();
-        _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
-        if (IsLoaded && IsVisible && ActsPage.IsVisible)
+        if (!GroupVisitCurrent(visit, overview) || EditorGroupHost.Content is not null) return;
+        overview?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+        if (GroupVisitCurrent(visit, overview) && EditorGroupHost.Content is null)
             EmbeddedEditor.RefreshOnTabReturn();
     }
 
     private void TryRestorePendingGroup()
     {
-        if (!_pendingGroupSnapshotReady || _pendingGroupSelection is not { } pending ||
-            _allActs is not { IsBusy: false } overview || !IsLoaded || !IsVisible ||
-            !ActsPage.IsVisible || !EmbeddedEditor.CanNavigateWorkspace) return;
+        var visit = _groupPresentationVersion;
+        if (!_pendingGroupSnapshotReady || _pendingGroupSelection is not { Owner: { IsBusy: false } overview } pending ||
+            !GroupVisitCurrent(visit, overview) || !EmbeddedEditor.CanNavigateWorkspace) return;
         ClearPendingGroup();
-        if (!overview.TryRestoreGroup(pending) || EditorGroupHost.Content is null)
+        if (!overview.TryRestoreGroup(pending.Selection) && GroupVisitCurrent(visit, overview))
             AbandonPendingGroup();
     }
 
     // This is the existing group report control, not a second calculation or
-    // export path. The workspace owns its lifetime while it is displayed.
-    private void ShowEditorGroupReport(KsGroupReportWindow report)
+    // export path. Commit, WPF bindings, and selection may reenter navigation.
+    private bool ShowEditorGroupReport(KsGroupReportWindow report)
     {
-        if (!_bound || !IsLoaded || !IsVisible || _allActs?.IsMutating == true ||
-            ActsPage.Visibility != Visibility.Visible || !EmbeddedEditor.TryCommitWorkspaceNavigation())
-        {
-            report.Dispose();
-            SyncVisibleDocumentSelection(_allActs);
-            return;
-        }
+        var overview = _allActs;
+        var visit = _groupPresentationVersion;
+        var nonce = _ownedKs2Nonce;
+        bool CanAttach() => GroupVisitCurrent(visit, overview) && nonce == _ownedKs2Nonce &&
+            (nonce is not null) == report.IsScopedReadOnly &&
+            report.IsEmbeddedSourceCurrent(nonce is null ? null : _ownedKs2LaunchCursor);
+        bool StillInstalled() => CanAttach() && ReferenceEquals(EditorGroupHost.Content, report);
+        bool IsPublished() => GroupVisitCurrent(visit, overview) && ReferenceEquals(EditorGroupHost.Content, report) &&
+            ReferenceEquals(_publishedGroupReport, report);
 
-        ClearPendingGroup();
-        CloseEditorGroupReport(refresh: false);
-        report.ActRequested += (_, act) =>
+        var published = false;
+        try
         {
-            if (ReferenceEquals(EditorGroupHost.Content, report) && _allActs is { } overview &&
-                !overview.TryOpenReportAct(report, act))
-                overview.RequestRefresh();
-        };
-        report.GroupActionsRequested += (_, anchor) =>
+            if (!CanAttach() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || !CanAttach()) return false;
+            visit = ++_groupPresentationVersion;
+            ClearPendingGroup();
+            CloseEditorGroupReport(visit, refresh: false);
+            if (!CanAttach() || EditorGroupHost.Content is not null) return false;
+            report.ActRequested += (_, act) =>
+            {
+                if (IsPublished() && overview is not null && !overview.TryOpenReportAct(report, act) && IsPublished())
+                    overview.RequestRefresh();
+            };
+            report.GroupActionsRequested += (_, anchor) =>
+            {
+                if (IsPublished() && overview is not null && !overview.TryOpenReportActions(report, anchor) && IsPublished())
+                    overview.RequestRefresh();
+            };
+            EditorGroupHost.Content = report;
+            if (!StillInstalled()) return false;
+            EmbeddedEditor.Visibility = Visibility.Collapsed;
+            if (!StillInstalled()) return false;
+            EditorGroupHost.Visibility = Visibility.Visible;
+            if (!StillInstalled()) return false;
+            overview?.SyncGroupSelection(report.GroupKey);
+            if (!StillInstalled()) return false;
+            ApplyModeBarLayout();
+            if (!StillInstalled()) return false;
+            _publishedSavedGroup = nonce is null && overview is not null && overview.CaptureGroupSelection(report) is { } selection
+                ? new PendingGroup(overview, selection) : null;
+            _publishedGroupReport = report;
+            report.IsEmbeddedInstalled = true;
+            published = true;
+            return true;
+        }
+        finally
         {
-            if (ReferenceEquals(EditorGroupHost.Content, report) && _allActs is { } overview &&
-                !overview.TryOpenReportActions(report, anchor))
-                overview.RequestRefresh();
-        };
-        EmbeddedEditor.Visibility = Visibility.Collapsed;
-        EditorGroupHost.Content = report;
-        EditorGroupHost.Visibility = Visibility.Visible;
-        _allActs?.SyncGroupSelection(report.GroupKey);
-        ApplyModeBarLayout();
+            if (!published)
+            {
+                if (visit == _groupPresentationVersion && ReferenceEquals(EditorGroupHost.Content, report))
+                    CloseEditorGroupReport(visit, refresh: true);
+                else
+                {
+                    report.Dispose();
+                    if (GroupVisitCurrent(visit, overview)) SyncVisibleDocumentSelection(overview);
+                }
+            }
+        }
     }
 
-    private void CloseEditorGroupReport(bool refresh)
+    private void CloseEditorGroupReport(bool refresh) => CloseEditorGroupReport(++_groupPresentationVersion, refresh);
+
+    private void CloseEditorGroupReport(long visit, bool refresh)
     {
-        if (EditorGroupHost?.Content is not KsGroupReportWindow report) return;
-        report.Dispose();
-        EditorGroupHost.Content = null;
-        EditorGroupHost.Visibility = Visibility.Collapsed;
-        EmbeddedEditor.Visibility = Visibility.Visible;
-        ApplyModeBarLayout();
-        if (refresh && IsLoaded && IsVisible && ActsPage.Visibility == Visibility.Visible)
+        if (EditorGroupHost is null || EmbeddedEditor is null) return;
+        var overview = _allActs;
+        if (EditorGroupHost.Content is KsGroupReportWindow report)
         {
-            _allActs?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
-            EmbeddedEditor.RefreshOnTabReturn();
+            if (ReferenceEquals(report, _publishedGroupReport))
+            {
+                _publishedGroupReport = null;
+                _publishedSavedGroup = null;
+            }
+            report.Dispose();
+            if (visit != _groupPresentationVersion || !ReferenceEquals(EditorGroupHost.Content, report)) return;
+            EditorGroupHost.Content = null;
+        }
+        else if (EditorGroupHost.Visibility == Visibility.Collapsed && EmbeddedEditor.Visibility == Visibility.Visible)
+            return;
+
+        bool OwnsEmptyHost() => visit == _groupPresentationVersion && EditorGroupHost.Content is null;
+        if (!OwnsEmptyHost()) return;
+        EditorGroupHost.Visibility = Visibility.Collapsed;
+        if (!OwnsEmptyHost()) return;
+        EmbeddedEditor.Visibility = Visibility.Visible;
+        if (!OwnsEmptyHost()) return;
+        ApplyModeBarLayout();
+        if (refresh && OwnsEmptyHost() && GroupVisitCurrent(visit, overview))
+        {
+            overview?.SyncEditorSelection(EmbeddedEditor.SelectedActId);
+            if (OwnsEmptyHost() && GroupVisitCurrent(visit, overview)) EmbeddedEditor.RefreshOnTabReturn();
         }
     }
 }

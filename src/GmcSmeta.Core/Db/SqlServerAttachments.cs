@@ -405,9 +405,35 @@ public static class SqlServerAttachments
             throw new ArgumentException("Некорректные вложения.");
     }
 
+    internal readonly record struct RegistrationAudit(long Id, string AddedBy, DateTime AddedAt)
+    {
+        internal bool Matches(Entry row) => row.Id == Id && row.AddedBy == AddedBy && row.AddedAt == AddedAt &&
+            (row.Nulls & (NullMetadata.AddedBy | NullMetadata.AddedAt)) == 0;
+    }
+
+    internal static RegistrationAudit ReadRegistrationAudit(DbDataReader reader, int author, int timestamp)
+    {
+        if (reader.IsDBNull(author) || reader.IsDBNull(timestamp))
+            throw new InvalidDataException("Нет нативного автора или даты регистрации вложения.");
+        return new(SqlInteger.ReadInt64(reader, 0), reader.GetString(author), reader.GetDateTime(timestamp));
+    }
+
+    internal static RegistrationAudit ReadRegistrationOutput(DbDataReader reader)
+    {
+        if (reader.FieldCount != 3 || reader.GetName(0) != "id" ||
+            reader.GetName(1) != "added_by" || reader.GetName(2) != "added_at")
+            throw new InvalidDataException("Неверная форма результата регистрации вложения.");
+        if (!reader.Read())
+            throw new DBConcurrencyException("Вложение не добавлено (возможно, путь уже зарегистрирован).");
+        var audit = ReadRegistrationAudit(reader, 1, 2);
+        if (audit.Id <= 0 || reader.Read() || reader.NextResult())
+            throw new InvalidDataException("Не подтверждён единственный ID регистрации вложения.");
+        return audit;
+    }
+
     // Shared business DML. The caller owns validation, admission, and the transaction.
     internal static long[] ApplyRegistration(SqlConnection conn, SqlTransaction tx, long contractId,
-        IReadOnlyList<NewFile> files, bool signed, string folder)
+        IReadOnlyList<NewFile> files, bool signed, string folder, Action<RegistrationAudit>? captureAudit = null)
     {
         var ids = new List<long>(files.Count);
         foreach (var file in files)
@@ -415,20 +441,36 @@ public static class SqlServerAttachments
             GmcSmeta.Core.Demo.DemoMode.ProfilePath(file.Path);
             if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(file.Path)), folder, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Папка объекта изменилась или файл находится вне тестового архива.");
+            // Capture the values actually emitted by the INSERT in this same
+            // batch. Re-reading the clock or username would not prove them.
             using var cmd = new SqlCommand(
-                "SET NOCOUNT ON; DECLARE @made TABLE(id bigint NOT NULL); " +
-                "INSERT dbo.attachments(contract_id,name,path,size,role,is_primary,note,added_by,added_at) OUTPUT INSERTED.id INTO @made " +
+                (captureAudit is null ? "SET NOCOUNT ON; DECLARE @made TABLE(id bigint NOT NULL); " :
+                    "SET NOCOUNT ON; DECLARE @made TABLE(id bigint NOT NULL,added_by nvarchar(64) NOT NULL,added_at datetime2(7) NOT NULL); ") +
+                "INSERT dbo.attachments(contract_id,name,path,size,role,is_primary,note,added_by,added_at) " +
+                (captureAudit is null ? "OUTPUT INSERTED.id INTO @made " :
+                    "OUTPUT INSERTED.id,INSERTED.added_by,INSERTED.added_at INTO @made ") +
                 "SELECT @c,@n,@p,@s,@role,0,N'',@u,SYSDATETIME() WHERE NOT EXISTS " +
-                "(SELECT 1 FROM dbo.attachments WITH(UPDLOCK,HOLDLOCK) WHERE contract_id=@c AND path=@p); SELECT id FROM @made;", conn, tx);
+                "(SELECT 1 FROM dbo.attachments WITH(UPDLOCK,HOLDLOCK) WHERE contract_id=@c AND path=@p); " +
+                (captureAudit is null ? "SELECT id FROM @made;" : "SELECT id,added_by,added_at FROM @made;"), conn, tx);
             cmd.Parameters.Add("@c", SqlDbType.BigInt).Value = contractId;
             cmd.Parameters.Add("@n", SqlDbType.NVarChar, 255).Value = file.Name;
             cmd.Parameters.Add("@p", SqlDbType.NVarChar, -1).Value = file.Path;
             cmd.Parameters.Add("@s", SqlDbType.BigInt).Value = file.Size;
             cmd.Parameters.Add("@role", SqlDbType.NVarChar, 32).Value = signed ? "signed_contract" : "";
             cmd.Parameters.Add("@u", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-            var inserted = cmd.ExecuteScalar();
-            if (inserted is null or DBNull) throw new DBConcurrencyException("Вложение не добавлено (возможно, путь уже зарегистрирован).");
-            ids.Add(SqlInteger.RequireInt64(inserted));
+            if (captureAudit is null)
+            {
+                var inserted = cmd.ExecuteScalar();
+                if (inserted is null or DBNull) throw new DBConcurrencyException("Вложение не добавлено (возможно, путь уже зарегистрирован).");
+                ids.Add(SqlInteger.RequireInt64(inserted));
+            }
+            else
+            {
+                using var reader = cmd.ExecuteReader();
+                var audit = ReadRegistrationOutput(reader);
+                ids.Add(audit.Id);
+                captureAudit(audit);
+            }
             Log(conn, tx, contractId, "attach", file.Name);
         }
         if (signed) EnsurePrimary(conn, tx, contractId, ids[0]);

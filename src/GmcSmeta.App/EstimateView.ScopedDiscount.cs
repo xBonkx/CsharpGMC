@@ -859,6 +859,8 @@ public partial class EstimateView
                 loaded.Cells is { } burstCells && _scopedCellReadbacks.Values.All(cell =>
                     cell.Adapter is SqlPurchasePriceKeyCommand burstNumber
                         ? burstNumber.MatchesOwnedReadback(cell.Receipt, burstCells.Numbers)
+                        : cell.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } burstText
+                        ? burstCells.MatchesEstimateTextReceipt(burstText, cell.Receipt)
                         : cell.Receipt.Changes.All(burstCells.Matches));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
@@ -877,6 +879,8 @@ public partial class EstimateView
         {
             if (pending.Command.Adapter is SqlSchema32NoteCommand { IsMaterialNote: true })
                 return loaded.MaterialNoteReadbackOperation == pending.Command.Intent.OperationId;
+            if (pending.Command.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } text)
+                return loaded.Cells?.MatchesEstimateTextReceipt(text, pending.Receipt) == true;
             if (pending.Command.Adapter is SqlSchema32NoteCommand)
                 return loaded.Cells?.Matches(change) == true;
             if (pending.Command.Adapter is SqlSectionCreateCommand)

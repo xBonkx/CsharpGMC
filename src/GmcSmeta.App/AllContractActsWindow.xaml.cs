@@ -548,7 +548,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     private bool OpenGroupKs3(string key, string? export = null, long? sourceDocumentId = null, long? memberActId = null)
     {
-        if (!CanUseTree || _scope is null || string.IsNullOrWhiteSpace(key) ||
+        if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(key) ||
             !_groups.Any(g => g.Key == key) || ReportRequested is not { } open) return false;
         KsGroupReportWindow? report = null;
         try
@@ -569,13 +569,19 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     sourceDocumentId??_contractId,key,member:member,liveCursor:CurrentReportFloor);
                 report.OpenOwnedReadOnlyAct = (requested, lines, printCursor) => TryOpenOwnedAct(requested, cursor, key, lines, printCursor);
             }
-            else report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, _scope.Revision,
-                memberActId: memberActId);
+            else
+            {
+                report = new KsGroupReportWindow(_connectionString, sourceDocumentId ?? _contractId, key, scope.Revision,
+                    memberActId: memberActId);
+                report.EmbeddedSourceCurrent = () => CanUseTree && ReferenceEquals(scope, _scope) && _selectedGroupKey == key;
+            }
             report.InitialExport = export;
             SetSelectedGroup(key);
             QueueTreeSelection();
             open(this, report);
-            return true;
+            // Legacy hosts mount inline. Event delivery alone did not prove that the
+            // exact report survived an edit, a rebind or a second selection.
+            return report.IsScopedReadOnly || report.IsEmbeddedInstalled;
         }
         catch (Exception ex)
         {

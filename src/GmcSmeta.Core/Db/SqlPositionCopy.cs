@@ -13,10 +13,6 @@ internal static class SqlPositionCopy
     private sealed record Source(long Id, long? Parent, bool Outside, long System, string Extra);
     internal const int BatchSize = 128;
 
-    internal static void Copy(SqlConnection connection, SqlTransaction transaction, long sourceSystem,
-        long targetSystem) => CopyCore(connection, transaction, sourceSystem,
-            new Dictionary<long, long> { [sourceSystem] = targetSystem }, wholeContract: false, null);
-
     internal static void CopyContract(SqlConnection connection, SqlTransaction transaction, long sourceContract,
         IReadOnlyDictionary<long, long> systems, Func<string, string> remapExtra) =>
         CopyCore(connection, transaction, sourceContract, systems, wholeContract: true, remapExtra);
@@ -36,12 +32,12 @@ internal static class SqlPositionCopy
 
     private sealed record CrossSection(long Target, long? SourceParent, long? TargetParent);
 
-    internal static void CopyCrossDocumentSection(SqlConnection conn, SqlTransaction tx,
+    internal static void CopyMappedSection(SqlConnection conn, SqlTransaction tx,
         long sourceSystem, long targetSystem, long? sourceParent, long? targetParent, Dictionary<long, long> map) =>
         CopyCore(conn, tx, sourceSystem, new Dictionary<long, long> { [sourceSystem] = targetSystem },
             wholeContract: false, null, new CrossSection(targetSystem, sourceParent, targetParent), map);
 
-    internal static void VerifyCrossDocumentMap(SqlConnection conn, SqlTransaction tx,
+    internal static void VerifySectionMap(SqlConnection conn, SqlTransaction tx,
         long sourceContract, long targetContract, long objectId, int expectedCount)
     {
         using var proof = new SqlCommand("""
@@ -55,7 +51,7 @@ internal static class SqlPositionCopy
                OR EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id IN (@source,@target) AND
             """ + "\n" + SqlServerWorkspace.KpArchiveExistsForContractSql + """
             )
-              THROW 51007,'Cross-document copy owners changed',1;
+              THROW 51007,'Section copy owners changed',1;
             IF NOT EXISTS(SELECT 1 FROM #cross_copy_sections)
                OR EXISTS(SELECT 1 FROM #cross_copy_sections k
                   LEFT JOIN dbo.systems s ON s.id=k.src
@@ -70,7 +66,7 @@ internal static class SqlPositionCopy
                OR EXISTS(SELECT 1 FROM #cross_copy_sections k
                   JOIN dbo.systems child ON child.parent_id=k.dst
                   LEFT JOIN #cross_copy_sections c ON c.dst=child.id WHERE c.dst IS NULL)
-              THROW 51007,'Cross-document copy section map changed',1;
+              THROW 51007,'Section copy section map changed',1;
             IF (SELECT COUNT_BIG(*) FROM #cross_copy_positions)<>@expected
                OR EXISTS(SELECT 1 FROM #cross_copy_positions k
                   LEFT JOIN dbo.positions s ON s.id=k.src
@@ -94,7 +90,7 @@ internal static class SqlPositionCopy
                   LEFT JOIN #cross_copy_positions p ON p.src=s.id
                   WHERE p.src IS NULL AND ISNULL(s.out_of_kp,0)=0
                     AND (s.parent_id IS NULL OR ISNULL(parent.out_of_kp,0)=0))
-              THROW 51007,'Cross-document copy position map or formula changed',1;
+              THROW 51007,'Section copy position map or formula changed',1;
             """, conn, tx);
         proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceContract;
         proof.Parameters.Add("@target", SqlDbType.BigInt).Value = targetContract;

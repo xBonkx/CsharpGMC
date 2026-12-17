@@ -112,7 +112,7 @@ public sealed class ActMenuSourceTests
         Assert.Contains("CaptureMoreCommand(sender, selectionRequired: true)", code);
         Assert.Contains("!ReferenceEquals(sheet, _sheet)", code);
         var export = Read("GmcSmeta.App/ActsEditorView.Export.cs");
-        Assert.Contains("OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id)", export);
+        Assert.Contains("OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id, () => IsCurrentReadCommand(target))", export);
         Assert.Contains("var target = CaptureReadCommand(sender);", export);
         Assert.Contains("SequenceEqual(snapshot.Selection)", export);
         foreach (var handler in new[] { "FillRest_Click", "ClearSelected_Click", "CloseSections_Click" })

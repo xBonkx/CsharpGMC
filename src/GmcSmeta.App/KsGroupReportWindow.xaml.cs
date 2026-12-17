@@ -25,6 +25,18 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly Func<SqlWriteFeedCursor>? _scopedReadFloor;
     private long _visibilityGeneration;
     internal bool IsScopedReadOnly => _scopedRead is not null;
+    internal Func<bool>? EmbeddedSourceCurrent { private get; set; }
+    internal bool IsEmbeddedInstalled { get; set; }
+
+    internal bool IsEmbeddedSourceCurrent(SqlWriteFeedCursor? parentFloor)
+    {
+        if (_closed) return false;
+        if (_scopedReadFloor is null) return parentFloor is null && EmbeddedSourceCurrent?.Invoke() == true;
+        if (parentFloor is null) return false;
+        try { return _scopedReadFloor().IsCompletedContinuationOf(parentFloor); }
+        catch (SqlWriteDependencyException) { return false; }
+    }
+
     internal Func<SqlServerActs.ActInfo, IReadOnlyList<SqlServerKsPrintData.Line>, SqlWriteFeedCursor, bool>? OpenOwnedReadOnlyAct { get; set; }
     private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
     private SqlServerKsPrintData.Package? _package;
@@ -390,6 +402,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     {
         if (_closed) return;
         _closed = true;
+        IsEmbeddedInstalled = false;
         _lifetime.Cancel();
         _lifetime.Dispose();
     }

@@ -335,7 +335,9 @@ public sealed class SqlCostGroupOriginal
             var first = rows[0];
             if (rows.Any(r => r.DocumentLocked != first.DocumentLocked))
                 throw new SqlWriteDependencyException("Неоднозначное состояние подписи группы поставщиков.");
-            if (absent.Count != 0 && (desired is not null || first.DocumentLocked || rows.Any(r => r.LegalOwner is not null) ||
+            // The unassigned group can be the source as well as the destination.
+            // CreateCore admits a missing procurement only as an untouched peer.
+            if (absent.Count != 0 && (first.DocumentLocked || rows.Any(r => r.LegalOwner is not null) ||
                 absent.Any(p => !ExactAbsentPeer(p, first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch))))
                 throw new SqlWriteDependencyException("Изменился владелец строк без закупки.");
             return CreateMultiple(first.ContractId, first.Identity.ObjectId, first.ProtocolEpoch,

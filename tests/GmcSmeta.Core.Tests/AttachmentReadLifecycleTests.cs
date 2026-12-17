@@ -236,10 +236,19 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("original.ObjectId != context.ObjectId", sql);
         Assert.Contains("OUTPUT INSERTED.id INTO @made", sql);
         Assert.Contains("SELECT id FROM @made", sql);
+        Assert.Contains("OUTPUT INSERTED.id,INSERTED.added_by,INSERTED.added_at INTO @made", sql);
+        Assert.Contains("captureAudit is null", sql);
+        Assert.Contains("added_at datetime2(7) NOT NULL", sql);
         var scoped = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlAttachmentRegisterCommand.cs"));
         Assert.Contains("SqlServerAttachments.ApplyRegistration", scoped);
         Assert.Contains("SqlServerAttachments.ReadContext", scoped);
         Assert.Contains("SqlWriteReceipt Apply", scoped);
+        Assert.Contains("stamp => audit[ordinal++] = stamp", scoped);
+        var terminal = scoped.IndexOf("ReadRegistrationAudit(reader, 7, 8) != audit[offset]", StringComparison.Ordinal);
+        var owner = scoped.IndexOf("var finalContext =", StringComparison.Ordinal);
+        var retain = scoped.IndexOf("Interlocked.CompareExchange(ref verifiedAudit, audit, null)", StringComparison.Ordinal);
+        Assert.True(terminal >= 0 && owner > terminal && retain > owner);
+        Assert.Contains("RowsMatchGeneratedIds(current.Entries, ids, expected, Volatile.Read(ref verifiedAudit))", scoped);
         Assert.DoesNotContain("LockRevision", scoped);
         Assert.DoesNotContain("BumpPositionRevision", scoped);
     }

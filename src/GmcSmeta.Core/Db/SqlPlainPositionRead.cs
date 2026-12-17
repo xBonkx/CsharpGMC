@@ -100,10 +100,11 @@ internal static class SqlPlainPositionRead
     internal const string ComponentParentExtra =
         "(SELECT cp.extra_json FROM dbo.positions cp WHERE cp.id=p.parent_id)";
 
-    // Recheck the same absence predicates after area DML and audit triggers.
+    // Recheck the same plain root eligibility after DML/audit/journal.
     // The final identity join already proves owner IDs, membership and lock state.
-    internal const string ManualAreaReceiptEligibility = PlainPositionEligibility + " " +
+    internal const string PlainOwnedRootReceiptEligibility = PlainPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
+    internal const string ManualAreaReceiptEligibility = PlainOwnedRootReceiptEligibility;
 
 
     // Customer notes and the ordinary estimate color are scalar fields even

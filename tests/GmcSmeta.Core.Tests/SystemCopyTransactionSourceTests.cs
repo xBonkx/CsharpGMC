@@ -33,7 +33,7 @@ public sealed class SystemCopyTransactionSourceTests
     public void CrossDocumentCopyPublishesNativeMapOnlyAfterTerminalVerification()
     {
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
-        Assert.Contains("VerifyCrossDocumentMap(", physical);
+        Assert.Contains("VerifySectionMap(", physical);
         Assert.Contains("inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id", physical);
         Assert.Contains("SELECT src,dst FROM @made;", physical);
         Assert.Contains("JOIN #new_section_order expected ON expected.id=k.dst", physical);
@@ -42,17 +42,73 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas)", physical);
         var writer = Source("GmcSmeta.Core", "Db/SqlServerSystemCopy.cs");
         var bump = writer.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
-        var verify = writer.IndexOf("SqlPositionCopy.VerifyCrossDocumentMap(", StringComparison.Ordinal);
+        var verify = writer.IndexOf("SqlPositionCopy.VerifySectionMap(", StringComparison.Ordinal);
         var commit = writer.IndexOf("tx.Commit()", StringComparison.Ordinal);
         var publish = writer.IndexOf("PositionMap = positionMap", StringComparison.Ordinal);
         Assert.True(bump >= 0 && bump < verify && verify < commit && commit < publish);
     }
 
     [Fact]
+    public void SameDocumentCopyProvesTheExactSectionAndPositionMapButReturnsThePriorUndoReceipt()
+    {
+        var writer = Source("GmcSmeta.Core", "Db/SqlServerSystemCopy.cs");
+        Assert.Contains("var mappedPositions = new Dictionary<long, long>();", writer);
+        Assert.Contains("var targetParent = subsection ? srcParent : null;", writer);
+        Assert.Contains("CopyMappedSection(conn, tx, sourceSystemId, newId, srcParent, targetParent, mappedPositions)", writer);
+        Assert.Contains("CopyMappedSection(conn, tx, subId, subCopy, sourceSystemId, newId, mappedPositions)", writer);
+        var begin = writer.IndexOf("BeginCrossDocumentMap(conn, tx)", StringComparison.Ordinal);
+        var insert = writer.IndexOf("var newId = InsertSystem", StringComparison.Ordinal);
+        var receipt = writer.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal);
+        var verify = writer.IndexOf("SqlPositionCopy.VerifySectionMap(", StringComparison.Ordinal);
+        var commit = writer.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        var publish = writer.IndexOf("PositionMap = positionMap", StringComparison.Ordinal);
+        Assert.True(begin >= 0 && begin < insert && insert < receipt && receipt < verify && verify < commit && commit < publish);
+        Assert.Contains("var positionMap = same ? null", writer);
+        Assert.DoesNotContain("if (mappedPositions", writer);
+
+        var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
+        // Parent equality is independent of whether the source and destination owners are equal.
+        // For a same-document root copy, the new child points to newId, not the original root.
+        Assert.Contains("SELECT @source,@target,k.src_parent,k.dst_parent,expected.ord", physical);
+        Assert.Contains("WHERE k.src_parent IS NULL AND c.src IS NULL", physical);
+        Assert.Contains("JOIN dbo.systems child ON child.parent_id=k.dst", physical);
+        Assert.Contains("DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas)", physical);
+        Assert.Contains("AcceptMoveReceipt(result.Save)", Source("GmcSmeta.App", "EstimateView.SystemCopy.cs"));
+    }
+
+    [Fact]
+    public void KnownSameDocumentProofMismatchReturnsRefusalBeforeCommitWithoutChangingCrossDocumentErrors()
+    {
+        var writer = Source("GmcSmeta.Core", "Db/SqlServerSystemCopy.cs");
+        var proofStart = writer.IndexOf("try { SqlPositionCopy.VerifySectionMap", StringComparison.Ordinal);
+        var mismatch = writer.IndexOf("catch (SqlException ex) when (same && ex.Number == 51007)", StringComparison.Ordinal);
+        var refusal = writer.IndexOf("return Fail(\"Скопированные строки или подразделы изменились при сохранении.\");", StringComparison.Ordinal);
+        var commit = writer.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        var rollback = writer.IndexOf("if (tx.Connection is not null) tx.Rollback();", StringComparison.Ordinal);
+        Assert.True(proofStart >= 0 && proofStart < mismatch && mismatch < rollback && rollback < refusal && refusal < commit);
+        Assert.Contains("using var tx = conn.BeginTransaction(IsolationLevel.Serializable)", writer);
+        Assert.Contains("CopyResult Fail(string message) => new(SqlServerDatabase.SaveResult.Fail(message, rev ?? expectedRevision), null);", writer);
+        Assert.DoesNotContain("tx.Commit()", writer[proofStart..refusal]);
+    }
+
+    [Fact]
+    public void CopyUiTreatsReturnedRefusalAsDefiniteButStillDiscardsHistoryForLostReply()
+    {
+        var ui = Source("GmcSmeta.App", "EstimateView.SystemCopy.cs");
+        var sent = ui.IndexOf("dispatched = true;", StringComparison.Ordinal);
+        var received = ui.IndexOf("receiptReceived = true;", StringComparison.Ordinal);
+        var refusal = ui.IndexOf("if (!result.Save.Saved", StringComparison.Ordinal);
+        var accept = ui.IndexOf("AcceptMoveReceipt(result.Save)", StringComparison.Ordinal);
+        var ambiguous = ui.IndexOf("if (dispatched && !receiptReceived)", StringComparison.Ordinal);
+        var discard = ui.IndexOf("ForgetAmbiguousDraftHistory()", StringComparison.Ordinal);
+        Assert.True(sent >= 0 && sent < received && received < refusal && refusal < accept && accept < ambiguous && ambiguous < discard);
+    }
+
+    [Fact]
     public void TerminalProofChecksRemappedPositionEdgesAndSectionOwnership()
     {
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
-        var proof = physical[physical.IndexOf("internal static void VerifyCrossDocumentMap", StringComparison.Ordinal)
+        var proof = physical[physical.IndexOf("internal static void VerifySectionMap", StringComparison.Ordinal)
             ..physical.IndexOf("private static void CopyCore", StringComparison.Ordinal)];
         Assert.Contains("LEFT JOIN #cross_copy_sections section ON section.src=k.src_system AND section.dst=k.dst_system", proof);
         Assert.Contains("LEFT JOIN #cross_copy_positions parent ON parent.src=k.src_parent AND parent.dst=k.dst_parent", proof);
@@ -69,7 +125,7 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("SqlServerWorkspace.RequirePilotDatabase(connectionString)", code);
         Assert.Contains("source.object_id=target.object_id", code);
         Assert.Contains("target.stage_of IS NULL", code);
-        Assert.Contains("SqlPositionCopy.Copy(conn, tx, srcSystemId, dstSystemId)", code);
+        Assert.Contains("SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId,", code);
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
         Assert.Contains("!roots[parent].Outside", physical);
         Assert.Contains("OUTPUT {source},inserted.id INTO @made(src,dst)", physical);

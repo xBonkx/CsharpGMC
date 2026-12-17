@@ -204,7 +204,7 @@ public partial class EstimateView
                 suppliers.Contains(p.Supplier))
                 .Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Select(p =>
                 {
-                    if (choice is null && !basis.Locked && !targets.Contains(p.Id) && p.NativeProcurementId is null &&
+                    if (!basis.Locked && !targets.Contains(p.Id) && p.NativeProcurementId is null &&
                         p.Supplier.Length == 0 && !p.Work && !p.IsAreaSummary && p.ParentId is null &&
                         basis.Absent.TryGetValue(p.Id, out var absent) &&
                         absent.PositionId == p.Id && absent.SystemId == p.SystemId &&

@@ -226,6 +226,26 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         }
     }
 
+    // Estimate publishes these write and Undo receipts from its existing
+    // authoritative Snapshot. Text equality alone is not row ownership.
+    internal bool MatchesEstimateTextReadback(SqlWriteIntent intent, SqlWriteReceipt receipt, SqlNoteWriteBaseline current)
+    {
+        RequireIntent(intent);
+        if (originals.Length != 1 || intent.AtomicGroupId is not null ||
+            field is not ("note" or "basis" or "name" or "unit") ||
+            receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
+            receipt.RequestFingerprint != intent.RequestFingerprint || receipt.Changes.Count != 1)
+            return false;
+        var original = originals[0];
+        var change = receipt.Changes[0];
+        // SameIdentity preserves exact parent/stage/legal witnesses. It
+        // excludes the edited name/unit only; their persisted value is
+        // still checked as the native scalar, including SQL NULL.
+        return current.Field == field && change.Target == intent.Changes[0].Target &&
+            change.Before.Equals(original.OriginalNote) && change.After.Equals(intent.Changes[0].Desired) &&
+            SqlPlainPositionRead.SameIdentity(original, current) && change.After.Equals(current.OriginalNote);
+    }
+
     // Material notes may be written on independently admitted procurement rows.
     // The returned text alone cannot prove that the original owner still exists.
     internal bool MatchesMaterialNoteReadback(SqlWriteIntent intent, SqlWriteReceipt receipt,

@@ -58,6 +58,12 @@ internal static class SqlPurchasePriceWriteSql
             terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
         var materialsSaleGroup = field == SqlPositionNumericField.SalePrice &&
             terminalGroup?.IsOwnedMaterials == true && edits[0].Original.Identity.Schema32Fixture;
+        var summarySameSaleGroup = field == SqlPositionNumericField.SalePrice &&
+            terminalGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same };
+        if (summarySameSaleGroup && (!recordTerminalGroup || !logicalKey || markup || intent.AtomicGroupId is null ||
+            edits.Any(e => e.Original.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) ||
+            !terminalGroup!.PositionIds.SequenceEqual(edits.Select(e => e.Original.PositionId))))
+            throw new ArgumentException("Exact owned Summary customer-price group requires terminal journal proof.");
         if (materialsSaleGroup && (!recordTerminalGroup || !logicalKey || componentNumeric || markup))
             throw new ArgumentException("Exact owned Materials sale-price group requires terminal journal proof.");
         if (materialsSaleClear && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.SalePrice ||
@@ -69,7 +75,7 @@ internal static class SqlPurchasePriceWriteSql
             field == SqlPositionNumericField.WorkPrice && intent.AtomicGroupId is not null && edits.Count >= 2 &&
             edits.All(edit => edit.Original.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false });
         if (terminalGroup is not null && (!logicalKey ||
-            !markup && !estimatePriceLike && !groupedOwnedWorkFormula && !materialsSaleClear && !materialsSaleGroup &&
+            !markup && !estimatePriceLike && !groupedOwnedWorkFormula && !materialsSaleClear && !materialsSaleGroup && !summarySameSaleGroup &&
             !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
@@ -98,7 +104,7 @@ internal static class SqlPurchasePriceWriteSql
             throw new SqlWriteDependencyException("Exact standalone Materials planned markup requires terminal journal proof.");
         var materialFact = intent.Expectations.SingleOrDefault(e =>
             e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
-        if (recordTerminalGroup && materialPlan is null && materialFact is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        if (recordTerminalGroup && materialPlan is null && materialFact is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !summarySameSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
@@ -128,6 +134,8 @@ internal static class SqlPurchasePriceWriteSql
         var requireInEstimate = !hasFormula || intent.Expectations.Any(e =>
             e.Target.Entity == SqlWriteEntity.Position && e.Target.Field == "out_of_kp" &&
             Equals(e.Expected.Value, false));
+        if (summarySameSaleGroup && !requireInEstimate)
+            throw new ArgumentException("Exact owned Summary membership required.");
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         if (materialFact is not null)
         {
@@ -215,7 +223,7 @@ internal static class SqlPurchasePriceWriteSql
         var verifyUnchangedMaterialsPurchase = recordTerminalGroup &&
             field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true;
         var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice
-            || verifyUnchangedMaterialsPurchase || materialsSaleClear || materialsSaleGroup || materialPlan is not null ||
+            || verifyUnchangedMaterialsPurchase || materialsSaleClear || materialsSaleGroup || summarySameSaleGroup || materialPlan is not null ||
             materialFact is not null || directFormulaJournalProof)
             ? sql.ToString() : null;
         if (changedCount > 0)
@@ -282,6 +290,8 @@ internal static class SqlPurchasePriceWriteSql
             sql.Append(" WHERE 1=1 ").Append(terminalGroup.SummarySupplierHasInvoiceFact
                 ? SqlPlainPositionRead.SummarySupplierWorkSellWithFactReceiptEligibility
                 : SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
+        else if (summarySameSaleGroup)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
         else if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
         else if (groupedOwnedWorkFormula)
@@ -293,32 +303,41 @@ internal static class SqlPurchasePriceWriteSql
         // Reuse the existing membership decoder after the last write. For
         // journal-owning routes, this query belongs in the post-journal batch.
         var verifyTerminalGroup = terminalGroup is not null && changedCount > 0 ||
-            verifyUnchangedSummary || verifyUnchangedEstimatePrice || verifyUnchangedMaterialsPurchase || materialsSaleGroup;
+            verifyUnchangedSummary || verifyUnchangedEstimatePrice || verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySameSaleGroup;
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
-        if (directAreaClearJournalProof || materialFact is not null || componentQuantityJournalProof)
+        var preimageOnly = directAreaClearJournalProof || materialFact is not null || componentQuantityJournalProof || summarySameSaleGroup;
+        var exactPreimageFormula = materialFact is not null || componentQuantityJournalProof || summarySameSaleGroup;
+        if (preimageOnly)
         {
-            // Prove the exact OUTPUT preimage without an early persisted-row
-            // read. The existing finalRead validates the postimage after Record.
+            // Prove exact OUTPUT (including no-op inputs) without a redundant
+            // persisted-row read. finalRead validates the postimage after Record.
             sql.Length = finalReadStart;
-            if (materialFact is not null || componentQuantityJournalProof) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
+            if (summarySameSaleGroup) sql.AppendLine("SELECT id,bp,bf FROM @actual ORDER BY id;");
+            else if (exactPreimageFormula) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
             else sql.AppendLine("SELECT id,bp FROM @actual;");
         }
         cmd.CommandText = bulk ? sql.ToString().Replace("@requested", SqlNumericBatchTransport.TableName) : sql.ToString();
         SqlWriteReceipt receipt;
         using (var reader = cmd.ExecuteReader())
         {
-            if (directAreaClearJournalProof || materialFact is not null || componentQuantityJournalProof)
+            if (preimageOnly)
             {
-                var change = edits[0].Price;
-                var exactFormula = materialFact is not null || componentQuantityJournalProof;
-                var witness = new SqlNativeValueWitness(bufferedSqlText: exactFormula);
-                if (reader.FieldCount != (exactFormula ? 3 : 2) || !reader.Read() || reader.GetInt64(0) != change.Target.Id ||
-                    !witness.Matches(reader, 1, change.Expected) ||
-                    exactFormula && !witness.Matches(reader, 2, edits[0].Formulas.Expected) || reader.Read() || reader.NextResult())
-                    throw new InvalidDataException(componentQuantityJournalProof ? "Unexpected component quantity preimage." :
-                        exactFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");
+                InvalidDataException WrongPreimage() => new(summarySameSaleGroup ? "Unexpected Summary price preimage." :
+                    componentQuantityJournalProof ? "Unexpected component quantity preimage." :
+                    exactPreimageFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");
+                var witness = new SqlNativeValueWitness(bufferedSqlText: exactPreimageFormula);
+                if (reader.FieldCount != (exactPreimageFormula ? 3 : 2)) throw WrongPreimage();
+                foreach (var edit in edits)
+                {
+                    var change = edit.Price;
+                    if (!reader.Read() || reader.GetInt64(0) != change.Target.Id ||
+                        !witness.Matches(reader, 1, change.Expected) ||
+                        exactPreimageFormula && !witness.Matches(reader, 2, edit.Formulas.Expected))
+                        throw WrongPreimage();
+                }
+                if (reader.Read() || reader.NextResult()) throw WrongPreimage();
                 receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
             }
             else
@@ -331,8 +350,8 @@ internal static class SqlPurchasePriceWriteSql
             if (terminalInput is not null)
             {
                 // Receipt construction needs OUTPUT evidence before recording.
-                // One later batch rechecks actual price/map/owner and moves the
-                // existing membership scan behind the journal, not duplicating it.
+                // One later batch verifies actual price/map/owner and the
+                // complete selector after the provisional journal.
                 var replay = terminalInput + "INSERT @actual SELECT id,bp,bf FROM @requested;";
                 cmd.CommandText = terminalGroup is null ? replay + finalRead :
                     replay + finalRead + terminalGroup!.BindCurrent(cmd);

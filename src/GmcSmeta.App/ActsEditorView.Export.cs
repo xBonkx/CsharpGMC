@@ -335,10 +335,10 @@ public partial class ActsEditorView
             catch(Exception ex) { report.Dispose(); SetStatus("Ошибка расчёта КС-3: "+ex.Message,true); }
             return;
         }
-        OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id);
+        OpenGroupReport(KsWorkspaceProjection.GroupKey(current), target.Revision, current.Id, () => IsCurrentReadCommand(target));
     }
 
-    private void OpenGroupReport(string key, string? expectedRevision = null, long? memberActId = null)
+    private void OpenGroupReport(string key, string expectedRevision, long memberActId, Func<bool> sourceCurrent)
     {
         if (GroupReportRequested is not { } open)
         {
@@ -349,6 +349,7 @@ public partial class ActsEditorView
         try
         {
             report = new KsGroupReportWindow(_connectionString, _contractId, key, expectedRevision, memberActId: memberActId);
+            report.EmbeddedSourceCurrent = sourceCurrent;
             open(this, report);
         }
         catch (Exception ex)

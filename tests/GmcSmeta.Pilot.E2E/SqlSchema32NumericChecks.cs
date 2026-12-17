@@ -766,6 +766,63 @@ internal static class SqlSchema32NumericChecks
             "Filtered Summary inverse lost original.");
         Value(hiddenOriginal.PositionId,SqlPositionNumericField.WorkCost,hiddenAmount);
         Applied(hiddenPeer.CreateInverse(peer,hiddenAck,Guid.NewGuid()));
+        // Customer-price Summary edits share the exact same-group selector.
+        // Unlike Materials, this is the filtered mounted Summary route.
+        var sameSaleVisible=filteredOriginal.PositionId;
+        var sameSaleHidden=hiddenOriginal.PositionId;
+        var sameSaleOriginal=SqlScopedNumericCell.From(Read(sameSaleVisible,SqlPositionNumericField.SalePrice));
+        var sameSaleHiddenPrice=Read(sameSaleHidden,SqlPositionNumericField.SalePrice).Price;
+        SqlPurchasePriceKeyCommand MakeSameSale(SqlScopedNumericCell original,string input)=>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,[original],Guid.NewGuid(),session,
+                new Dictionary<long,string>{{original.PositionId,input}},Guid.NewGuid(),
+                SqlCostGroupOriginal.FromOwnedSummary([original],SqlCostGroupMode.Same,name:tag+" Ё",unit:"шт",fullGroupIds:fullIds),
+                requireInEstimate:true);
+        var staleSameSale=MakeSameSale(sameSaleOriginal,"53.25");
+        // Unlike the older raw setup helper, use the admitted ordinary name
+        // command to change the hidden group membership, and its own inverse.
+        var hiddenName=SqlSchema32NoteCommand.CaptureOwned(cs,nonce,[((long)contract,sameSaleHidden)],field:"name").Single();
+        var hiddenRename=SqlSchema32NoteCommand.Create(nonce,hiddenName,Guid.NewGuid(),peer,tag+" Е");
+        var hiddenRenamed=SqlWriteExecutor.Execute(cs,hiddenRename.Intent,hiddenRename);
+        Check(SqlWriteReceipt.IsConfirmed(peer,hiddenRename.Intent,hiddenRenamed),"Summary sale fixture peer rename failed.");
+        try { Check(Execute(staleSameSale).State==SqlWriteExecutionState.Rejected,"Summary sale accepted a hidden member leaving."); }
+        finally
+        {
+            var restoreName=hiddenRename.CreateInverse(peer,hiddenRenamed,Guid.NewGuid());
+            Check(SqlWriteReceipt.IsConfirmed(peer,restoreName.Intent,SqlWriteExecutor.Execute(cs,restoreName.Intent,restoreName)),
+                "Summary sale fixture did not restore the hidden member's exact name.");
+        }
+        var sameSale=MakeSameSale(sameSaleOriginal,"53.25");
+        var sameSaleAck=Applied(sameSale);
+        Check(sameSale.RequiresOwnedSummarySameSaleJournalProof && sameSale.PositionIds.SequenceEqual([sameSaleVisible]) &&
+            sameSaleAck.Receipt!.Changes.All(c=>c.Target.Id==sameSaleVisible),"Summary sale receipt includes a hidden target.");
+        Value(sameSaleVisible,SqlPositionNumericField.SalePrice,53.25d);
+        Check(Read(sameSaleHidden,SqlPositionNumericField.SalePrice).Price.Equals(sameSaleHiddenPrice),"Summary sale overwrote a hidden price.");
+        var saleNoOp=MakeSameSale(SqlScopedNumericCell.From(Read(sameSaleVisible,SqlPositionNumericField.SalePrice)),"53.25");
+        Check(saleNoOp.RequiresOwnedSummarySameSaleJournalProof &&
+            Applied(saleNoOp).Receipt!.Changes.All(c=>c.Before.Equals(c.After)),"Summary sale no-op lost terminal evidence.");
+        var sameSalePeerQty=Make(Read(sameSaleVisible,SqlPositionNumericField.Quantity),"8.625",peer);
+        var sameSalePeerQtyAck=Applied(sameSalePeerQty);
+        var sameSalePeerHidden=Make(Read(sameSaleHidden,SqlPositionNumericField.SalePrice),"71.25",peer);
+        var sameSalePeerHiddenAck=Applied(sameSalePeerHidden);
+        try
+        {
+            var ownSaleInverse=sameSale.CreateInverse(session,sameSaleAck,Guid.NewGuid());
+            var ownUnchangedMembersAck=Applied(ownSaleInverse);
+            var priceAfterOwnInverse=SqlScopedNumericCell.From(Read(sameSaleVisible,SqlPositionNumericField.SalePrice));
+            Check(ownSaleInverse.RequiresOwnedSummarySameSaleJournalProof && priceAfterOwnInverse.Value.Equals(sameSaleOriginal.Value) &&
+                priceAfterOwnInverse.FormulaEvidence.Equals(sameSaleOriginal.FormulaEvidence),"Summary sale Undo lost the native original or formula.");
+            Value(sameSaleVisible,SqlPositionNumericField.Quantity,8.625d);
+            Value(sameSaleHidden,SqlPositionNumericField.SalePrice,71.25d);
+            var ownSaleRedo=ownSaleInverse.CreateInverse(session,ownUnchangedMembersAck,Guid.NewGuid());
+            var ownSaleRedone=Applied(ownSaleRedo);
+            Value(sameSaleVisible,SqlPositionNumericField.SalePrice,53.25d);
+            Applied(ownSaleRedo.CreateInverse(session,ownSaleRedone,Guid.NewGuid()));
+        }
+        finally
+        {
+            Applied(sameSalePeerHidden.CreateInverse(peer,sameSalePeerHiddenAck,Guid.NewGuid()));
+            Applied(sameSalePeerQty.CreateInverse(peer,sameSalePeerQtyAck,Guid.NewGuid()));
+        }
         var singleton=SqlScopedNumericCell.From(Read(kpIds[2],SqlPositionNumericField.Quantity));
         var singletonSelector=SqlCostGroupOriginal.FromOwnedSummary([singleton],SqlCostGroupMode.Same,name:tag+" Е",unit:"шт");
         SqlPurchasePriceKeyCommand MakeSingleton()=>SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(

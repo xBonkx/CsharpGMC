@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
@@ -75,6 +77,80 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.True(SqlServerDatabase.BasisRule("{\"basis\":true}"));
         Assert.False(SqlServerDatabase.BasisRule("{\"basis\":false}"));
         Assert.False(SqlServerDatabase.BasisRule("{bad"));
+    }
+
+    [Theory]
+    [InlineData("note","прежний текст  ","",true)]
+    [InlineData("note",null,"",false)]
+    [InlineData("basis","до","после",true)]
+    [InlineData("name","Воздуховод","Клапан",false)]
+    [InlineData("unit","м","шт",false)]
+    public void EstimateTextReadbackPreservesItsExactPhysicalAndLegalOwnerForOwnHistory(
+        string field,string? oldText,string input,bool expanded)
+    {
+        var epoch=Guid.NewGuid();
+        var session=Guid.NewGuid();
+        SqlSectionIdentity? owner=expanded ? field=="note"
+            ? new(42,43,epoch,"","kp",null,null,null,"",null,null,null,false,true,61,"kp")
+            : new(42,43,epoch,"r4","dop",70,71,72,"2","0001","ДС","КП",false,true)
+            : null;
+        SqlNoteWriteBaseline Image(string? text,long system=44,long? parent=null,long? stageSource=null,
+            SqlSectionIdentity? currentOwner=null,Guid? generation=null,string? currentField=null,
+            long position=45,long contract=42,long obj=43,long? catalog=null)
+        {
+            currentOwner??=owner;
+            var image=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+            void Set(string property,object? value)=>typeof(SqlNoteWriteBaseline)
+                .GetField($"<{property}>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!
+                .SetValue(image,value);
+            Set(nameof(image.Schema32Fixture),true);
+            Set(nameof(image.EstimateScalarOnly),expanded);
+            Set(nameof(image.NoteOwner),currentOwner);
+            Set(nameof(image.ParentId),parent ?? (expanded ? 54L : null));
+            Set(nameof(image.StageSourceId),stageSource ?? owner?.StageOf);
+            Set(nameof(image.ProtocolEpoch),generation ?? epoch);
+            Set(nameof(image.ContractName),"КП");
+            Set(nameof(image.SystemName),"Раздел");
+            Set(nameof(image.ContractId),contract);
+            Set(nameof(image.ObjectId),obj);
+            Set(nameof(image.SystemId),system);
+            Set(nameof(image.PositionId),position);
+            Set(nameof(image.Field),currentField ?? field);
+            Set(nameof(image.Name),SqlWriteValue.From(field=="name" ? text : "Позиция"));
+            Set(nameof(image.Unit),SqlWriteValue.From(field=="unit" ? text : "шт"));
+            Set(nameof(image.CatalogId),SqlWriteValue.From(catalog));
+            Set(nameof(image.Form),SqlWriteValue.From(owner?.Form ?? ""));
+            Set(nameof(image.OriginalNote),SqlWriteValue.From(text));
+            return image;
+        }
+        SqlWriteReceipt Receipt(SqlSchema32NoteCommand step)=>new(step.Intent,
+            step.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        SqlWriteExecutionResult Confirm(SqlSchema32NoteCommand step)=>new(SqlWriteExecutionState.ConfirmedApplied,Receipt(step));
+        var original=Image(oldText);
+        var command=SqlSchema32NoteCommand.Create(Nonce,original,Guid.NewGuid(),session,input);
+        var receipt=Receipt(command);
+        var value=(string?)receipt.Changes[0].After.Value;
+        Assert.True(command.IsDirectEstimateTextReadback);
+        Assert.True(command.MatchesEstimateTextReadback(receipt,Image(value)));
+        Assert.True(command.MatchesEstimateTextReadback(receipt,command.AdvanceConfirmed(Confirm(command)).Single()));
+        foreach (var other in new[] { Image(value,system:46),Image(value,parent:55),Image(value,position:46),
+            Image(value,contract:47),Image(value,obj:48),Image(value,generation:Guid.NewGuid()),
+            Image(value,currentField:"cost_note"),Image(value,catalog:99),Image(value is null ? "" : null) })
+            Assert.False(command.MatchesEstimateTextReadback(receipt,other));
+        if(owner is not null)
+        {
+            Assert.False(command.MatchesEstimateTextReadback(receipt,Image(value,currentOwner:owner with { Number="Другой" })));
+            Assert.False(command.MatchesEstimateTextReadback(receipt,Image(value,stageSource:62)));
+        }
+        var foreign=SqlSchema32NoteCommand.Create(Nonce,original,Guid.NewGuid(),session,input);
+        Assert.False(command.MatchesEstimateTextReadback(Receipt(foreign),Image(value)));
+        if(oldText==value) return;
+        var undo=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.True(undo.IsDirectEstimateTextReadback);
+        Assert.True(undo.MatchesEstimateTextReadback(Receipt(undo),Image(oldText)));
+        Assert.False(undo.MatchesEstimateTextReadback(Receipt(undo),Image(oldText,system:46)));
+        var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
+        Assert.True(redo.MatchesEstimateTextReadback(Receipt(redo),Image(value)));
     }
 
     [Fact]
