@@ -32,7 +32,7 @@ internal static class SqlSchema32InvoiceImportChecks
         (string Business,long Audits) Snapshot()=>Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             using var cmd=new SqlCommand("""
-                SELECT (SELECT position_id,invoice_ref,note,responsible,due_date,paid_date,supplier_id,cost_price,updated_by,updated_at FROM dbo.procurement
+                SELECT (SELECT position_id,invoice_ref,note,CONVERT(varbinary(max),replacement) AS replacement_native,responsible,due_date,paid_date,supplier_id,cost_price,updated_by,updated_at FROM dbo.procurement
                     WHERE position_id IN(@a,@b) ORDER BY position_id FOR JSON PATH,INCLUDE_NULL_VALUES),
                     (SELECT COUNT_BIG(*) FROM dbo.change_log
                     WHERE entity=N'procurement' AND entity_id IN(@a,@b));
@@ -516,6 +516,66 @@ internal static class SqlSchema32InvoiceImportChecks
                     var restoreManual=manual.CreateInverse(peer,manualAck,Guid.NewGuid());
                     Check(SqlWriteReceipt.IsConfirmed(peer,restoreManual.Intent,
                         SqlWriteExecutor.Execute(cs,restoreManual.Intent,restoreManual)),"Note fixture manual cleanup failed.");
+                }
+                // A separate existing-row Replacement workbook uses the same
+                // exact executor and leaves the reviewed manual row outside DML.
+                const SqlProcurementField replacement=SqlProcurementField.Replacement;
+                const string retainedReplacement="Ручной аналог";
+                const string desiredReplacement="Аналог после сверки";
+                var originalReplacement=Original(first,replacement).Value;
+                Check(originalReplacement.Value is string text && string.IsNullOrWhiteSpace(text),
+                    "Expected the blank native Replacement on the initial fixture row.");
+                var manualReplacement=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,Original(second,replacement),
+                    Guid.NewGuid(),peer,retainedReplacement,default);
+                var manualReplacementAck=SqlWriteExecutor.Execute(cs,manualReplacement.Intent,manualReplacement);
+                Check(SqlWriteReceipt.IsConfirmed(peer,manualReplacement.Intent,manualReplacementAck),
+                    "Fixture manual Replacement seed did not save.");
+                try
+                {
+                    var protectedFields=untouched.Concat(ids.SelectMany(id=>new[]{SqlProcurementField.Note,SqlProcurementField.OrderRef,SqlProcurementField.DueDate}
+                        .Select(field=>Original(id,field)))).ToArray();
+                    var replacements=new[]{seed.Rows[0] with { InvoiceRef="", Replacement="  "+desiredReplacement+"  " },
+                        seed.Rows[1] with { InvoiceRef="", Replacement=retainedReplacement.ToUpperInvariant() }};
+                    SqlServerProcurement.OwnedSheetInvoiceWrite ReplacementWrite()=>Prepare(Await(
+                        SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,replacements,seed.Cursor,default)));
+                    var stale=ReplacementWrite();
+                    var changedPeer=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,Original(second,replacement),
+                        Guid.NewGuid(),peer,retainedReplacement+" изменён",default);
+                    var peerAck=SqlWriteExecutor.Execute(cs,changedPeer.Intent,changedPeer);
+                    Check(SqlWriteReceipt.IsConfirmed(peer,changedPeer.Intent,peerAck),"Peer Replacement did not save.");
+                    try { Rejected(stale); }
+                    finally
+                    {
+                        var restore=changedPeer.CreateInverse(peer,peerAck,Guid.NewGuid());
+                        Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,SqlWriteExecutor.Execute(cs,restore.Intent,restore)),
+                            "Peer Replacement cleanup failed.");
+                    }
+                    var replacementForward=ReplacementWrite();
+                    var receipt=Run(replacementForward);
+                    var recoveredReplacement=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,replacementForward.Intent);
+                    var beforeReplay=Snapshot();
+                    Check(replacementForward.Field==replacement && replacementForward.PositionIds.SequenceEqual(new[]{first}) &&
+                        SqlWriteReceipt.IsConfirmed(session,replacementForward.Intent,receipt) && receipt.Receipt?.Changes.Count==1 &&
+                        receipt.Receipt.Changes[0].Target.Field=="replacement" && receipt.Receipt.Changes[0].Before.Equals(originalReplacement) &&
+                        SqlWriteReceipt.IsConfirmed(session,replacementForward.Intent,recoveredReplacement) &&
+                        Equals(Original(first,replacement).Value.Value,desiredReplacement) &&
+                        Equals(Original(second,replacement).Value.Value,retainedReplacement) &&
+                        protectedFields.All(o=>o.SameEvidence(Original(o.PositionId,o.Field))) &&
+                        Run(replacementForward).AlreadyRecorded && Snapshot()==beforeReplay,
+                        "Replacement write/ACK/replay changed something besides the exact requested value.");
+                    var inverseReplacement=replacementForward.CreateInverse(session,recoveredReplacement,Guid.NewGuid());
+                    var undoReplacement=Run(inverseReplacement);
+                    Check(SqlWriteReceipt.IsConfirmed(session,inverseReplacement.Intent,undoReplacement) &&
+                        Original(first,replacement).Value.Equals(originalReplacement) &&
+                        Equals(Original(second,replacement).Value.Value,retainedReplacement) &&
+                        protectedFields.All(o=>o.SameEvidence(Original(o.PositionId,o.Field))),
+                        "Own Replacement inverse did not preserve the manual and collateral fields.");
+                }
+                finally
+                {
+                    var restore=manualReplacement.CreateInverse(peer,manualReplacementAck,Guid.NewGuid());
+                    Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,SqlWriteExecutor.Execute(cs,restore.Intent,restore)),
+                        "Manual Replacement fixture cleanup was not confirmed.");
                 }
             }
             finally

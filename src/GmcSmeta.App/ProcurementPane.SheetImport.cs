@@ -184,6 +184,7 @@ public partial class ProcurementPane
         {
             SqlProcurementField.DueDate => ("Импорт сроков поставки","пустые сроки поставки","Заполнить сроки"),
             SqlProcurementField.Note => ("Импорт примечаний","пустые примечания","Заполнить примечания"),
+            SqlProcurementField.Replacement => ("Импорт замен","пустые поля «Замена»","Заполнить замены"),
             _ => ("Импорт номеров счетов","пустые номера счетов","Заполнить счета")
         };
         var owner=Window.GetWindow(this);
@@ -242,6 +243,7 @@ public partial class ProcurementPane
         {
             SqlProcurementField.DueDate => targets[id].DueDate?.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture) ?? "",
             SqlProcurementField.Note => targets[id].Note,
+            SqlProcurementField.Replacement => targets[id].Replacement,
             _ => targets[id].InvoiceRef
         };
         return string.Join(Environment.NewLine,preview.Decisions.Select(d=>

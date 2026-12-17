@@ -69,6 +69,26 @@ internal static class ProcurementSheetImportPlacementChecks
             "Строка 9, ID 102: без изменений (\"  ГОТОВО  \")"}))
             throw new InvalidOperationException("Note-only confirmation misreports changed or retained notes.");
 
+        sheet.Cell(4,8).Value="Замена";
+        sheet.Cell(6,7).Value="";
+        sheet.Cell(9,7).Value="";
+        sheet.Cell(6,8).Value=" Аналог\nдля согласования ";
+        sheet.Cell(9,8).Value="ручной";
+        var replacementRows=ProcurementPane.ParseProcurementSheet(sheet);
+        if(replacementRows.Count!=2 || replacementRows[0] is not
+            { PositionId:101,SourceRow:6,InvoiceRef:"",Replacement:"Аналог\nдля согласования",Note:"" })
+            throw new InvalidOperationException("Replacement worksheet lost the exact source row or the selected field.");
+        var replacementTargets=new[]{targets[0],targets[1] with { Replacement="  РУЧНОЙ  " }};
+        var replacementPlan=exact with { Rows=replacementRows, Targets=replacementTargets,
+            Decisions=SqlServerProcurement.PlanSheet(replacementRows,replacementTargets,false) };
+        var replacementReview=ProcurementPane.FormatOwnedInvoiceReview(replacementPlan,SqlProcurementField.Replacement);
+        if(!replacementReview.Split(Environment.NewLine).SequenceEqual(
+            new[]{"Строка 6, ID 101: \"Аналог\\u000Aдля согласования\"",
+                "Строка 9, ID 102: без изменений (\"  РУЧНОЙ  \")"}))
+            throw new InvalidOperationException("Replacement confirmation changes the field or the retained text.");
+        sheet.Cell(6,7).Value="000731";
+        sheet.Cell(9,7).Value="04-009";
+
         // A numeric cell may already have lost ID digits in Excel before
         // import. The same 16-digit identifier as text must remain exact.
         sheet.Cell(6,2).Value=999_999_999_999_999d;

@@ -14,6 +14,39 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void ReplacementOnlyFillUsesTheOldMatcherAndLeavesManualReplacementUntouched()
+    {
+        var plan=Plan();
+        var rows=new[]{
+            plan.Rows[0] with { PositionId=null, InvoiceRef="", Replacement="  Поставка по аналогу  " },
+            plan.Rows[0] with { PositionId=12, Name="Peer", InvoiceRef="", Replacement="РУЧНОЙ АНАЛОГ" }
+        };
+        var targets=new[]{plan.Targets[0] with { Replacement=" \t" },
+            plan.Targets[0] with { Id=12, Name="Peer", Replacement="  Ручной аналог  " }};
+        var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        Assert.Equal(new[]{"READY","UNCHANGED"},reviewed.Decisions.Select(d=>d.State));
+        Assert.Equal(SqlProcurementField.Replacement,ClassifyOwnedSheetFill(reviewed));
+        var input=Assert.Single(RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Replacement));
+        Assert.Equal(11L,input.Key);
+        Assert.Equal("Поставка по аналогу",input.Value);
+        Assert.Equal("  Ручной аналог  ",reviewed.Targets[1].Replacement);
+    }
+
+    [Theory]
+    [InlineData(32,true)]
+    [InlineData(33,false)]
+    public void ReplacementOnlyFillUsesTheExistingCohortBoundWithoutSplitting(int count,bool admitted)
+    {
+        var plan=Plan();
+        var rows=Enumerable.Range(1,count).Select(id=>plan.Rows[0] with
+            { PositionId=id, Name="Part "+id, InvoiceRef="", Replacement="Аналог" }).ToArray();
+        var targets=Enumerable.Range(1,count).Select(id=>plan.Targets[0] with { Id=id, Name="Part "+id }).ToArray();
+        var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        if(admitted) Assert.Equal(count,RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Replacement).Count);
+        else Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Replacement));
+    }
+
+    [Fact]
     public void SheetRecognizesARealMissingNoteRatherThanAnInvoice()
     {
         var plan=Plan();
@@ -30,18 +63,24 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Equal("  Готово  ",reviewed.Targets[1].Note);
     }
 
-    [Fact]
-    public void NoteOnlyReceiptAndOwnInverseKeepExactBlankWhitespaceAndExcludeManualPeer()
+    [Theory]
+    [InlineData(SqlProcurementField.Note)]
+    [InlineData(SqlProcurementField.Replacement)]
+    public void TextFillReceiptAndOwnInverseKeepExactBlankWhitespaceAndExcludeManualPeer(SqlProcurementField field)
     {
         const string nonce="abcdef0123456789abcdef0123456789";
         const string blank="  \t\u00a0";
         const string desired="Явное примечание\r\n(без потери текста)";
         var session=Guid.NewGuid();
         var plan=Plan();
-        var rows=new[]{plan.Rows[0] with { InvoiceRef="", Note="  "+desired+"  " },
-            plan.Rows[0] with { PositionId=12, Name="Peer", InvoiceRef="", Note="Всегда сохранить" }};
-        var targets=new[]{plan.Targets[0] with { Note=blank },
-            plan.Targets[0] with { Id=12, Name="Peer", Note="  Всегда сохранить  " }};
+        SheetRow Incoming(SheetRow row,string value)=>field==SqlProcurementField.Note
+            ? row with { Note=value } : row with { Replacement=value };
+        SheetCandidate Existing(SheetCandidate row,string value)=>field==SqlProcurementField.Note
+            ? row with { Note=value } : row with { Replacement=value };
+        var rows=new[]{Incoming(plan.Rows[0] with { InvoiceRef="" },"  "+desired+"  "),
+            Incoming(plan.Rows[0] with { PositionId=12, Name="Peer", InvoiceRef="" },"Всегда сохранить")};
+        var targets=new[]{Existing(plan.Targets[0],blank),
+            Existing(plan.Targets[0] with { Id=12, Name="Peer" },"  Всегда сохранить  ")};
         var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
         var identity=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
         void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
@@ -55,13 +94,13 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Set(nameof(identity.PositionId),11L);
         foreach(var property in new[]{nameof(identity.Name),nameof(identity.Unit),nameof(identity.Form),nameof(identity.CatalogId)})
             Set(property,SqlWriteValue.From(null));
-        var original=new SqlProcurementFieldOriginal(identity,91,SqlProcurementField.Note,SqlWriteValue.From(blank),null);
-        var inputs=RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Note);
+        var original=new SqlProcurementFieldOriginal(identity,91,field,SqlWriteValue.From(blank),null);
+        var inputs=RequireOwnedSheetFillInputs(reviewed,field);
         var writer=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,[original],Guid.NewGuid(),session,inputs,default,Guid.NewGuid());
         var sheet=new OwnedSheetInvoiceWrite(nonce,reviewed,writer,inputs);
         Assert.Equal(11L,Assert.Single(sheet.PositionIds));
         var change=Assert.Single(sheet.Intent.Changes);
-        Assert.Equal("note",change.Target.Field);
+        Assert.Equal(field==SqlProcurementField.Note ? "note" : "replacement",change.Target.Field);
         Assert.Equal(blank,change.Expected.Value);
         Assert.Equal(desired,change.Desired.Value);
         var receipt=new SqlWriteReceipt(sheet.Intent,[new(change.Target,change.Expected,change.Desired)]);
@@ -73,6 +112,45 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Equal(change.Target,revert.Target);
         Assert.Equal(desired,revert.Expected.Value);
         Assert.Equal(blank,revert.Desired.Value);
+        var undoReceipt=new SqlWriteReceipt(inverse.Intent,[new(revert.Target,revert.Expected,revert.Desired)]);
+        var redo=inverse.CreateInverse(session,new(SqlWriteExecutionState.ConfirmedApplied,undoReceipt),Guid.NewGuid());
+        var redoChange=Assert.Single(redo.Intent.Changes);
+        Assert.Equal(change.Target,redoChange.Target);
+        Assert.Equal(blank,redoChange.Expected.Value);
+        Assert.Equal(desired,redoChange.Desired.Value);
+    }
+
+    [Theory]
+    [InlineData("invoice")]
+    [InlineData("note-on-peer")]
+    [InlineData("manual-replacement")]
+    [InlineData("padding-collateral")]
+    [InlineData("shop-collateral")]
+    [InlineData("linked-peer")]
+    [InlineData("duplicate")]
+    [InlineData("overlong")]
+    public void ReplacementOnlyFillDoesNotIgnoreMixedRowsOrNativeCollateral(string fault)
+    {
+        var plan=Plan();
+        var row=plan.Rows[0] with { InvoiceRef="", Replacement="Аналог" };
+        var peer=row with { PositionId=12, Name="Peer", Replacement="" };
+        var target=plan.Targets[0];
+        var peerTarget=target with { Id=12, Name="Peer" };
+        switch(fault)
+        {
+            case "invoice": row=row with { InvoiceRef="Счёт" }; break;
+            case "note-on-peer": peer=peer with { Note="Новое примечание" }; break;
+            case "manual-replacement": target=target with { Replacement="Другой товар" }; break;
+            case "padding-collateral": target=target with { Note="  \t" }; break;
+            case "shop-collateral": target=target with { Stage="shop_work", NativeSource="buy" }; break;
+            case "linked-peer": peerTarget=peerTarget with { Linked=true }; break;
+            case "duplicate": peer=row; break;
+            case "overlong": row=row with { Replacement=new string('x',1001) }; break;
+        }
+        var rows=new[]{row,peer};
+        var targets=new[]{target,peerTarget};
+        var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Replacement));
     }
 
     [Theory]

@@ -46,6 +46,10 @@ public sealed class ProcurementOwnedSheetPreviewSourceTests
         Assert.Contains("found.Any(id=>id is not >0)",ownedSql);
         Assert.Contains("CONVERT(binary(8),p.purchase_price)",ownedSql);
         Assert.Contains("CONVERT(binary(8),pr.cost_price)",ownedSql);
+        Assert.Contains("field:SqlProcurementField.Replacement",ownedSql);
+        Assert.Contains("CONVERT(varbinary(max),pr.replacement) AS replacement_native",ownedSql);
+        Assert.Contains("ELSE CONVERT(varbinary(max),pr.replacement) END AS replacement_native",ownedSql);
+        Assert.Contains("proof.replacement IS NOT NULL AND proof.note IS NOT NULL",ownedSql);
         Assert.DoesNotContain("ExecuteNonQuery(",ownedSql);
         Assert.DoesNotContain("LockRevision(",ownedSql);
     }
