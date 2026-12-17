@@ -78,6 +78,32 @@ public sealed class SqlLargePasteTerminalTests
         Assert.DoesNotContain("tx.Commit()",core);
     }
 
+    [Fact]
+    public void TsvBoundaryRejectsUnexpectedNativeMetadataAndWorkDefaults()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerPaste.cs"));
+        var apply=source.IndexOf("private static void ApplyPastedPositionsAt(",StringComparison.Ordinal);
+        var terminal=source.IndexOf("internal static IReadOnlyList<long> ReadPastedRowsAtBoundary",StringComparison.Ordinal);
+        Assert.True(apply>=0 && terminal>apply);
+        // TSV explicitly writes these values; they are not derived from
+        // schema-specific defaults, a price history or copied formulas.
+        Assert.Contains("p.note,N'',NULL,@at+p.idx,0,N'',NULL,NULL,NULL,N'',N'',NULL,NULL",source[apply..terminal]);
+        var read=source[terminal..];
+        Assert.Contains("AND {{PlainInsertedPositionDefaultsSql}}",read);
+        Assert.Contains("p.formulas IS NOT NULL AND DATALENGTH(p.formulas)=0",read);
+        Assert.Contains("p.work_price IS NULL",read);
+        var start=source.IndexOf("private const string PlainInsertedPositionDefaultsSql",StringComparison.Ordinal);
+        Assert.True(start>=0);
+        var common=source[start..source.IndexOf("\"\"\";",start,StringComparison.Ordinal)];
+        foreach(var field in new[]{ "num", "basis", "extra_json", "cost_note", "cost_color" })
+            Assert.Contains($"p.{field} IS NOT NULL AND DATALENGTH(p.{field})=0",common);
+        foreach(var field in new[]{ "area_manual", "work_sell", "work_cost" })
+            Assert.Contains($"p.{field} IS NULL",common);
+    }
+
     [Theory]
     [InlineData("exact")]
     [InlineData("late-missing")]

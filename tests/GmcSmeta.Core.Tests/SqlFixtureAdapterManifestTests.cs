@@ -107,4 +107,35 @@ public sealed class SqlFixtureAdapterManifestTests
             writer.CommandText);
         Assert.Equal(extension, writer.Parameters["@kind"].Value);
     }
+
+    [Fact]
+    public void AgreementSubjectAdmitsExactlyOneOwnedManifestWithoutDuplicateParameters()
+    {
+        var nonce = Guid.NewGuid().ToString("N");
+        var subject = new SqlOwnedAgreementSubjectCommand(nonce,
+            new(Guid.NewGuid(), 5, 6, 7, "ДС-7", "Старый предмет"), "Новый предмет",
+            Guid.NewGuid(), Guid.NewGuid());
+        using var expected = new SqlCommand();
+        var manifest = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(expected);
+        using var command = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendEnter(command, subject.Intent, schema32FixtureNonce: nonce);
+        var parameters = command.Parameters.Cast<SqlParameter>().ToArray();
+        Assert.Equal(parameters.Length, parameters.Select(p => p.ParameterName).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(expected.Parameters.Cast<SqlParameter>().Select(Shape),
+            parameters.Where(p => p.ParameterName.StartsWith("@manifest", StringComparison.Ordinal)).Select(Shape));
+        Assert.Single(command.CommandText.Split("IF NOT (" + manifest + ")", StringSplitOptions.None).Skip(1));
+        Assert.Contains(SqlWriteProtocolAdmission.Fixture32SchemaPredicate, command.CommandText);
+        Assert.Contains("WHERE kind=@kind AND protocol_version=2 AND enabled=1" +
+            " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)",
+            command.CommandText);
+        Assert.Equal(subject.Kind, command.Parameters["@kind"].Value);
+        Assert.Contains(SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate, command.CommandText);
+
+        using var legacy = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolAdmission.AppendEnter(legacy, subject.Intent));
+        Assert.DoesNotContain("sp_set_session_context", legacy.CommandText);
+
+        static (string Name, System.Data.SqlDbType Type, int Size, object? Value) Shape(SqlParameter p) =>
+            (p.ParameterName, p.SqlDbType, p.Size, p.Value);
+    }
 }

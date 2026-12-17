@@ -316,6 +316,8 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
     {
         RequireIntent(intent);
+        if (recordTerminal && !original.Rest)
+            throw new InvalidOperationException("A derived remainder is required for this terminal route.");
         var beforeMoney = new List<SqlStageTargetCommand.StageMoney>();
         var current = Read(conn, tx, original.FullId, original.Rest, allocationMoney: beforeMoney);
         if (current with { Members = original.Members } != original ||
@@ -326,9 +328,23 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
         // Reuse the same verified projection for mutation and readback.
         var distribution = original.Rest
             ? SqlServerStages.ReadStageDistributionCore(conn, original.FullId, tx, default).Rows : null;
+        var change = intent.Changes.Single();
+        var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
+        var recorded = false;
+        Func<long, bool>? record = recordTerminal ? restId =>
+        {
+            if (recorded) throw new InvalidOperationException("Rest creation receipt already recorded.");
+            VerifyRestTag(conn, tx, restId);
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            recorded = true;
+            VerifyRestTag(conn, tx, restId);
+            return true; // force exact rest proof after the journal's own DML
+        } : null;
         var id = original.Rest
-            ? SqlServerStages.ApplyCreateRest(conn, tx, original.FullId, intent.OperationId, distribution)
+            ? SqlServerStages.ApplyCreateRest(conn, tx, original.FullId, intent.OperationId, distribution, afterFinalWrite: record)
             : SqlServerStages.ApplyCreateStage(conn, tx, original.FullId, intent.OperationId);
+        if (recordTerminal && !recorded)
+            throw new InvalidOperationException("Rest creation receipt was not recorded before terminal proof.");
         var after = SqlServerStages.StagesOf(conn, original.FullId, tx: tx);
         var created = after.Single(s => s.Id == id);
         var expectedNo = current.Members.Select(m => m.Number).DefaultIfEmpty(0).Max() + 1;
@@ -341,16 +357,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
             throw new InvalidDataException("Созданный этап не соответствует операции.");
         SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest, distribution, beforeMoney);
-        VerifyRestTag(conn, tx, id);
-        var change = intent.Changes.Single();
-        var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
-        if (recordTerminal)
-        {
-            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-            // The journal trigger runs inside this transaction and can write
-            // through its own locks. Recheck only the exact tag dependency.
-            VerifyRestTag(conn, tx, id);
-        }
+        if (!recordTerminal) VerifyRestTag(conn, tx, id);
         return receipt;
     }
 

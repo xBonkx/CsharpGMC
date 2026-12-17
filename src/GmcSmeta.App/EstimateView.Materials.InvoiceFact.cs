@@ -11,6 +11,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SqlProcurementFieldOriginal> Originals)
     {
         internal IReadOnlyDictionary<long, SqlScopedNumericCell>? MarkupSales { get; init; }
+        internal IReadOnlyDictionary<long, SqlScopedNumericCell>? MarkupPlans { get; init; }
     }
 
     private long[]? ScopedMaterialFactMarkupTarget(MaterialsRow row, SqlWriteFeedCursor cursor)
@@ -20,24 +21,41 @@ public partial class EstimateView
             row.Source is not { Fact: decimal fact } displayed || fact == 0m ||
             _scopedMaterialsInvoiceFact?.MarkupSales is not { } sales ||
             !sales.TryGetValue(row.PositionId, out var sale)) return null;
-        return (sale.Value.Value switch
-            {
-                null => displayed.Price == 0m,
-                double raw when double.IsFinite(raw) => Money.FromDouble(raw) == displayed.Price,
-                _ => false
-            }) && row.Price == displayed.Price &&
-            string.Equals(row.PriceRaw, MaterialsSaleInput(displayed), StringComparison.Ordinal) &&
-            string.Equals(row.PriceText, MatMoney(displayed.Price), StringComparison.Ordinal) ? target : null;
+        return MatchesDisplayedMaterialsMarkupSale(row, displayed, sale) ? target : null;
     }
     private long[]? ScopedMaterialPlanMarkupTarget(MaterialsRow row)
     {
-        if (row.IsGroup || row.IsSub || row.Source is not { Fact: null, Plan: decimal plan } ||
+        if (row.IsGroup || row.IsSub || row.Source is not { Fact: null, NativeProcurementId: null, Plan: decimal plan } ||
             plan == 0m || row.HasFact || row.UnitCost != plan) return null;
         // The ordinary native sale original already excludes any procurement
         // row; a displayed NULL alone would not prove physical absence.
         return ScopedMaterialsTargets(row, "price") is { Length: 1 } target &&
             ScopedMaterialsTargets(row, "purchase_price") is { Length: 1 } ? target : null;
     }
+
+    private (SqlScopedNumericCell Sale, SqlScopedNumericCell Plan, SqlProcurementFieldOriginal Fact)?
+        ScopedMaterialNullFactPlanMarkup(MaterialsRow row, SqlWriteFeedCursor cursor)
+    {
+        if (row.IsGroup || row.IsSub || row.HasFact || row.Source is not { Fact: null, Plan: decimal plan } displayed ||
+            plan == 0m || row.Plan != plan || row.UnitCost != plan || ScopedMaterialsInvoiceFactTarget(row, cursor) is not { Length: 1 } ||
+            _scopedMaterialsInvoiceFact is not { } basis || !basis.Originals.TryGetValue(row.PositionId, out var original) ||
+            original.Value.Value is not null ||
+            basis.MarkupPlans is not { } plans || !plans.TryGetValue(row.PositionId, out var nativePlan) ||
+            nativePlan.Value.Value is not double raw || !double.IsFinite(raw) || Money.FromDouble(raw) != plan ||
+            basis.MarkupSales is not { } sales || !sales.TryGetValue(row.PositionId, out var sale)) return null;
+        return MatchesDisplayedMaterialsMarkupSale(row, displayed, sale) ? (sale, nativePlan, original) : null;
+    }
+
+    private static bool MatchesDisplayedMaterialsMarkupSale(MaterialsRow row, CostMaterialsPosition displayed,
+        SqlScopedNumericCell sale) =>
+        (sale.Value.Value switch
+            {
+                null => displayed.Price == 0m,
+                double price when double.IsFinite(price) => Money.FromDouble(price) == displayed.Price,
+                _ => false
+            }) && row.Price == displayed.Price &&
+            string.Equals(row.PriceRaw, MaterialsSaleInput(displayed), StringComparison.Ordinal) &&
+            string.Equals(row.PriceText, MatMoney(displayed.Price), StringComparison.Ordinal);
 
     private ScopedMaterialsInvoiceFactBasis? _scopedMaterialsInvoiceFact;
 

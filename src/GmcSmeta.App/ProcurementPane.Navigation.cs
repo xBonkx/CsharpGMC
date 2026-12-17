@@ -75,11 +75,10 @@ public partial class ProcurementPane
         menu.Items.Add(item);
     }
 
-    // The existing scalar group adapter owns the exact stage/source, due-date
-    // or supplier/source CAS, journal, readback and local inverse. Do not split a selection or
-    // fall through to SetProc when even one displayed original is unavailable.
+    // Every selected row needs its own displayed original. Only the order
+    // dialogue may collect the additional fields for its existing atomic group.
     private bool TryGetScopedBulkField(ProcurementPreviewRow[] selected, SqlProcurementField field,
-        out SqlProcurementFieldOriginal[] originals)
+        out SqlProcurementFieldOriginal[] originals, bool reviewedOrder = false)
     {
         originals = [];
         if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
@@ -87,10 +86,9 @@ public partial class ProcurementPane
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var reviewed = basis.ReviewedRows;
-        // Reviewed rows can use one homogeneous command, not combined
-        // order/payment or shop routes.
         if (reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails() ||
-            field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate or SqlProcurementField.Supplier))) return false;
+            field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate or SqlProcurementField.Supplier) &&
+            (!reviewedOrder || !ScopedOrderFields.Contains(field)))) return false;
         var found = new SqlProcurementFieldOriginal[selected.Length];
         for (var i = 0; i < selected.Length; i++)
         {
@@ -114,6 +112,7 @@ public partial class ProcurementPane
         var hasStage = TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages);
         var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
+        var hasShop = basis.ReviewedRows is null && hasOrder;
         SqlProcurementFieldOriginal[] suppliers = [];
         var hasSupplier = includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers);
         if (!hasStage && !hasDue && !hasOrder && !hasSupplier) return false;
@@ -180,7 +179,8 @@ public partial class ProcurementPane
         }, "History", enabled: hasDue);
         MenuAction(menu, "Заказ / оплата…", (_, _) =>
         {
-            if (IsCurrentContext() && CurrentBuyingSelection(selection))
+            if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
+                owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) && CurrentBuyingSelection(selection))
                 OpenScopedBuyOrder(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "File", shortcut: "F4", enabled: hasOrder);
@@ -189,7 +189,7 @@ public partial class ProcurementPane
             if (IsCurrentContext() && CurrentBuyingSelection(selection))
                 OpenScopedBuyShop(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
-        }, "Settings", enabled: hasOrder);
+        }, "Settings", enabled: hasShop);
         return true;
     }
 
@@ -376,7 +376,8 @@ public partial class ProcurementPane
                     generation == _reloadGeneration && CurrentBuyingSelection(selected))
                     OpenScopedBuyShop(selected);
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
-            }, "Settings", enabled: TryGetScopedOrderOriginals(selected, out _));
+            }, "Settings", enabled: _scopedBuySnapshot is { ReviewedRows: null } &&
+                TryGetScopedOrderOriginals(selected, out _));
         }
         MenuAction(menu, "Заявка в цех (печать)…", ProcurementShopOrder_Click, "File",
             enabled: !_controlExportBusy && (_scopedBuyNonce is null || ScopedBuyReportReady));

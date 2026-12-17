@@ -105,19 +105,19 @@ internal static class SqlPurchasePriceWriteSql
             if (!recordTerminalGroup || !logicalKey || markup || componentNumeric || edits.Count != 1 ||
                 field != SqlPositionNumericField.SalePrice || terminalGroup is not null || intent.AtomicGroupId is not null ||
                 edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null } ||
-                materialFact.Expected.Value is not double raw || !double.IsFinite(raw))
+                (materialPlan is not null ? materialFact.Expected.Value is not null :
+                    materialFact.Expected.Value is not double raw || !double.IsFinite(raw)))
                 throw new SqlWriteDependencyException("Invalid standalone material actual-cost dependency.");
             exactBefore += " AND EXISTS (SELECT 1 FROM dbo.procurement mf WITH (HOLDLOCK) " +
-                "WHERE mf.id=@mf_id AND mf.position_id=p.id AND CONVERT(binary(8),mf.cost_price)=CONVERT(binary(8),@mf_cost))";
+                "WHERE mf.id=@mf_id AND mf.position_id=p.id AND " + (materialPlan is not null
+                    ? "mf.cost_price IS NULL)" : "CONVERT(binary(8),mf.cost_price)=CONVERT(binary(8),@mf_cost))");
         }
         if (materialPlan is not null)
         {
-            if (materialFact is not null)
-                throw new SqlWriteDependencyException("Materials planned and actual bases cannot be mixed.");
-            // The identical physical before-map also guards the logical plan
-            // key already checked by the adapter. Keep the missing key locked.
+            // The identical before-map protects the logical plan key. Protect
+            // either the exact existing NULL-fact PK above or the absent key.
             exactBefore += " AND CONVERT(binary(8),p.purchase_price)=CONVERT(binary(8),@mp_cost) " +
-                SqlPlainPositionRead.MaterialPlanMarkupProcurementAbsent;
+                (materialFact is null ? SqlPlainPositionRead.MaterialPlanMarkupProcurementAbsent : "");
         }
         // Match the exact membership policy used by logical-key validation.
         // Raw purchase-price candidates intentionally retain their narrower legacy contract.
@@ -128,7 +128,8 @@ internal static class SqlPurchasePriceWriteSql
         if (materialFact is not null)
         {
             cmd.Parameters.Add("@mf_id", SqlDbType.BigInt).Value = materialFact.Target.Id;
-            cmd.Parameters.Add("@mf_cost", SqlDbType.Float).Value = materialFact.Expected.Value!;
+            if (materialPlan is null)
+                cmd.Parameters.Add("@mf_cost", SqlDbType.Float).Value = materialFact.Expected.Value!;
         }
         if (materialPlan is not null)
             cmd.Parameters.Add("@mp_cost", SqlDbType.Float).Value = materialPlan.Expected.Value!;
@@ -246,7 +247,7 @@ internal static class SqlPurchasePriceWriteSql
             .Append(hasFormula ? "p.formulas" : "CAST(NULL AS nvarchar(max))");
         if (markup) sql.Append(",p.work_cost");
         if (materialFact is not null) sql.Append(",mf.cost_price,p.extra_json");
-        if (materialPlan is not null) sql.Append(",p.purchase_price,p.extra_json");
+        if (materialPlan is not null) sql.Append(materialFact is null ? ",p.purchase_price,p.extra_json" : ",p.purchase_price");
         // Manual area is valid only on a nonsummary row. OUTPUT and the
         // identity join cannot establish that extra_json still has that role.
         if (field == SqlPositionNumericField.ManualArea || componentNumeric) sql.Append(",p.extra_json");
@@ -263,7 +264,8 @@ internal static class SqlPurchasePriceWriteSql
         if (materialFact is not null)
             sql.Append(" INNER JOIN dbo.procurement mf WITH (HOLDLOCK) ON mf.id=@mf_id AND mf.position_id=p.id");
         if (materialFact is not null)
-            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility);
+            sql.Append(" WHERE 1=1 ").Append(materialPlan is null ? SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility :
+                SqlPlainPositionRead.MaterialNullFactPlanReceiptEligibility);
         else if (materialPlan is not null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialPlanMarkupReceiptEligibility);
         else if (terminalGroup?.IsOwnedSummarySupplierWorkCost == true)
@@ -351,7 +353,9 @@ internal static class SqlPurchasePriceWriteSql
                     !witness.Matches(reader, 3, beforeMap) || !witness.Matches(reader, 4, afterMap) ||
                     markup && !witness.Matches(reader, 5, edit.Original.MarkupCost!) ||
                     materialFact is not null && !witness.Matches(reader, 5, materialFact.Expected) ||
-                    materialPlan is not null && !witness.Matches(reader, 5, materialPlan.Expected))
+                    materialPlan is not null && (materialFact is null
+                        ? !witness.Matches(reader, 5, materialPlan.Expected)
+                        : !witness.Matches(reader, 7, materialPlan.Expected)))
                     throw new InvalidDataException("Physical numeric evidence mismatch.");
                 if ((materialFact is not null || materialPlan is not null) && !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget!))
                     throw new InvalidDataException("Material markup no longer targets a standalone material.");

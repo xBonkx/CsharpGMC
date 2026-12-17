@@ -301,9 +301,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             allowProcurementFact: displayGroup?.SummarySupplierHasInvoiceFact == true);
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialPlanMarkup(string nonce,
-        SqlScopedNumericCell sale, SqlScopedNumericCell plan, Guid operation, Guid session, decimal percent)
+        SqlScopedNumericCell sale, SqlScopedNumericCell plan, Guid operation, Guid session, decimal percent,
+        SqlProcurementFieldOriginal? nullFact = null)
     {
         SqlPositionNumericPolicy.RequireMarkupPercent(percent);
+        if (nullFact is not null && (!SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(nullFact) ||
+            !SqlPlainPositionRead.SameIdentity(sale.Identity, nullFact.Identity) ||
+            nullFact.DocumentLocked || nullFact.Value.Value is not null))
+            throw new SqlWriteDependencyException("Изменился исходный факт Материалов.");
         if (!Guid.TryParseExact(nonce, "N", out _) ||
             sale.Field != SqlPositionNumericField.SalePrice || plan.Field != SqlPositionNumericField.PurchasePrice ||
             sale.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false } ||
@@ -314,7 +319,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         return Build([new Basis(sale.Identity, sale.Value, sale.FormulaEvidence, null)],
             SqlPositionNumericField.SalePrice, operation, session,
             new Dictionary<long, string> { [sale.PositionId] = price.ToString("0.##", CultureInfo.InvariantCulture) },
-            null, null, null, nonce, requireInEstimate: true, materialPlan: plan);
+            null, null, null, nonce, requireInEstimate: true, materialFact: nullFact, materialPlan: plan);
     }
 
     private SqlWriteExpectation? MaterialPlan => Field == SqlPositionNumericField.SalePrice
@@ -328,15 +333,26 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private SqlPlainPositionRead.MaterialFactMarkupOriginal ReadCurrentMaterialFactMarkup(
         SqlConnection connection, SqlTransaction transaction, CancellationToken token = default)
     {
-        var expected = Intent.Expectations.Single(e => e.Target.Entity == SqlWriteEntity.Procurement &&
-            e.Target.Field == "cost_price");
         var identity = originals[0].Identity;
         var current = SqlPlainPositionRead.ReadMaterialFactMarkupSale(connection, transaction,
-            (identity.ContractId, identity.PositionId), token);
-        if (!SqlPlainPositionRead.SameIdentity(identity, current.Sale.Identity) ||
+            (identity.ContractId, identity.PositionId), token, nullFactPlan: MaterialPlan is not null);
+        RequireMaterialFactMarkupEvidence(current);
+        return current;
+    }
+
+    internal void RequireMaterialFactMarkupEvidence(SqlPlainPositionRead.MaterialFactMarkupOriginal current)
+    {
+        var expected = Intent.Expectations.Single(e => e.Target.Entity == SqlWriteEntity.Procurement &&
+            e.Target.Field == "cost_price");
+        if (!SqlPlainPositionRead.SameIdentity(originals[0].Identity, current.Sale.Identity) ||
             current.ProcurementId != expected.Target.Id || !current.Actual.Equals(expected.Expected))
             throw new SqlWriteDependencyException("Изменился исходный факт Материалов. Проверьте наценку.");
-        return current;
+        if (MaterialPlan is { } plan &&
+            (current.Plan is not { Field: SqlPositionNumericField.PurchasePrice } nativePlan ||
+             !SqlPlainPositionRead.SameIdentity(current.Sale.Identity, nativePlan.Identity) ||
+             !plan.Expected.Equals(nativePlan.Price) ||
+             !MaterialPlanFormula.Expected.Equals(nativePlan.FormulaEvidence)))
+            throw new SqlWriteDependencyException("Изменился исходный плановый закуп Материалов.");
     }
 
     internal bool MatchesMaterialFactMarkupReadback(SqlConnection connection,
@@ -345,11 +361,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (!HasMaterialFactMarkupDependency) return false;
         try
         {
-            var sale = SqlScopedNumericCell.From(ReadCurrentMaterialFactMarkup(connection, transaction, token).Sale);
-            return MatchesOwnedReadback(receipt, new Dictionary<(long Id, string Field), SqlScopedNumericCell>
-                { [(sale.PositionId, "price")] = sale });
+            var current = ReadCurrentMaterialFactMarkup(connection, transaction, token);
+            var sale = SqlScopedNumericCell.From(current.Sale);
+            var numbers = new Dictionary<(long Id, string Field), SqlScopedNumericCell> { [(sale.PositionId, "price")] = sale };
+            if (current.Plan is { } plan) numbers[(sale.PositionId, "purchase_price")] = SqlScopedNumericCell.From(plan);
+            return MatchesOwnedReadback(receipt, numbers);
         }
-        catch (SqlWriteDependencyException) { return false; }
+        catch (Exception ex) when (ex is SqlWriteDependencyException || MaterialPlan is not null && ex is InvalidDataException)
+        { return false; }
     }
 
     // Copy only differing prices. The source and already-equal rows remain

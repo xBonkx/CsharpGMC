@@ -289,13 +289,15 @@ public static partial class SqlServerTrash
     }
 
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
-        long? intoObjectId, Guid scopedStageOperation, Action<long, long, long>? recordStandalone = null) =>
+        long? intoObjectId, Guid scopedStageOperation, Action<long, long, long>? recordStandalone = null,
+        Action? recordStage = null) =>
         RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
-            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone);
+            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone, recordStage);
 
     private static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         string kind, string title, string objectName, long rowCount, JsonElement root,
-        long? intoObjectId, Guid? scopedStageOperation, Action<long, long, long>? recordStandalone = null)
+        long? intoObjectId, Guid? scopedStageOperation, Action<long, long, long>? recordStandalone = null,
+        Action? recordStage = null)
     {
         var scoped = scopedStageOperation is not null;
         if (kind is not ("object" or "contract"))
@@ -335,6 +337,8 @@ public static partial class SqlServerTrash
             ? Convert.ToInt64(parentLink, CultureInfo.InvariantCulture) : null;
         if (recordStandalone is not null && stageParent is not null)
             throw new InvalidOperationException("Самостоятельное восстановление не применяется к этапу.");
+        if (recordStage is not null && (!scoped || stageParent is null || recordStandalone is not null))
+            throw new InvalidOperationException("Квитанция этапа требует точного восстановления этапа.");
         if (stageParent is long fullId)
             ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId, verifiedReferences, scoped);
         if (scoped)
@@ -481,8 +485,8 @@ public static partial class SqlServerTrash
             var stageIndex = stages.FindIndex(stage => stage.Id == restoredStageId);
             if (stageIndex < 0 || rows.Any(row => row.PerStage[stageIndex] > 0m && row.Rest < -0.000001m))
                 throw new InvalidOperationException("Объёмы этапа превышают текущий остаток полного КП.");
-            // Keep the original write order, but make trash/audit DML part of
-            // the final rest proof instead of leaving it after the readback.
+            // Keep the original write order: trash, audit and (for an
+            // owned stage) receipt are all before the final rest proof.
             SqlServerStages.RefreshStageGroup(conn, tx, restoredParent, verifyMoney: scoped,
                 distribution: scoped ? rows : null, afterRefresh: scoped ? CompleteRestore : null);
         }
@@ -509,6 +513,7 @@ public static partial class SqlServerTrash
                 : $"из корзины: {title}" +
                     (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : "");
             auditId = Log(conn, tx, kind, restoredId, "restore", details, captureId: recordStandalone is not null);
+            recordStage?.Invoke();
         }
 
         long RestoredObjectId() => kind == "object" ? restoredId : RequiredId(decoded["contracts"][0], "object_id");

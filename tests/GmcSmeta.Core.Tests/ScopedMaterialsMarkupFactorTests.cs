@@ -166,6 +166,68 @@ public sealed class ScopedMaterialsMarkupFactorTests
         Assert.Equal(new long[] { 15 }, command.MaterialMarkupRootMembership);
     }
 
+    [Fact]
+    public void NullInvoiceFactPlanUsesLegacyFallbackAndPreservesBothSourcesInUndoRedo()
+    {
+        const double rawPlan = 101.2345d;
+        const decimal percent = -12.34m;
+        const string formulas = """{"price":"20 + 30","purchase_price":"100 + 1.2345"}""";
+        var sale = Original("\"20 + 30\"", SqlPositionNumericField.SalePrice, 50d);
+        var plan = new SqlScopedNumericCell(sale.Identity, SqlPositionNumericField.PurchasePrice,
+            SqlWriteValue.From(rawPlan), SqlWriteValue.From("\"100 + 1.2345\""));
+        var fact = new SqlProcurementFieldOriginal(sale.Identity, 57, SqlProcurementField.FactCost,
+            SqlWriteValue.From(null), null);
+        var nonce = Guid.NewGuid().ToString("N");
+        var owner = Guid.NewGuid();
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce, sale, plan, Guid.NewGuid(), owner, percent, fact);
+        var absent = SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce, sale, plan, Guid.NewGuid(), owner, percent);
+
+        Assert.True(command.RequiresOwnedMaterialsJournalProof);
+        Assert.True(command.HasMaterialFactMarkupDependency);
+        Assert.False(absent.HasMaterialFactMarkupDependency);
+        var legacyCost = SqlServerCostSummary.EffectiveUnitCost(null, GmcSmeta.Core.Money.FromDouble(rawPlan))!.Value;
+        Assert.Equal((double)SqlServerCostOperations.PriceFromMarkup(legacyCost, percent),
+            Assert.IsType<double>(command.Intent.Changes.Single(c => c.Target.Field == "price").Desired.Value));
+        Assert.Equal(absent.Intent.Changes.ToArray(), command.Intent.Changes.ToArray());
+        Assert.DoesNotContain(command.Intent.Changes, change => change.Target.Entity == SqlWriteEntity.Procurement);
+        Assert.Null(command.Intent.Expectations.Single(e => e.Target == fact.Target("cost_price")).Expected.Value);
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Procurement, 57, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared),
+            command.PrepareScope(command.Intent).Requests);
+        Assert.Contains(SqlPlainPositionRead.FieldScope(fact.Target("cost_price"), SqlWriteLockMode.Shared),
+            command.PrepareScope(command.Intent).Requests);
+
+        var nativeSale = new SqlPurchasePriceOriginal(sale.Identity, sale.Value, SqlWriteValue.From(formulas), sale.Field);
+        var nativePlan = new SqlPurchasePriceOriginal(plan.Identity, plan.Value, SqlWriteValue.From(formulas), plan.Field);
+        var original = new SqlPlainPositionRead.MaterialFactMarkupOriginal(nativeSale, 57, fact.Value, nativePlan);
+        command.RequireMaterialFactMarkupEvidence(original);
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireMaterialFactMarkupEvidence(original with { ProcurementId = 58 }));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireMaterialFactMarkupEvidence(original with { Actual = SqlWriteValue.From(0d) }));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireMaterialFactMarkupEvidence(original with { Plan = null }));
+        var driftedPlan = new SqlPurchasePriceOriginal(plan.Identity, SqlWriteValue.From(double.BitIncrement(rawPlan)),
+            nativePlan.Formulas, plan.Field);
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireMaterialFactMarkupEvidence(original with { Plan = driftedPlan }));
+        var changedFormula = new SqlPurchasePriceOriginal(plan.Identity, plan.Value, SqlWriteValue.From("{}"), plan.Field);
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireMaterialFactMarkupEvidence(original with { Plan = changedFormula }));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce,
+            sale, plan, Guid.NewGuid(), owner, percent, Fact(sale.Identity, 0d)));
+
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var undo = command.CreateInverse(owner, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid());
+        undo.RequireMaterialFactMarkupEvidence(original);
+        redo.RequireMaterialFactMarkupEvidence(original);
+        Assert.Throws<SqlWriteDependencyException>(() => undo.RequireMaterialFactMarkupEvidence(original with { Actual = SqlWriteValue.From(0d) }));
+        var owned = command.Intent.Changes.Select(change => change.Target).ToHashSet();
+        Assert.Equal(command.Intent.Expectations.Where(expectation => !owned.Contains(expectation.Target)).ToArray(),
+            undo.Intent.Expectations.Where(expectation => !owned.Contains(expectation.Target)).ToArray());
+        Assert.Equal(command.Intent.Expectations.ToArray(), redo.Intent.Expectations.ToArray());
+        Assert.Equal(sale.Value, undo.Intent.Changes.Single(c => c.Target.Field == "price").Desired);
+        Assert.Equal(sale.FormulaEvidence, undo.Intent.Changes.Single(c => c.Target.Field == "formula_price").Desired);
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
     private static SqlProcurementFieldOriginal Fact(SqlNoteWriteBaseline identity, double cost) =>
         new(identity, 57, SqlProcurementField.FactCost, SqlWriteValue.From(cost), null);
 

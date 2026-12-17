@@ -826,7 +826,8 @@ public static partial class SqlServerStages
     }
 
     internal static long ApplyCreateRest(SqlConnection conn, SqlTransaction tx, long fullId,
-        Guid? operation = null, IReadOnlyList<StageTableRow>? distribution = null)
+        Guid? operation = null, IReadOnlyList<StageTableRow>? distribution = null,
+        Func<long, bool>? afterFinalWrite = null)
     {
         var restId = RestDoc(conn, tx, fullId);
         if (restId is null)
@@ -861,7 +862,8 @@ public static partial class SqlServerStages
         }
         else if (operation is not null)
             throw new SqlWriteDependencyException("Остаток уже создан. Обновите этапы.");
-        SyncRestCore(conn, tx, fullId, restId.Value, verifyMoney: operation is not null, distribution: distribution);
+        SyncRestCore(conn, tx, fullId, restId.Value, verifyMoney: operation is not null, distribution: distribution,
+            afterRestMoney: afterFinalWrite is null ? null : () => afterFinalWrite(restId.Value));
         return restId.Value;
     }
 
@@ -1102,7 +1104,7 @@ public static partial class SqlServerStages
     }
 
     internal static long DeleteStageCore(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
-        SqlServerTrash.StageDeletionProof? proof = null, Guid? operation = null)
+        SqlServerTrash.StageDeletionProof? proof = null, Guid? operation = null, Action? afterRefresh = null)
     {
         RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Delete);
         RequireStageLifecycleSafety(conn, tx, stageId, proof is not null ? fullId : null, checkDependents: true);
@@ -1119,7 +1121,7 @@ public static partial class SqlServerStages
             if (SqlDmlCount.Execute(delete) != 1)
                 throw new DBConcurrencyException("Этап изменил принадлежность.");
         }
-        RefreshStageGroup(conn, tx, fullId, verifyMoney: proof is not null);
+        RefreshStageGroup(conn, tx, fullId, verifyMoney: proof is not null, afterRefresh: afterRefresh);
         return trashId;
     }
 

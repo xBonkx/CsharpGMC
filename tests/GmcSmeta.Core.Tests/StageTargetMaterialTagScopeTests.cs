@@ -51,8 +51,10 @@ public sealed class StageTargetMaterialTagScopeTests
         var creation = Source("SqlStageCreationCommand");
         var apply = creation[creation.IndexOf("private SqlWriteReceipt ApplyCore", StringComparison.Ordinal)..];
         var journal = apply.IndexOf("SqlWriteReceiptStore.Record", StringComparison.Ordinal);
-        Assert.Contains("VerifyRestTag(conn, tx, id);", apply[..journal]);
-        Assert.Contains("VerifyRestTag(conn, tx, id);", apply[journal..]);
+        Assert.Contains("VerifyRestTag(conn, tx, restId);", apply[..journal]);
+        Assert.Contains("VerifyRestTag(conn, tx, restId);", apply[journal..]);
+        Assert.Contains("afterFinalWrite: record", apply);
+        Assert.True(apply.IndexOf("SqlServerStages.VerifyCreatedStage", StringComparison.Ordinal) > journal);
         Assert.Contains("exactNativeText: true, protectNativeKeys: protectRestTag", creation);
         Assert.Contains("[original.FullId, restId], default, exactNativeText: true", creation);
         Assert.Contains("WITH (HOLDLOCK,FORCESEEK)", Source("SqlStageTargetCommand"));

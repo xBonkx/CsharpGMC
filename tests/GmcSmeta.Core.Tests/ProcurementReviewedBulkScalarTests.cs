@@ -130,6 +130,88 @@ public sealed class ProcurementReviewedBulkScalarTests
         Assert.Contains("SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce, originals", scoped);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReviewedOrderOrClearPaymentUsesOneExactGroupAndRestoresAllChanges(bool clearPaid)
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var paid = new DateTime(2026, 12, 19);
+        var originalPaid = new DateTime(2026, 12, 17);
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var ids = new long[] {1, 2501};
+        var screen = Enumerable.Range(1, 2501).Select(id =>
+            new SqlServerProcurement.BuyRow(id,"Раздел","Материал","шт",1,1,"","","","",null,"","","",
+                null,null,"","",false,0,0,false,false,[]) { ProcurementId=10000+id }).ToArray();
+        var reviewed = SqlServerProcurement.BuyEditScope.For([screen[0], screen[^1]])!;
+        SqlProcurementFieldOriginal[] Rows(SqlProcurementField field, Func<long, object?> value,
+            Func<long, string>? side = null, Func<long, string?>? name = null) =>
+            ids.Select(id => new SqlProcurementFieldOriginal(Original(epoch, id, SqlProcurementField.DueDate).Identity,
+                10000+id, field, SqlWriteValue.From(value(id)), side is null ? null : SqlWriteValue.From(side(id)),
+                name?.Invoke(id))).ToArray();
+        var originals = new Dictionary<SqlProcurementField, SqlProcurementFieldOriginal[]>
+        {
+            [SqlProcurementField.OrderRef] = Rows(SqlProcurementField.OrderRef, id => id == 1 ? "A  " : "Z", id => id == 1 ? "invoice" : "ordered"),
+            [SqlProcurementField.Supplier] = Rows(SqlProcurementField.Supplier, id => id == 1 ? 41L : null, id => id == 1 ? "shop" : "buy",
+                id => id == 1 ? "Цех  " : null),
+            [SqlProcurementField.InvoiceRef] = Rows(SqlProcurementField.InvoiceRef, id => id == 1 ? "Счёт  " : ""),
+            [SqlProcurementField.PaidDate] = Rows(SqlProcurementField.PaidDate, id => id == 1 ? originalPaid : null)
+        };
+        Assert.All(originals.Values.SelectMany(rows=>rows), row => Assert.True(reviewed.Includes(row.PositionId,row.ProcurementId)));
+        SqlWritePreparedCommand Prepare() => SqlMixedCellWriteCommand.CreateOwnedOrder(
+            nonce,Guid.NewGuid(),session,Guid.NewGuid(),originals,false,null,null,
+            clearPaid ? null : "З-1","С-2",clearPaid ? null : paid,clearPaid,null,paid)!;
+        var prepared = Prepare();
+        var command = Assert.IsType<SqlMixedCellWriteCommand>(prepared.Adapter);
+        Assert.NotNull(prepared.Intent.AtomicGroupId);
+        Assert.Equal(ids,command.OwnedLogicalKeys().Select(key=>key.Id).Distinct().Order().ToArray());
+        var changed = prepared.Intent.Changes;
+        Assert.Equal(clearPaid ? 4 : 8,changed.Count);
+        Assert.DoesNotContain(changed,c=>c.Target.Field is "supplier_id" or "source");
+        Assert.All(changed.Where(c=>c.Target.Field=="paid_date"),
+            c=>Assert.Equal(SqlWriteValue.From(clearPaid ? null : paid),c.Desired));
+        if (clearPaid) Assert.DoesNotContain(changed,c=>c.Target.Field is "order_ref" or "stage");
+        else Assert.All(changed.Where(c=>c.Target.Field=="stage"),c=>Assert.Equal(SqlWriteValue.From("paid"),c.Desired));
+
+        SqlWriteExecutionResult Confirm(SqlMixedCellWriteCommand wrote) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(wrote.Intent,wrote.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undo = command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        var restored = undo.AdvanceOwnedLogical(session,Confirm(undo)).Procurements;
+        Assert.All(restored,r=>Assert.True(r.SameEvidence(originals[r.Field].Single(o=>o.PositionId==r.PositionId))));
+        var redo = undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
+        Assert.Equal(changed.ToArray(),redo.Intent.Changes.ToArray());
+
+        var end = originals[SqlProcurementField.PaidDate][1];
+        originals[SqlProcurementField.PaidDate][1] = new(end.Identity,end.ProcurementId+1,end.Field,end.Value,end.Companion);
+        Assert.Throws<ArgumentException>(()=>Prepare());
+    }
+
+    [Fact]
+    public void OnlyTheGuardedOrderRouteCanUseReviewedOrderFieldsAndSubmitTheGroup()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App","ProcurementPane.Navigation.cs"))) root = root.Parent;
+        var app = Path.Combine(root!.FullName,"src","GmcSmeta.App");
+        var nav = File.ReadAllText(Path.Combine(app,"ProcurementPane.Navigation.cs"));
+        var requests = File.ReadAllText(Path.Combine(app,"ProcurementPane.Requests.cs"));
+        Assert.Contains("TryGetScopedBulkField(selected, field, out var exact, reviewedOrder: true)",requests);
+        Assert.Contains("!reviewedOrder || !ScopedOrderFields.Contains(field)",nav);
+        Assert.Contains("!reviewed.Includes(original.PositionId, original.ProcurementId)",nav);
+        var shopStart = requests.IndexOf("private void OpenScopedBuyShop",StringComparison.Ordinal);
+        var orderStart = requests.IndexOf("private void OpenScopedBuyOrder",StringComparison.Ordinal);
+        var shop = requests[shopStart..orderStart];
+        var order = requests[orderStart..requests.IndexOf("private async void ProcurementOrder_Click",orderStart,StringComparison.Ordinal)];
+        Assert.Contains("_scopedBuySnapshot is not { ReviewedRows: null } basis",shop);
+        Assert.DoesNotContain("reviewedOrder: true",shop);
+        Assert.Equal(2,order.Split("reviewedOrder: true",StringSplitOptions.None).Length-1);
+        Assert.Contains("var submitted = reviewedOrder && basis.ReviewedRows is not null\n" +
+            "            ? SubmitScopedBuyPrepared(command, basis, reviewedEdit: true)",requests.ReplaceLineEndings("\n"));
+        Assert.Contains("var hasShop = basis.ReviewedRows is null && hasOrder;",nav);
+        Assert.Contains("enabled: _scopedBuySnapshot is { ReviewedRows: null } &&\n" +
+            "                TryGetScopedOrderOriginals(selected, out _)",nav.ReplaceLineEndings("\n"));
+    }
+
     [Fact]
     public void ReviewedTransportDoesNotGrantExtraDomains()
     {
@@ -147,9 +229,8 @@ public sealed class ProcurementReviewedBulkScalarTests
         while (root != null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App","ProcurementPane.Navigation.cs"))) root = root.Parent;
         var app = Path.Combine(root!.FullName,"src","GmcSmeta.App");
         var nav = File.ReadAllText(Path.Combine(app,"ProcurementPane.Navigation.cs"));
-        Assert.Contains("if (reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails() ||\n" +
-            "            field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate or SqlProcurementField.Supplier)))",
-            nav.ReplaceLineEndings("\n"));
+        Assert.Contains("if (reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails() ||",nav);
+        Assert.Contains("field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate or SqlProcurementField.Supplier) &&",nav);
         Assert.Contains("reviewed.Includes(original.PositionId, original.ProcurementId)",nav);
         Assert.Contains("selected[i].SnapshotRow?.ProcurementId != original.ProcurementId",nav);
         Assert.Contains("visit == _controlExportVisibilityGeneration",nav);

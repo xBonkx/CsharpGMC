@@ -157,6 +157,24 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
             GmcSmeta.Core.Db.SqlProcurementField.FactCost, "0", default).Value);
     }
 
+    [Fact]
+    public void NullInvoiceFactUsesTheExistingPlanAndExactOriginalThroughAck()
+    {
+        var entry = Source("App/EstimateView.Materials.cs");
+        var invoice = Source("App/EstimateView.Materials.InvoiceFact.cs");
+        var snapshot = Source("Core/Db/SqlProcurementFeedProjection.cs");
+        var adapter = Source("Core/Db/SqlPurchasePriceKeyCommand.cs");
+        var physical = Source("Core/Db/SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("ScopedMaterialNullFactPlanMarkup(row, cursor)", entry);
+        Assert.Contains("original.Value.Value is not null", invoice);
+        Assert.Contains("plans.Add(position", snapshot);
+        Assert.Contains("CreateOwnedMaterialPlanMarkup(nonce, nullFact.Sale, nullFact.Plan", entry);
+        Assert.Contains("current.Plan", adapter);
+        Assert.Contains("p.purchase_price)=CONVERT(binary(8),@mp_cost)", physical);
+        Assert.Contains("mf.cost_price IS NULL", physical);
+        Assert.Contains("!witness.Matches(reader, 7, materialPlan.Expected)", physical);
+    }
+
     private static string Source(string file)
     {
         var path = "src/GmcSmeta." + file;

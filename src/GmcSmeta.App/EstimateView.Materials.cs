@@ -177,7 +177,9 @@ public partial class EstimateView
             return null;
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
         if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
-        if (field == "material_fact_markup") return ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row);
+        if (field == "material_fact_markup")
+            return ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row) ??
+                (ScopedMaterialNullFactPlanMarkup(row, cursor) is not null ? [row.PositionId] : null);
         if (_scopedMaterialsCells is not { } originals) return null;
 
         // Identity text is already captured in the same native sale-price original.
@@ -323,7 +325,7 @@ public partial class EstimateView
         }
         try
         {
-            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : []);
+            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
             _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
             return true;
         }
@@ -331,7 +333,7 @@ public partial class EstimateView
     }
 
     private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells? originals, string nonce,
-        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups, bool clearSalePrice = false)
+        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups, bool clearSalePrice = false, MaterialsRow? markupRow = null)
     {
         var operation = Guid.NewGuid();
         var value = input.Trim();
@@ -345,12 +347,19 @@ public partial class EstimateView
             if (ids.Length != 1 || groups.Count != 0)
                 throw new SqlWriteDependencyException("Наценка требует одиночную позицию Материалов.");
             var percent = NumberText.Parse(value) ?? throw new ArgumentException("Недопустимая наценка.");
-            if (_materialsById[ids[0]].Fact is null && originals is not null &&
+            if (_materialsById[ids[0]] is { Fact: null, NativeProcurementId: null } && originals is not null &&
                 originals.Numbers.TryGetValue((ids[0], "price"), out var plannedSale) &&
                 originals.Numbers.TryGetValue((ids[0], "purchase_price"), out var plan))
             {
                 var plannedMarkup = SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce,
                     plannedSale, plan, operation, _scopedSession, percent);
+                return SqlWriteExecutor.Prepare(plannedMarkup.Intent, plannedMarkup);
+            }
+            if (markupRow is not null && _scopedMaterialsCursor is { } cursor &&
+                ScopedMaterialNullFactPlanMarkup(markupRow, cursor) is { } nullFact)
+            {
+                var plannedMarkup = SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce, nullFact.Sale, nullFact.Plan,
+                    operation, _scopedSession, percent, nullFact.Fact);
                 return SqlWriteExecutor.Prepare(plannedMarkup.Intent, plannedMarkup);
             }
             if (_scopedMaterialsInvoiceFact is not { } factBasis ||
@@ -2122,9 +2131,12 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var contract = _contractId;
         var document = _estimate;
+        var metadata = _doc;
         var data = _materialsData;
         var cursor = _scopedMaterialsCursor;
         var owner = _scopedCursor;
+        SqlWriteFeedCursor? LiveEstimateFloor() => _scopedFeedCursor ?? _scopedCursor;
+        var estimateFloor = LiveEstimateFloor();
         var observed = _materialsFeedObserved;
         var kinds = _materialsFeedKinds;
         var visit = _materialsFeedVisit;
@@ -2150,7 +2162,8 @@ public partial class EstimateView
             !_materialsSearchProjection.IsPending && !HasGridEdit(MaterialsGrid) &&
             _materialsSupplierPublication is null && _costTabSavingMode is null &&
             revision.Length != 0 && revision == _materialsRevision && revision == _serverRevision &&
-            contract == _contractId && connection == _sqlConnectionString &&
+            contract == _contractId && metadata.Id == contract && document.ContractId == contract &&
+            metadata.ObjectId == _objectId && ReferenceEquals(metadata, _doc) && connection == _sqlConnectionString &&
             visit == _materialsFeedVisit && load == _materialsLoadVersion &&
             order == _materialsOrderVersion && mode == _materialsMode && sort == _materialsSort &&
             data is not null && ReferenceEquals(data, _materialsData) &&
@@ -2161,7 +2174,9 @@ public partial class EstimateView
             ReferenceEquals(cursor, _scopedMaterialsCursor) && ReferenceEquals(cursor, _materialsFeedBasis) &&
             observed is { IsPartial: false } && observed.IsCompletedContinuationOf(cursor) &&
             ReferenceEquals(observed, _materialsFeedObserved) && kinds is not null &&
-            ReferenceEquals(kinds, _materialsFeedKinds);
+            ReferenceEquals(kinds, _materialsFeedKinds) &&
+            LiveEstimateFloor() is { IsPartial: false } live && live.IsCompletedContinuationOf(estimateFloor) &&
+            (live.IsCompletedContinuationOf(observed) || observed.IsCompletedContinuationOf(live));
         if (nonce is not null && !CurrentOwnedBasis())
         {
             SetStatus("Обновите материалы перед выгрузкой.", true);
@@ -2174,24 +2189,29 @@ public partial class EstimateView
                 r.Num, r.Name, r.Unit, r.QtyText, r.PriceText, r.AmountText, r.CostText,
                 r.CostSumText, r.MarkupText, r.MarginText, r.FactText, r.Supplier, r.NoteText
             })).ToArray();
-        var title = $"Закуп-розница {_estimate?.ObjectName} {_estimate?.Title}".Trim();
+        var title = $"Закуп-розница {document?.ObjectName} {document?.Title}".Trim();
+        var basis = nonce is null ? null : new MaterialsExportSnapshot(data!,
+            MaterialsExportOwner.FromDisplayed(metadata, document!.ObjectName));
         using var cancellation = new CancellationTokenSource();
         if (nonce is not null) _materialsExcelCancellation = cancellation;
         var token = nonce is null ? CancellationToken.None : cancellation.Token;
+        SqlWriteFeedCursor? validatedCursor = null;
         async Task RequireFresh(CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            if (nonce is null || observed is not { IsPartial: false } || kinds is null)
+            if (nonce is null || basis is null || observed is not { IsPartial: false } || kinds is null)
                 throw new SqlWriteDependencyException("Нет полного снимка экспорта материалов.");
-            // The retained observation already proved this exact display.
-            // Verify only the bounded journal checkpoint after rendering.
-            var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, inner) =>
-                SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, inner,
-                    probeCursor: observed, probeKinds: kinds), ct);
-            if (!checkpoint.Unchanged || checkpoint.HistoryLost)
-                throw new SqlWriteDependencyException("Материалы изменились. Обновите их и повторите выгрузку.");
+            // Start at the observation that covered the rendered rows, not
+            // at a newer estimate watermark that never verified these inputs.
+            var readProcurementId = kinds.Contains(SqlProcurementFieldCommand.FixtureKind) ||
+                kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind);
+            validatedCursor = await SqlKpExportProjection.VerifyAsync(connection, nonce, observed, kinds,
+                (conn, tx, inner) => SqlServerCostSummary.ReadMaterialsExportInSnapshot(conn, tx, contract, inner, readProcurementId),
+                fresh => basis.SameWorkbookInputs(fresh, ct), ct);
         }
-        bool CurrentExport() => !token.IsCancellationRequested && CurrentOwnedBasis();
+        bool CurrentExport() => !token.IsCancellationRequested && CurrentOwnedBasis() &&
+            (validatedCursor is null || validatedCursor.IsCompletedContinuationOf(LiveEstimateFloor()) &&
+                validatedCursor.IsCompletedContinuationOf(_materialsFeedObserved));
         if (nonce is not null && ReferenceEquals(_scopedEstimatePollOwner, MaterialsPanel))
             _scopedEstimatePollCancellation?.Cancel();
         button.IsEnabled = false;

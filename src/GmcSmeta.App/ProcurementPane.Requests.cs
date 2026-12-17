@@ -181,7 +181,7 @@ public partial class ProcurementPane
         originals = new();
         foreach (var field in ScopedOrderFields)
         {
-            if (!TryGetScopedBulkField(selected, field, out var exact)) return false;
+            if (!TryGetScopedBulkField(selected, field, out var exact, reviewedOrder: true)) return false;
             originals.Add(field, exact);
         }
         return true;
@@ -198,30 +198,34 @@ public partial class ProcurementPane
     private void SubmitScopedOrder(SqlServerProcurement.ScopedBuySnapshot basis,
         Dictionary<SqlProcurementField, SqlProcurementFieldOriginal[]> originals,
         string? supplierInput, string? stage, string? orderRef, string? invoice,
-        DateTime? paid, bool clearPaid, string? source)
+        DateTime? paid, bool clearPaid, string? source, bool reviewedOrder = false)
     {
         SqlSupplierChoice? supplier = null;
         if (supplierInput is not null && !SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, supplierInput, out supplier))
             throw new InvalidOperationException("Выберите существующего однозначного поставщика.");
-        SubmitScopedOrder(basis, originals, supplierInput is not null, supplier, stage, orderRef, invoice, paid, clearPaid, source);
+        SubmitScopedOrder(basis, originals, supplierInput is not null, supplier, stage, orderRef, invoice, paid,
+            clearPaid, source, reviewedOrder);
     }
 
     private void SubmitScopedOrder(SqlServerProcurement.ScopedBuySnapshot basis,
         Dictionary<SqlProcurementField, SqlProcurementFieldOriginal[]> originals,
         bool setSupplier, SqlSupplierChoice? supplier, string? stage, string? orderRef, string? invoice,
-        DateTime? paid, bool clearPaid, string? source)
+        DateTime? paid, bool clearPaid, string? source, bool reviewedOrder = false)
     {
         var command = SqlMixedCellWriteCommand.CreateOwnedOrder(_scopedBuyNonce!, Guid.NewGuid(),
             _scopedBuySession, Guid.NewGuid(), originals, setSupplier, supplier,
             stage, orderRef, invoice, paid, clearPaid, source, _snapshotDay);
         if (command is null || command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)))
         { SetStatus("Нет изменений."); return; }
-        if (!SubmitScopedBuyPrepared(command, basis)) SetStatus("Контекст закупок изменился.");
+        var submitted = reviewedOrder && basis.ReviewedRows is not null
+            ? SubmitScopedBuyPrepared(command, basis, reviewedEdit: true)
+            : SubmitScopedBuyPrepared(command, basis);
+        if (!submitted) SetStatus("Контекст закупок изменился.");
     }
 
     private void OpenScopedBuyShop(ProcurementPreviewRow[] selected)
     {
-        if (_scopedBuySnapshot is not { } basis || !TryGetScopedOrderOriginals(selected, out var originals))
+        if (_scopedBuySnapshot is not { ReviewedRows: null } basis || !TryGetScopedOrderOriginals(selected, out var originals))
         { SetStatus("Для заявки в цех требуется точный снимок всех выбранных строк закупки."); return; }
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
@@ -269,10 +273,11 @@ public partial class ProcurementPane
         {
             if (physicalSupplier)
                 SubmitScopedOrder(basis, originals, dialog.ChangesOwnedSupplier, dialog.SelectedOwnedSupplier,
-                    dialog.Stage, dialog.OrderRef, dialog.InvoiceRef, dialog.PaidDate, dialog.ClearPaidDate, dialog.Source);
+                    dialog.Stage, dialog.OrderRef, dialog.InvoiceRef, dialog.PaidDate, dialog.ClearPaidDate,
+                    dialog.Source, reviewedOrder: true);
             else
                 SubmitScopedOrder(basis, originals, dialog.Supplier, dialog.Stage, dialog.OrderRef,
-                    dialog.InvoiceRef, dialog.PaidDate, dialog.ClearPaidDate, dialog.Source);
+                    dialog.InvoiceRef, dialog.PaidDate, dialog.ClearPaidDate, dialog.Source, reviewedOrder: true);
         }
         catch (Exception ex) { SetStatus("Заказ / оплата не отправлены: " + ex.Message); }
     }

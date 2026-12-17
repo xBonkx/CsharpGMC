@@ -135,9 +135,6 @@ internal static class SqlWriteProtocolAdmission
                     parameter + " AND protocol_version=2 AND enabled=1) THROW 51006,'Constituent write adapter is not admitted',1; ";
             }
         }
-        if (intent.Kind == SqlOwnedAgreementSubjectCommand.FixtureKind)
-            command.CommandText += "IF NOT (" + BindSchema32RuntimeManifest(command) +
-                ") THROW 51006,'Agreement subject fixture manifest is not admitted',1; ";
         var exactLinkedNoteKind = intent.Kind is SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind
             ? " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)"
             : "";

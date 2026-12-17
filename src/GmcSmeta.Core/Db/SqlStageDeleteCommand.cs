@@ -195,7 +195,13 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
     {
         RequireIntent(intent);
         var h = original.Context.Financial.Identity;
@@ -203,7 +209,20 @@ internal sealed class SqlStageDeleteCommand : ISqlWriteAdapter
         var current = ReadContext(conn, tx, h.FullId, h.StageId);
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original.Context))
             throw new SqlWriteDependencyException("Состав этапов или остатка изменился после подтверждения.");
-        var trash = SqlServerStages.DeleteStageCore(conn, tx, h.FullId, h.StageId, original.Proof, intent.OperationId);
+        // The provisional receipt is valid only if all the final native
+        // proofs agree after the journal INSERT inside this transaction.
+        var recorded = false;
+        Action? record = recordTerminal ? () =>
+        {
+            if (recorded) throw new InvalidOperationException("Stage deletion receipt already recorded.");
+            SqlWriteReceiptStore.Record(conn, tx, intent, new SqlWriteReceipt(intent, intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+            recorded = true;
+        } : null;
+        var trash = SqlServerStages.DeleteStageCore(conn, tx, h.FullId, h.StageId, original.Proof, intent.OperationId,
+            afterRefresh: record);
+        if (recordTerminal && !recorded)
+            throw new InvalidOperationException("Stage deletion receipt was not recorded before terminal proof.");
         if (trash <= 0) throw new InvalidDataException("Копия этапа в корзине не подтверждена.");
         var after = SqlStageTargetCommand.ReadNative(conn, tx, h.FullId, h.StageId, default,
             expectStage: false, expectedOwner: h, captureMaterialTags: true, captureLifecycleTags: true);

@@ -6,6 +6,41 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlStageDeleteTerminalTests
 {
+    [Theory]
+    [InlineData("SqlStageDeleteCommand.cs", "SqlServerStages.DeleteStageCore", "afterRefresh: record", "ReadDeletionProof(conn, tx, default, expectedTrashId: trash)", "stageDeletion.ApplyAndRecord")]
+    [InlineData("SqlStageRestoreCommand.cs", "SqlServerTrash.RestoreCore", "recordStage: record", "restored.Id != ReadRestoredId(conn, tx)", "restoration.ApplyAndRecord")]
+    [InlineData("SqlStageCreationCommand.cs", "SqlServerStages.ApplyCreateRest", "afterFinalWrite:", "SqlServerStages.VerifyCreatedStage", "stageRest.ApplyAndRecord")]
+    public void LifecycleRecordsAtLastBusinessWriteBeforeNativeReadback(
+        string file, string mutation, string hook, string proof, string dispatch)
+    {
+        var path = Path.GetDirectoryName(Source())!;
+        var source = File.ReadAllText(Path.Combine(path, file));
+        var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var record = source.IndexOf("SqlWriteReceiptStore.Record(", apply, StringComparison.Ordinal);
+        var write = source.IndexOf(mutation, apply, StringComparison.Ordinal);
+        var check = source.IndexOf(proof, write, StringComparison.Ordinal);
+        Assert.True(record > apply && write > record && check > write);
+        Assert.Contains(hook, source[write..check]);
+        Assert.Single(source[apply..check].Split("SqlWriteReceiptStore.Record(").Skip(1));
+        var executor = File.ReadAllText(Path.Combine(path, "SqlWriteExecutor.cs"));
+        Assert.Contains(dispatch, executor[..executor.IndexOf("var receipt = adapter.Apply", StringComparison.Ordinal)]);
+    }
+
+    [Fact]
+    public void StageRestoreRecordsAfterTrashAndAuditButBeforeRestAndRemappedProof()
+    {
+        var path = Path.GetDirectoryName(Source())!;
+        var restore = File.ReadAllText(Path.Combine(path, "SqlServerTrashRestore.cs"));
+        var refresh = restore.IndexOf("afterRefresh: scoped ? CompleteRestore : null", StringComparison.Ordinal);
+        var verify = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns)", refresh, StringComparison.Ordinal);
+        var complete = restore.IndexOf("void CompleteRestore()", verify, StringComparison.Ordinal);
+        var trash = restore.IndexOf("DELETE dbo.trash WHERE id=@id", complete, StringComparison.Ordinal);
+        var audit = restore.IndexOf("auditId = Log(", trash, StringComparison.Ordinal);
+        var record = restore.IndexOf("recordStage?.Invoke();", audit, StringComparison.Ordinal);
+        Assert.True(refresh >= 0 && verify > refresh && complete > verify && trash > complete && audit > trash && record > audit);
+        Assert.Contains("if (recordStandalone is not null)\n            recordStandalone(", restore[refresh..verify]);
+    }
+
     [Fact]
     public void DeleteConfirmsOwnTrashAndGlobalStageAbsenceAfterParentRefreshBeforeReceipt()
     {
@@ -40,7 +75,7 @@ public sealed class SqlStageDeleteTerminalTests
     [InlineData("SqlStageAllocationCommand.cs", "MaterialTagScopes(materialTags)",
         "SqlServerStages.ApplyScopedAllocations", "after.TagsFor(inputs).SequenceEqual", "var receipt = new SqlWriteReceipt")]
     [InlineData("SqlStageCreationCommand.cs", "MaterialTagScopes([tag])",
-        "SqlServerStages.ApplyCreateRest", "ReadContractMaterialTags(conn, tx, [current.FullId, id]", "return new(intent,")]
+        "SqlServerStages.ApplyCreateRest", "VerifyRestTag(conn, tx, id);", "return receipt;")]
     public void ScopedLifecycleChecksConsumedFormAfterMutationBeforeReceipt(
         string file, string scope, string mutation, string proof, string receipt)
     {

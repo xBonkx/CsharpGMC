@@ -79,7 +79,7 @@ internal static class SqlProcurementFeedProjection
     internal static IReadOnlyList<SqlProcurementFieldOriginal> CaptureEligibleOwned(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positionIds, CancellationToken token, SqlFeedProjectionBudget budget,
         SqlPositionFeedFields fields = SqlPositionFeedFields.ProcurementScreen, bool materialSupplier = false,
-        (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget)? materialMarkup = null) =>
+        (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget, Dictionary<long, SqlScopedNumericCell>? Plans, SqlFeedProjectionBudget? PlanBudget)? materialMarkup = null) =>
         ReadCore(conn, tx, contractId, positionIds.Select(id => (id, fields)).ToArray(),
             null, token, budget, schema32Fixture: true, allowIneligible: true, materialSupplier: materialSupplier, materialMarkup: materialMarkup);
 
@@ -87,14 +87,14 @@ internal static class SqlProcurementFeedProjection
         long contractId, IReadOnlyList<(long PositionId, SqlPositionFeedFields Fields)> targets,
         IReadOnlyDictionary<long, long>? expectedIds, CancellationToken token, SqlFeedProjectionBudget? budget = null,
         bool schema32Fixture = false, bool allowIneligible = false, bool materialSupplier = false,
-        (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget)? materialMarkup = null)
+        (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget, Dictionary<long, SqlScopedNumericCell>? Plans, SqlFeedProjectionBudget? PlanBudget)? materialMarkup = null)
     {
         token.ThrowIfCancellationRequested();
         if (targets.Count == 0) return [];
         var originals = new List<SqlProcurementFieldOriginal>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProcurementProjection(conn, tx,
-            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture, allowIneligible, materialSupplier, materialMarkup: materialMarkup is not null);
+            targets.Select(t => (contractId, t.PositionId, t.Fields)).ToArray(), Project, token, schema32Fixture, allowIneligible, materialSupplier, materialMarkup: materialMarkup is not null, materialPlanMarkup: materialMarkup?.Plans is not null);
         return originals.AsReadOnly();
 
         bool Project(SqlDataReader reader, long contract, long position)
@@ -116,7 +116,7 @@ internal static class SqlProcurementFeedProjection
                 textBudget.Charge(reader, 32);
                 textBudget.Charge(reader, 33);
             }
-            var lockedOrdinal = (allowIneligible ? 36 : 32) + (schema32Fixture ? 3 : 0) + (materialMarkup is not null ? 2 : 0);
+            var lockedOrdinal = (allowIneligible ? 36 : 32) + (schema32Fixture ? 3 : 0) + (materialMarkup is not null ? 2 : 0) + (materialMarkup?.Plans is not null ? 1 : 0);
             var documentLocked = false;
             string? documentLockedBy = null;
             DateTime? documentLockedAt = null;
@@ -146,15 +146,23 @@ internal static class SqlProcurementFeedProjection
                         owner, parent, outside, baseOwner, materialSupplier && field == SqlProcurementField.Supplier,
                         documentLocked, documentLockedBy, documentLockedAt));
             // The invoice-fact mask already proves the standalone Materials
-            // owner; sale-price/formula are opt-in tail columns of the same row.
+            // owner; sale/formula and the optional NULL-fact plan are tail columns of the same row.
+            var nullFactPlan = materialMarkup?.Plans is not null && reader.IsDBNull(13) &&
+                !reader.IsDBNull(41) && reader.GetDouble(41) is var plan && double.IsFinite(plan) && Money.FromDouble(plan) != 0m;
             if (materialMarkup is { } markup && (fields & SqlPositionFeedFields.FactCost) != 0 &&
-                owner is null && baseOwner is null && parent is null && outside is not true && !reader.IsDBNull(13) &&
-                reader.GetDouble(13) is var raw && double.IsFinite(raw) && Money.FromDouble(raw) != 0m)
+                owner is null && baseOwner is null && parent is null && outside is not true &&
+                (nullFactPlan || !reader.IsDBNull(13) && reader.GetDouble(13) is var raw && double.IsFinite(raw) && Money.FromDouble(raw) != 0m))
             {
                 try
                 {
-                    markup.Budget.Charge(reader, 40);
+                    // Optional NULL-fact operands cannot consume the existing nonzero-fact proof budget.
+                    (nullFactPlan ? markup.PlanBudget! : markup.Budget).Charge(reader, 40);
                     var sale = new SqlPurchasePriceOriginal(identity, ReadValue(39), ReadValue(40), SqlPositionNumericField.SalePrice);
+                    if (nullFactPlan && markup.Plans is { } plans)
+                    {
+                        var cost = new SqlPurchasePriceOriginal(identity, ReadValue(41), sale.Formulas, SqlPositionNumericField.PurchasePrice);
+                        plans.Add(position, SqlScopedNumericCell.From(cost));
+                    }
                     markup.Sales.Add(position, SqlScopedNumericCell.From(sale));
                 }
                 catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)

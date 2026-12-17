@@ -26,8 +26,39 @@ public sealed record CostMaterialsData(
     public string TransportNoteJson { get; init; } = "";
 }
 
+internal sealed record MaterialsExportOwner(int ContractId, int ObjectId, string ObjectName,
+    string Kind, string Number, string Date, string Name, long? StageOf, bool StageRest,
+    long? BaseContractId, long? CompanyId, long? AgreementId, string KpArchivedOn)
+{
+    internal static MaterialsExportOwner FromDisplayed(DocRow document, string objectName) =>
+        new(document.Id, document.ObjectId, objectName, document.Kind, document.Number, document.Date,
+            document.Name, document.StageOf, document.StageRest, document.BaseContractId, document.CompanyId,
+            document.LegalIdentity?.AgreementId, document.KpArchivedOn);
+}
+
+internal sealed record MaterialsExportSnapshot(CostMaterialsData Data, MaterialsExportOwner Owner)
+{
+    // These are the exact ordered source values used by the existing grouping,
+    // filters, sort and cell formatter (not formatted strings or money totals).
+    // Transport articles and the edit lock are never included in the workbook.
+    internal bool SameWorkbookInputs(MaterialsExportSnapshot fresh, CancellationToken token) =>
+        Owner == fresh.Owner && CostReadbackEquality.Ordered(Data.Systems, fresh.Data.Systems, token) &&
+        CostReadbackEquality.Ordered(Data.Positions, fresh.Data.Positions, token);
+}
+
 public static partial class SqlServerCostSummary
 {
+    private const string MaterialsArticlesReadSql =
+        "SELECT transport_amount, transport_cost, transport_note, locked FROM dbo.contracts WHERE id=@id;";
+    // Export needs the exact title source and owner. Read these on the same
+    // existing final result, not a second header query or the full estimate.
+    internal const string MaterialsExportArticlesReadSql =
+        "SELECT c.transport_amount,c.transport_cost,c.transport_note,c.locked,c.id,c.object_id,o.name," +
+        "c.kind,c.number,c.[date],c.name,c.stage_of,c.stage_rest,c.base_contract_id,c.company_id,c.agreement_id," +
+        "(SELECT CONVERT(nvarchar(32),m.[value]) FROM dbo.meta m WHERE m.[key]=" +
+        "N'gmc_kp_archived:' + CONVERT(nvarchar(32),c.id)) " +
+        "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id;";
+
     internal const string MaterialsReadBatchSql =
         "SELECT id, name, parent_id FROM dbo.systems WHERE contract_id=@id ORDER BY [order], id;" +
         "SELECT p.id, p.system_id, p.parent_id, p.name, p.unit, p.qty, p.price, p.purchase_price, " +
@@ -37,8 +68,7 @@ public static partial class SqlServerCostSummary
         "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
         "LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id " +
         "WHERE sy.contract_id=@id AND ISNULL(p.out_of_kp,0)=0 " +
-        "ORDER BY sy.[order], sy.id, p.[order], p.id;" +
-        "SELECT transport_amount, transport_cost, transport_note, locked FROM dbo.contracts WHERE id=@id;";
+        "ORDER BY sy.[order], sy.id, p.[order], p.id;" + MaterialsArticlesReadSql;
 
     /// <summary>
     /// Загрузка «Материалов» (cost_view.load + B.preload_contract): системы с подразделами,
@@ -54,7 +84,7 @@ public static partial class SqlServerCostSummary
     /// <summary>Read on the caller's guarded connection without another login.
     /// Legacy callers fence the complete snapshot with the SQL revision.</summary>
     public static CostMaterialsData MaterialsData(SqlConnection conn, int contractId,
-        CancellationToken token = default) => MaterialsDataCore(conn, null, contractId, token);
+        CancellationToken token = default) => MaterialsDataCore(conn, null, contractId, out _, token);
 
     // Owned S-01 callers share the exact Snapshot and feed cursor with the
     // editable originals; no separate connection or legacy revision read.
@@ -62,17 +92,32 @@ public static partial class SqlServerCostSummary
         int contractId, CancellationToken token = default, bool captureProcurementIdentity = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        return MaterialsDataCore(conn, tx, contractId, token, captureProcurementIdentity);
+        return MaterialsDataCore(conn, tx, contractId, out _, token, captureProcurementIdentity);
+    }
+
+    internal static MaterialsExportSnapshot ReadMaterialsExportInSnapshot(SqlConnection conn, SqlTransaction tx,
+        int contractId, CancellationToken token, bool captureProcurementIdentity)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var materials = MaterialsDataCore(conn, tx, contractId, out var owner, token, captureProcurementIdentity,
+            captureExportOwner: true);
+        if (owner?.ContractId != contractId)
+            throw new SqlWriteDependencyException("Не подтверждён документ экспорта материалов.");
+        return new(materials, owner);
     }
 
     private static CostMaterialsData MaterialsDataCore(SqlConnection conn, SqlTransaction? tx,
-        int contractId, CancellationToken token, bool captureProcurementIdentity = false)
+        int contractId, out MaterialsExportOwner? exportOwner, CancellationToken token,
+        bool captureProcurementIdentity = false, bool captureExportOwner = false)
     {
+        exportOwner = null;
         token.ThrowIfCancellationRequested();
         // The supplier editor needs the exact existing procurement identity;
         // add it to the already joined row, not a separate existence query.
         var sql = captureProcurementIdentity ? MaterialsReadBatchSql.Replace(
             "p.cost_note, p.extra_json ", "p.cost_note, p.extra_json, pr.id ", StringComparison.Ordinal) : MaterialsReadBatchSql;
+        if (captureExportOwner)
+            sql = sql.Replace(MaterialsArticlesReadSql, MaterialsExportArticlesReadSql, StringComparison.Ordinal);
         using var read = new SqlCommand(sql, conn, tx);
         read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(read, token);
@@ -138,12 +183,28 @@ public static partial class SqlServerCostSummary
                     ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
                 noteJson = r.IsDBNull(2) ? "" : r.GetString(2);
                 locked = !r.IsDBNull(3) && SqlFlag.Read(r, 3);
+                if (captureExportOwner) exportOwner = ReadMaterialsExportOwner(r);
             }
         }
+        token.ThrowIfCancellationRequested();
+        if (captureExportOwner && (exportOwner is null || r.Read() || r.NextResult()))
+            throw new SqlWriteDependencyException("Не получен полный снимок документа материалов.");
         token.ThrowIfCancellationRequested();
         return new CostMaterialsData(systems, positions, transportAmount, transportCost, locked)
         {
             TransportNoteJson = noteJson,
         };
+    }
+
+    private static MaterialsExportOwner ReadMaterialsExportOwner(IDataRecord row)
+    {
+        string Text(int i) => row.IsDBNull(i) ? "" : Convert.ToString(row.GetValue(i)) ?? "";
+        long? NullableId(int i) => row.IsDBNull(i) ? null : SqlInteger.ReadInt64(row, i);
+        // Match Workspace's established DocRow date representation.
+        var date = row.IsDBNull(9) ? "" : row.GetValue(9) is DateTime value
+            ? value.ToString("yyyy-MM-dd HH:mm:ss") : Text(9);
+        return new(SqlInteger.ReadInt32(row, 4), SqlInteger.ReadInt32(row, 5), Text(6),
+            Text(7), Text(8), date, Text(10), NullableId(11), !row.IsDBNull(12) && SqlFlag.Read(row, 12),
+            NullableId(13), NullableId(14), NullableId(15), Text(16));
     }
 }

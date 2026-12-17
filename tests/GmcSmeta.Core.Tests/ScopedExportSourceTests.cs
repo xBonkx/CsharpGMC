@@ -293,6 +293,20 @@ public sealed class ScopedExportSourceTests
     }
 
     [Fact]
+    public void MaterialsWorkbookRechecksExactInputsAndLiveEstimateFloorBeforePublishing()
+    {
+        var source = Source("EstimateView.Materials.cs");
+        var export = source[source.IndexOf("private async void MaterialsExport_Click", StringComparison.Ordinal)..
+            source.IndexOf("private async void MatTileTrans_Click", StringComparison.Ordinal)];
+        Assert.Contains("SqlKpExportProjection.VerifyAsync(connection, nonce, observed, kinds", export);
+        Assert.Contains("ReadMaterialsExportInSnapshot", export);
+        Assert.Contains("SameWorkbookInputs", export);
+        Assert.Contains("validatedCursor.IsCompletedContinuationOf(LiveEstimateFloor())", export);
+        Assert.Contains("validatedCursor.IsCompletedContinuationOf(_materialsFeedObserved)", export);
+        Assert.Contains("ReferenceEquals(metadata, _doc)", export);
+    }
+
+    [Fact]
     public void MaterialsExportUsesPublishedSnapshotAndSharedFileProof()
     {
         var source = Source("EstimateView.Materials.cs");
@@ -308,8 +322,9 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("order == _materialsOrderVersion && mode == _materialsMode && sort == _materialsSort", export);
         Assert.Contains("!_materialsSearchProjection.IsPending && !HasGridEdit(MaterialsGrid)", export);
         Assert.Contains("visibleRows.Filter(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, export: true)", export);
-        Assert.Contains("probeCursor: observed, probeKinds: kinds", export);
-        Assert.Contains("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", export);
+        Assert.Contains("SqlKpExportProjection.VerifyAsync(connection, nonce, observed, kinds", export);
+        Assert.Contains("fresh => basis.SameWorkbookInputs(fresh, ct)", export);
+        Assert.DoesNotContain("SqlFeedSnapshot.RunOwnedSchema32Async", export);
         Assert.Contains("isCurrent: nonce is null ? null : CurrentExport", export);
         Assert.Contains("requireFresh: nonce is null ? null : RequireFresh", export);
         Assert.Contains("ReferenceEquals(_scopedEstimatePollOwner, MaterialsPanel)", export);

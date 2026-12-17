@@ -1344,6 +1344,7 @@ internal static partial class SqlSchema32StructuralChecks
         var createdId=Await(createStage.ReadConfirmedCreatedIdAsync(cs,session,createAck));
         Check(Execute(staleCreate.Intent,staleCreate).State==SqlWriteExecutionState.Rejected,
             "Stale stage numbering accepted.");
+        foreach(var driftComponent in new[]{false,true})
         using(var tagConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tagTx=tagConn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -1361,23 +1362,36 @@ internal static partial class SqlSchema32StructuralChecks
             var priorRest=SqlWritePreparation.Read(tagConn,tagTx,preparedRest.ExecutionScope,preparedRest.Intent,
                 admitMissing:true,schema32FixtureNonce:nonce);
             Check(priorRest.State==SqlWriteJournalState.NotRecorded,"Rest tag fault requires fresh intent.");
-            using var tagTrigger=new SqlCommand("""
+            var fault=driftComponent
+                ? $"""
+                    UPDATE p SET qty=p.qty+1 FROM dbo.positions p
+                    JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id
+                    WHERE c.stage_of={creationParent.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                      AND c.stage_rest=1 AND p.parent_id IS NOT NULL AND p.stage_src IS NOT NULL;
+                    IF @@ROWCOUNT<>1 THROW 51007,'Missing remainder component',1;
+                    """
+                : """UPDATE dbo.tags SET rules=N'{"round_rows":true}' WHERE [key]=N's1-rest-tag-proof';""";
+            using var tagTrigger=new SqlCommand($"""
                 CREATE TRIGGER dbo.s1_fixture_rest_tag_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
                 BEGIN
                     SET NOCOUNT ON;
-                    UPDATE dbo.tags SET rules=N'{"round_rows":true}' WHERE [key]=N's1-rest-tag-proof';
+                    {fault}
                 END;
                 """,tagConn,tagTx);
             tagTrigger.ExecuteNonQuery();
-            var refusedRestTag=false;
+            var expectedFault=driftComponent
+                ? "Итоговый состав и количества остатка не подтверждены после пересчёта сумм."
+                : "Изменены формы полного КП или созданного остатка.";
+            var refusedRest=false;
             try { _=taggedRest.ApplyAndRecord(tagConn,tagTx,taggedRest.Intent); }
-            catch(InvalidDataException ex) when(ex.Message=="Изменены формы полного КП или созданного остатка.")
+            catch(InvalidDataException ex) when(ex.Message==expectedFault)
             {
-                refusedRestTag=SqlWriteReceiptStore.Lookup(tagConn,tagTx,taggedRest.Intent).State==
+                refusedRest=SqlWriteReceiptStore.Lookup(tagConn,tagTx,taggedRest.Intent).State==
                     SqlWriteJournalState.Recorded;
             }
             finally { tagTx.Rollback(); }
-            Check(refusedRestTag,"Rest creation accepted changed tag rules after provisional journal INSERT.");
+            Check(refusedRest,"Rest creation accepted changed "+(driftComponent?"component quantity":"tag rules")+
+                " after provisional journal INSERT.");
         }
         var createRest=CreateStage(true,session);
         var staleRest=CreateStage(true,peer);

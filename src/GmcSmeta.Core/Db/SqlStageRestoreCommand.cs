@@ -284,7 +284,13 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordTerminal: true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool recordTerminal)
     {
         RequireIntent(intent);
         var s = original.Snapshot;
@@ -293,7 +299,19 @@ internal sealed class SqlStageRestoreCommand : ISqlWriteAdapter
         var current = Read(conn, tx, s.TrashId, record);
         if (SqlActSignatureCommand.Digest(current) != SqlActSignatureCommand.Digest(original))
             throw new SqlWriteDependencyException("Корзина или исходное распределение изменились после подтверждения.");
-        var restored = SqlServerTrash.RestoreCore(conn, tx, record, s.ObjectId, intent.OperationId);
+        // Position/section remaps and derived remainder are still read back
+        // natively; the journal enters the transaction at the last DML seam.
+        var recorded = false;
+        Action? recordReceipt = recordTerminal ? () =>
+        {
+            if (recorded) throw new InvalidOperationException("Stage restore receipt already recorded.");
+            SqlWriteReceiptStore.Record(conn, tx, intent, new SqlWriteReceipt(intent, intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+            recorded = true;
+        } : null;
+        var restored = SqlServerTrash.RestoreCore(conn, tx, record, s.ObjectId, intent.OperationId, recordStage: recordReceipt);
+        if (recordTerminal && !recorded)
+            throw new InvalidOperationException("Stage restore receipt was not recorded before terminal proof.");
         if (restored.Kind != "contract" || restored.Id != ReadRestoredId(conn, tx))
             throw new InvalidDataException("Не подтверждён восстановленный этап.");
         var group = SqlStageCreationCommand.Read(conn, tx, s.FullId, false, validateCreation: false);

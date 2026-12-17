@@ -193,7 +193,7 @@ public static partial class SqlServerDatabase
     {
         // OUTPUT is pre-trigger. Read once after the last write (including the
         // revision trigger), before the caller can return IDs or commit.
-        return ReadBatchInsertedIds(conn, tx, """
+        return ReadBatchInsertedIds(conn, tx, $$"""
             WITH made AS (
                 SELECT idx,id,catalog_id FROM #made
                 UNION ALL SELECT idx-@at,id,catalog_id FROM #made_kids
@@ -209,12 +209,7 @@ public static partial class SqlServerDatabase
             WHERE p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
               -- Both copy INSERTs write these exact defaults. Triggers must not
               -- turn a copy into an area summary or add basis, costs or pricing.
-              AND p.num IS NOT NULL AND DATALENGTH(p.num)=0
-              AND p.basis IS NOT NULL AND DATALENGTH(p.basis)=0
-              AND p.extra_json IS NOT NULL AND DATALENGTH(p.extra_json)=0
-              AND p.cost_note IS NOT NULL AND DATALENGTH(p.cost_note)=0
-              AND p.cost_color IS NOT NULL AND DATALENGTH(p.cost_color)=0
-              AND p.area_manual IS NULL AND p.work_sell IS NULL AND p.work_cost IS NULL
+              AND {{PlainInsertedPositionDefaultsSql}}
               AND ((expected.parent_idx IS NULL AND p.parent_id IS NULL)
                 OR (expected.parent_idx IS NOT NULL AND p.parent_id=parent.id))
               -- Compare against the exact normalized copy batch, including nullable
@@ -241,6 +236,18 @@ public static partial class SqlServerDatabase
             DROP TABLE #copy_rows; DROP TABLE #made; DROP TABLE #made_kids;
             """, insertAt, total, sectionId, contractId);
     }
+
+    // Copy and TSV both explicitly insert these values. NULL and empty
+    // are distinct; a late trigger must not introduce structural metadata
+    // or work amounts on an otherwise correctly identified new position.
+    private const string PlainInsertedPositionDefaultsSql = """
+        p.num IS NOT NULL AND DATALENGTH(p.num)=0
+        AND p.basis IS NOT NULL AND DATALENGTH(p.basis)=0
+        AND p.extra_json IS NOT NULL AND DATALENGTH(p.extra_json)=0
+        AND p.cost_note IS NOT NULL AND DATALENGTH(p.cost_note)=0
+        AND p.cost_color IS NOT NULL AND DATALENGTH(p.cost_color)=0
+        AND p.area_manual IS NULL AND p.work_sell IS NULL AND p.work_cost IS NULL
+        """;
 
     // Never infer identity from names, identity allocation order or a later SQL
     // reload. Validate OUTPUT ordinals while the same transaction is still held.
@@ -795,7 +802,7 @@ public static partial class SqlServerDatabase
     {
         // OUTPUT names the allocated rows; it cannot prove the section or
         // catalogue links after all write/audit triggers have executed.
-        return ReadBatchInsertedIds(conn, tx, """
+        return ReadBatchInsertedIds(conn, tx, $$"""
             SELECT expected.idx,m.id
             FROM #paste_rows expected
             JOIN #paste_made m ON m.idx=@at+expected.idx
@@ -804,6 +811,9 @@ public static partial class SqlServerDatabase
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@contract
             JOIN dbo.catalog_items ci ON ci.id=m.catalog_id AND ci.[key]=expected.[key]
             WHERE p.parent_id IS NULL AND p.stage_src IS NULL AND p.source_row IS NULL AND p.out_of_kp=0
+              AND {{PlainInsertedPositionDefaultsSql}}
+              AND p.formulas IS NOT NULL AND DATALENGTH(p.formulas)=0
+              AND p.work_price IS NULL
               -- Compare against the staged SQL values, not the input decimals or
               -- catalog labels. Byte lengths keep padding from hiding text changes.
               AND NOT EXISTS (

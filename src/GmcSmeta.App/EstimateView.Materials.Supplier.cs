@@ -50,10 +50,15 @@ public partial class EstimateView
             var originals = new Dictionary<long, SqlProcurementFieldOriginal>();
             var invoiceFacts = new Dictionary<long, SqlProcurementFieldOriginal>();
             var absent = new Dictionary<long, SqlMaterialSupplierAbsence>();
-            (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget)? markup =
-                !data.Locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
-                eligible.Any(row => row.ParentId is null && row.Fact is decimal fact && fact != 0m)
-                    ? (new(), new()) : null;
+            (Dictionary<long, SqlScopedNumericCell> Sales, SqlFeedProjectionBudget Budget,
+                Dictionary<long, SqlScopedNumericCell>? Plans, SqlFeedProjectionBudget? PlanBudget)? markup = null;
+            if (!data.Locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
+            {
+                var capturePlan = eligible.Any(row => row.ParentId is null && row.Fact is null &&
+                    row.Plan is decimal plan && plan != 0m);
+                if (capturePlan || eligible.Any(row => row.ParentId is null && row.Fact is decimal fact && fact != 0m))
+                    markup = (new(), new(), capturePlan ? new() : null, capturePlan ? new() : null);
+            }
             foreach (var batch in existingIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var original in SqlProcurementFeedProjection.CaptureEligibleOwned(
                     conn, tx, contract, batch, token, budget, fields, materialSupplier: true, materialMarkup: markup))
@@ -84,7 +89,7 @@ public partial class EstimateView
                 absent.Values.Any(item => item.OrdinaryRootForm is not null);
             return new(cursor, originals, absent,
                 originals.Count == 0 && !canCreate ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
-                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales }, data.Locked)
+                invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales, MarkupPlans = markup?.Plans }, data.Locked)
                 { CanCreateSupplierRow = canCreate, CanReassignByName = projectFirstAssignment };
         }
         catch (SqlWriteDependencyException) { return null; }
