@@ -139,6 +139,24 @@ public sealed class ExcelExistingUndoSnapshotTests
     }
 
     [Fact]
+    public void MainWindowRecoversOnlyExactAcknowledgementWithoutClaimingCurrentState()
+    {
+        const string relativePath="src/GmcSmeta.App/MainWindow.ExcelExistingUpdate.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relativePath))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relativePath));
+        var recovery=source[source.IndexOf("catch (ExcelExistingCommitUncertainException",StringComparison.Ordinal)..
+            source.IndexOf("catch (Exception verificationError)",StringComparison.Ordinal)];
+        Assert.Contains("SqlServerExcelExistingUpdate.TryReconcileCommit(",recovery);
+        Assert.Contains("if (committed is { Saved: true })",recovery);
+        Assert.Contains("Исходный COMMIT подтверждён",recovery);
+        Assert.Contains("Исход COMMIT неизвестен",recovery);
+        Assert.DoesNotContain("WasCommitted(",recovery);
+        Assert.DoesNotContain("SqlServerExcelExistingUpdate.Apply(",recovery);
+    }
+
+    [Fact]
     public void SnapshotRoundTripRetainsPriceFormulaSourceAndRevision()
     {
         var original = Snapshot();

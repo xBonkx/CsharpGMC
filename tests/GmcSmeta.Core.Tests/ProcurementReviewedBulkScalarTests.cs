@@ -64,6 +64,35 @@ public sealed class ProcurementReviewedBulkScalarTests
     }
 
     [Theory]
+    [InlineData("TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages)",
+        "Submit(SqlProcurementField.Stage, stages, code)")]
+    [InlineData("TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates)",
+        "Submit(SqlProcurementField.DueDate, dates, prompt.Value)")]
+    public void OrdinaryBulkStatusAndDueDoNotDiscardTheLowerDetailsDraft(string capture, string dispatch)
+    {
+        const string relative = "src/GmcSmeta.App/ProcurementPane.Navigation.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var lookupStart = source.IndexOf("private bool TryGetScopedBulkField", StringComparison.Ordinal);
+        var menuStart = source.IndexOf("private bool PopulateScopedBulkStatusMenu", StringComparison.Ordinal);
+        var lookup = source[lookupStart..menuStart];
+        var guardStart = lookup.IndexOf("if (reviewed is null && (field is SqlProcurementField.Stage or SqlProcurementField.DueDate)", StringComparison.Ordinal);
+        var collect = lookup.IndexOf("var found = new SqlProcurementFieldOriginal", StringComparison.Ordinal);
+        Assert.True(guardStart >= 0 && collect > guardStart);
+        Assert.Contains("HasUnsubmittedBuyDetails()) return false;", lookup[guardStart..collect]);
+        Assert.Contains("reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails()", lookup);
+        var menu = source[menuStart..source.IndexOf("private void ProcurementStatusMenu_Click", StringComparison.Ordinal)];
+        Assert.Contains(capture, menu);
+        Assert.Contains(dispatch, menu);
+        Assert.Contains("TryGetScopedBulkField(selection, field, out var current) && originals.SequenceEqual(current)", menu);
+        var guard = menu.IndexOf("if (!IsCurrent(field, originals))", StringComparison.Ordinal);
+        var prepare = menu.IndexOf("SqlProcurementFieldCommand.CreateOwnedSchema32Group", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && prepare > guard);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void ReviewedSupplierSelectionKeepsOneExactAssignmentAndInverse(bool clear)

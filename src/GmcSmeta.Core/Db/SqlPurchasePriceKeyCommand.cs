@@ -53,13 +53,14 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         this.directMaterialsPrice = directMaterialsPrice;
         // A new or edited formula on a direct owned estimate row and that exact
         // command's inverse/redo use the extra post-journal native proof.
-        // The same reviewed direct component Qty owns its logical qty/formula
-        // pair and nonsummary parent in Estimate and Materials, including no-op
-        // and own history. No component group or other field is admitted here.
+        // The reviewed direct component quantity and purchase plan each own
+        // their exact numeric value and formula key, including no-op and own
+        // history. Preserve each field's existing parent eligibility.
         var directOwnedComponent = fixtureNonce is not null &&
             originals.Length == 1 && originals[0].Identity is { ParentId: not null, ComponentNumeric: true } &&
             intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear;
-        var directOwnedComponentQuantity = directOwnedComponent && field == SqlPositionNumericField.Quantity;
+        var directOwnedComponentFormula = directOwnedComponent &&
+            field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice);
         // The EstimateSame editor writes arithmetic for the entire displayed
         // WorkPrice group; its receipt must prove every member and the group.
         var ownedEstimateWorkGroup = fixtureNonce is not null && field == SqlPositionNumericField.WorkPrice &&
@@ -70,7 +71,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         RequiresOwnedFormulaCreationJournalProof = RequiresInEstimate &&
             (directOwnedRoot && SqlPositionNumericPolicy.HasFormula(field) &&
                 (formulaCreationHistory || formulaCreationFromEstimateEditor && WritesFormula(0)) ||
-             directOwnedComponentQuantity ||
+             directOwnedComponentFormula ||
              ownedEstimateWorkGroup && (formulaCreationHistory || formulaCreationFromEstimateEditor &&
                 Enumerable.Range(0, originals.Length).All(WritesFormula)));
         // Classify only direct commands by their value transition. The inverse

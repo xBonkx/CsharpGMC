@@ -369,20 +369,21 @@ public static partial class SqlServerWorkspace
         var vat = v.CompanyId is long dialogCompany && CompanyVat(conn, tx, dialogCompany) is double rate
             ? rate : src.VatRate;
 
+        string phase = v.Kind == "kp" ? "volumes" : "";
         using (var insert = new SqlCommand(
-            @"DECLARE @created table(id bigint NOT NULL,[order] bigint NOT NULL);
+            @"DECLARE @created table(id bigint NOT NULL,created_order bigint NOT NULL,created_bytes varbinary(max) NOT NULL);
               INSERT dbo.contracts
               (object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,
                transport_amount,source_file,source_sheet,[order],created_at,
                company_id,base_contract_id,smr_mode,smr_percent,note,kp_phase,
                stage_rest,form,m2_mode,pnr_amount,transport_note,transport_cost,locked,locked_by)
-              OUTPUT INSERTED.id,INSERTED.[order] INTO @created
+              OUTPUT INSERTED.id,INSERTED.[order],CONVERT(varbinary(max),INSERTED.created_at) INTO @created
               VALUES (@obj,@kind,@name,@ksPart,@number,@date,@vat,@smrAmount,
                       @transportAmount,N'',N'',
                       (SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=@obj),
                       SYSDATETIME(),@company,@base,@smrMode,@smrPercent,N'',@phase,
                       0,@form,@m2Mode,@pnrAmount,@transportNote,@transportCost,0,N'');
-              SELECT id,[order] FROM @created;", conn, tx))
+              SELECT id,created_order,created_bytes FROM @created;", conn, tx))
         {
             insert.Parameters.Add("@obj", SqlDbType.BigInt).Value = src.ObjectId;
             insert.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = v.Kind;
@@ -397,23 +398,19 @@ public static partial class SqlServerWorkspace
             insert.Parameters.Add("@base", SqlDbType.BigInt).Value = v.BaseContractId is null ? DBNull.Value : v.BaseContractId.Value;
             insert.Parameters.Add("@smrMode", SqlDbType.NVarChar, 8).Value = src.SmrMode;
             insert.Parameters.Add("@smrPercent", SqlDbType.Float).Value = src.SmrPercent;
-            insert.Parameters.Add("@phase", SqlDbType.NVarChar, 24).Value = v.Kind == "kp" ? "volumes" : "";
+            insert.Parameters.Add("@phase", SqlDbType.NVarChar, 24).Value = phase;
             insert.Parameters.Add("@form", SqlDbType.NVarChar, 32).Value = src.Form;
             insert.Parameters.Add("@m2Mode", SqlDbType.NVarChar, 8).Value = src.M2Mode;
             insert.Parameters.Add("@pnrAmount", SqlDbType.Float).Value = src.PnrAmount;
             insert.Parameters.Add("@transportNote", SqlDbType.NVarChar, -1).Value = src.TransportNote;
             insert.Parameters.Add("@transportCost", SqlDbType.Float).Value =
                 src.TransportCost is double cost ? cost : DBNull.Value;
-            long id, order;
+            CreatedContractEvidence createdEvidence;
             using (var created = insert.ExecuteReader())
-            {
-                if (created.FieldCount != 2 || !created.Read())
-                    throw new DBConcurrencyException("Не получен ID скопированного договора.");
-                id = SqlInteger.ReadInt64(created, 0);
-                order = SqlInteger.ReadInt64(created, 1);
-                if (id <= 0 || id == sourceId || created.Read() || created.NextResult())
-                    throw new DBConcurrencyException("Неоднозначный ID скопированного договора.");
-            }
+                createdEvidence = ReadCreatedContractEvidence(created);
+            long id = createdEvidence.Id;
+            if (id == sourceId)
+                throw new DBConcurrencyException("Неоднозначный ID скопированного договора.");
 
             var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, id, v.AgreementId, sourceId, validateNewAnnex: true);
             SqlServerAgreements.SetAnnexNumber(conn, tx, id, v.AnnexNumber);
@@ -437,14 +434,15 @@ public static partial class SqlServerWorkspace
             if (withPositions)
                 CopyStructure(conn, tx, sourceId, id);
             BumpRevision(conn, tx);
-            VerifyCopiedTarget(id, order, agreementId);
+            VerifyCopiedTarget(createdEvidence, agreementId);
             SqlPositionCopy.VerifyContractMap(conn, tx, sourceId, id, withPositions);
             tx.Commit();
             return id;
         }
 
-        void VerifyCopiedTarget(long id, long order, long? agreementId)
+        void VerifyCopiedTarget(CreatedContractEvidence created, long? agreementId)
         {
+            int initialStart = src.DiscountPercent is null ? 22 : 24;
             var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
             var legalColumns = legalEnabled
                 ? ",d.agreement_id,d.annex_number"
@@ -461,6 +459,7 @@ public static partial class SqlServerWorkspace
                     d.vat_rate,d.form,d.ks_site_part,d.smr_mode,d.smr_percent,d.smr_amount,d.transport_amount,
                     d.m2_mode,d.pnr_amount,d.transport_note,d.transport_cost
                 """ + legalColumns + (src.DiscountPercent is null ? "" : ",s.discount_percent,d.discount_percent") + """
+                    ,CONVERT(varbinary(max),d.created_at),d.kp_phase,d.note,d.source_file,d.source_sheet,d.locked_by
                  FROM dbo.contracts d JOIN dbo.objects o ON o.id=d.object_id AND o.archived=0
                  JOIN dbo.contracts s ON s.id=@source AND s.object_id=d.object_id
                  WHERE d.id=@id AND d.stage_of IS NULL AND d.stage_rest=0 AND d.locked=0
@@ -469,15 +468,15 @@ public static partial class SqlServerWorkspace
                             AND p.kind IN (N'main',N'kp') AND p.stage_of IS NULL))
                 """ + "\n" + legalFence, conn, tx);
             proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceId;
-            proof.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            proof.Parameters.Add("@id", SqlDbType.BigInt).Value = created.Id;
             using var actual = proof.ExecuteReader();
             string? Text(int i) => actual.IsDBNull(i) ? null : actual.GetString(i);
             long? OptionalId(int i) => actual.IsDBNull(i) ? null : SqlInteger.ReadInt64(actual, i);
             double Number(int i) => Convert.ToDouble(actual.GetValue(i), CultureInfo.InvariantCulture);
             double? OptionalNumber(int i) => actual.IsDBNull(i) ? null : Number(i);
-            if (actual.FieldCount != (src.DiscountPercent is null ? 22 : 24) || !actual.Read() ||
-                SqlInteger.ReadInt64(actual, 0) != id || SqlInteger.ReadInt64(actual, 1) != src.ObjectId ||
-                SqlInteger.ReadInt64(actual, 2) != order || Text(3) != v.Kind || Text(4) != v.Name ||
+            if (actual.FieldCount != initialStart + 6 || !actual.Read() ||
+                SqlInteger.ReadInt64(actual, 0) != created.Id || SqlInteger.ReadInt64(actual, 1) != src.ObjectId ||
+                SqlInteger.ReadInt64(actual, 2) != created.Order || Text(3) != v.Kind || Text(4) != v.Name ||
                 Text(5) != v.Number || Text(6) != v.Date || OptionalId(7) != company ||
                 OptionalId(8) != v.BaseContractId || Number(9) != vat || Text(10) != src.Form ||
                 Text(11) != src.KsSitePart || Text(12) != src.SmrMode || Number(13) != src.SmrPercent ||
@@ -485,12 +484,27 @@ public static partial class SqlServerWorkspace
                 Number(17) != src.PnrAmount || Text(18) != src.TransportNote || OptionalNumber(19) != src.TransportCost ||
                 OptionalId(20) != agreementId || (legalEnabled && v.Kind == "main" && Text(21) != v.AnnexNumber) ||
                 (src.DiscountPercent is { } discount && !MatchesCopiedContractDiscount(actual, 22, discount)) ||
+                !MatchesCopiedContractInitialValues(actual, initialStart, created.CreatedAt, phase) ||
                 actual.Read() || actual.NextResult())
                 throw new DBConcurrencyException("Не подтверждены реквизиты или связи скопированного договора.");
         }
     }
 
     // ---------------------------------------------------------------- внутреннее копирование
+
+    internal static bool MatchesCopiedContractInitialValues(DbDataReader actual, int first,
+        byte[] expectedCreatedAt, string expectedPhase)
+    {
+        if (actual.GetValue(first) is not byte[] createdAt || !expectedCreatedAt.AsSpan().SequenceEqual(createdAt) ||
+            actual.GetValue(first + 1) is not string phase || phase != expectedPhase)
+            return false;
+        // The copy INSERT explicitly resets note, file, sheet and lock author
+        // to empty text; NULL or a space is not the value that was written.
+        for (int i = first + 2; i < first + 6; i++)
+            if (actual.GetValue(i) is not string { Length: 0 })
+                return false;
+        return true;
+    }
 
     internal static bool MatchesCopiedContractDiscount(DbDataReader actual, int sourceOrdinal, SqlWriteValue original)
     {

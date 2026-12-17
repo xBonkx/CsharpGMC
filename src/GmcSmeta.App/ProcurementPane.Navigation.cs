@@ -86,6 +86,10 @@ public partial class ProcurementPane
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var reviewed = basis.ReviewedRows;
+        // A confirmed bulk readback can replace the row under the lower
+        // details form. Do not start it over input that has not been submitted.
+        if (reviewed is null && (field is SqlProcurementField.Stage or SqlProcurementField.DueDate) &&
+            HasUnsubmittedBuyDetails()) return false;
         if (reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails() ||
             field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate or SqlProcurementField.Supplier) &&
             (!reviewedOrder || !ScopedOrderFields.Contains(field)))) return false;

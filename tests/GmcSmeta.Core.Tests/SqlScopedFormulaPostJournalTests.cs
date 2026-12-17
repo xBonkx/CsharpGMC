@@ -76,6 +76,50 @@ public sealed class SqlScopedFormulaPostJournalTests
     }
 
     [Theory]
+    [InlineData(null, null, "", true, true)]
+    [InlineData(0d, null, "", true, false)]
+    [InlineData(6.000000000000001d, null, "6", true, true)]
+    [InlineData(6d, "null", "2*3", true, false)]
+    [InlineData(6d, "\"=1*6\"", "1*6", true, true)]
+    [InlineData(6d, "\"=1*6\"", "", true, false)]
+    [InlineData(6d, null, "7", false, false)]
+    public void SingletonMaterialsComponentPlanAndOwnHistoryUseTerminalNativeProof(
+        double? value, string? formula, string input, bool component, bool unchanged)
+    {
+        var original = Original(formula, SqlPositionNumericField.PurchasePrice, value, component);
+        var owner = Guid.NewGuid();
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(Guid.NewGuid().ToString("N"),
+            original, Guid.NewGuid(), owner, input, requireInEstimate: true);
+        Assert.Equal(component, command.RequiresOwnedFormulaCreationJournalProof);
+        if (!component) return;
+
+        var scope = command.PrepareScope(command.Intent).Requests;
+        foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
+            Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, 16, role), SqlWriteLockMode.Shared), scope);
+        Assert.Throws<InvalidOperationException>(() => command.Apply(null!, null!, command.Intent));
+        Assert.Equal(unchanged, command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)));
+        Assert.Equal(new[] { "formula_purchase_price", "purchase_price" }, command.Intent.Changes.Select(c => c.Target.Field));
+
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        if (unchanged)
+        {
+            Assert.Throws<InvalidOperationException>(() => command.CreateInverse(owner, Confirm(command), Guid.NewGuid()));
+            return;
+        }
+
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), Confirm(command), Guid.NewGuid()));
+        var undo = command.CreateInverse(owner, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid());
+        Assert.True(undo.RequiresOwnedFormulaCreationJournalProof);
+        Assert.True(redo.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Equal(original.FormulaEvidence, undo.Intent.Changes.Single(c => c.Target.Field == "formula_purchase_price").Desired);
+        Assert.Equal(original.Value, undo.Intent.Changes.Single(c => c.Target.Field == "purchase_price").Desired);
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
+    [Theory]
     [InlineData(0d, "", false, true)]
     [InlineData(3.0000000000000004d, " ", false, true)]
     [InlineData(null, "2", false, false)]

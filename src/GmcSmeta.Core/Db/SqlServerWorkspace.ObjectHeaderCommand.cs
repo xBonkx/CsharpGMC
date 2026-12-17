@@ -246,27 +246,23 @@ public static partial class SqlServerWorkspace
 
         internal SqlWriteReceipt ApplyAndRecordHeader(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
         {
-            var receipt=Apply(conn,tx,intent,out var archivedOn);
+            var receipt=Apply(conn,tx,intent,out var archivedOn,out var postimage);
             SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-            // The original UPDLOCK/HOLDLOCK is still held, but this transaction's
-            // journal/effect triggers may have changed the object's lifecycle.
-            using var cmd=new SqlCommand("SELECT archived_on FROM dbo.objects WHERE id=@id AND archived=0",conn,tx);
-            cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=ObjectId;
-            var after=cmd.ExecuteScalar() switch
-            {
-                DBNull => (DateTime?)null,
-                DateTime date => date,
-                _ => throw new DBConcurrencyException("Объект исчез или архивирован. Запись отменена.")
-            };
-            if(after!=archivedOn)
+            // Reuse the terminal read for all native fields. For name-only Undo this
+            // includes any independent peer edits already present when Undo started.
+            var after=Read(conn,tx,ObjectId,true,out var afterArchivedOn);
+            if(afterArchivedOn!=archivedOn)
                 throw new DBConcurrencyException("Изменена дата архива объекта. Запись отменена.");
+            if(!postimage.SequenceEqual(after,StringComparer.Ordinal))
+                throw new DBConcurrencyException("Реквизиты объекта изменились после записи квитанции. Запись отменена.");
             return receipt;
         }
 
         public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
-            Apply(conn,tx,intent,out _);
+            Apply(conn,tx,intent,out _,out _);
 
-        private SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,out DateTime? archivedOn)
+        private SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,
+            out DateTime? archivedOn,out string?[] postimage)
         {
             RequireExact(intent);
             if(IsEmptyMode) throw new InvalidOperationException("Empty folder metadata requires the executor's terminal journal proof.");
@@ -301,6 +297,7 @@ public static partial class SqlServerWorkspace
             // collateral trigger/audit mutations of the other native fields.
             if(original is null && !current.Skip(1).SequenceEqual(actual.Skip(1),StringComparer.Ordinal))
                 throw new DBConcurrencyException("Переименование изменило другие свойства объекта.");
+            postimage=actual;
             return new(intent,changes.Select((c,i)=>new SqlWriteAppliedChange(c.Target,SqlWriteValue.From(current[i]),SqlWriteValue.From(actual[i]))));
         }
 

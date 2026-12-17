@@ -30,6 +30,21 @@ public sealed class ContractCopyGraphSourceTests
     }
 
     [Fact]
+    public void CopyProvesItsCreatedTimestampAndInitialHeaderAfterRevision()
+    {
+        var route = Read("SqlServerWorkspace.cs").Split("public static long CopyContract(")[1]
+            .Split("// ---------------------------------------------------------------- внутреннее копирование")[0];
+        Assert.Contains("CONVERT(varbinary(max),INSERTED.created_at) INTO @created", route);
+        Assert.Contains("createdEvidence = ReadCreatedContractEvidence(created)", route);
+        Assert.Contains("CONVERT(varbinary(max),d.created_at),d.kp_phase,d.note,d.source_file,d.source_sheet,d.locked_by", route);
+        var revision = route.IndexOf("BumpRevision(conn, tx)", StringComparison.Ordinal);
+        var proof = route.IndexOf("VerifyCopiedTarget(createdEvidence, agreementId)", StringComparison.Ordinal);
+        var commit = route.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        Assert.True(revision >= 0 && revision < proof && proof < commit);
+        Assert.Contains("MatchesCopiedContractInitialValues(actual, initialStart, created.CreatedAt, phase)", route);
+    }
+
+    [Fact]
     public void CopyBindsOriginalNativeDiscountBeforeAuditAndBothDiscountsAfterRevision()
     {
         var writer = Read("SqlServerWorkspace.cs").Split("public static long CopyContract(")[1];
@@ -37,7 +52,7 @@ public sealed class ContractCopyGraphSourceTests
         var audit = writer.IndexOf("Log(conn, tx", StringComparison.Ordinal);
         var dml = writer.IndexOf("UPDATE dst SET discount_percent=src.discount_percent", StringComparison.Ordinal);
         var bump = writer.IndexOf("BumpRevision(conn, tx)", StringComparison.Ordinal);
-        var proof = writer.IndexOf("VerifyCopiedTarget(id, order, agreementId)", StringComparison.Ordinal);
+        var proof = writer.IndexOf("VerifyCopiedTarget(createdEvidence, agreementId)", StringComparison.Ordinal);
         var commit = writer.IndexOf("tx.Commit()", StringComparison.Ordinal);
         Assert.True(capture >= 0 && capture < audit && audit < dml && dml < bump && bump < proof && proof < commit);
         Assert.Contains("captureDiscount ?", writer);
@@ -68,6 +83,36 @@ public sealed class ContractCopyGraphSourceTests
             Assert.True(reader.Read());
             return SqlServerWorkspace.MatchesCopiedContractDiscount(reader, 0, SqlWriteValue.From(expected));
         }
+    }
+
+    [Theory]
+    [InlineData(-1, false, "volumes", true)]
+    [InlineData(-1, false, "", true)]
+    [InlineData(0, false, "volumes", false)]
+    [InlineData(0, true, "volumes", false)]
+    [InlineData(1, false, "volumes", false)]
+    [InlineData(1, true, "", false)]
+    [InlineData(2, false, "volumes", false)]
+    [InlineData(3, false, "volumes", false)]
+    [InlineData(4, false, "", false)]
+    [InlineData(5, false, "", false)]
+    [InlineData(5, true, "volumes", false)]
+    public void InitialCopyHeaderProofMatchesExactTimePhaseAndResetFields(int changed, bool makeNull, string phase, bool expected)
+    {
+        using var table = new DataTable();
+        table.Columns.Add("unrelated", typeof(long));
+        table.Columns.Add("timestamp", typeof(byte[]));
+        for (int i = 1; i < 6; i++) table.Columns.Add("text" + i, typeof(string));
+        byte[] originalTime = [7, 12, 31, 0, 0, 9];
+        object[] values = [42L, originalTime, phase, "", "", "", ""];
+        if (changed >= 0)
+            values[changed + 1] = makeNull ? DBNull.Value
+                : changed == 0 ? new byte[] { 7, 12, 31, 0, 0, 8 }
+                : changed == 1 ? phase + " " : " ";
+        table.Rows.Add(values);
+        using var reader = table.CreateDataReader();
+        Assert.True(reader.Read());
+        Assert.Equal(expected, SqlServerWorkspace.MatchesCopiedContractInitialValues(reader, 1, originalTime, phase));
     }
 
     [Fact]

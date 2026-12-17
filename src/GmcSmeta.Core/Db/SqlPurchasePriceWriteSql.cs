@@ -79,14 +79,14 @@ internal static class SqlPurchasePriceWriteSql
             !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
-        var componentQuantityJournalProof = directFormulaJournalProof && componentNumeric &&
-            field == SqlPositionNumericField.Quantity &&
+        var componentFormulaJournalProof = directFormulaJournalProof && componentNumeric &&
+            field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice) &&
             edits[0].Original.Identity is { Schema32Fixture: true, ParentId: not null, ComponentNumeric: true };
         if (directFormulaJournalProof && (!recordTerminalGroup || !logicalKey || !hasFormula || markup || materialsSaleClear ||
             !groupedOwnedWorkFormula && (edits.Count != 1 || terminalGroup is not null || intent.AtomicGroupId is not null ||
-                !componentQuantityJournalProof &&
+                !componentFormulaJournalProof &&
                 (componentNumeric || edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))))
-            throw new ArgumentException("Exact owned estimate formula or component quantity required.");
+            throw new ArgumentException("Exact owned estimate formula or component quantity/purchase plan required.");
         if (directAreaClearJournalProof && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.ManualArea ||
             edits.Count != 1 || terminalGroup is not null || markup || materialsSaleClear ||
             intent.AtomicGroupId is not null ||
@@ -317,8 +317,8 @@ internal static class SqlPurchasePriceWriteSql
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
-        var preimageOnly = directMaterialsPrice || directAreaClearJournalProof || materialFact is not null || componentQuantityJournalProof || summarySameSaleGroup;
-        var exactPreimageFormula = directMaterialsPrice || materialFact is not null || componentQuantityJournalProof || summarySameSaleGroup;
+        var preimageOnly = directMaterialsPrice || directAreaClearJournalProof || materialFact is not null || componentFormulaJournalProof || summarySameSaleGroup;
+        var exactPreimageFormula = directMaterialsPrice || materialFact is not null || componentFormulaJournalProof || summarySameSaleGroup;
         if (preimageOnly)
         {
             // Prove exact OUTPUT (including no-op inputs) without a redundant
@@ -336,7 +336,7 @@ internal static class SqlPurchasePriceWriteSql
             {
                 InvalidDataException WrongPreimage() => new(directMaterialsPrice ? "Unexpected Materials root price preimage." :
                     summarySameSaleGroup ? "Unexpected Summary price preimage." :
-                    componentQuantityJournalProof ? "Unexpected component quantity preimage." :
+                    componentFormulaJournalProof ? "Unexpected component numeric preimage." :
                     exactPreimageFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");
                 var witness = new SqlNativeValueWitness(bufferedSqlText: exactPreimageFormula);
                 if (reader.FieldCount != (exactPreimageFormula ? 3 : 2)) throw WrongPreimage();

@@ -21,14 +21,30 @@ public sealed class SqlObjectHeaderCommandTests
         var end = source.IndexOf("public SqlWriteReceipt Apply(", start, StringComparison.Ordinal);
         Assert.True(end > start);
         var path = source[start..end];
-        var apply = path.IndexOf("Apply(conn,tx,intent,out var archivedOn)", StringComparison.Ordinal);
+        var apply = path.IndexOf("Apply(conn,tx,intent,out var archivedOn,out var postimage)", StringComparison.Ordinal);
         var record = path.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", StringComparison.Ordinal);
-        var read = path.IndexOf("SELECT archived_on FROM dbo.objects WHERE id=@id AND archived=0", StringComparison.Ordinal);
-        var proof = path.IndexOf("after!=archivedOn", StringComparison.Ordinal);
+        var read = path.IndexOf("Read(conn,tx,ObjectId,true,out var afterArchivedOn)", StringComparison.Ordinal);
+        var proof = path.IndexOf("afterArchivedOn!=archivedOn", StringComparison.Ordinal);
         Assert.True(apply >= 0 && record > apply && read > record && proof > read);
-        Assert.Contains("DBNull => (DateTime?)null", path);
-        Assert.Contains("DateTime date => date", path);
+        Assert.Contains("archivedOn=write && !r.IsDBNull(Fields.Length)", source);
         Assert.DoesNotContain("Expected.Equals", path);
+    }
+
+    [Fact]
+    public void NormalHeaderRechecksExactNativePostimageAfterRecordingTheReceipt()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerWorkspace.ObjectHeaderCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, relativePath));
+        var apply = source.IndexOf("internal SqlWriteReceipt ApplyAndRecordHeader(", StringComparison.Ordinal);
+        var record = source.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)", apply, StringComparison.Ordinal);
+        var read = source.IndexOf("Read(conn,tx,ObjectId,true,out var afterArchivedOn)", record, StringComparison.Ordinal);
+        var proof = source.IndexOf("!postimage.SequenceEqual(after,StringComparer.Ordinal)", record, StringComparison.Ordinal);
+        var result = source.IndexOf("return receipt;", record, StringComparison.Ordinal);
+        Assert.True(apply >= 0 && record > apply && read > record && proof > read && result > proof);
+        Assert.Contains("postimage=actual;", source);
     }
 
     [Fact]

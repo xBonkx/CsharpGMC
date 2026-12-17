@@ -132,12 +132,24 @@ public sealed class KpArchiveLegalPostimageTests
         var app = Path.Combine(root!.FullName, "src/GmcSmeta.App");
         var body = File.ReadAllText(Path.Combine(root.FullName, relative));
         var recovery = body[body.IndexOf("private async Task FinishOwnedKpArchiveAsync()", StringComparison.Ordinal)..];
-        var disable = body.IndexOf("RootLayout.IsEnabled = false", StringComparison.Ordinal);
-        var owner = body.IndexOf("if (!CurrentOwner() ||", disable, StringComparison.Ordinal);
-        var reserve = body.IndexOf("_shellTrashOrder.Reserve()", owner, StringComparison.Ordinal);
-        var enqueue = body.IndexOf("queue.EnqueueScoped(prepared, ticket)", reserve, StringComparison.Ordinal);
-        var detach = body.IndexOf("ShowEmptyPage()", enqueue, StringComparison.Ordinal);
-        Assert.True(disable >= 0 && disable < owner && owner < reserve && reserve < enqueue && enqueue < detach);
+        var dispatch = body[..body.IndexOf("private bool ArchiveSharesBusyShell()", StringComparison.Ordinal)];
+        var cancel = dispatch.IndexOf("CancelNavigationRefresh();", StringComparison.Ordinal);
+        var acquire = dispatch.IndexOf("if (!RootLayout.IsEnabled || !Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))",
+            cancel, StringComparison.Ordinal);
+        var ownLayout = dispatch.IndexOf("layoutDisabled = true;", cancel, StringComparison.Ordinal);
+        var disable = dispatch.IndexOf("RootLayout.IsEnabled = false;", cancel, StringComparison.Ordinal);
+        var owner = dispatch.IndexOf("if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))",
+            disable, StringComparison.Ordinal);
+        var pending = dispatch.IndexOf("_kpArchivePending = pending;", disable, StringComparison.Ordinal);
+        var reserve = dispatch.IndexOf("_shellTrashOrder.Reserve()", disable, StringComparison.Ordinal);
+        var enqueue = dispatch.IndexOf("queue.EnqueueScoped(prepared, ticket)", reserve, StringComparison.Ordinal);
+        var detach = dispatch.IndexOf("ShowEmptyPage()", enqueue, StringComparison.Ordinal);
+        Assert.True(cancel >= 0 && cancel < acquire && acquire < ownLayout && ownLayout < disable &&
+            disable < owner && owner < pending && pending < reserve && reserve < enqueue && enqueue < detach);
+        Assert.Contains("bool Current() => CurrentOwner() && CanStartDocumentMutation(doc);", dispatch);
+        Assert.Contains("var layoutDisabled = false;", dispatch);
+        Assert.Contains("if (layoutDisabled && !_startupClosed) RootLayout.IsEnabled = true;", dispatch);
+        Assert.Contains("if (ticket is null || !ticket.HasQueueAdmission) _kpArchivePending = null;", dispatch);
         Assert.Contains("if (!_kpArchiveBusy && _kpArchivePending is null) return;", body);
         Assert.Contains("args.Cancel = true;", body);
         Assert.Contains("PublishScopedObjectRows(fresh);", recovery);

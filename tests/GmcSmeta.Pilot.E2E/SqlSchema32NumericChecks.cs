@@ -337,6 +337,46 @@ internal static class SqlSchema32NumericChecks
         Check(!materialChildAck.AlreadyRecorded,"Materials component fault left a durable receipt.");
         Applied(materialChild.CreateInverse(session,materialChildAck,Guid.NewGuid()));
         Pass("s1_schema32_material_component_qty_terminal_journal_fault_and_inverse");
+
+        SqlScopedNumericCell MaterialsComponentPlan() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlScopedNumericCell.From(SqlPlainPositionRead.ReadSchema32ComponentValues(conn,tx,
+                    [(componentTarget.Contract,componentTarget.Position)],ct,new SqlFeedProjectionBudget(),includeQuantity:false)
+                    .Single().Numbers.Single(o=>o.Field==SqlPositionNumericField.PurchasePrice)),
+                default).GetAwaiter().GetResult();
+        SqlPurchasePriceKeyCommand EditMaterialChildPlan(SqlScopedNumericCell basis, Guid actor, string input) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,basis,Guid.NewGuid(),actor,input,requireInEstimate:true);
+        var originalMaterialChildPlan = MaterialsComponentPlan();
+        var materialChildPlanFormula = originalMaterialChildPlan.Value.Equals(SqlWriteValue.From(221d)) ? "17*14" : "17*13";
+        var materialChildPlan = EditMaterialChildPlan(originalMaterialChildPlan, session, materialChildPlanFormula);
+        var materialChildPlanAck = Applied(materialChildPlan);
+        Check(materialChildPlan.RequiresOwnedFormulaCreationJournalProof, "Component plan skipped journal proof.");
+        var editedMaterialChildPlan = MaterialsComponentPlan();
+        Check(editedMaterialChildPlan.Identity.ParentId == componentTarget.Parent &&
+            editedMaterialChildPlan.FormulaEvidence.Equals(SqlFormulaKeyEvidence.FromInput("purchase_price", materialChildPlanFormula)),
+            "Component plan lost its parent or exact formula.");
+        var noOpMaterialChildPlan = EditMaterialChildPlan(editedMaterialChildPlan, session, materialChildPlanFormula);
+        var noOpMaterialChildPlanAck = Applied(noOpMaterialChildPlan);
+        Check(noOpMaterialChildPlan.RequiresOwnedFormulaCreationJournalProof &&
+            noOpMaterialChildPlanAck.Receipt!.Changes.All(c=>c.Before.Equals(c.After)),
+            "Component plan no-op missed journal proof or changed a value.");
+        Check(Execute(EditMaterialChildPlan(originalMaterialChildPlan, peer, "7")).State == SqlWriteExecutionState.Rejected,
+            "Stale component plan overwrote the new native value.");
+        var materialChildPlanUndo = materialChildPlan.CreateInverse(session, materialChildPlanAck, Guid.NewGuid());
+        var materialChildPlanUndoAck = Applied(materialChildPlanUndo);
+        var restoredMaterialChildPlan = MaterialsComponentPlan();
+        Check(restoredMaterialChildPlan.Value.Equals(originalMaterialChildPlan.Value) &&
+            restoredMaterialChildPlan.FormulaEvidence.Equals(originalMaterialChildPlan.FormulaEvidence),
+            "Component plan Undo lost original native value or key.");
+        var materialChildPlanRedo = materialChildPlanUndo.CreateInverse(session, materialChildPlanUndoAck, Guid.NewGuid());
+        Check(materialChildPlanUndo.RequiresOwnedFormulaCreationJournalProof &&
+            materialChildPlanRedo.RequiresOwnedFormulaCreationJournalProof, "Component plan history skipped terminal proof.");
+        var materialChildPlanRedoAck = Applied(materialChildPlanRedo);
+        Check(MaterialsComponentPlan().Value.Equals(editedMaterialChildPlan.Value) &&
+            MaterialsComponentQuantity().FormulaEvidence.Equals(materialChildBefore.FormulaEvidence),
+            "Component plan Redo lost value or overwrote the other logical key.");
+        Applied(materialChildPlanRedo.CreateInverse(session, materialChildPlanRedoAck, Guid.NewGuid()));
+        Pass("s1_schema32_material_component_plan_exact_noop_peer_conflict_and_own_history");
         var next=redoLogical.AdvanceOwnedLogical(session,redoLogicalAck);
         Check(Equals(next.Value.Value,6d) && next.InputText=="2*3","Logical ACK did not preserve formula.");
         Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));

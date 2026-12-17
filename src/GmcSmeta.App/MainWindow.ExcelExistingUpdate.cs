@@ -49,16 +49,16 @@ public partial class MainWindow
         {
             try
             {
-                // Observe the journal only; never run the SQL mutation a second time.
+                // The two native audit identities confirm this attempt, not
+                // the current state of the estimate (which may have changed).
                 var committed = await Task.Run(() =>
-                    SqlServerExcelExistingUpdate.WasCommitted(connection,
-                        plan.ContractId, ex.OperationId));
-                if (committed)
+                    SqlServerExcelExistingUpdate.TryReconcileCommit(connection, plan.ContractId, ex));
+                if (committed is { Saved: true })
                 {
                     var objectId = _docs.FirstOrDefault(x => x.Id == plan.ContractId)?.ObjectId;
                     if (objectId is int id) ReloadAndSelect(id);
-                    StatusText.Text = "COMMIT подтверждён по SQL-журналу, повтор не требуется.";
-                    MessageBox.Show(this, "Изменения найдены в журнале SQL Server. Повтор не требуется.",
+                    StatusText.Text = "Исходный COMMIT подтверждён по SQL-журналу, повтор не требуется.";
+                    MessageBox.Show(this, "Исходная операция подтверждена журналом SQL Server. Повтор не требуется.",
                         "Excel safe-update", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 else
@@ -77,8 +77,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            // After a broken connection during COMMIT we must NOT assert rollback:
-            // the operationId in the message can be checked via WasCommitted.
+            // A read or connection error is not proof of rollback.
             StatusText.Text = "Обновление Excel не подтверждено: " + ex.Message;
             MessageBox.Show(this,
                 ex.Message + "\n\nПри ошибке связи во время COMMIT не повторяй операцию вслепую.",

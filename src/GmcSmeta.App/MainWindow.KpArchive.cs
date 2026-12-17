@@ -35,7 +35,7 @@ public partial class MainWindow
             };
             _kpArchiveCloseGuardInstalled = true;
         }
-        var enabled = RootLayout.IsEnabled;
+        var layoutDisabled = false;
         var generation = _estimateOpenGeneration;
         var dataGeneration = _navigationDataGeneration;
         var page = PageHost.Content;
@@ -58,6 +58,11 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("КП изменилось после подтверждения. Обновите список.");
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             CancelNavigationRefresh();
+            // Cancel and IsEnabled can call back into the shell/editor. Only
+            // take ownership of an enabled layout and recheck after disabling it.
+            if (!RootLayout.IsEnabled || !Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                throw new SqlWriteDependencyException("Контекст КП изменился перед записью.");
+            layoutDisabled = true;
             RootLayout.IsEnabled = false;
             var pending = new PendingKpArchive(connection, nonce, command);
             var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_kpArchiveSession, command.Cursor.ProtocolEpoch,
@@ -66,8 +71,8 @@ public partial class MainWindow
             ContractCellSaveQueue.Receipt ack;
             try
             {
-                if (!CurrentOwner() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
-                    throw new SqlWriteDependencyException("Владелец КП сменился перед отправкой.");
+                if (!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                    throw new SqlWriteDependencyException("КП изменилось или ещё сохраняется. Повторите после сверки.");
                 _kpArchivePending = pending;
                 ticket = _shellTrashOrder.Reserve();
                 var completion = queue.EnqueueScoped(prepared, ticket);
@@ -95,7 +100,7 @@ public partial class MainWindow
         catch (Exception ex) { ReportOwnedKpArchiveError(ex); }
         finally
         {
-            if (!_startupClosed) RootLayout.IsEnabled = enabled;
+            if (layoutDisabled && !_startupClosed) RootLayout.IsEnabled = true;
             _kpArchiveBusy = false;
         }
     }
