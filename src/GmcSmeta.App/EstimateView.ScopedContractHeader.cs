@@ -15,7 +15,7 @@ public partial class EstimateView
         _scopedCursor is { IsPartial: false } cursor && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
         _scopedFeedKinds?.Contains(ContractHeaderCommand.FixtureKind) == true &&
         ScopedEstimateReady(snapshot) && CanTransferDocument && _visibleEstimateMode == "estimate" &&
-        _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } &&
+        _doc is { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } &&
         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
 
     private bool CanStartScopedContractHeader(EstimateDocument snapshot) =>
@@ -62,7 +62,14 @@ public partial class EstimateView
                 companies.Add(new(existing, snapshot.Company, (decimal)info.VatRate));
             IReadOnlyList<ObjectTag> tags = info.Form.Length == 0 ? [] : [new(info.Form, info.Form)];
             var dialog = new ContractDialog(snapshot.ObjectName, info, companies, tags, [], false) { Owner = main };
-            dialog.CaptionText.Text = "Реквизиты КП";
+            var companyOnly = info.Kind == "dop";
+            dialog.CaptionText.Text = companyOnly ? "Организация ДС" : "Реквизиты КП";
+            if (companyOnly)
+            {
+                dialog.BaseCombo.IsEnabled = false;
+                dialog.NameBox.IsReadOnly = dialog.NoteBox.IsReadOnly = dialog.DateBox.IsReadOnly = true;
+                dialog.VatBox.IsReadOnly = true;
+            }
             // Do not turn a name/note edit of an existing unassigned KP into
             // an implicit assignment by the dialog's new-document default.
             if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;
@@ -73,7 +80,7 @@ public partial class EstimateView
             dialog.CompanyCombo.SelectionChanged += (_, _) =>
             {
                 var sameCompany = dialog.SelectedCompanyId == info.CompanyId;
-                dialog.VatBox.IsReadOnly = !sameCompany;
+                dialog.VatBox.IsReadOnly = companyOnly ? sameCompany : !sameCompany;
                 if (sameCompany) dialog.VatBox.Text = initialVatText;
             };
             if (_scopedContractHeaderDraft is { } draft && draft.Connection == connection &&
@@ -101,17 +108,17 @@ public partial class EstimateView
             var changedCompany = value.CompanyId != info.CompanyId;
             var changedVat = value.VatRate != initialVatValue;
             // Do not write the rounded display of an untouched native FLOAT, including a name/note retry.
-            var submittedVat = changedCompany || changedVat ? value.VatRate : null;
+            var submittedVat = changedCompany || !companyOnly && changedVat ? value.VatRate : null;
             _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note, value.CompanyId,
                 changedCompany || changedVat ? dialog.VatBox.Text : null, info.CompanyId, BitConverter.DoubleToInt64Bits(info.VatRate),
                 changedDate ? dialog.DateBox.Text : null, basis.Identity.NativeDate);
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
-            var command = ContractHeaderCommand.Create(nonce, basis, new(Number: info.Number, Date: value.Date,
+            var command = ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: info.Number, Date: value.Date,
                 Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
                 Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
             if (command is null) { _scopedContractHeaderDraft = null; return; }
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                "Реквизиты КП", "header", value.Name);
+                companyOnly ? "Организация ДС" : "Реквизиты КП", "header", value.Name);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex) { if (IsLoaded && !_detached && !cancellation.IsCancellationRequested) SetStatus(ex.Message, true); }

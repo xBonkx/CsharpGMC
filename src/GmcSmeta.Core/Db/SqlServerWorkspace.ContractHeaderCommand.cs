@@ -15,7 +15,7 @@ public static partial class SqlServerWorkspace
         internal SqlWriteIntent Intent { get; }
         public string Kind => FixtureKind;
         internal sealed record Owner(long ObjectId, string Number, string Date, long? CompanyId,
-            double VatRate, string? Form, string? AnnexNumber, string? NativeNumber = null, string? NativeDate = null)
+            double VatRate, string? Form, string? AnnexNumber, string? NativeNumber = null, string? NativeDate = null, string DocumentKind = "kp")
         {
             internal bool SameNative(Owner other) => this == other &&
                 BitConverter.DoubleToInt64Bits(VatRate) == BitConverter.DoubleToInt64Bits(other.VatRate);
@@ -35,7 +35,7 @@ public static partial class SqlServerWorkspace
         private SqlContractHeaderCommand(string nonce, Basis basis, Guid operation, Guid session,
             IEnumerable<SqlWriteChange> changes, NativeCompany? selected) : this(nonce, basis,
                 new SqlWriteIntent(operation, session, FixtureKind, changes,
-                    [new(Target(basis.Id, "header_owner"), SqlWriteValue.From(SqlActSignatureCommand.Digest(basis.Identity))),
+                    [new(Target(basis.Id, "header_owner"), SqlWriteValue.From(OwnerDigest(basis.Identity))),
                      .. SelectedExpectation(basis.Id, selected)],
                     protocolEpoch: basis.Epoch), selected) { }
 
@@ -49,6 +49,16 @@ public static partial class SqlServerWorkspace
             Intent = intent;
         }
 
+        // Keep the original KP evidence wire shape: adding Kind to that JSON
+        // would invalidate the established intent/receipt fingerprint.
+        private static string OwnerDigest(Owner owner) => owner.DocumentKind == "kp"
+            ? SqlActSignatureCommand.Digest(new
+            {
+                owner.ObjectId, owner.Number, owner.Date, owner.CompanyId, owner.VatRate,
+                owner.Form, owner.AnnexNumber, owner.NativeNumber, owner.NativeDate
+            })
+            : SqlActSignatureCommand.Digest(owner);
+
         private static SqlWriteExpectation[] SelectedExpectation(long id, NativeCompany? selected) =>
             selected is null ? [] : [new(Target(id, "company_directory"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(new { selected.Display.Id, selected.Display.Name, selected.VatBits })))];
@@ -60,7 +70,8 @@ public static partial class SqlServerWorkspace
         {
             var owner = basis.Identity;
             // Do not normalize compound inputs into an apparently ordinary change.
-            if (input.Kind != "kp" || input.BaseContractId.HasValue || input.AgreementId.HasValue ||
+            if (owner.DocumentKind is not ("kp" or "dop") || input.Kind != owner.DocumentKind ||
+                input.BaseContractId.HasValue || input.AgreementId.HasValue ||
                 !string.IsNullOrEmpty(input.AnnexNumber) || input.Number != owner.Number ||
                 input.Form != (owner.Form ?? ""))
                 throw new SqlWriteDependencyException("Для этого режима доступны дата, название, организация, НДС и примечание КП.");
@@ -74,6 +85,13 @@ public static partial class SqlServerWorkspace
             }
             Add("name", basis.Row.Name, ResolveOrdinaryContractName(basis.Row.Name, value.Name));
             Add("note", basis.Row.Note, value.Note == basis.Row.Display.Note ? basis.Row.Note : value.Note);
+            if (owner.DocumentKind == "dop")
+            {
+                // Historical DS with no parent/legal identity: only the company pair is owned.
+                if (changes.Count != 0 || !StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()) ||
+                    value.CompanyId == owner.CompanyId && value.VatRate.HasValue)
+                    throw new SqlWriteDependencyException("Для этого ДС доступна только смена организации вместе с НДС.");
+            }
             if (value.CompanyId != owner.CompanyId)
             {
                 if (basis.Companies is null)
@@ -129,7 +147,7 @@ public static partial class SqlServerWorkspace
                 "discount_percent,declared_material,declared_total,stage_sum,pnr_cost,consumables_cost,other_cost,reserve_cost," +
                 "kp_phase,source_file,source_sheet,[order],created_at,stage_no,locked_by,locked_at FROM dbo.contracts" +
                 (write ? " WITH(UPDLOCK,HOLDLOCK)" : "") +
-                " WHERE id=@id AND object_id=@object AND kind=N'kp' AND locked=0 AND stage_rest=0 " +
+                " WHERE id=@id AND object_id=@object AND kind IN (N'kp', N'dop') AND locked=0 AND stage_rest=0 " +
                 "AND stage_of IS NULL AND base_contract_id IS NULL AND agreement_id IS NULL " +
                 "AND (annex_number IS NULL OR DATALENGTH(annex_number)=0) " +
                 "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links" +
@@ -159,11 +177,11 @@ public static partial class SqlServerWorkspace
             }
             var row = ReadContractPropertiesRow(conn, tx, id, lockForWrite: write);
             if (row.Display.Id != id || row.Display.ObjectId != objectId ||
-                row.Display.Kind != "kp" || row.Display.Locked || row.Display.StageOf.HasValue ||
+                row.Display.Kind is not ("kp" or "dop") || row.Display.Locked || row.Display.StageOf.HasValue ||
                 row.Display.BaseContractId.HasValue)
                 throw new SqlWriteDependencyException("Изменился исходный владелец реквизитов КП.");
             return new(epoch, id, new(objectId, row.Display.Number, row.Display.Date,
-                row.Display.CompanyId, row.Display.VatRate, row.Form, annex, number, date), row, controls);
+                row.Display.CompanyId, row.Display.VatRate, row.Form, annex, number, date, row.Display.Kind), row, controls);
         }
 
         private void RequireExact(SqlWriteIntent intent)
