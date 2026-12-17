@@ -1,4 +1,4 @@
-using System.Data;
+﻿using System.Data;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -79,7 +79,7 @@ internal static partial class SqlSystemSmrTransfer
         CancellationToken token = default) =>
         ReadCore(conn, tx, contractId, token, scoped: false).Entries;
 
-    internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries, string? UntargetedAmountProof) ReadScoped(
+    internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries, string? UntargetedAmountProof, string? SourceProof) ReadScoped(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token,
         bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
         bool legalDirect = false, bool captureUntargetedAmounts = false)
@@ -94,10 +94,10 @@ internal static partial class SqlSystemSmrTransfer
         var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture,
             includeTransportNote: includeTransportNote, directSystemId: directSystemId, legalDirect: legalDirect, captureUntargetedAmounts: captureUntargetedAmounts);
         return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."),
-            result.Entries, result.UntargetedAmountProof);
+            result.Entries, result.UntargetedAmountProof, result.SourceProof);
     }
 
-    private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries, string? UntargetedAmountProof) ReadCore(
+    private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries, string? UntargetedAmountProof, string? SourceProof) ReadCore(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped,
         bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
         bool legalDirect = false, bool captureUntargetedAmounts = false)
@@ -135,10 +135,13 @@ internal static partial class SqlSystemSmrTransfer
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
             amountsSql = amountsSql.Replace("FROM dbo.systems sy JOIN",
                 "FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", StringComparison.Ordinal);
+        var captureSource = schema32Fixture && directSystemId is null;
         var captureLegalCollateral = legalDirect && tx.IsolationLevel == IsolationLevel.ReadCommitted;
         using var cmd = new SqlCommand((scoped ? identitySql + (schema32Fixture ? "" : dependencies) : "") + amountsSql +
             (captureLegalCollateral ? LegalFinancialSql : "") +
-            (captureUntargetedAmounts ? AmountWitnessSql : ""), conn, tx);
+            (captureUntargetedAmounts ? AmountWitnessSql : "") +
+            (captureSource ? SourceWitnessSql.Replace("dbo.positions p", "dbo.positions p" +
+                (tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : ""), StringComparison.Ordinal) : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         if (directSystemId is long systemId)
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
@@ -206,9 +209,15 @@ internal static partial class SqlSystemSmrTransfer
             if (!reader.NextResult()) throw new InvalidDataException("Missing system amount witness.");
             untargetedAmountProof = ReadUntargetedAmountProof(reader, seen, token);
         }
-        if (!captureLegalCollateral && reader.NextResult())
+        string? sourceProof = null;
+        if (captureSource)
+        {
+            if (!reader.NextResult()) throw new InvalidDataException("Missing exact SMR source witness.");
+            sourceProof = ReadNativeProof(reader, [7], token);
+        }
+        if (!captureSource && !captureLegalCollateral && reader.NextResult())
             throw new InvalidDataException("Unexpected system SMR transfer result.");
-        return (identity, entries.ToArray(), untargetedAmountProof);
+        return (identity, entries.ToArray(), untargetedAmountProof, sourceProof);
     }
 
     // All systems contribute to systems-mode totals, even when the legacy

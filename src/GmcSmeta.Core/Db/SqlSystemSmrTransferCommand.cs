@@ -1,4 +1,4 @@
-using Microsoft.Data.SqlClient;
+﻿using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
@@ -35,10 +35,8 @@ public sealed class SqlSystemSmrTransferOriginal
         long contractId, CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
         long? directSystemId = null, bool legalDirect = false, bool captureUntargetedAmounts = false)
     {
-        var (identity, entries, proof) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture,
+        var (identity, entries, proof, source) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture,
             includeTransportNote, directSystemId, legalDirect, captureUntargetedAmounts);
-        var source = directSystemId is null && schema32Fixture
-            ? SqlSystemSmrTransfer.ReadSourceProof(conn, tx, contractId, token) : null;
         return new(identity, entries, directSystemId, proof, source);
     }
 

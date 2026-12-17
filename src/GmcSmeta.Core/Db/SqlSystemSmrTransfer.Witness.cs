@@ -1,4 +1,4 @@
-using System.Data;
+﻿using System.Data;
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
@@ -17,19 +17,11 @@ internal static partial class SqlSystemSmrTransfer
 
     // The rounded aggregate is not an exact source original: two native
     // work_sell/qty changes can cancel. Preserve their identity and values.
-    internal static string ReadSourceProof(SqlConnection conn, SqlTransaction tx, long contract,
-        CancellationToken token)
-    {
-        var hint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH (HOLDLOCK)" : "";
-        using var cmd = new SqlCommand("SELECT p.id,p.system_id,p.parent_id,p.out_of_kp,p.qty,p.work_sell,p.stage_src " +
-            "FROM dbo.systems s JOIN dbo.positions p" + hint + " ON p.system_id=s.id " +
-            "WHERE s.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 " +
-            "ORDER BY p.id;", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
-        using var cancel = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token, CommandBehavior.SequentialAccess);
-        return ReadNativeProof(reader, [7], token);
-    }
+    private const string SourceWitnessSql = """
+        SELECT p.id,p.system_id,p.parent_id,p.out_of_kp,p.qty,p.work_sell,p.stage_src
+        FROM dbo.systems s JOIN dbo.positions p ON p.system_id=s.id
+        WHERE s.contract_id=@id AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 ORDER BY p.id;
+        """;
 
     // These are transaction-local preservation values, never displayed CAS
     // or an Undo snapshot. Only the exact receipt targets are masked. The
