@@ -179,8 +179,8 @@ public sealed partial class SqlTotalsArticleOriginal
     // This is a separate capability: never admit these fields through
     // the scalar adapter when the parent aggregate must be updated.
     internal bool CanUseStageMoneyArticle(SqlTotalsArticle article) =>
-        StageGroup && StageGroupAllocated && !StageHasTarget && !LegalHasActs &&
-        LegalOwner is { StageOf: not null, ParentKind: "kp" } &&
+        StageGroup && StageGroupAllocated && !StageHasTarget &&
+        LegalOwner is { StageOf: not null, ParentKind: "kp" or "main" or "dop" } &&
         Locked.Equals(SqlWriteValue.From(false)) &&
         SmrMode.Value is ("sum" or "pos" or "percent" or "systems") &&
         (article == SqlTotalsArticle.TransportAmount ||
@@ -296,8 +296,6 @@ public sealed partial class SqlTotalsArticleOriginal
                    SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id) THEN 1 ELSE 0 END)
         """ + " " + SqlSectionOrderOriginal.OwnedIdentityFrom + """
           AND (c.kind=N'kp' OR c.stage_of IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id))
-          AND (c.kind<>N'kp' OR c.stage_of IS NOT NULL OR
-              NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id))
           AND (
         """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
 
@@ -679,11 +677,11 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     // Only actual legal client-money changes need this transaction-local
     // witness. Read the five agreement-local keys in the existing dependent
     // batch, without loading an agreement's acts, lines or parsed KS tree.
-    private static string LegalStorageSql(bool lockForWrite) =>
+    internal static string LegalStorageSql(bool lockForWrite) =>
         "SELECT [key],[value] FROM dbo.meta" + (lockForWrite ? " WITH (HOLDLOCK)" : "") +
         " WHERE [key] IN (@ksLedger,@ksOrder,@ksInitial,@ksOpening,@ksDeductions);";
 
-    private static void BindLegalStorage(SqlCommand command, SqlSectionIdentity owner)
+    internal static void BindLegalStorage(SqlCommand command, SqlSectionIdentity owner)
     {
         var agreement = owner.AgreementId!.Value;
         var number = (owner.BaseNumber ?? owner.Number ?? "").Trim();
@@ -696,13 +694,22 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
         Add("@ksDeductions", SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement));
     }
 
-    private static string ReadLegalStorage(System.Data.Common.DbDataReader reader)
+    internal static string ReadLegalStorage(System.Data.Common.DbDataReader reader)
     {
         var values = SqlServerKsContractScope.ReadStorageValues(reader, default);
         if (reader.NextResult()) throw new InvalidDataException("Unexpected KS storage witness result.");
         // Keep only a deterministic witness across DML, not copies of
         // potentially large group/act-order JSON in the command or history.
-        return SqlActSignatureCommand.Digest(values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+        return SqlWriteFingerprint.ComputeEvidence(writer =>
+        {
+            writer.Write(values.Count);
+            foreach (var pair in values.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                SqlWriteBinaryCodec.Text(writer, pair.Key);
+                using var value = pair.Value is null ? null : new StringReader(pair.Value);
+                SqlNativeValueWitness.WriteTextEvidence(writer, value);
+            }
+        });
     }
 
     internal sealed record StageTransportPostimage(SqlTotalsArticleOriginal Articles, SqlWriteValue Discount);

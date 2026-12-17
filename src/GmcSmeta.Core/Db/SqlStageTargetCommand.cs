@@ -43,7 +43,10 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     internal sealed record Original(SqlStageRenameCommand.Original Identity, NativeMoney Money,
         decimal ParentSmr, decimal ParentTransport, string Digest,
         IReadOnlyList<SqlServerStages.ParentMoneyPart> Parts, FinancialOriginal? Finance,
-        SqlServerStages.StageMoneyRefresh? Proportional);
+        SqlServerStages.StageMoneyRefresh? Proportional)
+    {
+        internal ArticleOwnerPair? ArticleOwners { get; init; }
+    }
     private readonly Original original;
     private readonly decimal? sum;
     private readonly (decimal Smr, decimal Transport)? moneyEdit;
@@ -171,8 +174,8 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         // A non-null target is a signature barrier. A previously inconsistent
         // parent total must not be restored merely because it was in a receipt.
         if (wanted.Identity != h || current.Finance is not { } finance ||
-            wanted.Finance is not { } prior || wanted.Money.HasProtectedDocuments ||
-            current.Money.HasProtectedDocuments ||
+            wanted.Finance is not { } prior || wanted.ArticleOwners != current.ArticleOwners ||
+            current.ArticleOwners is null && (wanted.Money.HasProtectedDocuments || current.Money.HasProtectedDocuments) ||
             !wanted.Money.Mode.Equals(SqlWriteValue.From("sum")) ||
             !wanted.Money.Smr.Equals(SqlWriteValue.From((double)wanted.ParentSmr)) ||
             !wanted.Money.Transport.Equals(SqlWriteValue.From((double)wanted.ParentTransport)) ||
@@ -462,9 +465,11 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
-        CancellationToken token = default, bool includeMoney = false, bool captureLifecycleTags = false)
+        CancellationToken token = default, bool includeMoney = false, bool captureLifecycleTags = false,
+        bool financialArticles = false)
     {
-        var h = SqlStageRenameCommand.Read(conn, tx, fullId, stageId, token);
+        var articleIdentity = financialArticles ? ReadArticleIdentity(conn, tx, fullId, stageId, token) : default;
+        var h = financialArticles ? articleIdentity.Identity : SqlStageRenameCommand.Read(conn, tx, fullId, stageId, token);
         var money = ReadNative(conn, tx, fullId, stageId, token, expectedOwner: h,
             captureMaterialTags: true, includeMoney: includeMoney, captureLifecycleTags: captureLifecycleTags);
         var stage = money.Stages.Single(s => s.Id == stageId);
@@ -476,7 +481,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         var proportional = includeMoney && !money.Stages.Any(s => !s.Rest && s.Target.Value is not null)
             ? SqlServerStages.ReadProportionalStageMoney(conn, tx, fullId, stageId) : null;
         token.ThrowIfCancellationRequested();
-        return BuildOriginal(h, money, parts, finance, proportional);
+        return WithArticleOwners(BuildOriginal(h, money, parts, finance, proportional), articleIdentity.Owners);
     }
 
     private static Original BuildOriginal(SqlStageRenameCommand.Original h, NativeMoney money,
@@ -498,6 +503,10 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     internal static Task<Original> CaptureOwnedMoneyAsync(string cs, string nonce, long fullId, long stageId,
         CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
         (conn, tx, ct) => Read(conn, tx, fullId, stageId, ct, includeMoney: true), token);
+
+    internal static Task<Original> CaptureOwnedArticleMoneyAsync(string cs, string nonce, long fullId, long stageId,
+        CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce,
+        (conn, tx, ct) => Read(conn, tx, fullId, stageId, ct, includeMoney: true, financialArticles: true), token);
 
     internal static Task<DialogOriginal> CaptureOwnedDialogAsync(string cs, string nonce, long fullId, long stageId,
         CancellationToken token = default) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
@@ -537,7 +546,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || !displayed.CanUseStageMoneyArticle(article) ||
             displayed.LegalOwner is not { } owner || original.Finance is not { } finance ||
-            original.Money.HasProtectedDocuments)
+            original.ArticleOwners is null && original.Money.HasProtectedDocuments)
             throw new SqlWriteDependencyException("Статья этапа недоступна для независимого ввода.");
         var h = original.Identity;
         var stage = original.Money.Stages.Single(s => s.Id == h.StageId);
@@ -624,11 +633,14 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         RequireIntent(intent);
         if (parentArticlePlan is not null) return parentArticlePlan.Apply(conn, tx, intent, recordTerminal);
         var h = original.Identity;
-        var current = Read(conn, tx, h.FullId, h.StageId, includeMoney: restoring || moneyEdit is not null || systemEdit is not null);
+        var current = Read(conn, tx, h.FullId, h.StageId, includeMoney: restoring || moneyEdit is not null || systemEdit is not null,
+            financialArticles: original.ArticleOwners is not null);
         if (current.Digest != original.Digest || current.Identity != h ||
             !current.Money.Stages.SequenceEqual(original.Money.Stages))
             throw new SqlWriteDependencyException("Состав этапов или суммы изменились после подтверждения.");
         IReadOnlyList<SqlServerStages.ParentMoneyPart>? actualParts = null;
+        var financialBefore = current.ArticleOwners is { } owners
+            ? ReadArticleFinancialWitness(conn, tx, h.FullId, owners.Parent, intent.Changes) : null;
         SqlTotalsArticleCommand.StageTransportPostimage? transportWritten = null;
         if (transportPart is not null)
         {
@@ -641,7 +653,8 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         }
         else if (restoring)
             actualParts = SqlServerStages.RestoreStageMoneyCore(conn, tx, h.FullId, h.StageId, expectedStage, restoreSystems,
-                restorePercent: intent.Changes.Any(c => c.Target == Target(h.StageId, "smr_percent")));
+                restorePercent: intent.Changes.Any(c => c.Target == Target(h.StageId, "smr_percent")),
+                articleOwner: current.ArticleOwners?.Stage);
         else if (proportional is not null)
             SqlServerStages.ApplyProportionalStageMoney(conn, tx, h.FullId, current.Proportional!);
         else if (moneyEdit is { } edit)
@@ -674,7 +687,9 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
             captureMaterialTags: true, includeMoney: current.Finance is not null,
             includeFullMaterials: current.Proportional is not null);
         var expectedRows = current.Money.Stages.Select(s => s.Id == h.StageId ? expectedStage : s);
-        if (after.HasProtectedDocuments || !after.PreservesIndependentParentMoney(current.Money) ||
+        if ((current.ArticleOwners is null ? after.HasProtectedDocuments :
+                after.HasProtectedDocuments != current.Money.HasProtectedDocuments) ||
+            !after.PreservesIndependentParentMoney(current.Money) ||
             !after.MaterialTags.SequenceEqual(current.Money.MaterialTags) ||
             !after.Stages.SequenceEqual(expectedRows) ||
             !after.Mode.Equals(refreshParent ? SqlWriteValue.From("sum") : current.Money.Mode) ||
@@ -710,6 +725,12 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         }
         var transportAfter = transportWritten is not null
             ? transportPart!.RequireStageTransportPostimage(conn, tx, transportWritten) : null;
+        if (current.ArticleOwners is { } articleOwners)
+        {
+            if (ReadArticleIdentity(conn, tx, h.FullId, h.StageId, default).Owners != articleOwners)
+                throw new SqlWriteDependencyException("Юридическая принадлежность этапа изменилась после записи.");
+            RequireArticleFinancialWitness(conn, tx, h.FullId, articleOwners.Parent, financialBefore!, intent.Changes);
+        }
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected,
             c.Target.Entity == SqlWriteEntity.System ? savedSystems![c.Target.Id] :
             c.Target.Id == h.StageId ? c.Target.Field switch
@@ -725,7 +746,7 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         // Never reconstruct history from a later UI refresh or another user's read.
         if (confirmed is not null && actualParts is not null && sum is null)
         {
-            confirmedReadback = BuildOriginal(h, after, actualParts, confirmed);
+            confirmedReadback = WithArticleOwners(BuildOriginal(h, after, actualParts, confirmed), current.ArticleOwners);
             confirmedTransport = transportAfter;
         }
         return receipt;
@@ -773,6 +794,9 @@ internal sealed partial class SqlStageTargetCommand : ISqlWriteAdapter
         // A newly confirmed target can lock the stage; do not use the
         // pre-edit eligibility reader to confirm the successful write.
         var current = ReadNative(conn, tx, h, token);
+        if (original.ArticleOwners is { } articleOwners &&
+            ReadArticleIdentity(conn, tx, h.FullId, h.StageId, token).Owners != articleOwners)
+            throw new SqlWriteDependencyException("Изменился владелец подтверждённой статьи этапа.");
         var stage = current.Stages.Single(s => s.Id == h.StageId);
         if (refreshParent)
             RequireCanonicalParentMoney(conn, tx, h.FullId, current, token);

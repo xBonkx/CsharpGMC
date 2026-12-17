@@ -98,7 +98,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.True(scoped.IndexOf("Контекст транспорта полного КП изменился.", StringComparison.Ordinal) <
             scoped.IndexOf("SqlStageTargetCommand.CreateParentTransportOwnedSchema32", StringComparison.Ordinal));
         Assert.Contains("SqlTotalsArticlePolicy.Prepare(SqlTotalsArticle.TransportAmount, dialog.CustomerAmount)", scoped);
-        Assert.Contains("SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,", scoped);
+        Assert.Contains("SqlStageTargetCommand.CaptureOwnedArticleMoneyAsync(connection, nonce,", scoped);
         Assert.Contains("SqlStageTargetCommand.CreateTransportOwnedSchema32(nonce, stage, original,", scoped);
         Assert.True(scoped.IndexOf("Контекст транспорта этапа изменился.", StringComparison.Ordinal) <
             scoped.IndexOf("SqlStageTargetCommand.CreateTransportOwnedSchema32", StringComparison.Ordinal));
@@ -197,8 +197,8 @@ public sealed class ScopedMaterialsFeedSourceTests
         var history=Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse",history);
         Assert.Contains("SqlProcurementFieldCommand procurement => SqlWriteExecutor.Prepare",history);
-        Assert.Contains("or SqlProcurementFieldCommand or SqlTotalsArticleCommand",history);
-        Assert.Contains("pending.Command.Adapter is SqlProcurementFieldCommand or SqlSectionRenameCommand",history);
+        Assert.Contains("or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlTotalsArticleCommand",history);
+        Assert.Contains("pending.Command.Adapter is SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlSectionRenameCommand",history);
         Assert.Contains("return MatchesScopedStructuralChange(loaded,change)",history);
         Assert.Contains("return procurement.ReadRequestReceiptValues(conn, tx, contractId, ct);",
             Source("EstimateView.ScopedStructure.cs"));

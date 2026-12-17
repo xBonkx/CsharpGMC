@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 /// <summary>Owned synthetic structural and SAFE SMR rehearsals. No ordinary
 /// application activation, no actual migrated database, no legacy fallback.</summary>
-internal static class SqlSchema32StructuralChecks
+internal static partial class SqlSchema32StructuralChecks
 {
     internal sealed record RecoveryPair(SqlWriteIntent ConfirmedIntent, SqlWriteIntent DelayedIntent, ISqlWriteAdapter DelayedAdapter);
     internal sealed record Result(string[] Outcomes, RecoveryPair[] Recovery);
@@ -3136,6 +3136,7 @@ internal static class SqlSchema32StructuralChecks
             tx.Rollback();
         }
         Pass("s1_schema32_stage_deletion_protected_dependencies");
+        RunGroupArticleCoverage(cs,nonce,epoch,session,stages[1].Full,stages[1].Stage,AdmitFixtureDrift,Check,Pass);
         var delayedAllocation=Allocation(2m,null,session);
         var delayedCreation=CreateStage(false,session);
         var delayedTransfer=Move(Transfer());

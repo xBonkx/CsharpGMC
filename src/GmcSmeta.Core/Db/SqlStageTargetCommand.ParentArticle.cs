@@ -64,16 +64,16 @@ internal sealed partial class SqlStageTargetCommand
             throw new SqlWriteDependencyException("Показанная статья полного КП изменилась.");
     }
 
-    private static ParentArticleOriginal ReadParentArticleOriginal(SqlConnection conn, SqlTransaction tx, long fullId,
+    internal static ParentArticleOriginal ReadParentArticleOriginal(SqlConnection conn, SqlTransaction tx, long fullId,
         SqlTotalsArticle article, CancellationToken token, SqlTotalsArticleOriginal? articles = null)
     {
-        articles ??= SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, fullId, "kp", token,
-            includeTransportNote: true, stageGroupHint: true);
+        articles ??= SqlTotalsArticleOriginal.Read(conn, tx, fullId, token,
+            schema32Fixture: true, includeTransportNote: true, stageGroup: true);
         if (articles.ContractId != fullId || !articles.CanUseParentMoneyArticle(article))
             throw new SqlWriteDependencyException("Полное КП больше не является исходником пропорциональных сумм.");
         // Never allow a protected child through the parent-only guard.
         var money = ReadNative(conn, tx, fullId, fullId, token, expectStage: false, protectWholeGroup: true);
-        if (money.HasProtectedDocuments || money.Stages.Count == 0 ||
+        if (money.Stages.Count == 0 ||
             money.Stages.Any(s => !s.Rest && s.Target.Value is not null) ||
             !money.Mode.Equals(articles.SmrMode) ||
             !money.Smr.Equals(articles.Value(SqlTotalsArticle.SmrAmount)) ||
@@ -264,6 +264,7 @@ internal sealed partial class SqlStageTargetCommand
             if (!SameParentSelection(original, current, article))
                 throw new SqlWriteDependencyException("Исходные суммы или материалы полного КП изменились.");
             var expected = ProjectParentNative(current.Money, fullId, article, intent.Changes);
+            var financialBefore = ReadArticleFinancialWitness(conn, tx, fullId, current.Articles.LegalOwner!, intent.Changes);
             var written = part.ApplyParentArticlePart(conn, tx);
             WriteDependentShares(conn, tx, fullId, article, intent.Changes);
             if (recordTerminal)
@@ -273,6 +274,7 @@ internal sealed partial class SqlStageTargetCommand
             // Reuse its exact postimage after the child DML and shared journal.
             var finalArticles = part.RequireStageTransportPostimage(conn, tx, written);
             var after = ReadParentArticleOriginal(conn, tx, fullId, article, default, finalArticles);
+            RequireArticleFinancialWitness(conn, tx, fullId, current.Articles.LegalOwner!, financialBefore, intent.Changes);
             if (!SameParentNative(expected, after.Money) || !current.Tags.SequenceEqual(after.Tags) ||
                 !current.Materials.SequenceEqual(after.Materials))
                 throw new InvalidDataException("Пропорциональные суммы или материальная база полного КП изменились после записи.");

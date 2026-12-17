@@ -208,7 +208,8 @@ public sealed class StageProportionalTerminalTests
         Assert.Contains("SqlWriteScopeRole.Aggregate", source);
         var db = Path.GetDirectoryName(Path.Combine(root.FullName, relative))!;
         var totals = File.ReadAllText(Path.Combine(db, "SqlTotalsArticleCommand.ParentGroup.cs"));
-        Assert.Contains("StageGroup && !StageGroupAllocated && !StageHasTarget && !LegalHasActs", totals);
+        Assert.Contains("StageGroup && !StageGroupAllocated && !StageHasTarget", totals);
+        Assert.Contains("RequireArticleFinancialWitness(conn, tx", apply);
         Assert.Contains("parentArticlePart: true", totals);
         Assert.Contains("CreateParentTransportPart", totals);
         Assert.Contains("part.CreateStageTransportInverse(after.Articles, inverse)", source);
@@ -238,7 +239,7 @@ public sealed class StageProportionalTerminalTests
         var record = apply.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, provisional);", StringComparison.Ordinal);
         var basis = apply.IndexOf("SqlServerStages.VerifyProportionalStageMoney(", StringComparison.Ordinal);
         var native = apply.IndexOf("var after = ReadNative(", StringComparison.Ordinal);
-        var history = apply.IndexOf("confirmedReadback = BuildOriginal(", StringComparison.Ordinal);
+        var history = apply.IndexOf("confirmedReadback = WithArticleOwners(BuildOriginal(", StringComparison.Ordinal);
         Assert.True(dml >= 0 && record > dml && basis > record && native > basis && history > native);
         Assert.Single(apply.Split("VerifyProportionalStageMoney(", StringSplitOptions.None).Skip(1));
         Assert.Single(apply.Split("var after = ReadNative(", StringSplitOptions.None).Skip(1));

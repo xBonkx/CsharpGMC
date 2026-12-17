@@ -254,9 +254,16 @@ public static partial class SqlServerStages
     // desired values plus canonical parent money afterwards.
     internal static IReadOnlyList<ParentMoneyPart>? RestoreStageMoneyCore(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, SqlStageTargetCommand.StageMoney wanted,
-        IReadOnlyDictionary<long, SqlWriteValue>? systems, bool restorePercent = false)
+        IReadOnlyDictionary<long, SqlWriteValue>? systems, bool restorePercent = false,
+        SqlSectionIdentity? articleOwner = null)
     {
-        RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
+        // The article caller has already proved the exact legal parent/group
+        // under its shared transaction and fences. Lifecycle callers retain
+        // the original KP-only target policy.
+        if (articleOwner is null) RequireEditableStage(conn, tx, fullId, stageId, StageMutationPolicy.Operation.Target);
+        else if (articleOwner.ContractId != stageId || articleOwner.StageOf != fullId || articleOwner.Locked ||
+            !articleOwner.Schema32Fixture || articleOwner.ParentKind is not ("kp" or "main" or "dop"))
+            throw new SqlWriteDependencyException("Нет подтверждённого юридического владельца статьи этапа.");
         if (!HasSignedStage(conn, tx, fullId) || wanted.Id != stageId ||
             wanted.Target.Value is not null || wanted.Mode.Value is not ("sum" or "pos" or "percent" or "systems"))
             throw new SqlWriteDependencyException("Изменился независимый денежный режим этапа.");

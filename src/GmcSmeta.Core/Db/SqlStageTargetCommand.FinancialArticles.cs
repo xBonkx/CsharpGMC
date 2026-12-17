@@ -1,0 +1,122 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlStageTargetCommand
+{
+    // Article editing has broader legacy ownership than the stage lifecycle
+    // dialog. Reuse the direct-article owner, leaving rename/target policy intact.
+    internal sealed record ArticleOwnerPair(SqlSectionIdentity Stage, SqlSectionIdentity Parent);
+
+    private static (SqlStageRenameCommand.Original Identity, ArticleOwnerPair Owners) ReadArticleIdentity(
+        SqlConnection conn, SqlTransaction tx, long fullId, long stageId, CancellationToken token)
+    {
+        var stage = SqlTotalsArticleOriginal.Read(conn, tx, stageId, token,
+            schema32Fixture: true, stageGroup: true);
+        var parent = SqlTotalsArticleOriginal.Read(conn, tx, fullId, token,
+            schema32Fixture: true, stageGroup: true);
+        if (stage.LegalOwner is not { StageOf: not null } child || parent.LegalOwner is not { StageOf: null } root ||
+            child.StageOf != fullId || child.ObjectId != root.ObjectId || child.ProtocolEpoch != root.ProtocolEpoch ||
+            child.AgreementId != root.AgreementId || child.CompanyId != root.CompanyId ||
+            child.ParentKind != root.Kind || child.ParentBaseId != root.BaseContractId || child.Locked || root.Locked ||
+            stage.StageHasTarget)
+            throw new SqlWriteDependencyException("Изменилась принадлежность или подпись финансового этапа.");
+        using var cmd = new SqlCommand("SELECT f.name,s.name FROM dbo.contracts f JOIN dbo.contracts s " +
+            "ON s.stage_of=f.id WHERE f.id=@full AND s.id=@stage;", conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read() || reader.IsDBNull(0) || reader.IsDBNull(1))
+            throw new SqlWriteDependencyException("Нет исходного владельца финансового этапа.");
+        var identity = new SqlStageRenameCommand.Original(root.ProtocolEpoch, root.ObjectId, fullId, stageId,
+            reader.GetString(0), reader.GetString(1), root.AgreementId, root.AgreementVersion, root.CompanyId);
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначный владелец этапа.");
+        return (identity, new(child, root));
+    }
+
+    private static Original WithArticleOwners(Original result, ArticleOwnerPair? owners) => owners is null ? result :
+        result with { ArticleOwners = owners, Digest = SqlActSignatureCommand.Digest(new { result.Digest, owners }) };
+
+    // A child or parent UPDATE (and the final journal INSERT) can fire a trigger
+    // after the scalar article writer's own proof. Witness existing KS data once
+    // around the entire group, not against an obsolete UI snapshot. Hash native
+    // rows with the same streaming codec as lifecycle/charge preservation.
+    private static string ReadArticleFinancialWitness(SqlConnection conn, SqlTransaction tx, long fullId,
+        SqlSectionIdentity owner, IReadOnlyList<SqlWriteChange> changes, CancellationToken token = default)
+    {
+        var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
+        var hint = writing ? " WITH (HOLDLOCK)" : "";
+        using var cmd = new SqlCommand($$"""
+            DECLARE @owners TABLE(id bigint PRIMARY KEY);
+            INSERT INTO @owners SELECT c.id FROM dbo.contracts c{{hint}}
+            WHERE c.id=@full OR c.stage_of=@full OR c.base_contract_id=@full
+                OR c.id=(SELECT base_contract_id FROM dbo.contracts WHERE id=@full)
+                OR (@agreement IS NOT NULL AND c.agreement_id=@agreement AND
+                    (c.kind IN(N'main',N'dop') OR EXISTS(SELECT 1 FROM dbo.contracts f
+                        WHERE f.id=c.stage_of AND f.agreement_id=@agreement AND f.kind IN(N'main',N'dop'))));
+            SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to,a.signed,
+                a.ds_no,a.ds_date,a.ds_extra,a.smr_amount,a.transport_amount,a.pnr_amount,
+                a.rows_exact,a.gross_adjustment_cents,a.note,a.smr_by_system,a.created_at,
+                a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json
+            FROM dbo.acts a{{hint}} JOIN @owners o ON o.id=a.contract_id ORDER BY a.id;
+            WITH line_ids AS (
+                SELECT l.id FROM @owners o JOIN dbo.acts a ON a.contract_id=o.id
+                    JOIN dbo.act_lines l{{hint}} ON l.act_id=a.id
+                UNION
+                SELECT l.id FROM @owners o JOIN dbo.systems s ON s.contract_id=o.id
+                    JOIN dbo.positions p ON p.system_id=s.id JOIN dbo.act_lines l{{hint}} ON l.position_id=p.id)
+            SELECT l.id,l.act_id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,a.contract_id
+            FROM line_ids ids JOIN dbo.act_lines l{{hint}} ON l.id=ids.id JOIN dbo.acts a ON a.id=l.act_id
+            ORDER BY l.id;
+            SELECT c.id,c.discount_percent,c.pnr_cost,
+                CASE WHEN c.id=@transportCost THEN NULL ELSE c.transport_cost END,
+                c.consumables_cost,c.other_cost,c.reserve_cost,
+                CASE WHEN c.id=@transportNote THEN NULL ELSE c.transport_note END
+            FROM dbo.contracts c{{hint}} JOIN @owners o ON o.id=c.id ORDER BY c.id;
+            """ + (owner.AgreementId is null ? "" : SqlTotalsArticleCommand.LegalStorageSql(writing)), conn, tx);
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = (object?)owner.AgreementId ?? DBNull.Value;
+        // Only the compound calculator's explicit targets are masked here;
+        // its existing exact postimage proves their intended new values.
+        foreach (var (parameter, field) in new[] { ("@transportCost", "transport_cost"), ("@transportNote", "transport_note") })
+            cmd.Parameters.Add(parameter, SqlDbType.BigInt).Value = (object?)changes
+                .Where(c => c.Target.Entity == SqlWriteEntity.Contract && c.Target.Field == field)
+                .Select(c => (long?)c.Target.Id).SingleOrDefault() ?? DBNull.Value;
+        if (owner.AgreementId is not null) SqlTotalsArticleCommand.BindLegalStorage(cmd, owner);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token, CommandBehavior.SequentialAccess);
+        return ReadArticleFinancialWitness(reader, owner.AgreementId is not null, token);
+    }
+
+    internal static string ReadArticleFinancialWitness(System.Data.Common.DbDataReader reader,
+        bool legalStorage, CancellationToken token = default) => SqlWriteFingerprint.ComputeEvidence(writer =>
+    {
+        token.ThrowIfCancellationRequested();
+        SqlWriteBinaryCodec.Text(writer, "stage-article-native-peers-v1");
+        var result = 0;
+        foreach (var columns in new[] { 22, 8, 8 })
+        {
+            if (reader.FieldCount != columns) throw new InvalidDataException("Нет полного финансового свидетельства КС.");
+            writer.Write(columns);
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                writer.Write(true);
+                for (var col = 0; col < columns; col++) SqlNativeValueWitness.WriteEvidence(writer, reader, col, token);
+            }
+            writer.Write(false);
+            if (reader.NextResult() != (++result != 3 || legalStorage))
+                throw new InvalidDataException("Неоднозначное финансовое свидетельство КС.");
+        }
+        if (legalStorage) SqlWriteBinaryCodec.Text(writer, SqlTotalsArticleCommand.ReadLegalStorage(reader));
+    });
+
+    private static void RequireArticleFinancialWitness(SqlConnection conn, SqlTransaction tx, long fullId,
+        SqlSectionIdentity owner, string before, IReadOnlyList<SqlWriteChange> changes)
+    {
+        if (before != ReadArticleFinancialWitness(conn, tx, fullId, owner, changes))
+            throw new SqlWriteDependencyException("Связанные КС или их настройки изменились при сохранении статьи.");
+    }
+}

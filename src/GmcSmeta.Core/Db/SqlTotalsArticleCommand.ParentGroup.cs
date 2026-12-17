@@ -8,8 +8,8 @@ public sealed partial class SqlTotalsArticleOriginal
     // through the proportional group route. Derived parent SMR/transport
     // after that target remain read-only; ordinary scalar admission is unchanged.
     internal bool CanUseParentMoneyArticle(SqlTotalsArticle article) =>
-        Schema32Fixture && StageGroup && !StageGroupAllocated && !StageHasTarget && !LegalHasActs &&
-        LegalOwner is { StageOf: null, Kind: "kp", BaseContractId: null } &&
+        Schema32Fixture && StageGroup && !StageGroupAllocated && !StageHasTarget &&
+        LegalOwner is { StageOf: null, Kind: "kp" or "main" or "dop" } &&
         Locked.Equals(SqlWriteValue.From(false)) &&
         SmrMode.Value is ("sum" or "pos" or "percent" or "systems") &&
         (article is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount ||

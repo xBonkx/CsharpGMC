@@ -7,12 +7,12 @@ public sealed class ParentPnrJournalUndoTests
 {
     private static SqlWriteValue N(object? value) => SqlWriteValue.From(value);
 
-    private static SqlStageTargetCommand Command(SqlTotalsArticle article, Guid owner)
+    private static SqlStageTargetCommand Command(SqlTotalsArticle article, Guid owner, string kind = "kp", bool hasActs = false)
     {
         const long full = 10;
         const long obj = 20;
         var epoch = Guid.NewGuid();
-        var legal = new SqlSectionIdentity(full, obj, epoch, "", "kp", null, null, null, "",
+        var legal = new SqlSectionIdentity(full, obj, epoch, "", kind, null, null, kind == "dop" ? 9L : null, "",
             null, null, null, false, true);
         var values = Enum.GetValues<SqlTotalsArticle>().Select(_ => N(null)).ToArray();
         values[(int)SqlTotalsArticle.TransportAmount] = N(9d);
@@ -21,7 +21,7 @@ public sealed class ParentPnrJournalUndoTests
             BindingFlags.Instance | BindingFlags.NonPublic).Single();
         var articles = (SqlTotalsArticleOriginal)ctor.Invoke(
             [full, obj, epoch, N(""), values, N(false), N("sum"), true, N(""),
-                legal, false, true, false, false]);
+                legal, hasActs, true, false, false]);
         var money = new SqlStageTargetCommand.NativeMoney(N("sum"), N(null), N(9d),
             [new(11, false, false, "", N(null), N("sum"), N(null), N(null), N(3d), N(null)),
              new(12, true, false, "", N(null), N("sum"), N(null), N(null), N(6d), N(0d))], false)
@@ -36,6 +36,22 @@ public sealed class ParentPnrJournalUndoTests
         new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
             command.Intent.Changes.Select(change => new SqlWriteAppliedChange(
                 change.Target, change.Expected, change.Desired))), alreadyRecorded: true);
+
+    [Theory]
+    [InlineData("kp", true)]
+    [InlineData("main", true)]
+    [InlineData("dop", false)]
+    public void LegalParentArticlesKeepOwnNativeInverse(string kind, bool acts)
+    {
+        var owner = Guid.NewGuid();
+        var command = Command(SqlTotalsArticle.PnrAmount, owner, kind, acts);
+        var undo = command.CreateInverse(owner, Journal(command), Guid.NewGuid());
+        Assert.All(command.Intent.Changes, change => {
+            var inverse = undo.Intent.Changes.Single(c => c.Target == change.Target);
+            Assert.Equal(change.Expected, inverse.Desired);
+            Assert.Equal(change.Desired, inverse.Expected);
+        });
+    }
 
     [Fact]
     public void JournalOnlyParentPnrCanUndoAndRedoExactNativeSharesWithoutApply()

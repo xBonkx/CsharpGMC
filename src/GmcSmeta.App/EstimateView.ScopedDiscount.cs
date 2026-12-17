@@ -342,7 +342,7 @@ public partial class EstimateView
                 }
                 else
                 {
-                    var stage = await SqlStageTargetCommand.CaptureOwnedMoneyAsync(connection, nonce,
+                    var stage = await SqlStageTargetCommand.CaptureOwnedArticleMoneyAsync(connection, nonce,
                         original.LegalOwner!.StageOf!.Value, contract);
                     if (!Current()) throw new SqlWriteDependencyException("Исходный снимок этапа изменился.");
                     grouped = SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,
