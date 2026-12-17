@@ -250,6 +250,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (prefetched is null) _scopedOverviewPollCancellation?.Cancel();
         else if (idleToken.IsCancellationRequested || !CanPollScopedOverview() || prefetched.Groups is null) return;
         var version = ++_requestVersion;
+        _resumeIdleTreeSelection = null;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_readLifetime.Token);
         _readCancellation = cancellation;
         var token = cancellation.Token;
@@ -445,7 +446,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (publicationCurrent?.Invoke() == true)
         {
             _markedIds.IntersectWith(markableIds);
-            QueueTreeSelection(restoreExpansion: true);
+            QueueTreeSelection(restoreExpansion: true, idleRefresh: true);
         }
     }
 
@@ -488,6 +489,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
     private void NavigateTreeNode(object node)
     {
+        _resumeIdleTreeSelection = null;
         ++_selectionVersion;
         if (!CanUseTree) { QueueTreeSelection(); return; }
         switch (node)

@@ -223,11 +223,15 @@ public partial class DirectorView : UserControl
                 throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
             if (data.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите сводку.");
-            if (OwnedNonce is not null)
-                _ownedCursor = data.Cursor ?? throw new InvalidOperationException("Нет подтверждённого снимка S-01.");
-            // An unchanged feed only advances its checkpoint. No rebinding.
+            bool SameBoundProjection() => ReferenceEquals(DirectorGrid.ItemsSource, data.Rows) &&
+                (OwnedNonce is null || mode == ((ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts")) &&
+                OwnsCurrentProjection(data.Cursor);
+            // An unchanged feed only advances the checkpoint of the rows still bound.
             if (poll && ReferenceEquals(cached?.Rows, data.Rows))
             {
+                if (!SameBoundProjection())
+                    throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+                if (OwnedNonce is not null) _ownedCursor = data.Cursor;
                 _snapshots[mode] = data;
                 StartupTrace.Mark("director_load_end");
                 return;
@@ -241,9 +245,6 @@ public partial class DirectorView : UserControl
             if (!OwnsCurrentProjection(data.Cursor))
                 throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
             DirectorGrid.ItemsSource = data.Rows;
-            bool SameBoundProjection() => ReferenceEquals(DirectorGrid.ItemsSource, data.Rows) &&
-                OwnsCurrentProjection(data.Cursor);
-
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (!SameBoundProjection())
                 throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
@@ -275,8 +276,10 @@ public partial class DirectorView : UserControl
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             ExportButton.IsEnabled = _exportCancellation is null;
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
-            if (!OwnsCurrentProjection(data.Cursor))
+            if (OwnedNonce is not null && !SameBoundProjection())
                 throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+            // A failed or superseded bind never advances the accepted recovery floor.
+            if (OwnedNonce is not null) _ownedCursor = data.Cursor;
             _snapshots[mode] = data;
             _snapshotReady = true;
             StartupTrace.Mark("director_load_end");

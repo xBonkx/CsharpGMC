@@ -5,7 +5,8 @@ namespace GmcSmeta.App;
 
 public partial class AgreementCardView
 {
-    private sealed record PendingLegalCreation(SqlOwnedEmptyAgreementCreate? Command, SqlOwnedAgreementSubjectCommand? Subject)
+    private sealed record PendingLegalCreation(SqlOwnedEmptyAgreementCreate? Command, SqlOwnedAgreementSubjectCommand? Subject,
+        SqlWriteFeedCursor? SubjectFloor = null)
     {
         internal SqlWriteIntent Intent => Command?.Intent ?? Subject!.Intent;
         internal Task<SqlServerWorkspace.AgreementCardSnapshot> ReadConfirmedCardAsync(string cs, Guid owner,
@@ -77,12 +78,13 @@ public partial class AgreementCardView
             else
             {
                 if(!SaveButton.IsEnabled || LegalSubjectBox.IsReadOnly || snapshot.OwnedSubjectBasis is not { } subject ||
-                    snapshot.SelectedLegal?.Id!=subject.AgreementId || subject.ObjectId!=_objectId) return;
+                    snapshot.SelectedLegal?.Id!=subject.AgreementId || subject.ObjectId!=_objectId ||
+                    snapshot.ScopedCursor is not { IsPartial:false } subjectFloor || subjectFloor.ProtocolEpoch!=subject.Epoch) return;
                 var text=LegalSubjectBox.Text;
                 if(StringComparer.Ordinal.Equals(text,subject.Subject)) return;
                 var subjectEdit=new SqlOwnedAgreementSubjectCommand(nonce,subject,text,Guid.NewGuid(),_legalCreateSession);
                 adapter=subjectEdit;
-                attempt=new(null,subjectEdit);
+                attempt=new(null,subjectEdit,subjectFloor);
                 epoch=subject.Epoch;
             }
             var command=attempt;
@@ -184,16 +186,20 @@ public partial class AgreementCardView
         if(pending.Subject is not null)
         {
             var legalId=command.Intent.Changes.Single().Target.Id;
-            // Do not publish the submitted string over a later peer edit.
+            // Reuse the complete cursor of the actual editor, not the older modal launch.
+            // Never publish the submitted string over a later peer edit.
+            var floor=pending.SubjectFloor ??
+                throw new SqlWriteDependencyException("Нет исходного снимка подтверждённого предмета договора.");
             // A confirmed receipt remains final even if the card since vanished.
             _ownedLegalCreatePending=null;
             _ownedLegalCreateResult=null;
             if(await LoadCard(legalId, fresh =>
             {
-                if(fresh.ScopedCursor is not { IsPartial:false } cursor || cursor.ProtocolEpoch!=command.Intent.ProtocolEpoch ||
-                    fresh.SelectedLegal?.Id!=legalId || fresh.SelectedLegal.ObjectId!=_objectId)
-                    throw new SqlWriteDependencyException("Изменился владелец подтверждённой карточки.");
-            }) && CardVisitCurrent(visit))
+                if(fresh.ScopedCursor?.IsCompletedContinuationOf(floor)!=true ||
+                    fresh.SelectedLegal is not { } legal || legal.Id!=legalId || legal.ObjectId!=_objectId)
+                    throw new SqlWriteDependencyException("Изменился владелец или снимок подтверждённой карточки.");
+            }, readScopedCard:()=>SqlServerWorkspace.ReadAgreementCardOwnedSchema32Async(
+                _connection,nonce,_objectId,legalId,displayed:floor)) && CardVisitCurrent(visit))
                 StatusText.Text="Предмет договора сохранён. Показаны актуальные реквизиты.";
             else if(CardVisitCurrent(visit))
                 StatusText.Text="Предмет сохранён, но карточка не перечитана. Откройте её заново.";

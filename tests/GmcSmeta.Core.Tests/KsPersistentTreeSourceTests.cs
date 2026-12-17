@@ -108,7 +108,7 @@ public sealed class KsPersistentTreeSourceTests
         Assert.Contains("CaptureExpansion();\n        if (publicationCurrent?.Invoke() == false) return;", bind);
         Assert.Contains("finally { _updatingSelection = false; }\n        if (publicationCurrent?.Invoke() == false) return;", bind);
         Assert.Contains("if (publicationCurrent?.Invoke() == false) return;\n            row.Marked = marked;", bind);
-        Assert.Contains("if (publicationCurrent?.Invoke() == true)\n        {\n            _markedIds.IntersectWith(markableIds);\n            QueueTreeSelection(restoreExpansion: true);", bind);
+        Assert.Contains("if (publicationCurrent?.Invoke() == true)\n        {\n            _markedIds.IntersectWith(markableIds);\n            QueueTreeSelection(restoreExpansion: true, idleRefresh: true);", bind);
     }
 
     [Fact]

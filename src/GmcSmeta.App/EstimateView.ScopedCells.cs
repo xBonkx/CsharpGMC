@@ -686,7 +686,7 @@ public partial class EstimateView
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }
 
-    private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input)
+    private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null)
     {
         if (!CanEditScopedCell(row, field) || _scopedCells is not { } originals || _scopedReadNonce is not { } nonce)
             return false;
@@ -715,7 +715,7 @@ public partial class EstimateView
             }
             if (!row.IsGroup && IsScopedBurstField(field))
                 return AcceptScopedCellBurst(row, field, input, prepared);
-            _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input);
+            _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }

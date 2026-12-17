@@ -179,12 +179,40 @@ public partial class AllContractActsWindow
                 _expansion[item.Info.Key] = node.IsExpanded;
     }
 
-    private void QueueTreeSelection(bool restoreExpansion = false)
+    private Action? _resumeIdleTreeSelection;
+
+    private void ResumeIdleTreeSelection()
     {
+        var resume = _resumeIdleTreeSelection;
+        _resumeIdleTreeSelection = null;
+        resume?.Invoke();
+    }
+
+    private void QueueTreeSelection(bool restoreExpansion = false, bool idleRefresh = false)
+    {
+        _resumeIdleTreeSelection = null;
         var version = ++_selectionVersion;
+        var request = _requestVersion;
+        var source = idleRefresh ? ActsTree.ItemsSource : null;
         // The Loaded callback can outlive a tab visit or be interrupted by layout events.
-        bool RequestCurrent() => !_closed && version == _selectionVersion && IsLoaded && IsVisible && CanRead;
-        Dispatcher.BeginInvoke(new Action(() =>
+        bool PaneCurrent() => !_closed && version == _selectionVersion && IsLoaded && IsVisible && CanRead;
+        bool RequestCurrent()
+        {
+            if (!PaneCurrent()) return false;
+            if (!idleRefresh) return true;
+            if (request != _requestVersion || !ReferenceEquals(source, ActsTree.ItemsSource)) return false;
+            // A nested dispatcher frame can run this before the binding has published its basis.
+            if (!_loading)
+            {
+                if (_scopedCursor is not { IsPartial: false } cursor || !CoversOwnedLaunch(cursor) ||
+                    _scope is null || !ReferenceEquals(_scope, _scopedBasis?.Scope)) return false;
+                if (CanUseScopedIdleOverview()) return true;
+            }
+            // Keep the exact restore, not a new selection request or a second SQL read.
+            _resumeIdleTreeSelection = Schedule;
+            return false;
+        }
+        void Schedule() => Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!RequestCurrent()) return;
             _updatingSelection = true;
@@ -198,6 +226,7 @@ public partial class AllContractActsWindow
                         continue;
                     if (restoreExpansion && _expansion.TryGetValue(group.Info.Key, out var expanded))
                     {
+                        if (idleRefresh && !RequestCurrent()) return;
                         parent.IsExpanded = expanded;
                         if (!RequestCurrent()) return;
                     }
@@ -209,6 +238,7 @@ public partial class AllContractActsWindow
                         target = parent;
                     else if (!_groupSelected && group.Acts.FirstOrDefault(a => a.Id == _selectedActId) is { } act)
                     {
+                        if (idleRefresh && !RequestCurrent()) return;
                         parent.IsExpanded = true;
                         if (!RequestCurrent()) return;
                         parent.UpdateLayout();
@@ -222,5 +252,6 @@ public partial class AllContractActsWindow
             }
             finally { _updatingSelection = false; }
         }), DispatcherPriority.Loaded);
+        Schedule();
     }
 }

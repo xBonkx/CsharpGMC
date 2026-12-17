@@ -120,12 +120,46 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("CaptureSelection(mode)", code[..rebind]);
         var end = code.IndexOf("TileTotalValue.Text = Money.Format", rebind, StringComparison.Ordinal);
         var restore = code[rebind..end];
-        Assert.Contains("ReferenceEquals(DirectorGrid.ItemsSource, data.Rows)", restore);
-        Assert.Contains("OwnsCurrentProjection(data.Cursor)", restore);
+        Assert.Contains("if (!SameBoundProjection())", restore);
+        var predicate = code.IndexOf("bool SameBoundProjection()", StringComparison.Ordinal);
+        Assert.True(predicate >= 0 && predicate < rebind);
+        var bound = code[predicate..rebind];
+        Assert.Contains("ReferenceEquals(DirectorGrid.ItemsSource, data.Rows)", bound);
+        Assert.Contains("OwnsCurrentProjection(data.Cursor)", bound);
         Assert.Contains("row.ObjectId == currentId", restore);
         Assert.Contains("DirectorGrid.Columns.Contains(column)", restore);
         Assert.Contains("DirectorGrid.CurrentCell = new DataGridCellInfo", restore);
         Assert.DoesNotContain(".Focus(", restore);
+    }
+
+    [Fact]
+    public void OwnedRecoveryAdvancesTheCursorOnlyWithTheSameAppliedProjection()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/DirectorView.xaml.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var load = code.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal);
+        var read = code.IndexOf("var data = await Task.Run", load, StringComparison.Ordinal);
+        var reuse = code.IndexOf("if (poll && ReferenceEquals(cached?.Rows, data.Rows))", read, StringComparison.Ordinal);
+        var bind = code.IndexOf("if (poll) selection = CaptureSelection(mode);", reuse, StringComparison.Ordinal);
+        var finish = code.IndexOf("ExportButton.IsEnabled = _exportCancellation is null;", bind, StringComparison.Ordinal);
+        var ready = code.IndexOf("_snapshotReady = true;", finish, StringComparison.Ordinal);
+        const string cursor = "_ownedCursor = data.Cursor;";
+        Assert.DoesNotContain("_ownedCursor = ", code[read..reuse]);
+        Assert.Contains("bool SameBoundProjection() => ReferenceEquals(DirectorGrid.ItemsSource, data.Rows) &&", code[read..reuse]);
+        Assert.Contains("mode == ((ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? \"contracts\")", code[read..reuse]);
+        Assert.Contains("OwnsCurrentProjection(data.Cursor);", code[read..reuse]);
+        Assert.Matches(@"(?s)if \(!SameBoundProjection\(\)\)\s*throw [^;]*;\s*if \(OwnedNonce is not null\) _ownedCursor = data\.Cursor;\s*_snapshots\[mode\] = data;", code[reuse..bind]);
+        Assert.DoesNotContain("_ownedCursor = ", code[bind..finish]);
+        Assert.Contains("if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;", code[finish..ready]);
+        var final = code[finish..ready];
+        var guard = final.IndexOf("if (OwnedNonce is not null && !SameBoundProjection())", StringComparison.Ordinal);
+        var publishedCursor = final.IndexOf(cursor, StringComparison.Ordinal);
+        var publishedSnapshot = final.IndexOf("_snapshots[mode] = data;", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && publishedCursor > guard && publishedSnapshot > publishedCursor);
     }
 
     [Fact]

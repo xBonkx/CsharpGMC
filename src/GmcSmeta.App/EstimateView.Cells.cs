@@ -23,7 +23,7 @@ public partial class EstimateView
     // original (or the legacy owner) if the scoped projection changes.
     private sealed record ScopedAreaEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox? Editor,
         string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor? Cursor,
-        SqlScopedNumericCell? Original);
+        SqlScopedNumericCell? Original, long Visit);
     private ScopedAreaEdit? _scopedAreaEdit;
 
     // Text clearing uses the original shown at editor entry, including SQL
@@ -142,7 +142,7 @@ public partial class EstimateView
                 areaCells.Numbers.TryGetValue((areaRow.Id, "area_manual"), out areaOriginal);
             var areaEditor = FindTextBox(e.EditingElement);
             _scopedAreaEdit = new(areaRow, e.Column, areaEditor, areaNonce, _sqlConnectionString,
-                _contractId, _scopedSession, _scopedCursor, areaOriginal);
+                _contractId, _scopedSession, _scopedCursor, areaOriginal, _scopedEstimateVisit);
             if (areaOriginal is not null)
             {
                 areaRow.AreaUnitEditText = areaOriginal.InputText;
@@ -193,19 +193,22 @@ public partial class EstimateView
         // A refresh, signature or conflict may arrive between begin and commit.
         // Area input was prepared from a specific native nullable FLOAT. Never
         // use an independently refreshed original to authorize that old input.
+        var areaCommit = _scopedAreaEdit;
+        bool AreaCommitCurrent() =>
+            !(row is not { IsPendingInsert: false, IsSystem: false, IsTypeHeader: false } ||
+              field != "area_manual" || _inlineStageColumns.Contains(e.Column) || editor is null ||
+              areaCommit is not { } pinned || !ReferenceEquals(areaCommit, _scopedAreaEdit) ||
+              !ReferenceEquals(e.Row.Item, row) || !ReferenceEquals(pinned.Row, row) ||
+              !ReferenceEquals(pinned.Column, e.Column) || !ReferenceEquals(pinned.Editor, editor) ||
+              pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
+              pinned.Contract != _contractId || pinned.Session != _scopedSession ||
+              pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor) ||
+              pinned.Original is null ||
+              _scopedCells is not { } currentArea ||
+              !currentArea.Numbers.TryGetValue((row.Id, field), out var currentOriginal) ||
+              !ReferenceEquals(pinned.Original, currentOriginal));
         if ((_scopedAreaEdit is not null || (_scopedReadNonce is not null && field == "area_manual" &&
-                row is { IsPendingInsert: false } && !_inlineStageColumns.Contains(e.Column))) &&
-            (row is not { IsPendingInsert: false, IsSystem: false, IsTypeHeader: false } ||
-             field != "area_manual" || _inlineStageColumns.Contains(e.Column) || editor is null ||
-             _scopedAreaEdit is not { } pinned || !ReferenceEquals(pinned.Row, row) ||
-             !ReferenceEquals(pinned.Column, e.Column) || !ReferenceEquals(pinned.Editor, editor) ||
-             pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
-             pinned.Contract != _contractId || pinned.Session != _scopedSession ||
-             pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor) ||
-             pinned.Original is null ||
-             _scopedCells is not { } currentArea ||
-             !currentArea.Numbers.TryGetValue((row.Id, field), out var currentOriginal) ||
-             !ReferenceEquals(pinned.Original, currentOriginal)))
+                row is { IsPendingInsert: false } && !_inlineStageColumns.Contains(e.Column))) && !AreaCommitCurrent())
         {
             e.Cancel = true;
             SetStatus("Исходная площадь S-01 изменилась. Отмените ввод и повторите после сверки.", true);
@@ -269,7 +272,21 @@ public partial class EstimateView
                 EndEstimateFormulaEdit();
                 return;
             }
-            e.Cancel = !TrySubmitScopedCell(row, field, input);
+            if (field == "area_manual" && !row.IsSub && string.IsNullOrWhiteSpace(input))
+            {
+                // The shared handoff invokes this guard synchronously, after
+                // status callbacks but before reserving a FIFO ticket.
+                var areaClearRefused = true;
+                bool AreaClearOwnerCurrent()
+                {
+                    areaClearRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||
+                        areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent();
+                    return !areaClearRefused;
+                }
+                e.Cancel = !TrySubmitScopedCell(row, field, input, AreaClearOwnerCurrent) || areaClearRefused;
+            }
+            else
+                e.Cancel = !TrySubmitScopedCell(row, field, input);
             // The writer already admitted this intent. Reentrant UI updates
             // may replace the editor; do not touch the new edit or retry.
             if (!e.Cancel && scopedFormulaInput is not null)
@@ -277,7 +294,7 @@ public partial class EstimateView
                 if (FormulaCommitCurrent())
                     editor.SetCurrentValue(TextBox.TextProperty, scopedFormulaInput);
             }
-            if (!e.Cancel && field == "area_manual") _scopedAreaEdit = null;
+            if (!e.Cancel && field == "area_manual" && ReferenceEquals(areaCommit, _scopedAreaEdit)) _scopedAreaEdit = null;
             if (!e.Cancel && IsEstimateTextField(field)) EndScopedTextEdit();
             if (!e.Cancel && IsEstimateFormulaColumn(e.Column) && FormulaCommitCurrent())
                 EndEstimateFormulaEdit();

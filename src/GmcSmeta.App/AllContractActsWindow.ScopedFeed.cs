@@ -71,6 +71,7 @@ public partial class AllContractActsWindow
 
     private void StopScopedOverviewPolling()
     {
+        _resumeIdleTreeSelection = null;
         _scopedOverviewPollTimer?.Stop();
         _scopedOverviewPollCancellation?.Cancel();
         if (_scopedOverviewMenu is { } menu)
@@ -81,10 +82,14 @@ public partial class AllContractActsWindow
     }
 
     private bool CanPollScopedOverview(bool publishing = false) =>
+        !_updatingSelection && CanUseScopedIdleOverview(publishing);
+
+    // Deferred selection owns _updatingSelection while already inside its own layout loop.
+    private bool CanUseScopedIdleOverview(bool publishing = false) =>
         _scopedNonce is not null && !_closed && IsLoaded && CanRead && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } && (publishing || !_loading) && !IsMutating &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
-        !_updatingSelection && CanNavigate?.Invoke() != false &&
+        CanNavigate?.Invoke() != false &&
         _scopedOverviewMenu is null && !_treeDragInProgress &&
         Mouse.LeftButton == MouseButtonState.Released;
 
@@ -141,6 +146,7 @@ public partial class AllContractActsWindow
                     !ReferenceEquals(loaded.Basis, basis) || (loaded.Editable && !OwnedNavigationOnly) != _scopedGroupEnabled)
                     throw new InvalidDataException("Неподтверждённое продолжение журнала КС-3.");
                 _scopedOverviewFeedCursor=cursor;
+                ResumeIdleTreeSelection();
                 return;
             }
             await RefreshActsAsync(allowRevisionHit:false,prefetched: loaded,idleToken:token);
@@ -148,6 +154,7 @@ public partial class AllContractActsWindow
         catch(Exception ex)
         {
             if (!Current()) return;
+            _resumeIdleTreeSelection = null;
             _scopedBasis=null;
             _scopedCursor=null;
             _scopedGroupEnabled=false;

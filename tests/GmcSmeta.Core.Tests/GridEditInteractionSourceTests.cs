@@ -156,6 +156,37 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
+    public void ClearingAnOrdinaryAreaRechecksThePinnedEditorBeforeFifoAndDoesNotClearItsReplacement()
+    {
+        var cells = Source("EstimateView.Cells.cs");
+        var commit = cells[cells.IndexOf("private void EstimateGrid_CellEditEnding(", StringComparison.Ordinal)..
+            cells.IndexOf("private static string? Field(", StringComparison.Ordinal)];
+        var exact = commit.IndexOf("bool AreaCommitCurrent()", StringComparison.Ordinal);
+        var submit = commit.IndexOf("TrySubmitScopedCell(row, field, input, AreaClearOwnerCurrent)", StringComparison.Ordinal);
+        var release = commit.IndexOf("if (!e.Cancel && field == \"area_manual\" && ReferenceEquals(areaCommit, _scopedAreaEdit))", StringComparison.Ordinal);
+        Assert.True(exact >= 0 && submit > exact && release > submit);
+        Assert.Contains("!ReferenceEquals(areaCommit, _scopedAreaEdit)", commit[exact..submit]);
+        var handoff = commit[exact..submit];
+        Assert.Contains("areaOriginal, _scopedEstimateVisit);", cells);
+        Assert.Contains("var areaClearRefused = true;", handoff);
+        Assert.Contains("areaClearRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||", handoff);
+        Assert.Contains("areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent();", handoff);
+        Assert.Contains("return !areaClearRefused;", handoff);
+        Assert.Contains("field == \"area_manual\" && !row.IsSub && string.IsNullOrWhiteSpace(input)", commit[exact..submit]);
+        Assert.Contains("AreaClearOwnerCurrent) || areaClearRefused", commit[submit..release]);
+
+        var scoped = Source("EstimateView.ScopedCells.cs");
+        Assert.Contains("SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission)", scoped);
+        Assert.Contains("recoveryPositions: ids.Count == 0 ? null : ids, ownerBeforeAdmission: ownerBeforeAdmission", scoped);
+        var shared = Source("EstimateView.ScopedDiscount.cs");
+        var dispatch = shared[shared.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringComparison.Ordinal)..];
+        var refusal = dispatch.IndexOf("if (ownerBeforeAdmission?.Invoke() == false)", StringComparison.Ordinal);
+        var reserve = dispatch.IndexOf("var reservation = _scopedOrder.Reserve();", StringComparison.Ordinal);
+        Assert.True(refusal >= 0 && reserve > refusal);
+        Assert.Contains("OwnerRefused: true", dispatch[refusal..reserve]);
+    }
+
+    [Fact]
     public void EstimateFocusesTemplateEditorAndRoutesPasteBeforeStructuralImport()
     {
         var cells = Source("EstimateView.Cells.cs");
@@ -182,7 +213,7 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("!ReferenceEquals(pinned.Row, row)", cells);
         Assert.Contains("!ReferenceEquals(pinned.Original, currentOriginal)", cells);
         Assert.Contains("string.Equals(input, areaOriginal.InputText, StringComparison.Ordinal)", cells);
-        Assert.Contains("if (!e.Cancel && field == \"area_manual\") _scopedAreaEdit = null;", cells);
+        Assert.Contains("if (!e.Cancel && field == \"area_manual\" && ReferenceEquals(areaCommit, _scopedAreaEdit)) _scopedAreaEdit = null;", cells);
         // Exact text originals are pinned before typing/clearing. An own
         // FIFO receipt is preferred to the initial snapshot, never a later
         // peer original. Losing the editor or protocol cannot allow fallback.
