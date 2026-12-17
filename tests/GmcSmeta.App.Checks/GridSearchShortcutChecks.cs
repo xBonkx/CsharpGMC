@@ -41,6 +41,10 @@ internal static class GridSearchShortcutChecks
                     if (ReferenceEquals(target.Pane, other.Pane)) continue;
                     Require(!GridSearchShortcut.TryFocus(other.Search, other.Grid, trigger),
                         "hidden tab received search focus");
+                    other.Search.Text = "Поиск другой вкладки";
+                    GridSearchDebounce.ClearAndFocus(other.Search);
+                    Require(other.Search.Text == "Поиск другой вкладки",
+                        "clear erased search in a hidden tab");
                 }
                 Require(GridSearchShortcut.TryFocus(target.Search, target.Grid, trigger) &&
                     target.Search.IsKeyboardFocused && target.Search.SelectionLength == target.Search.Text.Length,

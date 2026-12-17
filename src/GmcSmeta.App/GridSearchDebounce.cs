@@ -67,6 +67,9 @@ internal sealed class GridSearchDebounce
 
     internal static void ClearAndFocus(TextBox search)
     {
+        // A late clear command must not erase the old tab's search.
+        if (search is not { IsLoaded: true, IsVisible: true, IsEnabled: true, IsReadOnly: false })
+            return;
         var focusedBefore = Keyboard.FocusedElement;
         search.Clear();
         // Clear raises TextChanged inline. Respect a focus handoff or a removed field.
