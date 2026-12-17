@@ -157,8 +157,8 @@ public sealed class ProcurementCommandScopeSourceTests
         var start = menu.IndexOf("private void ProcurementMore_Click", StringComparison.Ordinal);
         var end = menu.IndexOf("MenuChoice(menu, ", start, StringComparison.Ordinal);
         var history = menu[start..end];
-        Assert.Contains("var generation = _reloadGeneration;\n        var historyVisit = _controlExportVisibilityGeneration;", history);
-        Assert.Contains("bool HistoryMenuCurrent() => historyVisit == _controlExportVisibilityGeneration &&", history);
+        Assert.Contains("var generation = _reloadGeneration;\n        var menuVisit = _controlExportVisibilityGeneration;", history);
+        Assert.Contains("bool HistoryMenuCurrent() => menuVisit == _controlExportVisibilityGeneration &&", history);
         Assert.Contains("attachment == _attachmentGeneration && generation == _reloadGeneration;", history);
         Assert.Contains("if (HistoryMenuCurrent())\n                    RunScopedBuyHistory(true, undoStep);", history);
         Assert.Contains("if (HistoryMenuCurrent())\n                    RunScopedBuyHistory(false, redoStep);", history);
@@ -410,6 +410,23 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("OpenScopedBuyShop(selection)", nav);
         Assert.Contains("SqlServerProcurement.ShopSupplier, \"shop_queued\"", requests);
     }
+    [Fact]
+    public void MoreMenuBulkPaymentCannotOpenWithARetiredSelectionOrVisit()
+    {
+        var nav = Source("GmcSmeta.App/ProcurementPane.Navigation.cs");
+        var more = nav.IndexOf("private void ProcurementMore_Click(", StringComparison.Ordinal);
+        Assert.True(more >= 0);
+        var open = nav.IndexOf("OpenScopedBuyOrder(selected);", more, StringComparison.Ordinal);
+        Assert.True(open > more);
+        var action = nav.LastIndexOf("var basis = _scopedBuySnapshot;", open, StringComparison.Ordinal);
+        Assert.True(action > more);
+        Assert.Contains("var menuVisit = _controlExportVisibilityGeneration;", nav[more..action]);
+        Assert.Contains("var orderSelection = _scopedBuySelectionVersion;", nav[action..open]);
+        Assert.Contains("menuVisit == _controlExportVisibilityGeneration", nav[action..open]);
+        Assert.Contains("orderSelection == _scopedBuySelectionVersion", nav[action..open]);
+        Assert.Contains("CurrentBuyingSelection(selected))", nav[action..open]);
+    }
+
     [Fact]
     public void OwnedProcurementAckUsesSparseReadbackBeforeFullRecovery()
     {

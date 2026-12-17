@@ -243,11 +243,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     }
 
 
-    private async Task RefreshActsAsync(bool allowRevisionHit = true, OverviewLoad? prefetched = null)
+    private async Task RefreshActsAsync(bool allowRevisionHit = true, OverviewLoad? prefetched = null,
+        CancellationToken idleToken = default)
     {
         if (!_initialized || _closed || _loading) return;
         if (prefetched is null) _scopedOverviewPollCancellation?.Cancel();
-        else if (!CanPollScopedOverview() || prefetched.Groups is null) return;
+        else if (idleToken.IsCancellationRequested || !CanPollScopedOverview() || prefetched.Groups is null) return;
         var version = ++_requestVersion;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_readLifetime.Token);
         _readCancellation = cancellation;
@@ -260,9 +261,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? completed = null;
         var incompleteOwnedBind = false;
+        // A prefetched idle result keeps the editor/focus/menu gate through synchronous UI callbacks.
+        // Our own _loading flag is not an edit; explicit and mandatory reads keep their original gate.
+        bool CanPublishIdle() => !idleToken.IsCancellationRequested && CanPollScopedOverview(publishing: true);
         bool RequestCurrent() => !(token.IsCancellationRequested || _closed || version != _requestVersion) &&
             ReferenceEquals(_readCancellation, cancellation) &&
-            ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke());
+            ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke()) &&
+            (prefetched is null || CanPublishIdle());
         try
         {
             ReportRefreshStarting?.Invoke(this, EventArgs.Empty);
@@ -331,7 +336,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             _groups = groups!;
             _rowViews = views!;
             _visibleGroups = null;
-            PublishTreeRows();
+            if (prefetched is null) PublishTreeRows();
+            else PublishTreeRows(RequestCurrent);
             if (!RequestCurrent() || incompleteOwnedBind && !ReferenceEquals(_visibleGroups, _groups)) return;
             _scope = scope;
             _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable && !OwnedNavigationOnly;
@@ -367,7 +373,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _selectedGroupKey = "";
                 _groupSelected = false;
                 _markedIds.Clear();
-                PublishTreeRows();
+                if (prefetched is null) PublishTreeRows();
+                else PublishTreeRows(RequestCurrent);
                 if (!RequestCurrent()) return;
                 incompleteOwnedBind = false;
                 OverviewStatus.Text = (_confirmedGroupReadback is not null
@@ -383,8 +390,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             {
                 if (incompleteOwnedBind)
                 {
-                    _refreshRequested = true;
-                    _forceRefreshRequested = true;
+                    // A suspended idle bind is recovered by the next admitted poll, not a
+                    // forced read that could run over the input which just blocked publication.
+                    if (prefetched is null)
+                    {
+                        _refreshRequested = true;
+                        _forceRefreshRequested = true;
+                    }
                 }
                 _loading = false;
                 UpdateSelectedButtons();
@@ -393,14 +405,15 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     if (!_mutating && _refreshRequested)
                         ReplayRefreshRequest();
                     else if (completed is bool success && !token.IsCancellationRequested &&
-                        ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke()))
+                        ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke()) &&
+                        (prefetched is null || CanPublishIdle()))
                         OverviewReadCompleted?.Invoke(this, success);
                 }
             }
         }
     }
 
-    private void PublishTreeRows()
+    private void PublishTreeRows(Func<bool>? publicationCurrent = null)
     {
         if (!_initialized || _closed || _updatingSelection) return;
         // The tree always displays the full legal-agreement snapshot.
@@ -409,16 +422,31 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var viewModels = groups.Select(g => new Ks3GroupVm(g,
             g.Acts.Select(a => _rowViews[a.Id]).ToList())).ToList();
         var rows = viewModels.SelectMany(g => g.Acts).ToList();
-        _visibleRows = rows.ToDictionary(r => r.Id);
-        _visibleGroups = groups;
-        _markedIds.IntersectWith(rows.Where(r => r.CanMark).Select(r => r.Id));
-        foreach (var row in _rowViews.Values) row.Marked = _markedIds.Contains(row.Id);
+        var visibleRows = rows.ToDictionary(r => r.Id);
+        var markableIds = rows.Where(r => r.CanMark).Select(r => r.Id);
+        if (publicationCurrent is null) _markedIds.IntersectWith(markableIds);
+        foreach (var row in _rowViews.Values)
+        {
+            var marked = row.CanMark && _markedIds.Contains(row.Id);
+            if (row.Marked == marked) continue;
+            if (publicationCurrent?.Invoke() == false) return;
+            row.Marked = marked;
+        }
         CaptureExpansion();
+        if (publicationCurrent?.Invoke() == false) return;
+        _visibleRows = visibleRows;
+        _visibleGroups = groups;
         _updatingSelection = true;
         try { ActsTree.ItemsSource = viewModels; }
         finally { _updatingSelection = false; }
-        QueueTreeSelection(restoreExpansion: true);
+        if (publicationCurrent?.Invoke() == false) return;
+        if (publicationCurrent is null) QueueTreeSelection(restoreExpansion: true);
         UpdateSelectedButtons();
+        if (publicationCurrent?.Invoke() == true)
+        {
+            _markedIds.IntersectWith(markableIds);
+            QueueTreeSelection(restoreExpansion: true);
+        }
     }
 
     private static bool SameVisibleGroups(IReadOnlyList<KsWorkspaceProjection.Ks3Group> a,

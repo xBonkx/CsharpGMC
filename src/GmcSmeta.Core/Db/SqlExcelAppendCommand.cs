@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text.Json;
 using GmcSmeta.Core.Domain;
@@ -163,11 +164,11 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         // The same witness checks the originals before DML and after the journal.
         // Do not let JSON replacement hide a change to an existing SQL text value.
-        return DigestRows(cmd, token, exactText: true);
+        return DigestRows(cmd, token);
     }
 
     private static string ImportedDigest(SqlConnection conn, SqlTransaction tx, long id,
-        string sectionIds, CancellationToken token, bool exactText)
+        string sectionIds, CancellationToken token)
     {
         using var cmd = new SqlCommand("""
             SELECT s.* FROM dbo.systems s JOIN OPENJSON(@sections) WITH (id bigint '$') n ON n.id=s.id
@@ -178,15 +179,20 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
             """, conn, tx) { CommandTimeout = 180 };
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         cmd.Parameters.Add("@sections", SqlDbType.NVarChar, -1).Value = sectionIds;
-        return DigestRows(cmd, token, exactText);
+        return DigestRows(cmd, token);
     }
 
     // Same streaming row framing as the existing stage-rest digest, without
     // retaining a second full Undo snapshot or workbook-sized JSON string.
-    private static string DigestRows(SqlCommand cmd, CancellationToken token, bool exactText)
+    private static string DigestRows(SqlCommand cmd, CancellationToken token)
     {
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return DigestRows(reader, token);
+    }
+
+    internal static string DigestRows(DbDataReader reader, CancellationToken token)
+    {
         using var sha = SHA256.Create();
         using var stream = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
         var count = 0;
@@ -205,7 +211,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
                     if (fields[i] is DBNull) fields[i] = null!;
                     // JSON replaces unpaired surrogates. Reject them rather than let two
                     // distinct SQL UTF-16 values justify the same exact digest.
-                    else if (exactText && fields[i] is string value)
+                    else if (fields[i] is string value)
                     {
                         try { _ = StrictUtf8.GetByteCount(value); }
                         catch (System.Text.EncoderFallbackException)
@@ -241,7 +247,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         SqlServerExcelAppend.ApplyInTransaction(conn, tx, id, blocks, keys, default);
         var addedIds = ReadAddedIds(conn, tx);
         var sectionIds = JsonSerializer.Serialize(addedIds);
-        var digest = ImportedDigest(conn, tx, id, sectionIds, default, original.RequiresProtectedGraph);
+        var digest = ImportedDigest(conn, tx, id, sectionIds, default);
         WriteMarker(conn, tx, sectionIds, digest);
         var change = intent.Changes.Single();
         var receipt = new SqlWriteReceipt(intent, [new(change.Target, SqlWriteValue.From(null), SqlWriteValue.From(intent.OperationId.ToString("N")))])
@@ -256,7 +262,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         if (ReadIndependentIdentity(conn, tx, id, default, out _, probe: false) != original.Identity ||
             ExistingDigest(conn, tx, id, excludeAdded: true, default) != original.Digest ||
             ReadMarker(conn, tx, default, readProtectedProof: original.RequiresProtectedGraph) != (sectionIds, digest) ||
-            ImportedDigest(conn, tx, id, sectionIds, default, original.RequiresProtectedGraph) != digest)
+            ImportedDigest(conn, tx, id, sectionIds, default) != digest)
             throw new DBConcurrencyException("Добавление Excel изменило исходный документ или квитанцию.");
         return receipt;
     }
@@ -397,7 +403,7 @@ internal sealed class SqlExcelAppendCommand : ISqlWriteAdapter
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         var marker = ReadMarker(conn, tx, token, readProtectedProof: original.RequiresProtectedGraph);
-        if (ImportedDigest(conn, tx, original.Identity.ContractId, marker.Sections, token, original.RequiresProtectedGraph) != marker.Digest)
+        if (ImportedDigest(conn, tx, original.Identity.ContractId, marker.Sections, token) != marker.Digest)
             throw new SqlWriteDependencyException("Записанные разделы Excel уже изменились.");
         return new Dictionary<SqlWriteTarget, SqlWriteValue>
         {

@@ -61,7 +61,12 @@ public partial class EstimateView
     {
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || _estimate is not { } snapshot) return;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-        if (CaptureScopedPositionTransferOwner(selection) is not { } ownerCurrent) return;
+        if (!EstimateTablePanel.IsVisible ||
+            CaptureScopedPositionTransferOwner(selection) is not { } capturedOwner) return;
+        // Switching sub-tabs can leave EstimateView itself visible. Reuse the
+        // estimate-table visit, which also changes when the page unloads.
+        var visit = _scopedEstimateVisit;
+        bool OwnerCurrent() => visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible && capturedOwner();
         var roots = selection.OrderBy(row => row.SortKey)
             .Select(row => (long)(row.Source.ParentPositionId ?? row.Id)).Distinct().ToArray();
         var moving = roots.ToHashSet();
@@ -71,39 +76,18 @@ public partial class EstimateView
             .Select(row => ((long)row.SystemId, row.Name)).ToArray();
         if (targets.Length == 0) return;
         var picker = new SectionPickerDialog(targets) { Owner = Window.GetWindow(this) };
-        // Reject hide/show or detach/reattach even if the same editor and rows
-        // are back by the time the dialog returns.
-        var hidden = false;
-        void TrackVisibility(object sender, DependencyPropertyChangedEventArgs args)
+        if (picker.ShowDialog() != true || picker.SelectedSectionId is not long target ||
+            !targets.Any(item => item.Item1 == target)) return;
+        if (!OwnerCurrent() || !CanStartScopedPositionTransfer(selection))
         {
-            if (!IsVisible) hidden = true;
+            if (IsLoaded && EstimateTablePanel.IsVisible && !_detached)
+                SetStatus("Перенос не отправлен: смета или выделение изменились.", true);
+            return;
         }
-        void TrackUnload(object sender, RoutedEventArgs args) => hidden = true;
-        Task submission;
-        IsVisibleChanged += TrackVisibility;
-        Unloaded += TrackUnload;
-        try
-        {
-            if (picker.ShowDialog() != true || picker.SelectedSectionId is not long target ||
-                !targets.Any(item => item.Item1 == target)) return;
-            if (hidden || !ownerCurrent() || !CanStartScopedPositionTransfer(selection))
-            {
-                if (IsLoaded && IsVisible && !_detached)
-                    SetStatus("Перенос не отправлен: смета или выделение изменились.", true);
-                return;
-            }
-            var last = snapshot.Rows.LastOrDefault(row => !row.IsSystem && row.ParentPositionId is null &&
-                row.SystemId == target && !moving.Contains(row.Id));
-            // The async call crosses the FIFO admission boundary synchronously.
-            // Keep the modal visit guard through that boundary, not the receipt.
-            submission = MoveScopedPositionBlockAsync(roots, target, last?.Id, selection,
-                () => !hidden && ownerCurrent());
-        }
-        finally
-        {
-            Unloaded -= TrackUnload;
-            IsVisibleChanged -= TrackVisibility;
-        }
-        await submission;
+        var last = snapshot.Rows.LastOrDefault(row => !row.IsSystem && row.ParentPositionId is null &&
+            row.SystemId == target && !moving.Contains(row.Id));
+        // Use the original visit through FIFO admission, including synchronous
+        // callbacks triggered by status changes before reservation.
+        await MoveScopedPositionBlockAsync(roots, target, last?.Id, selection, OwnerCurrent);
     }
 }

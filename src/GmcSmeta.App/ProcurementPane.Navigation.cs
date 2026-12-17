@@ -288,7 +288,7 @@ public partial class ProcurementPane
         var revision = _revision;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
-        var historyVisit = _controlExportVisibilityGeneration;
+        var menuVisit = _controlExportVisibilityGeneration;
         var primary = GridSelectionScope.Primary(BuyGrid);
         var rows = _allRows;
         RoutedEventHandler Guard(RoutedEventHandler action) => (s, args) =>
@@ -370,10 +370,12 @@ public partial class ProcurementPane
         else
         {
             var basis = _scopedBuySnapshot;
+            var orderSelection = _scopedBuySelectionVersion;
             MenuAction(menu, "Заказ / оплата…", (_, _) =>
             {
                 if (ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
-                    generation == _reloadGeneration && CurrentBuyingSelection(selected))
+                    generation == _reloadGeneration && menuVisit == _controlExportVisibilityGeneration &&
+                    orderSelection == _scopedBuySelectionVersion && CurrentBuyingSelection(selected))
                     OpenScopedBuyOrder(selected);
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, "File", shortcut: "F4", enabled: TryGetScopedOrderOriginals(selected, out _));
@@ -401,7 +403,7 @@ public partial class ProcurementPane
             var undoStep = ScopedBuyHistoryTop(true);
             var redoStep = ScopedBuyHistoryTop(false);
             // Hiding and returning can leave both the snapshot and stack unchanged.
-            bool HistoryMenuCurrent() => historyVisit == _controlExportVisibilityGeneration &&
+            bool HistoryMenuCurrent() => menuVisit == _controlExportVisibilityGeneration &&
                 attachment == _attachmentGeneration && generation == _reloadGeneration;
             MenuAction(menu, "Отменить мою правку закупок", (_, _) =>
             {

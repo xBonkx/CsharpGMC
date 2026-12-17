@@ -87,6 +87,31 @@ public sealed class KsPersistentTreeSourceTests
     }
 
     [Fact]
+    public void PrefetchedKsOverviewRechecksIdleEditorAroundSynchronousTreeBind()
+    {
+        var feed = Source("AllContractActsWindow.ScopedFeed.cs");
+        Assert.Contains("(publishing || !_loading)", feed);
+        Assert.Contains("prefetched: loaded,idleToken:token", feed);
+        var overview = Source("AllContractActsWindow.xaml.cs").ReplaceLineEndings("\n");
+        var refresh = overview[overview.IndexOf("private async Task RefreshActsAsync", StringComparison.Ordinal)..
+            overview.IndexOf("private void PublishTreeRows", StringComparison.Ordinal)];
+        Assert.Contains("!idleToken.IsCancellationRequested && CanPollScopedOverview(publishing: true)", refresh);
+        Assert.Contains("(prefetched is null || CanPublishIdle())", refresh);
+        Assert.Contains("UpdateSelectedButtons();\n            if (!RequestCurrent()) return;", refresh);
+        Assert.Contains("else PublishTreeRows(RequestCurrent);", refresh);
+        Assert.Contains("if (!RequestCurrent() || incompleteOwnedBind && !ReferenceEquals(_visibleGroups, _groups)) return;", refresh);
+        var retry = refresh[refresh.IndexOf("if (incompleteOwnedBind)", StringComparison.Ordinal)..
+            refresh.IndexOf("_loading = false;", StringComparison.Ordinal)];
+        Assert.Contains("if (prefetched is null)\n                    {\n                        _refreshRequested = true;", retry);
+        var bind = overview[overview.IndexOf("private void PublishTreeRows", StringComparison.Ordinal)..
+            overview.IndexOf("private static bool SameVisibleGroups", StringComparison.Ordinal)];
+        Assert.Contains("CaptureExpansion();\n        if (publicationCurrent?.Invoke() == false) return;", bind);
+        Assert.Contains("finally { _updatingSelection = false; }\n        if (publicationCurrent?.Invoke() == false) return;", bind);
+        Assert.Contains("if (publicationCurrent?.Invoke() == false) return;\n            row.Marked = marked;", bind);
+        Assert.Contains("if (publicationCurrent?.Invoke() == true)\n        {\n            _markedIds.IntersectWith(markableIds);\n            QueueTreeSelection(restoreExpansion: true);", bind);
+    }
+
+    [Fact]
     public void ScopedIdleOverviewCannotReplaceTreeDuringMenuOrNativeDrag()
     {
         var feed = Source("AllContractActsWindow.ScopedFeed.cs");

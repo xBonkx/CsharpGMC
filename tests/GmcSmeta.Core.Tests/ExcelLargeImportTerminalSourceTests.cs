@@ -104,9 +104,52 @@ public sealed class ExcelLargeImportTerminalSourceTests
         var append = Source("SqlExcelAppendCommand.cs");
         var existing = append[append.IndexOf("private static string ExistingDigest", StringComparison.Ordinal)..
             append.IndexOf("private static string ImportedDigest", StringComparison.Ordinal)];
-        Assert.Contains("return DigestRows(cmd, token, exactText: true);", existing);
+        Assert.Contains("return DigestRows(cmd, token);", existing);
         Assert.Contains("ExistingDigest(conn, tx, contractId, excludeAdded: false, token)", append);
         Assert.Contains("ExistingDigest(conn, tx, id, excludeAdded: true, default)", append);
+    }
+
+    [Fact]
+    public void SlotlessAppendUsesTheSameExactImportedGraphDigestAtWriteAndRecovery()
+    {
+        var append=Source("SqlExcelAppendCommand.cs");
+        var imported=append[append.IndexOf("private static string ImportedDigest",StringComparison.Ordinal)..
+            append.IndexOf("private static string DigestRows",StringComparison.Ordinal)];
+        Assert.Contains("return DigestRows(cmd, token);",imported);
+        Assert.DoesNotContain("ImportedDigest(conn, tx, id, sectionIds, default, original.RequiresProtectedGraph)",append);
+        Assert.DoesNotContain("ImportedDigest(conn, tx, original.Identity.ContractId, marker.Sections, token, original.RequiresProtectedGraph)",append);
+        Assert.Contains("else if (fields[i] is string value)",append);
+    }
+
+    [Fact]
+    public void ImportedKitDigestPreservesValidV1FramingAndRejectsChildMetadataAlias()
+    {
+        const string replacement="{\"Артикул\":\"A\ufffd\"}";
+        const string malformed="{\"Артикул\":\"A\ud800\"}";
+        string Digest(string childMetadata)
+        {
+            using var systems=new DataTable();
+            systems.Columns.Add("id",typeof(long));
+            systems.Rows.Add(18L);
+            using var positions=new DataTable();
+            positions.Columns.Add("id",typeof(long));
+            positions.Columns.Add("parent_id",typeof(long));
+            positions.Columns.Add("extra_json",typeof(string));
+            positions.Rows.Add(31L,DBNull.Value,"{}");
+            positions.Rows.Add(32L,31L,childMetadata);
+            using var reader=new DataTableReader([systems,positions]);
+            return SqlExcelAppendCommand.DigestRows(reader,default);
+        }
+        byte[] OldV1Frame(string childMetadata)
+        {
+            var tail=System.Text.Json.JsonSerializer.Serialize(new object?[] {32L,31L,childMetadata});
+            return System.Text.Encoding.UTF8.GetBytes("\u001e[18]\n\u001e[31,null,\"{}\"]\n"+tail+"\n");
+        }
+        Assert.Equal(OldV1Frame(replacement),OldV1Frame(malformed));
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(OldV1Frame(replacement))),
+            Digest(replacement));
+        Assert.NotEqual(Digest(replacement),Digest(replacement.Replace("A","B",StringComparison.Ordinal)));
+        Assert.Throws<SqlWriteDependencyException>(()=>Digest(malformed));
     }
 
     [Fact]

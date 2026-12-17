@@ -54,6 +54,43 @@ public sealed class TrashReadLifecycleTests
     }
 
     [Fact]
+    public void ShellObjectRestoreRechecksOwnerAfterUiCallbacksBeforeFifo()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.Trash.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var shell = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "MainWindow.Trash.cs"));
+        int At(string text)
+        {
+            var index = shell.IndexOf(text, StringComparison.Ordinal);
+            Assert.True(index >= 0, text);
+            return index;
+        }
+
+        var choose = At("restoreObject = standalone.Entry.Kind == \"object\";");
+        var disable = At("RootLayout.IsEnabled = false;");
+        var saving = At("StatusText.Text = \"Корзина: сохранение…\";");
+        var gate = At("if (restoreObject && (!SelectionCurrent() || !TargetEditorsIdle()))");
+        var pending = At("_shellTrashPending = submitted;");
+        var reserve = At("reservation = _shellTrashOrder.Reserve();");
+        var enqueue = At("ack = await queue.EnqueueScoped(prepared, reservation)");
+        Assert.True(choose < disable && disable < saving && saving < gate);
+        Assert.True(gate < pending && pending < reserve && reserve < enqueue);
+        Assert.Contains("throw new SqlWriteDependencyException", shell[gate..pending]);
+        Assert.Contains("TrashAffectsContract(prepared.Adapter, pair.Key)", shell);
+        Assert.DoesNotContain("await ", shell[gate..enqueue]);
+        Assert.DoesNotContain("IsEnabled", shell[gate..enqueue]);
+
+        var receipt = At("SqlWriteReceipt.RequireConfirmed(_shellTrashSession, pending.Command.Intent, confirmed)");
+        var proof = At("SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Command.Adapter");
+        var owner = At("Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)target.ObjectId)");
+        var publish = At("PublishScopedTrashNavigation(nonce, restored)");
+        Assert.True(enqueue < receipt && receipt < proof && proof < owner && owner < publish);
+        Assert.DoesNotContain("EnqueueScoped", shell[receipt..publish]);
+    }
+
+    [Fact]
     public void ReloadInvalidatesRevisionUntilAuthoritativeReadback()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

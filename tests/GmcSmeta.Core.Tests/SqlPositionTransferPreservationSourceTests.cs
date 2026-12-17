@@ -12,19 +12,9 @@ public sealed class SqlPositionTransferPreservationSourceTests
         var route = source[source.IndexOf("private async Task MoveScopedPositionsFromPickerAsync()", StringComparison.Ordinal)..];
         var capture = route.IndexOf("CaptureScopedPositionTransferOwner(selection)", StringComparison.Ordinal);
         var modal = route.IndexOf("picker.ShowDialog()", StringComparison.Ordinal);
-        var check = route.IndexOf("!ownerCurrent()", StringComparison.Ordinal);
-        var relay = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, last?.Id, selection,", StringComparison.Ordinal);
+        var check = route.IndexOf("!OwnerCurrent()", StringComparison.Ordinal);
+        var relay = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, last?.Id, selection, OwnerCurrent)", StringComparison.Ordinal);
         Assert.True(capture >= 0 && modal > capture && check > modal && relay > check);
-        Assert.Contains("IsVisibleChanged += TrackVisibility", route[..modal]);
-        Assert.Contains("Unloaded += TrackUnload", route[..modal]);
-        Assert.Contains("Unloaded -= TrackUnload", route[relay..]);
-        Assert.Contains("IsVisibleChanged -= TrackVisibility", route[relay..]);
-        Assert.Contains("if (!IsVisible) hidden = true;", route);
-        var unsubscribe = route.IndexOf("Unloaded -= TrackUnload", StringComparison.Ordinal);
-        var wait = route.IndexOf("await submission;", StringComparison.Ordinal);
-        Assert.True(unsubscribe > relay && wait > unsubscribe);
-        Assert.Contains("() => !hidden && ownerCurrent()", route[relay..unsubscribe]);
-        Assert.Contains("if (hidden || !ownerCurrent()", route);
         Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", source);
         Assert.Contains("ReferenceEquals(observed, _scopedFeedCursor)", source);
         Assert.Contains("observed.IsCompletedContinuationOf(cursor)", source);
@@ -38,6 +28,29 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.True(prepared >= 0 && finalGuard > prepared && fifo > finalGuard);
         Assert.Contains("recoveryPositions: roots", source[fifo..]);
         Assert.DoesNotContain("ExecutePrepared", source);
+    }
+
+    [Fact]
+    public void TransferPickerCannotReturnFromAnEarlierEstimateTableVisit()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var transfer = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedPositionTransfer.cs"));
+        var route = transfer[transfer.IndexOf("private async Task MoveScopedPositionsFromPickerAsync()", StringComparison.Ordinal)..];
+        var modal = route.IndexOf("picker.ShowDialog()", StringComparison.Ordinal);
+        Assert.True(modal >= 0);
+        Assert.Contains("var visit = _scopedEstimateVisit;", route[..modal]);
+        Assert.Contains("bool OwnerCurrent() => visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible && capturedOwner();", route[..modal]);
+        var submit = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, last?.Id, selection, OwnerCurrent)", StringComparison.Ordinal);
+        Assert.True(submit > modal);
+        Assert.Contains("!OwnerCurrent()", route[modal..submit]);
+
+        var feed = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedFeed.cs"));
+        var visibility = feed[feed.IndexOf("EstimateTablePanel.IsVisibleChanged", StringComparison.Ordinal)..
+            feed.IndexOf("SummaryPanel.IsVisibleChanged", StringComparison.Ordinal)];
+        Assert.Contains("++_scopedEstimateVisit;", visibility);
+        var unloaded = feed[feed.IndexOf("Unloaded +=", StringComparison.Ordinal)..
+            feed.IndexOf("EstimateTablePanel.IsVisibleChanged", StringComparison.Ordinal)];
+        Assert.Contains("++_scopedEstimateVisit;", unloaded);
     }
 
     [Fact]

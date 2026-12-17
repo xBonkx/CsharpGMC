@@ -80,9 +80,9 @@ public partial class AllContractActsWindow
         }
     }
 
-    private bool CanPollScopedOverview() =>
+    private bool CanPollScopedOverview(bool publishing = false) =>
         _scopedNonce is not null && !_closed && IsLoaded && CanRead && IsEnabled &&
-        Window.GetWindow(this) is { IsActive: true } && !_loading && !IsMutating &&
+        Window.GetWindow(this) is { IsActive: true } && (publishing || !_loading) && !IsMutating &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
         !_updatingSelection && CanNavigate?.Invoke() != false &&
         _scopedOverviewMenu is null && !_treeDragInProgress &&
@@ -143,7 +143,7 @@ public partial class AllContractActsWindow
                 _scopedOverviewFeedCursor=cursor;
                 return;
             }
-            await RefreshActsAsync(allowRevisionHit:false,prefetched: loaded);
+            await RefreshActsAsync(allowRevisionHit:false,prefetched: loaded,idleToken:token);
         }
         catch(Exception ex)
         {
