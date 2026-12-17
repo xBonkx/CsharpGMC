@@ -238,6 +238,21 @@ internal static class GridSelectionScopeChecks
                 Require(!grid.SelectedCells.Contains(requested),
                     "An anchor-first callback must not reselect the old target after the move.");
         }
+        grid.SelectionUnit = DataGridSelectionUnit.FullRow;
+        grid.ItemsSource = new[] { a, b, c };
+        grid.UpdateLayout();
+        var replacementDuringOwnerCheck = new[] { b, c, a };
+        var ownerChecks = 0;
+        var restored = GridSelectionScope.RestoreResolvedRows(grid, Array.Empty<Row>(), b, null, null, () =>
+        {
+            if (++ownerChecks != 2) return true;
+            grid.ItemsSource = replacementDuringOwnerCheck;
+            grid.SelectedItem = c;
+            return true;
+        });
+        Require(!restored && ownerChecks == 2 && ReferenceEquals(grid.ItemsSource, replacementDuringOwnerCheck) &&
+            ReferenceEquals(grid.SelectedItem, c),
+            "An owner callback that rebinds the same row instances must not lose the new selection.");
         host.Close();
         Console.WriteLine("Grid selection scope checks passed (no SQL).");
     }

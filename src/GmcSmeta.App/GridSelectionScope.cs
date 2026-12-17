@@ -249,8 +249,12 @@ internal static class GridSelectionScope
             grid.Columns.CollectionChanged += Changed;
         }
 
-        internal bool IsCurrent => !_changed && ReferenceEquals(_grid.ItemsSource, _source) &&
-            _isCurrent?.Invoke() != false && !GridEditInteraction.HasLayoutBlockingEdit(_grid);
+        // A caller's ownership check can run UI callbacks itself. Do not let
+        // a result sampled before that check authorize mutation of its new view.
+        internal bool IsCurrent => OwnsSource && _isCurrent?.Invoke() != false &&
+            OwnsSource && !GridEditInteraction.HasLayoutBlockingEdit(_grid) && OwnsSource;
+
+        private bool OwnsSource => !_changed && ReferenceEquals(_grid.ItemsSource, _source);
         private void Changed(object? sender, NotifyCollectionChangedEventArgs e) => _changed = true;
         public void Dispose()
         {

@@ -74,7 +74,8 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("_items.CollectionChanged -= Changed;", scope);
         Assert.Contains("grid.Columns.CollectionChanged += Changed;", scope);
         Assert.Contains("ReferenceEquals(_grid.ItemsSource, _source)", scope);
-        Assert.Contains("_isCurrent?.Invoke() != false && !GridEditInteraction.HasLayoutBlockingEdit(_grid)", scope);
+        Assert.Contains("OwnsSource && _isCurrent?.Invoke() != false", scope);
+        Assert.Contains("OwnsSource && !GridEditInteraction.HasLayoutBlockingEdit(_grid) && OwnsSource", scope);
         Assert.Contains("if (!fence.IsCurrent) return false;\n        grid.UnselectAllCells();", scope.Replace("\r\n", "\n"));
         Assert.Contains("ToHashSet(CellReferenceComparer.Instance)", scope);
         Assert.Contains("GridRowSequence.MissingReferences(grid.Items.Cast<object>(), rows)", scope);
@@ -121,6 +122,21 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("_shipmentGroups.Restore((group.ContractId, group.SystemId)", shipment);
         Assert.Contains("_shipmentGroups.Record((group.ContractId, group.SystemId)", shipment);
         Assert.Contains("!ReferenceEquals(sender, e.OriginalSource)", shipment);
+    }
+
+    [Fact]
+    public void SelectionRestoreRechecksExactSourceAfterTheOwnerCallback()
+    {
+        var scope = Read("GridSelectionScope.cs");
+        var start = scope.IndexOf("private sealed class CellRestoreFence", StringComparison.Ordinal);
+        var end = scope.IndexOf("private static bool ReplaceCells(", start, StringComparison.Ordinal);
+        var fence = scope[start..end];
+        var guard = fence.IndexOf("_isCurrent?.Invoke()", StringComparison.Ordinal);
+        var edit = fence.IndexOf("GridEditInteraction.HasLayoutBlockingEdit", guard, StringComparison.Ordinal);
+        Assert.Contains("OwnsSource", fence[..guard]);
+        Assert.Contains("OwnsSource", fence[guard..edit]);
+        Assert.Contains("OwnsSource", fence[(edit + "GridEditInteraction.HasLayoutBlockingEdit".Length)..]);
+        Assert.Contains("!_changed && ReferenceEquals(_grid.ItemsSource, _source)", fence);
     }
 
     [Fact]
