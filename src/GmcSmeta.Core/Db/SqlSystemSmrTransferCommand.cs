@@ -10,17 +10,19 @@ public sealed class SqlSystemSmrTransferOriginal
     internal SqlTotalsArticleOriginal Identity { get; }
     internal IReadOnlyList<SqlSystemSmrTransfer.Entry> Entries { get; }
     internal long? DirectSystemId { get; }
+    internal string? UntargetedAmountProof { get; }
     public long ContractId => Identity.ContractId;
     public Guid ProtocolEpoch => Identity.ProtocolEpoch;
     public int Systems => Entries.Count;
     public decimal Total => decimal.Round(Entries.Sum(e => e.Amount), 2);
 
     private SqlSystemSmrTransferOriginal(SqlTotalsArticleOriginal identity, IReadOnlyList<SqlSystemSmrTransfer.Entry> entries,
-        long? directSystemId)
+        long? directSystemId, string? untargetedAmountProof)
     {
         Identity = identity;
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Id).ToArray());
         DirectSystemId = directSystemId;
+        UntargetedAmountProof = untargetedAmountProof;
         if (directSystemId is not null && (Entries.Count != 1 || Entries[0].Id != directSystemId ||
             Entries[0].DirectName is null))
             throw new ArgumentException("Exact direct system original required.");
@@ -28,11 +30,11 @@ public sealed class SqlSystemSmrTransferOriginal
 
     internal static SqlSystemSmrTransferOriginal Read(SqlConnection conn, SqlTransaction tx,
         long contractId, CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
-        long? directSystemId = null, bool legalDirect = false)
+        long? directSystemId = null, bool legalDirect = false, bool captureUntargetedAmounts = false)
     {
-        var (identity, entries) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture,
-            includeTransportNote, directSystemId, legalDirect);
-        return new(identity, entries, directSystemId);
+        var (identity, entries, proof) = SqlSystemSmrTransfer.ReadScoped(conn, tx, contractId, token, schema32Fixture,
+            includeTransportNote, directSystemId, legalDirect, captureUntargetedAmounts);
+        return new(identity, entries, directSystemId, proof);
     }
 
     public static SqlSystemSmrTransferOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -221,7 +223,8 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var current = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
-            schema32Fixture: FixtureNonce is not null, directSystemId: DirectSystemId, legalDirect: IsLegalDirect);
+            schema32Fixture: FixtureNonce is not null, directSystemId: DirectSystemId, legalDirect: IsLegalDirect,
+            captureUntargetedAmounts: DirectSystemId is null);
         if (DirectSystemId is not null) return ApplyDirect(conn, tx, intent, current, recordReceipt);
         if (!original.SameSource(current))
             throw new SqlWriteDependencyException("Calculated system SMR or membership changed; refresh preview.");
@@ -258,7 +261,10 @@ public sealed class SqlSystemSmrTransferCommand : ISqlWriteAdapter
         if (changed || recordReceipt)
         {
             var final = SqlSystemSmrTransferOriginal.Read(conn, tx, original.ContractId,
-                schema32Fixture: FixtureNonce is not null);
+                schema32Fixture: FixtureNonce is not null, captureUntargetedAmounts: true);
+            if (current.UntargetedAmountProof is null ||
+                !StringComparer.Ordinal.Equals(current.UntargetedAmountProof, final.UntargetedAmountProof))
+                throw new SqlWriteDependencyException("SMR transfer verification changed an untargeted system amount or membership.");
             if (!current.SameSource(final) || !final.Identity.SmrMode.Equals(mode.Desired) ||
                 SqlTotalsArticlePolicy.Articles.Any(article => !current.Identity.Value(article).Equals(final.Identity.Value(article))))
                 throw new SqlWriteDependencyException("SMR transfer verification changed source, mode or unrelated articles.");

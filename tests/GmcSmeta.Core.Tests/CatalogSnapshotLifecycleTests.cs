@@ -80,7 +80,7 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("_pageRequest.Cancel();", catalog);
         var search = catalog[catalog.IndexOf("_filter.TextChanged +=", StringComparison.Ordinal)..
             catalog.IndexOf("_items.SelectionChanged +=", StringComparison.Ordinal)];
-        Assert.Contains("InvalidatePage();", search);
+        Assert.Contains("if (!InvalidatePage()) return;", search);
         Assert.Contains("_items.ItemsSource = null;", search);
         Assert.True(search.IndexOf("_items.ItemsSource = null;", StringComparison.Ordinal) <
             search.IndexOf("_delay.Restart();", StringComparison.Ordinal));
@@ -99,7 +99,7 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("revision == _revision && ReferenceEquals(cursor,_catalogCursor)", catalog);
         Assert.Contains("ReferenceEquals(observed,_catalogObservedCursor) && ReferenceEquals(Selected,entry)", catalog);
         Assert.Contains("generation != _request || revision != _revision", catalog);
-        Assert.Contains("_writing = true;\n        InvalidatePage();", catalog.Replace("\r\n", "\n"));
+        Assert.Contains("_writing = true;\n        try", catalog.Replace("\r\n", "\n"));
         Assert.Contains("if (!_closed) await ReloadAsync();", catalog);
         Assert.Contains("before != expectedRevision", sql);
         Assert.Contains("ReadCatalogPage(conn, query, skip, take, includeUsageCount, token)", sql);
@@ -155,6 +155,31 @@ public sealed class CatalogSnapshotLifecycleTests
         var exact=SqlServerWorkspaceNavigation.CatalogPageSql([],true,exactItem:true);
         Assert.Contains("AND c.id=@catalog_id",exact);
         Assert.DoesNotContain("@catalog_id",SqlServerWorkspaceNavigation.CatalogPageSql([],true));
+    }
+
+    [Fact]
+    public void CatalogPageStopsPublishingWhenSynchronousBindingSupersedesItsOwner()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "WorkspaceQueryWindows.cs"));
+        var invalidate = source[source.IndexOf("private bool InvalidatePage", StringComparison.Ordinal)..
+            source.IndexOf("public CatalogWindow(string", StringComparison.Ordinal)];
+        var guarded = invalidate.Replace("\r\n", "\n");
+        Assert.Contains("_pageRequest.Cancel();\n        if (!Current()) return false;", guarded);
+        Assert.Contains("_historyRequest.Cancel();\n        if (!Current()) return false;", guarded);
+        Assert.Contains("_history.ItemsSource = null;\n        if (!Current()) return false;", guarded);
+        Assert.Contains("_prev.IsEnabled = false;\n        if (!Current()) return false;", guarded);
+        Assert.Contains("_next.IsEnabled = false;\n        return Current();", guarded);
+        var route = source[source.IndexOf("private async Task ReloadAsync()", StringComparison.Ordinal)..
+            source.IndexOf("private async Task LoadHistoryAsync()", StringComparison.Ordinal)];
+        Assert.Contains("request.IsCurrent && SamePage()", route);
+        Assert.Contains("generation == _request && _catalogRouteCurrent()", route);
+        Assert.Contains("_items.ItemsSource = null;\n        if (!SamePage()) return;\n        using var request", route.Replace("\r\n", "\n"));
+        Assert.Contains("_items.ItemsSource = rows.Take(200).ToArray();\n            if (!IsCurrent()) return;\n            _prev.IsEnabled", route.Replace("\r\n", "\n"));
+        Assert.Contains("_next.IsEnabled = rows.Count > 200;\n            if (!IsCurrent()) return;\n            _count.Text", route.Replace("\r\n", "\n"));
     }
 
     [Fact]

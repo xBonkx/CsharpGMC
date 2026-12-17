@@ -110,21 +110,51 @@ public static class SqlServerExcelAppend
             addedRoots = checked(addedRoots + SqlServerExcelPositionBatch.AddSections(
                 conn, tx, table, contractId, b, ref order, ref nextIndex, ref bufferedTextChars, importSmr: false, cancellationToken));
         SqlServerExcelPositionBatch.Write(conn, tx, table, nextIndex, addedRoots, cancellationToken);
-        for (var i = 0; i < keys.Count; i++)
+        foreach (var batch in BuildAuditBatches(keys, contractId, objectId,
+            Environment.UserName, cancellationToken))
         {
-            using var log = new SqlCommand(
-                @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-                  VALUES (SYSDATETIME(),@user,N'contract',@contract,N'excel_append',@details,@contract,@obj)", conn, tx);
-            log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value =
-                Environment.UserName[..Math.Min(64, Environment.UserName.Length)];
-            log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
-            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = keys[i];
-            if (SqlDmlCount.Execute(log) != 1)
+            cancellationToken.ThrowIfCancellationRequested();
+            // The provider batches the transport only. Each marker keeps its
+            // original INSERT/trigger and exact affected-row proof. An error
+            // or any non-one count aborts the caller's whole transaction.
+            if (SqlDmlCount.ExecuteBatch(conn, tx, batch).Any(count => count != 1))
                 throw new DBConcurrencyException("Не записано подтверждение добавления Excel.");
         }
         cancellationToken.ThrowIfCancellationRequested();
         return objectId;
+    }
+
+    private const int AuditBatchLimit = 128; // SqlDmlCount.ExecuteBatch provider bound
+    internal static IEnumerable<IReadOnlyList<SqlBatchCommand>> BuildAuditBatches(
+        IReadOnlyList<string> keys, long contractId, long objectId, string user, CancellationToken token)
+    {
+        user = user[..Math.Min(64, user.Length)];
+        for (var i = 0; i < keys.Count;)
+        {
+            var batch = new List<SqlBatchCommand>();
+            long textChars = 0;
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                var key = keys[i];
+                var width = (long)key.Length + user.Length;
+                // Staging permits one wide row by itself. Use the same rule
+                // for this audit marker; never truncate a duplicate-check key.
+                if (batch.Count != 0 && textChars + width > SqlServerExcelPositionBatch.StagingBufferTextChars)
+                    break;
+                var log = new SqlBatchCommand(
+                    @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                      VALUES (SYSDATETIME(),@user,N'contract',@contract,N'excel_append',@details,@contract,@obj)");
+                log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = user;
+                log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                log.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
+                log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = key;
+                batch.Add(log);
+                textChars += width;
+                i++;
+            } while (i < keys.Count && batch.Count < AuditBatchLimit);
+            yield return batch;
+        }
     }
 
     private static void VerifyAppendOwner(SqlConnection conn, SqlTransaction tx, long contractId, long objectId)

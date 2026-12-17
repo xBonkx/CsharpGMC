@@ -11,6 +11,11 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlSystemSmrTransfer
 {
     internal const int BatchSize = 256;
+    internal const int MaxAmountWitnessSystems = SqlServerSmrMode.MaxCollateralSystems;
+    private const string AmountWitnessSql = """
+        SELECT TOP (@amountWitnessRows) sy.id,sy.smr_amount
+        FROM dbo.systems sy WHERE sy.contract_id=@id ORDER BY sy.id;
+        """;
     internal sealed record SystemMetadata(long? Order, string? Heading, string? SourceNumber);
     internal sealed record Entry(long Id, decimal Amount, SqlWriteValue Original,
         SqlWriteValue? DirectName = null, long? DirectParent = null, SqlWriteValue? DirectDiscount = null,
@@ -63,25 +68,28 @@ internal static class SqlSystemSmrTransfer
         CancellationToken token = default) =>
         ReadCore(conn, tx, contractId, token, scoped: false).Entries;
 
-    internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries) ReadScoped(
+    internal static (SqlTotalsArticleOriginal Identity, IReadOnlyList<Entry> Entries, string? UntargetedAmountProof) ReadScoped(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token,
         bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
-        bool legalDirect = false)
+        bool legalDirect = false, bool captureUntargetedAmounts = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
         if (directSystemId is not null && (!schema32Fixture || directSystemId <= 0))
             throw new ArgumentException("Exact owned system amount target required.");
         if (legalDirect && directSystemId is null)
             throw new ArgumentException("Legal ownership is only for an exact direct system.");
+        if (captureUntargetedAmounts && directSystemId is not null)
+            throw new ArgumentException("Aggregate system amount witness is for transfer only.");
         var result = ReadCore(conn, tx, contractId, token, scoped: true, schema32Fixture: schema32Fixture,
-            includeTransportNote: includeTransportNote, directSystemId: directSystemId, legalDirect: legalDirect);
-        return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."), result.Entries);
+            includeTransportNote: includeTransportNote, directSystemId: directSystemId, legalDirect: legalDirect, captureUntargetedAmounts: captureUntargetedAmounts);
+        return (result.Identity ?? throw new InvalidDataException("Missing transfer identity."),
+            result.Entries, result.UntargetedAmountProof);
     }
 
-    private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries) ReadCore(
+    private static (SqlTotalsArticleOriginal? Identity, IReadOnlyList<Entry> Entries, string? UntargetedAmountProof) ReadCore(
         SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token, bool scoped,
         bool schema32Fixture = false, bool includeTransportNote = false, long? directSystemId = null,
-        bool legalDirect = false)
+        bool legalDirect = false, bool captureUntargetedAmounts = false)
     {
         SqlServerWorkspace.RequirePilotDatabase(conn.ConnectionString);
         if (contractId <= 0 || !ReferenceEquals(tx.Connection, conn))
@@ -118,10 +126,13 @@ internal static class SqlSystemSmrTransfer
                 "FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", StringComparison.Ordinal);
         var captureLegalCollateral = legalDirect && tx.IsolationLevel == IsolationLevel.ReadCommitted;
         using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") + amountsSql +
-            (captureLegalCollateral ? LegalFinancialSql : ""), conn, tx);
+            (captureLegalCollateral ? LegalFinancialSql : "") +
+            (captureUntargetedAmounts ? AmountWitnessSql : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         if (directSystemId is long systemId)
             cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
+        if (captureUntargetedAmounts)
+            cmd.Parameters.Add("@amountWitnessRows", SqlDbType.Int).Value = MaxAmountWitnessSystems + 1;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         SqlTotalsArticleOriginal? identity = null;
@@ -176,10 +187,43 @@ internal static class SqlSystemSmrTransfer
             var collateral = ReadLegalFinancialCollateral(reader, contractId, identity!.LegalOwner!.BaseContractId);
             entries[0] = entries[0] with { LegalFinancialCollateral = collateral };
         }
-        else if (reader.NextResult())
+        string? untargetedAmountProof = null;
+        if (captureUntargetedAmounts)
+        {
+            if (!reader.NextResult()) throw new InvalidDataException("Missing system amount witness.");
+            untargetedAmountProof = ReadUntargetedAmountProof(reader, seen, token);
+        }
+        if (!captureLegalCollateral && reader.NextResult())
             throw new InvalidDataException("Unexpected system SMR transfer result.");
-        return (identity, entries.ToArray());
+        return (identity, entries.ToArray(), untargetedAmountProof);
     }
+
+    // All systems contribute to systems-mode totals, even when the legacy
+    // work_sell aggregate skips them. Prove only untargeted amounts here;
+    // changed targets are already checked by their native receipts.
+    internal static string ReadUntargetedAmountProof(System.Data.Common.DbDataReader reader,
+        IReadOnlySet<long> targets, CancellationToken token = default) => SqlWriteFingerprint.ComputeEvidence(writer =>
+    {
+        if (reader.FieldCount != 2) throw new InvalidDataException("Unexpected system amount witness shape.");
+        var previous = 0L;
+        var count = 0;
+        var targetsSeen = 0;
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (++count > MaxAmountWitnessSystems)
+                throw new SqlWriteDependencyException("SMR transfer exceeds bounded system amount evidence.");
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (id <= previous) throw new InvalidDataException("Unordered or duplicate system amount witness.");
+            previous = id;
+            if (targets.Contains(id)) { targetsSeen++; continue; }
+            writer.Write(id);
+            SqlWriteBinaryCodec.Scalar(writer,
+                SqlWriteValue.From(reader.IsDBNull(1) ? null : (object)reader.GetDouble(1)));
+        }
+        if (targetsSeen != targets.Count)
+            throw new SqlWriteDependencyException("A calculated system left the transfer scope.");
+    });
 
     internal static string ReadLegalFinancialCollateral(System.Data.Common.DbDataReader reader, long contractId,
         long? baseId) => SqlWriteFingerprint.ComputeEvidence(writer =>

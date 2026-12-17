@@ -367,15 +367,27 @@ public sealed class CatalogWindow : Window
     private readonly Func<bool> _catalogRouteCurrent;
     private readonly Func<SqlWriteFeedCursor?>? _liveCatalogCursor;
 
-    private void InvalidatePage()
+    private bool PageInvalidationCurrent(int generation) =>
+        !_closed && generation == _request && _catalogRouteCurrent();
+
+    private bool InvalidatePage()
     {
-        ++_request;
+        if (_closed || !_catalogRouteCurrent()) return false;
+        var generation = ++_request;
+        bool Current() => PageInvalidationCurrent(generation);
+        // Cancellation and WPF property notifications can reenter this window.
         _pageRequest.Cancel();
+        if (!Current()) return false;
         _historyRequest.Cancel();
+        if (!Current()) return false;
         _revision = "";
         _catalogPage = null;
         _history.ItemsSource = null;
-        _prev.IsEnabled = _next.IsEnabled = false;
+        if (!Current()) return false;
+        _prev.IsEnabled = false;
+        if (!Current()) return false;
+        _next.IsEnabled = false;
+        return Current();
     }
 
     public CatalogWindow(string connectionString) : this(connectionString,null,null) { }
@@ -470,11 +482,13 @@ public sealed class CatalogWindow : Window
         _filter.TextChanged += (_, _) =>
         {
             if (_closed) return;
-            InvalidatePage();
-            _items.ItemsSource = null;
-            _count.Text = "Поиск…";
+            var generation = _request + 1;
+            if (!InvalidatePage()) return;
             _page = 0;
-            _delay.Restart();
+            _items.ItemsSource = null;
+            if (!PageInvalidationCurrent(generation)) return;
+            _count.Text = "Поиск…";
+            if (PageInvalidationCurrent(generation)) _delay.Restart();
         };
         _items.SelectionChanged += async (_, _) => await LoadHistoryAsync();
         Loaded += async (_, _) => { _filter.Focus(); await ReloadAsync(); };
@@ -510,15 +524,22 @@ public sealed class CatalogWindow : Window
     {
         if (_closed || _writing || !_catalogRouteCurrent()) return;
         _delay.Stop();
-        InvalidatePage();
+        var generation = _request + 1; // InvalidatePage reserves exactly one generation.
+        var pageNumber = _page;
+        var search = _filter.Text;
+        bool SamePage() => !_closed && !_writing && generation == _request && _catalogRouteCurrent() &&
+            _page == pageNumber && _filter.Text == search;
+        if (!InvalidatePage() || !SamePage()) return;
         _items.ItemsSource = null;
+        if (!SamePage()) return;
         using var request = _pageRequest.Begin();
         var token = request.Token;
+        bool IsCurrent() => request.IsCurrent && SamePage();
         try
         {
             _count.Text = "Загрузка…";
-            var search = _filter.Text;
-            var skip = _page * 200;
+            if (!IsCurrent()) return;
+            var skip = pageNumber * 200;
             // 201st row is a cheap look-ahead; no expensive COUNT over a 50k-item catalog.
             IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry> rows;
             if(_catalogNonce is { } nonce)
@@ -526,7 +547,7 @@ public sealed class CatalogWindow : Window
                 var floor=RequireCatalogReadFloor(_catalogObservedCursor ?? _catalogCursor);
                 var result=await SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(
                     _connectionString,nonce,search,skip,201,floor,token);
-                if(_closed || !request.IsCurrent || !_catalogRouteCurrent()) return;
+                if (!IsCurrent()) return;
                 if(result.Cursor.IsPartial ||
                     (_catalogObservedCursor is { } observed && !result.Cursor.IsCompletedContinuationOf(observed)) ||
                     !result.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor)))
@@ -539,24 +560,29 @@ public sealed class CatalogWindow : Window
             {
                 var result=await Task.Run(()=>SqlServerWorkspaceNavigation.CatalogSnapshot(
                     _connectionString,search,skip,201,token:token),token);
-                if(_closed || !request.IsCurrent || !_catalogRouteCurrent()) return;
+                if (!IsCurrent()) return;
                 _revision=result.Revision;
                 rows=result.Rows;
             }
             _items.ItemsSource = rows.Take(200).ToArray();
-            _prev.IsEnabled = _page > 0;
+            if (!IsCurrent()) return;
+            _prev.IsEnabled = pageNumber > 0;
+            if (!IsCurrent()) return;
             _next.IsEnabled = rows.Count > 200;
-            _count.Text = $"Страница {_page + 1} · {Math.Min(200, rows.Count)} записей";
+            if (!IsCurrent()) return;
+            _count.Text = $"Страница {pageNumber + 1} · {Math.Min(200, rows.Count)} записей";
         }
         catch (Exception ex)
         {
-            if (_closed || !request.IsCurrent || !_catalogRouteCurrent()) return;
-            InvalidatePage();
+            if (!IsCurrent()) return;
+            ++generation;
+            if (!InvalidatePage() || !SamePage()) return;
             _items.ItemsSource = null;
+            if (!SamePage()) return;
             _count.Text = _catalogNonce is null
                 ? "Не удалось загрузить справочник. Нажмите «Обновить»."
                 : "Снимок недоступен. Обновите справочник или откройте его заново.";
-            WorkspaceWindowUi.Error(this, ex, "Справочник");
+            if (SamePage()) WorkspaceWindowUi.Error(this, ex, "Справочник");
         }
     }
 
@@ -603,9 +629,11 @@ public sealed class CatalogWindow : Window
         {
             if (IsCurrent())
             {
-                InvalidatePage();
+                var generation = _request + 1;
+                if (!InvalidatePage()) return;
                 _items.ItemsSource = null;
-                _count.Text = "Каталог изменился. Нажмите «Обновить».";
+                if (PageInvalidationCurrent(generation))
+                    _count.Text = "Каталог изменился. Нажмите «Обновить».";
             }
         }
         catch (Exception ex)
@@ -672,9 +700,14 @@ public sealed class CatalogWindow : Window
             return;
         }
         _writing = true;
-        InvalidatePage();
-        _count.Text = "Сохранение…";
-        try { await Task.Run(action); }
+        try
+        {
+            var invalidation = _request + 1;
+            if (!InvalidatePage()) return;
+            _count.Text = "Сохранение…";
+            if (!PageInvalidationCurrent(invalidation)) return;
+            await Task.Run(action);
+        }
         catch (Exception ex)
         {
             if (!_closed) WorkspaceWindowUi.Error(this, ex, caption);

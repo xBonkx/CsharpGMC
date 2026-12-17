@@ -235,4 +235,51 @@ public sealed class ExcelLargeImportTerminalSourceTests
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db",file));
     }
+
+    [Fact]
+    public void AppendCarriesBusinessAuditThroughBoundedOrderedProviderBatches()
+    {
+        var core = Source("SqlServerExcelAppend.cs");
+        Assert.Contains("SqlDmlCount.ExecuteBatch(conn, tx, batch)", core);
+        Assert.Contains("BuildAuditBatches(keys, contractId, objectId,", core);
+    }
+
+    [Fact]
+    public void AuditTransportPreservesAllExactMarkersAndRequiresFewerProviderCalls()
+    {
+        var keys = Enumerable.Range(0, 1000).Select(i => $"File|Лист🔧|{i}-1").ToArray();
+        var user = new string('u', 70);
+        var batches = SqlServerExcelAppend.BuildAuditBatches(keys, 314, 159, user, default).ToArray();
+        Assert.Equal(8, batches.Length);
+        Assert.Equal(128, batches[0].Count);
+        Assert.Equal(104, batches[^1].Count);
+        var sent = batches.SelectMany(batch => batch).ToArray();
+        Assert.Equal(keys, sent.Select(command => (string)command.Parameters["@details"].Value));
+        Assert.All(sent, command =>
+        {
+            Assert.Equal(314L, command.Parameters["@contract"].Value);
+            Assert.Equal(159L, command.Parameters["@obj"].Value);
+            Assert.Equal(user[..64], command.Parameters["@user"].Value);
+            Assert.Equal(-1, command.Parameters["@details"].Size);
+            Assert.Contains("N'contract',@contract,N'excel_append',@details,@contract,@obj", command.CommandText);
+            Assert.Equal(4, command.Parameters.Count);
+        });
+    }
+
+    [Fact]
+    public void AuditTransportFlushesAtTextBudgetWithoutTruncationOrReordering()
+    {
+        var limit = SqlServerExcelPositionBatch.StagingBufferTextChars;
+        var edge = new string('я', limit - 2);
+        var oversized = new string('б', limit + 1);
+        var keys = new[] { edge, "a", "b", oversized, "c" };
+        using var cts = new CancellationTokenSource();
+        var batches = SqlServerExcelAppend.BuildAuditBatches(keys, 1, 2, "u", cts.Token).ToArray();
+        Assert.Equal(new[] { 1, 2, 1, 1 }, batches.Select(batch => batch.Count));
+        Assert.Equal(keys, batches.SelectMany(batch => batch).Select(command => (string)command.Parameters["@details"].Value));
+        using var pending = SqlServerExcelAppend.BuildAuditBatches(keys, 1, 2, "u", cts.Token).GetEnumerator();
+        Assert.True(pending.MoveNext());
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() => pending.MoveNext());
+    }
 }

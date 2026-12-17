@@ -28,6 +28,50 @@ public sealed class SqlSystemSmrTransferTests
         Assert.Contains("!value.Equals(change.After)", bulk);
     }
 
+    [Fact]
+    public void TransferTerminalReadProvesUntargetedAmountsAfterJournal()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlSystemSmrTransferCommand.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var bulk = source.Split("private SqlWriteReceipt ApplyCore", StringSplitOptions.None)[1]
+            .Split("private SqlWriteReceipt ApplyDirect", StringSplitOptions.None)[0];
+        var journal = bulk.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var terminal = bulk.IndexOf("current.UntargetedAmountProof", StringComparison.Ordinal);
+        Assert.True(journal >= 0 && terminal > journal);
+        Assert.Contains("final.UntargetedAmountProof", bulk[terminal..]);
+    }
+
+    private static string AmountProof((long Id, double? Amount)[] rows, params long[] targets)
+    {
+        using var table = new DataTable();
+        table.Columns.Add("id", typeof(long));
+        table.Columns.Add("amount", typeof(double));
+        foreach (var (id, amount) in rows)
+            table.Rows.Add(id, (object?)amount ?? DBNull.Value);
+        using var reader = table.CreateDataReader();
+        return SqlSystemSmrTransfer.ReadUntargetedAmountProof(reader, targets.ToHashSet());
+    }
+
+    [Fact]
+    public void UntargetedSystemProofPreservesExactAmountAndMembershipWithoutOwningSelectedValues()
+    {
+        var before = AmountProof([(1, 123), (2, null), (3, 10d)], 1);
+        Assert.Equal(before, AmountProof([(1, 444), (2, null), (3, 10d)], 1));
+        Assert.NotEqual(before, AmountProof([(1, 444), (2, 0d), (3, 10d)], 1));
+        Assert.NotEqual(before, AmountProof([(1, 444), (2, null), (3, Math.BitIncrement(10d))], 1));
+        Assert.NotEqual(before, AmountProof([(1, 444), (2, null)], 1));
+        Assert.NotEqual(before, AmountProof([(1, 444), (2, null), (3, 10d), (4, null)], 1));
+        Assert.Throws<SqlWriteDependencyException>(() => AmountProof([(2, null), (3, 10d)], 1));
+        Assert.Throws<InvalidDataException>(() => AmountProof([(2, null), (2, 10d)]));
+        var oversized = Enumerable.Range(1, SqlSystemSmrTransfer.MaxAmountWitnessSystems + 1)
+            .Select(i => ((long)i, (double?)null)).ToArray();
+        Assert.Throws<SqlWriteDependencyException>(() => AmountProof(oversized));
+    }
+
     [Theory]
     [InlineData(null, -1, true)]
     [InlineData(null, 0, false)]

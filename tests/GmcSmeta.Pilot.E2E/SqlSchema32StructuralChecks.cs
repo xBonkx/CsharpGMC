@@ -502,15 +502,28 @@ internal static partial class SqlSchema32StructuralChecks
         var renameAck=Applied(rename.Intent,rename);
         Check(RenameOriginal().Name=="S1 renamed" && renameAck.Receipt?.Changes.Count==1,"Rename did not persist exact name.");
         var renameUndo=rename.CreateInverse(session,renameAck,Guid.NewGuid());
+        Numeric("13");
         var renameUndone=Applied(renameUndo.Intent,renameUndo);
+        var independentPeerValue=SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs,nonce,
+            [((long)contract,row)],SqlPositionNumericField.WorkSell)[0].NumericValue;
+        Check(independentPeerValue.Equals(SqlWriteValue.From(13d)),
+            "Section rename inverse overwrote the peer's independent value.");
+        Numeric("12.5");
         Check(RenameOriginal().Name==renameBasis.Name,"Rename undo lost original name.");
         var renameRedo=renameUndo.CreateInverse(session,renameUndone,Guid.NewGuid());
-        Applied(renameRedo.Intent,renameRedo);
+        var renameRedone=Applied(renameRedo.Intent,renameRedo);
+        var staleRenameUndo=renameRedo.CreateInverse(session,renameRedone,Guid.NewGuid());
+        var staleRenameChange=staleRenameUndo.Intent.Changes.Single();
+        Check(staleRenameChange.Expected.Equals(SqlWriteValue.From("S1 renamed")) &&
+            staleRenameChange.Desired.Equals(SqlWriteValue.From(renameBasis.Name)),
+            "Stale inverse must still use the original own receipt values.");
         var staleRename=Rename(RenameOriginal(),"stale name");
         var peerRename=SqlSectionRenameCommand.CreateOwnedSchema32(nonce,RenameOriginal(),Guid.NewGuid(),peer,"peer name");
         Applied(peerRename.Intent,peerRename);
         Check(Execute(staleRename.Intent,staleRename).State==SqlWriteExecutionState.Rejected && RenameOriginal().Name=="peer name",
             "Stale rename overwrote peer name.");
+        Check(Execute(staleRenameUndo.Intent,staleRenameUndo).State==SqlWriteExecutionState.Rejected &&
+            RenameOriginal().Name=="peer name","Stale own rename inverse overwrote the peer's name.");
         try { _=Section(signedContract,signedRow); throw new Exception("Signed section rename admitted."); }
         catch(SqlWriteDependencyException) { }
         Pass("s1_schema32_section_rename_exact_history_peer_conflict_signed_guard");
