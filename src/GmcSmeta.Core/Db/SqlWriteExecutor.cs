@@ -196,6 +196,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(allocation.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlSectionRenameCommand { RequiresOwnedJournalProof: true } sectionRename)
                 return (SqlWriteJournalResult.Recorded(sectionRename.ApplyAndRecordOwned(conn, tx, intent)), false);
+            if (adapter is SqlSectionOrderCommand sectionOrder)
+                return (SqlWriteJournalResult.Recorded(sectionOrder.ApplyAndRecordOwned(conn, tx, intent)), false);
             if (adapter is SqlStandaloneTrashRestoreCommand standaloneRestore)
                 return (SqlWriteJournalResult.Recorded(standaloneRestore.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlTagUpdateCommand tag)

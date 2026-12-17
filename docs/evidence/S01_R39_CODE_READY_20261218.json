@@ -1,0 +1,71 @@
+{
+  "date": "2026-12-18",
+  "task": "S-01 #026 / R39",
+  "status": "CODE READY / CODE DONE, acceptance open",
+  "acceptance": 654,
+  "base_main": "4bcf09c66686dfc161b8b925dc9420f3495cd6cd",
+  "version": "v1.35.31",
+  "owner_decision": "Repeated signed KS export uses current estimate section names and order, matching legacy. No direct KS section command or historical print snapshot.",
+  "source_sha256": {
+    "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs": "d1d12f46cc7769dcc8ecb0e16313e6902614d45e54d732e0fa4ebd38956a477d",
+    "src/GmcSmeta.Core/Db/SqlSectionOrderCommand.Reparent.cs": "438ec6e625da00a917f0679ba853b3040529e21f89ee6dcbd54ce0d653c0743f",
+    "src/GmcSmeta.Core/Db/SqlSectionOrderCommand.cs": "c8025f32af4c35f710346c01714024b9ee6ca43902837369e654225c965b4e60",
+    "src/GmcSmeta.Core/Db/SqlSectionRenameCommand.cs": "c9a3395adffa80c63367dd549bed946e09ca2d08f36fb9663b64000d7bb7a862",
+    "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs": "beaad4df0a1aa89142d02def0bf72f4accdaeb3d50c0d178e8561e08478f3fb7",
+    "src/GmcSmeta.Core/Domain/EstimateMovePreview.cs": "0e5ec23fd2641ad40bc15d99e1b4cc994e4456ab289d6ad79c975e7d553f989c",
+    "tests/GmcSmeta.Core.Tests/EstimateMovePreviewTests.cs": "ce6fedb8a90c0cf6d697bc9dc2a026d52063dd45577e444ac35a66d7c9e69921",
+    "tests/GmcSmeta.Core.Tests/SqlSectionOrderTerminalTests.cs": "24da6ffd6447334e0287dd8227c6e401655deb7272fd8417afc3653f9b8b5475"
+  },
+  "checks": {
+    "focused_xunit": {
+      "passed": 52,
+      "failed": 0,
+      "skipped": 0,
+      "configuration": "Debug"
+    },
+    "initial_expanded": {
+      "passed": 49,
+      "failed": 2,
+      "total": 51
+    },
+    "excluded_baseline_source_tests": [
+      "CachedEstimateUnloadRetainsUnsettledScopedBurstUntilSnapshotPublication",
+      "ModalChangesNeverUseARevisionReadAfterConfirmation"
+    ],
+    "baseline_source_unchanged": [
+      "src/GmcSmeta.App/EstimateView.SpecificationUpdate.cs",
+      "src/GmcSmeta.App/EstimateView.xaml.cs",
+      "tests/GmcSmeta.Core.Tests/EstimateDocumentActionsSourceTests.cs"
+    ],
+    "release_app_checks_build": {
+      "errors": 0,
+      "warnings": 99
+    },
+    "context7": "Monthly quota reached; official Microsoft Learn OUTPUT/DATALENGTH consulted"
+  },
+  "not_run": [
+    "live SQL",
+    "WPF",
+    "COMMIT/rollback on SQL",
+    "two clients",
+    "signed KS export",
+    "load/performance",
+    "full suite",
+    "Pilot"
+  ],
+  "counts_from_actual_rows": {
+    "required_parents": 34,
+    "required_micro": 146,
+    "acceptance_cards": 155
+  },
+  "publication": {
+    "release": false,
+    "installed": false,
+    "database_access": false,
+    "schema_or_rights_changes": false
+  },
+  "details": "docs/S1_SECTION_RENAME_20261213.md#s01-r39-code-ready-1812",
+  "integrated_main": "eb76dce70a052294faa4fe65b37519750a96677d",
+  "integration": "Unrelated Excel R45.06 source and its tests preserved; only CURRENT_TASK header needed a manual union.",
+  "source_hash_normalization": "UTF-8 file bytes with CRLF normalized to LF (Git blob content)"
+}

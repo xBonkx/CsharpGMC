@@ -44,6 +44,9 @@ internal sealed partial class SqlSectionOrderCommand
     private SqlWriteReceipt ApplyReparent(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireReparentIdentity(original);
+        // R39's live-label permission must not grant financial reparenting.
+        if (SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, original.ContractId) != original.Identity)
+            throw new SqlWriteDependencyException("Section reparent owner changed.");
         var parent = intent.Changes.Single(c => c.Target.Field == "parent_id");
         var orders = intent.Changes.Where(c => c.Target.Field == "order").ToArray();
         var moving = original.Entries.SingleOrDefault(e => e.Id == parent.Target.Id);

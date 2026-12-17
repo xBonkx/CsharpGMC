@@ -66,7 +66,10 @@ public static class EstimateMovePreview
         moneyPending = false;
         var headers = source.Rows.Where(r => r.IsSystem).ToArray();
         var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
-        if (!CompleteSnapshot(source, headers, positions)) return null;
+        // Sibling section order does not submit or mutate any positions. Keep
+        // the position budget for position moves and financial reparenting.
+        var siblingOrder = headers.Any(r => r.SystemId == sectionId && r.ParentSystemId == targetParent);
+        if (!CompleteSnapshot(source, headers, positions, allowLargePositionCount: siblingOrder)) return null;
         try
         {
             var sections = headers.Select(r => new EstimateDragPlan.Section(r.SystemId,
@@ -232,10 +235,12 @@ public static class EstimateMovePreview
             } : null;
     }
 
-    private static bool CompleteSnapshot(EstimateDocument source, EstimateRow[] headers, EstimateRow[] positions)
+    private static bool CompleteSnapshot(EstimateDocument source, EstimateRow[] headers, EstimateRow[] positions,
+        bool allowLargePositionCount = false)
     {
         return !(headers.Length != source.Systems || positions.Length != source.Positions ||
-            positions.Length != source.Totals.Positions || positions.Length > EstimateDragPlan.MaxPositions ||
+            positions.Length != source.Totals.Positions ||
+            (!allowLargePositionCount && positions.Length > EstimateDragPlan.MaxPositions) ||
             headers.Select(r => r.SystemId).Distinct().Count() != headers.Length ||
             positions.Select(r => r.Id).Distinct().Count() != positions.Length ||
             !positions.SequenceEqual(source.PositionsInOrder) ||

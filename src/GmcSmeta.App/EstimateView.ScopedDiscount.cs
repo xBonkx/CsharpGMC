@@ -145,10 +145,10 @@ public partial class EstimateView
                 catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             // Section identity is independent of financial eligibility and
             // is captured in this same displayed Snapshot, including legal
-            // contracts and their draft acts; never grant a money writer.
+            // contracts and their signed acts; never grant a money writer.
             SqlSectionIdentity? structureIdentity = null;
             if ((metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest && !document.Locked)
-                try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct); }
+                try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
             SqlSectionCreateCommand.Original? systemCreateOriginal = null;
             if (enabled.Contains(SqlSectionCreateCommand.FixtureKind) && !cursor.IsPartial &&

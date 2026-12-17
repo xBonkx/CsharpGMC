@@ -468,6 +468,42 @@ public sealed class EstimateMovePreviewTests
         Assert.Null(EstimateMovePreview.TryCreateSection(doc with { Systems = 99 }, 7, null, 9, true, out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SectionSiblingOrderDoesNotInheritThePositionMutationBudget(bool manual)
+    {
+        var basis = SectionDocument(manual);
+        var template = basis.PositionsInOrder.First();
+        var rows = new List<EstimateRow> { basis.Rows.First() };
+        var count = EstimateDragPlan.MaxPositions + 1;
+        for (var i = 1; i <= count; i++)
+            rows.Add(template with { Id = i, SortKey = i, Num = manual ? $"p{i}" : (i + 1).ToString() });
+        rows.AddRange(basis.Rows.Where(r => r.IsSystem && r.SystemId != 7).Select((r, i) =>
+            r with { SortKey = count + i + 1, Num = manual ? r.Num : (count + i + 2).ToString() }));
+        var document = basis with
+        {
+            Rows = rows, Positions = count, PositionsInOrder = rows.Where(r => !r.IsSystem).ToArray(),
+            Totals = basis.Totals with { Positions = count }
+        };
+        var preview = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreateSection(
+            document, 7, null, 9, allowReparent: false, out var moneyPending));
+        Assert.False(moneyPending);
+        Assert.Equal(new[] { 9, 7, 8 }, preview.Rows.Where(r => r.IsSystem).Select(r => r.SystemId));
+        Assert.Equal(document.PositionsInOrder.Select(r => r.Id), preview.PositionsInOrder.Select(r => r.Id));
+        Assert.Same(document.Totals, preview.Totals);
+        foreach (var pair in document.PositionsInOrder.Zip(preview.PositionsInOrder))
+            Assert.Equal(pair.First, pair.Second with { SortKey = pair.First.SortKey, Num = pair.First.Num });
+        // Position mutation and money-owner changes retain their original budget.
+        Assert.Null(EstimateMovePreview.TryCreate(document, new long[] { 1 }, 7, null));
+        Assert.Null(EstimateMovePreview.TryCreateSection(document, 8, 9, null, true, out _));
+        Assert.Null(EstimateMovePreview.TryCreateSection(document with { Positions = count - 1 },
+            7, null, 9, false, out _));
+        var back = Assert.IsType<EstimateDocument>(EstimateMovePreview.TryCreateSection(
+            preview, 7, null, null, false, out _));
+        Assert.Equal(document.Rows, back.Rows);
+    }
+
     [Fact]
     public void CrossSystemMoneyFromStagesAndInvalidSnapshotRemainAuthoritativeOnly()
     {

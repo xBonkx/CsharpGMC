@@ -51,7 +51,7 @@ public sealed class SqlSectionRenameOriginal
         if (systemId <= 0) throw new ArgumentOutOfRangeException(nameof(systemId));
         // Reuse the already audited KP eligibility query. Keep only the exact
         // identity and one structural row; do not capture position/Undo tables.
-        var identitySql = schema32Fixture ? SqlSectionOrderOriginal.OwnedIdentitySql
+        var identitySql = schema32Fixture ? SqlSectionOrderOriginal.RenameOrderIdentitySql
             : SqlTotalsArticleOriginal.OriginalSql;
         var collateralColumns = readCollateral ? ",sy.smr_amount,sy.heading,sy.source_num" : "";
         var auditSql = audit is null ? "" : """

@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -17,6 +18,11 @@ internal sealed class SqlSectionOrderOriginal
     internal sealed record Entry(long Id, long? ParentId, int Order, long? StageSource=null, bool? Outside=null);
     internal SqlSectionIdentity Identity { get; }
     internal IReadOnlyList<Entry> Entries { get; }
+    internal sealed record CollateralEntry(long Id, string? Name, SqlSectionRenameOriginal.NativeCollateral Values);
+    internal IReadOnlyList<CollateralEntry>? Collateral { get; private init; }
+    internal static CollateralEntry ReadCollateral(DbDataReader reader) =>
+        new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(7)?null:reader.GetString(7),
+            SqlSectionRenameOriginal.ReadCollateral(reader));
     internal long ContractId => Identity.ContractId;
     internal Guid ProtocolEpoch => Identity.ProtocolEpoch;
 
@@ -110,8 +116,8 @@ internal sealed class SqlSectionOrderOriginal
     // ordinary stages, independent of financial form/discount eligibility.
     // The agreement and base-document shape follows the legal act policy;
     // stage membership follows the existing stage creation/rename policy.
-    // A signed KS uses live section names/order in print, so retain its
-    // explicit guard until immutable historical presentation is available.
+    // R39 has a separate live-label opt-in below; financial/structural
+    // callers of OwnedIdentitySql keep their existing signed-act guards.
     internal const string OwnedIdentityColumns = """
         pm.epoch,c.object_id,c.form,c.kind,c.company_id,c.agreement_id,c.base_contract_id,c.annex_number,
                CONVERT(varchar(16),g.row_version,2),c.number,b.number,c.locked,c.stage_of,
@@ -123,7 +129,9 @@ internal sealed class SqlSectionOrderOriginal
     // positions, allocations or historical print names and must not scan
     // those graphs. Keep signature/target and structural constraints in the
     // structural caller, while sharing the same exact legal/group identity.
-    internal const string OwnedIdentityFrom = """
+    internal const string OwnedIdentityFrom = OwnedIdentityHead + " AND " + OwnedDocumentShape + OwnedIdentityTail;
+
+    private const string OwnedIdentityHead = """
         FROM dbo.contracts c
         JOIN dbo.contracts r ON r.id=COALESCE(c.stage_of,c.id) AND r.object_id=c.object_id
         JOIN dbo.objects o ON o.id=c.object_id
@@ -139,7 +147,10 @@ internal sealed class SqlSectionOrderOriginal
               AND DATALENGTH(c.annex_number)=0 AND r.locked=0
               AND ISNULL(c.company_id,0)=ISNULL(r.company_id,0)
               AND ISNULL(c.agreement_id,0)=ISNULL(r.agreement_id,0)))
-          AND ((r.kind=N'kp' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
+        """ + "\n";
+
+    private const string OwnedDocumentShape = """
+          ((r.kind=N'kp' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
             OR (r.kind IN(N'main',N'dop') AND g.id IS NOT NULL
               AND DATALENGTH(r.number)>0 AND ISNULL(r.company_id,0)=ISNULL(g.company_id,0)
               AND ((r.kind=N'main' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
@@ -149,6 +160,9 @@ internal sealed class SqlSectionOrderOriginal
                     AND ISNULL(b.company_id,0)=ISNULL(g.company_id,0)))
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.agreement_id=g.id
                   AND d.kind=N'main' AND d.id<>COALESCE(b.id,r.id))))
+        """ + "\n";
+
+    private const string OwnedIdentityTail = """
           AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
               WHERE ml.document_id IN(c.id,r.id,b.id)
                 AND (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id))
@@ -175,8 +189,19 @@ internal sealed class SqlSectionOrderOriginal
               WHERE a.contract_id=c.id AND (a.signed<>0 OR c.kind=N'kp'))
         """ + "\n" + OwnedStructureGraphSql;
 
-    // Only the independent extra-deletion adapter opts into local signed
-    // acts and exact cross-owner KS lines of a linked parent/physical stage.
+    // R39 only: section labels/order in an unlocked estimate remain editable
+    // with signed KS. Their next print intentionally uses the live sections,
+    // exactly as legacy (owner decision 18.12.2026). Other structural writers
+    // retain OwnedIdentitySql and its signed-act/financial-stage restrictions.
+    internal static readonly string RenameOrderIdentitySql = "SELECT " + OwnedIdentityColumns + " " +
+        OwnedIdentityHead + " AND (" + OwnedDocumentShape + " OR " +
+        "(r.kind IN(N'main',N'dop') AND r.agreement_id IS NULL AND r.base_contract_id IS NULL))\n" +
+        OwnedIdentityTail + " AND c.locked=0\n" +
+        IndependentExtraDeleteBeforeAct + IndependentExtraDeleteStructureGraph;
+
+    // Independent extra deletion also opts into local signed acts and exact
+    // cross-owner KS lines of a linked parent/physical stage. R39 above reuses
+    // only this exact graph eligibility for labels/order, never its DML.
     // Both are separate native proofs before DML and after the journal INSERT.
     // All other structural readers still use the original signed-act and graph
     // guards, and malformed cross-owner references stay rejected everywhere.
@@ -241,7 +266,7 @@ internal sealed class SqlSectionOrderOriginal
           AND (
         """+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
 
-    // Deletion-only tail of the shared structure head. A root line on the
+    // Exact pair tail of the shared structure head. A root line on the
     // selected contract may belong to its exact direct parent/physical-stage
     // counterpart; every other stage/system/position mismatch remains rejected.
     private const string IndependentExtraDeleteBeforeAct =
@@ -252,7 +277,7 @@ internal sealed class SqlSectionOrderOriginal
                         OR (c.stage_of IS NOT NULL AND a.contract_id=c.stage_of)))
         """;
 
-    // Deletion-only suffix for the independent extra adapter. An exact direct
+    // Exact pair suffix shared with live section labels/order. An exact direct
     // physical-stage pair (parent<->stage) may contain a cross-owner root act
     // line only when one side is the selected contract and the other is its
     // direct stage_of counterpart. Both contracts are already validated by
@@ -272,10 +297,10 @@ internal sealed class SqlSectionOrderOriginal
         """+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
 
     internal static SqlSectionIdentity ReadOwnedIdentity(SqlConnection conn,SqlTransaction tx,long contractId,
-        CancellationToken token=default)
+        CancellationToken token=default, bool renameAndOrder=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
-        using var cmd=new SqlCommand(OwnedIdentitySql,conn,tx);
+        using var cmd=new SqlCommand(renameAndOrder ? RenameOrderIdentitySql : OwnedIdentitySql,conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=(SqlDataReader)SqlReadCancellation.ExecuteReader(cmd,token);
@@ -286,11 +311,12 @@ internal sealed class SqlSectionOrderOriginal
     }
 
     internal static SqlSectionOrderOriginal Read(SqlConnection conn,SqlTransaction tx,long contractId,
-        CancellationToken token=default)
+        CancellationToken token=default, bool readCollateral=false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contractId,token);
-        using var cmd=new SqlCommand(OwnedIdentitySql + "\n" + """
-            SELECT TOP(@limit) sy.id,sy.parent_id,sy.[order],sy.stage_sys_src FROM dbo.systems sy
+        var collateralColumns = readCollateral ? ",sy.smr_amount,sy.heading,sy.source_num,sy.name" : "";
+        using var cmd=new SqlCommand(RenameOrderIdentitySql + "\n" + $$"""
+            SELECT TOP(@limit) sy.id,sy.parent_id,sy.[order],sy.stage_sys_src{{collateralColumns}} FROM dbo.systems sy
             WHERE sy.contract_id=@id
             ORDER BY sy.id;
             """,conn,tx);
@@ -302,17 +328,19 @@ internal sealed class SqlSectionOrderOriginal
         if (identity.Locked || !reader.NextResult())
             throw new SqlWriteDependencyException("Signed or ineligible section tree.");
         var entries=new List<Entry>(Math.Min(256,MaxSections));
+        var collateral=readCollateral ? new List<CollateralEntry>() : null;
         while(reader.Read())
         {
             token.ThrowIfCancellationRequested();
             if (reader.IsDBNull(2)) throw new SqlWriteDependencyException("Exact native section order is unavailable.");
             entries.Add(new(SqlInteger.ReadInt64(reader,0),reader.IsDBNull(1)?null:SqlInteger.ReadInt64(reader,1),
                 SqlInteger.ReadInt32(reader,2),reader.IsDBNull(3)?null:SqlInteger.ReadInt64(reader,3)));
+            collateral?.Add(ReadCollateral(reader));
             if(entries.Count>MaxSections) throw new SqlWriteDependencyException("Section tree exceeds bounded reorder scope.");
         }
         if(reader.NextResult()) throw new InvalidDataException("Unexpected section tree result.");
         token.ThrowIfCancellationRequested();
-        return new(identity,entries);
+        return new(identity,entries) { Collateral = collateral?.AsReadOnly() };
     }
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()
@@ -418,19 +446,34 @@ internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,recordBeforeTerminalProof:false);
+
+    internal SqlWriteReceipt ApplyAndRecordOwned(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,recordBeforeTerminalProof:true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,
+        bool recordBeforeTerminalProof)
     {
         RequireIntent(intent);
-        var current=SqlSectionOrderOriginal.Read(conn,tx,original.ContractId);
+        var current=SqlSectionOrderOriginal.Read(conn,tx,original.ContractId,readCollateral:recordBeforeTerminalProof);
         if(!original.SameScope(current)) throw new SqlWriteDependencyException("Section membership, parent or order changed.");
-        if(intent.Changes.Any(c=>c.Target.Field=="parent_id")) return ApplyReparent(conn,tx,intent);
-        var receipt=SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
-            original.ContractId,original.Identity.ObjectId);
+        var receipt=intent.Changes.Any(c=>c.Target.Field=="parent_id") ? ApplyReparent(conn,tx,intent) :
+            SqlScopedOrderWrite.Apply(conn,tx,intent,SqlWriteEntity.System,original.ContractId,
+                original.ContractId,original.Identity.ObjectId);
+        if(recordBeforeTerminalProof) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         // No-op commands already proved the complete original and ran no DML.
         // For real writes, prove all native rows including unchanged siblings.
-        if(receipt.Changes.Any(c=>!c.Before.Equals(c.After)) &&
-            !original.Advance(receipt).SameScope(SqlSectionOrderOriginal.Read(conn,tx,original.ContractId)))
-            throw new SqlWriteDependencyException("Exact section order readback failed.");
+        if(recordBeforeTerminalProof || receipt.Changes.Any(c=>!c.Before.Equals(c.After)))
+        {
+            var confirmed=SqlSectionOrderOriginal.Read(conn,tx,original.ContractId,readCollateral:recordBeforeTerminalProof);
+            if(!original.Advance(receipt).SameScope(confirmed) ||
+                recordBeforeTerminalProof && !current.Collateral!.SequenceEqual(confirmed.Collateral!))
+                throw new SqlWriteDependencyException("Exact section order readback failed.");
+            if(intent.Changes.Any(c=>c.Target.Field=="parent_id") &&
+                SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,original.ContractId)!=original.Identity)
+                throw new SqlWriteDependencyException("Section reparent owner changed after the journal.");
+        }
         return receipt;
     }
 }
