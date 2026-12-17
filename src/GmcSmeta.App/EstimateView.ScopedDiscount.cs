@@ -732,7 +732,7 @@ public partial class EstimateView
                 else
                 {
                     _saveError = failure ?? caption + ": запись не применена";
-                    // Only a proved direct CAS refusal of this exact inverse
+                    // Only a proved direct CAS or supplier membership refusal of this exact inverse
                     // retires its local history. A fence or unknown COMMIT is not a conflict.
                     if (!unknown && directConflict && historySource is not null &&
                         ScopedQueueIntentCurrent(prepared, connectionString, nonce, cursor.ProtocolEpoch) &&
@@ -812,6 +812,10 @@ public partial class EstimateView
             var execution = receipt.ScopedResult;
             unknown = receipt.RequiresScopedReconciliation(_scopedSession, prepared.Intent);
             directConflict = !unknown && execution is { State: SqlWriteExecutionState.Rejected, Conflict: not null } &&
+                SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: false);
+            directConflict |= !unknown && execution is { State: SqlWriteExecutionState.Rejected, Conflict: null } &&
+                prepared.Adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null } &&
+                execution.ErrorType == nameof(SqlCostGroupOriginal.SupplierTransition.BeforeInverseMembershipChangedException) &&
                 SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, prepared.Intent, execution, journalOnly: false);
             // An explicit FIFO refusal has no SQL dispatch and no possible
             // COMMIT. Preserve the entered input without inserting a fence.

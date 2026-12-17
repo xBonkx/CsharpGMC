@@ -251,6 +251,9 @@ public sealed class SqlCostGroupOriginal
         private readonly long contract, owner;
         private readonly Guid epoch;
         private readonly bool locked;
+        private readonly bool history;
+        internal sealed class BeforeInverseMembershipChangedException()
+            : InvalidOperationException("Изменился точный состав групп поставщиков.");
         private readonly Dictionary<(string Name, string Unit), HashSet<string>> groups;
         private readonly HashSet<string> suppliers;
         private readonly Member[] before, after;
@@ -259,10 +262,11 @@ public sealed class SqlCostGroupOriginal
 
         private SupplierTransition(long contract, long owner, Guid epoch, bool locked,
             Dictionary<(string Name, string Unit), HashSet<string>> groups,
-            Member[] before, Member[] after, HashSet<long> targets)
+            Member[] before, Member[] after, HashSet<long> targets, bool history = false)
         {
             this.contract = contract; this.owner = owner; this.epoch = epoch; this.locked = locked; this.groups = groups;
             suppliers = groups.Values.SelectMany(values => values).ToHashSet(StringComparer.Ordinal);
+            this.history = history;
             this.before = before; this.after = after; this.targets = targets;
             // Keep the existing single-key journal evidence shape. The multi-key
             // witness is canonical and includes all groups in one atomic intent.
@@ -380,7 +384,7 @@ public sealed class SqlCostGroupOriginal
             return new(contract, owner, epoch, locked, groups, before, after, changed.ToHashSet());
         }
 
-        internal SupplierTransition Reverse() => new(contract, owner, epoch, locked, groups, after, before, targets);
+        internal SupplierTransition Reverse() => new(contract, owner, epoch, locked, groups, after, before, targets, history: true);
 
         // The projection and originals must have been read inside the same
         // admitted Snapshot. No separate SQL read can certify published rows.
@@ -496,14 +500,23 @@ public sealed class SqlCostGroupOriginal
                 var name = Text(3);
                 var unit = Text(4);
                 if (!Includes(name, unit, supplier)) continue;
-                if (reader.IsDBNull(3) || reader.IsDBNull(4) ||
-                    index >= expected.Length || expected[index++] != new Member(id, SqlInteger.ReadInt64(reader, 1),
+                if (reader.IsDBNull(3) || reader.IsDBNull(4))
+                    throw new SqlWriteDependencyException("Изменился точный состав групп поставщиков.");
+                if (index >= expected.Length || expected[index++] != new Member(id, SqlInteger.ReadInt64(reader, 1),
                         reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2),
                         name, unit, reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5), supplier))
-                    throw new SqlWriteDependencyException("Изменился точный состав групп поставщиков.");
+                    throw MembershipMismatch();
             }
-            if (index != expected.Length || reader.NextResult())
+            if (reader.NextResult())
                 throw new SqlWriteDependencyException("Изменился точный состав групп поставщиков.");
+            if (index != expected.Length)
+                throw MembershipMismatch();
+
+            // Only a well-formed before-image mismatch in Undo/Redo can retire
+            // that history step. After-image failures and unproved owners cannot.
+            InvalidOperationException MembershipMismatch() => history && !after && scanned != 0
+                ? new BeforeInverseMembershipChangedException()
+                : new SqlWriteDependencyException("Изменился точный состав групп поставщиков.");
         }
     }
 

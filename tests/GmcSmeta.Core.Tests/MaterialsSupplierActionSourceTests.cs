@@ -136,7 +136,14 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("!Includes(row.Name, row.Unit, row.Supplier)", core);
         Assert.Contains("!Includes(name, unit, supplier)", core);
         Assert.Contains("cmd.Parameters.Add(parameters[index], SqlDbType.NVarChar, MaxKeyChars).Value = candidates[index]", core);
-        Assert.Contains("new(contract, owner, epoch, locked, groups, after, before, targets)", core);
+        Assert.Contains("new(contract, owner, epoch, locked, groups, after, before, targets, history: true)", core);
+        var history = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
+        var scopedRefusal = history.IndexOf("directConflict |= !unknown && execution is { State: SqlWriteExecutionState.Rejected, Conflict: null }", StringComparison.Ordinal);
+        Assert.True(scopedRefusal >= 0);
+        var predicate = history[scopedRefusal..history.IndexOf(';', scopedRefusal)];
+        Assert.Contains("prepared.Adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null }", predicate);
+        Assert.Contains("BeforeInverseMembershipChangedException", predicate);
+        Assert.Contains("journalOnly: false", predicate);
     }
     [Fact]
     public void SupplierSameTransitionUsesThePublishedMaterialsSnapshotNotAnEstimateSideRead()
@@ -263,6 +270,13 @@ public sealed class MaterialsSupplierActionSourceTests
             "explicit-subset" or "clear-explicit-subset" or "clear-with-absent-peer"))
         {
             Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
+            using var staleBefore = current.CreateDataReader();
+            Assert.Throws<GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.BeforeInverseMembershipChangedException>(() =>
+                transition.Reverse().RequireMembers(staleBefore, after: false));
+            using var empty = current.Clone();
+            using var cannotProveOwner = empty.CreateDataReader();
+            Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
+                transition.Reverse().RequireMembers(cannotProveOwner, after: false));
             return;
         }
         transition.RequireMembers(currentReader, after: true);
@@ -333,6 +347,13 @@ public sealed class MaterialsSupplierActionSourceTests
         if (shape != "unchanged")
         {
             Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() => transition.RequireMembers(currentReader, after: true));
+            using var staleBefore = current.CreateDataReader();
+            Assert.Throws<GmcSmeta.Core.Db.SqlCostGroupOriginal.SupplierTransition.BeforeInverseMembershipChangedException>(() =>
+                transition.Reverse().RequireMembers(staleBefore, after: false));
+            using var empty = current.Clone();
+            using var cannotProveOwner = empty.CreateDataReader();
+            Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
+                transition.Reverse().RequireMembers(cannotProveOwner, after: false));
             return;
         }
         transition.RequireMembers(currentReader, after: true);
