@@ -310,27 +310,35 @@ public partial class EstimateView : UserControl
         bool FocusOwnerCurrent() => _scopedReadNonce is null || (_reloadGate.IsLatest(request) &&
             !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
             ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor));
-        if (selected is not null && EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent())
+        if (selected is not null && EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent() && !HasActiveEstimateEdit())
         {
             if (!ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
                 (focusSystem is not null || selectedId != focusId || !EstimateGrid.SelectedItems.Contains(selected)))
                 EstimateGrid.SelectedItem = selected;
             if (focusSystem is not null || selectedId != focusId)
+            {
+                var focusCell = EstimateGrid.CurrentCell;
+                var editColumn = EstimateGrid.Columns.Count > 1 ? EstimateGrid.Columns[1] : null;
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     // A queued focus request must not steal focus or edit a row
-                    // after navigation, another reload or a change of selection.
-                    bool FocusCurrent() => !_detached && EstimateGrid.IsVisible &&
+                    // after navigation, another reload, or a new cell/editor on the same row.
+                    bool FocusCurrent() => !_detached && EstimateGrid.IsVisible && !HasActiveEstimateEdit() &&
+                        EstimateGrid.CurrentCell.Equals(focusCell) &&
+                        (!focusCell.IsValid || EstimateGrid.Columns.Contains(focusCell.Column)) &&
                         ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
                         EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent();
                     if (!FocusCurrent()) return;
                     EstimateGrid.ScrollIntoView(selected);
-                    if (!selected.IsSystem && editAfterReload && FocusCurrent())
+                    if (!selected.IsSystem && editAfterReload && FocusCurrent() &&
+                        editColumn is not null && EstimateGrid.Columns.Contains(editColumn))
                     {
-                        EstimateGrid.CurrentCell = new DataGridCellInfo(selected, EstimateGrid.Columns[1]);
+                        focusCell = new DataGridCellInfo(selected, editColumn);
+                        EstimateGrid.CurrentCell = focusCell;
                         if (FocusCurrent()) EstimateGrid.BeginEdit();
                     }
                 }), DispatcherPriority.Background);
+            }
         }
         UpdateAddToolbarVisibility();
         WorkColumn.Visibility = WorkTotalColumn.Visibility = EstimateVisualPolicy.ShowWorkColumns(est.SmrMode)

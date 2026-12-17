@@ -242,12 +242,53 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
             if (cursor.IsPartial) throw new SqlWriteDependencyException("Не подтверждён снимок объекта Excel.");
             var payload = SqlWriteGeneratedIds.Read(conn, tx, Intent, choices.Length, token);
             var ids = ReadContractIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, choices.Length);
-            Basis current;
-            try { current = Read(conn, tx, original.ObjectId, cursor, locked: false, token); }
-            catch (OwnerUnavailableException) { return new(ids.Length, Superseded: true); }
-            return new(ids.Length, Superseded: !HasCurrentProvenance(ids, current.Members, fileName,
+            var current = ReadPublicationMembers(conn, tx, original.ObjectId, ids, token);
+            return new(ids.Length, Superseded: !HasCurrentProvenance(ids, current, fileName,
                 choices.Select(c => c.Block.Sheet).ToArray()));
         }, default);
+    }
+
+    private static IReadOnlyList<Member> ReadPublicationMembers(SqlConnection conn, SqlTransaction tx,
+        long objectId, IReadOnlyList<long> ids, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        // Only the protected generated IDs can be published. Keep the existing
+        // archive key/NULL semantics, without the writer's lookup range lock.
+        var archive = SqlServerWorkspace.KpArchiveExistsForContractSql
+            .Replace(" WITH (HOLDLOCK)", "", StringComparison.Ordinal);
+        using var cmd = new SqlCommand("""
+            SELECT c.id,c.source_file,c.source_sheet
+            FROM @ids.nodes('/ids/i') AS selected(n)
+            JOIN dbo.contracts AS c ON c.id=selected.n.value('(@id)[1]','bigint')
+            JOIN dbo.objects AS o ON o.id=c.object_id
+            WHERE c.object_id=@object AND o.archived=0 AND c.kind=N'kp'
+              AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0
+              AND NOT
+            """ + " " + archive + " ORDER BY c.id;", conn, tx);
+        cmd.Parameters.Add("@ids", SqlDbType.Xml).Value = PublicationIdsXml(ids);
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (reader.FieldCount != 3) throw new InvalidDataException("Нет точного состава опубликованных КП.");
+        var members = new List<Member>(ids.Count);
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (members.Count >= ids.Count) throw new InvalidDataException("Дублирование КП при подтверждении Excel.");
+            members.Add(new(SqlInteger.ReadInt64(reader, 0), null,
+                reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Лишний результат подтверждения Excel.");
+        return members;
+    }
+
+    internal static string PublicationIdsXml(IReadOnlyList<long> ids)
+    {
+        if (ids.Count is < 1 or > 10_000 || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count)
+            throw new InvalidDataException("Недопустимый список подтверждённых КП Excel.");
+        return new System.Xml.Linq.XElement("ids", ids.Select(id =>
+            new System.Xml.Linq.XElement("i", new System.Xml.Linq.XAttribute("id", id))))
+            .ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
     }
 
     internal static bool HasCurrentProvenance(IReadOnlyList<long> ids, IReadOnlyList<Member> members,

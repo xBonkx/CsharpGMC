@@ -3,6 +3,26 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsNoteClearSourceTests
 {
     [Fact]
+    public void OrdinaryRootNoteAcceptsShipmentHistoryWithoutAdmittingComponentsOrPalette()
+    {
+        const string shipment = "NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)";
+        const string movement = "NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)";
+        var note = GmcSmeta.Core.Db.SqlPlainPositionRead.MaterialNoteReceiptEligibility;
+        Assert.Contains("AND (p.parent_id IS NULL OR " + shipment + ")", note);
+        Assert.Contains("AND (p.parent_id IS NULL OR " + movement + ")", note);
+        Assert.Contains("p.stage_src IS NULL", note);
+        Assert.Contains("d.stage_of=c.id OR d.base_contract_id=c.id", note);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)", note);
+        foreach (var other in new[] { GmcSmeta.Core.Db.SqlPlainPositionRead.EstimateColorReceiptEligibility,
+                                     GmcSmeta.Core.Db.SqlPlainPositionRead.CostTextReceiptEligibility })
+        {
+            Assert.Contains("AND " + shipment, other);
+            Assert.Contains("AND " + movement, other);
+            Assert.DoesNotContain("p.parent_id IS NULL OR " + shipment, other);
+        }
+    }
+
+    [Fact]
     public void InlineNoteEditRequiresSameVisitAndSnapshotBeforeEvenTreatingTheEditAsNoOp()
     {
         const string relative = "src/GmcSmeta.App/EstimateView.Materials.cs";
@@ -58,8 +78,7 @@ public sealed class MaterialsNoteClearSourceTests
         }
 
         var original = Read("src/GmcSmeta.Core/Db/SqlPlainPositionRead.cs");
-        Assert.Contains("MaterialNotePositionEligibility = MaterialNoteComponentEligibility", original);
-        Assert.Contains(".Replace(NoProcurement, \"\", StringComparison.Ordinal)", original);
+        Assert.DoesNotContain("dbo.procurement", GmcSmeta.Core.Db.SqlPlainPositionRead.MaterialNoteReceiptEligibility);
         Assert.Contains("includeColor ? MaterialNoteComponentEligibility", original);
         Assert.Contains("field == \"cost_note\" ? MaterialNotePositionEligibility : CostTextPositionEligibility", original);
         var cells = Read("src/GmcSmeta.App/EstimateView.ScopedCells.cs");

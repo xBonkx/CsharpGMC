@@ -139,4 +139,39 @@ public sealed class ExcelCreateGeneratedResultTests
         Assert.False(SqlExcelCreateCommand.Matches(basis, basis with { ObjectNative = "changed" }));
         Assert.False(SqlExcelCreateCommand.Matches(basis, basis with { Members = [member with {Sheet = "Лист "}] }));
     }
+
+    [Fact]
+    public void ConfirmedImportChecksOnlyItsGeneratedIdsInThePublicationSnapshot()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlExcelCreateCommand.cs"));
+        Assert.Contains("ReadPublicationMembers(conn, tx, original.ObjectId, ids, token)", source);
+        Assert.Contains("FROM @ids.nodes('/ids/i')", source);
+        Assert.Contains("SqlServerWorkspace.KpArchiveExistsForContractSql", source);
+        Assert.Contains("WHERE c.object_id=@object AND o.archived=0 AND c.kind=N'kp'", source);
+    }
+
+    [Fact]
+    public void PublicationParameterPreservesIdsIncludingValuesBeyondIntAndRejectsBadProof()
+    {
+        var ids = new[] { long.MaxValue, 1L, 3_000_000_000L };
+        var xml = System.Xml.Linq.XElement.Parse(SqlExcelCreateCommand.PublicationIdsXml(ids));
+        Assert.Equal(ids, xml.Elements("i").Select(node => (long)node.Attribute("id")!));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.PublicationIdsXml([1, 1]));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.PublicationIdsXml([1, 0]));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.PublicationIdsXml([]));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.PublicationIdsXml(
+            Enumerable.Range(1, 10_001).Select(id => (long)id).ToArray()));
+    }
+
+    [Fact]
+    public void MissingSecondGeneratedKpCannotPublishTheFirstAsComplete()
+    {
+        var first = new SqlExcelCreateCommand.Member(5, null, "book.xlsx", "Лист");
+        var second = new SqlExcelCreateCommand.Member(6, null, "book.xlsx", "Лист 2");
+        Assert.True(SqlExcelCreateCommand.HasCurrentProvenance([5, 6], [second, first], "book.xlsx", ["Лист", "Лист 2"]));
+        Assert.False(SqlExcelCreateCommand.HasCurrentProvenance([5, 6], [first], "book.xlsx", ["Лист", "Лист 2"]));
+    }
 }

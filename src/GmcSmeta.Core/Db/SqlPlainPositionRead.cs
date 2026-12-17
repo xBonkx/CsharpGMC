@@ -34,13 +34,15 @@ internal static class SqlPlainPositionRead
           {{lockPredicate}} AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
         """ + " " + ActiveKpArchive;
     private const string NoProcurement = "AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id)";
-    private const string PlainPositionEligibility = """
+    private const string NoShipmentHistory = "NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)";
+    private const string NoMovementHistory = "NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)";
+    private const string PlainPositionEligibility = $"""
           AND p.parent_id IS NULL AND p.stage_src IS NULL
           AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id OR d.base_contract_id=c.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.parent_id=p.id OR ch.stage_src=p.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
-          AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+          AND {NoShipmentHistory}
+          AND {NoMovementHistory}
         """ + " " + NoProcurement;
     private const string PlainEligibility = PlainOwnerEligibility + " " + PlainPositionEligibility;
 
@@ -78,16 +80,19 @@ internal static class SqlPlainPositionRead
             AND NOT EXISTS(SELECT 1 FROM dbo.positions ch WHERE ch.stage_src=p.id OR
               (ch.parent_id=p.id AND (p.parent_id IS NOT NULL OR ch.system_id<>p.system_id OR ch.stage_src IS NOT NULL)))
             """, StringComparison.Ordinal);
-    // Procurement does not own the independent position cost_note field.
-    // Keep every other owner, parent, stage and dependent-row restriction.
-    private static readonly string MaterialNotePositionEligibility = MaterialNoteComponentEligibility
+    // The existing unsigned KP palette also admits existing procurement rows,
+    // but neither it nor the supplier picker inherits the note-only exception.
+    private static readonly string EstimateColorPositionEligibility = MaterialNoteComponentEligibility
         .Replace(NoProcurement, "", StringComparison.Ordinal);
-    internal static readonly string MaterialNoteReceiptEligibility = MaterialNotePositionEligibility + " " +
+    internal static readonly string EstimateColorReceiptEligibility = EstimateColorPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
 
-    // The independent unsigned KP palette also admits existing procurement rows.
-    private static readonly string EstimateColorPositionEligibility = MaterialNotePositionEligibility;
-    internal static readonly string EstimateColorReceiptEligibility = EstimateColorPositionEligibility + " " +
+    // Issuance and movement ledgers do not own a root's internal cost_note.
+    // Keep component restrictions and all exact owner/stage/act witnesses.
+    private static readonly string MaterialNotePositionEligibility = EstimateColorPositionEligibility
+        .Replace("AND " + NoShipmentHistory, "AND (p.parent_id IS NULL OR " + NoShipmentHistory + ")", StringComparison.Ordinal)
+        .Replace("AND " + NoMovementHistory, "AND (p.parent_id IS NULL OR " + NoMovementHistory + ")", StringComparison.Ordinal);
+    internal static readonly string MaterialNoteReceiptEligibility = MaterialNotePositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
 
     // Numeric components reuse the direct-child owner predicate but not a

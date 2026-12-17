@@ -281,6 +281,25 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("if (FocusCurrent()) EstimateGrid.BeginEdit();", document);
     }
 
+    [Fact]
+    public void DelayedReloadFocusDoesNotOverrideANewerCellOrLiveEditorOnTheSameRow()
+    {
+        var source = ReadEditor();
+        var document = source[source.IndexOf("private bool SetDocument(", StringComparison.Ordinal)..
+            source.IndexOf("private void PublishEstimateMoney(", StringComparison.Ordinal)];
+        var queued = document.IndexOf("Dispatcher.BeginInvoke", StringComparison.Ordinal);
+        var pin = document.IndexOf("var focusCell = EstimateGrid.CurrentCell;", StringComparison.Ordinal);
+        Assert.True(pin >= 0 && pin < queued);
+        var route = document[queued..].Replace("\r\n", "\n");
+        Assert.Contains("!HasActiveEstimateEdit()", route);
+        Assert.Contains("EstimateGrid.CurrentCell.Equals(focusCell)", route);
+        Assert.Contains("EstimateGrid.Columns.Contains(focusCell.Column)", route);
+        Assert.Contains("if (!FocusCurrent()) return;\n                    EstimateGrid.ScrollIntoView(selected);", route);
+        Assert.Contains("editAfterReload && FocusCurrent()", route);
+        Assert.Contains("EstimateGrid.Columns.Contains(editColumn)", route);
+        Assert.Contains("EstimateGrid.CurrentCell = focusCell;\n                        if (FocusCurrent()) EstimateGrid.BeginEdit();", route);
+    }
+
     private static string ReadApp(string file)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
