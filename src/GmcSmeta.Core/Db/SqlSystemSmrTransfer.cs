@@ -46,13 +46,16 @@ internal static partial class SqlSystemSmrTransfer
           AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=sy.id AND
               ((p.stage_src IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions source
                     JOIN dbo.systems source_system ON source_system.id=source.system_id
-                    WHERE source.id=p.stage_src AND source_system.contract_id=c.stage_of))
+                    WHERE source.id=p.stage_src AND source_system.contract_id=c.stage_of AND source_system.id=sy.stage_sys_src))
                OR EXISTS(SELECT 1 FROM dbo.positions linked_position
                     JOIN dbo.systems linked_system ON linked_system.id=linked_position.system_id
                     JOIN dbo.contracts child ON child.id=linked_system.contract_id
-                    WHERE linked_position.stage_src=p.id AND (child.stage_of IS NULL OR child.stage_of<>c.id))
+                    WHERE linked_position.stage_src=p.id AND (child.stage_of IS NULL OR child.stage_of<>c.id
+                        OR linked_system.stage_sys_src IS NULL OR linked_system.stage_sys_src<>sy.id))
                OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
-                    WHERE al.position_id=p.id AND a.contract_id<>c.id)))
+                    WHERE al.position_id=p.id AND a.contract_id<>c.id AND NOT (p.parent_id IS NULL AND
+                        (a.contract_id=c.stage_of OR EXISTS(SELECT 1 FROM dbo.contracts child
+                            WHERE child.id=a.contract_id AND child.stage_of=c.id))))))
           AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems parent
                WHERE parent.id=sy.parent_id AND parent.contract_id=sy.contract_id));
         """;

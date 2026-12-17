@@ -50,11 +50,12 @@ internal static partial class SqlSystemSmrTransfer
             FROM @owners o JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=o.id ORDER BY c.id;
             SELECT s.id,s.contract_id,s.parent_id,s.stage_sys_src,s.[order],s.name,s.heading,s.source_num,
                 CASE WHEN s.contract_id=@id AND (@system IS NULL OR s.id=@system) THEN NULL ELSE s.smr_amount END
-            FROM dbo.systems s WITH (HOLDLOCK) WHERE s.contract_id=@id
-                AND (@system IS NULL OR s.id=@system) ORDER BY s.id;
+            FROM @owners o JOIN dbo.systems s WITH (HOLDLOCK) ON s.contract_id=o.id
+            WHERE @system IS NULL OR s.id=@system ORDER BY s.id;
             SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,p.qty,p.price,p.work_price,p.work_sell,p.formulas
-            FROM dbo.systems s JOIN dbo.positions p WITH (HOLDLOCK) ON p.system_id=s.id
-            WHERE s.contract_id=@id AND (@system IS NULL OR s.id=@system) ORDER BY p.id;
+            FROM @owners o JOIN dbo.systems s ON s.contract_id=o.id
+                JOIN dbo.positions p WITH (HOLDLOCK) ON p.system_id=s.id
+            WHERE @system IS NULL OR s.id=@system ORDER BY p.id;
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = owner.ContractId;
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = owner.LegalOwner!.StageOf ?? owner.ContractId;
