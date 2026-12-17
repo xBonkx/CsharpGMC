@@ -207,6 +207,11 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("IsVisibleChanged += RetireVisibility", modal[..show]);
         Assert.Contains("IsVisibleChanged -= RetireVisibility", modal[show..guard]);
         Assert.Contains("!retired && launchOwner() && CanTransferDocument", modal[..show]);
+        var floor = modal.IndexOf("var floor = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor);", StringComparison.Ordinal);
+        var dialog = modal.IndexOf("new TrashWindow(_sqlConnectionString, nonce, 0, cursor.ProtocolEpoch,", StringComparison.Ordinal);
+        Assert.True(floor >= 0 && dialog > floor && show > dialog);
+        Assert.Contains("floor = SqlFeedSnapshot.RequireRecoveryBasis(floor, _scopedStageObservedCursor);", modal[floor..dialog]);
+        Assert.Contains("scopedReadCurrent: owner, scopedReadFloor: floor", modal[dialog..show]);
         foreach (var selection in new[] { "nonce, discard", "nonce, standalone", "nonce, original" })
             Assert.Contains(selection + ", Guid.NewGuid(), session)", modal[guard..]);
         Assert.DoesNotContain("DispatchScopedEstimateAsync", modal);

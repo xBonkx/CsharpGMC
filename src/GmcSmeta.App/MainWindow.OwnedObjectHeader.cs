@@ -328,6 +328,14 @@ public partial class MainWindow
                 PublishScopedObjectRows(fresh);
                 SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current);
                 _objectHeaderPending=null;
+                // A new edit can start during the write or readback. ShowObject's guard
+                // is too late: selecting the folder already changes mode and clears search.
+                if(command.IsEmptyMode && PageHost.Content is EstimateView { CanTransferDocument:false })
+                {
+                    RefreshNavigation();
+                    StatusText.Text="Папка перенесена. Текущая смета осталась открыта.";
+                    return;
+                }
                 if(SameMoveTarget()) SelectObjectFromNavigation(fresh.Object,scopedNavigation:fresh);
                 else
                 {

@@ -40,14 +40,13 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Field = field;
         this.originals = originals;
         Intent = intent;
-        // Only a new formula on a direct owned estimate row and that exact
+        // A new or edited formula on a direct owned estimate row and that exact
         // command's inverse/redo use the extra post-journal native proof.
         RequiresOwnedFormulaCreationJournalProof = fixtureNonce is not null &&
             originals.Length == 1 && originals[0].Identity is { ParentId: null, ComponentNumeric: false } &&
             intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear &&
             SqlPositionNumericPolicy.HasFormula(field) && RequiresInEstimate &&
             (formulaCreationHistory || formulaCreationFromEstimateEditor && Changes(0).Formula is { } formula &&
-                formula.Expected.Value is null or "null" &&
                 formula.Desired.Value is string and not "null");
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
@@ -615,7 +614,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             : RequiresOwnedEstimatePriceLikeJournalProof
                 ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
                 : RequiresOwnedFormulaCreationJournalProof
-                    ? throw new InvalidOperationException("Exact scoped formula creation requires terminal journal proof.")
+                    ? throw new InvalidOperationException("Exact scoped formula write requires terminal journal proof.")
                     : materialsSaleClear || MaterialPlan is not null || IsOwnedMaterialsSaleGroup
                         ? throw new InvalidOperationException("Exact Materials sale price requires terminal journal proof.")
                         : ApplyCore(connection, transaction, intent, record: false);

@@ -126,7 +126,10 @@ public partial class EstimateView
             IsVisibleChanged += RetireVisibility;
             try
             {
-                dialog = new TrashWindow(_sqlConnectionString, nonce, 0, cursor.ProtocolEpoch) { Owner = window };
+                var floor = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor);
+                floor = SqlFeedSnapshot.RequireRecoveryBasis(floor, _scopedStageObservedCursor);
+                dialog = new TrashWindow(_sqlConnectionString, nonce, 0, cursor.ProtocolEpoch,
+                    scopedReadCurrent: owner, scopedReadFloor: floor) { Owner = window };
                 if (dialog.ShowDialog() != true) return;
             }
             finally

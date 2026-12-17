@@ -12,9 +12,12 @@ public sealed class SqlScopedFormulaPostJournalTests
     [InlineData("null", "2*3", true, true, true)]
     [InlineData(null, "6", true, true, false)]
     [InlineData(null, "2*3", false, true, false)]
-    [InlineData("\"2*4\"", "2*3", true, true, false)]
+    [InlineData("\"1*6\"", "2*3", true, true, true)]
+    [InlineData("\"2*3\"", "3*4", true, true, true)]
+    [InlineData("\"2*3\"", "3*4", true, false, false)]
+    [InlineData("\"2*3\"", "3*4", false, true, false)]
     [InlineData("\"2*4\"", "6", true, true, false)]
-    public void OnlyNewDirectEstimateFormulaAndItsOwnHistoryRequireJournalProof(
+    public void OnlyDirectEstimateFormulaAndItsOwnHistoryRequireJournalProof(
         string? nativeFormula, string input, bool inEstimate, bool fromEstimateEditor, bool expectedJournalProof)
     {
         var session = Guid.NewGuid();

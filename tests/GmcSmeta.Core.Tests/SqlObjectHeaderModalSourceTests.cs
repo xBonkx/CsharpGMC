@@ -77,6 +77,25 @@ public sealed class SqlObjectHeaderModalSourceTests
     }
 
     [Fact]
+    public void ConfirmedEmptyFolderMoveKeepsNewEstimateEditAndOwnHistory()
+    {
+        var file=Source("MainWindow.OwnedObjectHeader.cs");
+        var publication=file.IndexOf("PublishScopedObjectRows(fresh);",StringComparison.Ordinal);
+        var history=file.IndexOf("SettleOwnedObjectHeaderHistory(pending,result,read.Cursor,current);",publication,StringComparison.Ordinal);
+        var settled=file.IndexOf("_objectHeaderPending=null;",history,StringComparison.Ordinal);
+        var select=file.IndexOf("if(SameMoveTarget()) SelectObjectFromNavigation(fresh.Object,scopedNavigation:fresh);",settled,StringComparison.Ordinal);
+        Assert.True(publication>=0 && history>publication && settled>history && select>settled);
+        var guarded=file[settled..select];
+        var busy=guarded.IndexOf("if(command.IsEmptyMode && PageHost.Content is EstimateView { CanTransferDocument:false })",StringComparison.Ordinal);
+        var refresh=guarded.IndexOf("RefreshNavigation();",StringComparison.Ordinal);
+        var stop=guarded.IndexOf("return;",StringComparison.Ordinal);
+        Assert.True(busy>=0 && refresh>busy && stop>refresh);
+        Assert.DoesNotContain("await ",guarded);
+        Assert.DoesNotContain("SelectObjectFromNavigation(",guarded);
+        Assert.DoesNotContain("ShowObject(",guarded);
+    }
+
+    [Fact]
     public void ObjectHeaderHistoryUsesConfirmedOwnInverseAndSameQueue()
     {
         var shell=Source("MainWindow.xaml.cs");

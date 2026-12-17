@@ -100,6 +100,22 @@ public sealed class SparseAndNavigationSourceTests
     }
 
     [Fact]
+    public void SidebarModeAndYearKeepScopedOwnerAccessibleForPendingReceiptRecovery()
+    {
+        var shell = File.ReadAllText(Path.Combine(RepoRoot(), "src", "GmcSmeta.App", "MainWindow.xaml.cs"));
+        string Between(string start, string end) => shell[shell.IndexOf(start, StringComparison.Ordinal)
+            ..shell.IndexOf(end, shell.IndexOf(start, StringComparison.Ordinal), StringComparison.Ordinal)];
+        var mode = Between("private void Navigation_Checked(", "private void ObjectSearch_TextChanged(");
+        Assert.Matches(@"(?s)if \(!_ready\) return;\s*if \(!CanLeaveScopedEstimate\(\)\).*?_shownMode.*?_ready = false;.*?\.IsChecked = true;.*?finally \{ _ready = true; \}\s*return;\s*\}\s*RememberNavigationMode\(\);\s*RefreshNavigation\(\);\s*ShowEmptyPage\(\);", mode);
+        var tree = Between("private void NavigationTree_SelectedItemChanged(", "private DirectorView CreateDirectorView(");
+        Assert.Matches(@"(?s)_syncingNavigation.*?ShowObject\(obj\);\s*else if \(CanLeaveScopedEstimate\(\)\) ShowEmptyPage\(\);\s*else.*?_syncingNavigation = true;.*?e.OldValue is TreeViewItem.*?\.IsSelected = true;.*?finally \{ _syncingNavigation = false; \}", tree);
+        var guard = Between("private bool CanLeaveScopedEstimate()", "private void ShowHome(");
+        Assert.Contains("ScopedShellNonce is null || PageHost.Content is not EstimateView editing || editing.CanTransferDocument", guard);
+        Assert.Contains("return false;", guard);
+        Assert.Contains("!CanLeaveScopedEstimate()", Between("private void ShowHome(", "private void ShowEmptyPage("));
+    }
+
+    [Fact]
     public void F5ChecksRetainedEditorAgainstUnpublishedRowsBeforeAdvancingNavigation()
     {
         var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "GmcSmeta.App", "MainWindow.Navigation.cs"));

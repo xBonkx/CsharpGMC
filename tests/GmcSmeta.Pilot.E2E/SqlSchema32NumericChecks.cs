@@ -224,12 +224,35 @@ internal static class SqlSchema32NumericChecks
         var next=redoLogical.AdvanceOwnedLogical(session,redoLogicalAck);
         Check(Equals(next.Value.Value,6d) && next.InputText=="2*3","Logical ACK did not preserve formula.");
         Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));
-        var nextCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,next,Guid.NewGuid(),session,"3*4",requireInEstimate:true);
+        var nextCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,next,Guid.NewGuid(),session,"3*4",
+            requireInEstimate:true,formulaCreationFromEstimateEditor:true);
         Check(nextCommand.Intent.Expectations.Any(e=>e.Target.Field=="out_of_kp" &&
             e.Equals(new SqlWriteExpectation(new(SqlWriteEntity.Position,logicalId,"out_of_kp"),SqlWriteValue.From(false)))),"Repeated KP cell lost exact membership.");
-        var nextAck=Applied(nextCommand);
-        Check(nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="3*4","Next logical edit lost exact formula.");
+        // The target key and value still match; a journal trigger changed only the peer key.
+        RejectFormulaJournal(nextCommand,"""formulas=N'{"qty":"3*4","price":"8*7"}'""");
+        Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
         Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        var nextAck=Applied(nextCommand);
+        Check(!nextAck.AlreadyRecorded && nextCommand.AdvanceOwnedLogical(session,nextAck).InputText=="3*4",
+            "Next logical edit retained a faulted receipt or lost exact formula.");
+        var peerFormula=Make(Read(logicalId,SqlPositionNumericField.Quantity),"4*3",peer);
+        var peerFormulaAck=Applied(peerFormula);
+        var staleUndo=Execute(nextCommand.CreateInverse(session,nextAck,Guid.NewGuid()));
+        Check(staleUndo.State==SqlWriteExecutionState.Rejected &&
+            staleUndo.Conflict is { Target.Field: "formula_qty", Isolated: true },
+            "Undo missed a peer formula conflict with the same numeric value.");
+        Value(logicalId,SqlPositionNumericField.Quantity,12d,"4*3");
+        Applied(peerFormula.CreateInverse(peer,peerFormulaAck,Guid.NewGuid()));
+        var undoEdit=nextCommand.CreateInverse(session,nextAck,Guid.NewGuid());
+        RejectFormulaJournal(undoEdit,"qty=999");
+        var undoEditAck=Applied(undoEdit);
+        Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
+        var redoEdit=undoEdit.CreateInverse(session,undoEditAck,Guid.NewGuid());
+        RejectFormulaJournal(redoEdit,"qty=999");
+        Check(!Applied(redoEdit).AlreadyRecorded,"Formula edit fault retained a Redo receipt.");
+        Value(logicalId,SqlPositionNumericField.Quantity,12d,"3*4");
+        Value(logicalId,SqlPositionNumericField.SalePrice,56d,"7*8");
+        Pass("s1_schema32_direct_formula_edit_undo_redo_verify_after_journal_and_peer_conflict");
         var planSetup=Make(Read(logicalId,SqlPositionNumericField.PurchasePrice),"50*2");
         var planSetupAck=Applied(planSetup);
         SqlPurchasePriceKeyCommand PlannedMarkup() => SqlPurchasePriceKeyCommand.CreateOwnedMaterialPlanMarkup(nonce,

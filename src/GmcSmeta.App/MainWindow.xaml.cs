@@ -327,6 +327,17 @@ public partial class MainWindow : Window
     private void Navigation_Checked(object sender, RoutedEventArgs e)
     {
         if (!_ready) return;
+        if (!CanLeaveScopedEstimate())
+        {
+            var mode = _shownMode ?? _preferredNavigationMode;
+            _ready = false;
+            try
+            {
+                (mode == NavigationMode.Archive ? ArchiveMode : mode == NavigationMode.Kp ? KpMode : ContractsMode).IsChecked = true;
+            }
+            finally { _ready = true; }
+            return;
+        }
         RememberNavigationMode();
         RefreshNavigation();
         ShowEmptyPage();
@@ -418,7 +429,17 @@ public partial class MainWindow : Window
             ReferenceEquals(node.Tag, NavigationPlaceholder)) return;
         if (node.Tag is DocRow doc) OpenEstimate(doc.Id);
         else if (node.Tag is ObjectRow obj) ShowObject(obj);
-        else ShowEmptyPage();
+        else if (CanLeaveScopedEstimate()) ShowEmptyPage();
+        else
+        {
+            _syncingNavigation = true;
+            try
+            {
+                if (e.OldValue is TreeViewItem previous) previous.IsSelected = true;
+                else node.IsSelected = false;
+            }
+            finally { _syncingNavigation = false; }
+        }
     }
 
     private DirectorView CreateDirectorView(string? nonce, SqlWriteFeedCursor? displayed)
@@ -435,15 +456,19 @@ public partial class MainWindow : Window
         return view;
     }
 
+    // An unsettled scoped owner cannot be reopened from cache for F5 recovery.
+    private bool CanLeaveScopedEstimate()
+    {
+        if (ScopedShellNonce is null || PageHost.Content is not EstimateView editing || editing.CanTransferDocument)
+            return true;
+        StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
+        return false;
+    }
+
     private void ShowHome()
     {
-        if (_serverConn is null) return;
+        if (_serverConn is null || !CanLeaveScopedEstimate()) return;
         var nonce = ScopedShellNonce;
-        if (nonce is not null && PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
-        {
-            StatusText.Text = "Завершите текущие правки и сверку перед переходом.";
-            return;
-        }
         var displayed = nonce is null ? null : ScopedShellCursor;
         if (nonce is not null && displayed is null)
         {
