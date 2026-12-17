@@ -138,7 +138,13 @@
       "passed": 0,
       "mode": "offline copied HEAD sources and same built test binaries"
     },
-    "diff_check": "PASS"
+    "diff_check": "PASS",
+    "integrated_app_checks_release_build": {
+      "warnings": 100,
+      "errors": 0,
+      "application_started": false
+    },
+    "all_19_tested_source_hashes_unchanged_after_rebase": true
   },
   "not_run": [
     "live SQL",
@@ -167,5 +173,25 @@
     "schema_or_rights_changes": false,
     "full_suite_deferred_to_separately_authorized_release": true
   },
-  "details": "docs/S1_FORMULA_KEYS_20261213.md#s01-r22-code-ready-1812"
+  "details": "docs/S1_FORMULA_KEYS_20261213.md#s01-r22-code-ready-1812",
+  "implementation_sha": "c980c271b4bd6e4d9c04e5f8984f98500cdecd50",
+  "integrated_on_main": "44b34436ee14b7c12efd0bd0a0d81855682ba1dd",
+  "integration": "Preserved incoming SqlPositionCopy/GridSearchQuery changes; only CURRENT_TASK conflict required union; R22 files unchanged.",
+  "implementation_diff": {
+    "application": {
+      "files": 15,
+      "added": 806,
+      "deleted": 91
+    },
+    "tests": {
+      "files": 4,
+      "added": 199,
+      "deleted": 13
+    },
+    "documentation": {
+      "files": 9,
+      "added": 267,
+      "deleted": 27
+    }
+  }
 }
