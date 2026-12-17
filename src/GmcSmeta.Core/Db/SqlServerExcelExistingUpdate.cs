@@ -362,7 +362,7 @@ public static partial class SqlServerExcelExistingUpdate
         }
         if (plan.ContractId is <= 0 or > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(plan.ContractId));
-        SqlServerDatabase.RequireDocumentBaseline(conn, tx, (int)plan.ContractId,
+        var confirmedBaseline = SqlServerDatabase.RequireDocumentBaseline(conn, tx, (int)plan.ContractId,
             plan.Revision, lockedRevision, plan.DocumentBaseline);
         SqlServerWorkspace.RequireKpActive(conn, tx, plan.ContractId);
 
@@ -409,6 +409,10 @@ public static partial class SqlServerExcelExistingUpdate
         var quantitySnapshot = PrepareAreaEdits(conn, tx, plan.ContractId, areaMode, edits, cancellationToken,
             adds.Length > 0 ? area => initialAreaTargets = AreaAdditionTargets(area, adds) : null,
             compatibilityProjection);
+        if (areaMode.Length == 0 && adds.Length == 0)
+            quantitySnapshot = PreserveOrdinaryNativeQuantities(quantitySnapshot,
+                plan.DocumentBaseline?.ReadbackSnapshot, confirmedBaseline?.ReadbackSnapshot, plan.ContractId, objectId,
+                cancellationToken);
         // Area additions may update an existing summary even without a selected quantity edit.
         // Capture those original IDs before the first business DML, reusing the initial projection.
         var additionalPreservedIds = initialAreaTargets is null ? Array.Empty<long>() :

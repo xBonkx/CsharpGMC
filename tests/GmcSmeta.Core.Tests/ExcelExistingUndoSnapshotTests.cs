@@ -20,6 +20,85 @@ public sealed class ExcelExistingUndoSnapshotTests
         new(1, 123, Hash, PlanId, "before-rev", "after-rev",
             quantities ?? new[] { Quantity(1) }, added ?? Array.Empty<long>());
 
+    private static UndoSnapshot RawQuantityBaseline(double qty, string? extra, long systemId = 12,
+        long objectId = 7, bool sqlOrigin = true)
+    {
+        Dictionary<string, List<Dictionary<string, object?>>> tables = new()
+        {
+            ["contract"] = [new() { ["id"] = 123, ["object_id"] = objectId, ["kind"] = "kp" }],
+            ["positions"] = [new() { ["id"] = 1L, ["system_id"] = systemId, ["parent_id"] = null,
+                ["qty"] = qty, ["extra_json"] = extra }]
+        };
+        return new UndoSnapshot(123, tables, sqlReadback: sqlOrigin);
+    }
+
+    private static ExcelExistingQuantityUndoRow[] PinOriginalQuantity(ExcelExistingQuantityUndoRow[] rows,
+        UndoSnapshot snapshot, UndoSnapshot? current = null) =>
+        SqlServerExcelExistingUpdate.PreserveOrdinaryNativeQuantities(rows, snapshot, current ?? snapshot,
+            123, 7, CancellationToken.None);
+
+    [Theory]
+    [InlineData(1.0000000000000002)]
+    [InlineData(12345.678901234567)]
+    public void OrdinaryNativeQuantityCanRoundTripInTheUnchangedV1UndoShape(double native)
+    {
+        var row = Quantity(1) with { BeforeQuantity = Convert.ToDecimal(native) };
+        var originalBits = BitConverter.DoubleToInt64Bits(native);
+        Assert.NotEqual(originalBits, BitConverter.DoubleToInt64Bits((double)row.BeforeQuantity));
+        var old = new[] { row };
+        var proposed = PinOriginalQuantity(old, RawQuantityBaseline(native, row.ExtraJson),
+            RawQuantityBaseline(native, row.ExtraJson));
+        Assert.NotSame(old, proposed);
+        Assert.Equal(row, Assert.Single(proposed) with { BeforeQuantity = row.BeforeQuantity });
+        Assert.Equal(row.BeforeQuantity, old[0].BeforeQuantity);
+        var json = System.Text.Json.JsonSerializer.Serialize(Snapshot(quantities: proposed));
+        var readByV1 = ExcelExistingUndoSnapshot.Parse(json, Hash, 123);
+        Assert.Equal(1, readByV1.Version);
+        Assert.Equal(originalBits, BitConverter.DoubleToInt64Bits((double)Assert.Single(readByV1.QuantityEdits).BeforeQuantity));
+        Assert.Equal(row.ExtraJson, readByV1.QuantityEdits[0].ExtraJson);
+    }
+
+    [Fact]
+    public void OrdinaryNativeQuantityLeavesUnknownAndUnrepresentableOriginalsOnLegacyPath()
+    {
+        var native = Math.BitIncrement(1d);
+        var row = Quantity(1) with { BeforeQuantity = 1m };
+        var rows = new[] { row };
+        Assert.Same(rows, PinOriginalQuantity(rows, RawQuantityBaseline(native, null)));
+        Assert.Same(rows, PinOriginalQuantity(rows, RawQuantityBaseline(native, row.ExtraJson + " ")));
+        Assert.Same(rows, PinOriginalQuantity(rows, RawQuantityBaseline(native, row.ExtraJson, systemId: 99)));
+        Assert.Same(rows, PinOriginalQuantity(rows, RawQuantityBaseline(native, row.ExtraJson, objectId: 99)));
+        Assert.Same(rows, PinOriginalQuantity(rows, RawQuantityBaseline(native, row.ExtraJson, sqlOrigin: false)));
+        // A peer value with the same displayed quantity is not the selected native original.
+        Assert.Same(rows, PinOriginalQuantity(rows, RawQuantityBaseline(native, row.ExtraJson),
+            RawQuantityBaseline(Math.BitIncrement(native), row.ExtraJson)));
+
+        var zero = new[] { row with { BeforeQuantity = 0m } };
+        var negativeZero = BitConverter.Int64BitsToDouble(long.MinValue);
+        Assert.NotEqual(BitConverter.DoubleToInt64Bits(0d), BitConverter.DoubleToInt64Bits(negativeZero));
+        Assert.Same(zero, PinOriginalQuantity(zero, RawQuantityBaseline(negativeZero, row.ExtraJson)));
+        Assert.Same(zero, PinOriginalQuantity(zero, RawQuantityBaseline(1e-40, row.ExtraJson)));
+    }
+
+    [Fact]
+    public void OrdinaryApplyBindsExactQuantityAfterCurrentBaselineAndBeforeV1Staging()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerExcelExistingUpdate.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var sql = File.ReadAllText(Path.Combine(root.FullName, relativePath));
+        var guard = sql.IndexOf("var confirmedBaseline = SqlServerDatabase.RequireDocumentBaseline(conn, tx", StringComparison.Ordinal);
+        var bind = sql.IndexOf("quantitySnapshot = PreserveOrdinaryNativeQuantities(quantitySnapshot", StringComparison.Ordinal);
+        var stage = sql.IndexOf("ApplyMatchedRowsInTransaction(conn, tx, plan.ContractId, objectId,", StringComparison.Ordinal);
+        var journal = sql.IndexOf("var snapshot = new ExcelExistingUndoSnapshot(1,", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && bind > guard && stage > bind && journal > stage);
+        Assert.Contains("areaMode.Length == 0 && adds.Length == 0", sql[guard..bind]);
+        Assert.Contains("plan.DocumentBaseline?.ReadbackSnapshot, confirmedBaseline?.ReadbackSnapshot, plan.ContractId, objectId", sql[bind..stage]);
+        Assert.Contains("(double)old.BeforeQuantity", sql[stage..]);
+        Assert.Contains("p.qty<>e.old_qty", sql[stage..]);
+    }
+
     [Fact]
     public void UndoProvesTheRestoredQuantityAndMetadataAfterItsJournalAndRevisionWrites()
     {
