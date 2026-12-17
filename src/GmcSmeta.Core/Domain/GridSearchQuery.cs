@@ -3,6 +3,8 @@ namespace GmcSmeta.Core.Domain;
 /// <summary>Shared document-search semantics; no mutable state or UI dependencies.</summary>
 public static class GridSearchQuery
 {
+    private const int ShortQueryWords = 8;
+
     public static string[] Words(string? query) =>
         (query ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
@@ -19,7 +21,7 @@ public static class GridSearchQuery
             if (i == left.Count) return true;
         }
         if (left.Count == 0 || right.Count == 0) return false;
-        if (left.Count <= 8 && right.Count <= 8)
+        if (left.Count <= ShortQueryWords && right.Count <= ShortQueryWords)
             return AllTermsIn(left, right) && AllTermsIn(right, left);
         return new HashSet<string>(left, StringComparer.OrdinalIgnoreCase).SetEquals(right);
     }
@@ -48,9 +50,51 @@ public static class GridSearchQuery
             var a = TakeWord(ref leftTail);
             var b = TakeWord(ref rightTail);
             if (!a.Equals(b, StringComparison.OrdinalIgnoreCase))
-                return EquivalentWords(Words(left), Words(right));
+                return EquivalentUnorderedQueries(left, right);
             if (a.IsEmpty) return true;
         }
+    }
+
+    private static bool EquivalentUnorderedQueries(string? left, string? right)
+    {
+        // Typing often changes a term, and repeated or reordered words still
+        // compare as a set. Index short queries on the stack; keep the existing
+        // HashSet fallback for long input to bound the number of comparisons.
+        Span<Range> leftWords = stackalloc Range[ShortQueryWords];
+        Span<Range> rightWords = stackalloc Range[ShortQueryWords];
+        if (!TryIndexShortWords(left.AsSpan(), leftWords, out var leftCount) ||
+            !TryIndexShortWords(right.AsSpan(), rightWords, out var rightCount))
+            return EquivalentWords(Words(left), Words(right));
+
+        return AllTermsIn(left.AsSpan(), leftWords[..leftCount], right.AsSpan(), rightWords[..rightCount]) &&
+            AllTermsIn(right.AsSpan(), rightWords[..rightCount], left.AsSpan(), leftWords[..leftCount]);
+    }
+
+    private static bool TryIndexShortWords(ReadOnlySpan<char> query, Span<Range> words, out int count)
+    {
+        count = 0;
+        var tail = query;
+        while (true)
+        {
+            var word = TakeWord(ref tail);
+            if (word.IsEmpty) return true;
+            if (count == words.Length) return false;
+            var end = query.Length - tail.Length;
+            words[count++] = (end - word.Length)..end;
+        }
+    }
+
+    private static bool AllTermsIn(ReadOnlySpan<char> left, ReadOnlySpan<Range> leftWords,
+        ReadOnlySpan<char> right, ReadOnlySpan<Range> rightWords)
+    {
+        foreach (var range in leftWords)
+        {
+            var word = left[range];
+            var j = 0;
+            while (j < rightWords.Length && !word.Equals(right[rightWords[j]], StringComparison.OrdinalIgnoreCase)) j++;
+            if (j == rightWords.Length) return false;
+        }
+        return true;
     }
 
     private static ReadOnlySpan<char> TakeWord(ref ReadOnlySpan<char> tail)

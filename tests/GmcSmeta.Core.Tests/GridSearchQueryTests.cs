@@ -96,6 +96,46 @@ public sealed class GridSearchQueryTests
     }
 
     [Fact]
+    public void ShortChangedQueriesCompareWholeTermsWithoutRetokenizing()
+    {
+        const string left = "Клапан\u00a0П1\u2003Север";
+        const string reordered = "\tсевер КЛАПАН  п1\u0085север\r\n";
+        const string changed = "КЛАПАН П1 Севе";
+        var matches = 0;
+        for (var i = 0; i < 2_500; i++)
+        {
+            if (GridSearchQuery.EquivalentQueries(left, reordered)) matches++;
+            if (!GridSearchQuery.EquivalentQueries(left, changed)) matches++;
+        }
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 2_500; i++)
+        {
+            if (GridSearchQuery.EquivalentQueries(left, reordered)) matches++;
+            if (!GridSearchQuery.EquivalentQueries(left, changed)) matches++;
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(10_000, matches);
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void QueryComparisonAgreesWithWordSetsAtAndBeyondTheShortLimit()
+    {
+        string?[] queries =
+        [
+            null, "", "\u00a0\t\u0085", "\u200b", "П1 клапан", "КЛАПАН\u00a0п1\u2003клапан",
+            "A B C D E F G H", "h G f E d C b A", "h G f E d C b A h",
+            "h G f E d C b A I", "a B c D e F g H X", "П1\u200bП2", "П1 П2",
+            "фильтр фильтр фильтр фильтр фильтр фильтр фильтр фильтр фильтр", "ФИЛЬТР"
+        ];
+        foreach (var left in queries)
+            foreach (var right in queries)
+                Assert.Equal(GridSearchQuery.EquivalentWords(GridSearchQuery.Words(left), GridSearchQuery.Words(right)),
+                    GridSearchQuery.EquivalentQueries(left, right));
+    }
+
+    [Fact]
     public void EquivalentLongQueriesUseTheSameSetSemantics()
     {
         var terms = Enumerable.Range(1, 25).Select(i => "Система" + i).ToArray();
