@@ -445,13 +445,12 @@ public sealed partial class SqlServerPeopleAccess
                 reviewedCars.Add(key, (null, plate));
             }
         }
-        Bulk(conn, tx, "dbo.people", addPeople);
+        InsertImportedPeople(conn, tx, addPeople);
         Bulk(conn, tx, "dbo.cars", addCars);
         if (addPeople.Rows.Count + addCars.Rows.Count + existingP + existingC > 0)
             Bump(conn, tx);
-        // Direct bulk copy does not return the generated identities. Resolve
-        // the actual imported rows while the original directory locks still
-        // protect the key space, after DML/revision triggers and before COMMIT.
+        // Confirm the INSERT output and the terminal rows under the original
+        // directory locks, after DML/revision triggers and before COMMIT.
         var (personIds, carIds) = ConfirmImportIdentities(conn, tx,
             reviewedPeople, peopleBefore, reviewedCars, carsBefore, newPeopleFields);
         var result = new PeopleImportResult(addPeople.Rows.Count, existingP, addCars.Rows.Count, existingC)
@@ -467,12 +466,42 @@ public sealed partial class SqlServerPeopleAccess
         if (!targets.TryAdd(key, (id, nativeText))) targets[key] = (null, null);
     }
 
+    private static void InsertImportedPeople(SqlConnection conn, SqlTransaction tx, DataTable data)
+    {
+        if (data.Rows.Count == 0) return;
+        // Use the physical column types and collation, not tempdb defaults.
+        Execute(conn, tx, """
+            SELECT TOP (0) IDENTITY(int,1,1) AS ordinal,fio,fio_gen,post,post_gen,birth,note,active,created_at,sort_order
+            INTO #people_import_stage FROM dbo.people;
+            CREATE UNIQUE CLUSTERED INDEX ix_people_import_stage ON #people_import_stage(ordinal);
+            SELECT TOP (0) CONVERT(bigint,id) AS id,fio INTO #people_import_made FROM dbo.people;
+            CREATE UNIQUE CLUSTERED INDEX ix_people_import_made ON #people_import_made(id);
+            """);
+        Bulk(conn, tx, "#people_import_stage", data);
+        // Keep 500-row business insert batches (including trigger execution and
+        // constraint checking) without 50,000 individual client commands.
+        using var insert = Command(conn, tx, """
+            SET NOCOUNT ON;
+            DECLARE @offset int=0, @count int=(SELECT COUNT(*) FROM #people_import_stage);
+            WHILE @offset < @count
+            BEGIN
+                INSERT dbo.people(fio,fio_gen,post,post_gen,birth,note,active,created_at,sort_order)
+                OUTPUT INSERTED.id,INSERTED.fio INTO #people_import_made(id,fio)
+                SELECT TOP (500) fio,fio_gen,post,post_gen,birth,note,active,created_at,sort_order
+                FROM #people_import_stage WHERE ordinal > @offset AND ordinal <= @offset + 500
+                ORDER BY ordinal;
+                SET @offset += 500;
+            END;
+            """);
+        insert.CommandTimeout = 120;
+        insert.ExecuteNonQuery();
+    }
+
     private static void Bulk(SqlConnection conn, SqlTransaction tx, string table, DataTable data)
     {
         if (data.Rows.Count == 0) return;
-        // This is a direct business-table bulk import, not a temp-table stage.
-        // Never skip an installed write guard (including on privileged legacy
-        // sessions). Keep the existing transaction and constraint checks.
+        // Cars still use a direct business-table bulk import and must not skip
+        // installed write guards (including on privileged legacy sessions).
         using var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers, tx)
         {
             DestinationTableName = table, BatchSize = 500, BulkCopyTimeout = 120

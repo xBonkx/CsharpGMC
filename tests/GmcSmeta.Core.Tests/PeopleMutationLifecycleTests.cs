@@ -121,12 +121,14 @@ public sealed class PeopleMutationLifecycleTests
     }
 
     [Theory]
-    [InlineData("Монтажник", "", true)]
-    [InlineData("Монтажник ", "", false)]
-    [InlineData("монтажник", "", false)]
-    [InlineData("Монтажник", "01.01.1990", false)]
-    [InlineData("Монтажник", null, false)]
-    public void NewPeopleImportReceiptRequiresExactWorkbookFields(string post, string? birth, bool valid)
+    [InlineData("Монтажник", "", 31L, true)]
+    [InlineData("Монтажник ", "", 31L, false)]
+    [InlineData("монтажник", "", 31L, false)]
+    [InlineData("Монтажник", "01.01.1990", 31L, false)]
+    [InlineData("Монтажник", null, 31L, false)]
+    [InlineData("Монтажник", "", null, false)]
+    [InlineData("Монтажник", "", 33L, false)]
+    public void NewPeopleImportReceiptRequiresExactWorkbookFieldsAndInsertId(string post, string? birth, long? insertId, bool valid)
     {
         using var rows = new System.Data.DataTable();
         rows.Columns.Add("id", typeof(long));
@@ -134,9 +136,11 @@ public sealed class PeopleMutationLifecycleTests
         rows.Columns.Add("active", typeof(bool));
         rows.Columns.Add("post", typeof(string));
         rows.Columns.Add("birth", typeof(string));
+        rows.Columns.Add("insert_id", typeof(long));
         // Mixed import: terminal proof only compares workbook fields for the new person.
         rows.Rows.Add(11L, "Иванов Иван", true, "Ручной пост ", "02.02.1991");
-        rows.Rows.Add(31L, "Петров Пётр", true, post, birth is null ? DBNull.Value : birth);
+        rows.Rows.Add(31L, "Петров Пётр", true, post, birth is null ? DBNull.Value : birth,
+            insertId is long witness ? witness : DBNull.Value);
         var normalize = GmcSmeta.Core.Domain.PeopleRules.PersonKey;
         var key = normalize("Петров Пётр");
         var expected = new Dictionary<string, (long? Id, string? NativeText)>
@@ -262,6 +266,13 @@ public sealed class PeopleMutationLifecycleTests
         Assert.Contains("newPeopleFields.Count == 0 ? null : newPeopleFields", peopleReadback);
         Assert.Contains("peopleFields is null ? \"SELECT id,fio,active FROM dbo.people;\"", peopleReadback);
         Assert.Contains("PeopleRules.PersonKey, peopleFields", peopleReadback);
+
+        var capturePeople = import.IndexOf("InsertImportedPeople(conn, tx, addPeople)", StringComparison.Ordinal);
+        Assert.True(capturePeople >= 0 && capturePeople < bulkCars);
+        Assert.Contains("OUTPUT INSERTED.id,INSERTED.fio INTO #people_import_made(id,fio)", sql);
+        Assert.Contains("WHERE ordinal > @offset AND ordinal <= @offset + 500", sql);
+        Assert.Contains("DATALENGTH(m.fio)=DATALENGTH(p.fio)", peopleReadback);
+        Assert.Contains("CONVERT(varbinary(max),m.fio)=CONVERT(varbinary(max),p.fio)", peopleReadback);
 
         var register = sql[sql.IndexOf("public (long Id, string Revision) RegisterExport(", StringComparison.Ordinal)..];
         var revision = register.IndexOf("CheckRevision(conn, tx, expectedRevision)", StringComparison.Ordinal);

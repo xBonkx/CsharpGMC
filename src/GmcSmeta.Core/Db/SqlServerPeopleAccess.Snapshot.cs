@@ -65,8 +65,8 @@ public sealed partial class SqlServerPeopleAccess
     }
 
     // The existing import owns a serializable directory transaction. A single
-    // terminal key projection is necessary for generated identities because
-    // SqlBulkCopy cannot return them. Use the same .NET key normalization as
+    // terminal key projection confirms employee INSERT evidence and resolves
+    // car bulk identities. Use the same .NET key normalization as
     // the original import; SQL collation is not an equivalent identity rule.
     private static (IReadOnlyList<long> People, IReadOnlyList<long> Cars) ConfirmImportIdentities(
         SqlConnection conn, SqlTransaction tx,
@@ -77,7 +77,12 @@ public sealed partial class SqlServerPeopleAccess
         if (people.Count == 0 && cars.Count == 0) return ([], []);
         var peopleFields = newPeopleFields.Count == 0 ? null : newPeopleFields;
         var peopleSelect = peopleFields is null ? "SELECT id,fio,active FROM dbo.people;"
-            : "SELECT id,fio,active,post,birth FROM dbo.people;";
+            : """
+              SELECT p.id,p.fio,p.active,p.post,p.birth,m.id
+              FROM dbo.people AS p LEFT JOIN #people_import_made AS m ON m.id=p.id
+                  AND DATALENGTH(m.fio)=DATALENGTH(p.fio)
+                  AND CONVERT(varbinary(max),m.fio)=CONVERT(varbinary(max),p.fio);
+              """;
         using var cmd = Command(conn, tx, (people.Count == 0 ? "" : peopleSelect) +
             (cars.Count == 0 ? "" : "SELECT id,plate,active FROM dbo.cars;"));
         using var reader = cmd.ExecuteReader();
@@ -111,13 +116,17 @@ public sealed partial class SqlServerPeopleAccess
                 (target.Id is long existing ? existing != id || !beforeIds.Contains(id) : beforeIds.Contains(id)) ||
                 !seen.Add(key) || !ids.Add(id))
                 throw new DBConcurrencyException("Не подтверждён точный состав импортированных записей.");
-            // Only new people got both fields from this workbook; existing manual
-            // values and car receipts do not use this new-row comparison.
-            if (target.Id is null && newPeopleFields is not null &&
-                (!newPeopleFields.TryGetValue(key, out var fields) ||
-                 reader.IsDBNull(3) || !string.Equals(reader.GetString(3), fields.Post, StringComparison.Ordinal) ||
-                 reader.IsDBNull(4) || !string.Equals(reader.GetString(4), fields.Birth, StringComparison.Ordinal)))
-                throw new DBConcurrencyException("Поля нового сотрудника изменились при импорте; операция отменена.");
+            // For a new employee a previously unseen ID is not enough: a trigger
+            // can substitute a new row with the same name/title/date.
+            if (target.Id is null && newPeopleFields is not null)
+            {
+                if (reader.IsDBNull(5) || SqlInteger.ReadInt64(reader, 5) != id)
+                    throw new DBConcurrencyException("Не подтверждён идентификатор нового сотрудника; импорт отменён.");
+                if (!newPeopleFields.TryGetValue(key, out var fields) ||
+                    reader.IsDBNull(3) || !string.Equals(reader.GetString(3), fields.Post, StringComparison.Ordinal) ||
+                    reader.IsDBNull(4) || !string.Equals(reader.GetString(4), fields.Birth, StringComparison.Ordinal))
+                    throw new DBConcurrencyException("Поля нового сотрудника изменились при импорте; операция отменена.");
+            }
 
         }
         if (seen.Count != expected.Count)
