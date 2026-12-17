@@ -353,6 +353,22 @@ public static partial class SqlServerWorkspace
         using var conn = SqlServerDatabase.Open(connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
+        long id = CopyContractInTransaction(conn, tx, sourceId, v, withPositions,
+            _ => BumpRevision(conn, tx));
+        tx.Commit();
+        return id;
+    }
+
+    // The caller owns authorization, selected-input validation and its one
+    // transaction. Its revision/journal write runs before both terminal proofs.
+    internal static long CopyContractInTransaction(SqlConnection conn, SqlTransaction tx, long sourceId,
+        NewContractData v, bool withPositions, Action<long> afterCopy)
+    {
+        ArgumentNullException.ThrowIfNull(afterCopy);
+        // Existing copy reads rely on serializable range protection; owned
+        // read-committed callers cannot use this core without reviewed fences.
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Serializable)
+            throw new InvalidOperationException("Копирование требует активной Serializable-транзакции вызывающего кода.");
         RequireKpActive(conn, tx, sourceId);
 
         var src = ReadSourceContract(conn, tx, sourceId, SqlSchemaCompatibility.HasPreviewColumns(conn));
@@ -433,10 +449,9 @@ public static partial class SqlServerWorkspace
             SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
             if (withPositions)
                 CopyStructure(conn, tx, sourceId, id);
-            BumpRevision(conn, tx);
+            afterCopy(id);
             VerifyCopiedTarget(createdEvidence, agreementId);
             SqlPositionCopy.VerifyContractMap(conn, tx, sourceId, id, withPositions);
-            tx.Commit();
             return id;
         }
 

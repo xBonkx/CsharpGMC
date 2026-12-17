@@ -16,15 +16,41 @@ public sealed class ContractCopyGraphSourceTests
     }
 
     [Fact]
+    public void CallerOwnsCopyTransactionAndPublicationBetweenNativeWritesAndProof()
+    {
+        var route = Read("SqlServerWorkspace.cs").Split("public static long CopyContract(")[1]
+            .Split("// ---------------------------------------------------------------- внутреннее копирование")[0];
+        var boundary = route.IndexOf("internal static long CopyContractInTransaction(", StringComparison.Ordinal);
+        Assert.True(boundary >= 0);
+        var wrapper = route[..boundary];
+        var core = route[boundary..];
+        var dispatch = wrapper.IndexOf("CopyContractInTransaction(conn, tx, sourceId, v, withPositions,", StringComparison.Ordinal);
+        var revision = wrapper.IndexOf("_ => BumpRevision(conn, tx)", StringComparison.Ordinal);
+        var commit = wrapper.IndexOf("tx.Commit()", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0 && dispatch < revision && revision < commit);
+        Assert.Contains("CheckRevision(conn, tx, expectedRevision)", wrapper);
+        Assert.Contains("ArgumentNullException.ThrowIfNull(afterCopy)", core);
+        Assert.Contains("ReferenceEquals(tx.Connection, conn)", core);
+        Assert.Contains("tx.IsolationLevel != IsolationLevel.Serializable", core);
+        Assert.DoesNotContain("BeginTransaction", core);
+        Assert.DoesNotContain("BumpRevision", core);
+        Assert.DoesNotContain("tx.Commit()", core);
+        var afterCopy = core.IndexOf("afterCopy(id);", StringComparison.Ordinal);
+        var copy = core.IndexOf("CopyStructure(conn, tx, sourceId, id)", StringComparison.Ordinal);
+        var proof = core.IndexOf("VerifyCopiedTarget(createdEvidence, agreementId);", StringComparison.Ordinal);
+        var map = core.IndexOf("SqlPositionCopy.VerifyContractMap(conn, tx, sourceId, id, withPositions);", StringComparison.Ordinal);
+        Assert.True(copy >= 0 && copy < afterCopy && afterCopy < proof && proof < map);
+    }
+
+    [Fact]
     public void WholeContractGraphIsProvedAfterRevisionBeforeCommit()
     {
         var code = Read("SqlServerWorkspace.cs").Split("public static long CopyContract(")[1];
         var begin = code.IndexOf("BeginCrossDocumentMap(conn, tx)", StringComparison.Ordinal);
         var copy = code.IndexOf("CopyStructure(conn, tx, sourceId, id)", StringComparison.Ordinal);
-        var revision = code.IndexOf("BumpRevision(conn, tx)", StringComparison.Ordinal);
+        var afterCopy = code.IndexOf("afterCopy(id);", StringComparison.Ordinal);
         var proof = code.IndexOf("VerifyContractMap(conn, tx, sourceId, id, withPositions)", StringComparison.Ordinal);
-        var commit = code.IndexOf("tx.Commit()", StringComparison.Ordinal);
-        Assert.True(begin >= 0 && begin < copy && copy < revision && revision < proof && proof < commit);
+        Assert.True(begin >= 0 && begin < copy && copy < afterCopy && afterCopy < proof);
         Assert.Contains("INSERT #cross_copy_sections", code);
         Assert.Contains("inserted.parent_id INTO @made", code);
     }
@@ -37,10 +63,10 @@ public sealed class ContractCopyGraphSourceTests
         Assert.Contains("CONVERT(varbinary(max),INSERTED.created_at) INTO @created", route);
         Assert.Contains("createdEvidence = ReadCreatedContractEvidence(created)", route);
         Assert.Contains("CONVERT(varbinary(max),d.created_at),d.kp_phase,d.note,d.source_file,d.source_sheet,d.locked_by", route);
-        var revision = route.IndexOf("BumpRevision(conn, tx)", StringComparison.Ordinal);
+        var afterCopy = route.IndexOf("afterCopy(id);", StringComparison.Ordinal);
         var proof = route.IndexOf("VerifyCopiedTarget(createdEvidence, agreementId)", StringComparison.Ordinal);
-        var commit = route.IndexOf("tx.Commit()", StringComparison.Ordinal);
-        Assert.True(revision >= 0 && revision < proof && proof < commit);
+        var map = route.IndexOf("SqlPositionCopy.VerifyContractMap", StringComparison.Ordinal);
+        Assert.True(afterCopy >= 0 && afterCopy < proof && proof < map);
         Assert.Contains("MatchesCopiedContractInitialValues(actual, initialStart, created.CreatedAt, phase)", route);
     }
 
@@ -51,10 +77,10 @@ public sealed class ContractCopyGraphSourceTests
         var capture = writer.IndexOf("ReadSourceContract(conn, tx, sourceId, SqlSchemaCompatibility.HasPreviewColumns(conn))", StringComparison.Ordinal);
         var audit = writer.IndexOf("Log(conn, tx", StringComparison.Ordinal);
         var dml = writer.IndexOf("UPDATE dst SET discount_percent=src.discount_percent", StringComparison.Ordinal);
-        var bump = writer.IndexOf("BumpRevision(conn, tx)", StringComparison.Ordinal);
+        var afterCopy = writer.IndexOf("afterCopy(id);", StringComparison.Ordinal);
         var proof = writer.IndexOf("VerifyCopiedTarget(createdEvidence, agreementId)", StringComparison.Ordinal);
-        var commit = writer.IndexOf("tx.Commit()", StringComparison.Ordinal);
-        Assert.True(capture >= 0 && capture < audit && audit < dml && dml < bump && bump < proof && proof < commit);
+        var map = writer.IndexOf("SqlPositionCopy.VerifyContractMap", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && capture < audit && audit < dml && dml < afterCopy && afterCopy < proof && proof < map);
         Assert.Contains("captureDiscount ?", writer);
         Assert.Contains("src.DiscountPercent is null ?", writer);
         Assert.Contains("s.discount_percent,d.discount_percent", writer);

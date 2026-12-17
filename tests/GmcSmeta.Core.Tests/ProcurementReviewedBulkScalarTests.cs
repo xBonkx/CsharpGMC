@@ -25,6 +25,48 @@ public sealed class ProcurementReviewedBulkScalarTests
             : new(native, 10000 + id, field, SqlWriteValue.From(id == 1 ? null : new DateTime(2026, 12, 24)), null);
     }
 
+    [Fact]
+    public void FullExistingDueDateVectorPopulatesOneExactTypedStagingRelation()
+    {
+        // This exercises the input to the existing SqlBulkCopy, not execution
+        // or the independent scope limit that still rejects the full group.
+        var epoch = Guid.NewGuid();
+        var field = SqlProcurementField.DueDate;
+        var date = new DateTime(2026, 12, 24);
+        var originals = Enumerable.Range(0, SqlProcurementFieldCommand.MaxOwnedPositions)
+            .Select(i => Original(epoch, 8_000_000_000L + i * 7L, field)
+                .WithConfirmed(SqlWriteValue.From(i % 3 == 0 ? null : date), null))
+            .ToArray();
+        var changes = originals.Select((o, i) => new SqlWriteChange(o.Target("due_date"), o.Value,
+            SqlWriteValue.From(i % 5 == 0 ? null : i % 2 == 0 ? date : date.AddDays(1)))).ToArray();
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), SqlProcurementFieldCommand.FixtureKind,
+            changes, atomicGroupId: Guid.NewGuid(), protocolEpoch: epoch);
+        using var input = SqlProcurementFieldBatch.CreateBulkInput(intent, originals, field, out var changed);
+        Assert.Equal(2500, input.Rows.Count);
+        Assert.Equal(changes.Count(c => !c.Expected.Equals(c.Desired)), changed);
+        for (var i = 0; i < input.Rows.Count; i++)
+        {
+            var row = input.Rows[i];
+            var change = changes[i];
+            var edited = !change.Expected.Equals(change.Desired);
+            Assert.Equal(originals[i].ProcurementId, row["id"]);
+            Assert.Equal(originals[i].PositionId, row["position_id"]);
+            Assert.Equal(change.Expected.Value ?? DBNull.Value, row["b"]);
+            Assert.Equal(change.Desired.Value ?? DBNull.Value, row["a"]);
+            Assert.True(row.IsNull("bs") && row.IsNull("as_"));
+            Assert.Equal(edited, row["changed"]);
+            Assert.Equal(!edited, row.IsNull("details"));
+        }
+
+        // A count-only check cannot detect replacement of the final identity.
+        var replaced = originals.ToArray();
+        replaced[^1] = Original(epoch, originals[^1].PositionId + 1, field);
+        Assert.Equal("Procurement target order mismatch.", Assert.Throws<InvalidOperationException>(
+            () => SqlProcurementFieldBatch.CreateBulkInput(intent, replaced, field, out _)).Message);
+        Assert.Throws<ArgumentException>(() => SqlProcurementFieldBatch.CreateBulkInput(
+            intent, [.. originals, replaced[^1]], field, out _));
+    }
+
     [Theory]
     [InlineData(SqlProcurementField.Stage,"paid")]
     [InlineData(SqlProcurementField.DueDate,"25.12.2026")]

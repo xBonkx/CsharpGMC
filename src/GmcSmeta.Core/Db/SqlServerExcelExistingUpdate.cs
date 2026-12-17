@@ -371,15 +371,7 @@ public static partial class SqlServerExcelExistingUpdate
                 .Except(quantitySnapshot.Select(x => x.Id)).ToArray();
         var hasExistingPreservedTargets = quantitySnapshot.Length > 0 || additionalPreservedIds.Length > 0;
         using (var create = new SqlCommand(
-            @"CREATE TABLE #excel_changes(
-                id BIGINT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, parent BIGINT NULL,
-                area_role INT NOT NULL, old_qty FLOAT NOT NULL, new_qty FLOAT NOT NULL,
-                old_name NVARCHAR(2000) NOT NULL, old_unit NVARCHAR(32) NOT NULL,
-                old_price FLOAT NOT NULL,
-                old_purchase_price FLOAT NULL, old_work_price FLOAT NULL,
-                old_note NVARCHAR(MAX) NOT NULL,
-                old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL, new_extra NVARCHAR(MAX) NOT NULL,
-                old_source_row INT NULL);" + InsertAdditionStagingSql + ExcelAuditStagingSql, conn, tx))
+            MatchedChangesStagingSql + InsertAdditionStagingSql + ExcelAuditStagingSql, conn, tx))
             create.ExecuteNonQuery();
 
         if (additionalPreservedIds.Length > 0)
@@ -392,82 +384,8 @@ public static partial class SqlServerExcelExistingUpdate
             foreach (var id in additionalPreservedIds) ids.Rows.Add(id);
             BulkCopy(conn, tx, "#excel_area_preserve", ids);
         }
-        if (quantitySnapshot.Length > 0)
-        {
-            var table = new DataTable();
-            foreach (var (name, type) in new (string, Type)[] {
-                ("id",typeof(long)), ("sy",typeof(long)), ("parent",typeof(long)),
-                ("area_role",typeof(int)), ("old_qty",typeof(double)), ("new_qty",typeof(double)),
-                ("old_name",typeof(string)), ("old_unit",typeof(string)),
-                ("old_price",typeof(double)),
-                ("old_purchase_price",typeof(double)), ("old_work_price",typeof(double)),
-                ("old_note",typeof(string)),
-                ("old_formula",typeof(string)), ("old_extra",typeof(string)), ("new_extra",typeof(string)),
-                ("old_source_row",typeof(int)) }) table.Columns.Add(name, type);
-            foreach (var old in quantitySnapshot)
-            {
-                table.Rows.Add(old.Id, old.SystemId, old.ParentId is long parent ? parent : DBNull.Value,
-                    AreaRole(areaMode, old), (double)old.BeforeQuantity, (double)old.AppliedQuantity,
-                    old.Name, old.Unit, (double)old.Price,
-                    old.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
-                    old.WorkPrice is decimal work ? (double)work : DBNull.Value,
-                    old.Note, old.Formulas, old.ExtraJson, old.AppliedExtraJson ?? old.ExtraJson,
-                    old.SourceRow is int sr ? sr : DBNull.Value);
-            }
-            BulkCopy(conn, tx, "#excel_changes", table);
-            cancellationToken.ThrowIfCancellationRequested();
-            using (var validate = new SqlCommand(
-                @"SELECT COUNT_BIG(*) FROM #excel_changes e
-                  LEFT JOIN dbo.positions p WITH (UPDLOCK,HOLDLOCK) ON p.id=e.id
-                  LEFT JOIN dbo.systems s WITH (HOLDLOCK) ON s.id=p.system_id
-                  WHERE p.id IS NULL OR s.contract_id<>@contract OR p.system_id<>e.sy
-                    OR ISNULL(p.parent_id,-1)<>ISNULL(e.parent,-1)
-                    OR p.qty<>e.old_qty OR p.price<>e.old_price
-                    OR EXISTS(SELECT p.purchase_price,p.work_price
-                              EXCEPT SELECT e.old_purchase_price,e.old_work_price)
-                    OR p.name<>e.old_name OR p.unit<>e.old_unit
-                    OR ISNULL(p.note,N'')<>e.old_note
-                    OR ISNULL(p.formulas,N'')<>e.old_formula
-                    OR " + ExistingMetadataDiffers("e.old_extra") + @"
-                    OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
-                    OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
-                        ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')
-                    OR (ISNULL(p.formulas,N'') NOT IN (N'',N'{}'))
-                    OR (e.area_role<>2 AND EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id))
-                    OR EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=e.id)
-                    OR EXISTS(SELECT 1 FROM dbo.shipment_lines sh WITH (HOLDLOCK) WHERE sh.position_id=e.id)
-                    OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id AND " + ProtectedProcurement + @")
-                    OR EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=e.id)
-                    OR EXISTS(SELECT 1 FROM dbo.positions st WITH (HOLDLOCK) WHERE st.stage_src=e.id)
-                    OR p.stage_src IS NOT NULL OR (e.area_role<>1 AND p.parent_id IS NOT NULL)
-                    OR p.out_of_kp=1 OR p.area_manual IS NOT NULL", conn, tx))
-            {
-                validate.Parameters.Add("@contract", SqlDbType.BigInt).Value = plan.ContractId;
-                validate.CommandTimeout = 180;
-                if (SqlInteger.RequireInt64(validate.ExecuteScalar()) != 0)
-                    throw new DBConcurrencyException("Позиция, формула или связь изменились. Импорт отменён целиком.");
-            }
-            CaptureExistingPreserved(conn, tx, undo: false, additionalAreaTargets: additionalPreservedIds.Length > 0);
-            using (var update = new SqlCommand(
-                @"UPDATE p SET qty=e.new_qty,extra_json=e.new_extra
-                  FROM dbo.positions p JOIN #excel_changes e ON e.id=p.id", conn, tx))
-            {
-                update.CommandTimeout = 180;
-                if (SqlDmlCount.Execute(update) != quantitySnapshot.Length)
-                    throw new DBConcurrencyException("Не все объёмы изменены.");
-            }
-            using (var log = new SqlCommand(
-                @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-                  SELECT SYSDATETIME(),@user,N'position',e.id,N'excel_qty',
-                   CONCAT(N'Excel: ',CONVERT(NVARCHAR(40),e.old_qty),N' -> ',
-                     CONVERT(NVARCHAR(40),e.new_qty),N'; plan=',@plan),
-                   @contract,@obj FROM #excel_changes e", conn, tx))
-            {
-                CommonParams(log, plan.ContractId, objectId, plan.PlanId);
-                if (SqlDmlCount.Execute(log) != quantitySnapshot.Length)
-                    throw new DBConcurrencyException("Не все объёмы отражены в журнале.");
-            }
-        }
+        ApplyMatchedRowsInTransaction(conn, tx, plan.ContractId, objectId, plan.PlanId,
+            areaMode, quantitySnapshot, additionalPreservedIds.Length > 0, cancellationToken);
 
         if (quantitySnapshot.Length == 0 && additionalPreservedIds.Length > 0)
             CaptureExistingPreserved(conn, tx, undo: false, additionalAreaTargets: true);
@@ -594,6 +512,103 @@ public static partial class SqlServerExcelExistingUpdate
         // Excel has its own persistent, dependency-checked quantity Undo.
         // Do not publish a generic full-document Undo receipt for this operation.
         return result;
+    }
+
+    internal const string MatchedChangesStagingSql = @"CREATE TABLE #excel_changes(
+                id BIGINT NOT NULL PRIMARY KEY, sy BIGINT NOT NULL, parent BIGINT NULL,
+                area_role INT NOT NULL, old_qty FLOAT NOT NULL, new_qty FLOAT NOT NULL,
+                old_name NVARCHAR(2000) NOT NULL, old_unit NVARCHAR(32) NOT NULL,
+                old_price FLOAT NOT NULL,
+                old_purchase_price FLOAT NULL, old_work_price FLOAT NULL,
+                old_note NVARCHAR(MAX) NOT NULL,
+                old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL, new_extra NVARCHAR(MAX) NOT NULL,
+                old_source_row INT NULL);";
+
+    // Caller has admitted the original composition, owns the active write
+    // transaction and has created MatchedChangesStagingSql (and the existing
+    // area preservation staging if requested). Keep the transaction open
+    // through the last journal and VerifyExistingPreserved before commit.
+    internal static void ApplyMatchedRowsInTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, long objectId, string planId, string areaMode,
+        ExcelExistingQuantityUndoRow[] quantitySnapshot, bool additionalAreaTargets,
+        CancellationToken cancellationToken)
+    {
+        if (quantitySnapshot.Length > 0)
+        {
+            var table = new DataTable();
+            foreach (var (name, type) in new (string, Type)[] {
+                ("id",typeof(long)), ("sy",typeof(long)), ("parent",typeof(long)),
+                ("area_role",typeof(int)), ("old_qty",typeof(double)), ("new_qty",typeof(double)),
+                ("old_name",typeof(string)), ("old_unit",typeof(string)),
+                ("old_price",typeof(double)),
+                ("old_purchase_price",typeof(double)), ("old_work_price",typeof(double)),
+                ("old_note",typeof(string)),
+                ("old_formula",typeof(string)), ("old_extra",typeof(string)), ("new_extra",typeof(string)),
+                ("old_source_row",typeof(int)) }) table.Columns.Add(name, type);
+            foreach (var old in quantitySnapshot)
+            {
+                table.Rows.Add(old.Id, old.SystemId, old.ParentId is long parent ? parent : DBNull.Value,
+                    AreaRole(areaMode, old), (double)old.BeforeQuantity, (double)old.AppliedQuantity,
+                    old.Name, old.Unit, (double)old.Price,
+                    old.PurchasePrice is decimal purchase ? (double)purchase : DBNull.Value,
+                    old.WorkPrice is decimal work ? (double)work : DBNull.Value,
+                    old.Note, old.Formulas, old.ExtraJson, old.AppliedExtraJson ?? old.ExtraJson,
+                    old.SourceRow is int sr ? sr : DBNull.Value);
+            }
+            BulkCopy(conn, tx, "#excel_changes", table);
+            cancellationToken.ThrowIfCancellationRequested();
+            using (var validate = new SqlCommand(
+                @"SELECT COUNT_BIG(*) FROM #excel_changes e
+                  LEFT JOIN dbo.positions p WITH (UPDLOCK,HOLDLOCK) ON p.id=e.id
+                  LEFT JOIN dbo.systems s WITH (HOLDLOCK) ON s.id=p.system_id
+                  WHERE p.id IS NULL OR s.contract_id<>@contract OR p.system_id<>e.sy
+                    OR ISNULL(p.parent_id,-1)<>ISNULL(e.parent,-1)
+                    OR p.qty<>e.old_qty OR p.price<>e.old_price
+                    OR EXISTS(SELECT p.purchase_price,p.work_price
+                              EXCEPT SELECT e.old_purchase_price,e.old_work_price)
+                    OR p.name<>e.old_name OR p.unit<>e.old_unit
+                    OR ISNULL(p.note,N'')<>e.old_note
+                    OR ISNULL(p.formulas,N'')<>e.old_formula
+                    OR " + ExistingMetadataDiffers("e.old_extra") + @"
+                    OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
+                    OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
+                        ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')
+                    OR (ISNULL(p.formulas,N'') NOT IN (N'',N'{}'))
+                    OR (e.area_role<>2 AND EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id))
+                    OR EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=e.id)
+                    OR EXISTS(SELECT 1 FROM dbo.shipment_lines sh WITH (HOLDLOCK) WHERE sh.position_id=e.id)
+                    OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id AND " + ProtectedProcurement + @")
+                    OR EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=e.id)
+                    OR EXISTS(SELECT 1 FROM dbo.positions st WITH (HOLDLOCK) WHERE st.stage_src=e.id)
+                    OR p.stage_src IS NOT NULL OR (e.area_role<>1 AND p.parent_id IS NOT NULL)
+                    OR p.out_of_kp=1 OR p.area_manual IS NOT NULL", conn, tx))
+            {
+                validate.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                validate.CommandTimeout = 180;
+                if (SqlInteger.RequireInt64(validate.ExecuteScalar()) != 0)
+                    throw new DBConcurrencyException("Позиция, формула или связь изменились. Импорт отменён целиком.");
+            }
+            CaptureExistingPreserved(conn, tx, undo: false, additionalAreaTargets: additionalAreaTargets);
+            using (var update = new SqlCommand(
+                @"UPDATE p SET qty=e.new_qty,extra_json=e.new_extra
+                  FROM dbo.positions p JOIN #excel_changes e ON e.id=p.id", conn, tx))
+            {
+                update.CommandTimeout = 180;
+                if (SqlDmlCount.Execute(update) != quantitySnapshot.Length)
+                    throw new DBConcurrencyException("Не все объёмы изменены.");
+            }
+            using (var log = new SqlCommand(
+                @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                  SELECT SYSDATETIME(),@user,N'position',e.id,N'excel_qty',
+                   CONCAT(N'Excel: ',CONVERT(NVARCHAR(40),e.old_qty),N' -> ',
+                     CONVERT(NVARCHAR(40),e.new_qty),N'; plan=',@plan),
+                   @contract,@obj FROM #excel_changes e", conn, tx))
+            {
+                CommonParams(log, contractId, objectId, planId);
+                if (SqlDmlCount.Execute(log) != quantitySnapshot.Length)
+                    throw new DBConcurrencyException("Не все объёмы отражены в журнале.");
+            }
+        }
     }
 
     // Caller owns admission, scope, area placement, receipt, commit and inverse.

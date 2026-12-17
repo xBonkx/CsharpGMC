@@ -188,6 +188,45 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void ExistingApplyReusesMatchedPositionCoreInItsOriginalTransaction()
+    {
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
+        var apply = sql.IndexOf("public static SqlServerDatabase.SaveResult Apply(", StringComparison.Ordinal);
+        var core = sql.IndexOf("internal static void ApplyMatchedRowsInTransaction(", StringComparison.Ordinal);
+        var insertCore = sql.IndexOf("internal static void InsertAdditionsInTransaction(", StringComparison.Ordinal);
+        Assert.True(apply >= 0 && core > apply && insertCore > core);
+
+        var writer = sql[apply..core];
+        var stage = writer.IndexOf("MatchedChangesStagingSql + InsertAdditionStagingSql + ExcelAuditStagingSql, conn, tx", StringComparison.Ordinal);
+        var composition = writer.IndexOf("plan.MatchesSourceComposition(", StringComparison.Ordinal);
+        var matched = writer.IndexOf("ApplyMatchedRowsInTransaction(conn, tx, plan.ContractId, objectId, plan.PlanId,", StringComparison.Ordinal);
+        var additions = writer.IndexOf("InsertAdditionsInTransaction(conn, tx", StringComparison.Ordinal);
+        var finalAudit = writer.IndexOf("N'excel_snapshot_v1',@details", StringComparison.Ordinal);
+        var verify = writer.IndexOf("VerifyExistingPreserved(conn, tx, verifyMatched: true, hasAreaMoves: hasAreaMoves)", StringComparison.Ordinal);
+        var commit = writer.IndexOf("try { tx.Commit(); }", StringComparison.Ordinal);
+        Assert.True(composition >= 0 && stage > composition && matched > stage && additions > matched &&
+            finalAudit > additions && verify > finalAudit && commit > verify);
+        Assert.Contains("if (quantitySnapshot.Length == 0 && additionalPreservedIds.Length > 0)", writer[matched..additions]);
+        Assert.DoesNotContain("UPDATE p SET qty=e.new_qty", writer);
+
+        var matchedRows = sql[core..insertCore];
+        Assert.Contains("if (quantitySnapshot.Length > 0)", matchedRows);
+        var bulk = matchedRows.IndexOf("BulkCopy(conn, tx, \"#excel_changes\", table);", StringComparison.Ordinal);
+        var cas = matchedRows.IndexOf("SqlInteger.RequireInt64(validate.ExecuteScalar()) != 0", StringComparison.Ordinal);
+        var preserve = matchedRows.IndexOf("CaptureExistingPreserved(conn, tx, undo: false", StringComparison.Ordinal);
+        var dml = matchedRows.IndexOf("UPDATE p SET qty=e.new_qty,extra_json=e.new_extra", StringComparison.Ordinal);
+        var audit = matchedRows.IndexOf("N'excel_qty'", StringComparison.Ordinal);
+        Assert.True(bulk >= 0 && cas > bulk && preserve > cas && dml > preserve && audit > dml);
+        Assert.Contains("CommonParams(log, contractId, objectId, planId);", matchedRows);
+        Assert.Contains("SqlDmlCount.Execute(update) != quantitySnapshot.Length", matchedRows);
+        Assert.Contains("SqlDmlCount.Execute(log) != quantitySnapshot.Length", matchedRows);
+        Assert.DoesNotContain("BeginTransaction", matchedRows);
+        Assert.DoesNotContain("BumpRevision", matchedRows);
+        Assert.DoesNotContain("Commit(", matchedRows);
+        Assert.DoesNotContain("VerifyExistingPreserved(", matchedRows);
+    }
+
+    [Fact]
     public void ExistingPositionsUpdateOnlyQuantityAndProcurementRemainsProtected()
     {
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));

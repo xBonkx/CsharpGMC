@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class LettersWindowLifecycleTests
@@ -86,6 +88,72 @@ public sealed class LettersWindowLifecycleTests
         Assert.DoesNotContain("RequireLegacyWriteAdmission", core);
         Assert.DoesNotContain("CommitPreservingArchive", core);
         Assert.DoesNotContain("tx.Commit(", core);
+    }
+
+    [Theory]
+    [InlineData("pre-commit", false)]
+    [InlineData("commit", true)]
+    [InlineData("transaction-dispose", true)]
+    [InlineData("connection-dispose", true)]
+    [InlineData("already-classified", true)]
+    [InlineData("success", false)]
+    public void ArchiveRestoreKeepsTheSameFilesWhenCommitOrCleanupIsUncertain(string point, bool uncertain)
+    {
+        var failure = new IOException(point);
+        var classified = new LetterCommitUncertainException("existing commit classification", failure);
+        var order = new List<string>();
+        var attempts = 0;
+        var error = Record.Exception(() => SqlServerLettersBackup.RunRestoreWithCommitBoundary(markCommitStarted =>
+        {
+            attempts++;
+            using var connection = new RestoreResource(() =>
+            {
+                order.Add("connection");
+                if (point == "connection-dispose") throw failure;
+            });
+            using var transaction = new RestoreResource(() =>
+            {
+                order.Add("transaction");
+                if (point == "transaction-dispose") throw failure;
+            });
+            if (point == "pre-commit") throw failure;
+            markCommitStarted();
+            order.Add("commit");
+            if (point == "commit") throw failure;
+            if (point == "already-classified") throw classified;
+        }));
+        Assert.Equal(1, attempts);
+        Assert.Equal(point == "pre-commit" ? ["transaction", "connection"] :
+            new[] { "commit", "transaction", "connection" }, order);
+        if (point == "success") Assert.Null(error);
+        else if (point == "already-classified") Assert.Same(classified, error);
+        else if (uncertain) Assert.Same(failure, Assert.IsType<LetterCommitUncertainException>(error).InnerException);
+        else Assert.Same(failure, error);
+    }
+
+    private sealed class RestoreResource(Action dispose) : IDisposable
+    {
+        public void Dispose() => dispose();
+    }
+
+    [Fact]
+    public void RestoreBoundaryIncludesProviderDisposalAndProtectsPublishedPath()
+    {
+        var sql = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLettersBackup.cs"));
+        AssertBefore(sql, "public static void Restore(", "RunRestoreWithCommitBoundary(markCommitStarted =>", "using var conn");
+        AssertBefore(sql, "public static void Restore(", "RestoreCore(conn, tx, letters, history, releases);", "markCommitStarted();");
+        AssertBefore(sql, "public static void Restore(", "markCommitStarted();", "CommitPreservingArchive(tx);");
+
+        var archive = Source("LettersArchive.cs");
+        AssertBefore(archive, "public static LettersArchive RestoreBackup(", "Directory.Move(staging, destination);",
+            "SqlServerLettersBackup.Restore(connectionString, docs, history, releases);");
+        AssertBefore(archive, "public static LettersArchive RestoreBackup(", "catch (LetterCommitUncertainException ex)",
+            "if (published && Directory.Exists(destination))");
+        var unknown = archive.IndexOf("catch (LetterCommitUncertainException ex)",
+            archive.IndexOf("public static LettersArchive RestoreBackup(", StringComparison.Ordinal), StringComparison.Ordinal);
+        var unknownHandler = archive[unknown..archive.IndexOf("catch (Exception ex) when (restoredSql)", unknown, StringComparison.Ordinal)];
+        Assert.Contains("throw new LetterCommitUncertainException", unknownHandler);
+        Assert.DoesNotContain("DeleteProfileTree", unknownHandler);
     }
 
     [Fact]

@@ -85,13 +85,30 @@ public static class SqlServerLettersBackup
         // Constructor performs the pilot-only, idempotent migration first.
         _ = new SqlServerLetters(connectionString);
         ValidateRestoreInputs(letters, releases);
-        using var conn = SqlServerDatabase.Open(connectionString);
-        if (!conn.Database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Восстановление допустимо только в GmcSmetaPilot_*.");
-        using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
-        SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
-        RestoreCore(conn, tx, letters, history, releases);
-        SqlServerLetters.CommitPreservingArchive(tx);
+        RunRestoreWithCommitBoundary(markCommitStarted =>
+        {
+            using var conn = SqlServerDatabase.Open(connectionString);
+            if (!conn.Database.StartsWith("GmcSmetaPilot_", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Восстановление допустимо только в GmcSmetaPilot_*.");
+            using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
+            SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx);
+            RestoreCore(conn, tx, letters, history, releases);
+            markCommitStarted();
+            SqlServerLetters.CommitPreservingArchive(tx);
+        });
+    }
+
+    internal static void RunRestoreWithCommitBoundary(Action<Action> restore)
+    {
+        var commitStarted = false;
+        try { restore(() => commitStarted = true); }
+        catch (Exception ex) when (commitStarted && ex is not LetterCommitUncertainException)
+        {
+            // Provider disposal can fail after COMMIT. The archive owner must
+            // keep the already published files until SQL and files are reconciled.
+            throw new LetterCommitUncertainException(
+                "Исход восстановления архива неизвестен. Не повторяйте запись до сверки SQL и файлов.", ex);
+        }
     }
 
     internal static void ValidateRestoreInputs(IReadOnlyList<LetterDocument> letters,

@@ -18,61 +18,47 @@ internal static class SqlProcurementFieldBatch
         SqlProcurementField field)
     {
         var storage = SqlProcurementFieldPolicy.Storage(field);
-        var columnName = SqlProcurementFieldPolicy.Column(field);
-        var companion = SqlProcurementFieldPolicy.CompanionColumn(field);
         var companionSize = SqlProcurementFieldPolicy.CompanionSize(field);
         var shape = "(id bigint PRIMARY KEY,position_id bigint NOT NULL,b " + storage.SqlType +
             ",a " + storage.SqlType + ",bs nvarchar(16),as_ nvarchar(16),changed bit NOT NULL,details nvarchar(max))";
-        var bulk = originals.Count >= BulkThreshold;
-        using var table = bulk ? CreateTable(storage.Type, storage.Size, companionSize) : null;
-        if (table is not null) table.MinimumCapacity = originals.Count;
-        var sql = new StringBuilder();
-        if (!bulk)
-            sql.Append("DECLARE @requested TABLE").Append(shape)
-                .Append("; INSERT @requested(id,position_id,b,a,bs,as_,changed,details) VALUES ");
         var changedCount = 0;
-        for (var i = 0; i < originals.Count; i++)
+        using var table = originals.Count >= BulkThreshold ? CreateBulkInput(intent, originals, field, out changedCount) : null;
+        if (table is null)
         {
-            var o = originals[i];
-            var (change, stageChange) = SqlProcurementFieldCommand.Changes(intent, o, i);
-            var changed = !change.Expected.Equals(change.Desired) ||
-                stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired);
-            var details = changed ? $"{columnName}: {change.Desired.Value}" +
-                (stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired)
-                    ? $"; {companion} → {stageChange.Desired.Value}" : "") : null;
-            if (changed) changedCount++;
-            if (table is not null)
+            var columnName = SqlProcurementFieldPolicy.Column(field);
+            var companion = SqlProcurementFieldPolicy.CompanionColumn(field);
+            var sql = new StringBuilder("DECLARE @requested TABLE").Append(shape)
+                .Append("; INSERT @requested(id,position_id,b,a,bs,as_,changed,details) VALUES ");
+            for (var i = 0; i < originals.Count; i++)
             {
-                table.Rows.Add(o.ProcurementId, o.PositionId,
-                    change.Expected.Value ?? DBNull.Value, change.Desired.Value ?? DBNull.Value,
-                    stageChange?.Expected.Value ?? DBNull.Value, stageChange?.Desired.Value ?? DBNull.Value,
-                    changed, (object?)details ?? DBNull.Value);
-                continue;
-            }
+                var o = originals[i];
+                var (change, stageChange, details) = DescribeRow(intent, o, i, columnName, companion);
+                if (details is not null) changedCount++;
 
-            var suffix = i.ToString(CultureInfo.InvariantCulture);
-            if (i != 0) sql.Append(',');
-            sql.Append("(@id").Append(suffix).Append(",@position").Append(suffix).Append(",@b").Append(suffix)
-                .Append(",@a").Append(suffix);
-            cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = o.ProcurementId;
-            cmd.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = o.PositionId;
-            cmd.Parameters.Add("@b" + suffix, storage.Type, storage.Size).Value = change.Expected.Value ?? DBNull.Value;
-            cmd.Parameters.Add("@a" + suffix, storage.Type, storage.Size).Value = change.Desired.Value ?? DBNull.Value;
-            if (stageChange is not null)
-            {
-                sql.Append(",@bs").Append(suffix).Append(",@as").Append(suffix);
-                cmd.Parameters.Add("@bs" + suffix, SqlDbType.NVarChar, companionSize).Value = stageChange.Expected.Value ?? DBNull.Value;
-                cmd.Parameters.Add("@as" + suffix, SqlDbType.NVarChar, companionSize).Value = stageChange.Desired.Value ?? DBNull.Value;
+                var suffix = i.ToString(CultureInfo.InvariantCulture);
+                if (i != 0) sql.Append(',');
+                sql.Append("(@id").Append(suffix).Append(",@position").Append(suffix).Append(",@b").Append(suffix)
+                    .Append(",@a").Append(suffix);
+                cmd.Parameters.Add("@id" + suffix, SqlDbType.BigInt).Value = o.ProcurementId;
+                cmd.Parameters.Add("@position" + suffix, SqlDbType.BigInt).Value = o.PositionId;
+                cmd.Parameters.Add("@b" + suffix, storage.Type, storage.Size).Value = change.Expected.Value ?? DBNull.Value;
+                cmd.Parameters.Add("@a" + suffix, storage.Type, storage.Size).Value = change.Desired.Value ?? DBNull.Value;
+                if (stageChange is not null)
+                {
+                    sql.Append(",@bs").Append(suffix).Append(",@as").Append(suffix);
+                    cmd.Parameters.Add("@bs" + suffix, SqlDbType.NVarChar, companionSize).Value = stageChange.Expected.Value ?? DBNull.Value;
+                    cmd.Parameters.Add("@as" + suffix, SqlDbType.NVarChar, companionSize).Value = stageChange.Desired.Value ?? DBNull.Value;
+                }
+                else sql.Append(",NULL,NULL");
+                if (details is not null)
+                {
+                    sql.Append(",1,@details").Append(suffix).Append(')');
+                    cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value = details;
+                }
+                else sql.Append(",0,NULL)");
             }
-            else sql.Append(",NULL,NULL");
-            if (changed)
-            {
-                sql.Append(",1,@details").Append(suffix).Append(')');
-                cmd.Parameters.Add("@details" + suffix, SqlDbType.NVarChar, -1).Value = details!;
-            }
-            else sql.Append(",0,NULL)");
+            return (sql.AppendLine(";").ToString(), changedCount, false);
         }
-        if (table is null) return (sql.AppendLine(";").ToString(), changedCount, false);
 
         var conn = cmd.Connection ?? throw new InvalidOperationException("Staging requires the active connection.");
         var tx = cmd.Transaction ?? throw new InvalidOperationException("Staging requires the active transaction.");
@@ -90,6 +76,53 @@ internal static class SqlProcurementFieldBatch
         cmd.Parameters.Add("@staged_count", SqlDbType.Int).Value = originals.Count;
         return ("IF (SELECT COUNT(*) FROM " + TableName +
             ")<>@staged_count THROW 51007,'Procurement staging incomplete',1; ", changedCount, true);
+    }
+
+    // Build the exact typed relation consumed by the existing caller-owned bulk
+    // copy. Producing the input is not admission to the transaction or executor.
+    internal static DataTable CreateBulkInput(SqlWriteIntent intent, IReadOnlyList<SqlProcurementFieldOriginal> originals,
+        SqlProcurementField field, out int changedCount)
+    {
+        if (originals.Count is < BulkThreshold or > SqlProcurementFieldCommand.MaxOwnedPositions)
+            throw new ArgumentException("Exact bounded procurement bulk input required.", nameof(originals));
+        var storage = SqlProcurementFieldPolicy.Storage(field);
+        var columnName = SqlProcurementFieldPolicy.Column(field);
+        var companion = SqlProcurementFieldPolicy.CompanionColumn(field);
+        var table = CreateTable(storage.Type, storage.Size, SqlProcurementFieldPolicy.CompanionSize(field));
+        try
+        {
+            table.MinimumCapacity = originals.Count;
+            changedCount = 0;
+            for (var i = 0; i < originals.Count; i++)
+            {
+                var o = originals[i];
+                var (change, stageChange, details) = DescribeRow(intent, o, i, columnName, companion);
+                var changed = details is not null;
+                if (changed) changedCount++;
+                table.Rows.Add(o.ProcurementId, o.PositionId,
+                    change.Expected.Value ?? DBNull.Value, change.Desired.Value ?? DBNull.Value,
+                    stageChange?.Expected.Value ?? DBNull.Value, stageChange?.Desired.Value ?? DBNull.Value,
+                    changed, (object?)details ?? DBNull.Value);
+            }
+            return table;
+        }
+        catch
+        {
+            table.Dispose();
+            throw;
+        }
+    }
+
+    private static (SqlWriteChange Value, SqlWriteChange? Companion, string? Details) DescribeRow(
+        SqlWriteIntent intent, SqlProcurementFieldOriginal original, int index, string columnName, string? companion)
+    {
+        var (change, stageChange) = SqlProcurementFieldCommand.Changes(intent, original, index);
+        var changed = !change.Expected.Equals(change.Desired) ||
+            stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired);
+        var details = changed ? $"{columnName}: {change.Desired.Value}" +
+            (stageChange is not null && !stageChange.Expected.Equals(stageChange.Desired)
+                ? $"; {companion} → {stageChange.Desired.Value}" : "") : null;
+        return (change, stageChange, details);
     }
 
     internal static DataTable CreateTable(SqlDbType type, int size, int companionSize)
