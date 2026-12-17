@@ -63,7 +63,7 @@ public sealed class NameWrapPreference : INotifyPropertyChanged
         }
     }
 
-    internal static void AddMenuItem(ContextMenu menu)
+    internal static void AddMenuItem(ContextMenu menu, Func<bool> isCurrent)
     {
         menu.Items.Add(new Separator());
         menu.Items.Add(new MenuItem { Header = "Длинные названия", IsEnabled = false });
@@ -73,7 +73,10 @@ public sealed class NameWrapPreference : INotifyPropertyChanged
             IsCheckable = true,
             IsChecked = Current.IsEnabled
         };
-        item.Click += (_, _) => Current.SetEnabled(item.IsChecked);
+        item.Click += (_, _) =>
+        {
+            if (isCurrent()) Current.SetEnabled(item.IsChecked);
+        };
         menu.Items.Add(item);
     }
 }

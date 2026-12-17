@@ -42,7 +42,7 @@ public sealed class SharedGridSortMenuSourceTests
         Assert.Contains("AddChoices(menu, choices, current, Select)", menu);
         Assert.Contains("AddChoices(menu, choices, current, key =>", menu);
         Assert.Contains("if (CanInvoke(owner, isCurrent)) action();", menu);
-        Assert.Contains("NameWrapPreference.AddMenuItem(menu)", menu);
+        Assert.Contains("NameWrapPreference.AddMenuItem(menu, ", menu);
     }
 
     [Fact]

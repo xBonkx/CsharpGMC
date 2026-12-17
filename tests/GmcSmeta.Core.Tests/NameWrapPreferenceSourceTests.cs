@@ -30,7 +30,17 @@ public sealed class NameWrapPreferenceSourceTests
             body.Contains("MaterialsSetNestedExpanded"));
         var shared = AppResourceSource.ReadSource("GridSortMenu.cs");
         Assert.Contains("if (nameWrap || collapse is not null || expand is not null)", shared);
-        Assert.Contains("NameWrapPreference.AddMenuItem(menu);", shared);
+        Assert.Contains("NameWrapPreference.AddMenuItem(menu, ", shared);
+    }
+
+    [Fact]
+    public void DelayedGroupingWrapToggleUsesTheSameLiveOwnerAsGrouping()
+    {
+        var menu = AppResourceSource.ReadSource("GridSortMenu.cs");
+        Assert.Contains("NameWrapPreference.AddMenuItem(menu, () => CanInvoke(owner, isCurrent));", menu);
+        var preference = AppResourceSource.ReadSource("NameWrapPreference.cs");
+        var builder = preference[preference.IndexOf("internal static void AddMenuItem", StringComparison.Ordinal)..];
+        Assert.Contains("if (isCurrent()) Current.SetEnabled(item.IsChecked);", builder);
     }
 
     [Theory]

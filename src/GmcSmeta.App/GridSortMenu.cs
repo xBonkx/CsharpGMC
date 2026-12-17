@@ -68,7 +68,7 @@ internal static class GridSortMenu
                 AddCommand("Развернуть всё", "Indent", expand);
         }
         if (nameWrap || collapse is not null || expand is not null)
-            NameWrapPreference.AddMenuItem(menu);
+            NameWrapPreference.AddMenuItem(menu, () => CanInvoke(owner, isCurrent));
         menu.IsOpen = true;
     }
 
