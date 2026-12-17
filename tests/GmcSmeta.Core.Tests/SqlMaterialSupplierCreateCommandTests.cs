@@ -82,6 +82,41 @@ public sealed class SqlMaterialSupplierCreateCommandTests
     }
 
     [Fact]
+    public void FirstTypedBatchUsesOneNativeSupplierAndAnExactInverseWithoutChangingKnownIdPayloads()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        SqlMaterialSupplierAbsence Target(long position) => new(1, position, epoch, 3, 4,
+            null, "Клапан", "шт", false, null, null) { OrdinaryRootForm = "kp" };
+        var roots = new[] { Target(11), Target(20) };
+        var batch = SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, roots, "  ёлка  ", operation, session);
+        var native = new SqlServerSuppliers.Identity(244, "Ёлка 🔧 ");
+        SqlMaterialSupplierCreateCommand.CreatedProof[] rows =
+            [new(244, new DateTime(92), "a", native), new(17, new DateTime(100), "b", native)];
+        Assert.All(batch.Intent.Changes, c => Assert.Equal("ёлка", c.Desired.Value));
+        var payload = batch.EncodeBatchProof(rows);
+        Assert.Equal(rows, batch.DecodeBatchProof(payload, new(batch.Intent)));
+        var known = SqlMaterialSupplierCreateCommand.CreateBatch(nonce, roots, new(244, native.Name, epoch), operation, session);
+        var knownBytes = known.EncodeBatchProof(rows);
+        Assert.Equal(SqlWriteGeneratedIds.PayloadBytes(2) + 2 * (8 + 4 + 128), knownBytes.Length);
+        Assert.Equal(knownBytes.Length + 8 + 4 + 510, payload.Length);
+        Assert.Throws<InvalidDataException>(() => batch.EncodeBatchProof([rows[0], rows[1] with { Supplier = new(245, native.Name) }]));
+        Assert.Throws<InvalidDataException>(() => batch.DecodeBatchProof(knownBytes, new(batch.Intent)));
+        payload[^1] = 1;
+        Assert.Throws<InvalidDataException>(() => batch.DecodeBatchProof(payload, new(batch.Intent)));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce,
+            [roots[0], roots[1] with { ProtocolEpoch = Guid.NewGuid() }], "ёлка", operation, session));
+        var receipt = new SqlWriteReceipt(batch.Intent, batch.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var inverse = batch.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.All(inverse.Intent.Changes, c => Assert.Null(c.Desired.Value));
+        Assert.Equal(rows, inverse.DecodeBatchProof(batch.EncodeBatchProof(rows), new(batch.Intent)));
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatchByName(", Source("GmcSmeta.App", "EstimateView.Materials.Supplier.cs"));
+    }
+
+    [Fact]
     public void BatchProofPreservesPositionOrderedIdsTouchesAndExactInverse()
     {
         const string nonce = "abcdef0123456789abcdef0123456789";

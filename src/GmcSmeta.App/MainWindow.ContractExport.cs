@@ -104,17 +104,28 @@ public partial class MainWindow
 
     // Check the actual rendered report snapshot after the worker finishes,
     // not the shell cursor observed before the file dialog.
-    internal static async Task RequireOwnedKpExportCurrentAsync(string connectionString, string nonce,
-        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds, CancellationToken token)
+    private static Task<SqlWriteFeedCursor> RequireOwnedKpExportCurrentAsync(string connectionString, string nonce,
+        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds,
+        Func<SqlConnection, SqlTransaction, CancellationToken, bool> matches, CancellationToken token)
     {
         if (cursor is not { IsPartial: false } || kinds is null)
             throw new SqlWriteDependencyException("Нет полного снимка экспорта КП.");
-        var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
-            SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                probeCursor: cursor, probeKinds: kinds), token).ConfigureAwait(false);
-        if (!checkpoint.Unchanged || checkpoint.HistoryLost)
-            throw new SqlWriteDependencyException("Данные сметы изменились. Обновите документ и повторите экспорт.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, cursor, out var minimum, token: ct);
+            if (!SqlFeedSnapshot.IsSchema32ReadAdmitted(conn, tx, ct))
+                throw new SqlWriteDependencyException("Снимок экспорта КП больше недоступен. Повторите экспорт.");
+            var enabled = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
+            return SqlKpExportProjection.Confirm(cursor, kinds, page, minimum, enabled, () => matches(conn, tx, ct));
+        }, token);
     }
+
+    private static bool SameKpPrintProjection(KpSnapshot expected, KpSnapshot fresh) =>
+        expected.Header == fresh.Header && expected.SmrPercent == fresh.SmrPercent &&
+        expected.ManualNumbering == fresh.ManualNumbering &&
+        SqlKpExportProjection.SameEstimate(expected.Estimate, fresh.Estimate) &&
+        SqlKpExportProjection.SameAmounts(expected.SystemSmr, fresh.SystemSmr) &&
+        SqlKpExportProjection.SameRequisites(expected.Requisites, fresh.Requisites);
 
     /// <summary>Экспорт КП из редактора сметы (btn_export: «Сохранить в Excel / PDF»).</summary>
     internal void ExportKpDocument(DocRow doc, bool internalPrices = false,
@@ -140,10 +151,15 @@ public partial class MainWindow
         var displayed = route.Cursor;
         var mode = CurrentMode;
         var page = PageHost.Content;
-        SqlWriteFeedCursor? renderedCursor = null;
-        IReadOnlySet<string>? renderedKinds = null;
-        Task RequireFresh(CancellationToken token) =>
-            RequireOwnedKpExportCurrentAsync(connectionString, nonce!, renderedCursor, renderedKinds, token);
+        KpSnapshot? rendered = null;
+        SqlWriteFeedCursor? validatedCursor = null;
+        async Task RequireFresh(CancellationToken token)
+        {
+            var expected = rendered ?? throw new SqlWriteDependencyException("Экспорт КП не сформирован.");
+            validatedCursor = await RequireOwnedKpExportCurrentAsync(connectionString, nonce!,
+                expected.Cursor, expected.ReadKinds, (conn, tx, ct) =>
+                    SameKpPrintProjection(expected, ReadKpPrintProjection(conn, expected.Header.Id, tx, ct)), token);
+        }
         bool IsCurrent()
         {
             if (!DocumentFileRouteCurrent(route) || mode != CurrentMode ||
@@ -151,8 +167,10 @@ public partial class MainWindow
                 !DocumentLocallyCurrent(doc) || editorOwnerCurrent?.Invoke() == false) return false;
             if (nonce is null) return true;
             var live = ScopedShellCursor;
-            if (renderedCursor is not null)
-                return renderedCursor.IsCompletedContinuationOf(live);
+            if (validatedCursor is not null) return validatedCursor.IsCompletedContinuationOf(live);
+            if (rendered?.Cursor is { } renderedCursor)
+                return live is not null && (renderedCursor.IsCompletedContinuationOf(live) ||
+                    live.IsCompletedContinuationOf(renderedCursor));
             if (live?.IsCompletedContinuationOf(displayed) != true) return false;
             displayed = live;
             return true;
@@ -178,8 +196,7 @@ public partial class MainWindow
                 await ContractDocumentSave.PdfAsync(this, fileName, () =>
                 {
                     var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed);
-                    renderedCursor = snapshot.Cursor;
-                    renderedKinds = snapshot.ReadKinds;
+                    rendered = snapshot;
                     var effectivePositional = positional ||
                         (!internalPrices && snapshot.Estimate.SmrMode == "pos");
                     if (positional && snapshot.Estimate.SmrMode != "pos")
@@ -195,8 +212,7 @@ public partial class MainWindow
                 await ContractDocumentSave.XlsxAsync(this, fileName, () =>
                 {
                     var snapshot = LoadKpPrintData(connectionString, doc, expectedRevision, nonce, displayed);
-                    renderedCursor = snapshot.Cursor;
-                    renderedKinds = snapshot.ReadKinds;
+                    rendered = snapshot;
                     var effectivePositional = positional ||
                         (!internalPrices && snapshot.Estimate.SmrMode == "pos");
                     if (positional && snapshot.Estimate.SmrMode != "pos")

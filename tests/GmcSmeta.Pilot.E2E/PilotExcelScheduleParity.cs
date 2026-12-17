@@ -88,6 +88,7 @@ internal static class PilotExcelScheduleParity
         PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id AND p.price=123 AND p.purchase_price=45", ("@id", pricedSaved.ContractIds.Single())) == 1,
             "Explicit Excel prices were altered");
         CheckCrossSheetArea(conn, pricedSaved.ObjectId);
+        CheckExplicitAnnexSeam(conn, pricedSaved.ObjectId, company);
         CheckMappedBatch(p, conn, pricedSaved.ContractIds.Single());
         CheckRecreatedEmptySection(p, conn, pricedSaved.ContractIds.Single());
         var count = PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts");
@@ -209,6 +210,44 @@ internal static class PilotExcelScheduleParity
             PilotRunner.Check(PilotRunner.Long(conn, "SELECT COUNT_BIG(*) FROM dbo.contracts WHERE object_id=@id AND source_file=@f",
                 ("@id", objectId), ("@f", file)) == 0, "Cross-sheet fixture leaked documents");
         }
+    }
+
+    // Existing disposable Pilot database, shared transaction seam only. The
+    // owned adapter and its fixture-only agreement indexes are not simulated.
+    private static void CheckExplicitAnnexSeam(SqlConnection conn, long objectId, long company)
+    {
+        using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        try
+        {
+            using var card = new SqlCommand("""
+                INSERT dbo.agreements(object_id,number,agreement_date,company_id,subject)
+                OUTPUT inserted.id VALUES(@owner,N'QA-ANNEX','2026-03-01',@company,N'Предмет ');
+                """, conn, tx);
+            card.Parameters.Add("@owner", System.Data.SqlDbType.BigInt).Value = objectId;
+            card.Parameters.Add("@company", System.Data.SqlDbType.BigInt).Value = company;
+            var agreement = SqlInteger.RequireInt64(card.ExecuteScalar());
+            var block = new ExcelImportBlock { Sheet = "Приложение" };
+            var system = new ExcelImportSection { Name = "QA раздел" };
+            system.Positions.Add(new ExcelImportPosition { Name = "QA приложение", Unit = "шт", Quantity = 2m, Price = 3m });
+            block.Sections.Add(system);
+            ExcelImportChoice[] choices = [new(block, "main", "QA-ANNEX", "01.03.2026", "QA приложение")
+                { AgreementId = agreement, CompanyId = company }];
+            const string file = "qa-explicit-existing-annex.xlsx";
+            SqlServerExcelImport.ValidateInput(objectId, "", file, choices, default);
+            var result = SqlServerExcelImport.ApplyInTransaction(conn, tx, objectId, "", file, choices, default);
+            SqlServerExcelPositionBatch.Verify(conn, tx, default, completeContracts: true);
+            SqlServerExcelImport.VerifyApplied(conn, tx, result, default);
+            using var check = new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.contracts c JOIN dbo.agreements a ON a.id=c.agreement_id
+                WHERE c.id=@doc AND a.id=@agreement AND c.company_id=@company AND c.kind=N'main'
+                  AND c.object_id=a.object_id AND DATALENGTH(a.subject)=DATALENGTH(N'Предмет ');
+                """, conn, tx);
+            check.Parameters.Add("@doc", System.Data.SqlDbType.BigInt).Value = result.ContractIds.Single();
+            check.Parameters.Add("@agreement", System.Data.SqlDbType.BigInt).Value = agreement;
+            check.Parameters.Add("@company", System.Data.SqlDbType.BigInt).Value = company;
+            PilotRunner.Check(SqlInteger.RequireInt64(check.ExecuteScalar()) == 1, "Explicit existing card was not preserved.");
+        }
+        finally { tx.Rollback(); }
     }
 
     private static void CheckRecreatedEmptySection(PilotRunner p, SqlConnection conn, long contract)

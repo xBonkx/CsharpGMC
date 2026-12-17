@@ -3,6 +3,7 @@ using ClosedXML.Excel;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
 
@@ -262,10 +263,30 @@ public partial class MainWindow
             if (route.Nonce is { } nonce)
             {
                 var displayed = route.Cursor;
+                (DocRow Header, EstimateDocument Estimate)? rendered = null;
                 SqlWriteFeedCursor? renderedCursor = null;
+                SqlWriteFeedCursor? validatedCursor = null;
                 IReadOnlySet<string>? renderedKinds = null;
-                Task RequireFresh(System.Threading.CancellationToken token) =>
-                    RequireOwnedKpExportCurrentAsync(connection, nonce, renderedCursor, renderedKinds, token);
+                (DocRow Header, EstimateDocument Estimate) ReadProjection(SqlConnection conn, SqlTransaction tx,
+                    System.Threading.CancellationToken token)
+                {
+                    var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx);
+                    if (metadata is null || !Equals(DocumentMetadata(doc), DocumentMetadata(metadata)))
+                        throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
+                    return (metadata, EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)
+                        .GetAwaiter().GetResult());
+                }
+                async Task RequireFresh(System.Threading.CancellationToken token)
+                {
+                    var expected = rendered ?? throw new SqlWriteDependencyException("Экспорт сметы не сформирован.");
+                    validatedCursor = await RequireOwnedKpExportCurrentAsync(connection, nonce, renderedCursor,
+                        renderedKinds, (conn, tx, ct) =>
+                        {
+                            var fresh = ReadProjection(conn, tx, ct);
+                            return expected.Header == fresh.Header &&
+                                SqlKpExportProjection.SameEstimate(expected.Estimate, fresh.Estimate);
+                        }, token);
+                }
                 var page = PageHost.Content;
                 var mode = CurrentMode;
                 bool IsCurrent()
@@ -274,8 +295,10 @@ public partial class MainWindow
                         mode != CurrentMode || !CanStartDocumentMutation(doc) || !DocumentLocallyCurrent(doc))
                         return false;
                     var live = ScopedShellCursor;
+                    if (validatedCursor is not null) return validatedCursor.IsCompletedContinuationOf(live);
                     if (renderedCursor is not null)
-                        return renderedCursor.IsCompletedContinuationOf(live);
+                        return live is not null && (renderedCursor.IsCompletedContinuationOf(live) ||
+                            live.IsCompletedContinuationOf(renderedCursor));
                     if (live?.IsCompletedContinuationOf(displayed) != true) return false;
                     displayed = live;
                     return true;
@@ -286,21 +309,17 @@ public partial class MainWindow
                     var snapshot = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, token) =>
                     {
                         var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
-                        var metadata = Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx);
-                        if (metadata is null || !Equals(DocumentMetadata(doc), DocumentMetadata(metadata)))
-                            throw new InvalidOperationException("Документ изменился. Обновите список перед экспортом.");
-                        var estimate = EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)
-                            .GetAwaiter().GetResult();
-                        return (Estimate: estimate, Cursor: cursor,
+                        return (Projection: ReadProjection(conn, tx, token), Cursor: cursor,
                             ReadKinds: SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token));
                     }, System.Threading.CancellationToken.None);
+                    rendered = snapshot.Projection;
                     renderedCursor = snapshot.Cursor;
                     renderedKinds = snapshot.ReadKinds;
                     var workbook = new XLWorkbook();
                     try
                     {
                         var sheet = workbook.Worksheets.Add("Лист1");
-                        FillEstimateExport(sheet, snapshot.Estimate);
+                        FillEstimateExport(sheet, snapshot.Projection.Estimate);
                         sheet.Columns().AdjustToContents(1, Math.Min(sheet.LastRowUsed()?.RowNumber() ?? 1, 200));
                         return workbook;
                     }

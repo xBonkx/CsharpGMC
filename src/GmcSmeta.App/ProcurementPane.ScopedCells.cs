@@ -154,6 +154,8 @@ public partial class ProcurementPane
             SqlProcurementFieldCommand command;
             if (original.Field == SqlProcurementField.Supplier)
             {
+                if (basis.Suppliers is null && input.Trim().Length != 0)
+                    throw new InvalidOperationException("Ввод не отправлен. Скопируйте имя, отмените ввод (Esc) и выберите запись кнопкой «Поставщик…».");
                 if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, input, out var choice))
                     throw new InvalidOperationException("Выберите однозначное существующее имя поставщика. Создание новых записей не допускается.");
                 command = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(_scopedBuyNonce!, [original],
@@ -384,27 +386,50 @@ public partial class ProcurementPane
 
     private void AssignScopedBuySupplier(ProcurementPreviewRow[]? selection = null)
     {
-        if (_scopedBuySnapshot is not { } basis) return;
+        if (_scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis) return;
         var selected = selection ?? GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();
         if (!TryGetScopedSupplierSelection(selected, out var originals)) return;
         var initial = originals.Select(o => o.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
-        var dialog = new PromptDialog("Поставщик для выделенных", "Существующий поставщик (пусто — очистить):",
-            initial.Length == 1 ? initial[0] : "") { Owner = Window.GetWindow(this) };
-        dialog.EnableSupplierCompletion(ScopedSupplierNames(basis));
-        if (dialog.ShowDialog() != true) return;
-        if (!ReferenceEquals(basis, _scopedBuySnapshot) || attachment != _attachmentGeneration ||
-            generation != _reloadGeneration || selectionVersion != _scopedBuySelectionVersion ||
-            !TryGetScopedSupplierSelection(selected, out var current) ||
-            !originals.SequenceEqual(current))
-        { SetStatus("Выбор или данные изменились. Повторите назначение поставщика."); return; }
+        var visit = _controlExportVisibilityGeneration;
+        var owner = Window.GetWindow(this);
+        var observed = _scopedBuyHistoryCursor;
+        bool Current()
+        {
+            if (owner is not { IsLoaded: true } || !ReferenceEquals(owner, Window.GetWindow(this)) ||
+                !ReferenceEquals(basis, _scopedBuySnapshot) || attachment != _attachmentGeneration ||
+                generation != _reloadGeneration || visit != _controlExportVisibilityGeneration ||
+                selectionVersion != _scopedBuySelectionVersion || !ReferenceEquals(observed, _scopedBuyHistoryCursor) ||
+                !TryGetScopedSupplierSelection(selected, out var current) || !originals.SequenceEqual(current)) return false;
+            return true;
+        }
+        if (!Current() || observed is not { IsPartial: false } || !observed.IsCompletedContinuationOf(basis.Cursor)) return;
         try
         {
-            if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, dialog.Value, out var choice))
-                throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
-            var command = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(_scopedBuyNonce!, originals,
+            SqlSupplierChoice? choice;
+            var initialName = initial.Length == 1 ? initial[0] : "";
+            if (basis.Suppliers is null)
+            {
+                var picker = new ProcurementSupplierPickerDialog(initialName,
+                    (search, after, token) => SqlSupplierChoice.ReadDirectoryPageOwnedSchema32Async(
+                        _connectionString, nonce, observed, search, after, token), Current) { Owner = owner };
+                if (picker.ShowDialog() != true) return;
+                choice = picker.Choice;
+            }
+            else
+            {
+                var dialog = new PromptDialog("Поставщик для выделенных", "Существующий поставщик (пусто — очистить):",
+                    initialName) { Owner = owner };
+                dialog.EnableSupplierCompletion(ScopedSupplierNames(basis));
+                if (dialog.ShowDialog() != true) return;
+                if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, dialog.Value, out choice))
+                    throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
+            }
+            if (!Current())
+            { SetStatus("Выбор или данные изменились. Повторите назначение поставщика."); return; }
+            var command = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce, originals,
                 Guid.NewGuid(), _scopedBuySession, choice, Guid.NewGuid());
             if (!SubmitScopedBuyCommand(command, basis, reviewedEdit: true)) SetStatus("Контекст закупок изменился.");
         }

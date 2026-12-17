@@ -8,20 +8,24 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-// New ordinary draft into an existing object; the object is the native owner,
+// New document in an existing object; the object is the native owner,
 // not the generated contract ID and not a lock for the whole database.
-internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
+internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_excel_create";
     private sealed class OwnerUnavailableException() : InvalidOperationException("Объект импорта удалён или архивирован.");
     internal sealed record PublishedResult(int Count, bool Superseded);
     internal sealed record Member(long Id, long? Order, string? File, string? Sheet);
     internal sealed record Basis(long ObjectId, string Name, string ObjectNative,
-        long? CompanyId, string? VatNative, IReadOnlyList<Member> Members, SqlWriteFeedCursor Cursor);
+        long? CompanyId, string? VatNative, IReadOnlyList<Member> Members, SqlWriteFeedCursor Cursor)
+    {
+        internal IReadOnlyList<LegalChoice> Legal { get; init; } = [];
+    }
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     private readonly Basis original;
+    private readonly LegalChoice? legal;
     private readonly string fileName;
     private readonly ExcelImportChoice[] choices;
     private static readonly JsonSerializerOptions FrozenJson = new()
@@ -102,11 +106,10 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || original.ObjectId <= 0 ||
             original.Cursor.IsPartial || choices.Count < 1 ||
             (long)original.Members.Count + choices.Count > 10_000 ||
-            choices.Any(c => c.Kind != "kp" || c.BaseContractId.HasValue || c.AgreementId.HasValue ||
-                c.CompanyId.HasValue) ||
             choices.Sum(c => (long)c.Block.PositionCount) > SqlWriteGeneratedIds.MaxCount ||
             choices.Sum(c => (long)c.Block.Sections.Count) > 10_000)
             throw new SqlWriteDependencyException("Требуется обычная смета КП в существующем объекте.");
+        RequireCreateShape(choices, SelectLegal(original, choices));
         SqlServerExcelImport.ValidateInput(original.ObjectId, "", fileName, choices, default);
         FixtureNonce = nonce;
         this.original = original with { Members = Array.AsReadOnly(original.Members.ToArray()) };
@@ -115,22 +118,30 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
         // consume the same frozen values, not the live preview controls.
         (this.choices, var payload) = Freeze(choices);
         SqlServerExcelImport.ValidateInput(original.ObjectId, "", this.fileName, this.choices, default);
+        legal = SelectLegal(original, this.choices);
+        RequireCreateShape(this.choices, legal);
         // Staged metadata and amounts are independent across sheets. Do not
         // widen owned admission until cross-sheet external act/shipment links
         // can also be excluded after the journal without broad table locks.
         if (this.choices.Length > 1 && this.choices.Any(c => c.M2Mode.Length != 0))
             throw new SqlWriteDependencyException("В S-01 выберите одну смету для импорта со свёрткой м².");
         var target = new SqlWriteTarget(SqlWriteEntity.Object, original.ObjectId, "excel_create_operation");
-        Intent = new(operation, owner, FixtureKind,
-            [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
-            [new(new(SqlWriteEntity.Object, original.ObjectId, "excel_create_original"),
+        var dependencies = new List<SqlWriteExpectation>
+        {
+            new(new(SqlWriteEntity.Object, original.ObjectId, "excel_create_original"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(new { original.ObjectNative, original.CompanyId,
                     original.VatNative, Members = original.Members.Select(m => new {m.Id, m.Order,
                         File = NativeText(m.File), Sheet = NativeText(m.Sheet)}).ToArray() }))),
              new(new(SqlWriteEntity.Object, original.ObjectId, "excel_create_payload"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(new { File = NativeText(this.fileName),
-                    Sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)) })))],
-            protocolEpoch: original.Cursor.ProtocolEpoch);
+                    Sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)) })))
+        };
+        if (legal is not null)
+            dependencies.Add(new(new(SqlWriteEntity.Agreement, legal.Target.Id, "excel_create_legal"),
+                SqlWriteValue.From(legal.Native)));
+        Intent = new(operation, owner, FixtureKind,
+            [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
+            dependencies, protocolEpoch: original.Cursor.ProtocolEpoch);
     }
 
     private static string? NativeText(string? value) => value is null ? null :
@@ -145,10 +156,17 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireExact(intent);
-        return new([
+        var requests = new List<SqlWriteScopeRequest>
+        {
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)
-        ]);
+        };
+        if (legal is not null)
+        {
+            requests.Add(new(new(SqlWriteEntity.Agreement, legal.Target.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Shared));
+            requests.Add(new(new(SqlWriteEntity.Agreement, legal.Target.Id, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+        }
+        return new(requests);
     }
 
     internal static Task<Basis> CaptureAsync(string connection, string nonce, long objectId, SqlWriteFeedCursor displayed) =>
@@ -158,7 +176,9 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
             if (cursor.IsPartial || !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token).Contains(FixtureKind) ||
                 !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
                 throw new SqlWriteDependencyException("Создание сметы Excel не допущено в этой тестовой сессии.");
-            return Read(conn, tx, objectId, cursor, locked: false, token);
+            var basis = Read(conn, tx, objectId, cursor, locked: false, token);
+            return ReviewedLegalShape(conn, tx, token)
+                ? basis with { Legal = ReadLegal(conn, tx, objectId, null, locked: false, token) } : basis;
         }, default);
 
     private static Basis Read(SqlConnection conn, SqlTransaction tx, long id, SqlWriteFeedCursor cursor,
@@ -216,6 +236,13 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireExact(intent);
+        long[]? legalMembers = null;
+        if (legal is not null)
+        {
+            if (!ReviewedLegalShape(conn, tx, default) || !LegalCurrent(conn, tx, locked: true, default))
+                throw new SqlWriteDependencyException("Выбранные реквизиты или организация изменились после предпросмотра Excel.");
+            legalMembers = ReadLegalMembers(conn, tx);
+        }
         var applied = SqlServerExcelImport.ApplyInTransaction(conn, tx, original.ObjectId, "", fileName, choices, default);
         var change = intent.Changes.Single();
         var generated = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, applied.ContractIds);
@@ -224,6 +251,9 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         SqlServerExcelPositionBatch.Verify(conn, tx, default, completeContracts: true);
         SqlServerExcelImport.VerifyApplied(conn, tx, applied, default);
+        if (legal is not null && (!LegalCurrent(conn, tx, locked: true, default) ||
+                !legalMembers!.SequenceEqual(ReadLegalMembers(conn, tx, applied.ContractIds.Single()))))
+            throw new SqlWriteDependencyException("Реквизиты или состав юридического договора изменились при импорте Excel.");
         if (!Matches(original, Read(conn, tx, original.ObjectId, original.Cursor, locked: true, default),
                 applied.ContractIds.ToHashSet()) ||
             SqlWriteGeneratedIds.Read(conn, tx, intent, choices.Length, default) is not { } stored ||
@@ -241,7 +271,12 @@ internal sealed class SqlExcelCreateCommand : ISqlWriteAdapter
             if (cursor.IsPartial) throw new SqlWriteDependencyException("Не подтверждён снимок объекта Excel.");
             var payload = SqlWriteGeneratedIds.Read(conn, tx, Intent, choices.Length, token);
             var ids = ReadContractIds(Intent, FixtureNonce, payload, ack.GeneratedIdentity, choices.Length);
-            var current = ReadPublicationMembers(conn, tx, original.ObjectId, ids, token);
+            // The protected generated IDs are already confirmed. A later legal
+            // rebind/archive may suppress publication, never submit new DML.
+            if (legal is not null && !LegalCurrent(conn, tx, locked: false, token))
+                return new(ids.Length, Superseded: true);
+            var current = legal is null ? ReadPublicationMembers(conn, tx, original.ObjectId, ids, token)
+                : ReadLegalPublication(conn, tx, ids, token);
             return new(ids.Length, Superseded: !HasCurrentProvenance(ids, current, fileName,
                 choices.Select(c => c.Block.Sheet).ToArray()));
         }, default);

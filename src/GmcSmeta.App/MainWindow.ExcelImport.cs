@@ -121,7 +121,9 @@ public partial class MainWindow
                     .Select(m => Path.GetFileName(m.File!.Replace('\\', '/')) + "|" + (m.Sheet ?? ""))
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var ownedPreview = new ExcelImportPreviewWindow(this, result, [preferred], [], preferred.Id,
-                    new Dictionary<long, IReadOnlySet<string>> { [preferred.Id] = loaded }, []);
+                    new Dictionary<long, IReadOnlySet<string>> { [preferred.Id] = loaded },
+                    basis.Legal.Select(x => x.Company).DistinctBy(x => x.Id).ToArray(),
+                    basis.Legal.Select(x => x.Target).ToArray());
                 if (ownedPreview.ShowDialog() != true || !ContextCurrent() || !FileCurrent()) return;
                 if (ownedPreview.ObjectId != preferred.Id)
                     throw new SqlWriteDependencyException("Создание самого объекта из Excel ещё не подключено в S-01.");

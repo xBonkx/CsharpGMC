@@ -1,0 +1,165 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlExcelCreateCommand
+{
+    internal sealed record LegalChoice(ExcelImportLegalTarget Target, CompanyInfo Company, string Native);
+
+    // Reuse the leading indexes installed for the reviewed owned legal
+    // fixture. No schema creation/hints on the existing ordinary path.
+    private const string LegalIndexes = """
+        SELECT CASE WHEN NOT EXISTS (
+            SELECT 1 FROM (VALUES
+                (N'agreements',N'IX_s1_subject_agreement_owner',N'object_id'),
+                (N'contracts',N'IX_s1_subject_member',N'agreement_id'),
+                (N'contracts',N'IX_s1_subject_object_docs',N'object_id')
+            ) AS needed(tbl,idx,col)
+            WHERE NOT EXISTS (
+                SELECT 1 FROM sys.indexes i JOIN sys.index_columns k
+                   ON i.object_id=k.object_id AND i.index_id=k.index_id AND k.key_ordinal=1
+                JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                WHERE i.object_id=OBJECT_ID(N'dbo.'+needed.tbl,N'U') AND i.name=needed.idx
+                   AND i.type IN (1,2) AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0
+                   AND i.allow_row_locks=1 AND c.name=needed.col
+                   AND c.system_type_id=c.user_type_id AND c.system_type_id=TYPE_ID(N'bigint')
+                   AND c.is_computed=0)
+        ) THEN 1 ELSE 0 END;
+        """;
+
+    private static bool ReviewedLegalShape(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        if (!SqlServerAgreements.Enabled(conn, tx, token)) return false;
+        using var cmd = new SqlCommand(LegalIndexes, conn, tx);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
+    }
+
+    private static LegalChoice[] ReadLegal(SqlConnection conn, SqlTransaction tx, long objectId, long? agreementId,
+        bool locked, CancellationToken token)
+    {
+        var selection = agreementId is null ? " WITH (FORCESEEK(IX_s1_subject_agreement_owner(object_id))) " :
+            locked ? " WITH (HOLDLOCK) " : " ";
+        var company = locked ? " WITH (HOLDLOCK) " : " ";
+        using var cmd = new SqlCommand("""
+            SELECT TOP(101) a.id,a.number,CONVERT(nvarchar(10),a.agreement_date,104),co.id,co.name,co.vat_rate,
+              a.agreement_date,a.object_id,a.archived,a.subject,a.works_start,a.works_end,a.customer_address,
+              a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full,a.cust_org,a.cust_post,
+              a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,a.created_at
+            FROM dbo.agreements a
+            """ + selection + "JOIN dbo.companies co" + company +
+            "ON co.id=a.company_id WHERE a.object_id=@owner AND a.archived=0" +
+            (agreementId.HasValue ? " AND a.id=@agreement" : "") + " ORDER BY a.id;", conn, tx);
+        cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = objectId;
+        if (agreementId is long key) cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = key;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var rows = new List<LegalChoice>();
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (rows.Count == 100) return []; // never show a partial choice list
+            var values = new object[reader.FieldCount];
+            for (var i = 0; i < values.Length; i++)
+            {
+                if (reader.GetFieldType(i) == typeof(string) && !reader.IsDBNull(i) &&
+                    reader.GetChars(i, 0, null, 0, 0) > 4000)
+                    throw new SqlWriteDependencyException("Реквизиты превышают проверенный предел импорта Excel.");
+                values[i] = reader.GetValue(i);
+            }
+            var native = SqlActSignatureCommand.Digest(values.Select(v => v switch
+            {
+                DBNull => null,
+                string text => NativeText(text),
+                double amount => BitConverter.DoubleToInt64Bits(amount),
+                _ => v
+            }).ToArray());
+            long id = SqlInteger.ReadInt64(reader, 0);
+            long companyId = SqlInteger.ReadInt64(reader, 3);
+            var target = new ExcelImportLegalTarget(id, objectId, reader.GetString(1),
+                reader.IsDBNull(2) ? "" : reader.GetString(2), companyId, false);
+            var directory = new CompanyInfo(companyId, reader.IsDBNull(4) ? "" : reader.GetString(4),
+                reader.IsDBNull(5) ? 22m : Convert.ToDecimal(values[5], System.Globalization.CultureInfo.InvariantCulture));
+            rows.Add(new(target, directory, native));
+        }
+        if (reader.NextResult()) throw new DBConcurrencyException("Неоднозначные реквизиты импорта Excel.");
+        return rows.ToArray();
+    }
+
+    private static void RequireCreateShape(IReadOnlyList<ExcelImportChoice> choices, LegalChoice? legal)
+    {
+        if (legal is null && choices.Any(c => c.Kind != "kp" || c.BaseContractId.HasValue ||
+                c.AgreementId.HasValue || c.CompanyId.HasValue))
+            throw new SqlWriteDependencyException("В S-01 выберите обычное КП либо одно приложение к действующему договору.");
+    }
+
+    private static LegalChoice? SelectLegal(Basis basis, IReadOnlyList<ExcelImportChoice> choices)
+    {
+        if (choices.Count != 1 || choices[0] is not
+            { Kind: "main", AgreementId: > 0, BaseContractId: null, CompanyId: > 0, M2Mode: "" } choice)
+            return null;
+        var legal = basis.Legal.SingleOrDefault(x => x.Target.Id == choice.AgreementId &&
+            x.Target.ObjectId == basis.ObjectId && x.Company.Id == choice.CompanyId && !x.Target.Archived);
+        if (legal is null) return null;
+        ExcelImportAgreementPolicy.ValidateLegalTarget(choice, [legal.Target]);
+        return legal;
+    }
+
+    internal static bool MatchesLegal(LegalChoice expected, IReadOnlyList<LegalChoice> actual) =>
+        actual.Count == 1 && actual[0] == expected;
+
+    private const string LegalMembership = """
+        SELECT TOP(10001) id,object_id FROM dbo.contracts
+        WITH (FORCESEEK(IX_s1_subject_member(agreement_id)), HOLDLOCK)
+        WHERE agreement_id=@agreement ORDER BY id;
+        """;
+
+    private long[] ReadLegalMembers(SqlConnection conn, SqlTransaction tx, long? generated = null)
+    {
+        using var cmd = new SqlCommand(LegalMembership, conn, tx);
+        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = legal!.Target.Id;
+        using var reader = cmd.ExecuteReader();
+        var members = new List<long>();
+        var sawGenerated = false;
+        while (reader.Read())
+        {
+            var id = SqlInteger.ReadInt64(reader, 0);
+            if (SqlInteger.ReadInt64(reader, 1) != original.ObjectId || members.Count == 10000)
+                throw new SqlWriteDependencyException("Не подтверждён состав выбранного юридического договора Excel.");
+            if (id == generated) sawGenerated = true;
+            else members.Add(id);
+        }
+        if ((generated.HasValue && !sawGenerated) || reader.NextResult())
+            throw new SqlWriteDependencyException("Нет точной новой привязки юридического договора Excel.");
+        return members.ToArray();
+    }
+
+    private bool LegalCurrent(SqlConnection conn, SqlTransaction tx, bool locked, CancellationToken token) =>
+        legal is null || MatchesLegal(legal, ReadLegal(conn, tx, original.ObjectId, legal.Target.Id, locked, token));
+
+    private IReadOnlyList<Member> ReadLegalPublication(SqlConnection conn, SqlTransaction tx, IReadOnlyList<long> ids,
+        CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        using var cmd = new SqlCommand("""
+            SELECT c.id,c.source_file,c.source_sheet
+            FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
+            WHERE c.id=@id AND c.object_id=@owner AND o.archived=0
+              AND CONVERT(varbinary(32),c.kind)=0x6D00610069006E00 AND DATALENGTH(c.kind)=8
+              AND c.agreement_id=@agreement AND c.company_id=@company
+              AND c.base_contract_id IS NULL AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0;
+            """, conn, tx);
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = ids.Single();
+        cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = original.ObjectId;
+        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = legal!.Target.Id;
+        cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = legal.Company.Id;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!reader.Read()) return [];
+        var member = new Member(SqlInteger.ReadInt64(reader, 0), null, reader.GetString(1), reader.GetString(2));
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Неоднозначный результат импорта Excel.");
+        return [member];
+    }
+}

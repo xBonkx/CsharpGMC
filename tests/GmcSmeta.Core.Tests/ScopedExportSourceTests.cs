@@ -6,6 +6,21 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedExportSourceTests
 {
     [Fact]
+    public void ContractExportChecksActualProjectionInTheSameFinalBoundedSnapshot()
+    {
+        var route = Source("MainWindow.ContractExport.cs");
+        Assert.Contains("ReadCompleteWindow(conn, tx, cursor, out var minimum, token: ct)", route);
+        Assert.Contains("SqlKpExportProjection.Confirm(", route);
+        Assert.Contains("ReadKpPrintProjection(conn, expected.Header.Id, tx, ct)", route);
+        Assert.Contains("validatedCursor.IsCompletedContinuationOf(live)", route);
+        Assert.Contains("live.IsCompletedContinuationOf(renderedCursor)", route);
+        var simple = Source("MainWindow.SqlServer.cs");
+        Assert.Contains("ReadProjection(conn, tx, ct)", simple);
+        Assert.Contains("SqlKpExportProjection.SameEstimate(expected.Estimate, fresh.Estimate)", simple);
+        Assert.Contains("validatedCursor.IsCompletedContinuationOf(live)", simple);
+    }
+
+    [Fact]
     public void InvalidPrintIdIsRejectedBeforeConnectionAccess()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => Workspace.ReadDocumentMetadata(null!, 0));
@@ -36,11 +51,10 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("ReferenceEquals(page, PageHost.Content)", source);
         Assert.Contains("}, IsCurrent, nonce is null ? null : RequireFresh);", source);
         Assert.Contains("}, CancellationToken.None, IsCurrent, nonce is null ? null : RequireFresh);", source);
-        Assert.Equal(2, source.Split("renderedCursor = snapshot.Cursor;").Length - 1);
-        Assert.Equal(2, source.Split("renderedKinds = snapshot.ReadKinds;").Length - 1);
-        Assert.Contains("RequireOwnedKpExportCurrentAsync(connectionString, nonce!, renderedCursor, renderedKinds, token)", source);
-        Assert.Contains("probeCursor: cursor, probeKinds: kinds", source);
-        Assert.Contains("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", source);
+        Assert.Equal(2, source.Split("rendered = snapshot;").Length - 1);
+        Assert.Contains("validatedCursor = await RequireOwnedKpExportCurrentAsync(connectionString, nonce!", source);
+        Assert.Contains("expected.Cursor, expected.ReadKinds", source);
+        Assert.Contains("SqlFeedSnapshot.IsSchema32ReadAdmitted(conn, tx, ct)", source);
         Assert.Contains("if (cursor is not { IsPartial: false } || kinds is null)", source);
         var projection = source[source.IndexOf("private static KpSnapshot ReadKpPrintProjection", StringComparison.Ordinal)..
             source.IndexOf("private static KpSnapshot LoadKpPrintData(string connectionString, DocRow", StringComparison.Ordinal)];

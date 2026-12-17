@@ -370,7 +370,7 @@ public partial class EstimateView
             ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
-            first is not null || existing is not null ? "Поставщик (можно ввести нового):" :
+            first is not null || firstBatch is not null || existing is not null ? "Поставщик (можно ввести нового):" :
                 $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
             initial.Length == 1 ? initial[0] : "") { Owner = Window.GetWindow(this) };
         dialog.EnableSupplierCompletion(basis.Directory?.Select(s => s.Name) ?? Enumerable.Empty<string>());
@@ -399,11 +399,12 @@ public partial class EstimateView
             }
             else if (firstBatch is not null && dialog.Value.Trim().Length != 0)
             {
-                if (_scopedReadNonce is not { } nonce ||
-                    !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) || choice is null)
-                    throw new SqlWriteDependencyException("Выберите существующего поставщика из справочника.");
-                var command = SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice,
-                    Guid.NewGuid(), _scopedSession);
+                if (_scopedReadNonce is not { } nonce)
+                    throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
+                var operation = Guid.NewGuid();
+                var command = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
+                    ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice, operation, _scopedSession)
+                    : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                     "Поставщик материалов", "supplier", dialog.Value, recoveryPositions: ids,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&

@@ -59,6 +59,66 @@ public sealed class SqlSupplierChoice
         return choices.AsReadOnly();
     }
 
+    private const int DirectoryPageSize = 100;
+    internal sealed record DirectoryPage(IReadOnlyList<SqlSupplierChoice> Choices, long? NextAfterId);
+
+    // Read one bounded raw ID page before narrow client-side discovery.
+    // The filter never authorizes assignment; the operator chooses a physical ID.
+    internal static Task<DirectoryPage> ReadDirectoryPageOwnedSchema32Async(string connectionString,
+        string nonce, SqlWriteFeedCursor observed, string search, long afterId, CancellationToken token)
+    {
+        search = search.Trim();
+        if (afterId < 0 || search.Length > SqlServerSuppliers.NameLimit || observed.IsPartial)
+            throw new ArgumentException("Некорректная страница справочника поставщиков.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, observed);
+            if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, ct))
+                throw new SqlWriteDependencyException("Изменился допуск выбора поставщика.");
+            using var cmd = new SqlCommand("""
+                SELECT TOP (@limit) id,name FROM dbo.suppliers
+                WHERE id>@after
+                ORDER BY id;
+                """, conn, tx) { CommandTimeout = 5 };
+            cmd.Parameters.Add("@limit", SqlDbType.Int).Value = DirectoryPageSize + 1;
+            cmd.Parameters.Add("@after", SqlDbType.BigInt).Value = afterId;
+            using var cancellation = SqlReadCancellation.Register(cmd, ct);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, ct);
+            var rows = new List<(long Id, string Name)>(DirectoryPageSize + 1);
+            while (reader.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (rows.Count > DirectoryPageSize || reader.IsDBNull(1))
+                    throw new InvalidDataException("Некорректная страница справочника поставщиков.");
+                rows.Add((SqlInteger.ReadInt64(reader, 0), reader.GetString(1)));
+            }
+            if (reader.NextResult()) throw new InvalidDataException("Unexpected supplier directory result.");
+            return MakeDirectoryPage(afterId, rows, cursor.ProtocolEpoch, search);
+        }, token);
+    }
+
+    internal static DirectoryPage MakeDirectoryPage(long afterId, IReadOnlyList<(long Id, string Name)> rows, Guid epoch,
+        string search = "")
+    {
+        if (afterId < 0 || rows.Count > DirectoryPageSize + 1 || epoch == Guid.Empty)
+            throw new InvalidDataException("Invalid supplier page.");
+        var choices = new List<SqlSupplierChoice>();
+        long previous = afterId;
+        for (var i = 0; i < rows.Count; ++i)
+        {
+            var (id, name) = rows[i];
+            if (id <= previous || name is null || name.Length > SqlServerSuppliers.NameLimit)
+                throw new InvalidDataException("Invalid supplier page row.");
+            previous = id;
+            if (i < DirectoryPageSize && !string.IsNullOrWhiteSpace(name) &&
+                name.Contains(search, StringComparison.CurrentCultureIgnoreCase))
+                choices.Add(new(id, name, epoch));
+        }
+        // The extra row is a next-page signal, not an offered selection. Base
+        // the cursor on the last consumed physical ID, even when a name is blank.
+        return new(choices.AsReadOnly(), rows.Count > DirectoryPageSize ? rows[DirectoryPageSize - 1].Id : null);
+    }
+
     internal static bool TryResolveDirectoryName(IReadOnlyList<SqlSupplierChoice>? directory,
         string input, out SqlSupplierChoice? choice)
     {

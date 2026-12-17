@@ -85,10 +85,10 @@ public sealed class DocumentTreeReadPermissionSourceTests
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, token, displayed)", owned);
         Assert.Contains("Workspace.ReadDocumentMetadata(conn, doc.Id, token, tx)", owned);
         Assert.Contains("EstimateReader.LoadSqlAsync(conn, doc.Id, token, tx, includeDiscount: true)", owned);
-        Assert.Contains("return (Estimate: estimate, Cursor: cursor,", owned);
+        Assert.Contains("return (Projection: ReadProjection(conn, tx, token), Cursor: cursor,", owned);
         Assert.Contains("ReadKinds: SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token)", owned);
         Assert.Contains("renderedKinds = snapshot.ReadKinds;", owned);
-        Assert.Contains("RequireOwnedKpExportCurrentAsync(connection, nonce, renderedCursor, renderedKinds, token)", owned);
+        Assert.Contains("validatedCursor = await RequireOwnedKpExportCurrentAsync(connection, nonce, renderedCursor,", owned);
         Assert.Contains("renderedCursor = snapshot.Cursor;", owned);
         Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", owned);
         Assert.Contains("renderedCursor.IsCompletedContinuationOf(live)", owned);
@@ -100,7 +100,7 @@ public sealed class DocumentTreeReadPermissionSourceTests
         Assert.DoesNotContain("SqlServerDatabase.Revision", owned);
         Assert.DoesNotContain("ReadLegacyRevision", owned);
         Assert.DoesNotContain("XlsxExport.Save", owned);
-        Assert.Contains("FillEstimateExport(sheet, snapshot.Estimate)", owned);
+        Assert.Contains("FillEstimateExport(sheet, snapshot.Projection.Estimate)", owned);
         Assert.Contains("FillEstimateExport(sheet, legacyEstimate)", scoped[legacyStart..]);
     }
 }

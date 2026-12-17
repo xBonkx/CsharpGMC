@@ -77,6 +77,44 @@ public sealed class ExcelCreateGeneratedResultTests
     }
 
     [Fact]
+    public void ExactExistingLegalAnnexAdmitsTypedMembershipAndBlocksForeignOrMixedChoices()
+    {
+        const long id = 15; // agreement and object may have identical physical IDs
+        var block = new ExcelImportBlock { Sheet = "Приложение" };
+        var section = new ExcelImportSection { Name = "Раздел" };
+        section.Positions.Add(new ExcelImportPosition { Name = "Работа" });
+        block.Sections.Add(section);
+        var target = new ExcelImportLegalTarget(id, id, "Номер", "01.03.2026", 11, false);
+        var witness = new SqlExcelCreateCommand.LegalChoice(target, new(11, "Компания", 22m), "raw-exact");
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 1, 1, 2);
+        var basis = new SqlExcelCreateCommand.Basis(id, "Object", "hex", null, null, [], cursor)
+            { Legal = [witness] };
+        var choice = new ExcelImportChoice(block, "main", target.Number, target.Date, "Приложение")
+            { AgreementId = id, CompanyId = witness.Company.Id };
+        var nonce = Guid.NewGuid().ToString("N"); var operation = Guid.NewGuid(); var session = Guid.NewGuid();
+        SqlExcelCreateCommand Create(SqlExcelCreateCommand.Basis snapshot, params ExcelImportChoice[] choices) =>
+            new(nonce, snapshot, "book.xlsx", choices, operation, session);
+        var command = Create(basis, choice);
+        Assert.Contains(command.Intent.Expectations,
+            d => d.Target == new SqlWriteTarget(SqlWriteEntity.Agreement, id, "excel_create_legal"));
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,
+            d => d == new SqlWriteScopeRequest(new(SqlWriteEntity.Agreement, id, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+        Assert.NotEqual(command.Intent.RequestFingerprint,
+            Create(basis with { Legal = [witness with { Native = "changed-vat" }] }, choice).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { Legal = [] }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with
+            { Legal = [witness with { Target = target with { ObjectId = 51 } }] }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice with { CompanyId = 12 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice with { M2Mode = "sys" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, choice, choice with { Kind = "kp", AgreementId = null, CompanyId = null }));
+        Assert.Throws<InvalidOperationException>(() => Create(basis, choice with { Number = "Другой" }));
+        Assert.True(SqlExcelCreateCommand.MatchesLegal(witness, [witness]));
+        Assert.False(SqlExcelCreateCommand.MatchesLegal(witness, [witness with { Native = "changed-vat" }]));
+        Assert.False(SqlExcelCreateCommand.MatchesLegal(witness, [witness with { Target = target with { Archived = true } }]));
+        Assert.False(SqlExcelCreateCommand.MatchesLegal(witness, []));
+    }
+
+    [Fact]
     public void LastWpfSetterIsFollowedByStableOwnerAndCursorFenceBeforeFifo()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

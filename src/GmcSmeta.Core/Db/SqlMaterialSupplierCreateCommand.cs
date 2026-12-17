@@ -23,8 +23,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     private const int TouchNameLimit = 64;
     private static readonly int GeneratedIdBytes = SqlWriteGeneratedIds.PayloadBytes(1);
     private static readonly int ProtectedBytes = GeneratedIdBytes + sizeof(long) + sizeof(int) + TouchNameLimit * sizeof(ushort);
-    private int ProofBytes => ProtectedBytes + (requestedName is null ? 0 :
-        sizeof(long) + sizeof(int) + SqlServerSuppliers.NameLimit * sizeof(ushort));
+    private int SupplierProofBytes => requestedName is null ? 0 : sizeof(long) + sizeof(int) + SqlServerSuppliers.NameLimit * sizeof(ushort);
+    private int ProofBytes => ProtectedBytes + SupplierProofBytes;
     internal sealed record CreatedProof(long Id, DateTime UpdatedAt, string UpdatedBy, SqlServerSuppliers.Identity Supplier);
 
     internal static SqlMaterialSupplierCreateCommand Create(string nonce, SqlMaterialSupplierAbsence original,
@@ -37,7 +37,15 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     }
 
     internal static SqlMaterialSupplierCreateCommand CreateBatch(string nonce, SqlMaterialSupplierAbsence[] selection,
-        SqlSupplierChoice choice, Guid operation, Guid session)
+        SqlSupplierChoice choice, Guid operation, Guid session) =>
+        CreateBatchCore(nonce, selection, choice, null, operation, session);
+
+    internal static SqlMaterialSupplierCreateCommand CreateBatchByName(string nonce, SqlMaterialSupplierAbsence[] selection,
+        string name, Guid operation, Guid session) =>
+        CreateBatchCore(nonce, selection, null, RequireName(name), operation, session);
+
+    private static SqlMaterialSupplierCreateCommand CreateBatchCore(string nonce, SqlMaterialSupplierAbsence[] selection,
+        SqlSupplierChoice? choice, string? name, Guid operation, Guid session)
     {
         if (selection.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions)
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
@@ -45,10 +53,11 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         var first = targets[0];
         if (targets.Select(row => row.PositionId).Distinct().Count() != targets.Length ||
             targets.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
-                row.ProtocolEpoch != choice.ProtocolEpoch || row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked))
+                row.ProtocolEpoch != first.ProtocolEpoch || choice is not null && choice.ProtocolEpoch != first.ProtocolEpoch ||
+                row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked))
             throw new SqlWriteDependencyException("Не подтверждён общий владелец, снимок или поставщик.");
         foreach (var target in targets) RequireOriginal(nonce, target);
-        return new(nonce, first, new SqlServerSuppliers.Identity(choice.Id, choice.Name), null,
+        return new(nonce, first, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name), name,
             operation, session, null, false, creation: targets);
     }
 
@@ -56,9 +65,14 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         string name, Guid operation, Guid session)
     {
         RequireOriginal(nonce, original);
+        return new(nonce, original, null, RequireName(name), operation, session, null, false);
+    }
+
+    private static string RequireName(string name)
+    {
         if (name.Length > SqlServerSuppliers.NameLimit || (name = name.Trim()).Length == 0)
             throw new ArgumentException("Введите наименование поставщика длиной до 255 символов.");
-        return new(nonce, original, null, name, operation, session, null, false);
+        return name;
     }
 
     internal static bool CanReassign(SqlProcurementFieldOriginal[] rows) =>
@@ -90,9 +104,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             (string)identity.Unit.Value!, row.DocumentLocked, row.DocumentLockedBy, row.DocumentLockedAt)
             { OrdinaryRootForm = (string)identity.Form.Value! };
         RequireOriginal(nonce, owner);
-        if (name.Length > SqlServerSuppliers.NameLimit || (name = name.Trim()).Length == 0)
-            throw new ArgumentException("Введите наименование поставщика длиной до 255 символов.");
-        return new(nonce, owner, null, name, operation, session, null, false, rows);
+        return new(nonce, owner, null, RequireName(name), operation, session, null, false, rows);
     }
 
     private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original)
@@ -296,10 +308,12 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
 
     private SqlWriteReceipt ApplyCreateBatch(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
-        var supplier = selected!.Value;
         var prior = previous is { } history ? ReadBatchProof(conn, tx, history, default) : null;
-        if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, requireKeyShape: true))
+        var known = prior?[0].Supplier ?? selected;
+        if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
             throw new SqlWriteDependencyException("Изменились позиция, поставщик или назначение закупок.");
+        // Undo/Redo must keep the original physical directory ID, never resolve the typed name again.
+        var supplier = known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
         using var write = new SqlCommand("", conn, tx);
         var positions = string.Join(",", Enumerable.Range(0, createTargets.Length).Select(i => $"@position{i}"));
         BindCreateBatch(write, supplier);
@@ -339,27 +353,28 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
         { GeneratedIdentity = EncodeBatchProof(proofs) };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-        if (!ReadNativeBatch(conn, tx, delete ? null : proofs, default) ||
+        if (!ReadNativeBatch(conn, tx, delete ? null : proofs, default, supplier) ||
             !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
             throw new SqlWriteDependencyException("После журнала изменились закупки или подтверждение назначения.");
         return receipt;
     }
 
-    private void BindCreateBatch(SqlCommand cmd, SqlServerSuppliers.Identity supplier)
+    private void BindCreateBatch(SqlCommand cmd, SqlServerSuppliers.Identity? supplier)
     {
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = original.ContractId;
-        cmd.Parameters.Add("@supplier", SqlDbType.BigInt).Value = supplier.Id;
+        cmd.Parameters.Add("@supplier", SqlDbType.BigInt).Value = (object?)supplier?.Id ?? DBNull.Value;
         for (var i = 0; i < createTargets.Length; i++)
             cmd.Parameters.Add($"@position{i}", SqlDbType.BigInt).Value = createTargets[i].PositionId;
     }
 
     private const int TouchBytes = sizeof(long) + sizeof(int) + TouchNameLimit * sizeof(ushort);
     private int BatchIdBytes => SqlWriteGeneratedIds.PayloadBytes(createTargets.Length);
-    private int BatchProofBytes => BatchIdBytes + createTargets.Length * TouchBytes;
+    private int BatchTouchEnd => BatchIdBytes + createTargets.Length * TouchBytes;
+    private int BatchProofBytes => BatchTouchEnd + SupplierProofBytes;
 
     internal byte[] EncodeBatchProof(CreatedProof[] proofs)
     {
-        if (proofs.Length != createTargets.Length)
+        if (proofs.Length < 2 || proofs.Length != createTargets.Length)
             throw new InvalidDataException("Нет полного подтверждения закупок.");
         var payload = new byte[BatchProofBytes];
         SqlWriteGeneratedIds.Encode(Intent, FixtureNonce, proofs.Select(p => p.Id).ToArray()).CopyTo(payload, 0);
@@ -367,11 +382,12 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         using var writer = new BinaryWriter(stream);
         for (var i = 0; i < proofs.Length; i++)
         {
-            if (proofs[i].Supplier != selected)
+            if (proofs[i].Supplier != (selected ?? proofs[0].Supplier))
                 throw new InvalidDataException("Изменился поставщик в подтверждении.");
             stream.Position = BatchIdBytes + i * TouchBytes;
             WriteTouch(writer, proofs[i]);
         }
+        WriteSupplierProof(writer, BatchTouchEnd, proofs[0].Supplier);
         return payload;
     }
 
@@ -382,10 +398,13 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         var ids = SqlWriteGeneratedIds.Decode(payload[..BatchIdBytes], identity, FixtureNonce, createTargets.Length);
         using var stream = new MemoryStream(payload, writable: false) { Position = BatchIdBytes };
         using var reader = new BinaryReader(stream);
+        stream.Position = BatchTouchEnd;
+        var supplier = ReadSupplierProof(reader);
+        stream.Position = BatchIdBytes;
         return ids.Select(id =>
         {
             var (at, by) = ReadTouch(reader);
-            return new CreatedProof(id, at, by, selected!.Value);
+            return new CreatedProof(id, at, by, supplier);
         }).ToArray();
     }
 
@@ -522,7 +541,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         if (createTargets.Length > 1)
         {
             var proofs = ReadBatchProof(conn, tx, new(Intent), token);
-            return ReadNativeBatch(conn, tx, delete ? null : proofs, token)
+            return ReadNativeBatch(conn, tx, delete ? null : proofs, token, proofs[0].Supplier)
                 ? Intent.Changes.ToDictionary(c => c.Target, c => c.Desired) : null;
         }
         var proof = ReadProtectedProof(conn, tx, new(Intent), token);
@@ -545,14 +564,19 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         using var stream = new MemoryStream(payload, writable: true) { Position = GeneratedIdBytes };
         using var writer = new BinaryWriter(stream);
         WriteTouch(writer, proof);
-        if (requestedName is not null)
-        {
-            stream.Position = ProtectedBytes;
-            writer.Write(proof.Supplier.Id);
-            writer.Write(proof.Supplier.Name.Length);
-            foreach (var ch in proof.Supplier.Name) writer.Write((ushort)ch);
-        }
+        WriteSupplierProof(writer, ProtectedBytes, proof.Supplier);
         return payload;
+    }
+
+    private void WriteSupplierProof(BinaryWriter writer, int offset, SqlServerSuppliers.Identity supplier)
+    {
+        if (requestedName is null) return;
+        if (supplier.Id <= 0 || supplier.Name is not { Length: >= 1 and <= SqlServerSuppliers.NameLimit })
+            throw new InvalidDataException("Нет защищённого поставщика.");
+        writer.BaseStream.Position = offset;
+        writer.Write(supplier.Id);
+        writer.Write(supplier.Name.Length);
+        foreach (var ch in supplier.Name) writer.Write((ushort)ch);
     }
 
     private CreatedProof ReadProtectedProof(SqlConnection conn, SqlTransaction tx,
@@ -579,20 +603,22 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         using var stream = new MemoryStream(payload, writable: false) { Position = GeneratedIdBytes };
         using var proof = new BinaryReader(stream);
         var (at, by) = ReadTouch(proof);
-        var supplier = selected;
-        if (requestedName is not null)
-        {
-            var supplierId = proof.ReadInt64();
-            var supplierLength = proof.ReadInt32();
-            if (supplierId <= 0 || supplierLength is < 1 or > SqlServerSuppliers.NameLimit)
-                throw new InvalidDataException("Нет защищённого поставщика.");
-            Span<char> nativeName = stackalloc char[supplierLength];
-            for (var i = 0; i < supplierLength; i++) nativeName[i] = (char)proof.ReadUInt16();
-            for (var i = supplierLength; i < SqlServerSuppliers.NameLimit; i++)
-                if (proof.ReadUInt16() != 0) throw new InvalidDataException("Неверное имя поставщика.");
-            supplier = new(supplierId, new string(nativeName));
-        }
-        return new(id, at, by, supplier!.Value);
+        return new(id, at, by, ReadSupplierProof(proof));
+    }
+
+    private SqlServerSuppliers.Identity ReadSupplierProof(BinaryReader proof)
+    {
+        if (selected is { } known) return known;
+
+        var supplierId = proof.ReadInt64();
+        var supplierLength = proof.ReadInt32();
+        if (supplierId <= 0 || supplierLength is < 1 or > SqlServerSuppliers.NameLimit)
+            throw new InvalidDataException("Нет защищённого поставщика.");
+        Span<char> nativeName = stackalloc char[supplierLength];
+        for (var i = 0; i < supplierLength; i++) nativeName[i] = (char)proof.ReadUInt16();
+        for (var i = supplierLength; i < SqlServerSuppliers.NameLimit; i++)
+            if (proof.ReadUInt16() != 0) throw new InvalidDataException("Неверное имя поставщика.");
+        return new(supplierId, new string(nativeName));
     }
 
     private static void WriteTouch(BinaryWriter writer, CreatedProof proof)
@@ -649,10 +675,9 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     }
 
     private bool ReadNativeBatch(SqlConnection conn, SqlTransaction tx, CreatedProof[]? proofs, CancellationToken token,
-        bool requireKeyShape = false)
+        SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false)
     {
-        var supplier = selected!.Value;
-        var template = NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, true);
+        var template = NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null);
         var sql = string.Concat(Enumerable.Range(0, createTargets.Length).Select(i => template
             .Replace("@position", $"@position{i}", StringComparison.Ordinal)
             .Replace("@bytes", $"@bytes{i}", StringComparison.Ordinal)));
