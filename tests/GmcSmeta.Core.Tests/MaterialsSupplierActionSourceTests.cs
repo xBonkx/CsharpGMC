@@ -100,8 +100,8 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("ScopedMaterialsSupplierActionSelection(supplierIds)", view);
         Assert.Contains("ScopedMaterialsSupplierActionSelection(ids) is not { } current", owned);
         Assert.Contains("rows.Length != 1 && rows.Any(row => row.IsSub)", owned);
-        Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup) &&", owned);
-        Assert.Contains("ScopedMaterialsIndependentComponent(basis, row.PositionId)", owned);
+        Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup || !row.IsSub) &&", owned);
+        Assert.Contains("ScopedMaterialsClearableComponent(basis, row.PositionId)", owned);
         Assert.Contains("ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds)", view);
         Assert.Contains("MaterialsSupplier_Click, \"Building\", supplierCurrent", view);
         Assert.Contains("await ClearMaterialsAsync(\"supplier\", \"поставщика\", ids, _materialsRevision, null)", owned);
@@ -123,13 +123,15 @@ public sealed class MaterialsSupplierActionSourceTests
         var prepare = source[source.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialSupplier", StringComparison.Ordinal)..
             source.IndexOf("private Func<bool> CaptureScopedMaterialsSupplierContext", StringComparison.Ordinal)];
         var admission = prepare.IndexOf("if (ids.Any(id => !basis.Originals.ContainsKey(id)))", StringComparison.Ordinal);
-        var mode = prepare.IndexOf("var supplierGroupedRoots = _materialsMode == \"sup_same\" || _materialsMode == \"sup\" && !basis.Locked;", StringComparison.Ordinal);
-        var arm = prepare.IndexOf("if (explicitRoots || (_materialsMode == \"sup_same\" && groups.Count != 0))", StringComparison.Ordinal);
+        var mode = prepare.IndexOf("var supplierGroupedRoots = _materialsMode == \"sup_same\" || _materialsMode == \"kp\" || _materialsMode == \"sup\" && !basis.Locked;", StringComparison.Ordinal);
+        var arm = prepare.IndexOf("if (explicitRoots || (_materialsMode is \"sup\" or \"sup_same\" && groups.Count != 0))", StringComparison.Ordinal);
         var snapshot = prepare.IndexOf("var peers = _materialsTop.Where", StringComparison.Ordinal);
         var transition = prepare.IndexOf("SupplierTransition.CreateMultiple(peers, rootTargets, choice, absentPeers)", StringComparison.Ordinal);
         Assert.True(admission >= 0 && mode > admission && arm > mode && snapshot > arm && transition > snapshot);
         Assert.Contains("supplierGroupedRoots && groups.Count == 0 && ids.Length > 0", prepare);
-        Assert.Contains("ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })", prepare);
+        Assert.Contains("explicitRootIds.Length > 0", prepare);
+        Assert.Contains("explicitRootIds.Length > 0 &&", prepare);
+        Assert.Contains("explicitRootIds.Contains(id)", prepare);
         Assert.Contains(".Select(row => row.Supplier).Append(target)", prepare);
         Assert.Contains("ids.Select(id => basis.Originals[id]), Guid.NewGuid(), _scopedSession, choice, Guid.NewGuid(), keys, transition", prepare);
     }
@@ -171,8 +173,8 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice, absentPeers)", owned);
         Assert.Contains("var rootTargets = targets.Where(id => _materialsById[id].ParentId is null).ToHashSet()", owned);
         Assert.Contains("explicitRoots", owned);
-        Assert.Contains("NativeParentId: null, LegalOwner: null", owned);
-        Assert.Contains("ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })", owned);
+        Assert.Contains("NativeParentId: null, LegalOutOfKp: not true", owned);
+        Assert.Contains("explicitRootIds.Contains(id)", owned);
         Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor) is not { } selected", owned);
         Assert.Contains("!selected.All(targets.Contains)", owned);
         Assert.Contains("groupIds.UnionWith(selected)", owned);
@@ -626,13 +628,15 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("ScopedMaterialsIndependentComponent(ScopedMaterialsSupplierBasis basis, long id)", owned);
         Assert.Contains("original is { NativeParentId: not null, LegalOwner: null, LegalOutOfKp: not true }", owned);
         Assert.Contains("var mixedClear = _scopedMaterialsSupplier is { Locked: false } basis", owned);
-        Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup)", owned);
+        Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup || !row.IsSub)", owned);
         Assert.Contains("source.ParentId is not null", owned);
         Assert.Contains("basis.Originals[row.PositionId].NativeParentId == source.ParentId", owned);
-        Assert.Contains("var mixedComponentClear = componentIds.Length != 0 && choice is null && _materialsMode == \"sup_same\" && groups.Count != 0", owned);
+        Assert.Contains("var mixedComponentClear = componentIds.Length != 0 && choice is null && _materialsMode == \"sup_same\" &&", owned);
+        Assert.Contains("(groups.Count != 0 || explicitRootIds.Length != 0)", owned);
         Assert.Contains("Назначение поставщика смешанной выборке с комплектующей недоступно.", owned);
         Assert.Contains("Смешанная очистка требует полную группу поставщика.", owned);
-        Assert.Contains("!(mixedComponentClear && ScopedMaterialsIndependentComponent(basis, id))", owned);
+        Assert.Contains("ScopedMaterialsClearableComponent(ScopedMaterialsSupplierBasis basis, long id)", owned);
+        Assert.Contains("!ScopedMaterialsClearableComponent(basis, id))", owned);
         Assert.Contains("selectedRows.Where(row => row.ParentId is null)", owned);
         Assert.Contains("component.NativeParentId is not null", owned);
         Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice, absentPeers)", owned);
@@ -641,6 +645,78 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("var rootRows = rows.Where(r => r.NativeParentId is null).ToArray()", group);
         Assert.Contains("rootRows.Length != targets.Count", group);
         Assert.Contains("desired is not null && rows.Any(o => o.NativeParentId is not null)", command);
+    }
+
+    [Fact]
+    public void SupplierSystemAndLegalFormsReuseExactRootTransitionAndClearOnlyComponents()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var owned = File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs"));
+        var view = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.cs"));
+        var group = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlCostGroupOriginal.cs"));
+        var command = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs"));
+
+        Assert.Contains("if (row.IsSystemHeader)", owned);
+        Assert.Contains("_materialsMode is not (\"sup\" or \"sup_same\") && row.SystemId > 0", owned);
+        Assert.Contains("var headerIds = _materialsTop.Where(p => string.Equals(p.Supplier, supplier, StringComparison.Ordinal))", owned);
+        Assert.Contains("row.MemberIds.Order().SequenceEqual(headerIds)", owned);
+        Assert.Contains("var systemIds = _materialsTop.Where(p => p.SystemId == row.SystemId)", owned);
+        Assert.Contains("\"sup\" or \"sup_same\" && groups.Count != 0", owned);
+        Assert.Contains("row.MemberIds.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions", owned);
+        Assert.Contains(".Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1)", owned);
+        Assert.Contains("ScopedMaterialsClearableComponent(basis, row.PositionId)", owned);
+        Assert.Contains("var idLimit = field == \"supplier\" ? SqlProcurementFieldCommand.MaxOwnedPositions", view);
+        Assert.Contains("SqlProcurementFieldCommand.MaxOwnedPositions", group);
+        Assert.Contains("expanded", command);
+    }
+
+    [Fact]
+    public void SupplierLargeGroupUsesOwnedBudgetAndExpandedScope()
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
+            .GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string property, object value) => typeof(SqlNoteWriteBaseline)
+            .GetField($"<{property}>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(identity, value);
+        Set("Field", "note");
+        Set("ProtocolEpoch", epoch);
+        Set("Schema32Fixture", true);
+        Set("ContractId", 5L);
+        Set("SystemId", 10L);
+        Set("ObjectId", 6L);
+        Set("Name", SqlWriteValue.From("Material"));
+        Set("Unit", SqlWriteValue.From("ea"));
+        Set("CatalogId", SqlWriteValue.From(null));
+        Set("Form", SqlWriteValue.From("kp"));
+        SqlProcurementFieldOriginal Root(long id)
+        {
+            var rowIdentity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
+                .GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+            foreach (var field in typeof(SqlNoteWriteBaseline).GetFields(
+                         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic))
+                if (field.Name.StartsWith("<", StringComparison.Ordinal) && field.Name.EndsWith(">k__BackingField", StringComparison.Ordinal))
+                    field.SetValue(rowIdentity, field.GetValue(identity));
+            typeof(SqlNoteWriteBaseline).GetField("<PositionId>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(rowIdentity, id);
+            return new(rowIdentity, 100 + id, SqlProcurementField.Supplier, SqlWriteValue.From(31L),
+                SqlWriteValue.From("shop"), "A", materialSupplier: true);
+        }
+        var rows = Enumerable.Range(1, 200).Select(i => Root(i)).ToArray();
+        var transition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(rows,
+            rows.Select(row => row.PositionId).ToHashSet(), null);
+        var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce, rows,
+            Guid.NewGuid(), session, null, Guid.NewGuid(), [], transition);
+        Assert.True(command.IsOwnedLargeMaterialSupplier);
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.True(prepared.Intent.Changes.Count == 400);
+        Assert.True(command.PrepareScope(command.Intent).Requests.Count > SqlWriteScopeLocks.MaxRequests);
     }
 
     [Fact]

@@ -352,6 +352,20 @@ internal static class SqlSchema32AbsentSupplierChecks
             [fixture.LockedLegalRoot]).Single()), "Locked legal root inverse lost exact evidence.");
         Refuse<SqlWriteDependencyException>(() => SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
             [lockedLegalRootOriginal], Guid.NewGuid(), session, choice, Guid.NewGuid(), []));
+        var lockedLegalTransition = SqlCostGroupOriginal.SupplierTransition.CreateMultiple(
+            [lockedLegalRootOriginal], new HashSet<long> { lockedLegalRootOriginal.PositionId }, null);
+        var lockedLegalMixed = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            [lockedLegalRootOriginal, lockedLegalComponentOriginal], Guid.NewGuid(), session, null, Guid.NewGuid(), [],
+            lockedLegalTransition);
+        var lockedLegalMixedAck = Save(lockedLegalMixed);
+        Check(MaterialSuppliers(fixture.LockedLegalDocument,
+                [fixture.LockedLegalRoot, fixture.LockedLegalComponent])
+            .All(o => o.Value.Value is null && o.DocumentLocked && o.LegalOwner is not null),
+            "Locked legal mixed group/component clear did not clear every selected row.");
+        Save(lockedLegalMixed.CreateInverse(session, lockedLegalMixedAck, Guid.NewGuid()));
+        Check(lockedLegalBefore.All(o => o.SameEvidence(MaterialSuppliers(fixture.LockedLegalDocument,
+                [o.PositionId]).Single())),
+            "Locked legal mixed group/component clear inverse lost exact evidence.");
         Pass("s1_schema32_material_supplier_locked_clear_lifecycle_and_no_assignment");
 
         // Linked/derived stage copies keep the legacy local supplier clear on

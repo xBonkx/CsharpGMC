@@ -45,6 +45,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         this.originals = originals; Intent = intent; Field = originals[0].Field;
         supplierChoices = choices ?? [];
         this.requestProof = requestProof ?? [];
+        var expanded = fixtureNonce is not null && materialSupplier && originals.Length > SqlPurchasePriceWriteCommand.MaxPositions;
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
             .Concat(originals.Where(o => o.LegalOwner is not null)
                 .SelectMany(o => o.LegalOwner!.IdentityScopes(exclusiveContract: false)))
@@ -60,8 +61,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             .Concat(supplierChoices.Select(o => new SqlWriteScopeRequest(
                 new(SqlWriteEntity.Supplier, o.Id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared)))
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
-            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
-        SqlWriteScopeLocks.RequireDomainBudget(scope);
+            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))),
+            estimateColorSelection: false, financialSelection: expanded);
+        SqlWriteScopeLocks.RequireDomainBudget(scope, financialSelection: expanded);
     }
 
     public static SqlProcurementFieldCommand Create(SqlProcurementFieldOriginal original,
@@ -441,6 +443,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     }
 
     internal SqlCostGroupOriginal.SupplierTransition? MaterialSupplierTransition => supplierTransition;
+    internal bool IsOwnedLargeMaterialSupplier => FixtureNonce is not null && materialSupplier &&
+        originals.Length > SqlPurchasePriceWriteCommand.MaxPositions;
 
     internal bool MatchesMaterialSupplierPublication(CostMaterialsData data,
         IReadOnlyDictionary<long, SqlProcurementFieldOriginal> current,

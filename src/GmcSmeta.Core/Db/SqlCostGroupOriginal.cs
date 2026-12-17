@@ -302,7 +302,7 @@ public sealed class SqlCostGroupOriginal
         internal static SupplierTransition Create(IReadOnlyList<SqlProcurementFieldOriginal> rows,
             IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired, bool allowPartialSource = false)
         {
-            if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            if (rows.Count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
                 changed.Count == 0 || rows.Select(r => r.PositionId).Distinct().Count() != rows.Count)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
             var first = rows[0];
@@ -330,7 +330,7 @@ public sealed class SqlCostGroupOriginal
             IReadOnlySet<long> changed, SqlSupplierChoice? desired, IReadOnlyList<SqlMaterialSupplierAbsence>? absent = null)
         {
             absent ??= [];
-            if (rows.Count < 1 || (long)rows.Count + absent.Count > SqlPurchasePriceWriteCommand.MaxPositions)
+            if (rows.Count < 1 || (long)rows.Count + absent.Count > SqlProcurementFieldCommand.MaxOwnedPositions)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
             var first = rows[0];
             if (rows.Any(r => r.DocumentLocked != first.DocumentLocked))
@@ -352,7 +352,7 @@ public sealed class SqlCostGroupOriginal
         internal static SupplierTransition CreateMultiple(long contract, long owner, Guid epoch, Member[] rows,
             IReadOnlySet<long> changed, SqlSupplierChoice? desired, bool locked = false)
         {
-            if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions || changed.Count == 0)
+            if (rows.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions || changed.Count == 0)
                 throw new SqlWriteDependencyException("Недоступен полный исходный состав групп поставщиков.");
             var target = desired?.Name ?? "";
             var groups = rows.Where(r => changed.Contains(r.Id))
@@ -364,7 +364,7 @@ public sealed class SqlCostGroupOriginal
         internal static SupplierTransition Create(long contract, long owner, Guid epoch, Member[] rows,
             IReadOnlySet<long> changed, string source, SqlSupplierChoice? desired, bool allowPartialSource = false, bool locked = false)
         {
-            if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            if (rows.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
                 rows.Any(r => changed.Contains(r.Id) ? r.Supplier != source :
                     !allowPartialSource && changed.Count > 1 && r.Supplier == source))
                 throw new SqlWriteDependencyException("Неоднозначная исходная группа поставщика.");
@@ -381,7 +381,7 @@ public sealed class SqlCostGroupOriginal
             Dictionary<(string Name, string Unit), HashSet<string>> groups)
         {
             var target = desired?.Name ?? "";
-            if (rows.Length is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            if (rows.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
                 changed.Count == 0 || groups.Count == 0 || contract <= 0 || owner <= 0 || epoch == Guid.Empty ||
                 desired is not null && desired.ProtocolEpoch != epoch ||
                 rows.Select(r => r.Id).Distinct().Count() != rows.Length ||
@@ -555,21 +555,23 @@ public sealed class SqlCostGroupOriginal
     internal static SqlCostGroupOriginal FromOwnedMaterialSuppliers(
         IReadOnlyList<SqlProcurementFieldOriginal> rows, IEnumerable<(string Name, string Unit)> groups)
     {
+        const int max = SqlProcurementFieldCommand.MaxOwnedPositions;
         if (rows.Any(row => row.Field != SqlProcurementField.Supplier || row.LegalOutOfKp == true))
             throw new SqlWriteDependencyException("Material supplier group requires in-estimate originals.");
         // The displayed group contains roots only. Explicit components have
         // their own native procurement CAS, never membership in a root group.
         var identities = rows.Where(row => row.NativeParentId is null).Select(row => row.Identity).ToArray();
         var requiresUnsigned = rows.Any(row => !row.DocumentLocked);
-        var result = FromOwnedMaterialSelection(identities, groups, requiresUnsigned);
+        var result = FromOwnedMaterialSelection(identities, groups, requiresUnsigned, max);
         result.RequireOwnedMaterialIdentities(identities);
         return result;
     }
 
     private static SqlCostGroupOriginal FromOwnedMaterialSelection(IReadOnlyList<SqlNoteWriteBaseline> rows,
-        IEnumerable<(string Name, string Unit)> groups, bool requiresUnsigned)
+        IEnumerable<(string Name, string Unit)> groups, bool requiresUnsigned,
+        int maxPositions = SqlPurchasePriceWriteCommand.MaxPositions)
     {
-        if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions)
+        if (rows.Count is < 2 || rows.Count > maxPositions)
             throw new ArgumentException("Exact bounded material selection required.");
         var keys = groups.Take(rows.Count / 2 + 1)
             .Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit))
@@ -585,20 +587,22 @@ public sealed class SqlCostGroupOriginal
             throw new SqlWriteDependencyException("Displayed group is missing original members.");
         var groupIds = keys.SelectMany(key => byKey[key]).Select(row => row.PositionId).Order().ToArray();
         if (keys.Length == 1 && groupIds.Length == rows.Count)
-            return FromOwnedMaterialIdentities(rows, keys[0].Name, keys[0].Unit, requiresUnsigned);
+            return FromOwnedMaterialIdentities(rows, keys[0].Name, keys[0].Unit, requiresUnsigned, maxPositions);
         return new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
             null, null, null, rows.Select(row => row.PositionId), ownedMaterials: true,
-            ownedMaterialsUnsigned: requiresUnsigned, selectedMaterialKeys: keys, selectedGroupIds: groupIds)
+            ownedMaterialsUnsigned: requiresUnsigned, selectedMaterialKeys: keys, selectedGroupIds: groupIds,
+            financialSelection: maxPositions > SqlPurchasePriceWriteCommand.MaxPositions)
         { ProtocolEpoch = rows[0].ProtocolEpoch };
     }
 
     private static SqlCostGroupOriginal FromOwnedMaterialIdentities(IReadOnlyList<SqlNoteWriteBaseline> rows,
-        string name, string unit, bool requiresUnsigned = true)
+        string name, string unit, bool requiresUnsigned = true, int maxPositions = SqlPurchasePriceWriteCommand.MaxPositions)
     {
-        if (rows.Count is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions || rows.Any(row => row.ParentId is not null))
+        if (rows.Count is < 2 || rows.Count > maxPositions || rows.Any(row => row.ParentId is not null))
             throw new ArgumentException("Exact displayed root material group required.");
         return new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
-            name, unit, null, rows.Select(row => row.PositionId), ownedMaterials: true, ownedMaterialsUnsigned: requiresUnsigned)
+            name, unit, null, rows.Select(row => row.PositionId), ownedMaterials: true, ownedMaterialsUnsigned: requiresUnsigned,
+            financialSelection: maxPositions > SqlPurchasePriceWriteCommand.MaxPositions)
         { ProtocolEpoch = rows[0].ProtocolEpoch };
     }
 

@@ -124,6 +124,32 @@ public partial class EstimateView
             string.Equals(absent.Name, source.Name, StringComparison.Ordinal) &&
             string.Equals(absent.Unit, source.Unit, StringComparison.Ordinal);
 
+        if (row.IsSystemHeader)
+        {
+            // Supplier headers in the supplier views and system headers in the
+            // KP view stand for an explicit, bounded set of top rows. Prove the
+            // exact unfiltered membership before allowing the selection.
+            if (row.IsGroup)
+            {
+                if (_materialsMode is not ("sup" or "sup_same") ||
+                    row.MemberIds.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
+                    row.MemberIds.Any(id => !_materialsById.ContainsKey(id))) return null;
+                var supplier = _materialsById[row.MemberIds[0]].Supplier;
+                var headerIds = _materialsTop.Where(p => string.Equals(p.Supplier, supplier, StringComparison.Ordinal))
+                    .Select(p => p.Id).Order().ToArray();
+                return row.MemberIds.Order().SequenceEqual(headerIds) &&
+                    headerIds.Length is >= 1 and <= SqlProcurementFieldCommand.MaxOwnedPositions &&
+                    headerIds.All(id => Eligible(id) || AbsentEligible(id)) ? headerIds : null;
+            }
+            if (_materialsMode is not ("sup" or "sup_same") && row.SystemId > 0 ||
+                _materialsMode is "sup" or "sup_same" && row.SystemId <= 0 ||
+                !_materialsLabels.TryGetValue(row.SystemId, out var label) ||
+                !string.Equals(row.Name, label, StringComparison.Ordinal)) return null;
+            var systemIds = _materialsTop.Where(p => p.SystemId == row.SystemId)
+                .Select(p => p.Id).Order().ToArray();
+            return systemIds.Length is >= 1 and <= SqlProcurementFieldCommand.MaxOwnedPositions &&
+                systemIds.All(id => Eligible(id) || AbsentEligible(id)) ? systemIds : null;
+        }
         if (!row.IsGroup)
         {
             if (!_materialsById.ContainsKey(row.PositionId) ||
@@ -135,11 +161,11 @@ public partial class EstimateView
         }
 
         // A supplier-keyed merged row may move, but its entire shown group
-        // must agree with the unfiltered snapshot. Supplier/system headers
-        // remain non-editable; they never become implicit write targets.
-        var dependent = _materialsMode == "sup_same";
-        if (_materialsMode != "same" && !dependent || row.IsSystemHeader ||
-            row.MemberIds.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+        // must agree with the unfiltered snapshot. Headers are handled above
+        // and never become implicit write targets.
+        var dependent = _materialsMode is "sup" or "sup_same";
+        if (_materialsMode != "same" && !dependent ||
+            row.MemberIds.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !row.MemberIds.All(id => Eligible(id) && _materialsById[id].ParentId is null)) return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
         var ids = row.MemberIds.Order().ToArray();
@@ -172,8 +198,11 @@ public partial class EstimateView
             throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
         var selectedRows = ids.Select(id => _materialsById[id]).ToArray();
         var componentIds = selectedRows.Where(row => row.ParentId is not null).Select(row => row.Id).ToArray();
-        var mixedComponentClear = componentIds.Length != 0 && choice is null && _materialsMode == "sup_same" && groups.Count != 0 &&
-            componentIds.All(id => ScopedMaterialsIndependentComponent(basis, id) &&
+        var explicitRootIds = ids.Where(id => basis.Originals.TryGetValue(id, out var original) &&
+            original is { NativeParentId: null, LegalOutOfKp: not true }).ToArray();
+        var mixedComponentClear = componentIds.Length != 0 && choice is null && _materialsMode == "sup_same" &&
+            (groups.Count != 0 || explicitRootIds.Length != 0) &&
+            componentIds.All(id => ScopedMaterialsClearableComponent(basis, id) &&
                 basis.Originals[id].NativeParentId == _materialsById[id].ParentId);
         if (ids.Length > 1 && componentIds.Length != 0 && _materialsMode == "sup_same" && !mixedComponentClear)
             throw new SqlWriteDependencyException(choice is not null
@@ -183,10 +212,12 @@ public partial class EstimateView
         // In both supplier views an explicit root moves to a different
         // supplier parent. The existing transition proves the affected native
         // cohorts without making the whole header a write target.
-        var supplierGroupedRoots = _materialsMode == "sup_same" || _materialsMode == "sup" && !basis.Locked;
+        var supplierGroupedRoots = _materialsMode == "sup_same" || _materialsMode == "kp" || _materialsMode == "sup" && !basis.Locked;
         var explicitRoots = supplierGroupedRoots && groups.Count == 0 && ids.Length > 0 &&
-            ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null });
-        if (explicitRoots || (_materialsMode == "sup_same" && groups.Count != 0))
+            explicitRootIds.Length > 0 &&
+            ids.All(id => explicitRootIds.Contains(id) ||
+                (mixedComponentClear && ScopedMaterialsClearableComponent(basis, id)));
+        if (explicitRoots || (_materialsMode is "sup" or "sup_same" && groups.Count != 0))
         {
             if (_materialsSupplierPublication is not null)
                 throw new SqlWriteDependencyException("Дождитесь сверки предыдущей смены группы.");
@@ -202,8 +233,8 @@ public partial class EstimateView
                 groupIds.UnionWith(selected);
             }
             if (ids.Any(id => !groupIds.Contains(id) &&
-                basis.Originals[id] is not { NativeParentId: null, LegalOwner: null } &&
-                !(mixedComponentClear && ScopedMaterialsIndependentComponent(basis, id))))
+                basis.Originals[id] is not { NativeParentId: null, LegalOutOfKp: not true } &&
+                !ScopedMaterialsClearableComponent(basis, id)))
                 throw new SqlWriteDependencyException("Не подтверждён владелец выбранных отдельных строк.");
             var rootTargets = targets.Where(id => _materialsById[id].ParentId is null).ToHashSet();
             foreach (var sourceGroup in selectedRows.GroupBy(row => row.Supplier, StringComparer.Ordinal))
@@ -225,7 +256,7 @@ public partial class EstimateView
             var absentPeers = new List<SqlMaterialSupplierAbsence>();
             var peers = _materialsTop.Where(p => affected.TryGetValue(MaterialsMerge.IdentityKey(p.Name, p.Unit), out var suppliers) &&
                 suppliers.Contains(p.Supplier))
-                .Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).Select(p =>
+                .Take(SqlProcurementFieldCommand.MaxOwnedPositions + 1).Select(p =>
                 {
                     if (!basis.Locked && !targets.Contains(p.Id) && p.NativeProcurementId is null &&
                         p.Supplier.Length == 0 && !p.Work && !p.IsAreaSummary && p.ParentId is null &&
@@ -288,6 +319,13 @@ public partial class EstimateView
         basis.Originals.TryGetValue(id, out var original) &&
         original is { NativeParentId: not null, LegalOwner: null, LegalOutOfKp: not true };
 
+    // Components are always outside the root supplier-group proof: they keep
+    // only their exact native original CAS. Legal components are clear-only;
+    // assignment remains refused above.
+    private static bool ScopedMaterialsClearableComponent(ScopedMaterialsSupplierBasis basis, long id) =>
+        basis.Originals.TryGetValue(id, out var original) &&
+        original is { NativeParentId: not null, LegalOutOfKp: not true };
+
     private MaterialsRow[]? ScopedMaterialsSupplierActionSelection(long[] ids)
     {
         if (ScopedMaterialsSelection("supplier", ids) is not { } rows) return null;
@@ -298,11 +336,11 @@ public partial class EstimateView
         if (rows.Length != 1 && rows.Any(row => row.IsSub))
         {
             var mixedClear = _scopedMaterialsSupplier is { Locked: false } basis &&
-                _materialsMode == "sup_same" && rows.Any(row => row.IsGroup) &&
+                _materialsMode == "sup_same" && rows.Any(row => row.IsGroup || !row.IsSub) &&
                 rows.Where(row => row.IsSub).All(row =>
                     _materialsById.TryGetValue(row.PositionId, out var source) &&
                     source.ParentId is not null &&
-                    ScopedMaterialsIndependentComponent(basis, row.PositionId) &&
+                    ScopedMaterialsClearableComponent(basis, row.PositionId) &&
                     basis.Originals[row.PositionId].NativeParentId == source.ParentId);
             if (_scopedMaterialsSupplier?.Locked != true && !mixedClear) return null;
         }

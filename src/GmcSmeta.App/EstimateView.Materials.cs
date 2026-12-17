@@ -456,7 +456,8 @@ public partial class EstimateView
     // Each group is checked before the union is formed; hidden members remain included.
     private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null)
     {
-        if (ids.Length is < 1 or > SqlNoteWriteBatchAdapter.MaxPositions || HasGridEdit(MaterialsGrid))
+        var idLimit = field == "supplier" ? SqlProcurementFieldCommand.MaxOwnedPositions : SqlNoteWriteBatchAdapter.MaxPositions;
+        if (ids.Length is < 1 || ids.Length > idLimit || HasGridEdit(MaterialsGrid))
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
