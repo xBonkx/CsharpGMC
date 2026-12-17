@@ -19,7 +19,6 @@ public partial class MainWindow
     private OwnedRenameDraft? _ownedPageRenameDraft;
     private PendingObjectHeader? _objectHeaderPending;
     private readonly Guid _objectHeaderSession=Guid.NewGuid();
-    private readonly OrderedWriteGate _objectHeaderOrder=new();
     private bool _objectHeaderBusy;
     private readonly List<ObjectHeaderHistory> _objectHeaderUndo=new();
     private readonly List<ObjectHeaderHistory> _objectHeaderRedo=new();
@@ -230,7 +229,7 @@ public partial class MainWindow
         OrderedWriteGate.Ticket? reservation=null;
         try
         {
-            reservation=_objectHeaderOrder.Reserve();
+            reservation=_shellTrashOrder.Reserve();
             ack=await queue.EnqueueScoped(prepared,reservation);
         }
         catch

@@ -135,7 +135,8 @@ internal static class SqlWriteProtocolAdmission
                     parameter + " AND protocol_version=2 AND enabled=1) THROW 51006,'Constituent write adapter is not admitted',1; ";
             }
         }
-        var exactLinkedNoteKind = intent.Kind is SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind
+        if (intent.Kind == SqlMaterialComponentUnitCommand.FixtureKind) command.CommandText += SqlWriteGeneratedIds.RequireFixtureColumnSql;
+        var exactLinkedNoteKind = intent.Kind is SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind
             ? " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)"
             : "";
         command.CommandText +=
@@ -210,12 +211,13 @@ internal static class SqlWriteProtocolAdmission
         { SqlOwnedAgreementSubjectCommand.FixtureKind, adapter => (adapter as SqlOwnedAgreementSubjectCommand)?.FixtureNonce },
         { SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlContractHeaderCommand)?.FixtureNonce },
         { SqlSectionCreateCommand.FixtureKind, adapter => (adapter as SqlSectionCreateCommand)?.FixtureNonce },
+        { SqlMaterialComponentUnitCommand.FixtureKind, adapter => (adapter as SqlMaterialComponentUnitCommand)?.FixtureNonce },
         { SqlMaterialSupplierCreateCommand.FixtureKind, adapter => (adapter as SqlMaterialSupplierCreateCommand)?.FixtureNonce },
         { SqlServerWorkspace.SqlContractLockCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlContractLockCommand)?.FixtureNonce },
     };
 
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys.Where(kind =>
-        kind is not (SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind));
+        kind is not (SqlMaterialComponentUnitCommand.FixtureKind or SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind));
     internal static bool IsFixture32Kind(string kind) => Fixture32.ContainsKey(kind);
 
     // Row equality alone accepts converted protocol values or a nullable /
@@ -241,7 +243,7 @@ internal static class SqlWriteProtocolAdmission
     // and folder archive are independently optional.
     internal static string BindSchema32RuntimeManifest(SqlCommand command)
     {
-        if (Schema32PreviousKinds.Length != 43 || Fixture32.Count != 51 ||
+        if (Schema32PreviousKinds.Length != 43 || Fixture32.Count != 52 ||
             !Fixture32.ContainsKey(SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind))
             throw new InvalidOperationException("Re-review the exact schema32 runtime manifest versions.");
         return BindAdapterManifest(command, Schema32PreviousKinds, requireDisabled: false, allowLinkedNoteExtension: true);
@@ -282,9 +284,10 @@ internal static class SqlWriteProtocolAdmission
             var kpArchive = BindExtension("@manifestKpArchiveKind", SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind);
             var agreementSubject = BindExtension("@manifestAgreementSubjectKind", SqlOwnedAgreementSubjectCommand.FixtureKind);
             var objectArchive = BindExtension("@manifestObjectArchiveKind", SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind);
+            var unit = BindExtension("@manifestMaterialUnitKind", SqlMaterialComponentUnitCommand.FixtureKind);
             exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
-                " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END)";
+                " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END)";
         }
         return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=" + exactCount + " AND " +
             "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +

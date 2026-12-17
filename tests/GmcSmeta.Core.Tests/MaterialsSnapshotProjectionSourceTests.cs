@@ -112,7 +112,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var scoped=code[start..end];
         Assert.Contains("ScopedEstimateReady(estimate)",scoped);
         Assert.Contains("row.IsSystemHeader || row.IsWork",scoped);
-        Assert.Contains("row.IsSub && field is not (\"qty\" or \"purchase_price\" or \"cost_note\" or \"cost_color\" or \"supplier\")",scoped);
+        Assert.Contains("row.IsSub && field is not (\"unit\" or \"qty\" or \"purchase_price\" or \"cost_note\" or \"cost_color\" or \"supplier\")",scoped);
         Assert.Contains("!originals.Numbers.TryGetValue((id, field), out var number)",scoped);
         Assert.Contains("number.Identity.ComponentNumeric != source.ParentId.HasValue",scoped);
         Assert.Contains("var expectedField = field switch",scoped);
@@ -202,10 +202,11 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("\"Наименование\" => \"name\"",code);
         Assert.Contains("\"Ед.\" => \"unit\"",code);
         Assert.Contains("\"name\" => row.Name, \"unit\" => row.Unit",scoped);
-        Assert.Contains("if (row.IsGroup || row.IsSub || !_materialsById.TryGetValue(row.PositionId, out var identitySource)",scoped);
+        Assert.Contains("if (row.IsGroup || row.IsSub && (field != \"unit\" ||",scoped);
+        Assert.Contains("_materialsFeedKinds?.Contains(SqlMaterialComponentUnitCommand.FixtureKind) != true) || !_materialsById.TryGetValue(row.PositionId, out var identitySource)",scoped);
         Assert.Contains("string.Equals(row.Name, identitySource.Name, StringComparison.Ordinal)",scoped);
         Assert.Contains("string.Equals(row.Unit, identitySource.Unit, StringComparison.Ordinal)",scoped);
-        Assert.Contains("field = \"price\"; // admission only",scoped);
+        Assert.Contains("field = row.IsSub ? \"qty\" : \"price\"; // admission only",scoped);
         Assert.Contains("if (ids.Length != 1 || groups.Count != 0)",scoped);
         Assert.Contains("originals.Numbers[(ids[0], \"price\")].Identity.WithProjectedIdentityText(field)",scoped);
         Assert.Contains("SqlSchema32NoteCommand.Create(nonce, original, operation, _scopedSession, value)",scoped);

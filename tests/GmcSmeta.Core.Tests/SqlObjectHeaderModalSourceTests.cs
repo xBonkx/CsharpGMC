@@ -1,3 +1,6 @@
+using GmcSmeta.Core.Db;
+using Archive = GmcSmeta.Core.Db.SqlServerWorkspace.SqlObjectArchiveCommand;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlObjectHeaderModalSourceTests
@@ -8,6 +11,76 @@ public sealed class SqlObjectHeaderModalSourceTests
         while(root is not null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App",file))) root=root.Parent;
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.App",file));
+    }
+
+    [Fact]
+    public void HeaderAndTrashReserveFromTheSameWindowInstance()
+    {
+        var header=Source("MainWindow.OwnedObjectHeader.cs");
+        var trash=Source("MainWindow.Trash.cs");
+        Assert.Contains("private readonly OrderedWriteGate _shellTrashOrder = new();",trash);
+        Assert.Contains("reservation = _shellTrashOrder.Reserve();",trash);
+        Assert.Contains("ticket = _shellTrashOrder.Reserve();",Source("MainWindow.ObjectArchive.cs"));
+        Assert.Contains("reservation=_shellTrashOrder.Reserve();",header);
+        Assert.DoesNotContain("_objectHeaderOrder",header);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EarlierHeaderPrecedesArchiveOrTrashWithSeparateConsumersAndDiscardedGap(bool sameObjectArchive)
+    {
+        var nonce=Guid.NewGuid().ToString("N");
+        var epoch=Guid.NewGuid();
+        var headerSession=Guid.NewGuid();
+        var nextSession=Guid.NewGuid();
+        var cursor=new SqlWriteFeedCursor(epoch,10,2,123);
+        var header=SqlServerWorkspace.SqlObjectHeaderCommand.CreateRename(nonce,
+            new(cursor,42,"old"),"new",Guid.NewGuid(),headerSession);
+        var archive=new Archive(nonce,new(cursor,new(42,"old",false,null,"fields"),"members",[],new(2026,12,18)),
+            Archive.Action.Archive,null,Guid.NewGuid(),nextSession);
+        var trash=SqlTrashForgetCommand.CreateOwnedSchema32(nonce,
+            new(new(17,"contract","КП","Объект",0,null,"user"),"snapshot",epoch),Guid.NewGuid(),nextSession);
+        var next=sameObjectArchive?SqlWriteExecutor.Prepare(archive.Intent,archive):SqlWriteExecutor.Prepare(trash.Intent,trash);
+        var order=new OrderedWriteGate();
+        using var first=order.Reserve();
+        var unused=order.Reserve();
+        using var second=order.Reserve();
+        unused.DiscardIfUnused();
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts=new System.Collections.Concurrent.ConcurrentQueue<Guid>();
+        static SqlWriteExecutionResult Confirm(SqlWritePreparedCommand cmd) =>
+            new(SqlWriteExecutionState.ConfirmedApplied,new(cmd.Intent,
+                cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var headerQueue=new ContractCellSaveQueue(new SqlWriteQueueMode(headerSession,epoch,async cmd=>
+        {
+            attempts.Enqueue(cmd.Intent.OperationId);
+            started.SetResult();
+            await release.Task;
+            return Confirm(cmd);
+        }));
+        var nextQueue=new ContractCellSaveQueue(new SqlWriteQueueMode(nextSession,epoch,cmd=>
+        {
+            attempts.Enqueue(cmd.Intent.OperationId);
+            return Task.FromResult(Confirm(cmd));
+        }));
+
+        // Even if the later action reaches its worker first, dropping the gap cannot let it past the header.
+        var b=nextQueue.EnqueueScoped(next,second);
+        var a=headerQueue.EnqueueScoped(SqlWriteExecutor.Prepare(header.Intent,header),first);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(unused.Completion.IsCompleted);
+            Assert.False(b.IsCompleted);
+            Assert.Equal(new[]{header.Intent.OperationId},attempts.ToArray());
+        }
+        finally { release.TrySetResult(); }
+        var receipts=await Task.WhenAll(a,b).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(new[]{header.Intent.OperationId,next.Intent.OperationId},attempts.ToArray());
+        Assert.True(SqlWriteReceipt.IsConfirmed(headerSession,header.Intent,receipts[0].ScopedResult));
+        Assert.True(SqlWriteReceipt.IsConfirmed(nextSession,next.Intent,receipts[1].ScopedResult));
     }
 
     [Fact]

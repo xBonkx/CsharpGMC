@@ -8,22 +8,27 @@ public sealed class SqlWriteSchemaReviewTests
     [Fact]
     public void RestoredCopyJsonNamesRequiredPhysicalRangesWithoutClaimingLockProof()
     {
-        ForeignKey[] catalogForeignKeys =
+        ForeignKey[] ownershipAndCatalogFks =
         [
             new("positions", "synthetic_position_catalog_fk", "catalog_item_id", "dbo", "catalog_items", "id",
                 1, "SET_NULL", "NO_ACTION", false, false),
             new("price_history", "synthetic_price_catalog_fk", "item_id", "dbo", "catalog_items", "id",
-                1, "CASCADE", "NO_ACTION", false, false)
+                1, "CASCADE", "NO_ACTION", false, false),
+            new("systems", "fk_system_contract", "contract_id", "dbo", "contracts", "id",
+                1, "NO_ACTION", "NO_ACTION", false, false),
+            new("spec_revisions", "fk_revision_contract", "contract_id", "dbo", "contracts", "id",
+                1, "NO_ACTION", "NO_ACTION", false, true)
         ];
-        var report = new Report(Healthy(), Columns(), [.. Composite(), .. catalogForeignKeys], Keys(), [], []);
+        var report = new Report(Healthy(), Columns(), [.. Composite(), .. ownershipAndCatalogFks], Keys(), [], []);
         using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new { Report = report }));
         var reported = json.RootElement.GetProperty("Report");
         Assert.Empty(reported.GetProperty("MovementShape").GetProperty("PositionIdOrderCandidates").EnumerateArray());
         var ranges = reported.GetProperty("PhysicalRanges");
-        Assert.Equal(8, ranges.GetArrayLength());
+        Assert.Equal(10, ranges.GetArrayLength());
         Assert.Equal(
             new[] { "positions.parent_id", "positions.stage_src", "act_lines.position_id", "shipment_lines.position_id",
-                "systems.parent_id", "systems.stage_sys_src", "positions.catalog_item_id", "price_history.item_id" },
+                "systems.parent_id", "systems.stage_sys_src", "positions.catalog_item_id", "price_history.item_id",
+                "systems.contract_id", "spec_revisions.contract_id" },
             ranges.EnumerateArray().Select(range => range.GetProperty("Table").GetString() + "." + range.GetProperty("Column").GetString()));
         Assert.All(ranges.EnumerateArray(), range =>
             Assert.Equal("MissingOrUnusable", range.GetProperty("Status").GetString()));
@@ -40,6 +45,10 @@ public sealed class SqlWriteSchemaReviewTests
     [InlineData("positions", "catalog_item_id", false, "MetadataVisibilityUnverified")]
     [InlineData("price_history", "item_id", true, "MissingOrUnusable")]
     [InlineData("price_history", "item_id", false, "MetadataVisibilityUnverified")]
+    [InlineData("systems", "contract_id", true, "MissingOrUnusable")]
+    [InlineData("systems", "contract_id", false, "MetadataVisibilityUnverified")]
+    [InlineData("spec_revisions", "contract_id", true, "MissingOrUnusable")]
+    [InlineData("spec_revisions", "contract_id", false, "MetadataVisibilityUnverified")]
     public void PhysicalRangeEvidenceRequiresEligibleLeadingKeys(string table, string edge,
         bool metadataVisible, string missingStatus)
     {

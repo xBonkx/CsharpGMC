@@ -172,7 +172,7 @@ public partial class EstimateView
             !cursor.IsCompletedContinuationOf(owner) ||
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             row.IsSystemHeader || row.IsWork && field != "cost_note" ||
-            row.IsSub && field is not ("qty" or "purchase_price" or "cost_note" or "cost_color" or "supplier") ||
+            row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_note" or "cost_color" or "supplier") ||
             MaterialsGrid?.Items.Contains(row) != true)
             return null;
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
@@ -187,10 +187,11 @@ public partial class EstimateView
         // separate proof of both old and new membership. Do not fetch a new baseline.
         if (field is "name" or "unit")
         {
-            if (row.IsGroup || row.IsSub || !_materialsById.TryGetValue(row.PositionId, out var identitySource) ||
+            if (row.IsGroup || row.IsSub && (field != "unit" ||
+                _materialsFeedKinds?.Contains(SqlMaterialComponentUnitCommand.FixtureKind) != true) || !_materialsById.TryGetValue(row.PositionId, out var identitySource) ||
                 !string.Equals(row.Name, identitySource.Name, StringComparison.Ordinal) ||
                 !string.Equals(row.Unit, identitySource.Unit, StringComparison.Ordinal)) return null;
-            field = "price"; // admission only; the captured editor field remains name/unit.
+            field = row.IsSub ? "qty" : "price"; // admission only; the captured editor field remains name/unit.
         }
 
         bool Eligible(long id)
@@ -326,6 +327,25 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
+            if (field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
+            {
+                var kinds = _materialsFeedKinds;
+                var order = _materialsOrderVersion;
+                var rows = MaterialsGrid?.ItemsSource;
+                var observed = _materialsFeedObserved;
+                var admitted = false;
+                bool ComponentOwnerCurrent() => admitted = !_detached && _visibleEstimateMode == "materials" &&
+                    editor.Visit == _materialsFeedVisit && editor.Nonce == _scopedReadNonce &&
+                    editor.Contract == _contractId && ReferenceEquals(editor, _scopedMaterialsEditor) &&
+                    ReferenceEquals(editor.Snapshot, _materialsData) && ReferenceEquals(editor.Originals, _scopedMaterialsCells) &&
+                    ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
+                    ReferenceEquals(kinds, _materialsFeedKinds) && order == _materialsOrderVersion &&
+                    MaterialsGrid is { } grid && ReferenceEquals(rows, grid.ItemsSource) &&
+                    ReferenceEquals(grid.CurrentCell.Item, row) && ReferenceEquals(grid.CurrentCell.Column, column);
+                _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
+                    ownerBeforeAdmission: ComponentOwnerCurrent);
+                return admitted;
+            }
             if (field == "supplier" && row.IsSub && prepared.Adapter is SqlMaterialSupplierCreateCommand)
             {
                 // Don't call ScopedMaterialsTargets here: dispatch already
@@ -393,6 +413,14 @@ public partial class EstimateView
         {
             if (ids.Length != 1 || groups.Count != 0)
                 throw new SqlWriteDependencyException("Изменение названия или единицы группы требует отдельного подтверждения состава.");
+            if (field == "unit" && markupRow is { IsSub: true } child && child.PositionId == ids[0])
+            {
+                if (_materialsFeedKinds?.Contains(SqlMaterialComponentUnitCommand.FixtureKind) != true ||
+                    !originals.Numbers.TryGetValue((ids[0], "qty"), out var componentUnit))
+                    throw new SqlWriteDependencyException("Недоступен исходный снимок единицы комплектующей.");
+                var unit = SqlMaterialComponentUnitCommand.Create(nonce, componentUnit, operation, _scopedSession, value);
+                return SqlWriteExecutor.Prepare(unit.Intent, unit);
+            }
             var original = originals.Numbers[(ids[0], "price")].Identity.WithProjectedIdentityText(field);
             var command = SqlSchema32NoteCommand.Create(nonce, original, operation, _scopedSession, value);
             return SqlWriteExecutor.Prepare(command.Intent, command);

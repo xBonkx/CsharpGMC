@@ -23,6 +23,10 @@ internal static class SqlWriteProtocolFixtureInstaller
     internal static Guid InstallOwnedSchema32SystemCreateFixture(string connectionString, string nonce) =>
         InstallCore(connectionString, nonce, schema32: true, includeContractHeader: true, includeSystemCreate: true);
 
+    // Installs a disabled reviewed kind only in an explicitly selected owned fixture.
+    internal static Guid InstallOwnedSchema32MaterialComponentUnitFixture(string connectionString, string nonce) =>
+        InstallCore(connectionString, nonce, schema32: true, includeContractHeader: true, includeSystemCreate: true, includeMaterialUnit: true);
+
     internal static Guid InstallOwnedSchema32MaterialSupplierCreateFixture(string connectionString, string nonce) =>
         InstallCore(connectionString, nonce, schema32: true, includeContractHeader: true,
             includeSystemCreate: true, includeSupplierCreate: true);
@@ -39,7 +43,7 @@ internal static class SqlWriteProtocolFixtureInstaller
 
     private static Guid InstallCore(string connectionString, string nonce, bool schema32,
         bool includeContractHeader = false, bool includeSystemCreate = false, bool includeSupplierCreate = false, bool includeExcelCreate = false,
-        bool includeKpArchive = false, bool includeObjectArchive = false)
+        bool includeKpArchive = false, bool includeObjectArchive = false, bool includeMaterialUnit = false)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         using var conn = schema32 ? SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce) :
@@ -102,6 +106,7 @@ internal static class SqlWriteProtocolFixtureInstaller
                 SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind) : SqlWriteProtocolAdmission.Fixture32Kinds).ToArray()
             : new[] { "note_probe", "purchase_probe" };
         if (includeSystemCreate) kinds = kinds.Append(SqlSectionCreateCommand.FixtureKind).ToArray();
+        if (includeMaterialUnit) kinds = kinds.Append(SqlMaterialComponentUnitCommand.FixtureKind).ToArray();
         if (includeSupplierCreate) kinds = kinds.Append(SqlMaterialSupplierCreateCommand.FixtureKind).ToArray();
         if (includeExcelCreate) kinds = kinds.Append(SqlExcelCreateCommand.FixtureKind).ToArray();
         if (includeKpArchive) kinds = kinds.Append(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind).ToArray();

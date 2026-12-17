@@ -25,6 +25,60 @@ public sealed class ProcurementReviewedBulkScalarTests
             : new(native, 10000 + id, field, SqlWriteValue.From(id == 1 ? null : new DateTime(2026, 12, 24)), null);
     }
 
+    // Exercise the same local gate as ProcurementPane, without SQL or a new
+    // budget. The unselected neighbor shares a section and contract with A/B.
+    // These are logical overlaps; server wait behavior needs its own live proof.
+    [Fact]
+    public void BulkDueDateKeepsExactOrdinaryPeerConflictsInsteadOfRowOnlyOverlap()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var day = new DateTime(2026, 12, 24);
+        var selected = new long[] { 1, 3 };
+        var due = SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,
+            selected.Select(id => Original(epoch, id, SqlProcurementField.DueDate)), Guid.NewGuid(), session,
+            selected.ToDictionary(id => id, _ => "25.12.2026"), day, Guid.NewGuid());
+        var group = SqlWriteExecutor.Prepare(due.Intent, due).DomainScope;
+        var membership = new SqlWriteScopeKey(SqlWriteEntity.Contract, 17, SqlWriteScopeRole.Membership);
+        Assert.True(group.TryGetMode(membership, out var groupMode));
+        Assert.Equal(SqlWriteLockMode.Shared, groupMode);
+
+        foreach (var field in Enum.GetValues<SqlProcurementField>())
+        foreach (var id in new long[] { 1, 2, 3 })
+        {
+            var basis = Original(epoch, id, SqlProcurementField.DueDate);
+            var (original, companion, input) = field switch
+            {
+                SqlProcurementField.DueDate or SqlProcurementField.PaidDate => (SqlWriteValue.From(null), null, "25.12.2026"),
+                SqlProcurementField.FactCost => (SqlWriteValue.From(null), null, "12"),
+                SqlProcurementField.DirectToSite => (SqlWriteValue.From(false), null, "1"),
+                SqlProcurementField.Stage => (SqlWriteValue.From("ordered"), SqlWriteValue.From("buy"), "paid"),
+                SqlProcurementField.OrderRef => (SqlWriteValue.From(""), SqlWriteValue.From("ordered"), "A"),
+                SqlProcurementField.Supplier => (SqlWriteValue.From(null), SqlWriteValue.From("buy"), ""),
+                SqlProcurementField.InvoiceRef or SqlProcurementField.Note or SqlProcurementField.Replacement or
+                    SqlProcurementField.Responsible => (SqlWriteValue.From(""), null, "B"),
+                _ => throw new ArgumentOutOfRangeException(nameof(field))
+            };
+            var row = new SqlProcurementFieldOriginal(basis.Identity, basis.ProcurementId, field, original, companion);
+            var peer = field == SqlProcurementField.Supplier
+                ? SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce, [row], Guid.NewGuid(), session,
+                    new SqlSupplierChoice(42, "Поставщик", epoch), Guid.NewGuid())
+                : SqlProcurementFieldCommand.CreateOwnedSchema32(nonce, row, Guid.NewGuid(), session, input, day);
+            var peerScope = SqlWriteExecutor.Prepare(peer.Intent, peer).DomainScope;
+            // Do not infer independence from distinct row IDs or a conflict from
+            // identical IDs. Check the exact intersection in the actual plans.
+            var expected = new List<SqlWriteScopeKey>();
+            if (field == SqlProcurementField.Supplier) expected.Add(membership);
+            if (field == SqlProcurementField.DueDate && selected.Contains(id))
+                expected.Add(new(SqlWriteEntity.Procurement, row.ProcurementId, SqlWriteScopeRole.Field, "due_date"));
+            var actual = peerScope.Requests.Where(r => group.TryGetMode(r.Key, out var mode) &&
+                (mode == SqlWriteLockMode.Exclusive || r.Mode == SqlWriteLockMode.Exclusive)).Select(r => r.Key);
+            Assert.Equal(expected, actual);
+            Assert.Equal(expected.Count != 0, group.ConflictsWith(peerScope));
+        }
+    }
+
     [Fact]
     public void FullExistingDueDateVectorPopulatesOneExactTypedStagingRelation()
     {

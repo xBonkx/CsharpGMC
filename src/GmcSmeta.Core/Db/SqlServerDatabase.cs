@@ -428,24 +428,7 @@ public static partial class SqlServerDatabase
                 var key = Catalog.Key(newName, newUnit);
                 if (key.Length > 600)
                     return SaveResult.Fail("Слишком длинное название для справочника.", currentRev);
-                using (var catalog = new SqlCommand(
-                    "SELECT id FROM dbo.catalog_items WITH (UPDLOCK, HOLDLOCK) WHERE [key]=@key", conn, tx))
-                {
-                    catalog.Parameters.Add("@key", SqlDbType.NVarChar, 600).Value = key;
-                    var found = catalog.ExecuteScalar();
-                    if (found is not null and not DBNull)
-                        catalogId = Convert.ToInt64(found, CultureInfo.InvariantCulture);
-                }
-                if (catalogId is null)
-                {
-                    using var catalog = new SqlCommand(
-                        "INSERT INTO dbo.catalog_items ([key],name,unit) OUTPUT INSERTED.id " +
-                        "VALUES (@key,@name,@unit)", conn, tx);
-                    catalog.Parameters.Add("@key", SqlDbType.NVarChar, 600).Value = key;
-                    catalog.Parameters.Add("@name", SqlDbType.NVarChar, -1).Value = newName;
-                    catalog.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = newUnit;
-                    catalogId = SqlInteger.RequireInt64(catalog.ExecuteScalar());
-                }
+                catalogId = ResolveCellCatalog(conn, tx, key, newName, newUnit);
             }
         }
 
@@ -523,6 +506,57 @@ public static partial class SqlServerDatabase
         }
         changed = true;
         return new SaveResult(true, null, currentRev);
+    }
+
+    // Caller owns the existing transaction. Legacy retains its two-command
+    // lookup-or-insert; scoped requires an exact unique leading key and uses
+    // OUTPUT INTO, which remains valid for a guarded business table.
+    internal static long ResolveCellCatalog(SqlConnection conn, SqlTransaction tx, string key, string name, string unit,
+        bool owned = false)
+    {
+        const string RequireUniqueKeySql = """
+            IF NOT EXISTS(SELECT 1 FROM sys.indexes i
+               JOIN sys.index_columns ix ON ix.object_id=i.object_id AND ix.index_id=i.index_id AND ix.key_ordinal=1
+               JOIN sys.columns col ON col.object_id=ix.object_id AND col.column_id=ix.column_id
+               WHERE i.object_id=OBJECT_ID(N'dbo.catalog_items',N'U') AND i.type IN(1,2)
+                 AND i.is_unique=1 AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0
+                 AND i.ignore_dup_key=0 AND col.name=N'key' AND col.system_type_id=TYPE_ID(N'nvarchar')
+                 AND col.user_type_id=col.system_type_id AND col.max_length=1200 AND col.is_nullable=0
+                 AND NOT EXISTS(SELECT 1 FROM sys.index_columns tail WHERE tail.object_id=i.object_id
+                   AND tail.index_id=i.index_id AND tail.key_ordinal>1))
+               THROW 51006,'Native unique catalog key required',1;
+            """;
+        using (var catalog = new SqlCommand((owned ? RequireUniqueKeySql : "") +
+            "SELECT id FROM dbo.catalog_items WITH (UPDLOCK,HOLDLOCK" +
+            (owned ? ",FORCESEEK" : "") + ") WHERE [key]=@key;", conn, tx))
+        {
+            catalog.Parameters.Add("@key", SqlDbType.NVarChar, 600).Value = key;
+            if (owned)
+            {
+                using var reader = catalog.ExecuteReader();
+                var found = reader.Read() ? SqlInteger.ReadInt64(reader, 0) : (long?)null;
+                if (found is <= 0 || found.HasValue && reader.Read() || reader.NextResult())
+                    throw new InvalidDataException("Ambiguous native catalog key.");
+                if (found is long id) return id;
+            }
+            else if (catalog.ExecuteScalar() is { } found && found is not DBNull)
+                return Convert.ToInt64(found, CultureInfo.InvariantCulture);
+        }
+
+        using var insert = new SqlCommand(owned
+            ? "DECLARE @created TABLE(id bigint NOT NULL PRIMARY KEY); " +
+              "INSERT INTO dbo.catalog_items ([key],name,unit) OUTPUT inserted.id INTO @created " +
+              "VALUES (@key,@name,@unit); SELECT id FROM @created;"
+            : "INSERT INTO dbo.catalog_items ([key],name,unit) OUTPUT INSERTED.id VALUES (@key,@name,@unit)", conn, tx);
+        insert.Parameters.Add("@key", SqlDbType.NVarChar, 600).Value = key;
+        insert.Parameters.Add("@name", SqlDbType.NVarChar, -1).Value = name;
+        insert.Parameters.Add("@unit", SqlDbType.NVarChar, 32).Value = unit;
+        if (!owned) return SqlInteger.RequireInt64(insert.ExecuteScalar());
+        using var created = insert.ExecuteReader();
+        var result = created.Read() ? SqlInteger.ReadInt64(created, 0) : 0L;
+        if (result <= 0 || created.Read() || created.NextResult())
+            throw new InvalidDataException("Missing exact catalog identity.");
+        return result;
     }
 
     /// <summary>Неподписанные акты, содержащие строку (для пересчёта СМР «по поз.»).</summary>

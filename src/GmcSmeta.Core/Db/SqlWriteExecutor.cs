@@ -182,6 +182,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(deletion.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerProcurement.OwnedLinkedNoteCreate linkedNote)
                 return (SqlWriteJournalResult.Recorded(linkedNote.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlMaterialComponentUnitCommand componentUnit)
+                return (SqlWriteJournalResult.Recorded(componentUnit.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlMaterialSupplierCreateCommand createSupplier)
                 return (SqlWriteJournalResult.Recorded(createSupplier.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlOwnedAgreementSubjectCommand subject)

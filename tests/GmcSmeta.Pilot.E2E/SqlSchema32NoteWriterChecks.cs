@@ -29,6 +29,12 @@ internal static class SqlSchema32NoteWriterChecks
             SqlSchema32SystemCreateChecks.Enabled || SqlSchema32MaterialSupplierCreateChecks.Enabled ||
             noteObservationRow is not null || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
             throw new InvalidOperationException("Run the object archive fixture profile by itself.");
+        var materialUnitFixture = SqlSchema32MaterialComponentUnitChecks.Enabled;
+        if (materialUnitFixture && (agreementSubjectFixture || objectArchiveFixture || kpArchiveFixture ||
+            SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled ||
+            SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the component unit fixture profile by itself.");
         SqlSchema32AgreementSubjectChecks.Fixture? objectArchiveSeed = null;
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         var results = new List<string>();
@@ -781,9 +787,11 @@ internal static class SqlSchema32NoteWriterChecks
         }
         var rev = SqlServerDatabase.Revision(conn);
         var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled;
-        var systemCreateFixture = materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
+        var systemCreateFixture = materialUnitFixture || materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
-        var epoch = objectArchiveFixture
+        var epoch = materialUnitFixture
+            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32MaterialComponentUnitFixture(cs, nonce)
+            : objectArchiveFixture
             ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32ObjectArchiveFixture(cs, nonce)
             : kpArchiveFixture
             ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32KpArchiveFixture(cs, nonce)
@@ -806,6 +814,8 @@ internal static class SqlSchema32NoteWriterChecks
                 expected = expected.Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
             if (systemCreateFixture)
                 expected = expected.Append(SqlSectionCreateCommand.FixtureKind);
+            if (materialUnitFixture)
+                expected = expected.Append(SqlMaterialComponentUnitCommand.FixtureKind);
             if (materialSupplierFixture)
                 expected = expected.Append(SqlMaterialSupplierCreateCommand.FixtureKind);
             if (kpArchiveFixture)
@@ -1041,6 +1051,12 @@ internal static class SqlSchema32NoteWriterChecks
                 Exec("UPDATE dbo.gmc_write_adapters SET enabled=0 WHERE kind IN(N'" +
                     SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind + "',N'" + SqlSchema32NoteCommand.CommandKind + "');");
             }
+            return results.ToArray();
+        }
+
+        if (materialUnitFixture)
+        {
+            Pass(SqlSchema32MaterialComponentUnitChecks.Run(cs, nonce, reorderContract));
             return results.ToArray();
         }
 
