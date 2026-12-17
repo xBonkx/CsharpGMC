@@ -176,20 +176,30 @@ internal sealed class SqlSectionOrderOriginal
         """ + "\n" + OwnedStructureGraphSql;
 
     // Only the independent extra-deletion adapter opts into local signed
-    // acts. It must prove their exact retained native content and ordering
-    // before DML and after the journal INSERT. All other structural readers
-    // still use the original signed-act and graph guards.
+    // acts and exact cross-owner KS lines of a linked parent/physical stage.
+    // Both are separate native proofs before DML and after the journal INSERT.
+    // All other structural readers still use the original signed-act and graph
+    // guards, and malformed cross-owner references stay rejected everywhere.
     internal static readonly string IndependentExtraDeleteIdentitySql = "SELECT " + OwnedIdentityColumns +
         ",c.stage_sum,CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.acts a " +
-        "WHERE a.contract_id=c.id AND a.signed<>0) THEN 1 ELSE 0 END) AS has_signed_acts " +
+        "WHERE a.contract_id=c.id AND a.signed<>0) THEN 1 ELSE 0 END) AS has_signed_acts," +
+        "CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM dbo.act_lines al " +
+        "JOIN dbo.acts a ON a.id=al.act_id JOIN dbo.contracts owner ON owner.id=a.contract_id " +
+        "JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "JOIN dbo.contracts d ON d.id=sy.contract_id " +
+        "WHERE a.contract_id<>d.id AND (a.contract_id=c.id OR d.id=c.id OR owner.stage_of=c.id OR d.stage_of=c.id)) " +
+        "THEN 1 ELSE 0 END) AS has_foreign_act_lines " +
         OwnedIdentityFrom + """
           AND c.locked=0
-        """ + "\n" + OwnedStructureGraphBeforeAct + OwnedStructureGraphAfterAct;
+        """ + "\n" + IndependentExtraDeleteBeforeAct + IndependentExtraDeleteStructureGraph;
 
     private const string OwnedStructureGraphSql =
         OwnedStructureGraphBeforeAct + " OR a.signed<>0" + OwnedStructureGraphAfterAct;
 
-    private const string OwnedStructureGraphBeforeAct = """
+    private const string OwnedStructureGraphBeforeAct =
+        OwnedStructureGraphBeforeForeignAct + " AND (a.contract_id<>c.id";
+
+    private const string OwnedStructureGraphBeforeForeignAct = """
           AND NOT EXISTS(SELECT 1 FROM dbo.systems sy
               LEFT JOIN dbo.systems src ON src.id=sy.stage_sys_src
               LEFT JOIN dbo.systems parent ON parent.id=sy.parent_id
@@ -214,7 +224,7 @@ internal sealed class SqlSectionOrderOriginal
                     JOIN dbo.contracts d ON d.id=dest.contract_id WHERE linked.stage_src=p.id
                     AND (d.stage_of IS NULL OR d.stage_of<>c.id OR dest.stage_sys_src IS NULL OR dest.stage_sys_src<>sy.id))
                 OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
-                    WHERE al.position_id=p.id AND (a.contract_id<>c.id
+                    WHERE al.position_id=p.id
         """;
 
     private const string OwnedStructureGraphAfterAct = """
@@ -228,6 +238,36 @@ internal sealed class SqlSectionOrderOriginal
               JOIN dbo.contracts d ON d.id=sy.contract_id
               WHERE a.contract_id<>d.id
                 AND (a.contract_id=c.id OR d.id=c.id OR owner.stage_of=c.id OR d.stage_of=c.id))
+          AND (
+        """+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
+
+    // Deletion-only tail of the shared structure head. A root line on the
+    // selected contract may belong to its exact direct parent/physical-stage
+    // counterpart; every other stage/system/position mismatch remains rejected.
+    private const string IndependentExtraDeleteBeforeAct =
+        OwnedStructureGraphBeforeForeignAct + " AND a.contract_id<>c.id" + """
+                      AND NOT (p.parent_id IS NULL AND (
+                        (c.stage_of IS NULL AND EXISTS(SELECT 1 FROM dbo.contracts child
+                            WHERE child.id=a.contract_id AND child.stage_of=c.id))
+                        OR (c.stage_of IS NOT NULL AND a.contract_id=c.stage_of)))
+        """;
+
+    // Deletion-only suffix for the independent extra adapter. An exact direct
+    // physical-stage pair (parent<->stage) may contain a cross-owner root act
+    // line only when one side is the selected contract and the other is its
+    // direct stage_of counterpart. Both contracts are already validated by
+    // OwnedIdentityFrom; the bounded foreign proof keeps these rows native.
+    private const string IndependentExtraDeleteStructureGraph = """
+        )))
+          AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+              JOIN dbo.contracts owner ON owner.id=a.contract_id
+              JOIN dbo.positions p ON p.id=al.position_id JOIN dbo.systems sy ON sy.id=p.system_id
+              JOIN dbo.contracts d ON d.id=sy.contract_id
+              WHERE a.contract_id<>d.id
+                AND (a.contract_id=c.id OR d.id=c.id OR owner.stage_of=c.id OR d.stage_of=c.id)
+                AND NOT (p.parent_id IS NULL AND (
+                    (owner.stage_of=d.id AND (owner.id=c.id OR d.id=c.id))
+                    OR (d.stage_of=owner.id AND (owner.id=c.id OR d.id=c.id)))))
           AND (
         """+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
 

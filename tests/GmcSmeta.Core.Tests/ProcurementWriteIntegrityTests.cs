@@ -338,8 +338,20 @@ public sealed class ProcurementWriteIntegrityTests
             signedCommand.Intent.Expectations.Single(e => e.Target == history).Expected);
         Assert.DoesNotContain(signedCommand.Intent.Changes, c => c.Target == history);
         Assert.NotEqual(targetCommand.Intent.RequestFingerprint, signedCommand.Intent.RequestFingerprint);
+        var foreignProof = new string('C', 64);
+        var foreignCommand = new SqlServerProcurement.OwnedExtraDelete(nonce, cursor, stage, plan, proof, orders,
+            command.Intent.OperationId, command.Intent.ClientSessionId, signedTarget, signedProof, foreignProof);
+        var foreignHistory = new SqlWriteTarget(SqlWriteEntity.Contract, 7, "extra_delete_foreign_history");
+        Assert.Equal(SqlWriteValue.From(foreignProof),
+            foreignCommand.Intent.Expectations.Single(e => e.Target == foreignHistory).Expected);
+        Assert.DoesNotContain(foreignCommand.Intent.Changes, c => c.Target == foreignHistory);
+        Assert.NotEqual(signedCommand.Intent.RequestFingerprint, foreignCommand.Intent.RequestFingerprint);
         Assert.Throws<SqlWriteDependencyException>(() => new SqlServerProcurement.OwnedExtraDelete(
             nonce, cursor, stage, plan, proof, orders, Guid.NewGuid(), Guid.NewGuid(), signedTarget, "bad-proof"));
+        Assert.Throws<SqlWriteDependencyException>(() => new SqlServerProcurement.OwnedExtraDelete(
+            nonce, cursor, stage, plan, proof, orders, Guid.NewGuid(), Guid.NewGuid(), signedTarget, signedProof, "bad-proof"));
+        Assert.NotEqual(new SqlServerProcurement.ExtraDeleteOwner(stage, signedTarget, false, true),
+            new SqlServerProcurement.ExtraDeleteOwner(stage, signedTarget, false, false));
         Assert.Equal(signedTarget, targetCommand.Intent.Expectations.Single(e => e.Target == target).Expected);
         Assert.Equal(SqlWriteValue.From(null), command.Intent.Expectations.Single(e => e.Target == target).Expected);
         Assert.NotEqual(command.Intent.RequestFingerprint, targetCommand.Intent.RequestFingerprint);
