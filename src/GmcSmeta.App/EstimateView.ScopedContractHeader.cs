@@ -62,13 +62,12 @@ public partial class EstimateView
                 companies.Add(new(existing, snapshot.Company, (decimal)info.VatRate));
             IReadOnlyList<ObjectTag> tags = info.Form.Length == 0 ? [] : [new(info.Form, info.Form)];
             var dialog = new ContractDialog(snapshot.ObjectName, info, companies, tags, [], false) { Owner = main };
-            var companyOnly = info.Kind == "dop";
-            dialog.CaptionText.Text = companyOnly ? "Организация ДС" : "Реквизиты КП";
-            if (companyOnly)
+            var historicalDs = info.Kind == "dop";
+            dialog.CaptionText.Text = historicalDs ? "Организация и НДС ДС" : "Реквизиты КП";
+            if (historicalDs)
             {
                 dialog.BaseCombo.IsEnabled = false;
                 dialog.NameBox.IsReadOnly = dialog.NoteBox.IsReadOnly = dialog.DateBox.IsReadOnly = true;
-                dialog.VatBox.IsReadOnly = true;
             }
             // Do not turn a name/note edit of an existing unassigned KP into
             // an implicit assignment by the dialog's new-document default.
@@ -80,7 +79,7 @@ public partial class EstimateView
             dialog.CompanyCombo.SelectionChanged += (_, _) =>
             {
                 var sameCompany = dialog.SelectedCompanyId == info.CompanyId;
-                dialog.VatBox.IsReadOnly = companyOnly ? sameCompany : !sameCompany;
+                dialog.VatBox.IsReadOnly = !historicalDs && !sameCompany;
                 if (sameCompany) dialog.VatBox.Text = initialVatText;
             };
             if (_scopedContractHeaderDraft is { } draft && draft.Connection == connection &&
@@ -108,7 +107,7 @@ public partial class EstimateView
             var changedCompany = value.CompanyId != info.CompanyId;
             var changedVat = value.VatRate != initialVatValue;
             // Do not write the rounded display of an untouched native FLOAT, including a name/note retry.
-            var submittedVat = changedCompany || !companyOnly && changedVat ? value.VatRate : null;
+            var submittedVat = changedCompany || changedVat ? value.VatRate : null;
             _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note, value.CompanyId,
                 changedCompany || changedVat ? dialog.VatBox.Text : null, info.CompanyId, BitConverter.DoubleToInt64Bits(info.VatRate),
                 changedDate ? dialog.DateBox.Text : null, basis.Identity.NativeDate);
@@ -118,7 +117,7 @@ public partial class EstimateView
                 Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
             if (command is null) { _scopedContractHeaderDraft = null; return; }
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                companyOnly ? "Организация ДС" : "Реквизиты КП", "header", value.Name);
+                historicalDs ? "Организация и НДС ДС" : "Реквизиты КП", "header", value.Name);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex) { if (IsLoaded && !_detached && !cancellation.IsCancellationRequested) SetStatus(ex.Message, true); }

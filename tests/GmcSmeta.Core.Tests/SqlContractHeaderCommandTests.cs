@@ -78,6 +78,46 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Throws<SqlWriteDependencyException>(() => Create(ds, requested with { Kind = "kp" }));
     }
 
+    [Fact]
+    public void Unlinked_ds_direct_vat_keeps_exact_owner_and_its_own_inverse()
+    {
+        var native = Math.BitIncrement(20d);
+        var kp = Original(" КП ");
+        var ds = kp with
+        {
+            Identity = kp.Identity with { DocumentKind = "dop", CompanyId = 2L, VatRate = native },
+            Row = kp.Row with { Display = kp.Row.Display with { Kind = "dop", CompanyId = 2L, VatRate = native } },
+        };
+        var requested = new ContractProperties(Kind: "dop", Name: "КП", CompanyId: 2L, VatRate: 22m);
+        var command = Create(ds, requested)!;
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("vat_rate", change.Target.Field);
+        Assert.Equal(SqlWriteValue.From(native), change.Expected);
+        Assert.Equal(SqlWriteValue.From(22d), change.Desired);
+        Assert.Equal(new[] { "header_owner", "vat_rate" }, command.Intent.Expectations.Select(e => e.Target.Field).OrderBy(f => f));
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        var after = ds with { Identity = ds.Identity with { VatRate = 22d } };
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { CompanyId = 3L } }, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { DocumentKind = "kp" } }, receipt));
+        var inverse = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        var undo = Assert.Single(inverse.Intent.Changes);
+        Assert.Equal(change.Desired, undo.Expected);
+        Assert.Equal(change.Expected, undo.Desired);
+        var undoReceipt = new SqlWriteReceipt(inverse.Intent, [new(undo.Target, undo.Expected, undo.Desired)]);
+        Assert.True(inverse.MatchesReadback(ds, undoReceipt));
+        Assert.False(inverse.MatchesReadback(after, undoReceipt));
+        var redo = inverse.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, undoReceipt), Guid.NewGuid());
+        var repeated = Assert.Single(redo.Intent.Changes);
+        Assert.Equal(change.Expected, repeated.Expected);
+        Assert.Equal(change.Desired, repeated.Desired);
+        Assert.Throws<SqlWriteDependencyException>(() => Create(ds, requested with { BaseContractId = 30 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(ds, requested with { Name = "чужой реквизит" }));
+        Assert.Null(Create(ds, requested with { VatRate = null }));
+    }
+
     [Theory]
     [InlineData(null, "29.02.2028")]
     [InlineData("", "29.02.2028")]
@@ -209,15 +249,15 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;", source);
         Assert.DoesNotContain("dialog.CompanyCombo.IsEnabled = ", source);
         Assert.Contains("dialog.NumberBox.IsReadOnly = true;", source);
-        Assert.Contains("if (companyOnly)\n            {", source.ReplaceLineEndings("\n"));
+        Assert.Contains("if (historicalDs)\n            {", source.ReplaceLineEndings("\n"));
         Assert.Contains("dialog.NameBox.IsReadOnly = dialog.NoteBox.IsReadOnly = dialog.DateBox.IsReadOnly = true;", source);
         Assert.Contains("new(Kind: info.Kind, Number: info.Number, Date: value.Date,", source);
         Assert.Contains("StringComparer.Ordinal.Equals(draft.BasisDate, basis.Identity.NativeDate)", source);
-        Assert.Contains("dialog.VatBox.IsReadOnly = companyOnly ? sameCompany : !sameCompany;", source);
+        Assert.Contains("dialog.VatBox.IsReadOnly = !historicalDs && !sameCompany;", source);
         Assert.Contains("if (sameCompany) dialog.VatBox.Text = initialVatText;", source);
         Assert.Contains("draft.BasisCompany != info.CompanyId || draft.BasisVatBits != BitConverter.DoubleToInt64Bits(info.VatRate)", source);
         Assert.Contains("var changedVat = value.VatRate != initialVatValue;", source);
-        Assert.Contains("var submittedVat = changedCompany || !companyOnly && changedVat ? value.VatRate : null;", source);
+        Assert.Contains("var submittedVat = changedCompany || changedVat ? value.VatRate : null;", source);
         Assert.Contains("CompanyId: value.CompanyId, VatRate: submittedVat", source);
     }
 

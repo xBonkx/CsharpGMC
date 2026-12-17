@@ -3,6 +3,30 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedSummaryFeedSourceTests
 {
     [Fact]
+    public void SummaryOwnedBindingDoesNotAdmitEvidenceWhenAnEditorInterruptsPublication()
+    {
+        var source = Source("EstimateView.ScopedSummaryFeed.cs");
+        var publication = source[source.IndexOf("private void PublishLoadedSummary(", StringComparison.Ordinal)..
+            source.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)];
+        Assert.Contains("if (!PublicationCurrent()) return false;", publication);
+        Assert.Contains("if (owner is null || (!HasGridEdit(SummaryGrid) && _summaryDeferredRows is null)) return true;", publication);
+        var guard = publication[publication.IndexOf("bool ContinuePublication()", StringComparison.Ordinal)..
+            publication.IndexOf("// Do not admit edits", StringComparison.Ordinal)];
+        var owner = guard.IndexOf("if (!PublicationCurrent()) return false;", StringComparison.Ordinal);
+        var discard = guard.IndexOf("_summaryDeferredRows = null;", StringComparison.Ordinal);
+        var revoke = guard.IndexOf("RevokeScopedSummaryRead();", StringComparison.Ordinal);
+        Assert.True(owner >= 0 && discard > owner && revoke > discard);
+        Assert.Contains("_summaryPreparedProjection = null;", guard[discard..revoke]);
+        Assert.Contains("_costSummaryData = null;", guard[discard..revoke]);
+        var button = publication.IndexOf("SummaryExcelButton.IsEnabled", StringComparison.Ordinal);
+        var filter = publication.IndexOf("SummaryFillSystemFilter();", StringComparison.Ordinal);
+        var bind = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
+        var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
+        foreach (var (start, end) in new[] { (button, filter), (filter, bind), (bind, evidence) })
+            Assert.Contains("if (!ContinuePublication()) return;", publication[start..end]);
+    }
+
+    [Fact]
     public void SummaryPollingUsesSharedCheckpointAndNeverPublishesAnUnprovedDelta()
     {
         var feed = Source("EstimateView.ScopedFeed.cs");
@@ -84,7 +108,7 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("basis = observed = cursor;", publication);
         Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData)", publication);
         var rebuild = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
-        var guard = publication.IndexOf("if (!PublicationCurrent()) return;", rebuild, StringComparison.Ordinal);
+        var guard = publication.IndexOf("if (!ContinuePublication()) return;", rebuild, StringComparison.Ordinal);
         var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
         Assert.True(rebuild >= 0 && guard > rebuild && evidence > guard);
         var failedBinding = publication.IndexOf("catch (Exception ex)", StringComparison.Ordinal);

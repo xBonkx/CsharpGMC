@@ -117,6 +117,21 @@ public partial class EstimateView
             ReferenceEquals(basis, _summaryFeedBasis) &&
             ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData);
 
+        bool ContinuePublication()
+        {
+            if (!PublicationCurrent()) return false;
+            if (owner is null || (!HasGridEdit(SummaryGrid) && _summaryDeferredRows is null)) return true;
+
+            // Do not let CellEditEnding bind rows from an interrupted read.
+            // Keep the accepted feed checkpoint for the next authoritative load.
+            _summaryDeferredRows = null;
+            _summaryPreparedProjection = null;
+            _costSummaryData = null;
+            ++_summaryViewRestoreGeneration;
+            RevokeScopedSummaryRead();
+            return false;
+        }
+
         // Do not admit edits during synchronous row/selection notifications.
         _summaryRevision = "";
         _costSummaryData = data;
@@ -128,12 +143,12 @@ public partial class EstimateView
         try
         {
             if (SummaryExcelButton is not null) SummaryExcelButton.IsEnabled = _summaryExcelCancellation is null;
-            if (!PublicationCurrent()) return;
+            if (!ContinuePublication()) return;
             SummaryFillSystemFilter();
-            if (!PublicationCurrent()) return;
+            if (!ContinuePublication()) return;
             SummaryRebuild();
             // WPF can synchronously switch or invalidate the view during binding.
-            if (!PublicationCurrent()) return;
+            if (!ContinuePublication()) return;
             PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
             basis = observed = cursor;
             _summaryRevision = revision;

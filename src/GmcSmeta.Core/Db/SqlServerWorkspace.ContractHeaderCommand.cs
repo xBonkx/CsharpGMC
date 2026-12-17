@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerWorkspace
 {
-    // One opt-in properties shape: existing independent, unsigned parent KP.
+    // Opt-in properties of a standalone KP or historical unlinked DS.
     // Agreement, other financial fields, form, and stage mutations remain outside this owner.
     internal sealed class SqlContractHeaderCommand : ISqlWriteAdapter
     {
@@ -87,10 +87,9 @@ public static partial class SqlServerWorkspace
             Add("note", basis.Row.Note, value.Note == basis.Row.Display.Note ? basis.Row.Note : value.Note);
             if (owner.DocumentKind == "dop")
             {
-                // Historical DS with no parent/legal identity: only the company pair is owned.
-                if (changes.Count != 0 || !StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()) ||
-                    value.CompanyId == owner.CompanyId && value.VatRate.HasValue)
-                    throw new SqlWriteDependencyException("Для этого ДС доступна только смена организации вместе с НДС.");
+                // Historical DS with no parent/legal identity: only company/VAT are owned.
+                if (changes.Count != 0 || !StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()))
+                    throw new SqlWriteDependencyException("Для этого ДС доступны только организация и НДС.");
             }
             if (value.CompanyId != owner.CompanyId)
             {
