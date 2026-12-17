@@ -455,6 +455,68 @@ internal static class SqlSchema32InvoiceImportChecks
                     ids.All(id=>Original(id,SqlProcurementField.DueDate).Value.Value is null) &&
                     untouched.All(o=>o.SameEvidence(Original(o.PositionId,o.Field))),
                     "Own date inverse did not preserve collateral or restore exact SQL NULL.");
+
+                const string manualNote="R46 retained manual note";
+                const string desiredNote="R46 новое примечание\r\n(паспорт)";
+                var beforeNote=Original(first,SqlProcurementField.Note).Value;
+                var manual=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,Original(second,SqlProcurementField.Note),
+                    Guid.NewGuid(),peer,manualNote,DateTime.Today);
+                var manualAck=SqlWriteExecutor.Execute(cs,manual.Intent,manual);
+                Check(SqlWriteReceipt.IsConfirmed(peer,manual.Intent,manualAck),"Note-only fixture manual note was not saved.");
+                try
+                {
+                    var notes=new[]{seed.Rows[0] with { InvoiceRef="", Note="  "+desiredNote+"  " },
+                        seed.Rows[1] with { InvoiceRef="", Note=manualNote.ToUpperInvariant() }};
+                    var noted=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,notes,seed.Cursor,default));
+                    var noteWrite=Prepare(noted);
+                    Check(noteWrite.Field==SqlProcurementField.Note && noteWrite.PositionIds.SequenceEqual(new[]{first}) &&
+                        noted.Decisions[0].State=="READY" && noted.Decisions[1].State=="UNCHANGED",
+                        "Note-only import did not freeze the old READY/UNCHANGED match.");
+                    var peerEdit=SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,Original(second,SqlProcurementField.Note),
+                        Guid.NewGuid(),peer,manualNote+" edited",DateTime.Today);
+                    var peerEdited=SqlWriteExecutor.Execute(cs,peerEdit.Intent,peerEdit);
+                    Check(SqlWriteReceipt.IsConfirmed(peer,peerEdit.Intent,peerEdited),"Note fixture peer edit was not saved.");
+                    try { Rejected(noteWrite); }
+                    finally
+                    {
+                        var undoPeer=peerEdit.CreateInverse(peer,peerEdited,Guid.NewGuid());
+                        Check(SqlWriteReceipt.IsConfirmed(peer,undoPeer.Intent,
+                            SqlWriteExecutor.Execute(cs,undoPeer.Intent,undoPeer)),"Note fixture peer edit cleanup failed.");
+                    }
+                    var refreshed=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,notes,seed.Cursor,default));
+                    var committedNote=Prepare(refreshed);
+                    SqlWriteExecutionResult RunSingleNote(SqlServerProcurement.OwnedSheetInvoiceWrite op)
+                    {
+                        var result=Run(op);
+                        Check(SqlWriteReceipt.IsConfirmed(session,op.Intent,result) && result.Receipt?.Changes.Count==1 &&
+                            result.Receipt.Changes[0].Target.Field=="note","Expected one actual note receipt.");
+                        return result;
+                    }
+                    var noteWritten=RunSingleNote(committedNote);
+                    var noteRecovery=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,committedNote.Intent);
+                    var beforeReplay=Snapshot();
+                    Check(RunSingleNote(committedNote).AlreadyRecorded && Snapshot()==beforeReplay,
+                        "Exact note receipt replay wrote business data or a duplicate audit.");
+                    Check(SqlWriteReceipt.IsConfirmed(session,committedNote.Intent,noteRecovery) &&
+                        noteWritten.Receipt!.Changes[0].Before.Equals(beforeNote) &&
+                        Equals(Original(first,SqlProcurementField.Note).Value.Value,desiredNote) &&
+                        Equals(Original(second,SqlProcurementField.Note).Value.Value,manualNote) &&
+                        untouched.All(o=>o.SameEvidence(Original(o.PositionId,o.Field))),"Note apply or ACK changed collateral.");
+                    var inverseNote=committedNote.CreateInverse(session,noteRecovery,Guid.NewGuid());
+                    var undoneNote=RunSingleNote(inverseNote);
+                    Check(Original(first,SqlProcurementField.Note).Value.Equals(beforeNote) &&
+                        Equals(Original(second,SqlProcurementField.Note).Value.Value,manualNote),"Note Undo modified the retained row.");
+                    var redoNote=inverseNote.CreateInverse(session,undoneNote,Guid.NewGuid());
+                    var redoneNote=RunSingleNote(redoNote);
+                    Check(Equals(Original(first,SqlProcurementField.Note).Value.Value,desiredNote),"Exact note Redo was lost.");
+                    _=RunSingleNote(redoNote.CreateInverse(session,redoneNote,Guid.NewGuid()));
+                }
+                finally
+                {
+                    var restoreManual=manual.CreateInverse(peer,manualAck,Guid.NewGuid());
+                    Check(SqlWriteReceipt.IsConfirmed(peer,restoreManual.Intent,
+                        SqlWriteExecutor.Execute(cs,restoreManual.Intent,restoreManual)),"Note fixture manual cleanup failed.");
+                }
             }
             finally
             {

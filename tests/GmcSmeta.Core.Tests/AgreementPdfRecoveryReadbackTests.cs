@@ -58,7 +58,7 @@ public sealed class AgreementPdfRecoveryReadbackTests
     {
         var peer = Exact with { Id = 21, Path = "folder/peer.pdf" };
         Assert.Equal(SqlAgreementPdfRegisterCommand.PdfReadback.Exact,
-            SqlAgreementPdfRegisterCommand.AssessReadback(Original, Current(), Pdf, [peer, Exact], out var exact));
+            SqlAgreementPdfRegisterCommand.AssessReadback(Original, Current(), Pdf, Exact, [peer, Exact], out var exact));
         Assert.Same(Exact, exact);
     }
 
@@ -67,13 +67,13 @@ public sealed class AgreementPdfRecoveryReadbackTests
     {
         var restarted = Current() with { Cursor = new(Guid.NewGuid(), 101, 90, 2) };
         Assert.Equal(SqlAgreementPdfRegisterCommand.PdfReadback.DifferentHistory,
-            SqlAgreementPdfRegisterCommand.AssessReadback(Original, restarted, Pdf, [Exact], out var stale));
+            SqlAgreementPdfRegisterCommand.AssessReadback(Original, restarted, Pdf, Exact, [Exact], out var stale));
         Assert.Null(stale);
         Assert.Equal(SqlAgreementPdfRegisterCommand.PdfReadback.CurrentListDiffers,
-            SqlAgreementPdfRegisterCommand.AssessReadback(Original, Current(), Pdf, [], out var missing));
+            SqlAgreementPdfRegisterCommand.AssessReadback(Original, Current(), Pdf, Exact, [], out var missing));
         Assert.Null(missing);
         Assert.Equal(SqlAgreementPdfRegisterCommand.PdfReadback.CurrentListDiffers,
-            SqlAgreementPdfRegisterCommand.AssessReadback(Original, Current(), Pdf, [Exact, Exact with { Id = 21 }], out _));
+            SqlAgreementPdfRegisterCommand.AssessReadback(Original, Current(), Pdf, Exact, [Exact, Exact with { Id = 21 }], out _));
     }
 
     [Fact]
@@ -83,6 +83,65 @@ public sealed class AgreementPdfRecoveryReadbackTests
         foreach (var invalid in new SqlServerAgreementFiles.ScopedOriginal?[] {
             null, Current() with { ObjectId = 99 }, Current() with { AgreementId = 99 }, partial })
             Assert.Throws<SqlWriteDependencyException>(() =>
-                SqlAgreementPdfRegisterCommand.AssessReadback(Original, invalid, Pdf, [Exact], out _));
+                SqlAgreementPdfRegisterCommand.AssessReadback(Original, invalid, Pdf, Exact, [Exact], out _));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SameHashAndPathCannotCertifyAReplacementPhysicalRow(bool differentId)
+    {
+        var replacement = differentId ? Exact with { Id = Exact.Id + 1 } :
+            Exact with { CreatedUtc = Exact.CreatedUtc.AddTicks(1) };
+        Assert.Equal(SqlAgreementPdfRegisterCommand.PdfReadback.CurrentListDiffers,
+            SqlAgreementPdfRegisterCommand.AssessReadback(Original, Current(), Pdf, Exact, [replacement], out var exact));
+        Assert.Null(exact);
+    }
+
+    [Fact]
+    public void DirectAckAndJournalRecoveryUseTheSameOwnTerminalPhysicalWitness()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const string cs = @"Server=(localdb)\GmcSqlConcur_12345678;Database=GmcSmetaPilot_SqlConcur_abcdef012345;Integrated Security=True";
+        var basis = Original with { Folder = Path.Combine(Path.GetTempPath(), "s1-pdf-owner-"+Guid.NewGuid().ToString("N")) };
+        var pdf = new SqlServerAgreementFiles.PublishedPdf("our.pdf",
+            Path.Combine(SqlServerAgreementFiles.OwnedSignedFolder(cs, nonce, basis), "copy.pdf"), new string('A', 64));
+        var op = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        SqlAgreementPdfRegisterCommand Command() => SqlAgreementPdfRegisterCommand.Create(cs, nonce, basis, pdf, op, owner);
+        var command = Command();
+        var registered = new SqlServerAgreementFiles.SignedFile(20, pdf.Name, pdf.Path, DateTime.UnixEpoch) { Hash = pdf.Hash };
+        SqlServerWorkspace.AgreementCardSnapshot Card(params SqlServerAgreementFiles.SignedFile[] rows) =>
+            new(default!, default!, null, "", [], "") {
+                ScopedPdfHistory = new(basis with { Cursor = new(Epoch, 101, 90, 2) }, rows), SignedLegalFiles = rows
+            };
+        var receipt = new SqlWriteReceipt(command.Intent,
+            command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var direct = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        var recovered = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(receipt), command.Intent), alreadyRecorded: true);
+
+        // Drive the same private witness setter used only after terminal SQL;
+        // the transaction and its ordering are guarded by the source regression.
+        var remember = typeof(SqlAgreementPdfRegisterCommand).GetMethod("RememberTerminalRegistration",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(remember);
+        remember.Invoke(command, [registered]);
+        remember.Invoke(command, [registered with { }]); // same native witness is idempotent.
+        var replaced = registered with { Id = 21 };
+        var duplicate = Assert.Throws<System.Reflection.TargetInvocationException>(() => remember.Invoke(command, [replaced]));
+        Assert.IsType<SqlWriteDependencyException>(duplicate.InnerException);
+        Assert.Same(registered, command.RequireReadback(Card(registered), direct));
+        Assert.Same(registered, command.RequireReadback(Card(registered), recovered));
+        Assert.Equal(SqlAgreementPdfRegisterCommand.PdfReadback.CurrentListDiffers,
+            command.AssessConfirmedReadback(Card(replaced), recovered));
+        Assert.Equal(SqlAgreementPdfRegisterCommand.PdfReadback.CurrentListDiffers,
+            command.AssessConfirmedReadback(Card(registered, replaced), recovered));
+        Assert.Equal(SqlAgreementPdfRegisterCommand.PdfReadback.PhysicalIdentityUnproven,
+            Command().AssessConfirmedReadback(Card(registered), recovered));
+        foreach (var state in new[] { SqlWriteExecutionState.ConfirmedFenced, SqlWriteExecutionState.Rejected,
+                     SqlWriteExecutionState.Unconfirmed })
+            Assert.Throws<InvalidOperationException>(() => command.AssessConfirmedReadback(Card(registered), new(state)));
+        Assert.False(Directory.Exists(basis.Folder));
     }
 }

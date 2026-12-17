@@ -1,3 +1,4 @@
+using System.Windows;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -88,16 +89,40 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Контекст отмены вставки изменился.");
         var cs=_sqlConnectionString;
         var owner=_scopedSession;
+        var window = Window.GetWindow(this);
+        var visit = _scopedEstimateVisit;
+        var source = undo ? _scopedUndo : _scopedRedo;
+        bool SameHistoryOwner() =>
+            ReferenceEquals(snapshot, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
+            _scopedReadNonce == nonce && _sqlConnectionString == cs && _scopedSession == owner &&
+            visit == _scopedEstimateVisit && source.Count != 0 && ReferenceEquals(source[^1].Command, previous.Command) &&
+            ReferenceEquals(source[^1].Result, previous.Result);
         var id=await root.ResolveConfirmedNativeIdAsync(cs,owner,previous.Result,cursor);
-        if(!ScopedHistoryReady(undo) || !ReferenceEquals(snapshot,_estimate) ||
-            !ReferenceEquals(cursor,_scopedCursor) || _scopedReadNonce!=nonce ||
-            _sqlConnectionString!=cs || _scopedSession!=owner || !ScopedStructureContextReady(snapshot) ||
-            (undo?_scopedUndo:_scopedRedo)[^1]!=previous)
+        if(!ScopedHistoryReady(undo) || !SameHistoryOwner() || !ScopedStructureContextReady(snapshot) ||
+            HasNestedCacheActivity || !ReferenceEquals(window, Window.GetWindow(this)))
             throw new SqlWriteDependencyException("История или смета изменились.");
+
+        // Undo targets the confirmed step, not the selection. Only pin the
+        // final selection across the synchronous UI-to-FIFO handoff.
+        var grid = EstimateGrid;
+        var selection = grid.SelectedItems.Cast<object>().ToArray();
+        var currentItem = grid.CurrentItem;
+        var currentColumn = grid.CurrentCell.Column;
+        bool OwnerBeforeAdmission() => SameHistoryOwner() && !_detached && IsLoaded && IsVisible && IsEnabled &&
+            ReferenceEquals(window, Window.GetWindow(this)) && EstimateTablePanel.IsVisible &&
+            !snapshot.Locked && !_serverConflict && _publishedEstimateRevision == _serverRevision &&
+            _visibleEstimateMode == "estimate" && !_inlineStagesOn && EstimateWriteStateCurrent() &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+            _scopedFeedKinds?.Contains(root.Kind) == true && ReferenceEquals(grid, EstimateGrid) &&
+            ReferenceEquals(currentItem, grid.CurrentItem) && ReferenceEquals(currentColumn, grid.CurrentCell.Column) &&
+            grid.SelectedItems.Cast<object>().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
+
         var command=undo?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id):
             root.CreateRedo(owner,previous.Result,Guid.NewGuid());
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
-            undo?"Отмена вставки":"Повтор вставки","root_position_creation","",undo?-1:1);
+            undo?"Отмена вставки":"Повтор вставки","root_position_creation","",undo?-1:1,
+            ownerBeforeAdmission: OwnerBeforeAdmission);
         return true;
     }
 }

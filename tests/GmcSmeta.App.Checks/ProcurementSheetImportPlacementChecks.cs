@@ -51,6 +51,24 @@ internal static class ProcurementSheetImportPlacementChecks
             mixedReview[1]!="Строка 9, ID 102: без изменений (\"  04-009  \")")
             throw new InvalidOperationException("Confirmation must distinguish unchanged rows and preserve their exact invoice.");
 
+        sheet.Cell(4,8).Value="Примечание";
+        sheet.Cell(6,7).Value="";
+        sheet.Cell(9,7).Value="";
+        sheet.Cell(6,8).Value=" Нужен\nпаспорт ";
+        sheet.Cell(9,8).Value="готово";
+        var noteRows=ProcurementPane.ParseProcurementSheet(sheet);
+        if(noteRows.Count!=2 || noteRows[0] is not { PositionId:101,SourceRow:6,InvoiceRef:"",Note:"Нужен\nпаспорт" })
+            throw new InvalidOperationException("Note-only worksheet did not retain the parsed note and physical source row.");
+        sheet.Cell(6,7).Value="000731";
+        sheet.Cell(9,7).Value="04-009";
+        var noteTargets=new[]{targets[0],targets[1] with { Note="  ГОТОВО  " }};
+        var notePlan=exact with { Rows=noteRows, Targets=noteTargets,
+            Decisions=SqlServerProcurement.PlanSheet(noteRows,noteTargets,false) };
+        var noteReview=ProcurementPane.FormatOwnedInvoiceReview(notePlan,SqlProcurementField.Note).Split(Environment.NewLine);
+        if(!noteReview.SequenceEqual(new[]{"Строка 6, ID 101: \"Нужен\\u000Aпаспорт\"",
+            "Строка 9, ID 102: без изменений (\"  ГОТОВО  \")"}))
+            throw new InvalidOperationException("Note-only confirmation misreports changed or retained notes.");
+
         // A numeric cell may already have lost ID digits in Excel before
         // import. The same 16-digit identifier as text must remain exact.
         sheet.Cell(6,2).Value=999_999_999_999_999d;

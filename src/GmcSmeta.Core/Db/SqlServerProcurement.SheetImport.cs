@@ -344,7 +344,7 @@ public static partial class SqlServerProcurement
 
     private static OwnedSheetPlan CaptureOwnedSheetPlan(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlWriteFeedCursor cursor, IReadOnlyList<SheetRow> rows, CancellationToken token,
-        IReadOnlySet<long>? expectedInvoiceTargets = null, IReadOnlySet<long>? requiredDueDateParity = null)
+        IReadOnlySet<long>? expectedInvoiceTargets = null, IReadOnlySet<long>? requiredLegacyFillParity = null)
     {
         token.ThrowIfCancellationRequested();
         var budget = CreateOwnedSheetTextBudget(rows, token);
@@ -419,7 +419,7 @@ public static partial class SqlServerProcurement
         token.ThrowIfCancellationRequested();
         return new OwnedSheetPlan(contractId, cursor, rows, Array.AsReadOnly(decisions.ToArray()),
             Array.AsReadOnly(targets), suppliers.AsReadOnly(),
-            ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token, requiredDueDateParity:requiredDueDateParity));
+            ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token, requiredLegacyFillParity:requiredLegacyFillParity));
     }
 
     // Shared owned preview and invoice preservation proof. Hash exact
@@ -427,7 +427,7 @@ public static partial class SqlServerProcurement
     private static string ReadOwnedSheetNativeProof(SqlConnection conn, SqlTransaction tx,
         int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false,
         IReadOnlySet<long>? invoiceWrites = null, SqlProcurementField field = SqlProcurementField.InvoiceRef,
-        IReadOnlySet<long>? requiredDueDateParity = null)
+        IReadOnlySet<long>? requiredLegacyFillParity = null)
     {
         if (ids.Count == 0) return "";
         if (ids.Count > MaxOwnedSheetRows || ids.Any(id => id <= 0))
@@ -440,11 +440,15 @@ public static partial class SqlServerProcurement
         if(invoiceWrites is not null && (!preserveOthersOnly || invoiceWrites.Count==0 ||
             !invoiceWrites.IsSubsetOf(ids)))
             throw new SqlWriteDependencyException("Недопустимый состав изменений счетов.");
-        if(field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate) ||
-            requiredDueDateParity is not null && (requiredDueDateParity.Count==0 || !requiredDueDateParity.IsSubsetOf(ids)))
-            throw new SqlWriteDependencyException("Недопустимый состав сроков поставки.");
+        if(field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate or SqlProcurementField.Note) ||
+            requiredLegacyFillParity is not null && (requiredLegacyFillParity.Count==0 || !requiredLegacyFillParity.IsSubsetOf(ids)))
+            throw new SqlWriteDependencyException("Недопустимый состав проверяемых полей импорта.");
         var invoice = preserveOthersOnly && field==SqlProcurementField.InvoiceRef ? "NULL AS invoice_ref" : "pr.invoice_ref";
         var due = preserveOthersOnly && field==SqlProcurementField.DueDate ? "NULL AS due_date" : "pr.due_date";
+        // Preserve the exact UTF-16 bytes of every unchanged note in a
+        // note-only import. JSON escaping does not define the native proof.
+        var note = field!=SqlProcurementField.Note ? "pr.note" : preserveOthersOnly
+            ? "CAST(NULL AS varbinary(max)) AS note_native" : "CONVERT(varbinary(max),pr.note) AS note_native";
         var modified = preserveOthersOnly
             ? "NULL AS updated_at,NULL AS updated_by" : "pr.updated_at,pr.updated_by";
         if(invoiceWrites is not null && invoiceWrites.Count!=ids.Count)
@@ -453,14 +457,15 @@ public static partial class SqlServerProcurement
                 id.ToString(CultureInfo.InvariantCulture)));
             var mask="CASE WHEN p.id IN ("+written+") THEN NULL ELSE pr.";
             if(field==SqlProcurementField.InvoiceRef) invoice=mask+"invoice_ref END AS invoice_ref";
-            else due=mask+"due_date END AS due_date";
+            else if(field==SqlProcurementField.DueDate) due=mask+"due_date END AS due_date";
+            else note="CASE WHEN p.id IN ("+written+") THEN NULL ELSE CONVERT(varbinary(max),pr.note) END AS note_native";
             modified=mask+"updated_at END AS updated_at,"+mask+"updated_by END AS updated_by";
         }
         // The legacy model COALESCEs purchase_price and converts nullable
-        // text to empty. Date-only import is parity only when that DML would
+        // text to empty. A narrow single-field fill is parity only when that DML would
         // not fill either native collateral value on any selected row.
-        var parity = requiredDueDateParity is null ? "" :
-            " AND (p.id NOT IN (" + string.Join(",",requiredDueDateParity.OrderBy(id=>id).Select(id=>
+        var parity = requiredLegacyFillParity is null ? "" :
+            " AND (p.id NOT IN (" + string.Join(",",requiredLegacyFillParity.OrderBy(id=>id).Select(id=>
                 id.ToString(CultureInfo.InvariantCulture))) + ") OR (proof.id IS NOT NULL " +
             "AND (proof.cost_price IS NOT NULL OR p.purchase_price IS NULL) " +
             "AND proof.stage IS NOT NULL AND proof.order_ref IS NOT NULL AND proof.invoice_ref IS NOT NULL " +
@@ -476,7 +481,10 @@ public static partial class SqlServerProcurement
                     CONVERT(binary(8),pr.cost_price) AS cost_price,
             """ + due + "," + """
 
-                    pr.replacement,pr.note,pr.source,pr.paid_date,pr.responsible,pr.direct_to_site,pr.buy_name,
+                    pr.replacement,
+            """ + note + "," + """
+
+                    pr.source,pr.paid_date,pr.responsible,pr.direct_to_site,pr.buy_name,
             """ + modified + " " + """
 
                 FROM dbo.positions p
@@ -487,7 +495,7 @@ public static partial class SqlServerProcurement
             )))
             FROM dbo.positions p
             """ + " JOIN dbo.systems sy ON sy.id=p.system_id" +
-            (requiredDueDateParity is null ? "" : " LEFT JOIN dbo.procurement proof ON proof.position_id=p.id") +
+            (requiredLegacyFillParity is null ? "" : " LEFT JOIN dbo.procurement proof ON proof.position_id=p.id") +
             " WHERE sy.contract_id=@id AND p.id IN (" + idList + ")" + parity +
             (preserveOthersOnly ? " AND NOT ("+SheetLinkedSql(protectUntilCommit:true)+")" : ""),conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;

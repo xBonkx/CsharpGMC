@@ -17,6 +17,7 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
     private readonly SqlServerAgreementFiles.PublishedPdf pdf;
     internal SqlServerAgreementFiles.PublishedPdf Published => pdf;
     private readonly SqlWriteScopePlan scope;
+    private SqlServerAgreementFiles.SignedFile? terminalRegistration;
 
     private SqlAgreementPdfRegisterCommand(string connection,string nonce,SqlServerAgreementFiles.ScopedOriginal original,
         SqlServerAgreementFiles.PublishedPdf pdf,Guid operation,Guid session)
@@ -56,21 +57,25 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
     private static SqlWriteValue Proof(SqlServerAgreementFiles.PublishedPdf pdf)=>
         SqlWriteValue.From(SqlActSignatureCommand.Digest(pdf));
 
-    internal enum PdfReadback { Exact, DifferentHistory, CurrentListDiffers }
+    internal enum PdfReadback { Exact, DifferentHistory, CurrentListDiffers, PhysicalIdentityUnproven }
 
     internal PdfReadback AssessConfirmedReadback(SqlServerWorkspace.AgreementCardSnapshot snapshot,
-        SqlWriteExecutionResult result)
+        SqlWriteExecutionResult result) => AssessConfirmedReadback(snapshot, result, out _);
+
+    private PdfReadback AssessConfirmedReadback(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlWriteExecutionResult result, out SqlServerAgreementFiles.SignedFile? exact)
     {
         SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
         return AssessReadback(original, snapshot.ScopedPdfHistory?.Original, pdf,
-            snapshot.SignedLegalFiles, out _);
+            Volatile.Read(ref terminalRegistration), snapshot.SignedLegalFiles, out exact);
     }
 
     // Only an authoritative same-owner snapshot can retire a journal-confirmed
-    // pending file. A history rewind or a later peer change is different from
-    // a failed read: show the current list, preserve the file and do not replay.
+    // pending file. The v1 receipt doesn't contain a generated PK, so recover
+    // the same retained command's terminal witness, never guess from path/SHA.
     internal static PdfReadback AssessReadback(SqlServerAgreementFiles.ScopedOriginal original,
         SqlServerAgreementFiles.ScopedOriginal? current, SqlServerAgreementFiles.PublishedPdf pdf,
+        SqlServerAgreementFiles.SignedFile? registered,
         IReadOnlyList<SqlServerAgreementFiles.SignedFile> files,
         out SqlServerAgreementFiles.SignedFile? exact)
     {
@@ -80,9 +85,12 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Не подтверждён исходный договор PDF.");
         if(!current.Cursor.IsCompletedContinuationOf(original.Cursor))
             return PdfReadback.DifferentHistory;
-        var matches = files.Where(file => file.Id > 0 &&
-            file.Name == pdf.Name && file.Path == pdf.Path && file.Hash == pdf.Hash).Take(2).ToArray();
-        if (matches.Length != 1) return PdfReadback.CurrentListDiffers;
+        bool SameContent(SqlServerAgreementFiles.SignedFile file) => file.Id > 0 &&
+            file.Name == pdf.Name && file.Path == pdf.Path && file.Hash == pdf.Hash;
+        if (registered is null || !SameContent(registered))
+            return PdfReadback.PhysicalIdentityUnproven;
+        var matches = files.Where(file => file.Id == registered.Id || SameContent(file)).Take(2).ToArray();
+        if (matches.Length != 1 || matches[0] != registered) return PdfReadback.CurrentListDiffers;
         exact = matches[0];
         return PdfReadback.Exact;
     }
@@ -90,9 +98,7 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
     internal SqlServerAgreementFiles.SignedFile RequireReadback(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlWriteExecutionResult result)
     {
-        SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result);
-        if (AssessReadback(original, snapshot.ScopedPdfHistory?.Original, pdf,
-                snapshot.SignedLegalFiles, out var exact) != PdfReadback.Exact)
+        if (AssessConfirmedReadback(snapshot, result, out var exact) != PdfReadback.Exact)
             throw new SqlWriteDependencyException("Подтверждённая регистрация PDF не видна в карточке.");
         return exact!;
     }
@@ -127,7 +133,15 @@ internal sealed class SqlAgreementPdfRegisterCommand : ISqlWriteAdapter
         // after that insert, while the caller can still roll everything back.
         SqlServerAgreementFiles.CheckOwner(conn,tx,agreementId,objectId,folder);
         SqlServerAgreementFiles.RequireRegisteredPdf(conn,tx,agreementId,inserted);
+        RememberTerminalRegistration(inserted);
         return receipt;
+    }
+
+    private void RememberTerminalRegistration(SqlServerAgreementFiles.SignedFile inserted)
+    {
+        var earlier = Interlocked.CompareExchange(ref terminalRegistration, inserted, null);
+        if (earlier is not null && earlier != inserted)
+            throw new SqlWriteDependencyException("Физическая запись PDF уже закреплена за этой операцией.");
     }
 
     private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,

@@ -199,6 +199,12 @@ public sealed class AgreementPdfHistorySourceTests
         var command=ReadSource("src/GmcSmeta.Core/Db/SqlAgreementPdfRegisterCommand.cs");
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(Intent.ClientSessionId,Intent,result)",command);
         Assert.Contains("RequireReadback",command);
+        var journal = command.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt);",StringComparison.Ordinal);
+        var terminal = command.IndexOf("SqlServerAgreementFiles.RequireRegisteredPdf(conn,tx,agreementId,inserted);",StringComparison.Ordinal);
+        var remember = command.IndexOf("RememberTerminalRegistration(inserted);",StringComparison.Ordinal);
+        Assert.True(journal >= 0 && terminal > journal && remember > terminal);
+        Assert.Contains("Volatile.Read(ref terminalRegistration)",command);
+        Assert.Contains("Interlocked.CompareExchange(ref terminalRegistration, inserted, null)",command);
     }
 
     [Fact]
@@ -215,6 +221,8 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.Contains("if (await LoadCard(legalId, verify) && CardVisitCurrent(visit))",ui);
         Assert.Contains("if (confirmed) ClearPendingPdf();",ui);
         Assert.Contains("ConfirmedPdfReadbackStatus(verdict, pending.Published.Path)",ui);
+        Assert.Contains("PdfReadback.PhysicalIdentityUnproven",ui);
+        Assert.Contains("PDF подтверждён журналом, но исходная строка файла не подтверждена.",ui);
         Assert.Contains("Повторите сверку записи PDF",ui);
         Assert.DoesNotContain("File.Delete",ui);
     }

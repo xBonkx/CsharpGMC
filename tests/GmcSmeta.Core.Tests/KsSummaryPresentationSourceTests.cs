@@ -58,13 +58,13 @@ public sealed class KsSummaryPresentationSourceTests
         var publish = owned.IndexOf("PublishProgress(summary, result.Extras!", observation, StringComparison.Ordinal);
         var admitted = owned.IndexOf("_ownedProgressCursor = result.Checkpoint.Cursor;", publish, StringComparison.Ordinal);
         Assert.True(observation >= 0 && publish > observation && admitted > publish);
-        Assert.Contains("if (publishing ? !SameRequest() : !Current()) return;", owned);
+        Assert.Contains("if (publishing ? !SameVisit() : !Current()) return;", owned);
         Assert.Contains("launchCursor.Version > prior.Version", owned);
         Assert.DoesNotContain("_ownedProgressObserved = null", code);
         Assert.DoesNotContain("_ownedProgressObserved = null", owned);
         Assert.Contains("await _ownedProgressReadGate.WaitAsync(token)", owned);
         Assert.Contains("finally { _ownedProgressReadGate.Release(); }", owned);
-        Assert.Contains("PublishProgress(summary, result.Extras!, result.Totals, \"\")", owned);
+        Assert.Contains("PublishProgress(summary, result.Extras!, result.Totals, \"\", CanContinuePublication)", owned);
         Assert.Contains("_ownedProgressTimer?.Stop();", owned);
         Assert.Contains("SummaryGrid.IsMouseCaptureWithin", owned);
         Assert.DoesNotContain("SqlServerDatabase.Revision", owned);

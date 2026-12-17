@@ -36,7 +36,7 @@ public static partial class SqlServerProcurement
             this.displayed=displayed;
             this.writer=writer;
             contractId=checked((int)writer.ContractId);
-            if(Field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate))
+            if(Field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate or SqlProcurementField.Note))
                 throw new SqlWriteDependencyException("Недопустимое поле импорта.");
             ids=writer.PositionIds.ToHashSet();
             // Undo owns only actual invoice writes. The forward operation
@@ -78,7 +78,9 @@ public static partial class SqlServerProcurement
             // old blank-sheet preimage. Other fields are witnessed in Apply.
             if(displayed is { } preview)
             {
-                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,expectedInvoiceTargets:reviewedIds);
+                var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,
+                    expectedInvoiceTargets:reviewedIds,
+                    requiredLegacyFillParity:Field==SqlProcurementField.Note ? ids : null);
                 RequireSameInvoiceSheet(preview,latest);
             }
             writer.Validate(conn,tx,writer.Intent);
@@ -97,7 +99,8 @@ public static partial class SqlServerProcurement
             CancellationToken token=default;
             var protectedBefore=ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token,
                 preserveOthersOnly:true,invoiceWrites:ids,field:Field,
-                requiredDueDateParity:displayed is not null && Field==SqlProcurementField.DueDate ? ids : null);
+                requiredLegacyFillParity:displayed is not null && Field is (SqlProcurementField.DueDate or SqlProcurementField.Note)
+                    ? ids : null);
             var applied=writer.Apply(conn,tx,writer.Intent);
             var receipt=new SqlWriteReceipt(Intent,applied.Changes);
             if(recordReceipt) SqlWriteReceiptStore.Record(conn,tx,Intent,receipt);
@@ -158,8 +161,7 @@ public static partial class SqlServerProcurement
             Suppliers=Array.AsReadOnly(displayed.Suppliers.Take(1).ToArray())
         };
         var field=ClassifyOwnedSheetFill(displayed);
-        var inputs=field==SqlProcurementField.DueDate
-            ? RequireOwnedSheetDueDateInputs(displayed) : RequireOwnedInvoiceInputs(displayed);
+        var inputs=RequireOwnedSheetFillInputs(displayed,field);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed.Cursor);
@@ -169,10 +171,15 @@ public static partial class SqlServerProcurement
             var originals=ReadSheetWriteOriginals(conn,tx,displayed.ContractId,inputs.Keys,field);
             if(originals.Count!=inputs.Count || originals.Any(o=>o.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch ||
                 (field==SqlProcurementField.DueDate ? o.Value.Value is not null :
-                    o.Value.Value is not string rawInvoice || !string.IsNullOrWhiteSpace(rawInvoice))))
-                throw new SqlWriteDependencyException(field==SqlProcurementField.DueDate
-                    ? "Нужны существующие закупочные строки без срока поставки."
-                    : "Нужны существующие закупочные строки с пустым счётом.");
+                    o.Value.Value is not string rawText || !string.IsNullOrWhiteSpace(rawText)) ||
+                (field==SqlProcurementField.Note && (o.LegalOwner is not null ||
+                    o.Identity.ParentId is not null || o.NativeParentId is not null))))
+                throw new SqlWriteDependencyException(field switch
+                {
+                    SqlProcurementField.DueDate => "Нужны существующие закупочные строки без срока поставки.",
+                    SqlProcurementField.Note => "Нужны существующие самостоятельные строки КП с пустым примечанием.",
+                    _ => "Нужны существующие закупочные строки с пустым счётом."
+                });
             // Blank text may include whitespace, as in PlanSheet. Keep the
             // exact SQL original for CAS, the receipt and inverse; NULL is not text.
             var command=SqlProcurementFieldCommand.CreateOwnedSchema32Group(
@@ -180,7 +187,7 @@ public static partial class SqlServerProcurement
             var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
             var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
                 expectedInvoiceTargets:displayed.Targets.Select(row=>row.Id).ToHashSet(),
-                requiredDueDateParity:field==SqlProcurementField.DueDate ? inputs.Keys.ToHashSet() : null);
+                requiredLegacyFillParity:field is SqlProcurementField.DueDate or SqlProcurementField.Note ? inputs.Keys.ToHashSet() : null);
             RequireSameInvoiceSheet(displayed,latest);
             return prepared;
         },token);
@@ -286,11 +293,29 @@ public static partial class SqlServerProcurement
         for(var i=0;i<Math.Min(plan.Rows.Count,plan.Decisions.Count);i++)
             if(plan.Rows[i].DueDate.HasValue && plan.Decisions[i].PositionId is long id && withoutDue.Contains(id))
                 return SqlProcurementField.DueDate;
+        if(plan.Rows.Any(row=>!string.IsNullOrWhiteSpace(row.Note)))
+        {
+            var blankNotes=plan.Targets.Where(row=>string.IsNullOrWhiteSpace(row.Note)).Select(row=>row.Id).ToHashSet();
+            for(var i=0;i<Math.Min(plan.Rows.Count,plan.Decisions.Count);i++)
+                if(!string.IsNullOrWhiteSpace(plan.Rows[i].Note) && plan.Decisions[i].PositionId is long id && blankNotes.Contains(id))
+                    return SqlProcurementField.Note;
+        }
         return SqlProcurementField.InvoiceRef;
     }
 
-    internal static Dictionary<long,string> RequireOwnedSheetDueDateInputs(OwnedSheetPlan plan)
+    internal static Dictionary<long,string> RequireOwnedSheetFillInputs(OwnedSheetPlan plan, SqlProcurementField field) => field switch
     {
+        SqlProcurementField.InvoiceRef => RequireOwnedInvoiceInputs(plan),
+        SqlProcurementField.DueDate or SqlProcurementField.Note => RequireOwnedSheetSingleFillInputs(plan,field),
+        _ => throw new SqlWriteDependencyException("Недопустимое поле импорта.")
+    };
+
+    internal static Dictionary<long,string> RequireOwnedSheetDueDateInputs(OwnedSheetPlan plan) =>
+        RequireOwnedSheetSingleFillInputs(plan,SqlProcurementField.DueDate);
+
+    private static Dictionary<long,string> RequireOwnedSheetSingleFillInputs(OwnedSheetPlan plan,SqlProcurementField field)
+    {
+        var note=field==SqlProcurementField.Note;
         // Only a homogeneous independently locked cohort; larger or mixed
         // sheets stay preview-only, with their original planner decisions.
         const int maxRows=32;
@@ -298,10 +323,12 @@ public static partial class SqlServerProcurement
             plan.Targets.Count!=plan.Rows.Count || plan.Suppliers.Count!=0 ||
             plan.ContractId<=0 || plan.NativeTargetProof.Length!=64 ||
             !plan.NativeTargetProof.All(Uri.IsHexDigit))
-            throw new SqlWriteDependencyException("Импорт сроков поставки доступен для листа до 32 точных строк.");
+            throw new SqlWriteDependencyException(note
+                ? "Импорт примечаний доступен для листа до 32 точных строк."
+                : "Импорт сроков поставки доступен для листа до 32 точных строк.");
         var targets=plan.Targets.ToDictionary(row=>row.Id);
         var full=PlanSheet(plan.Rows,plan.Targets,contractLocked:false);
-        var other=PlanSheet(plan.Rows.Select(row=>row with { DueDate=null }).ToArray(),
+        var other=PlanSheet(plan.Rows.Select(row=>note ? row with { Note="" } : row with { DueDate=null }).ToArray(),
             plan.Targets,contractLocked:false);
         var inputs=new Dictionary<long,string>();
         for(var i=0;i<plan.Rows.Count;i++)
@@ -314,21 +341,26 @@ public static partial class SqlServerProcurement
                 other[i].PositionId!=id || other[i].State!="UNCHANGED")
                 throw new SqlWriteDependencyException("Лист меняет другие поля закупки или содержит неоднозначные строки.");
             if(preview.State=="UNCHANGED") continue;
-            if(preview.State!="READY" || row.DueDate is not DateTime due || target.DueDate is not null)
-                throw new SqlWriteDependencyException("Разрешено только заполнение пустых сроков поставки.");
+            if(preview.State!="READY" || (note
+                ? string.IsNullOrWhiteSpace(row.Note) || !string.IsNullOrWhiteSpace(target.Note)
+                : row.DueDate is null || target.DueDate is not null))
+                throw new SqlWriteDependencyException(note ? "Разрешено только заполнение пустых примечаний."
+                    : "Разрешено только заполнение пустых сроков поставки.");
             // Legacy fills every writable text column on READY, even if the
             // planner saw no requested change there. Reject any such drift.
             var stage=SheetStage(target.Stage,row.Stage);
             if(stage!=target.Stage || FillSheetText(target.OrderRef,row.OrderRef)!=target.OrderRef ||
                 FillSheetText(target.InvoiceRef,row.InvoiceRef)!=target.InvoiceRef ||
                 FillSheetText(target.Replacement,row.Replacement)!=target.Replacement ||
-                FillSheetText(target.Note,row.Note)!=target.Note ||
+                (!note && FillSheetText(target.Note,row.Note)!=target.Note) ||
                 SheetSource(stage,row.Supplier)=="shop" && target.NativeSource!="shop")
                 throw new SqlWriteDependencyException("Прежний импорт изменил бы соседние поля; доступен только предпросмотр.");
-            inputs.Add(id,due.Date.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture));
+            inputs.Add(id,note ? FillSheetText(target.Note,row.Note) :
+                row.DueDate!.Value.Date.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture));
         }
         if(inputs.Count==0)
-            throw new SqlWriteDependencyException("Нет пустых сроков поставки для заполнения.");
+            throw new SqlWriteDependencyException(note ? "Нет пустых примечаний для заполнения."
+                : "Нет пустых сроков поставки для заполнения.");
         return inputs;
     }
 

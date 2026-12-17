@@ -53,6 +53,8 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.Contains("CASE WHEN p.id IN (",proof);
         Assert.Contains("invoice_ref END AS invoice_ref",proof);
         Assert.Contains("due_date END AS due_date",proof);
+        Assert.Contains("else if(field==SqlProcurementField.DueDate) due=mask",proof);
+        Assert.Contains("ELSE CONVERT(varbinary(max),pr.note) END AS note_native",proof);
         Assert.Contains("proof.cost_price IS NOT NULL OR p.purchase_price IS NULL",proof);
         Assert.Contains("proof.stage IS NOT NULL AND proof.order_ref IS NOT NULL AND proof.invoice_ref IS NOT NULL",proof);
         Assert.Contains("updated_at END AS updated_at",proof);

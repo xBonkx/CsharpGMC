@@ -18,9 +18,8 @@ public static partial class SqlServerProcurement
         JOIN dbo.objects o{ownerLock} ON o.id=c.object_id
         """;
 
-    // Narrow to ordinary standalone KP roots. Eligibility is checked both
-    // before insertion and after the last business trigger, not inferred
-    // from the displayed defaults or empty note.
+    // Ordinary standalone KP roots, including an independent extra created
+    // without procurement. Prove eligibility again after the last write.
     private const string LinkedNoteEligibility = """
         c.id=@id AND CONVERT(nvarchar(16),c.kind) COLLATE Latin1_General_100_BIN2=N'kp'
         AND DATALENGTH(CONVERT(nvarchar(max),c.kind))=DATALENGTH(N'kp') AND c.locked=0 AND o.archived=0
@@ -30,7 +29,8 @@ public static partial class SqlServerProcurement
         AND (DATALENGTH(c.form)=0 OR
             CONVERT(nvarchar(16),c.form) COLLATE Latin1_General_100_BIN2=N'kp'
             AND DATALENGTH(CONVERT(nvarchar(max),c.form))=DATALENGTH(N'kp'))
-        AND sy.stage_sys_src IS NULL AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
+        AND sy.stage_sys_src IS NULL AND p.parent_id IS NULL AND p.stage_src IS NULL
+        AND (p.out_of_kp=0 OR (p.out_of_kp=1 AND p.catalog_item_id IS NULL))
         AND p.name IS NOT NULL AND p.unit IS NOT NULL
         AND DATALENGTH(p.name)<=131072 AND DATALENGTH(p.unit)<=131072 AND DATALENGTH(c.form)<=128
         AND NOT EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND [value] IS NOT NULL)
@@ -50,16 +50,21 @@ public static partial class SqlServerProcurement
         "AND protocol_version=2 AND enabled=1) THEN (SELECT CASE WHEN COUNT_BIG(*)=1 THEN MAX(token) END " +
         "FROM dbo.__pilot_provenance) END";
 
+    private static bool IsLinkedNoteCandidate(BuyRow row) =>
+        row is { ProcurementId: null, Work: false, ParentPositionId: null, Note.Length: 0 };
+
+    internal static bool MatchesLinkedNoteNativeExtra(IDataRecord reader, int ordinal, bool extra) =>
+        !reader.IsDBNull(ordinal) && reader.GetBoolean(ordinal) == extra;
+
     private static ImmutableDictionary<long, LinkedNoteOriginal> ReadLinkedNoteOriginals(SqlConnection conn,
         SqlTransaction tx, int contract, SqlWriteFeedCursor cursor, IReadOnlyList<BuyRow> rows, string nonce, CancellationToken token)
     {
         if (tx.IsolationLevel != IsolationLevel.Snapshot || cursor.IsPartial)
             throw new InvalidOperationException("Linked procurement requires a complete displayed Snapshot.");
-        var candidates = rows.Where(r => !r.Work && !r.OutOfKp && r.ParentPositionId is null &&
-                r.ProcurementId is null && r.Note.Length == 0).ToDictionary(r => r.PositionId);
+        var candidates = rows.Where(IsLinkedNoteCandidate).ToDictionary(r => r.PositionId);
         if (candidates.Count == 0) return ImmutableDictionary<long, LinkedNoteOriginal>.Empty;
         using var cmd = new SqlCommand("""
-            SELECT TOP (@limit) p.id,p.system_id,c.object_id,p.name,p.unit,c.form,p.catalog_item_id
+            SELECT TOP (@limit) p.id,p.system_id,c.object_id,p.name,p.unit,c.form,p.catalog_item_id,p.out_of_kp
             FROM dbo.positions p
             """ + " " + LinkedNoteOwnerSql.Replace("{ownerLock}", "", StringComparison.Ordinal) +
             " WHERE " + LinkedNoteEligibility + " AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr WHERE pr.position_id=p.id);",
@@ -80,7 +85,7 @@ public static partial class SqlServerProcurement
             if (!candidates.TryGetValue(id, out var row)) continue;
             budget.Charge(reader, 3); budget.Charge(reader, 4); budget.Charge(reader, 5);
             if (row.SystemId != SqlInteger.ReadInt64(reader, 1) || row.Name != reader.GetString(3) ||
-                row.Unit != reader.GetString(4) ||
+                row.Unit != reader.GetString(4) || !MatchesLinkedNoteNativeExtra(reader, 7, row.OutOfKp) ||
                 !found.TryAdd(id, new(row, contract, SqlInteger.ReadInt64(reader, 2), reader.GetString(5),
                     reader.IsDBNull(6) ? null : SqlInteger.ReadInt64(reader, 6), cursor.ProtocolEpoch, nonce)))
                 throw new SqlWriteDependencyException("Исходная позиция отличается от показанной строки закупок.");
@@ -106,7 +111,8 @@ public static partial class SqlServerProcurement
             var generated = command.DecodeProtectedId(payload, result);
             var matches = command.RequirePostimage(conn, tx, generated, ct) &&
                 snapshot.Snapshot.Rows.Any(r => r.PositionId == command.Original.Row.PositionId &&
-                    r.ProcurementId == generated && r.Note == command.Note);
+                    r.OutOfKp == command.Original.Row.OutOfKp && r.ProcurementId == generated &&
+                    r.Note == command.Note);
             return snapshot with { ConfirmedLinkedNoteCreation = matches ? command.Intent.OperationId : null };
         }, token);
     }
@@ -129,8 +135,8 @@ public static partial class SqlServerProcurement
                 displayed.ContractId != original.ContractId ||
                 displayed.Cursor.IsPartial || displayed.Cursor.ProtocolEpoch != original.Epoch ||
                 !displayed.LinkedNoteOriginals.TryGetValue(original.Row.PositionId, out var actual) ||
-                !ReferenceEquals(actual, original) || original.Row is not
-                    { ProcurementId: null, Work: false, OutOfKp: false, ParentPositionId: null, Note.Length: 0 })
+                !ReferenceEquals(actual, original) || !IsLinkedNoteCandidate(original.Row) ||
+                original.Row.OutOfKp && original.CatalogId is not null)
                 throw new SqlWriteDependencyException("Не подтверждено отсутствие связанной закупки.");
             var note = (string)SqlProcurementFieldPolicy.Prepare(SqlProcurementField.Note, input, displayed.Snapshot.Day).Value!;
             // Blank Note on an absent linked row has never been a reason to insert.
@@ -152,9 +158,7 @@ public static partial class SqlServerProcurement
             var row = original.Row;
             SqlWriteExpectation Expected(SqlWriteEntity entity, long id, string field, object? value) =>
                 new(new(entity, id, field), SqlWriteValue.From(value));
-            Intent = new(operation, session, FixtureKind,
-                [new(new(SqlWriteEntity.Position, row.PositionId, "procurement_note_create"),
-                    SqlWriteValue.From(null), SqlWriteValue.From(note))],
+            List<SqlWriteExpectation> dependencies =
                 [Expected(SqlWriteEntity.Position, row.PositionId, "procurement_id", null),
                  Expected(SqlWriteEntity.Position, row.PositionId, "system_id", row.SystemId),
                  Expected(SqlWriteEntity.Position, row.PositionId, "name", row.Name),
@@ -162,8 +166,14 @@ public static partial class SqlServerProcurement
                  Expected(SqlWriteEntity.Position, row.PositionId, "catalog_item_id", original.CatalogId),
                  Expected(SqlWriteEntity.System, row.SystemId, "contract_id", original.ContractId),
                  Expected(SqlWriteEntity.Contract, original.ContractId, "object_id", original.ObjectId),
-                 Expected(SqlWriteEntity.Contract, original.ContractId, "form", original.Form)],
-                protocolEpoch: cursor.ProtocolEpoch);
+                 Expected(SqlWriteEntity.Contract, original.ContractId, "form", original.Form)];
+            // Preserve the durable fingerprint of prior ordinary commands.
+            if (row.OutOfKp)
+                dependencies.Add(Expected(SqlWriteEntity.Position, row.PositionId, "out_of_kp", true));
+            Intent = new(operation, session, FixtureKind,
+                [new(new(SqlWriteEntity.Position, row.PositionId, "procurement_note_create"),
+                    SqlWriteValue.From(null), SqlWriteValue.From(note))],
+                dependencies, protocolEpoch: cursor.ProtocolEpoch);
         }
 
         private void RequireIntent(SqlWriteIntent intent)
@@ -278,7 +288,7 @@ public static partial class SqlServerProcurement
             var procurementLock = writing ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
             var requireCreationShape = writing && generated is null ? RequireCreationShapeSql : "";
             using var cmd = new SqlCommand(requireCreationShape + """
-                SELECT p.system_id,c.object_id,p.name,p.unit,c.form,p.catalog_item_id
+                SELECT p.system_id,c.object_id,p.name,p.unit,c.form,p.catalog_item_id,p.out_of_kp
                 FROM dbo.positions p
                 """ + ownerLock + " " + LinkedNoteOwnerSql.Replace("{ownerLock}", ownerLock, StringComparison.Ordinal) +
                 " WHERE p.id=@position AND " + LinkedNoteEligibility + "; " +
@@ -304,7 +314,8 @@ public static partial class SqlServerProcurement
             var ownerMatches = reader.Read() && SqlInteger.ReadInt64(reader, 0) == Original.Row.SystemId &&
                 SqlInteger.ReadInt64(reader, 1) == Original.ObjectId && reader.GetString(2) == Original.Row.Name &&
                 reader.GetString(3) == Original.Row.Unit && reader.GetString(4) == Original.Form &&
-                (reader.IsDBNull(5) ? (long?)null : SqlInteger.ReadInt64(reader, 5)) == Original.CatalogId;
+                (reader.IsDBNull(5) ? (long?)null : SqlInteger.ReadInt64(reader, 5)) == Original.CatalogId &&
+                MatchesLinkedNoteNativeExtra(reader, 6, Original.Row.OutOfKp);
             if ((ownerMatches && reader.Read()) || !reader.NextResult()) return false;
             var hasRow = reader.Read();
             var nativeMatches = generated is null ? !hasRow : hasRow &&

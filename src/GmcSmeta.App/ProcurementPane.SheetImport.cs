@@ -180,11 +180,16 @@ public partial class ProcurementPane
 
     private bool ConfirmOwnedInvoiceApply(string sheet, SqlServerProcurement.OwnedSheetPlan preview, SqlProcurementField field)
     {
-        var isDueDate=field==SqlProcurementField.DueDate;
+        var (title,emptyValues,applyText)=field switch
+        {
+            SqlProcurementField.DueDate => ("Импорт сроков поставки","пустые сроки поставки","Заполнить сроки"),
+            SqlProcurementField.Note => ("Импорт примечаний","пустые примечания","Заполнить примечания"),
+            _ => ("Импорт номеров счетов","пустые номера счетов","Заполнить счета")
+        };
         var owner=Window.GetWindow(this);
         var dialog=new Window
         {
-            Title=isDueDate ? "Импорт сроков поставки" : "Импорт номеров счетов",
+            Title=title,
             Width=660, Height=440, MinWidth=420, MinHeight=280,
             WindowStartupLocation=owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
             ShowInTaskbar=false
@@ -193,13 +198,13 @@ public partial class ProcurementPane
         var panel=new DockPanel { Margin=LayoutSpacing.Get("LayoutCompactDialogInset") };
         var intro=new TextBlock
         {
-            Text=$"Лист: {sheet}. Заполнить только {(isDueDate ? "пустые сроки поставки" : "пустые номера счетов")} одним пакетом? Другие поля не меняются.",
+            Text=$"Лист: {sheet}. Заполнить только {emptyValues} одним пакетом? Другие поля не меняются.",
             TextWrapping=TextWrapping.Wrap, Margin=LayoutSpacing.Get("LayoutCompactSectionGap")
         };
         DockPanel.SetDock(intro,Dock.Top);
         panel.Children.Add(intro);
         var cancel=ModalFormKeyboard.Cancel();
-        var apply=new Button { Content=isDueDate ? "Заполнить сроки" : "Заполнить счета" };
+        var apply=new Button { Content=applyText };
         apply.SetResourceReference(StyleProperty,"PythonToolbarPrimary");
         apply.Click+=(_,_)=>dialog.DialogResult=true;
         var footer=ModalFormKeyboard.Footer(apply,cancel);
@@ -220,9 +225,7 @@ public partial class ProcurementPane
     internal static string FormatOwnedInvoiceReview(SqlServerProcurement.OwnedSheetPlan preview,
         SqlProcurementField field=SqlProcurementField.InvoiceRef)
     {
-        var isDueDate=field==SqlProcurementField.DueDate;
-        var inputs=isDueDate ? SqlServerProcurement.RequireOwnedSheetDueDateInputs(preview)
-            : SqlServerProcurement.RequireOwnedInvoiceInputs(preview);
+        var inputs=SqlServerProcurement.RequireOwnedSheetFillInputs(preview,field);
         // Keep each workbook row on its own review line; show embedded
         // controls and bidi markers explicitly rather than hiding/reordering text.
         static string Visible(string value)=>string.Concat(value.Select(ch=>ch switch
@@ -235,12 +238,15 @@ public partial class ProcurementPane
             _=>ch.ToString()
         }));
         var targets=preview.Targets.ToDictionary(row=>row.Id);
-        string Existing(long id) => isDueDate
-            ? targets[id].DueDate?.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture) ?? ""
-            : targets[id].InvoiceRef;
+        string Existing(long id) => field switch
+        {
+            SqlProcurementField.DueDate => targets[id].DueDate?.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture) ?? "",
+            SqlProcurementField.Note => targets[id].Note,
+            _ => targets[id].InvoiceRef
+        };
         return string.Join(Environment.NewLine,preview.Decisions.Select(d=>
-            inputs.TryGetValue(d.PositionId!.Value,out var invoice)
-                ? $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(invoice)}\""
+            inputs.TryGetValue(d.PositionId!.Value,out var fill)
+                ? $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(fill)}\""
                 : $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: без изменений (\"{Visible(Existing(d.PositionId.Value))}\")"));
     }
 

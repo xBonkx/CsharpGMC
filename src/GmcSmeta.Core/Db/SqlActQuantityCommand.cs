@@ -1246,7 +1246,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||
         original.AllowExtraFinancialMetadata || original.AllowChildStage ||
         original.Header.Identity.LinkedInitialNet is not null ||
-        extraPlan?.Evidence.ProtectedLinks is {Count:>0};
+        // Ordinary full-rest's native contract/peer money witness must
+        // survive the provisional journal, including a no-op.
+        fullRest is not null || extraPlan?.Evidence.ProtectedLinks is {Count:>0};
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         ApplyCore(conn,tx,intent,recordReceipt:false);

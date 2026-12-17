@@ -20,6 +20,12 @@ public partial class ContractActsWorkspace
     private IReadOnlySet<string>? _ownedProgressKinds;
     private Guid? _ownedProgressEpoch;
     private readonly SemaphoreSlim _ownedProgressReadGate = new(1, 1);
+    private sealed class ProgressBindingAttempt(CancellationTokenSource request)
+    {
+        public CancellationTokenSource Request { get; } = request;
+        public Func<bool>? ClearWhenUnwound { get; set; }
+    }
+    private ProgressBindingAttempt? _ownedProgressBinding;
 
     private bool OwnedProgressVisible => _ownedKs2Nonce is not null && _bound && IsLoaded &&
         IsVisible && SummaryPage.Visibility == Visibility.Visible;
@@ -51,7 +57,6 @@ public partial class ContractActsWorkspace
     {
         if (!OwnedProgressVisible || _summaryCancellation is not null ||
             _summaryExportCancellation is not null || nonce != _ownedKs2Nonce) return;
-        var version = ++_summaryVersion;
         var connection = _connectionString;
         var contract = _contractId;
         var displayed = _ownedProgressCursor;
@@ -61,13 +66,28 @@ public partial class ContractActsWorkspace
         var kinds = _ownedProgressKinds;
         var epoch = _ownedProgressEpoch;
         var previous = _summary;
+        var readOwner = _readProgressExportOwner;
+        var window = Window.GetWindow(this);
+        var parent = readOwner?.Invoke();
+        if (window is not { IsLoaded: true } || parent is null || parent.Document.Id != contract ||
+            !CoversProgressFloor(launch, parent.Cursor, recheck: true)) return;
+        var version = ++_summaryVersion;
         using var cancellation = new CancellationTokenSource();
         _summaryCancellation = cancellation;
         var token = cancellation.Token;
-        bool SameRequest() => !token.IsCancellationRequested && version == _summaryVersion &&
-            OwnedProgressVisible && nonce == _ownedKs2Nonce && connection == _connectionString &&
-            contract == _contractId && ReferenceEquals(launch, _ownedKs2LaunchCursor) &&
+        bool SameVisit() => !token.IsCancellationRequested && version == _summaryVersion &&
+            ReferenceEquals(cancellation, _summaryCancellation) && OwnedProgressVisible &&
+            nonce == _ownedKs2Nonce && connection == _connectionString && contract == _contractId &&
+            ReferenceEquals(readOwner, _readProgressExportOwner) && ReferenceEquals(window, Window.GetWindow(this));
+        bool SameRequest() => SameVisit() && ReferenceEquals(launch, _ownedKs2LaunchCursor) &&
             ReferenceEquals(editor, EmbeddedEditor.ScopedReadCursor);
+        SqlWriteFeedCursor? CurrentParentFloor()
+        {
+            var live = readOwner?.Invoke();
+            return live is not null && ReferenceEquals(parent.Document, live.Document) && live.Title == parent.Title &&
+                live.Cursor.IsCompletedContinuationOf(parent.Cursor) ? live.Cursor : null;
+        }
+        bool ReachesLiveParent(SqlWriteFeedCursor cursor) => cursor.IsCompletedContinuationOf(CurrentParentFloor());
         bool Current() => SameRequest() && ReferenceEquals(previous, _summary) &&
             ReferenceEquals(displayed, _ownedProgressCursor) &&
             ReferenceEquals(observed, _ownedProgressObserved);
@@ -80,6 +100,9 @@ public partial class ContractActsWorkspace
                 ContractTotals? Totals) result;
             try
             {
+                // The parent can advance while this reader waits for the
+                // existing gate. Pin its newest compatible floor on Dispatcher.
+                if (!Current() || CurrentParentFloor() is not { } requiredFloor) return;
                 result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
@@ -87,7 +110,8 @@ public partial class ContractActsWorkspace
                     if (epoch is Guid expected)
                         SqlWorkspaceStartupAdmission.RequireEpoch(expected, checkpoint.Cursor.ProtocolEpoch);
                     var cursor = checkpoint.Cursor;
-                    if (launch is null || !cursor.IsCompletedContinuationOf(launch) ||
+                    if (!cursor.IsCompletedContinuationOf(requiredFloor) ||
+                        launch is null || !cursor.IsCompletedContinuationOf(launch) ||
                         displayed is not null && !cursor.IsCompletedContinuationOf(displayed) ||
                         observed is not null && !cursor.IsCompletedContinuationOf(observed) ||
                         editor is not null && !cursor.IsCompletedContinuationOf(editor))
@@ -105,35 +129,62 @@ public partial class ContractActsWorkspace
                 }, token);
             }
             finally { _ownedProgressReadGate.Release(); }
-            if (!Current() || Window.GetWindow(this) is not { IsActive: true } ||
-                Mouse.LeftButton != MouseButtonState.Released ||
-                SummaryGrid.IsMouseCaptureWithin || System.Windows.Interop.ComponentDispatcher.IsThreadModal) return;
+            bool UiReady() => window.IsActive && Mouse.LeftButton == MouseButtonState.Released &&
+                !SummaryGrid.IsMouseCaptureWithin && !System.Windows.Interop.ComponentDispatcher.IsThreadModal;
+            if (!Current() || !ReachesLiveParent(result.Checkpoint.Cursor) || !UiReady()) return;
             publishing = true;
             _ownedProgressObserved = result.Checkpoint.Cursor;
+            bool CanContinuePublication() => SameRequest() && UiReady() &&
+                ReferenceEquals(_ownedProgressObserved, result.Checkpoint.Cursor) && ReachesLiveParent(result.Checkpoint.Cursor);
+            void DiscardOwnPartialTable()
+            {
+                // A failed bind can have exposed only some of its own rows.
+                // A replacement visit (including A→B→A) belongs to its new request.
+                if (result.Summary is not null && SameVisit() &&
+                    ReferenceEquals(_ownedProgressObserved, result.Checkpoint.Cursor))
+                    ClearSummarySnapshot(SameVisit);
+            }
+            var bound = true;
             if (result.Summary is { } summary)
-                PublishProgress(summary, result.Extras!, result.Totals, "");
-            // Binding WPF rows can synchronously switch the active mode.
-            // A superseded request cannot authorize export or overwrite a
-            // newer owner's cursor.
-            if (!SameRequest() || !ReferenceEquals(_ownedProgressObserved,result.Checkpoint.Cursor)) return;
+            {
+                _ownedProgressBinding = new(cancellation);
+                bound = PublishProgress(summary, result.Extras!, result.Totals, "", CanContinuePublication);
+            }
+            if (!bound || !CanContinuePublication())
+            {
+                DiscardOwnPartialTable();
+                return;
+            }
+            SummarySourceText.Text = "Сводная: " + _title;
+            // The final synchronous UI callback can also move the parent floor.
+            if (!CanContinuePublication())
+            {
+                DiscardOwnPartialTable();
+                return;
+            }
             _ownedProgressCursor = result.Checkpoint.Cursor;
             _ownedProgressKinds = result.Checkpoint.EnabledKinds;
             _ownedProgressEpoch = result.Checkpoint.Cursor.ProtocolEpoch;
-            SummarySourceText.Text = "Сводная: " + _title;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             // PublishProgress clears the old references before binding. A failed
             // bind is still this request, not a stale result that can be ignored.
-            if (publishing ? !SameRequest() : !Current()) return;
+            if (publishing ? !SameVisit() : !Current()) return;
             _ownedProgressCursor = null;
             _ownedProgressKinds = null;
+            if (CurrentParentFloor() is null) return;
             SummarySourceText.Text = "Сводная: ошибка чтения — " + ex.Message;
         }
         finally
         {
             if (ReferenceEquals(_summaryCancellation, cancellation)) _summaryCancellation = null;
+            if (_ownedProgressBinding is { } binding && ReferenceEquals(binding.Request, cancellation))
+            {
+                _ownedProgressBinding = null;
+                if (binding.ClearWhenUnwound is { } clear) ClearSummarySnapshot(clear);
+            }
         }
     }
 

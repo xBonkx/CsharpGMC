@@ -282,6 +282,56 @@ public sealed class SqlActQuantityPeerEvidenceTests
         Assert.NotEqual(peer,peer with {Formula=SqlWriteValue.From("2")});
     }
 
+    [Theory]
+    [InlineData(4d, 0d, true, true)]
+    [InlineData(10d, 0d, false, true)]
+    [InlineData(10d, 7d, false, false)]
+    public void OrdinaryFullRestUsesExistingTerminalGraphForChangedChargeOnlyAndUnchangedIntents(
+        double quantity,double charge,bool writesQuantity,bool writesCharge)
+    {
+        const long act=10,position=31;
+        var date=new DateTime(2026,1,1);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v","MAIN","","1",
+            date,date,date,"sum","main",null,"",null,false);
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var constructor=typeof(SqlActChargeOriginal).GetConstructors(flags).Single();
+        SqlActChargeOriginal Charge(SqlActChargeField field)=>(SqlActChargeOriginal)constructor.Invoke(
+            [scope,act,field,SqlWriteValue.From(charge),false,Array.Empty<SqlWriteValue>(),null,null]);
+        var header=Charge(SqlActChargeField.Pnr);
+        var row=new SqlActQuantityCommand.Row(act,position,3,SqlWriteValue.From(quantity),
+            SqlWriteValue.From(10d),SqlWriteValue.From(15d),SqlWriteValue.From(12d),"",15d,12d);
+        var graph=new SqlActQuantityCommand.Original(header,[row],[],true,null);
+        var balance=new SqlActQuantityCommand.FullRestOriginal(7m,7m,7m,
+            [new(11,0m,0m,0m)],Enum.GetValues<SqlActChargeField>().Select(Charge).ToArray());
+        var nonce=Guid.NewGuid().ToString("N");
+        var session=Guid.NewGuid();
+        var command=SqlActQuantityCommand.CreateFullRestOwnedSchema32(nonce,graph,balance,
+            Guid.NewGuid(),session,Guid.NewGuid());
+
+        Assert.False(command.IsStructural);
+        Assert.True(command.RequiresTerminalGraph);
+        var changed=command.Intent.Changes.Where(c=>!c.Expected.Equals(c.Desired)).ToArray();
+        Assert.Equal(writesQuantity,changed.Any(c=>c.Target==row.Target));
+        Assert.Equal(writesCharge,changed.Any(c=>c.Target==SqlActChargeCommand.Target(header)));
+        SqlWriteExecutionResult Confirm(SqlActQuantityCommand step)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(step.Intent,step.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        if(changed.Length==0)
+            Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(session,Confirm(command),Guid.NewGuid()));
+        else
+        {
+            var undo=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+            Assert.True(undo.RequiresTerminalGraph);
+            Assert.All(undo.Intent.Changes,c=>Assert.Contains(command.Intent.Changes,original=>
+                original.Target==c.Target && original.Expected.Equals(c.Desired) && original.Desired.Equals(c.Expected)));
+            var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
+            Assert.True(redo.RequiresTerminalGraph);
+            Assert.Equal(command.Intent.Changes,redo.Intent.Changes);
+        }
+        var normal=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,graph,Guid.NewGuid(),session,
+            [new(position,5m,"",false)],Guid.NewGuid());
+        Assert.False(normal.RequiresTerminalGraph);
+    }
+
     [Fact]
     public void FullRestChecksNativeDependentMoneyAfterQuantityOrChargeOnlyWrites()
     {

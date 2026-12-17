@@ -28,6 +28,31 @@ public sealed class LinkedProcurementCreateSourceTests
     }
 
     [Fact]
+    public void ExtraNoteReusesTheExactAbsentLinkPathAndNotLegacyStructuralUndo()
+    {
+        var source = Source("GmcSmeta.Core", "Db/SqlLinkedProcurementCreate.cs");
+        Assert.Contains("p.out_of_kp=1 AND p.catalog_item_id IS NULL", source);
+        Assert.Contains("MatchesLinkedNoteNativeExtra(reader, 7, row.OutOfKp)", source);
+        Assert.Contains("MatchesLinkedNoteNativeExtra(reader, 6, Original.Row.OutOfKp)", source);
+        Assert.Contains("r.OutOfKp == command.Original.Row.OutOfKp && r.ProcurementId == generated", source);
+        foreach (var guard in new[] { "c.stage_of IS NULL", "q.parent_id=p.id OR q.stage_src=p.id",
+            "dbo.act_lines WHERE position_id=p.id", "dbo.procurement pr WHERE pr.position_id=p.id",
+            "WHERE position_id=@position" })
+            Assert.Contains(guard, source);
+
+        var legacyQueue = Source("GmcSmeta.App", "ProcurementPane.CellQueue.cs");
+        var legacyWrite = Source("GmcSmeta.Core", "Db/SqlServerProcurement.InlinePreview.cs");
+        Assert.Contains("SqlServerProcurement.SaveInlineChange(", legacyQueue);
+        Assert.Contains("return SetProc(connection, contract, new[] { edit.PositionId }", legacyWrite);
+        Assert.Contains("UndoCellPatch.TryCreate(after, before) is null", legacyWrite);
+        var scopedQueue = Source("GmcSmeta.App", "ProcurementPane.ScopedCells.cs");
+        var inverseStart = scopedQueue.IndexOf("private static bool HasScopedBuyInverse", StringComparison.Ordinal);
+        Assert.True(inverseStart >= 0);
+        var inverseEnd = scopedQueue.IndexOf(';', inverseStart);
+        Assert.DoesNotContain("OwnedLinkedNoteCreate", scopedQueue[inverseStart..inverseEnd]);
+    }
+
+    [Fact]
     public void GeneratedIdentityIsProvedAfterAuditAndReadFromProtectedJournal()
     {
         var source = Source("GmcSmeta.Core", "Db/SqlLinkedProcurementCreate.cs");

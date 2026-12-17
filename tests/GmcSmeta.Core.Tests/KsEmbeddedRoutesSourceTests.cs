@@ -49,7 +49,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("ReferenceEquals(launch,_ownedKs2LaunchCursor)",ownedWorkspace);
         Assert.Contains("launch is null || !cursor.IsCompletedContinuationOf(launch)",ownedWorkspace);
         var publishProgress=ownedWorkspace.IndexOf("PublishProgress(summary, result.Extras!",StringComparison.Ordinal);
-        var verifyProgress=ownedWorkspace.IndexOf("if (!SameRequest() || !ReferenceEquals(_ownedProgressObserved,result.Checkpoint.Cursor)) return;",publishProgress,StringComparison.Ordinal);
+        var verifyProgress=ownedWorkspace.IndexOf("if (!CanContinuePublication())",publishProgress,StringComparison.Ordinal);
+        Assert.Contains("ReferenceEquals(_ownedProgressObserved, result.Checkpoint.Cursor) && ReachesLiveParent(result.Checkpoint.Cursor)",ownedWorkspace);
         var progressCursor=ownedWorkspace.IndexOf("_ownedProgressCursor = result.Checkpoint.Cursor;",publishProgress,StringComparison.Ordinal);
         Assert.True(publishProgress>=0 && verifyProgress>publishProgress && progressCursor>verifyProgress);
         var hostCommandGate = ownedWorkspace.IndexOf("if (_creatingAct || _treeCommandPending)", StringComparison.Ordinal);

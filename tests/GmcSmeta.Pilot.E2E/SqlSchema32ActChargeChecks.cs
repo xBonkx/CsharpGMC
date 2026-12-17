@@ -248,6 +248,18 @@ internal static class SqlSchema32ActChargeChecks
                 .Value.Equals(outsiderBeforeLinkedFault.MainPnr),
             "Linked charge fault and own inverse changed an outsider act.");
         Pass("s1_schema32_act_linked_native_fault_rollback_and_independent_peer");
+        static void InstallPeerPnrJournalFault(SqlConnection conn,SqlTransaction tx,string tag,Guid operation,long peerId)
+        {
+            using var poison=new SqlCommand($"""
+                CREATE TRIGGER dbo.[{tag}] ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{operation:D}')
+                        UPDATE dbo.acts SET pnr_amount=pnr_amount+1 WHERE id={peerId};
+                END
+                """,conn,tx);
+            poison.ExecuteNonQuery();
+        }
         foreach(var fault in new[] { "none", "stale-peer", "journal-peer" })
         {
             using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
@@ -296,17 +308,7 @@ internal static class SqlSchema32ActChargeChecks
                 openingPeerChange.ExecuteNonQuery();
             }
             if(fault=="journal-peer")
-            {
-                using var poison=new SqlCommand($"""
-                    CREATE TRIGGER dbo.[{tag}] ON dbo.gmc_write_operations AFTER INSERT AS
-                    BEGIN
-                        SET NOCOUNT ON;
-                        IF EXISTS(SELECT 1 FROM inserted WHERE operation_id='{write.Intent.OperationId:D}')
-                            UPDATE dbo.acts SET pnr_amount=pnr_amount+1 WHERE id={linked[2]};
-                    END
-                    """,conn,tx);
-                poison.ExecuteNonQuery();
-            }
+                InstallPeerPnrJournalFault(conn,tx,tag,write.Intent.OperationId,linked[2]);
             try
             {
                 var receipt=write.ApplyAndRecord(conn,tx,write.Intent);
@@ -978,7 +980,32 @@ internal static class SqlSchema32ActChargeChecks
         Check(SqlWriteExecutor.Execute(cs,staleRest.Intent,staleRest).State==SqlWriteExecutionState.Rejected &&
             Canonical()==beforeRest && Graph().Rows.SequenceEqual(beforeRestRows.Rows),
             "Stale full-rest group changed quantities or charges.");
+        var faultedRest=FullRest(session);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var fault=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn,fault,nonce);
+            var prepared=SqlWriteExecutor.Prepare(faultedRest.Intent,faultedRest);
+            Check(SqlWritePreparation.Read(conn,fault,prepared.ExecutionScope,prepared.Intent,
+                admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                "Full-rest peer fault requires exact admission.");
+            var tag="qa_"+Guid.NewGuid().ToString("N")[..24];
+            InstallPeerPnrJournalFault(conn,fault,tag,prepared.Intent.OperationId,peerAct);
+            var refused=false;
+            try { _=faultedRest.ApplyAndRecord(conn,fault,prepared.Intent); }
+            catch(InvalidDataException ex) when(ex.Message=="Закрытие остатка изменило суммы договора или соседних КС.")
+            { refused=true; }
+            finally { fault.Rollback(); }
+            Check(refused,"Ordinary full rest accepted a peer PNR change from the provisional journal.");
+            using var proof=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE operation_id=@operation;",conn);
+            proof.Parameters.Add("@operation",SqlDbType.UniqueIdentifier).Value=prepared.Intent.OperationId;
+            Check(SqlInteger.RequireInt64(proof.ExecuteScalar())==0,"Faulted full-rest receipt escaped rollback.");
+        }
+        Check(Canonical()==beforeRest && Graph().Rows.SequenceEqual(beforeRestRows.Rows) && ReadAct(peerAct).Pnr==5m,
+            "Faulted full rest changed own quantities, charges or the peer amount.");
         var restCommand=FullRest(session);
+        Check(!restCommand.IsStructural && restCommand.RequiresTerminalGraph,
+            "Ordinary full rest bypassed its native post-journal proof.");
         var restAck=SqlWriteExecutor.Execute(cs,restCommand.Intent,restCommand);
         var closedRest=Canonical();
         Check(SqlWriteReceipt.IsConfirmed(session,restCommand.Intent,restAck) &&
@@ -986,12 +1013,25 @@ internal static class SqlSchema32ActChargeChecks
             Graph().Rows.All(r=>Equals(r.Quantity.Value,(object)(double)GmcSmeta.Core.Domain.ActQuantityPolicy.Remaining(
                 Convert.ToDecimal(r.Limit.Value),beforeRestRows.ClosedElsewhere(r.PositionId)))),
             "Full rest did not atomically close ordinary quantities and charges.");
+        var closedRestRows=Graph().Rows;
+        var restNoOp=FullRest(session);
+        Check(restNoOp.RequiresTerminalGraph && restNoOp.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)),
+            "A repeated full rest should be a no-op with the same terminal witness.");
+        var restNoOpAck=SqlWriteExecutor.Execute(cs,restNoOp.Intent,restNoOp);
+        var restNoOpRecovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,restNoOp.Intent);
+        Check(SqlWriteReceipt.IsConfirmed(session,restNoOp.Intent,restNoOpAck) &&
+            SqlWriteReceipt.IsConfirmed(session,restNoOp.Intent,restNoOpRecovered) &&
+            restNoOpAck.Receipt!.Changes.SequenceEqual(restNoOpRecovered.Receipt!.Changes) &&
+            Canonical()==closedRest && Graph().Rows.SequenceEqual(closedRestRows) && ReadAct(peerAct).Pnr==5m,
+            "Full rest no-op/reconciliation changed own or peer data.");
         var restUndo=restCommand.CreateInverse(session,restAck,Guid.NewGuid());
+        Check(restUndo.RequiresTerminalGraph,"Full rest Undo bypassed its native post-journal proof.");
         var restUndoAck=SqlWriteExecutor.Execute(cs,restUndo.Intent,restUndo);
         Check(SqlWriteReceipt.IsConfirmed(session,restUndo.Intent,restUndoAck) &&
             Canonical()==beforeRest && Graph().Rows.SequenceEqual(beforeRestRows.Rows) && ReadAct(peerAct).Pnr==5m,
             "Full rest inverse lost exact original or changed peer charge.");
         var restRedo=restUndo.CreateInverse(session,restUndoAck,Guid.NewGuid());
+        Check(restRedo.RequiresTerminalGraph,"Full rest Redo bypassed its native post-journal proof.");
         var restRedoAck=SqlWriteExecutor.Execute(cs,restRedo.Intent,restRedo);
         Check(SqlWriteReceipt.IsConfirmed(session,restRedo.Intent,restRedoAck) && Canonical()==closedRest,
             "Full rest redo failed.");

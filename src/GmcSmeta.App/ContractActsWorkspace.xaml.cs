@@ -391,8 +391,16 @@ public partial class ContractActsWorkspace : UserControl
     private void CancelSummaryRead()
     {
         _summaryExportCancellation?.Cancel();
-        ++_summaryVersion;
+        var cancelledVisit = ++_summaryVersion;
         var cancellation = _summaryCancellation;
+        if (cancellation is not null && _ownedProgressBinding is { } binding && ReferenceEquals(cancellation, binding.Request))
+        {
+            // A synchronous binding callback may hide the page. Clear that
+            // partial attempt only after its old UI phase has fully unwound.
+            var readOwner = _readProgressExportOwner;
+            binding.ClearWhenUnwound = () => cancelledVisit == _summaryVersion && _summaryCancellation is null &&
+                _ownedProgressCursor is null && ReferenceEquals(readOwner, _readProgressExportOwner);
+        }
         _summaryCancellation = null;
         cancellation?.Cancel();
     }
@@ -403,8 +411,9 @@ public partial class ContractActsWorkspace : UserControl
         ClearSummarySnapshot();
     }
 
-    private void ClearSummarySnapshot()
+    private bool ClearSummarySnapshot(Func<bool>? canContinue = null)
     {
+        if (canContinue?.Invoke() == false) return false;
         _summaryRevision = "";
         _ownedProgressCursor = null;
         _ownedProgressKinds = null;
@@ -416,9 +425,13 @@ public partial class ContractActsWorkspace : UserControl
         _summaryRestRows = null;
         _summaryPositionViews.Clear();
         if (SummaryGrid is not null) SummaryGrid.ItemsSource = null;
+        if (canContinue?.Invoke() == false) return false;
         if (ExtraGrid is not null) ExtraGrid.ItemsSource = null;
+        if (canContinue?.Invoke() == false) return false;
         if (ExtraBox is not null) ExtraBox.Visibility = Visibility.Collapsed;
+        if (canContinue?.Invoke() == false) return false;
         ClearSummaryPresentation();
+        return canContinue?.Invoke() != false;
     }
 
     private async Task RefreshSummaryAsync()
@@ -494,19 +507,23 @@ public partial class ContractActsWorkspace : UserControl
         }
     }
 
-    private void PublishProgress(SqlServerActs.SummaryData summary,
-        IReadOnlyList<SqlServerActs.ExtraRow> extras, ContractTotals? totals, string revision)
+    private bool PublishProgress(SqlServerActs.SummaryData summary,
+        IReadOnlyList<SqlServerActs.ExtraRow> extras, ContractTotals? totals, string revision, Func<bool>? canContinue = null)
     {
-        ClearSummarySnapshot();
+        if (!ClearSummarySnapshot(canContinue)) return false;
         _summary = summary;
         _extras = extras;
         _totals = totals;
         _summaryRevision = revision;
         _summaryActs = summary.Acts.ToList();
         BuildSummaryColumns();
+        if (canContinue?.Invoke() == false) return false;
         FillSummaryTiles();
+        if (canContinue?.Invoke() == false) return false;
         ApplySummaryFilter();
+        if (canContinue?.Invoke() == false) return false;
         BuildExtra();
+        return canContinue?.Invoke() != false;
     }
 
     private void BuildSummaryColumns()

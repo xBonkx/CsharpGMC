@@ -14,6 +14,105 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void SheetRecognizesARealMissingNoteRatherThanAnInvoice()
+    {
+        var plan=Plan();
+        var rows=new[]{plan.Rows[0] with { InvoiceRef="", Note="  Паспорт получен  " },
+            plan.Rows[0] with { PositionId=12, Name="Peer", InvoiceRef="", Note="ГОТОВО" }};
+        var targets=new[]{plan.Targets[0] with { Note=" \t" },
+            plan.Targets[0] with { Id=12, Name="Peer", Note="  Готово  " }};
+        var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        Assert.Equal(new[]{"READY","UNCHANGED"},reviewed.Decisions.Select(d=>d.State));
+        Assert.Equal(SqlProcurementField.Note,ClassifyOwnedSheetFill(reviewed));
+        var write=Assert.Single(RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Note));
+        Assert.Equal(11,write.Key);
+        Assert.Equal("Паспорт получен",write.Value);
+        Assert.Equal("  Готово  ",reviewed.Targets[1].Note);
+    }
+
+    [Fact]
+    public void NoteOnlyReceiptAndOwnInverseKeepExactBlankWhitespaceAndExcludeManualPeer()
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        const string blank="  \t\u00a0";
+        const string desired="Явное примечание\r\n(без потери текста)";
+        var session=Guid.NewGuid();
+        var plan=Plan();
+        var rows=new[]{plan.Rows[0] with { InvoiceRef="", Note="  "+desired+"  " },
+            plan.Rows[0] with { PositionId=12, Name="Peer", InvoiceRef="", Note="Всегда сохранить" }};
+        var targets=new[]{plan.Targets[0] with { Note=blank },
+            plan.Targets[0] with { Id=12, Name="Peer", Note="  Всегда сохранить  " }};
+        var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        var identity=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
+            .GetField($"<{property}>k__BackingField",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(identity,value);
+        Set(nameof(identity.Schema32Fixture),true);
+        Set(nameof(identity.ProtocolEpoch),Guid.NewGuid());
+        Set(nameof(identity.ContractId),1L);
+        Set(nameof(identity.ObjectId),2L);
+        Set(nameof(identity.SystemId),3L);
+        Set(nameof(identity.PositionId),11L);
+        foreach(var property in new[]{nameof(identity.Name),nameof(identity.Unit),nameof(identity.Form),nameof(identity.CatalogId)})
+            Set(property,SqlWriteValue.From(null));
+        var original=new SqlProcurementFieldOriginal(identity,91,SqlProcurementField.Note,SqlWriteValue.From(blank),null);
+        var inputs=RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Note);
+        var writer=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,[original],Guid.NewGuid(),session,inputs,default,Guid.NewGuid());
+        var sheet=new OwnedSheetInvoiceWrite(nonce,reviewed,writer,inputs);
+        Assert.Equal(11L,Assert.Single(sheet.PositionIds));
+        var change=Assert.Single(sheet.Intent.Changes);
+        Assert.Equal("note",change.Target.Field);
+        Assert.Equal(blank,change.Expected.Value);
+        Assert.Equal(desired,change.Desired.Value);
+        var receipt=new SqlWriteReceipt(sheet.Intent,[new(change.Target,change.Expected,change.Desired)]);
+        var acknowledged=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        Assert.Equal(desired,Assert.Single(sheet.AdvanceConfirmed(session,acknowledged)).Value.Value);
+        var inverse=sheet.CreateInverse(session,acknowledged,Guid.NewGuid());
+        Assert.Equal(11L,Assert.Single(inverse.PositionIds));
+        var revert=Assert.Single(inverse.Intent.Changes);
+        Assert.Equal(change.Target,revert.Target);
+        Assert.Equal(desired,revert.Expected.Value);
+        Assert.Equal(blank,revert.Desired.Value);
+    }
+
+    [Theory]
+    [InlineData("invoice")]
+    [InlineData("date-on-peer")]
+    [InlineData("replacement")]
+    [InlineData("shop")]
+    [InlineData("spaces")]
+    [InlineData("manual-note")]
+    [InlineData("link")]
+    [InlineData("wrong-explicit-id")]
+    [InlineData("duplicate")]
+    [InlineData("too-long")]
+    public void NoteOnlyImportRejectsWholeSheetForMixedOrUnprovenLegacyChanges(string fault)
+    {
+        var plan=Plan();
+        var row=plan.Rows[0] with { InvoiceRef="", Note="Нужен паспорт" };
+        var other=row with { PositionId=12, Name="Peer", Note="" };
+        var target=plan.Targets[0];
+        var peer=target with { Id=12, Name="Peer" };
+        switch(fault)
+        {
+            case "invoice": row=row with { InvoiceRef="also invoice" }; break;
+            case "date-on-peer": other=other with { DueDate=new DateTime(2026,12,22) }; break;
+            case "replacement": other=other with { Replacement="also replacement" }; break;
+            case "shop": target=target with { Stage="shop_work", NativeSource="buy" }; break;
+            case "spaces": target=target with { InvoiceRef="  " }; break;
+            case "manual-note": target=target with { Note="ручное примечание" }; break;
+            case "link": peer=peer with { Linked=true }; break;
+            case "wrong-explicit-id": row=row with { PositionId=13 }; break;
+            case "duplicate": other=row; break;
+            case "too-long": row=row with { Note=new string('x',4001) }; break;
+        }
+        var rows=new[]{row,other};
+        var targets=new[]{target,peer};
+        var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Note));
+    }
+
+    [Fact]
     public void DueDateCohortFillsOnlyBlankDatesAndKeepsUnchangedRowsOutOfHistory()
     {
         var date = new DateTime(2026, 12, 21, 14, 30, 0);
@@ -263,7 +362,7 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var full=capture.IndexOf("targetsForRead is null ? MaxOwnedSheetCandidates + 1",StringComparison.Ordinal);
         var match=capture.IndexOf("var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked)",StringComparison.Ordinal);
         var check=capture.IndexOf("!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State is not (\"READY\" or \"UNCHANGED\"))",StringComparison.Ordinal);
-        var witness=capture.IndexOf("ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token, requiredDueDateParity:requiredDueDateParity)",StringComparison.Ordinal);
+        var witness=capture.IndexOf("ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token, requiredLegacyFillParity:requiredLegacyFillParity)",StringComparison.Ordinal);
         Assert.True(choose>=0 && exact>choose && full>exact && match>full && check>match && witness>check);
         var writer=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetInvoiceWrite.cs"));
         Assert.Contains("SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive",writer);

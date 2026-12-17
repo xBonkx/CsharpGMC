@@ -158,7 +158,7 @@ public sealed class StructuralKeyboardScopeSourceTests
         var adapter=File.ReadAllText(Path.Combine(workspace!.FullName, "src", "GmcSmeta.Core", "Db", "SqlRootPositionInsertCommand.cs"));
         Assert.Contains("checkpoint.Cursor.IsCompletedContinuationOf(displayed)", adapter);
         Assert.DoesNotContain("checkpoint.Cursor.Version!=displayed.Version", adapter);
-        Assert.Contains("!ReferenceEquals(cursor,_scopedCursor)",route);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)",route);
         Assert.Contains("original.Identity!=identity",route);
         Assert.Contains("original.Name!=section.Source.Name",route);
         Assert.DoesNotContain("SqlServerDatabase.AddPosition",route);
@@ -167,11 +167,39 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("writeGuard: RootInsertReady",Source("EstimateView.TemporaryView.cs"));
         Assert.Contains("await TryRunScopedRootHistoryAsync(undo, previous)",Source("EstimateView.ScopedDiscount.cs"));
         var resolve=route.IndexOf("ResolveConfirmedNativeIdAsync",StringComparison.Ordinal);
-        var current=route.IndexOf("(undo?_scopedUndo:_scopedRedo)[^1]!=previous",StringComparison.Ordinal);
+        var current=route.IndexOf("!SameHistoryOwner()",resolve,StringComparison.Ordinal);
         var submit=route.IndexOf("await SubmitScopedEstimateAsync",current,StringComparison.Ordinal);
         Assert.True(resolve>=0 && current>resolve && submit>current);
         Assert.Contains("root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)",route);
         Assert.Contains("root.CreateRedo(owner,previous.Result,Guid.NewGuid())",route);
+    }
+
+    [Fact]
+    public void OwnPositionInsertUndoRedoRechecksTheNativeHistoryOwnerBeforeFifoAdmission()
+    {
+        var route = Source("EstimateView.ScopedRootInsert.cs").Split("private async Task<bool> TryRunScopedRootHistoryAsync", StringSplitOptions.None)[1];
+        var resolve = route.IndexOf("ResolveConfirmedNativeIdAsync(cs,owner,previous.Result,cursor)", StringComparison.Ordinal);
+        var prepare = route.IndexOf("var command=undo?root.CreateUndo", StringComparison.Ordinal);
+        var submit = route.IndexOf("ownerBeforeAdmission: OwnerBeforeAdmission", StringComparison.Ordinal);
+        Assert.True(resolve >= 0 && prepare > resolve && submit > prepare);
+        Assert.Contains("var source = undo ? _scopedUndo : _scopedRedo", route);
+        Assert.Contains("source.Count != 0 && ReferenceEquals(source[^1].Command, previous.Command)", route);
+        Assert.Contains("ReferenceEquals(source[^1].Result, previous.Result)", route);
+        Assert.Contains("visit == _scopedEstimateVisit", route);
+        var guard = route.Split("bool OwnerBeforeAdmission()", StringSplitOptions.None)[1]
+            .Split("var command=undo?", StringSplitOptions.None)[0];
+        Assert.Contains("SameHistoryOwner()", guard);
+        Assert.Contains("ReferenceEquals(window, Window.GetWindow(this))", guard);
+        Assert.Contains("EstimateTablePanel.IsVisible", guard);
+        Assert.Contains("ReferenceEquals(currentItem, grid.CurrentItem)", guard);
+        Assert.Contains("ReferenceEquals(currentColumn, grid.CurrentCell.Column)", guard);
+        Assert.Contains("SequenceEqual(selection, ReferenceEqualityComparer.Instance)", guard);
+        Assert.DoesNotContain("ScopedHistoryReady", guard);
+        Assert.DoesNotContain("_pendingWrites", guard);
+        var dispatch = Source("EstimateView.ScopedDiscount.cs").Split("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringSplitOptions.None)[1];
+        var revalidate = dispatch.IndexOf("ownerBeforeAdmission?.Invoke()", StringComparison.Ordinal);
+        var reserve = dispatch.IndexOf("_scopedOrder.Reserve()", StringComparison.Ordinal);
+        Assert.True(revalidate >= 0 && reserve > revalidate);
     }
 
 }

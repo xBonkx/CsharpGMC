@@ -290,7 +290,9 @@ public partial class AgreementCardView
     private static string ConfirmedPdfReadbackStatus(SqlAgreementPdfRegisterCommand.PdfReadback verdict, string path) =>
         (verdict == SqlAgreementPdfRegisterCommand.PdfReadback.DifferentHistory
             ? "PDF подтверждён в прежней истории SQL. Показана текущая карточка."
-            : "PDF подтверждён журналом, но текущий список отличается. Показана текущая карточка.") +
+            : verdict == SqlAgreementPdfRegisterCommand.PdfReadback.PhysicalIdentityUnproven
+                ? "PDF подтверждён журналом, но исходная строка файла не подтверждена. Показана текущая карточка."
+                : "PDF подтверждён журналом, но текущий список отличается. Показана текущая карточка.") +
         " Повторная запись не выполнялась. Копия сохранена: " + path;
 
     private async void LegalPdf_Open(object sender, RoutedEventArgs e)
