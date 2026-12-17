@@ -132,6 +132,28 @@ public sealed class EstimateReloadSchedulingSourceTests
     }
 
     [Fact]
+    public void SearchDebounceKeepsTheNewestTimerDecisionAcrossReentrantGuards()
+    {
+        var helper = ReadApp("GridSearchDebounce.cs");
+        var restart = helper.Split("internal void Restart()", StringSplitOptions.None)[1]
+            .Split("internal void FlushPending()", StringSplitOptions.None)[0];
+        var apply = helper.Split("private void TryApply()", StringSplitOptions.None)[1]
+            .Split("internal void Schedule(", StringSplitOptions.None)[0];
+        var schedule = helper.Split("internal void Schedule(", StringSplitOptions.None)[1]
+            .Split("internal static void ClearAndFocus(", StringSplitOptions.None)[0];
+
+        Assert.Contains("version == _scheduleVersion", restart);
+        Assert.Contains("if (version == _scheduleVersion) Stop();", apply);
+        var blocked = apply.IndexOf("if (_blocked?.Invoke() == true) return;", StringComparison.Ordinal);
+        var guarded = apply.LastIndexOf("if (version != _scheduleVersion) return;", StringComparison.Ordinal);
+        Assert.True(blocked >= 0 && guarded > blocked && apply.IndexOf("_apply();", StringComparison.Ordinal) > guarded);
+        var blank = schedule.IndexOf("var blocked = _blocked?.Invoke() == true;", StringComparison.Ordinal);
+        var checkedVersion = schedule.LastIndexOf("if (version != _scheduleVersion) return;", StringComparison.Ordinal);
+        Assert.True(blank >= 0 && checkedVersion > blank);
+        Assert.Contains("++_scheduleVersion;", helper);
+    }
+
+    [Fact]
     public void EstimateSearchWorkerUsesDetachedIndexAndLatestRequestBeforePublication()
     {
         var editor = ReadEditor();

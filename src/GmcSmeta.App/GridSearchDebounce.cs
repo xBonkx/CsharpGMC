@@ -11,6 +11,7 @@ internal sealed class GridSearchDebounce
     private readonly Action _apply;
     private readonly Func<bool>? _active;
     private readonly Func<bool>? _blocked;
+    private long _scheduleVersion;
 
     private GridSearchDebounce(Action apply, Func<bool>? active, Func<bool>? blocked, int delayMs)
     {
@@ -33,7 +34,8 @@ internal sealed class GridSearchDebounce
     internal void Restart()
     {
         Stop();
-        if (_active?.Invoke() != false) Start();
+        var version = _scheduleVersion;
+        if (_active?.Invoke() != false && version == _scheduleVersion) Start();
     }
 
     // Commands that act on filtered rows must not use a pending, older view.
@@ -44,13 +46,31 @@ internal sealed class GridSearchDebounce
     }
 
     internal bool IsEnabled => _timer.IsEnabled;
-    internal void Start() => _timer.Start();
-    internal void Stop() => _timer.Stop();
+    internal void Start()
+    {
+        unchecked { ++_scheduleVersion; }
+        _timer.Start();
+    }
+
+    internal void Stop()
+    {
+        unchecked { ++_scheduleVersion; }
+        _timer.Stop();
+    }
 
     private void TryApply()
     {
-        if (_active?.Invoke() == false) { Stop(); return; }
+        // Visibility/edit checks may synchronously schedule a newer query.
+        // Never stop or run that query from the superseded timer callback.
+        var version = _scheduleVersion;
+        if (_active?.Invoke() == false)
+        {
+            if (version == _scheduleVersion) Stop();
+            return;
+        }
+        if (version != _scheduleVersion) return;
         if (_blocked?.Invoke() == true) return;
+        if (version != _scheduleVersion) return;
         Stop();
         _apply();
     }
@@ -58,11 +78,15 @@ internal sealed class GridSearchDebounce
     internal void Schedule(string? query)
     {
         Stop();
-        if (_active?.Invoke() == false) return;
-        if (string.IsNullOrWhiteSpace(query) && _blocked?.Invoke() != true)
-            TryApply();
-        else
-            Start();
+        var version = _scheduleVersion;
+        if (_active?.Invoke() == false || version != _scheduleVersion) return;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            var blocked = _blocked?.Invoke() == true;
+            if (version != _scheduleVersion) return;
+            if (!blocked) { TryApply(); return; }
+        }
+        Start();
     }
 
     internal static void ClearAndFocus(TextBox search)
