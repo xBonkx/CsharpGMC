@@ -359,7 +359,7 @@ public static class SqlServerKsExplicitGroups
         // membership ledger. Remove just this ID from that existing order.
         var orderOnly=new DraftDeletionPlan(agreementId,scope,scope.ExplicitGroups,RemoveMembership:false);
         if(!scope.Acts.Any(a=>a.Id==actId && a.ContractId==contractId && !a.Signed) ||
-            !orderOnly.OrderAfter(actId).Changed)
+            !orderOnly.OrderAfter(actId).Changed && !scope.OptionalDeductionsActIds.Contains(actId))
             throw new InvalidOperationException("Нет проверенного порядка удаляемой КС-2.");
         return orderOnly;
     }

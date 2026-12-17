@@ -36,38 +36,23 @@ public sealed class KsActReadLifecycleSourceTests
             root=root.Parent;
         Assert.NotNull(root);
         var source=File.ReadAllText(Path.Combine(root!.FullName,"src","GmcSmeta.Core","Db","SqlActLifecycleCommand.cs"));
-        Assert.Contains("(scope.Opening is not null || scope.InitialCosts is not null) && !protectedIdentity",source);
-        Assert.Contains("dbo.meta WITH (HOLDLOCK) WHERE [key]=@key",source);
+        Assert.Contains("scope.Storage is null || !protectedIdentity",source);
+        Assert.Contains("original.Scope.AgreementNumber,default,true,includeGroups:true",source);
         Assert.Contains("RequireCreationMetadata(conn,tx,current);",source);
-        Assert.Contains("after.Storage!=current.Scope.Storage",source);
+        Assert.Contains("after.Storage!=expectedStorage",source);
         var charge=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlActChargeCommand.cs"));
-        Assert.Contains("RequireOrdinaryInitialStorage(conn,tx,identity.Agreement",source);
-        Assert.Contains("holdLock:tx.IsolationLevel==IsolationLevel.ReadCommitted",source);
+        Assert.Contains("SqlActChargeOriginal.ReadFinancialStorage(conn,tx,identity.Agreement",source);
+        Assert.Contains("token,tx.IsolationLevel==IsolationLevel.ReadCommitted,includeGroups:true",source);
         Assert.Contains("includeGroups:true",charge);
         Assert.Contains("actual.Count==1",charge);
         Assert.Contains("StringComparison.Ordinal",charge);
         var apply=source.IndexOf("var current=ReadCreation(conn,tx,creation.ContractId);",StringComparison.Ordinal);
         var insert=source.IndexOf("SqlServerActs.ApplyCreate",apply,StringComparison.Ordinal);
         var receipt=source.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",insert,StringComparison.Ordinal);
-        var terminal=source.IndexOf("allowOrdinaryInitialOnly:initialOnly",receipt,StringComparison.Ordinal);
+        var terminal=source.IndexOf("captureSignatureFinancialSettings:true,captureSignatureLinkedFinancial:true",receipt,StringComparison.Ordinal);
         var generated=source.IndexOf("VerifyProtectedCreatedId(",terminal,StringComparison.Ordinal);
         Assert.True(apply>=0 && apply<insert && insert<receipt && receipt<terminal && terminal<generated);
-        Assert.Contains("current.Scope.Storage?.Initial,StringComparison.Ordinal",source);
-    }
-
-    [Theory]
-    [InlineData(2, 4096, true)]
-    [InlineData(2, 4097, false)]
-    [InlineData(128, 4096, true)]
-    [InlineData(129, 128, false)]
-    public void OrdinaryInitialSignedHistoryCountsWholeSet(int signedCount,int totalLines,bool admitted)
-    {
-        static Db.SqlServerActs.ActInfo Act(int id,bool signed,int lines) =>
-            new(id,id.ToString(),new DateTime(2026,1,1),null,null,signed,lines,0m,ContractId:4);
-        var history=Enumerable.Range(1,signedCount)
-            .Select(i=>Act(i,true,i==1?totalLines-1:i==2?1:0))
-            .Append(Act(signedCount+1,false,10));
-        Assert.Equal(admitted,Db.SqlActLifecycleCommand.OrdinaryInitialSignedHistoryWithinBounds(history));
+        Assert.Contains("RequireCreationMetadata(conn,tx,current with { NativeStorage=projectedNative })",source);
     }
 
     [Fact]
@@ -392,7 +377,7 @@ public sealed class KsActReadLifecycleSourceTests
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var scoped = File.ReadAllText(Path.Combine(app, "ActsEditorView.ScopedWrites.cs"));
-        var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
+        var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs")).Replace("\r\n","\n");
         Assert.Contains("if(!ScopedPendingDocumentCurrent(pending)) return;", scoped);
         Assert.Contains("await WaitForConfirmedActAttachmentAsync(confirmed.Pending.Owner, SameReadbackSelection)", loader);
         Assert.Contains("attachment == _exportAttachmentGeneration", loader);

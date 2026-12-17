@@ -64,7 +64,7 @@ internal static class SqlActReceiptReadback
                     if (!lines.TryGetValue(target.Id,out var list)) lines.Add(target.Id,list=new());
                     list.Add(change);
                     break;
-                case SqlWriteEntity.Agreement when target.Field is "ks3_explicit" or "ks3_act_order":
+                case SqlWriteEntity.Agreement when target.Field is "ks3_explicit" or "ks3_act_order" or "ks3_optional_deductions":
                     storage.Add(change);
                     break;
                 default: return false;
@@ -172,10 +172,11 @@ internal static class SqlActReceiptReadback
         }
         if (storage.Count != 0)
         {
-            sql.CommandText += "SELECT [key],[value] FROM dbo.meta WHERE [key] IN (@ledger,@order);";
+            sql.CommandText += "SELECT [key],[value] FROM dbo.meta WHERE [key] IN (@ledger,@order,@deductions);";
             var agreement=storage[0].Target.Id;
             sql.Parameters.Add("@ledger",SqlDbType.NVarChar,512).Value=SqlServerKsExplicitGroups.Key(agreement);
             sql.Parameters.Add("@order",SqlDbType.NVarChar,512).Value=SqlServerKsExplicitGroups.OrderKey(agreement);
+            sql.Parameters.Add("@deductions",SqlDbType.NVarChar,512).Value=SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement);
         }
         using var registration=SqlReadCancellation.Register(sql,token);
         using var reader=SqlReadCancellation.ExecuteReader(sql,token);
@@ -335,10 +336,12 @@ internal static class SqlActReceiptReadback
             var values=SqlServerKsContractScope.ReadStorageValues(reader,token);
             var ledgerKey=SqlServerKsExplicitGroups.Key(agreementId);
             var orderKey=SqlServerKsExplicitGroups.OrderKey(agreementId);
-            if(values.Keys.Any(k=>k!=ledgerKey && k!=orderKey)) return false;
+            var deductionsKey=SqlServerKsExplicitGroups.OptionalDeductionsKey(agreementId);
+            if(values.Keys.Any(k=>k!=ledgerKey && k!=orderKey && k!=deductionsKey)) return false;
             foreach(var change in storage)
             {
-                var key=change.Target.Field=="ks3_explicit" ? ledgerKey : orderKey;
+                var key=change.Target.Field=="ks3_explicit" ? ledgerKey :
+                    change.Target.Field=="ks3_optional_deductions" ? deductionsKey : orderKey;
                 if(!change.After.MatchesNative(values.GetValueOrDefault(key))) return false;
             }
         }

@@ -83,6 +83,7 @@ internal sealed class SqlActChargeOriginal
     // Like the DS witness, this describes only collateral storage. Do not
     // bind another editor's KS-3 correction into the extra's CAS or Undo.
     internal string? ExtraFinancialStorageDigest { get; private set; }
+    internal IReadOnlyDictionary<string,string?>? ExtraFinancialStorageValues { get; private set; }
     // These grouped originals belong only to the outer quantity transaction.
     internal bool FullRestOnly { get; private set; }
     internal string? OrdinaryInitialSignedPeer { get; private set; }
@@ -360,7 +361,7 @@ internal sealed class SqlActChargeOriginal
             throw new ArgumentException("Exact ordinary initial-only header required.");
         if(captureSignatureFinancialSettings && !allowSpecialForms)
             throw new ArgumentException("Signature financial settings require the native form projection.");
-        if(captureSignatureLinkedFinancial && (!captureSignatureFinancialSettings || !requireUnstaged ||
+        if(captureSignatureLinkedFinancial && (!captureSignatureFinancialSettings ||
             !captureUnselected || independentEditors || allowLinkedInitialNet || allowExtraFinancialMetadata ||
             fullRestGraph is not null || selection.Length!=1 || selection[0]!=SqlActChargeField.Pnr))
             throw new ArgumentException("Exact linked signature header required.");
@@ -595,7 +596,15 @@ internal sealed class SqlActChargeOriginal
             // after its journal. Do not duplicate those reads per constituent.
             for(var i=0;i<resultCount;i++) result[i].FullRestOnly=true;
         }
-        else if(allowExtraFinancialMetadata || captureSignatureLinkedFinancial)
+        else if(captureSignatureLinkedFinancial)
+        {
+            var h=result[0].Identity;
+            var values=ReadFinancialStorage(conn,tx,h.AgreementId,h.ObjectId,(h.BaseNumber??h.DocumentNumber).Trim(),
+                token,false,includeGroups:false);
+            result[0].ExtraFinancialStorageValues=values;
+            result[0].ExtraFinancialStorageDigest=ExtraFinancialStorageFingerprint(values);
+        }
+        else if(allowExtraFinancialMetadata)
             result[0].ExtraFinancialStorageDigest=ReadExtraFinancialStorage(conn,tx,result[0].Identity,token);
         // A plain special-form charge still saves independently of other
         // fields. Only saved legal financial operands require the peer graph.
@@ -661,7 +670,7 @@ internal sealed class SqlActChargeOriginal
             new(scope,act,SqlActChargeField.Pnr,SqlWriteValue.From(0d),true,[])
                 { SpecialFinancialCharge=true },token,peerOnly:true,capturedFinancialStorage:capturedFinancialStorage);
 
-    private static IReadOnlyDictionary<string,string?> ReadFinancialStorage(SqlConnection conn,SqlTransaction tx,
+    internal static IReadOnlyDictionary<string,string?> ReadFinancialStorage(SqlConnection conn,SqlTransaction tx,
         long agreementId,long objectId,string agreementNumber,CancellationToken token,bool holdLock,bool includeGroups)
     {
         // The narrow lifecycle also fences absent keys: a concurrent
@@ -1163,7 +1172,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     }
 
     internal sealed record LinkedInitialNativeGraph(string LocalFinancialHeaders,string OwnLines,string PeerLinesAndHeaders,
-        string? FinancialStorage=null);
+        string? FinancialStorage=null,string? SelectedHeader=null);
 
     internal bool MatchesFinancialReadback(SqlConnection conn,SqlTransaction tx,CancellationToken token) =>
         !originals[0].SpecialFinancialCharge || originals[0].DisplayedOpeningGraph==ReadLinkedInitialNativeGraph(conn,tx,originals[0],token);
@@ -1179,8 +1188,28 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
 
     internal static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(SqlConnection conn,SqlTransaction tx,
         SqlActChargeOriginal original,CancellationToken token=default,bool peerOnly=false,string? capturedFinancialStorage=null)
+        => ReadLinkedInitialNativeGraph(conn,tx,original.Identity.ContractId,original.Identity.AgreementId,
+            original.Identity.BaseContractId,original.ActId,original.Field,original.SpecialFinancialCharge,
+            token,peerOnly,capturedFinancialStorage,original.Identity);
+
+    // Lifecycle/group commands preserve all native owners and peer rows. Reuse
+    // the charge graph without reading mutable metadata twice or inventing a
+    // charge target for creation. The caller proves its intended metadata.
+    internal static LinkedInitialNativeGraph ReadLegalNativeGraph(SqlConnection conn,SqlTransaction tx,
+        SqlServerKsContractScope.Scope scope,long excludedAct=0,CancellationToken token=default,bool signature=false)
     {
-        const int maxLines=SqlActChargeOriginal.MaxNativeActLines, maxPeerActs=SqlActChargeOriginal.MaxNativePeerActs;
+        var doc=scope.Documents.Single(d=>d.Id==scope.SelectedDocumentId);
+        return ReadLinkedInitialNativeGraph(conn,tx,doc.Id,
+            scope.LegalAgreementId??throw new SqlWriteDependencyException("Нет владельца КС."),
+            doc.BaseContractId,excludedAct,SqlActChargeField.Pnr,true,token,true,"",completeLifecycle:true,preserveSelectedHeader:signature);
+    }
+
+    private static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(SqlConnection conn,SqlTransaction tx,
+        long contract,long agreement,long? main,long act,SqlActChargeField field,bool financial,
+        CancellationToken token,bool peerOnly,string? capturedFinancialStorage,SqlActChargeOriginal.Scope? identity=null,bool completeLifecycle=false,bool preserveSelectedHeader=false)
+    {
+        var maxLines=completeLifecycle ? int.MaxValue-1 : SqlActChargeOriginal.MaxNativeActLines;
+        var maxPeerActs=completeLifecycle ? int.MaxValue-1 : SqlActChargeOriginal.MaxNativePeerActs;
         using var count=new SqlCommand("""
             SELECT (SELECT COUNT(*) FROM (SELECT TOP (@lineLimit+1) id FROM dbo.act_lines WHERE act_id=@act) own_lines),
                 (SELECT COUNT(*) FROM (SELECT TOP (@lineLimit+1) l.id FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
@@ -1197,36 +1226,40 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
                 CASE WHEN @financial=0 AND @field<>N'transport_amount' THEN transport_amount END,
                 CASE WHEN @financial=0 AND @field<>N'pnr_amount' THEN pnr_amount END,rows_exact,gross_adjustment_cents,note,smr_by_system,
                 discount_percent,discount_override,manual_total_cents,section_amounts_json
-            FROM dbo.acts WHERE id=@act AND contract_id=@annex;
-            """+(original.SpecialFinancialCharge ? LinkedInitialOwnerProjectionSql + """
+            FROM dbo.acts WHERE id=@act AND contract_id=@annex AND @selectedHeader=1;
+            """+(financial ? LinkedInitialOwnerProjectionSql + """
             FROM dbo.contracts WHERE agreement_id=@agreement AND kind IN (N'main',N'dop') ORDER BY id;
             SELECT ft.id,ft.[key],ft.rules FROM dbo.tags ft
             WHERE EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.agreement_id=@agreement
                 AND c.kind IN (N'main',N'dop') AND DATALENGTH(c.form)>0 AND c.form=ft.[key]) ORDER BY ft.id;
             """ : LinkedInitialOwnerOperandsSql),conn,tx);
-        count.Parameters.Add("@field",SqlDbType.NVarChar,32).Value=SqlActChargeOriginal.Column(original.Field);
-        count.Parameters.Add("@financial",SqlDbType.Bit).Value=original.SpecialFinancialCharge;
+        if(financial && tx.IsolationLevel==IsolationLevel.ReadCommitted)
+            count.CommandText=count.CommandText.Replace("FROM dbo.tags ft", "FROM dbo.tags ft WITH (HOLDLOCK)",StringComparison.Ordinal);
+        count.Parameters.Add("@selectedHeader",SqlDbType.Bit).Value=!peerOnly || preserveSelectedHeader;
+        count.Parameters.Add("@field",SqlDbType.NVarChar,32).Value=SqlActChargeOriginal.Column(field);
+        count.Parameters.Add("@financial",SqlDbType.Bit).Value=financial;
         count.Parameters.Add("@lineLimit",SqlDbType.Int).Value=maxLines;
         count.Parameters.Add("@actLimit",SqlDbType.Int).Value=maxPeerActs;
-        count.Parameters.Add("@act",SqlDbType.BigInt).Value=original.ActId;
-        count.Parameters.Add("@agreement",SqlDbType.BigInt).Value=original.Identity.AgreementId;
-        count.Parameters.Add("@annex",SqlDbType.BigInt).Value=original.Identity.ContractId;
-        count.Parameters.Add("@main",SqlDbType.BigInt).Value=original.Identity.BaseContractId??original.Identity.ContractId;
+        count.Parameters.Add("@act",SqlDbType.BigInt).Value=act;
+        count.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreement;
+        count.Parameters.Add("@annex",SqlDbType.BigInt).Value=contract;
+        count.Parameters.Add("@main",SqlDbType.BigInt).Value=main??contract;
         int own,peer,acts,documents;
         string localHeaders;
+        string? selectedHeader=null;
         using var cancellation=SqlReadCancellation.Register(count,token);
-        using(var reader=SqlReadCancellation.ExecuteReader(count,token))
+        using(var reader=SqlReadCancellation.ExecuteReader(count,token,CommandBehavior.SequentialAccess))
         {
             if(!reader.Read()) throw new SqlWriteDependencyException("Нет полного исходного состава КС.");
             own=reader.GetInt32(0); peer=reader.GetInt32(1); acts=reader.GetInt32(2); documents=reader.GetInt32(3);
-            if(own+peer>maxLines || acts>maxPeerActs || documents>maxPeerActs || reader.Read())
+            if((long)own+peer>maxLines || acts>maxPeerActs || documents>maxPeerActs || reader.Read())
                 throw new SqlWriteDependencyException("Состав КС приложения превышает допустимый объём.");
             localHeaders=SqlWriteFingerprint.ComputeEvidence(writer=>
             {
-                SqlWriteBinaryCodec.Text(writer,"linked-initial-net-local-headers-v1");
-                ReadHeaders(21,1);
-                ReadHeaders(19,original.SpecialFinancialCharge ? documents : original.Identity.BaseContractId.HasValue?2:1);
-                if(original.SpecialFinancialCharge)
+                SqlWriteBinaryCodec.Text(writer,"linked-initial-net-local-headers-v2");
+                ReadHeaders(21,act==0 ? 0 : 1);
+                ReadHeaders(19,financial ? documents : main.HasValue?2:1);
+                if(financial)
                 {
                     if(!reader.NextResult() || reader.FieldCount!=3)
                         throw new SqlWriteDependencyException("Нет точных правил связанных форм КС.");
@@ -1235,7 +1268,7 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
                     {
                         if(++tags>maxPeerActs) throw new SqlWriteDependencyException("Слишком много правил связанных форм КС.");
                         for(var field=0;field<3;field++)
-                            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(field)?null:reader.GetValue(field)));
+                            SqlNativeValueWitness.WriteEvidence(writer,reader,field,token);
                     }
                     writer.Write(tags);
                 }
@@ -1244,13 +1277,35 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
                 {
                     if(!reader.NextResult() || reader.FieldCount!=fields)
                         throw new SqlWriteDependencyException("Нет точных финансовых реквизитов КС приложения.");
+                    // The excluded target may just have been created/deleted.
+                    // Its own writer proves it; only its untouched peers enter
+                    // this witness. Keep at most one matching native target.
+                    if(peerOnly && fields==21)
+                    {
+                        if(preserveSelectedHeader)
+                        {
+                            if(!reader.Read()) throw new SqlWriteDependencyException("Нет целевой КС.");
+                            selectedHeader=SqlWriteFingerprint.ComputeEvidence(target=>
+                            {
+                                for(var column=0;column<fields;column++)
+                                {
+                                    // Signature changes only signed and inherited rate.
+                                    if(column is 6 or 17) continue;
+                                    SqlNativeValueWitness.WriteEvidence(target,reader,column,token);
+                                }
+                            });
+                            if(reader.Read()) throw new SqlWriteDependencyException("Неоднозначная целевая КС.");
+                        }
+                        else if(reader.Read() && reader.Read())
+                            throw new SqlWriteDependencyException("Неоднозначная целевая КС.");
+                        return;
+                    }
                     for(var row=0;row<rows;row++)
                     {
                         if(!reader.Read()) throw new SqlWriteDependencyException("Неполный состав КС приложения.");
                         for(var field=0;field<fields;field++)
                         {
-                            if(peerOnly && fields==21) continue;
-                            SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(reader.IsDBNull(field)?null:reader.GetValue(field)));
+                            SqlNativeValueWitness.WriteEvidence(writer,reader,field,token);
                         }
                     }
                     if(reader.Read()) throw new SqlWriteDependencyException("Неоднозначный состав КС приложения.");
@@ -1258,9 +1313,9 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             });
             if(reader.NextResult()) throw new SqlWriteDependencyException("Лишний ответ для финансовых реквизитов КС.");
         }
-        return new(localHeaders,peerOnly ? "" : SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,original.ActId,own,token),
-            SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,original.ActId,peer,token,
-                agreementId:original.Identity.AgreementId,expectedPeerActs:acts),
-            original.SpecialFinancialCharge ? capturedFinancialStorage??SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,original.Identity,token) : null);
+        return new(localHeaders,peerOnly ? "" : SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,own,token),
+            SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,peer,token,
+                agreementId:agreement,expectedPeerActs:acts),
+            financial ? capturedFinancialStorage??SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,identity!,token) : null,selectedHeader);
     }
 }

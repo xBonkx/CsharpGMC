@@ -298,7 +298,8 @@ public sealed class SqlActExtraTerminalEditMoveTests
         Assert.Contains("bool allowExtraFinancialMetadata=false",charge);
         Assert.Contains(": allowSpecialForms ? DirectChargeEligibility : DocumentEligibility;",charge);
         Assert.Contains("allowExtraFinancialMetadata:protectedEditTarget.HasValue || allowDeletionFinancialMetadata",extra);
-        Assert.Contains("SqlServerKsContractScope.OpeningKey(s.ObjectId,(s.BaseNumber??s.DocumentNumber).Trim())",charge);
+        Assert.Contains("(s.BaseNumber??s.DocumentNumber).Trim(),token,holdLock,includeGroups:false)",charge);
+        Assert.Contains("Add(\"@opening\",SqlServerKsContractScope.OpeningKey(objectId,agreementNumber))",charge);
         Assert.Contains("SqlServerKsContractScope.ReadStorageValues(reader,token,maxBytes)",charge);
         Assert.Contains("SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(pair.Value))",charge);
         Assert.Contains("SqlWriteEntity.Agreement,s.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Shared",charge);

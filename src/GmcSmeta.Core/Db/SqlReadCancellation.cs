@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Data;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -16,12 +17,13 @@ internal static class SqlReadCancellation
             catch (InvalidOperationException) { /* Command may already have completed. */ }
         }, command);
 
-    internal static DbDataReader ExecuteReader(DbCommand command, CancellationToken token)
+    internal static DbDataReader ExecuteReader(DbCommand command, CancellationToken token,
+        CommandBehavior behavior=CommandBehavior.Default)
     {
         token.ThrowIfCancellationRequested();
         return token.CanBeCanceled
-            ? command.ExecuteReaderAsync(token).GetAwaiter().GetResult()
-            : command.ExecuteReader();
+            ? command.ExecuteReaderAsync(behavior,token).GetAwaiter().GetResult()
+            : command.ExecuteReader(behavior);
     }
 
     internal static SqlConnection Open(string connectionString, CancellationToken token)

@@ -7,122 +7,93 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlActInitialCostsDeletionTests
 {
     [Fact]
+    public void OptionalProjectionKeepsNullRowsAbsenceAndPhysicalKeySpelling()
+    {
+        var optional=SqlServerKsExplicitGroups.OptionalDeductionsKey(31).ToUpperInvariant();
+        var before=new Dictionary<string,string?> {
+            [SqlServerKsInitialCosts.Key(31)]=null,[optional]="[51,52]",["ks3_opening:7:X"]="raw opening" };
+        var after=SqlActLifecycleCommand.ProjectOptionalStorage(before,31,"[52]");
+        Assert.Equal(3,after.Count);
+        Assert.Null(after[SqlServerKsInitialCosts.Key(31)]);
+        Assert.Equal("raw opening",after["ks3_opening:7:X"]);
+        Assert.Equal("[52]",after[optional]);
+        Assert.Equal("[51,52]",before[optional]);
+        Assert.False(after.ContainsKey(SqlServerKsExplicitGroups.OrderKey(31)));
+        Assert.NotEqual(SqlActChargeOriginal.ExtraFinancialStorageFingerprint(before),
+            SqlActChargeOriginal.ExtraFinancialStorageFingerprint(after));
+    }
+
+    [Fact]
     public void ReusesDisplayedProjectionAndLocksOnlyTheReviewedMetadataThroughReceipt()
     {
         var ui=Source("src/GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
-        Assert.Contains("SqlActLifecycleCommand.CaptureInitialCostsDeletionEvidence",ui);
+        Assert.Contains("SqlActLifecycleCommand.CaptureLinkedDeletionEvidence",ui);
         var adapter=Source("src/GmcSmeta.Core/Db/SqlActLifecycleCommand.cs");
-        var expected=adapter.IndexOf("RequireInitialCostsDeletionStorage(conn,tx,deletion,holdLock:true)",StringComparison.Ordinal);
+        var expected=adapter.IndexOf("RequireDeletionStorage(conn,tx,deletion,holdLock:true)",StringComparison.Ordinal);
         var dml=adapter.IndexOf("SqlServerActs.ApplyDelete(",StringComparison.Ordinal);
         var receipt=adapter.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt",dml,StringComparison.Ordinal);
-        var terminal=adapter.IndexOf("RequireInitialCostsDeletionStorage(conn,tx,deletion,holdLock:false)",StringComparison.Ordinal);
+        var terminal=adapter.IndexOf("RequireDeletionStorage(conn,tx,deletion,holdLock:false)",StringComparison.Ordinal);
         Assert.True(expected>=0 && expected<dml && dml<receipt && receipt<terminal);
     }
 
     [Theory]
-    [InlineData("ordinary",true)]
-    [InlineData("missing marker",false)]
-    [InlineData("physical NULL deductions",false)]
-    [InlineData("physical empty opening",false)]
-    [InlineData("same amount different bytes",false)]
-    [InlineData("wrong owner",false)]
-    [InlineData("signed peer",true)]
-    [InlineData("signed target",false)]
-    [InlineData("second signed peer",true)]
-    [InlineData("signed aggregate overflow",false)]
-    [InlineData("signed header overflow",false)]
-    [InlineData("adjusted signed peer",false)]
-    [InlineData("annex",false)]
-    [InlineData("saved order",false)]
-    public void InitialCostsOnlyUsesExactLiveStorageAndLegalScope(string scenario,bool admitted)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void R4CreationChangesOnlyTheOptionalLedgerAndPreservesAllOtherStorage(bool mark)
     {
-        const long agreement=31, contract=41, act=51;
-        const string raw="""{"Year":2026,"StartNet":125.51,"YearNet":50.10}""";
-        var date=new DateTime(2026,1,1);
-        var selected=new SqlServerActs.ActInfo(act,"1",date,date,date,false,1,100m,contract);
-        var documents=new SqlServerKsContractScope.Document[] { new(contract,7,"main","X","",null,"",20m,"") };
-        var scope=new SqlServerKsContractScope.Scope(contract,"X",documents,[selected])
-        {
-            LegalAgreementId=agreement,
-            InitialCosts=new Ks3InitialCosts(2026,125.51m,50.10m),
-            Storage=new(null,null,raw)
-        };
-        var initial=SqlServerKsInitialCosts.Key(agreement);
-        var keys=new Dictionary<string,string?> { [initial]=raw };
-        switch(scenario)
-        {
-            case "missing marker": keys.Clear(); break;
-            case "physical NULL deductions": keys[SqlServerKsExplicitGroups.OptionalDeductionsKey(agreement)]=null; break;
-            case "physical empty opening": keys[SqlServerKsContractScope.OpeningKey(7,"X")]=""; break;
-            case "same amount different bytes": keys[initial]=raw+" "; break;
-            case "wrong owner": scope=scope with { LegalAgreementId=99 }; break;
-            case "signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true }] }; break;
-            case "signed target": scope=scope with { Acts=[selected with { Signed=true }] }; break;
-            case "second signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true },selected with { Id=53,Signed=true }] }; break;
-            case "signed aggregate overflow":
-                scope=scope with { Acts=[selected,selected with { Id=52,Signed=true,Lines=4096 },
-                    selected with { Id=53,Signed=true,Lines=1 }] };
-                break;
-            case "signed header overflow":
-                scope=scope with { Acts=[selected,..Enumerable.Range(52,129)
-                    .Select(id=>selected with { Id=id,Signed=true,Lines=0 })] };
-                break;
-            case "adjusted signed peer": scope=scope with { Acts=[selected,selected with { Id=52,Signed=true,GrossAdjustmentCents=1 }] }; break;
-            case "annex": scope=scope with { Documents=[documents[0],documents[0] with { Id=42,Kind="dop" }] }; break;
-            case "saved order": scope=scope with { Storage=new(null,"{}",raw) }; break;
-        }
-        var exact=SqlActChargeOriginal.ExtraFinancialStorageFingerprint(keys);
-        void Admit()=>SqlActLifecycleCommand.RequireInitialCostsDeletionScope(scope,agreement,contract,act,exact);
-        if(admitted) Admit();
-        else Assert.Throws<SqlWriteDependencyException>(Admit);
+        var before=new SqlServerKsContractScope.GroupStorage("ledger", "order", "initial")
+            { Opening="opening",OptionalDeductions="[7,3]" };
+        var after=SqlActLifecycleCommand.ProjectCreationStorage(before,new HashSet<long>{7,3},11,mark);
+        Assert.Equal(before.Ledger,after.Ledger);
+        Assert.Equal(before.Order,after.Order);
+        Assert.Equal(before.Initial,after.Initial);
+        Assert.Equal(before.Opening,after.Opening);
+        Assert.Equal(mark ? "[3,7,11]" : "[7,3]",after.OptionalDeductions);
+        if(!mark) Assert.Same(before,after);
     }
 
     [Theory]
-    [InlineData(false,true)]
-    [InlineData(true,false)]
-    public void OrdinaryLinkedDopRetainsTheExactMainAndItsSignedHistory(bool wrongBase,bool admitted)
+    [InlineData("",false)]
+    [InlineData("dns",true)]
+    [InlineData("r4",true)]
+    [InlineData("custom",true)]
+    public void OptionalDeletionUsesExistingPlanAndPreservesPeersForEveryForm(string form,bool adjusted)
     {
-        const string raw="""{"Year":2026,"StartNet":125.51,"YearNet":50.10}""";
         var date=new DateTime(2026,1,1);
-        var selected=new SqlServerActs.ActInfo(51,"2",date,date,date,false,1,100m,42);
-        var documents=new SqlServerKsContractScope.Document[]
+        var target=new SqlServerActs.ActInfo(51,"1",date,date,date,false,1,100m,41,
+            GrossAdjustmentCents:adjusted?137:0);
+        var peer=target with { Id=52,Signed=true };
+        var scope=new SqlServerKsContractScope.Scope(41,"X",[new(41,7,"main","X","",null,form,20m,"")],[target,peer])
         {
-            new(41,7,"main","MAIN","",null,"",20m,"","sum"),
-            new(42,7,"dop","DOP","",wrongBase?43:41,"",20m,"","sum")
+            LegalAgreementId=31,Storage=new(null,null,"initial") { Opening="opening",OptionalDeductions="[51,52]" },
+            OptionalDeductionsActIds=new HashSet<long>{51,52}
         };
-        var scope=new SqlServerKsContractScope.Scope(42,"MAIN",documents,
-            [selected,selected with { Id=52,ContractId=41,Signed=true }])
-        {
-            LegalAgreementId=31,
-            InitialCosts=new Ks3InitialCosts(2026,125.51m,50.10m),
-            Storage=new(null,null,raw)
-        };
-        var exact=SqlActChargeOriginal.ExtraFinancialStorageFingerprint(
-            new Dictionary<string,string?> { [SqlServerKsInitialCosts.Key(31)]=raw });
-        void Admit()=>SqlActLifecycleCommand.RequireInitialCostsDeletionScope(scope,31,42,51,exact);
-        if(admitted) Admit();
-        else Assert.Throws<SqlWriteDependencyException>(Admit);
+        var plan=SqlServerKsExplicitGroups.PlanDraftDeletion(scope,41,51);
+        Assert.False(plan.RemoveMembership);
+        Assert.Null(plan.LedgerJson);
+        Assert.False(plan.OrderAfter(51).Changed);
+        Assert.Equal("[52]",SqlActLifecycleCommand.OptionalAfterDeletion(scope,51));
+        Assert.Same(scope,plan.Before);
+        Assert.True(scope.OptionalDeductionsActIds.SetEquals(new long[]{51,52}));
+        Assert.Throws<InvalidOperationException>(()=>SqlServerKsExplicitGroups.PlanDraftDeletion(scope,41,52));
     }
 
     [Fact]
-    public void LinkedSignatureKeepsBroadReviewedGraphButNeverDowngradesAnExactAcceptedWitness()
+    public void LinkedSignatureAndDeletionUseOneCompleteNativeWitnessBeforeAndAfterJournal()
     {
         var signature=Source("src/GmcSmeta.Core/Db/SqlActSignatureCommand.cs");
-        var capture=signature.IndexOf("string? linkedOrdinaryInitialEvidence=null",StringComparison.Ordinal);
-        var fallback=signature.IndexOf("catch(SqlWriteDependencyException) { /* Keep the established linked signature proof. */ }",
-            capture,StringComparison.Ordinal);
-        var apply=signature.IndexOf("private SqlWriteReceipt ApplyCore",fallback,StringComparison.Ordinal);
-        var pre=signature.IndexOf("reviewedExact!=current.LinkedOrdinaryInitialEvidence",apply,StringComparison.Ordinal);
+        var apply=signature.IndexOf("private SqlWriteReceipt ApplyCore",StringComparison.Ordinal);
+        var pre=signature.IndexOf("original.LegalNativeGraph!=current.LegalNativeGraph",apply,StringComparison.Ordinal);
         var dml=signature.IndexOf("SqlServerActs.ApplySignature",pre,StringComparison.Ordinal);
         var journal=signature.IndexOf("SqlWriteReceiptStore.Record",dml,StringComparison.Ordinal);
-        var terminal=signature.IndexOf("exact!=SqlActLifecycleCommand.ReadLinkedOrdinaryInitialEvidence",journal,StringComparison.Ordinal);
-        Assert.True(capture>=0 && fallback>capture && apply>fallback && pre>apply && dml>pre && journal>dml && terminal>journal);
+        var terminal=signature.IndexOf("original.LegalNativeGraph!=SqlActChargeCommand.ReadLegalNativeGraph",journal,StringComparison.Ordinal);
+        Assert.True(apply>=0 && pre>apply && dml>pre && journal>dml && terminal>journal);
         Assert.Contains("!SqlServerKsContractScope.MatchesGroupWrite(linked,currentLegal)",signature);
         Assert.Contains("RequireLinkedSignatureAfter(conn,tx,linked,h,after,desired,expected.Discount)",signature);
         Assert.DoesNotContain("catch(SqlWriteDependencyException)",signature[apply..terminal]);
         var lifecycle=Source("src/GmcSmeta.Core/Db/SqlActLifecycleCommand.cs");
-        Assert.Contains("original.LinkedOrdinaryInitialEvidence is null ||",lifecycle);
-        Assert.Contains("!IsOrdinaryInitialOwnerScope(scope,contractId)",lifecycle);
+        Assert.Contains("SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,legal,h.ActId)",lifecycle);
+        Assert.DoesNotContain("RequireInitialCostsDeletionScope",lifecycle);
     }
 
     private static string Source(string file)

@@ -1905,7 +1905,7 @@ internal static class SqlSchema32ActChargeChecks
             var actStudy=SqlServerActs.ActsOfVersion(conn,contract,tx,32).Single(a=>a.Id==draftId);
             var details=SqlServerActs.ReadDetails(conn,draftId,transaction:tx,rehearsalSchema:32);
             var sheet=SqlServerActs.ActSheet(conn,draftId,contract,transaction:tx);
-            var deleteBasis=SqlActLifecycleCommand.CaptureInitialCostsDeletionEvidence(
+            var deleteBasis=SqlActLifecycleCommand.CaptureLinkedDeletionEvidence(
                 conn,tx,contract,draftId,actStudy,details,sheet,default);
             var remove=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,deleteBasis,Guid.NewGuid(),session);
             EnterInitial(remove,remove.Intent);
@@ -1964,18 +1964,19 @@ internal static class SqlSchema32ActChargeChecks
             SignDop(linked[0],linked[2],true,initial:true);
 
             var dopBasis=SqlActLifecycleCommand.ReadCreation(conn,tx,linked[1]);
-            Check(dopBasis.LinkedInitialEvidence is not null && dopBasis.RequiresProtectedIdentity &&
+            Check(dopBasis.LegalNativeGraph is not null && dopBasis.RequiresProtectedIdentity &&
                 dopBasis.Scope.Documents.Count==2 && dopBasis.Scope.Acts.Single(a=>a.Signed) is { Lines:>0 } dopHistoricMain &&
                 dopHistoricMain.ContractId==linked[0] && dopHistoricMain.Id==linked[2] &&
                 dopBasis.Scope.AgreementNumber!=dopBasis.Scope.Documents.Single(d=>d.Id==linked[1]).Number &&
                 SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
                 "Expected one real signed MAIN history, two owners and distinct legal/annex numbers.");
-            // The broad established signature remains available when a
-            // foreign peer is outside this new lifecycle's bounded native shape.
-            // A signature already reviewed with narrow proof may not downgrade.
+            var initialDopSigned=SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
+                conn,tx,linked[1],dopBasis.AgreementId,default,linked[0]);
+            // Native peer notes stream beyond the scalar mutation budget.
+            // A stale exact review still cannot silently downgrade its proof.
             var exactSignDopBasis=SqlActSignatureCommand.Read(conn,tx,linked[1],linked[3],
                 captureDeletion:false,captureSignatureLinkedFinancial:true);
-            Check(exactSignDopBasis.LinkedOrdinaryInitialEvidence is not null,
+            Check(exactSignDopBasis.LegalNativeGraph is not null,
                 "The pre-drift DOP review must carry exact peer evidence.");
             var exactSignDop=Signature(exactSignDopBasis,true);
             tx.Save("s1_dop_signature_compat");
@@ -1989,8 +1990,8 @@ internal static class SqlSchema32ActChargeChecks
                 oversizedPeer.Parameters.Add("@main",SqlDbType.BigInt).Value=linked[2];
                 Check(SqlDmlCount.Execute(oversizedPeer)==1,"Expected a native-only oversized MAIN peer note.");
             }
-            Check(!SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
-                "A peer outside bounded native evidence must not advertise initial-only DOP creation.");
+            Check(SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
+                "A long peer note must not suppress the supported DOP lifecycle.");
             var exactRefusedDop=false;
             try { _=exactSignDop.ApplyAndRecord(conn,tx,exactSignDop.Intent); }
             catch(SqlWriteDependencyException ex) when(ex.Message=="Связанные суммы КС-3 изменились после просмотра акта.")
@@ -1998,7 +1999,7 @@ internal static class SqlSchema32ActChargeChecks
             Check(exactRefusedDop,"An already reviewed exact DOP signature silently downgraded after peer drift.");
             var broadDopBasis=SqlActSignatureCommand.Read(conn,tx,linked[1],linked[3],
                 captureDeletion:false,captureSignatureLinkedFinancial:true);
-            Check(broadDopBasis.SignatureLegalScope is not null && broadDopBasis.LinkedOrdinaryInitialEvidence is null,
+            Check(broadDopBasis.SignatureLegalScope is not null && broadDopBasis.LegalNativeGraph is not null,
                 "The broader pre-existing linked signature proof must survive out-of-scope peer evidence.");
             var broadDopSignature=Signature(broadDopBasis,true);
             EnterDop(broadDopSignature,broadDopSignature.Intent);
@@ -2012,8 +2013,8 @@ internal static class SqlSchema32ActChargeChecks
             var createDop=Create(dopBasis,session);
             EnterDop(createDop,createDop.Intent);
             SqlServerKsExplicitGroups.WriteMeta(conn,tx,dopOpeningKey,"");
-            Check(!SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
-                "A physical opening marker at the MAIN's number must block annex creation.");
+            Check(SqlActLifecycleCommand.IsCreationAdmitted(conn,tx,linked[1],default),
+                "An empty historical opening marker must retain legacy creation admission.");
             SqlServerKsExplicitGroups.WriteMeta(conn,tx,dopOpeningKey,null);
 
             (bool Journaled,bool Mutated) DopCheckpoints()
@@ -2090,7 +2091,7 @@ internal static class SqlSchema32ActChargeChecks
             string? NativeDop(long except=0)=>SqlActLifecycleCommand.ReadOrdinaryInitialSignedPeer(
                 conn,tx,linked[1],dopBasis.AgreementId,default,linked[0],except);
             var bothBefore=NativeDop(draftDop);
-            Check(bothBefore is not null && bothBefore!=dopBasis.LinkedInitialEvidence,
+            Check(bothBefore is not null && bothBefore!=initialDopSigned,
                 "MAIN-only and two-owner signed histories must have different evidence.");
 
             var graphDop=SqlActQuantityCommand.Read(conn,tx,linked[1],draftDop,[linked[5]],
@@ -2114,7 +2115,7 @@ internal static class SqlSchema32ActChargeChecks
             var selectedDop=SqlServerActs.ActsOfVersion(conn,linked[1],tx,32).Single(a=>a.Id==draftDop);
             var detailsDop=SqlServerActs.ReadDetails(conn,draftDop,transaction:tx,rehearsalSchema:32);
             var sheetDop=SqlServerActs.ActSheet(conn,draftDop,linked[1],transaction:tx);
-            var deleteDopBasis=SqlActLifecycleCommand.CaptureInitialCostsDeletionEvidence(
+            var deleteDopBasis=SqlActLifecycleCommand.CaptureLinkedDeletionEvidence(
                 conn,tx,linked[1],draftDop,selectedDop,detailsDop,sheetDop,default);
             var deleteDop=SqlActLifecycleCommand.DeleteOwnedSchema32(nonce,deleteDopBasis,Guid.NewGuid(),session);
             EnterDop(deleteDop,deleteDop.Intent);
@@ -4888,6 +4889,8 @@ internal static class SqlSchema32ActChargeChecks
         Pass("s1_schema32_contract_discount_inheritance_protected_acts_exact_receipts_and_adjusted_editors");
         Pass("s1_schema32_act_adjustments_discount_manual_total_reset_sections_and_peer_conflict");
         Pass("s1_schema32_ks_group_exact_order_deductions_rename_dissolve_merge_transfer_signed_peer_conflict_and_replay");
+        SqlSchema32ActLifecycleCoverageChecks.Verify(cs,nonce,session,linked[0],linked[1],linked[2]);
+        Pass("s1_schema32_full_legal_act_lifecycle_r4_metadata_native_peers_and_own_properties_inverse");
         return new(outcomes.ToArray(),redo,delayedCharge,qtyRedo,delayedQty,
             sign,delayedSignature,create,delayedCreation,orderGroup,groupDelayed,props,delayedProps,adjust,adjustedDelayed,ownRate,delayedRate);
     }

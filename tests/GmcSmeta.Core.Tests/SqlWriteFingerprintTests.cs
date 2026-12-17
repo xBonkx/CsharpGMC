@@ -5,6 +5,31 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlWriteFingerprintTests
 {
+    [Fact]
+    public void NativeTextWitnessStreamsBeyondScalarLimitAndPreservesUtf16AndNull()
+    {
+        byte[] Encode(TextReader? text)
+        {
+            using var memory=new MemoryStream();
+            using var writer=new BinaryWriter(memory);
+            SqlNativeValueWitness.WriteTextEvidence(writer,text,CancellationToken.None);
+            writer.Flush();
+            return memory.ToArray();
+        }
+        var value=new string('Ж',SqlWriteBinaryCodec.MaxTextLength+1)+"\ud800\0 ";
+        var actual=Encode(new StringReader(value));
+        Assert.True(actual.Length<100);
+        Assert.Equal(actual,Encode(new ShortTextReads(value)));
+        Assert.NotEqual(actual,Encode(new StringReader(value[..^1]+"!")));
+        Assert.NotEqual(Encode(null),Encode(new StringReader("")));
+        Assert.NotEqual(Encode(new StringReader("\ud800")),Encode(new StringReader("\ufffd")));
+    }
+
+    private sealed class ShortTextReads(string value) : StringReader(value)
+    {
+        public override int Read(char[] buffer,int index,int count)=>base.Read(buffer,index,Math.Min(17,count));
+    }
+
     private static readonly Guid Operation = Guid.NewGuid();
     private static readonly Guid Session = Guid.NewGuid();
     private static SqlWriteTarget Target(long id = 1, string field = "note") => new(SqlWriteEntity.Position, id, field);

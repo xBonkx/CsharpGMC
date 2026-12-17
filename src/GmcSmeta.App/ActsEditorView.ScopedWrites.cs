@@ -155,7 +155,7 @@ public partial class ActsEditorView
             try
             {
                 var original=SqlActSignatureCommand.FromProjection(conn,tx,contractId,actId,
-                    acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false);
+                    acts.Single(a=>a.Id==actId),details,sheet,token,captureDeletion:false,captureSignatureLinkedFinancial:true);
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind) &&
                     (!original.RequiresEditableSpecialDraft ||
                         enabled.Contains(SqlActAdjustmentCommand.FixtureKind)))
@@ -174,10 +174,10 @@ public partial class ActsEditorView
             catch(SqlWriteDependencyException)
             {
                 if(enabled.Contains(SqlActSignatureCommand.FixtureKind)) signature=ReadSignature(null);
-                if(!details.Signed && sheet.Form.Length==0 && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
+                if(!details.Signed && enabled.Contains(SqlActLifecycleCommand.FixtureKind))
                     try
                     {
-                        deletion=SqlActLifecycleCommand.CaptureInitialCostsDeletionEvidence(conn,tx,contractId,actId,
+                        deletion=SqlActLifecycleCommand.CaptureLinkedDeletionEvidence(conn,tx,contractId,actId,
                             acts.Single(a=>a.Id==actId),details,sheet,token);
                     }
                     catch(Exception ex) when(ex is InvalidOperationException or System.IO.InvalidDataException or

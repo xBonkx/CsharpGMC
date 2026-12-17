@@ -128,9 +128,9 @@ public sealed class KsMutationAccessSourceTests
 
         var lifecycle=Source("Db/SqlActLifecycleCommand.cs","GmcSmeta.Core");
         Assert.Contains("SqlActChargeOriginal.RequireSpecialForm(form",lifecycle);
-        Assert.Contains("(scope.Opening is not null || scope.InitialCosts is not null) && !protectedIdentity",lifecycle);
-        Assert.Contains("scope.OptionalDeductionsActIds.Count!=0",lifecycle);
-        Assert.Contains("SqlActChargeOriginal.DirectChargeEligibility",lifecycle);
+        Assert.Contains("scope.Storage is null || !protectedIdentity",lifecycle);
+        Assert.Contains("ProjectCreationStorage",lifecycle);
+        Assert.Contains("SqlActChargeOriginal.DocumentOwnerEligibility",lifecycle);
         Assert.Contains("@unstaged",lifecycle);
         var owner=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
         Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0",owner);
@@ -190,12 +190,13 @@ public sealed class KsMutationAccessSourceTests
         Assert.True(capture>=0 && commit>capture && read>commit);
         Assert.Contains("finally { _openingScopedCreation=false; }",create);
         var lifecycle=Source("Db/SqlActLifecycleCommand.cs", "GmcSmeta.Core");
-        var peerBefore=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,0,peerLineCount,agreementId:creation.AgreementId,",StringComparison.Ordinal);
+        var peerBefore=lifecycle.IndexOf("var nativeGraph=SqlActChargeCommand.ReadLegalNativeGraph",StringComparison.Ordinal);
         var insert=lifecycle.IndexOf("SqlServerActs.ApplyCreate",peerBefore,StringComparison.Ordinal);
-        var peerAfter=lifecycle.IndexOf("ReadNativeDeletionLines(conn,tx,id,peerLineCount,agreementId:creation.AgreementId,",insert,StringComparison.Ordinal);
+        var peerAfter=lifecycle.IndexOf("current.LegalNativeGraph!=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,after,id)",insert,StringComparison.Ordinal);
         Assert.True(peerBefore>=0 && insert>peerBefore && peerAfter>insert);
-        Assert.Contains("expectedPeerActs:peerActs",lifecycle[peerBefore..insert]);
-        Assert.Contains("expectedPeerActs:peerActs",lifecycle[peerAfter..]);
+        var nativeGraph=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
+        Assert.Contains("expectedPeerActs:acts",nativeGraph);
+        Assert.Contains("completeLifecycle:true",nativeGraph);
         Assert.Contains("if(expectedPeerActs is int expectedHeaders)",lifecycle);
         Assert.Contains("!reader.NextResult() || reader.FieldCount!=22",lifecycle);
         Assert.Contains("if(headers!=expectedHeaders)",lifecycle);
@@ -223,7 +224,7 @@ public sealed class KsMutationAccessSourceTests
         Assert.True(journal>insert && peerAfter>journal);
         Assert.Contains("SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id])",lifecycle[insert..journal]);
         Assert.Contains("!current.Forms.SequenceEqual(creation.Forms)",lifecycle);
-        Assert.Contains("allowSpecialForms:current.SelectedForm is not null",lifecycle);
+        Assert.Contains("allowSpecialForms:true,allowExtras:true",lifecycle);
         Assert.Contains("createdHeader.Identity.SpecialForm!=current.SelectedForm",lifecycle);
         Assert.Contains("current.Forms.SequenceEqual(ReadCreationForms(conn,tx,current.AgreementId,after))",lifecycle[peerAfter..]);
         Assert.Contains("new(SqlWriteEntity.Tag,form.Evidence.Id,SqlWriteScopeRole.Identity)",lifecycle);

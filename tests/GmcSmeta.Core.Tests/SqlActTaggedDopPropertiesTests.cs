@@ -4,30 +4,50 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActTaggedDopPropertiesTests
 {
-    private static readonly SqlServerKsContractScope.Document Main = new(7, 42, "main", "1", "Main", null, "", 20m, "");
-    private static readonly SqlServerKsContractScope.Document Dop = new(8, 42, "dop", "2", "Annex", 7, "special", 20m, "");
-
     [Fact]
-    public void TaggedAnnexRequiresTheExactLocalUntaggedParent()
+    public void TaggedAnnexUsesSharedExactLegalParentAdmission()
     {
-        Assert.True(Admits(Main,Dop));
-        Assert.True(Admits(Dop,Main));
-        Assert.False(Admits(Dop));
-        Assert.False(Admits(Main with { ObjectId=43 },Dop));
-        Assert.False(Admits(Main with { Id=9 },Dop));
-        Assert.False(Admits(Main with { Form="other" },Dop));
-        Assert.False(Admits(Main,Dop with { Form="Special" }));
-        Assert.False(Admits(Main,Dop,Dop with { Id=9 }));
+        var owner=SqlActAdjustedSignatureAdmissionTests.Source("SqlActChargeCommand");
+        Assert.Contains("b.kind=N'main' AND b.object_id=c.object_id",owner);
+        Assert.Contains("b.agreement_id=g.id AND b.base_contract_id IS NULL",owner);
+        Assert.Contains("b.stage_rest=0 AND DATALENGTH(b.number)>0",owner);
+        Assert.Contains("c.company_id=g.company_id",owner);
+        var properties=SqlActAdjustedSignatureAdmissionTests.Source("SqlActPropertiesCommand");
+        Assert.Contains("allowSpecialFinancialCharges:true",properties);
+        Assert.Contains("SqlActChargeCommand.ReadLegalNativeGraph",properties);
+        Assert.Contains("current.Adjusted?.Lines!=original.SelectedLines",properties);
     }
 
-    [Fact]
-    public void TaggedStandaloneMainRetainsItsExistingShape()
+    [Theory]
+    [InlineData("main")]
+    [InlineData("dop")]
+    public void TaggedPropertiesRetainEveryLegalOwnerForStructuralProof(string kind)
     {
-        var tagged = Main with { Form="special" };
-        Assert.True(SqlActPropertiesCommand.MatchesOrdinaryTaggedDocuments([tagged],42,7,"main",null,"special"));
-        Assert.False(SqlActPropertiesCommand.MatchesOrdinaryTaggedDocuments([tagged,Dop],42,7,"main",null,"special"));
+        var main=new SqlServerKsContractScope.Document(7,42,"main","MAIN","",null,kind=="main"?"special":"",20m,"");
+        var dop=new SqlServerKsContractScope.Document(8,42,"dop","DS","",7,kind=="dop"?"special":"",20m,"");
+        var other=dop with { Id=10,Form="" };
+        var doc=kind=="main" ? main : dop;
+        var date=new DateTime(2026,12,17);
+        var identity=new SqlActChargeOriginal.Scope(Guid.NewGuid(),42,doc.Id,3,"v",doc.Number,"special","1.1",
+            date,date,date,"sum",kind,doc.BaseContractId,"",kind=="dop"?"MAIN":null,false)
+        {
+            SpecialForm=SqlActChargeOriginal.RequireSpecialForm("special",9,"special","{}",20,false)
+        };
+        var evidence=new SqlActPropertiesCommand.AdjustedEvidence(0,"lines","header",9,new(null,null,null),0,0,0);
+        var native=new SqlActPropertiesCommand.Native(identity,4,"old","","",evidence);
+        var legal=new SqlServerKsContractScope.Scope(doc.Id,"MAIN",[main,dop,other],[]) { LegalAgreementId=3 };
+        var basis=new SqlActPropertiesCommand.Original(native,legal,"scope") {
+            LegalNativeGraph=new("owners","","native peers"),SelectedLines="lines" };
+        var edit=new SqlServerActs.ActDraftEdit("2.1",date,date,date,0,0,0,false,"new","","");
+        var command=SqlActPropertiesCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),basis,edit,Guid.NewGuid(),Guid.NewGuid());
+        Assert.True(command.IsStructural);
+        foreach(var member in legal.Documents)
+        {
+            Assert.True(command.PrepareScope(command.Intent).TryGetMode(
+                new(SqlWriteEntity.Contract,member.Id,SqlWriteScopeRole.State),out var mode));
+            Assert.Equal(SqlWriteLockMode.Exclusive,mode);
+        }
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="ks3_properties_native_peers");
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="adjusted_properties_snapshot");
     }
-
-    private static bool Admits(params SqlServerKsContractScope.Document[] docs) =>
-        SqlActPropertiesCommand.MatchesOrdinaryTaggedDocuments(docs,42,8,"dop",7,"special");
 }

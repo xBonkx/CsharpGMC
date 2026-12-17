@@ -14,7 +14,10 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
     internal sealed record Original(Guid Epoch,long AgreementId,string AgreementVersion,
-        SqlServerKsContractScope.Scope Scope,string? Ledger,string? Order,string? Initial,string Digest);
+        SqlServerKsContractScope.Scope Scope,string? Ledger,string? Order,string? Initial,string Digest)
+    {
+        internal SqlActChargeCommand.LinkedInitialNativeGraph? LegalNativeGraph { get; init; }
+    }
     private readonly Original original;
     private readonly SqlServerKsExplicitGroups.GroupPlan? group;
     private readonly Ks3InitialCosts? correction;
@@ -85,12 +88,13 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         var legal=SqlServerKsContractScope.Read(conn,document,32,token,tx,requireOverview:true);
         if(legal.LegalAgreementId!=agreement || legal.Storage is not { } storage)
             throw new SqlWriteDependencyException("Изменился договор КС.");
+        var nativeGraph=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,legal,token:token);
         var (ledger,order,initial)=storage;
         var digest=SqlActSignatureCommand.Digest(new { agreement,version,legal.SelectedDocumentId,
             legal.AgreementNumber,legal.Documents,legal.Acts,legal.Opening,legal.InitialCosts,
             Optional=legal.OptionalDeductionsActIds.OrderBy(x=>x),ledger,order,initial,OpeningStorage=storage.Opening,
-            OptionalStorage=storage.OptionalDeductions });
-        return new(epoch,agreement,version,legal,ledger,order,initial,digest);
+            OptionalStorage=storage.OptionalDeductions,nativeGraph });
+        return new(epoch,agreement,version,legal,ledger,order,initial,digest) { LegalNativeGraph=nativeGraph };
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long document,
@@ -210,12 +214,13 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
             var projected=KsWorkspaceProjection.Build(after.Acts).SingleOrDefault(g=>g.Key==expectedGroup);
             if(projected is null || !projected.Acts.Select(a=>a.Id).SequenceEqual(group.Members.Select(a=>a.Id)))
                 throw new InvalidDataException("Порядок КС-2 не подтверждён в итоговой проекции.");
-            // Overview omits the native stage flags, object archive and
-            // protocol epoch. Reuse keyed admission, not the financial read.
-            var (epoch,agreement,_)=ReadIdentity(conn,tx,document);
-            if((epoch,agreement)!=(current.Epoch,current.AgreementId))
-                throw new SqlWriteDependencyException("Изменился владелец порядка КС-2.");
         }
+        // Metadata operations also preserve the admitted physical owner.
+        var identityAfter=ReadIdentity(conn,tx,document);
+        if(identityAfter!=(current.Epoch,current.AgreementId,current.AgreementVersion))
+            throw new SqlWriteDependencyException("Изменился владелец КС-3.");
+        if(current.LegalNativeGraph!=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,after))
+            throw new SqlWriteDependencyException("Запись КС-3 изменила точных владельцев или строки КС-2.");
         KsExplicitGroups.RequireSignedHistoryUnchanged(current.Scope,after);
         static SqlServerActs.ActInfo Raw(SqlServerActs.ActInfo a)=>a with
         { ExplicitKs3Group=null,ExplicitKs3Date=null,PreviewKs3Group=null,Ks3OrderGroup=null,Ks3OrderIndex=null };

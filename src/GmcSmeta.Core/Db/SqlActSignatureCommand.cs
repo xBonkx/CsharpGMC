@@ -23,7 +23,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         string? NativeLinesDigest=null,string? ReviewedContentDigest=null,long GrossAdjustmentCents=0,
         SqlServerKsContractScope.Scope? SignatureLegalScope=null)
     {
-        internal string? LinkedOrdinaryInitialEvidence { get; init; }
+        internal SqlActChargeCommand.LinkedInitialNativeGraph? LegalNativeGraph { get; init; }
         internal bool RequiresEditableSpecialDraft =>
             GrossAdjustmentCents!=0 && Header.Identity.SpecialForm is not null;
     }
@@ -54,16 +54,15 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
                         h.UnselectedAmounts[index])))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_snapshot"),
                     SqlWriteValue.From(original.SignatureLegalScope is { } legal
-                        ? original.LinkedOrdinaryInitialEvidence is { } exact
-                            ? Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact,Legal=LegalDigest(legal),
-                                h.ExtraFinancialStorageDigest,LinkedOrdinaryInitialEvidence=exact })
-                            : Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact,Legal=LegalDigest(legal),
-                                h.ExtraFinancialStorageDigest })
+                        ? Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact,Legal=LegalDigest(legal),
+                            h.ExtraFinancialStorageDigest })
                         : Digest(new { original.Digest,settings.VatRateBits,settings.RowsExact }))))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_native_lines"),
                     SqlWriteValue.From(original.NativeLinesDigest)))
                 .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_reviewed_content"),
-                    SqlWriteValue.From(original.ReviewedContentDigest))),protocolEpoch:h.Identity.Epoch);
+                    SqlWriteValue.From(original.ReviewedContentDigest)))
+                .Append(new(new(SqlWriteEntity.Act,h.ActId,"signature_native_peers"),
+                    SqlWriteValue.From(original.LegalNativeGraph is null ? null : Digest(original.LegalNativeGraph)))),protocolEpoch:h.Identity.Epoch);
         // Signature reads the entire displayed act and its current audit
         // dependencies. Other document edits keep the usual shared fences.
         var shared=SqlActChargeCommand.SharedScopeRequests(h);
@@ -94,7 +93,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
     internal static Original FromProjection(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         SqlServerActs.ActInfo act,SqlServerActs.ActDetails details,SqlServerActs.ActSheetData sheet,
         CancellationToken token=default,bool includeAudit=true,bool captureDeletion=true,
-        bool captureSignatureLinkedFinancial=false)
+        bool captureSignatureLinkedFinancial=false,bool forDeletion=false)
     {
         if(act.Id!=actId || details.Id!=actId || act.ContractId!=contractId || details.ContractId!=contractId ||
             act.Signed!=details.Signed || details.ContractLocked)
@@ -121,32 +120,19 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         SqlServerKsContractScope.Scope? signatureLegal=null;
         if(captureSignatureLinkedFinancial)
         {
-            // Adjusted special drafts must still enter their existing editable
-            // adjustment path on reopen; that writer has its own admission.
-            if(act.GrossAdjustmentCents!=0 && header.Identity.SpecialForm is not null)
-                throw new SqlWriteDependencyException("Корректировка связанного черновика особой формы КС-2 не допущена.");
             signatureLegal=ReadLinkedSignatureLegal(conn,tx,header,token);
             var linkedAct=signatureLegal.Acts.Single(a=>a.Id==actId);
             if((linkedAct with { SourceName="",ExplicitKs3Group=null,ExplicitKs3Date=null,
                 Ks3OrderGroup=null,Ks3OrderIndex=null })!=act)
                 throw new SqlWriteDependencyException("Просмотренные суммы КС-2 не совпадают со связанным составом КС-3.");
         }
-        // The linked signature reader already supports broader legal graphs.
-        // Narrow DOP lifecycle evidence is optional only while capturing a new
-        // signature baseline; the legacy financial and native target proofs above
-        // remain mandatory even when a foreign peer is outside the narrow scope.
-        string? linkedOrdinaryInitialEvidence=null;
-        if(signatureLegal is not null)
-            try { linkedOrdinaryInitialEvidence=SqlActLifecycleCommand.ReadLinkedOrdinaryInitialEvidence(
-                conn,tx,header,signatureLegal,token); }
-            catch(SqlWriteDependencyException) { /* Keep the established linked signature proof. */ }
         var original=new Original(header,digest,audit,act.Lines,legal,hasExtras,
             ReviewedContentDigest:ReviewedContentDigest(details,sheet),GrossAdjustmentCents:act.GrossAdjustmentCents,
             SignatureLegalScope:signatureLegal)
         {
-            LinkedOrdinaryInitialEvidence=linkedOrdinaryInitialEvidence
+            LegalNativeGraph=signatureLegal is null ? null : SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,signatureLegal,actId,token,signature:true)
         };
-        if(original.RequiresEditableSpecialDraft && (!details.SupportsAdjustment ||
+        if(!forDeletion && original.RequiresEditableSpecialDraft && (!details.SupportsAdjustment ||
             header.Identity.SpecialForm!.Key=="dns"))
             throw new SqlWriteDependencyException("Нет допустимой корректировки черновика особой формы КС-2.");
         if(!includeAudit) return original;
@@ -168,7 +154,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         long actId,bool signed,bool hasExtras,long grossAdjustmentCents,CancellationToken token=default,
         bool captureSignatureLinkedFinancial=false)=>
         SqlActChargeOriginal.ReadGroup(conn,tx,contractId,actId,[SqlActChargeField.Pnr],token,
-            requireUnstaged:true,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true,
+            requireUnstaged:false,expectedSigned:signed,allowExtras:hasExtras,captureUnselected:true,
             allowSpecialForms:true,expectedGrossAdjustmentCents:grossAdjustmentCents,allowAdjustedSpecialForms:true,
             captureSignatureFinancialSettings:true,captureSignatureLinkedFinancial:captureSignatureLinkedFinancial).Single();
 
@@ -258,27 +244,22 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
 
     internal static Original Read(SqlConnection conn,SqlTransaction tx,long contractId,long actId,
         CancellationToken token=default,bool includeAudit=true,bool captureDeletion=true,
-        bool captureSignatureLinkedFinancial=false)
+        bool captureSignatureLinkedFinancial=false,bool forDeletion=false)
     {
         var details=SqlServerActs.ReadDetails(conn,actId,token,tx,32);
         var act=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,token).SingleOrDefault(a=>a.Id==actId)
             ?? throw new SqlWriteDependencyException("Act no longer belongs to the reviewed document.");
         var sheet=SqlServerActs.ActSheet(conn,actId,contractId,token,transaction:tx);
         return FromProjection(conn,tx,contractId,actId,act,details,sheet,token,includeAudit,captureDeletion,
-            captureSignatureLinkedFinancial);
+            captureSignatureLinkedFinancial,forDeletion);
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contractId,long actId,
         CancellationToken token=default)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            try
-            {
-                var strict=Read(conn,tx,contractId,actId,ct);
-                if(!NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,ct)) return strict;
-            }
-            catch(SqlWriteDependencyException) { /* try only exact linked signature admission */ }
-            return Read(conn,tx,contractId,actId,ct,captureDeletion:false,captureSignatureLinkedFinancial:true);
+            var reviewed=Read(conn,tx,contractId,actId,ct,captureDeletion:false,captureSignatureLinkedFinancial:true);
+            return reviewed.Header.Identity.Signed ? reviewed : SqlActLifecycleCommand.CaptureDeletionEvidence(conn,tx,reviewed,ct);
         },token);
 
     internal static SqlActSignatureCommand CreateOwnedSchema32(string nonce,Original original,Guid operation,
@@ -359,8 +340,7 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Перед подписью нужен проверенный связанный состав КС-3.");
         if(linked is not null && (current.SignatureLegalScope is not { } currentLegal ||
             h.ExtraFinancialStorageDigest!=current.Header.ExtraFinancialStorageDigest ||
-            original.LinkedOrdinaryInitialEvidence is { } reviewedExact &&
-                reviewedExact!=current.LinkedOrdinaryInitialEvidence ||
+            original.LegalNativeGraph!=current.LegalNativeGraph ||
             !SqlServerKsContractScope.MatchesGroupWrite(linked,currentLegal)))
             throw new SqlWriteDependencyException("Связанные суммы КС-3 изменились после просмотра акта.");
         if(original.RequiresEditableSpecialDraft)
@@ -417,9 +397,8 @@ internal sealed class SqlActSignatureCommand : ISqlWriteAdapter
         if(linked is not null)
         {
             RequireLinkedSignatureAfter(conn,tx,linked,h,after,desired,expected.Discount);
-            if(original.LinkedOrdinaryInitialEvidence is { } exact &&
-                exact!=SqlActLifecycleCommand.ReadLinkedOrdinaryInitialEvidence(conn,tx,after,linked))
-                throw new SqlWriteDependencyException("Подпись изменила точных владельцев или подписанных соседей КС приложения.");
+            if(original.LegalNativeGraph!=SqlActChargeCommand.ReadLegalNativeGraph(conn,tx,linked,h.ActId,signature:true))
+                throw new SqlWriteDependencyException("Подпись изменила точных владельцев или соседние строки КС.");
         }
         else if(HasHistoricalSignatureOpening(conn,tx,h.Identity))
             throw new InvalidDataException("После подписи появился начальный остаток КС-3.");

@@ -152,7 +152,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         const int headerColumns=13;
         if(!reader.Read() || reader.FieldCount!=headerColumns+3 || reader.IsDBNull(12) || reader.GetString(12)!=identity.Form || reader.IsDBNull(0) ||
             reader.IsDBNull(1) || reader.IsDBNull(2) ||
-            !(bySystemOnly ? SupportsBySystemForm(identity) : SupportsForm(identity,reader.GetString(0))))
+            !(bySystemOnly || propertiesEdit ? SupportsBySystemForm(identity) : SupportsForm(identity,reader.GetString(0))))
             throw new SqlWriteDependencyException("Нет точных допустимых реквизитов формы КС.");
         // Legacy ReadDetails/ReadSchema31Sections use the database collation.
         // Fail closed on a padded or case-folded tag rather than disagreeing
@@ -168,7 +168,7 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
                  reader.IsDBNull(9) || reader.IsDBNull(10) || reader.IsDBNull(11) ||
                  form.Id!=SqlInteger.ReadInt64(reader,9) || form.Key!=reader.GetString(10) ||
                  form.Rules!=reader.GetString(11)) ||
-            !bySystemOnly && identity.Form.Length==0 && !reader.IsDBNull(9) &&
+            !bySystemOnly && !propertiesEdit && identity.Form.Length==0 && !reader.IsDBNull(9) &&
                 !DiscountPolicy.SupportsDiscount(
                     KsFinancialPolicy.HasRule(reader.IsDBNull(11)?null:reader.GetString(11),"vat_top"),
                     KsFinancialPolicy.HasRule(reader.IsDBNull(11)?null:reader.GetString(11),"ks_dns"),
@@ -183,14 +183,13 @@ internal sealed class SqlActAdjustmentCommand : ISqlWriteAdapter
         {
             digest=SqlWriteFingerprint.ComputeEvidence(writer=>
             {
-                SqlWriteBinaryCodec.Text(writer,"act-adjustment-protected-header-v1");
+                SqlWriteBinaryCodec.Text(writer,"act-adjustment-protected-header-v2");
                 for(var column=0;column<headerColumns;column++)
                 {
                     // The properties writer proves these three fields separately
                     // against its exact expected and desired native requisites.
                     if(propertiesEdit && column is >=3 and <=5) continue;
-                    SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(
-                        reader.IsDBNull(column)?null:reader.GetValue(column)));
+                    SqlNativeValueWitness.WriteEvidence(writer,reader,column,token);
                 }
             });
         }

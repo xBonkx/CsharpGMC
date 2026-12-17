@@ -5,6 +5,26 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlActAdjustedSignatureAdmissionTests
 {
+    [Fact]
+    public void FullLifecycleReusesLegalNativeWitnessAndExistingBusinessCores()
+    {
+        var lifecycle=Source("SqlActLifecycleCommand");
+        var signature=Source("SqlActSignatureCommand");
+        var properties=Source("SqlActPropertiesCommand");
+        var group=Source("SqlKsGroupCommand");
+        Assert.Contains("ReadLegalNativeGraph",lifecycle);
+        Assert.Contains("ProjectCreationStorage",lifecycle);
+        Assert.Contains("allowSpecialFinancialCharges:true",properties);
+        Assert.Contains("LegalNativeGraph",signature);
+        Assert.Contains("ReadLegalNativeGraph",group);
+        Assert.DoesNotContain("Корректировка связанного черновика особой формы КС-2 не допущена.",signature);
+        Assert.Contains("SqlServerActs.ApplyCreate",lifecycle);
+        Assert.Contains("SqlServerActs.ApplyDelete",lifecycle);
+        Assert.Contains("SqlServerActs.ApplySignature",signature);
+        Assert.Contains("SqlServerActs.ApplyDraftFields",properties);
+        Assert.Contains("SqlServerKsExplicitGroups.ApplyPlan",group);
+    }
+
     internal static string Source(string name)
     {
         var path = "src/GmcSmeta.Core/Db/" + name + ".cs";
@@ -74,7 +94,7 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         var explicitRouting=signature.IndexOf("header.Form.Length==0 && header.ExplicitGroup is not null",
             StringComparison.Ordinal);
         Assert.True(explicitRouting>=0);
-        Assert.Contains("!NeedsLinkedSignatureGraph(conn,tx,strict.Header.Identity,ct)",signature);
+        Assert.Contains("var reviewed=Read(conn,tx,contractId,actId,ct,captureDeletion:false,captureSignatureLinkedFinancial:true)",signature);
         Assert.Contains("linked is null && NeedsLinkedSignatureGraph(conn,tx,h.Identity)",signature);
 
         DirectoryInfo? root=new(AppContext.BaseDirectory);
@@ -209,10 +229,10 @@ public sealed class SqlActAdjustedSignatureAdmissionTests
         Assert.DoesNotContain("(allowExtraFinancialMetadata || allowChildStage) && graph.FixedExtras.Count==0", quantity);
         Assert.Contains("requireUnstaged:!childStage,allowExtras:true,captureUnselected:captureUnselectedCharges", quantity);
         Assert.Contains("requireUnstaged:!original.AllowChildStage,currentInTransaction:current.Header", quantity);
-        Assert.Contains("requireUnstaged:true,expectedSigned:signed", Source("SqlActSignatureCommand"));
+        Assert.Contains("requireUnstaged:false,expectedSigned:signed", Source("SqlActSignatureCommand"));
         Assert.Contains("requireUnstaged:false,captureUnselected:true,allowSpecialForms:true", Source("SqlActAdjustmentCommand"));
         Assert.Contains("@grossAdjustment=0 OR DATALENGTH(c.form)=0 OR @adjustedSpecialForm=1", charge);
-        Assert.Contains("else if(identity.Form.Length!=0 || original.GrossAdjustmentCents!=0)", Source("SqlActLifecycleCommand"));
+        Assert.Contains("else if(identity.Form.Length!=0)", Source("SqlActLifecycleCommand"));
     }
 
     [Fact]
