@@ -96,11 +96,11 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 next_system bigint NOT NULL,old_order int NOT NULL,next_order int NOT NULL);
             CREATE TABLE #scoped_transfer_peer(id bigint PRIMARY KEY, track_formula bit NOT NULL, formula_bytes varbinary(max) NULL,
                 qty float NULL, price float NULL, purchase_price float NULL, work_price float NULL,
-                work_sell float NULL, work_cost float NULL);
+                work_sell float NULL, work_cost float NULL, area_manual_bytes varbinary(8) NULL);
             CREATE TABLE #scoped_transfer_preserved(id bigint PRIMARY KEY, source_row bigint NULL,
                 catalog_id bigint NULL, formula_bytes varbinary(max) NULL,
                 qty float NULL, price float NULL, purchase_price float NULL, work_price float NULL,
-                work_sell float NULL, work_cost float NULL);
+                work_sell float NULL, work_cost float NULL, area_manual_bytes varbinary(8) NULL);
             CREATE TABLE #scoped_transfer_contract(id bigint PRIMARY KEY, mode_bytes varbinary(16) NULL,
                 vat_rate float NULL, smr_amount float NULL, smr_percent float NULL, transport_amount float NULL,
                 pnr_amount float NULL, discount_percent float NULL, tag_id bigint NULL,
@@ -139,13 +139,14 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
             INSERT #scoped_transfer_system(id,smr_amount)
             SELECT TOP(@section_count+1) s.id,s.smr_amount FROM dbo.systems s WHERE s.contract_id=@contract ORDER BY s.id;
             IF @@ROWCOUNT<>@section_count THROW 51007, 'Position transfer financial sections changed', 1;
-            -- Keep formulas only for stationary rows on either side. Other
-            -- included roots contribute to the same contract's money and need
-            -- only native scalar operands. Both use the same staged IDs/budget.
-            INSERT #scoped_transfer_peer(id,track_formula,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost)
+            -- Keep formulas and native manual area only for stationary rows
+            -- on either side. Other included roots still use the same staged
+            -- IDs/budget for contract money without staging their manual area.
+            INSERT #scoped_transfer_peer(id,track_formula,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost,area_manual_bytes)
             SELECT p.id,CASE WHEN touched.system_id IS NULL THEN 0 ELSE 1 END,
                 CASE WHEN touched.system_id IS NOT NULL THEN CONVERT(varbinary(max),p.formulas) END,
-                p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
+                p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,
+                CASE WHEN touched.system_id IS NOT NULL THEN CONVERT(varbinary(8),p.area_manual) END
             FROM #scoped_transfer_input v JOIN dbo.positions p ON p.id=v.id
             LEFT JOIN (
                 SELECT old_system AS system_id FROM #scoped_transfer_input WHERE old_system<>next_system
@@ -159,8 +160,9 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
             DECLARE @affected int=(SELECT COUNT(*) FROM #scoped_transfer_input WHERE old_system<>next_system OR old_order<>next_order);
             UPDATE p SET system_id=v.next_system,[order]=v.next_order
             OUTPUT DELETED.id,DELETED.source_row,DELETED.catalog_item_id,CONVERT(varbinary(max),DELETED.formulas),
-                DELETED.qty,DELETED.price,DELETED.purchase_price,DELETED.work_price,DELETED.work_sell,DELETED.work_cost
-                INTO #scoped_transfer_preserved(id,source_row,catalog_id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost)
+                DELETED.qty,DELETED.price,DELETED.purchase_price,DELETED.work_price,DELETED.work_sell,DELETED.work_cost,
+                CONVERT(varbinary(8),DELETED.area_manual)
+                INTO #scoped_transfer_preserved(id,source_row,catalog_id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost,area_manual_bytes)
             FROM dbo.positions p JOIN #scoped_transfer_input v ON v.id=p.id
             JOIN dbo.systems s ON s.id=p.system_id
             WHERE s.contract_id=@contract AND p.system_id=v.old_system AND p.[order]=v.old_order
@@ -233,10 +235,10 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 LEFT JOIN dbo.positions p ON p.id=original.id
                 WHERE p.id IS NULL OR EXISTS (
                     SELECT original.source_row,original.catalog_id,DATALENGTH(original.formula_bytes),original.formula_bytes,
-                        original.qty,original.price,original.purchase_price,original.work_price,original.work_sell,original.work_cost
+                        original.qty,original.price,original.purchase_price,original.work_price,original.work_sell,original.work_cost,original.area_manual_bytes
                     EXCEPT
                     SELECT p.source_row,p.catalog_item_id,DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas),
-                        p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
+                        p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,CONVERT(varbinary(8),p.area_manual)
                 )
             ) THROW 51007, 'Position transfer changed preserved row data', 1;
             IF EXISTS (
@@ -244,11 +246,12 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 LEFT JOIN dbo.positions p ON p.id=original.id
                 WHERE p.id IS NULL OR EXISTS (
                     SELECT DATALENGTH(original.formula_bytes),original.formula_bytes,
-                        original.qty,original.price,original.purchase_price,original.work_price,original.work_sell,original.work_cost
+                        original.qty,original.price,original.purchase_price,original.work_price,original.work_sell,original.work_cost,original.area_manual_bytes
                     EXCEPT
                     SELECT CASE WHEN original.track_formula=1 THEN DATALENGTH(p.formulas) END,
                         CASE WHEN original.track_formula=1 THEN CONVERT(varbinary(max),p.formulas) END,
-                        p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
+                        p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,
+                        CASE WHEN original.track_formula=1 THEN CONVERT(varbinary(8),p.area_manual) END
                 )
             ) THROW 51007, 'Position transfer changed preserved peer data', 1;
             DROP TABLE #scoped_transfer_contract, #scoped_transfer_system, #scoped_transfer_preserved,

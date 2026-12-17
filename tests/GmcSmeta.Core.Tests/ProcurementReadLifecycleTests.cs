@@ -226,10 +226,33 @@ public sealed class ProcurementReadLifecycleTests
             Assert.True(boundary >= 0);
             Assert.StartsWith("if (!CanPublishScopedReload()) return false;", loader[(boundary + call.Length)..].TrimStart());
         }
-        var selection = loader.IndexOf("GridSelectionScope.SelectRows(BuyGrid, new[] { created });", StringComparison.Ordinal);
+        var revealIntent = loader.IndexOf("var revealCreated = pending is", StringComparison.Ordinal);
         var completion = loader.IndexOf("CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);", StringComparison.Ordinal);
-        Assert.True(selection >= 0 && completion > selection);
-        Assert.Equal(2, loader[selection..completion].Split("if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;", StringSplitOptions.None).Length - 1);
+        Assert.True(revealIntent >= 0 && completion > revealIntent);
+        var reveal = loader[revealIntent..completion];
+        Assert.Contains("pending.InlineVisit == recoveryVisit", reveal);
+        Assert.Contains("var revealState = revealCreated && matches", reveal);
+        Assert.Contains("TryRevealCreatedBuyRow(created, revealState, CanRevealCreated);", reveal);
+        Assert.Contains("pending.SelectionVersion == _scopedBuySelectionVersion", reveal);
+        Assert.Contains("ReferenceEquals(pending.SelectionAnchor.Item, BuyGrid.CurrentCell.Item)", reveal);
+        Assert.Contains("ReferenceEquals(pending.SelectionAnchor.Column, BuyGrid.CurrentCell.Column)", reveal);
+        Assert.Contains("SelectionVersion: _scopedBuySelectionVersion, SelectionAnchor: BuyGrid.CurrentCell", File.ReadAllText(Path.Combine(app, "ProcurementPane.ScopedCells.cs")));
+        Assert.Contains("pending.InlineVisit == _controlExportVisibilityGeneration", reveal);
+        Assert.Contains("ReferenceEquals(pending.Owner, Window.GetWindow(this))", reveal);
+        Assert.Contains("ReferenceEquals(scoped, _scopedBuySnapshot)", reveal);
+        Assert.Contains("if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;", reveal);
+        Assert.DoesNotContain("GridSelectionScope.SelectRows(BuyGrid, new[] { created });", loader);
+        var highlight = loader[loader.IndexOf("private void TryRevealCreatedBuyRow", StringComparison.Ordinal)..
+            loader.IndexOf("private bool TryPrepareBuyFeedReplacements", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(source, BuyGrid.ItemsSource)", highlight);
+        Assert.Contains("restored.CurrentId != expected.CurrentId", highlight);
+        Assert.Contains("!ReferenceEquals(restored.Column, expected.Column)", highlight);
+        Assert.Contains("!restored.Cells.ToHashSet().SetEquals(expected.Cells)", highlight);
+        Assert.Contains("GridSelectionScope.RestoreKeyedCellsAndCurrent", highlight);
+        Assert.Contains("isCurrent: SelectionCurrent", highlight);
+        Assert.Contains("BuyGrid.SelectedCells.Count == columns.Length", highlight);
+        Assert.Contains("ReferenceEquals(cell.Item, created)", highlight);
+        Assert.DoesNotContain("TryCommitEditor", highlight);
         var delay = loader.IndexOf("await Task.Delay(150, token)", StringComparison.Ordinal);
         var historySql = loader.IndexOf("SqlServerDatabase.OpenAsync(_connectionString, token)", delay, StringComparison.Ordinal);
         Assert.True(delay >= 0 && historySql > delay);

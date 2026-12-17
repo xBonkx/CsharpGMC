@@ -385,6 +385,14 @@ public partial class ProcurementPane
             var pendingContinuation = pending is null || scopedContinuation &&
                 scoped!.Cursor.IsCompletedContinuationOf(pending.Cursor);
             var matches = pending is null || pendingContinuation && RequireScopedBuyReadback(pending, scoped!);
+            // The rebind itself can raise selection events. Compare with the
+            // original action first; optional reveal must never follow a later choice.
+            var revealCreated = pending is { Command.Adapter: SqlServerProcurement.OwnedExtraCreate } &&
+                pending.InlineVisit == recoveryVisit && pending.SelectionVersion == _scopedBuySelectionVersion &&
+                ReferenceEquals(pending.SelectionAnchor.Item, BuyGrid.CurrentCell.Item) &&
+                ReferenceEquals(pending.SelectionAnchor.Column, BuyGrid.CurrentCell.Column);
+            var revealState = revealCreated && matches
+                ? GridSelectionScope.CaptureState<ProcurementPreviewRow>(BuyGrid, row => row.PositionId) : null;
             using var bindTiming = StartupTrace.Measure("procurement_snapshot_bind");
             _applyingBuySnapshot = true;
             try
@@ -421,15 +429,17 @@ public partial class ProcurementPane
             {
                 // Select only the ID proved by this operation in the same
                 // authoritative snapshot, not by name or last inserted row.
-                if (matches && pending.Command.Adapter is SqlServerProcurement.OwnedExtraCreate &&
-                    scoped?.ConfirmedExtraCreation is { PositionId: long id } &&
-                    _allRows.FirstOrDefault(r => r.PositionId == id) is { } created &&
-                    BuyGrid.Items.Contains(created))
+                if (revealState is not null && scoped?.ConfirmedExtraCreation is { PositionId: long id } &&
+                    _allRows.FirstOrDefault(r => r.PositionId == id) is { } created)
                 {
-                    GridSelectionScope.SelectRows(BuyGrid, new[] { created });
-                    if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;
-                    BuyGrid.ScrollIntoView(created);
+                    bool CanRevealCreated() => IsVisible && IsEnabled && pending.Owner.IsActive &&
+                        pending.InlineVisit == _controlExportVisibilityGeneration &&
+                        ReferenceEquals(pending.Owner, Window.GetWindow(this)) && BuyReadAdmissionCurrent &&
+                        ScopedReloadVisitCurrent() && ReferenceEquals(scoped, _scopedBuySnapshot) &&
+                        !HasUnsubmittedBuyDetails();
+                    TryRevealCreatedBuyRow(created, revealState, CanRevealCreated);
                 }
+                // Skipping the optional focus change must not postpone the native readback.
                 if (!ScopedReloadVisitCurrent() || !ReferenceEquals(scoped, _scopedBuySnapshot)) return false;
                 CompleteScopedBuyReadback(pending, pendingContinuation && !scoped!.HistoryLost, matches);
             }
@@ -455,6 +465,29 @@ public partial class ProcurementPane
                 if (generation == _reloadGeneration && IsLoaded) UpdateScopedBuyGrid();
             }
         }
+    }
+
+    private void TryRevealCreatedBuyRow(ProcurementPreviewRow created, GridSelectionScope.CellState expected,
+        Func<bool> ownerIsCurrent)
+    {
+        var source = BuyGrid.ItemsSource;
+        bool SelectionCurrent() => ownerIsCurrent() && ReferenceEquals(source, BuyGrid.ItemsSource);
+        if (!SelectionCurrent() || !GridSelectionScope.IsCurrentRow(BuyGrid, created)) return;
+        // The ordinary rebind restores logical row/column keys, not object references.
+        // If that choice changed (even to empty), leave it alone.
+        var restored = GridSelectionScope.CaptureState<ProcurementPreviewRow>(BuyGrid, row => row.PositionId);
+        if (restored.CurrentId != expected.CurrentId || !ReferenceEquals(restored.Column, expected.Column) ||
+            !restored.Cells.ToHashSet().SetEquals(expected.Cells)) return;
+        var columns = BuyGrid.Columns.Where(column => column.Visibility == Visibility.Visible).ToArray();
+        if (columns.Length == 0) return;
+        // Reuse the same non-committing, reentrancy-safe fence as ordinary cell restoration.
+        GridSelectionScope.RestoreKeyedCellsAndCurrent(BuyGrid, new[] { created },
+            columns.Select(column => (created.PositionId, column)).ToArray(), row => row.PositionId,
+            current: null, isCurrent: SelectionCurrent);
+        if (SelectionCurrent() && GridSelectionScope.IsCurrentRow(BuyGrid, created) &&
+            BuyGrid.SelectedCells.Count == columns.Length &&
+            BuyGrid.SelectedCells.All(cell => ReferenceEquals(cell.Item, created) && columns.Contains(cell.Column)))
+            BuyGrid.ScrollIntoView(created);
     }
 
     private bool TryPrepareBuyFeedReplacements(SqlServerProcurement.ScopedBuyDelta delta,

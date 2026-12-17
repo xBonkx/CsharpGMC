@@ -35,7 +35,7 @@ internal static class SqlPurchasePriceWriteSql
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
         SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false, bool materialsSaleClear = false,
-        bool directFormulaJournalProof = false)
+        bool directFormulaJournalProof = false, bool directAreaClearJournalProof = false)
     {
         if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
             throw new ArgumentException("Exact bounded numeric group required.");
@@ -72,6 +72,12 @@ internal static class SqlPurchasePriceWriteSql
             intent.AtomicGroupId is not null ||
             edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))
             throw new ArgumentException("Exact direct owned estimate formula required.");
+        if (directAreaClearJournalProof && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.ManualArea ||
+            edits.Count != 1 || terminalGroup is not null || markup || componentNumeric || materialsSaleClear ||
+            intent.AtomicGroupId is not null ||
+            edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null } ||
+            edits[0].Price is not ({ Expected.Value: double, Desired.Value: null } or { Expected.Value: null, Desired.Value: double })))
+            throw new ArgumentException("Exact direct owned estimate manual-area clear or its inverse required.");
         var materialPlan = field == SqlPositionNumericField.SalePrice ? intent.Expectations.SingleOrDefault(e =>
             e.Target.Entity == SqlWriteEntity.Position && e.Target.Field == "purchase_price") : null;
         if (materialPlan is not null && (!recordTerminalGroup || !logicalKey || edits.Count != 1 ||
@@ -81,7 +87,7 @@ internal static class SqlPurchasePriceWriteSql
             materialPlan.Target.Id != edits[0].Original.PositionId ||
             materialPlan.Expected.Value is not double planned || !double.IsFinite(planned)))
             throw new SqlWriteDependencyException("Exact standalone Materials planned markup requires terminal journal proof.");
-        if (recordTerminalGroup && materialPlan is null && !directFormulaJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        if (recordTerminalGroup && materialPlan is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
@@ -253,10 +259,29 @@ internal static class SqlPurchasePriceWriteSql
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
+        if (directAreaClearJournalProof)
+        {
+            // Prove the exact OUTPUT preimage without an early persisted-row
+            // read. The existing finalRead validates the postimage after Record.
+            sql.Length = finalReadStart;
+            sql.AppendLine("SELECT id,bp FROM @actual;");
+        }
         cmd.CommandText = sql.ToString();
         SqlWriteReceipt receipt;
         using (var reader = cmd.ExecuteReader())
-            receipt = new SqlWriteReceipt(intent, Actual(reader, groupInBusinessBatch));
+        {
+            if (directAreaClearJournalProof)
+            {
+                var change = edits[0].Price;
+                var witness = new SqlNativeValueWitness();
+                if (reader.FieldCount != 2 || !reader.Read() || reader.GetInt64(0) != change.Target.Id ||
+                    !witness.Matches(reader, 1, change.Expected) || reader.Read() || reader.NextResult())
+                    throw new InvalidDataException("Unexpected manual-area preimage.");
+                receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
+            }
+            else
+                receipt = new SqlWriteReceipt(intent, Actual(reader, groupInBusinessBatch));
+        }
 
         if (recordTerminalGroup)
         {

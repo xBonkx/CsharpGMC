@@ -151,7 +151,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(transfer.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedMaterialsJournalProof: true } or
                 SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true } or
-                SqlPurchasePriceKeyCommand { RequiresOwnedFormulaCreationJournalProof: true })
+                SqlPurchasePriceKeyCommand { RequiresOwnedFormulaCreationJournalProof: true } or
+                SqlPurchasePriceKeyCommand { RequiresOwnedAreaClearJournalProof: true })
                 return (SqlWriteJournalResult.Recorded(((SqlPurchasePriceKeyCommand)adapter)
                     .ApplyAndRecordOwnedPurchaseGroup(conn, tx, intent)), false);
             if (adapter is SqlStageCreationCommand { RequiresRestTagProof: true } stageRest)

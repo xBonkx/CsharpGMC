@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
@@ -16,7 +17,8 @@ public partial class ProcurementPane
     private readonly OrderedWriteGate _scopedBuyOrder = new();
     private sealed record ScopedBuyPending(SqlWritePreparedCommand Command, SqlWriteFeedCursor Cursor,
         Window Owner, int Direction = 0, SqlWriteExecutionResult? Result = null, ScopedBuyHistory? HistorySource = null,
-        bool Inline = false, int InlineVisit = 0, bool JournalRecovery = false);
+        bool Inline = false, int InlineVisit = 0, bool JournalRecovery = false,
+        long SelectionVersion = 0, DataGridCellInfo SelectionAnchor = default);
     private sealed record ScopedBuyHistory(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result,
         SqlWriteFeedCursor Cursor);
     private readonly List<ScopedBuyHistory> _scopedBuyUndo = new();
@@ -206,7 +208,8 @@ public partial class ProcurementPane
         catch (Exception ex) { SetStatus("Запись не отправлена: " + ex.Message); return false; }
 
         var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource,
-            Inline: inline, InlineVisit: _controlExportVisibilityGeneration);
+            Inline: inline, InlineVisit: _controlExportVisibilityGeneration,
+            SelectionVersion: _scopedBuySelectionVersion, SelectionAnchor: BuyGrid.CurrentCell);
         _pendingScopedBuy = pending;
         owner.Closing += ScopedBuyOwnerClosing;
         _scopedBuyAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing);

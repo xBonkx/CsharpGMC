@@ -39,7 +39,42 @@ public sealed class SqlScopedFormulaPostJournalTests
         Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
     }
 
-    private static SqlScopedNumericCell Original(string? nativeFormula)
+    [Theory]
+    [InlineData(0d, "", false, true)]
+    [InlineData(3.0000000000000004d, " ", false, true)]
+    [InlineData(null, "2", false, false)]
+    [InlineData(null, "0", false, false)]
+    [InlineData(null, "", false, false)]
+    [InlineData(3d, "0", false, false)]
+    [InlineData(3d, "", true, false)]
+    public void OnlyDirectRootAreaClearAndItsOwnHistoryRequireJournalProof(
+        double? native, string input, bool component, bool expectedJournalProof)
+    {
+        var session = Guid.NewGuid();
+        var original = Original(null, SqlPositionNumericField.ManualArea, native, component);
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(Guid.NewGuid().ToString("N"),
+            original, Guid.NewGuid(), session, input, requireInEstimate: true);
+        Assert.Equal(expectedJournalProof, command.RequiresOwnedAreaClearJournalProof);
+        var change = Assert.Single(command.Intent.Changes);
+        if (change.Expected.Equals(change.Desired)) return;
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(expectedJournalProof, undo.RequiresOwnedAreaClearJournalProof);
+        Assert.Equal(expectedJournalProof, redo.RequiresOwnedAreaClearJournalProof);
+        Assert.Equal(change, Assert.Single(redo.Intent.Changes));
+        Assert.Equal(SqlWriteValue.From(native), Assert.Single(undo.Intent.Changes).Desired);
+        if (expectedJournalProof)
+        {
+            Assert.Null(change.Desired.Value);
+            Assert.Throws<InvalidOperationException>(() => command.Apply(null!, null!, command.Intent));
+        }
+    }
+
+    private static SqlScopedNumericCell Original(string? nativeFormula,
+        SqlPositionNumericField field = SqlPositionNumericField.Quantity, double? value = 6d, bool component = false)
     {
         // Only construct the SqlDataReader-backed identity synthetically; the
         // real command, canonical formula, receipt, and inverse are used.
@@ -58,7 +93,35 @@ public sealed class SqlScopedFormulaPostJournalTests
         Set(nameof(basis.Unit), SqlWriteValue.From("шт"));
         Set(nameof(basis.CatalogId), SqlWriteValue.From(null));
         Set(nameof(basis.Form), SqlWriteValue.From(null));
-        return new(basis, SqlPositionNumericField.Quantity, SqlWriteValue.From(6d), SqlWriteValue.From(nativeFormula));
+        if (component)
+        {
+            Set(nameof(basis.ParentId), 16L);
+            Set(nameof(basis.ComponentNumeric), true);
+        }
+        return new(basis, field, SqlWriteValue.From(value), SqlWriteValue.From(nativeFormula));
+    }
+
+    [Fact]
+    public void DirectAreaClearMovesTheOnlyPersistedRowProofBehindTheProvisionalJournal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var executor = File.ReadAllText(Path.Combine(db, "SqlWriteExecutor.cs"));
+        Assert.Contains("SqlPurchasePriceKeyCommand { RequiresOwnedAreaClearJournalProof: true })", executor);
+        var writer = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceWriteSql.cs"));
+        var slice = writer.IndexOf("var finalRead = terminalInput", StringComparison.Ordinal);
+        var truncate = writer.IndexOf("sql.Length = finalReadStart;", StringComparison.Ordinal);
+        var readOutput = writer.IndexOf("sql.AppendLine(\"SELECT id,bp FROM @actual;\");", StringComparison.Ordinal);
+        var preimage = writer.IndexOf("!witness.Matches(reader, 1, change.Expected)", StringComparison.Ordinal);
+        var journal = writer.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        var terminal = writer.IndexOf("replay + finalRead", StringComparison.Ordinal);
+        Assert.True(slice >= 0 && truncate > slice && readOutput > truncate &&
+            preimage > readOutput && journal > preimage && terminal > journal);
+        Assert.Contains("ManualAreaReceiptEligibility", writer[..slice]);
+        Assert.Contains("!witness.Matches(reader, 2, afterPrice)", writer[terminal..]);
     }
 
     [Fact]

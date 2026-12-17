@@ -8,45 +8,64 @@ public sealed class SqlWriteSchemaReviewTests
     [Fact]
     public void RestoredCopyJsonNamesRequiredPhysicalRangesWithoutClaimingLockProof()
     {
-        var report = new Report(Healthy(), Columns(), Composite(), Keys(), [], []);
+        ForeignKey[] catalogForeignKeys =
+        [
+            new("positions", "synthetic_position_catalog_fk", "catalog_item_id", "dbo", "catalog_items", "id",
+                1, "SET_NULL", "NO_ACTION", false, false),
+            new("price_history", "synthetic_price_catalog_fk", "item_id", "dbo", "catalog_items", "id",
+                1, "CASCADE", "NO_ACTION", false, false)
+        ];
+        var report = new Report(Healthy(), Columns(), [.. Composite(), .. catalogForeignKeys], Keys(), [], []);
         using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new { Report = report }));
         var reported = json.RootElement.GetProperty("Report");
         Assert.Empty(reported.GetProperty("MovementShape").GetProperty("PositionIdOrderCandidates").EnumerateArray());
         var ranges = reported.GetProperty("PhysicalRanges");
-        Assert.Equal(6, ranges.GetArrayLength());
+        Assert.Equal(8, ranges.GetArrayLength());
         Assert.Equal(
             new[] { "positions.parent_id", "positions.stage_src", "act_lines.position_id", "shipment_lines.position_id",
-                "systems.parent_id", "systems.stage_sys_src" },
+                "systems.parent_id", "systems.stage_sys_src", "positions.catalog_item_id", "price_history.item_id" },
             ranges.EnumerateArray().Select(range => range.GetProperty("Table").GetString() + "." + range.GetProperty("Column").GetString()));
         Assert.All(ranges.EnumerateArray(), range =>
             Assert.Equal("MissingOrUnusable", range.GetProperty("Status").GetString()));
+        // Catalog FK actions are separate evidence and cannot substitute for either child index.
+        Assert.Equal(new[] { "SET_NULL", "CASCADE" }, reported.GetProperty("ForeignKeys").EnumerateArray()
+            .Where(fk => fk.GetProperty("ReferencedTable").GetString() == "catalog_items")
+            .Select(fk => fk.GetProperty("DeleteAction").GetString()));
     }
 
     [Theory]
-    [InlineData(true, "MissingOrUnusable")]
-    [InlineData(false, "MetadataVisibilityUnverified")]
-    public void PhysicalRangeEvidenceRequiresEligibleLeadingKeys(bool metadataVisible, string missingStatus)
+    [InlineData("positions", "parent_id", true, "MissingOrUnusable")]
+    [InlineData("positions", "parent_id", false, "MetadataVisibilityUnverified")]
+    [InlineData("positions", "catalog_item_id", true, "MissingOrUnusable")]
+    [InlineData("positions", "catalog_item_id", false, "MetadataVisibilityUnverified")]
+    [InlineData("price_history", "item_id", true, "MissingOrUnusable")]
+    [InlineData("price_history", "item_id", false, "MetadataVisibilityUnverified")]
+    public void PhysicalRangeEvidenceRequiresEligibleLeadingKeys(string table, string edge,
+        bool metadataVisible, string missingStatus)
     {
-        IndexColumn Index(string name, string column = "parent_id", int ordinal = 1, bool rowstore = true,
+        IndexColumn Index(string name, string? column = null, int ordinal = 1, bool rowstore = true,
             bool disabled = false, bool filtered = false, bool included = false, bool hypothetical = false) =>
-            new("positions", name, column, ordinal, false, false, disabled, filtered, included)
+            new(table, name, column ?? edge, ordinal, false, false, disabled, filtered, included)
                 { DiskBasedRowstore = rowstore, Hypothetical = hypothetical };
 
         IndexColumn[] indexes =
         [
-            Index("candidate_z"), Index("candidate_a"), Index("candidate_a", "stage_src", ordinal: 2),
+            Index("candidate_z"), Index("candidate_a"), Index("candidate_a", "id", ordinal: 2),
             Index("non_rowstore", rowstore: false), Index("disabled", disabled: true),
             Index("filtered", filtered: true), Index("included", included: true),
-            Index("hypothetical", hypothetical: true), Index("non_leading", ordinal: 2)
+            Index("hypothetical", hypothetical: true), Index("non_leading", ordinal: 2),
+            Index("wrong_table") with { Table = "other" },
+            Index("catalog_unique_key", "key") with { Table = "catalog_items", Unique = true }
         ];
         var report = new Report(Healthy() with { MetadataVisible = metadataVisible }, Columns(), Composite(), indexes, [], []);
-        var parent = report.PhysicalRanges[0];
-        Assert.Equal("CandidateLeadingKeys", parent.Status);
-        Assert.Equal(new[] { "candidate_a", "candidate_z" }, parent.CandidateIndexes);
-        Assert.All(report.PhysicalRanges.Skip(1), range =>
+        var ranges = report.PhysicalRanges;
+        var range = Assert.Single(ranges, r => r.Table == table && r.Column == edge);
+        Assert.Equal("CandidateLeadingKeys", range.Status);
+        Assert.Equal(new[] { "candidate_a", "candidate_z" }, range.CandidateIndexes);
+        Assert.All(ranges.Where(r => r != range), other =>
         {
-            Assert.Equal(missingStatus, range.Status);
-            Assert.Empty(range.CandidateIndexes);
+            Assert.Equal(missingStatus, other.Status);
+            Assert.Empty(other.CandidateIndexes);
         });
     }
 

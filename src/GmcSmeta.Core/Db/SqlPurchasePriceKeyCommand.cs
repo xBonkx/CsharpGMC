@@ -31,7 +31,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
         SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsSaleClear = false,
-        bool formulaCreationHistory = false, bool formulaCreationFromEstimateEditor = false)
+        bool formulaCreationHistory = false, bool formulaCreationFromEstimateEditor = false, bool? areaClearJournalHistory = null)
     {
         FixtureNonce = fixtureNonce;
         this.materialsSaleClear = materialsSaleClear;
@@ -40,14 +40,19 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Field = field;
         this.originals = originals;
         Intent = intent;
+        var directOwnedRoot = fixtureNonce is not null &&
+            originals.Length == 1 && originals[0].Identity is { ParentId: null, ComponentNumeric: false } &&
+            intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear;
         // A new or edited formula on a direct owned estimate row and that exact
         // command's inverse/redo use the extra post-journal native proof.
-        RequiresOwnedFormulaCreationJournalProof = fixtureNonce is not null &&
-            originals.Length == 1 && originals[0].Identity is { ParentId: null, ComponentNumeric: false } &&
-            intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear &&
-            SqlPositionNumericPolicy.HasFormula(field) && RequiresInEstimate &&
+        RequiresOwnedFormulaCreationJournalProof = directOwnedRoot && SqlPositionNumericPolicy.HasFormula(field) && RequiresInEstimate &&
             (formulaCreationHistory || formulaCreationFromEstimateEditor && Changes(0).Formula is { } formula &&
                 formula.Desired.Value is string and not "null");
+        // Classify only direct commands by their value transition. The inverse
+        // of a normal area entry can also look like a clear, but is not ours.
+        RequiresOwnedAreaClearJournalProof = directOwnedRoot && field == SqlPositionNumericField.ManualArea &&
+            RequiresInEstimate && (areaClearJournalHistory ??
+                (Changes(0).Price is { Expected.Value: double, Desired.Value: null }));
         // The entire physical JSON column still serializes its short read/patch/write.
         // This is a physical lock, NOT an expected whole-map value in the intent.
         scope = new(originals.SelectMany(o => SqlPlainPositionRead.IdentityScopes(o.Identity))
@@ -548,6 +553,9 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             FixtureNonce is not null ? FixtureKind : markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true));
         if (RequiresOwnedFormulaCreationJournalProof)
             return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsSaleClear, formulaCreationHistory: true);
+        if (Field == SqlPositionNumericField.ManualArea)
+            return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsSaleClear,
+                areaClearJournalHistory: RequiresOwnedAreaClearJournalProof);
         return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsSaleClear);
     }
 
@@ -606,14 +614,15 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog;
 
     internal bool RequiresOwnedFormulaCreationJournalProof { get; }
+    internal bool RequiresOwnedAreaClearJournalProof { get; }
 
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
             ? throw new InvalidOperationException("Exact scoped supplier work scalar requires terminal journal proof.")
             : RequiresOwnedEstimatePriceLikeJournalProof
                 ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
-                : RequiresOwnedFormulaCreationJournalProof
-                    ? throw new InvalidOperationException("Exact scoped formula write requires terminal journal proof.")
+                : RequiresOwnedFormulaCreationJournalProof || RequiresOwnedAreaClearJournalProof
+                    ? throw new InvalidOperationException("Exact scoped formula or manual area write requires terminal journal proof.")
                     : materialsSaleClear || MaterialPlan is not null || IsOwnedMaterialsSaleGroup
                         ? throw new InvalidOperationException("Exact Materials sale price requires terminal journal proof.")
                         : ApplyCore(connection, transaction, intent, record: false);
@@ -628,7 +637,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecordOwnedPurchaseGroup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         if (!RequiresOwnedMaterialsJournalProof && !RequiresOwnedEstimatePriceLikeJournalProof &&
-            !RequiresOwnedFormulaCreationJournalProof)
+            !RequiresOwnedFormulaCreationJournalProof && !RequiresOwnedAreaClearJournalProof)
             throw new InvalidOperationException("Exact owned numeric journal route required.");
         return ApplyCore(connection, transaction, intent, record: true);
     }
@@ -689,6 +698,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
             terminalGroup: markup || RequiresOwnedEstimatePriceLikeJournalProof ||
                 RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record,
-            directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof, materialsSaleClear: materialsSaleClear);
+            directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof,
+            directAreaClearJournalProof: RequiresOwnedAreaClearJournalProof, materialsSaleClear: materialsSaleClear);
     }
 }

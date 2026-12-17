@@ -588,22 +588,27 @@ public sealed class CatalogWindow : Window
 
     private async Task LoadHistoryAsync()
     {
-        _historyRequest.Cancel();
-        _history.ItemsSource = null;
-        if(_closed || _writing || !_catalogRouteCurrent() || Selected is not { } entry) return;
+        var entry = Selected;
+        var pageGeneration = _request;
         var cursor=_catalogCursor;
         var observed=_catalogObservedCursor;
         var page=_catalogPage;
         var floor=observed ?? cursor;
-        if(_catalogNonce is null ? string.IsNullOrWhiteSpace(_revision) : cursor is null) return;
-        var id = entry.Id;
         var revision = _revision;
+        // The request slot handles nested cancellation callbacks. Reserve it
+        // before clearing the history, which can also reenter selection.
         using var request = _historyRequest.Begin();
         var token = request.Token;
-        bool IsCurrent() => !_closed && !_writing && request.IsCurrent &&
-            _catalogRouteCurrent() && revision == _revision && ReferenceEquals(cursor,_catalogCursor) &&
+        bool OwnsHistoryVisit() => !_closed && pageGeneration == _request && request.IsCurrent &&
+            revision == _revision && ReferenceEquals(cursor,_catalogCursor) &&
             ReferenceEquals(observed,_catalogObservedCursor) && ReferenceEquals(Selected,entry) &&
             ReferenceEquals(page,_catalogPage);
+        bool IsCurrent() => OwnsHistoryVisit() && !_writing && _catalogRouteCurrent();
+        if (!OwnsHistoryVisit()) return;
+        _history.ItemsSource = null;
+        if (!IsCurrent() || entry is null ||
+            (_catalogNonce is null ? string.IsNullOrWhiteSpace(revision) : cursor is null)) return;
+        var id = entry.Id;
         try
         {
             if (_catalogNonce is { } nonce)

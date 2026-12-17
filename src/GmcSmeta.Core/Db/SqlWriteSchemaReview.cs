@@ -105,7 +105,9 @@ internal static class SqlWriteSchemaReview
     [
         ("positions", "parent_id"), ("positions", "stage_src"),
         ("act_lines", "position_id"), ("shipment_lines", "position_id"),
-        ("systems", "parent_id"), ("systems", "stage_sys_src")
+        ("systems", "parent_id"), ("systems", "stage_sys_src"),
+        // Catalog use-count and merge/history predicates need separate incoming access paths.
+        ("positions", "catalog_item_id"), ("price_history", "item_id")
     ];
 
     // Read-only preflight for accidental old-client bypasses. SQL DML guards

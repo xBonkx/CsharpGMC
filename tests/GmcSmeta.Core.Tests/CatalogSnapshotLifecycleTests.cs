@@ -151,7 +151,7 @@ public sealed class CatalogSnapshotLifecycleTests
         var publish=ownedHistory.IndexOf("_history.ItemsSource=result.Rows;",StringComparison.Ordinal);
         Assert.True(guard>=0 && guard<pageProof && pageProof<floorProof && floorProof<advance && advance<publish);
         Assert.DoesNotContain("_catalogCursor=",ownedHistory);
-        Assert.Contains("_catalogRouteCurrent() && revision",catalog);
+        Assert.Contains("bool IsCurrent() => OwnsHistoryVisit() && !_writing && _catalogRouteCurrent();",ownedHistory);
         var exact=SqlServerWorkspaceNavigation.CatalogPageSql([],true,exactItem:true);
         Assert.Contains("AND c.id=@catalog_id",exact);
         Assert.DoesNotContain("@catalog_id",SqlServerWorkspaceNavigation.CatalogPageSql([],true));
@@ -180,6 +180,36 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("_items.ItemsSource = null;\n        if (!SamePage()) return;\n        using var request", route.Replace("\r\n", "\n"));
         Assert.Contains("_items.ItemsSource = rows.Take(200).ToArray();\n            if (!IsCurrent()) return;\n            _prev.IsEnabled", route.Replace("\r\n", "\n"));
         Assert.Contains("_next.IsEnabled = rows.Count > 200;\n            if (!IsCurrent()) return;\n            _count.Text", route.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void HistoryReconnectClaimsTheExactVisitBeforeClearingRows()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/WorkspaceQueryWindows.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var route = source[source.IndexOf("private async Task LoadHistoryAsync()", StringComparison.Ordinal)..
+            source.IndexOf("private async Task RenameAsync()", StringComparison.Ordinal)].ReplaceLineEndings("\n");
+        var begin = route.IndexOf("using var request = _historyRequest.Begin();", StringComparison.Ordinal);
+        var clear = route.IndexOf("_history.ItemsSource = null;", StringComparison.Ordinal);
+        Assert.True(begin >= 0 && clear > begin, "The existing request slot must own the first WPF binding.");
+        Assert.DoesNotContain("_historyRequest.Cancel();", route);
+        Assert.Contains("var entry = Selected;", route[..begin]);
+        Assert.Contains("var pageGeneration = _request;", route[..begin]);
+        Assert.Contains("var floor=observed ?? cursor;", route[..begin]);
+        Assert.Contains("pageGeneration == _request && request.IsCurrent", route[begin..clear]);
+        Assert.Contains("ReferenceEquals(Selected,entry)", route[begin..clear]);
+        Assert.Contains("ReferenceEquals(page,_catalogPage)", route[begin..clear]);
+        var ownership = route.IndexOf("bool OwnsHistoryVisit()", begin, StringComparison.Ordinal);
+        var readAdmission = route.IndexOf("bool IsCurrent()", begin, StringComparison.Ordinal);
+        Assert.True(ownership > begin && readAdmission > ownership && readAdmission < clear);
+        Assert.DoesNotContain("_writing", route[ownership..readAdmission]);
+        Assert.DoesNotContain("_catalogRouteCurrent()", route[ownership..readAdmission]);
+        Assert.Contains("bool IsCurrent() => OwnsHistoryVisit() && !_writing && _catalogRouteCurrent();", route[readAdmission..clear]);
+        Assert.Contains("if (!OwnsHistoryVisit()) return;\n        _history.ItemsSource = null;\n        if (!IsCurrent() || entry is null", route);
     }
 
     [Fact]

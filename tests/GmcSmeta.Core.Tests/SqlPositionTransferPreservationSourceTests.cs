@@ -135,7 +135,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
         var write = source[capture..audit];
         Assert.True(update >= 0 && capture > update && audit > capture);
         Assert.Contains("CONVERT(varbinary(max),DELETED.formulas)", write);
-        Assert.Contains("INTO #scoped_transfer_preserved(id,source_row,catalog_id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost)", write);
+        Assert.Contains("INTO #scoped_transfer_preserved(id,source_row,catalog_id,formula_bytes,qty,price,purchase_price,work_price,work_sell,work_cost,area_manual_bytes)", write);
         Assert.Contains("v.old_system<>v.next_system OR v.old_order<>v.next_order", write);
         Assert.Contains("p.system_id=v.old_system AND p.[order]=v.old_order", write);
         Assert.Contains("IF @@ROWCOUNT<>@affected", write);
@@ -176,12 +176,35 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("CASE WHEN original.track_formula=1 THEN CONVERT(varbinary(max),p.formulas) END", readback);
         const string operands = "qty,price,purchase_price,work_price,work_sell,work_cost";
         var fields = operands.Split(',');
-        Assert.Contains("INSERT #scoped_transfer_peer(id,track_formula,formula_bytes," + operands + ")", snapshot);
+        Assert.Contains("INSERT #scoped_transfer_peer(id,track_formula,formula_bytes," + operands + ",area_manual_bytes)", snapshot);
         Assert.Contains(string.Join(",", fields.Select(x => $"p.{x}")), snapshot);
         var compare = readback.IndexOf("EXCEPT", StringComparison.Ordinal);
         Assert.True(compare > 0);
         Assert.Contains(string.Join(",", fields.Select(x => $"original.{x}")), readback[..compare]);
         Assert.Contains(string.Join(",", fields.Select(x => $"p.{x}")), readback[compare..]);
+    }
+
+    [Fact]
+    public void TransferProvesNativeManualAreaOfChangedRowsAndTouchedSectionPeers()
+    {
+        var source = DbSource("SqlPositionTransferCommand.cs");
+        var peerCapture = source.IndexOf("INSERT #scoped_transfer_peer", StringComparison.Ordinal);
+        var update = source.IndexOf("UPDATE p SET system_id=", StringComparison.Ordinal);
+        var audit = source.IndexOf("INSERT dbo.change_log", StringComparison.Ordinal);
+        var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var movedRead = source.IndexOf("FROM #scoped_transfer_preserved original", StringComparison.Ordinal);
+        var peerRead = source.IndexOf("FROM #scoped_transfer_peer original", StringComparison.Ordinal);
+        Assert.True(peerCapture >= 0 && update > peerCapture && audit > update && journal > audit &&
+            movedRead > journal && peerRead > movedRead);
+        Assert.Equal(2, source.Split("area_manual_bytes varbinary(8) NULL", StringSplitOptions.None).Length - 1);
+        Assert.Contains("CASE WHEN touched.system_id IS NOT NULL THEN CONVERT(varbinary(8),p.area_manual) END", source[peerCapture..update]);
+        Assert.Contains("CONVERT(varbinary(8),DELETED.area_manual)", source[update..audit]);
+        Assert.Contains("original.work_cost,original.area_manual_bytes", source[movedRead..peerRead]);
+        Assert.Contains("p.work_cost,CONVERT(varbinary(8),p.area_manual)", source[movedRead..peerRead]);
+        Assert.Contains("original.work_cost,original.area_manual_bytes", source[peerRead..]);
+        Assert.Contains("CASE WHEN original.track_formula=1 THEN CONVERT(varbinary(8),p.area_manual) END", source[peerRead..]);
+        Assert.Contains("Use the existing same-system order command.", source[..peerCapture]);
+        Assert.DoesNotContain("SET area_manual", source);
     }
 
     [Fact]

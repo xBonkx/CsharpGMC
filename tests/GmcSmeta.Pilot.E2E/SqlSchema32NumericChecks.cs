@@ -108,7 +108,7 @@ internal static class SqlSchema32NumericChecks
             {
                 _=adapter is SqlPurchasePriceKeyCommand purchase &&
                     (purchase.RequiresOwnedEstimatePriceLikeJournalProof || purchase.RequiresOwnedFormulaCreationJournalProof ||
-                        purchase.RequiresOwnedMaterialsJournalProof)
+                        purchase.RequiresOwnedMaterialsJournalProof || purchase.RequiresOwnedAreaClearJournalProof)
                     ? purchase.ApplyAndRecordOwnedPurchaseGroup(faultConn,fault,intent)
                     : adapter.Apply(faultConn,fault,intent);
             }
@@ -1163,22 +1163,49 @@ internal static class SqlSchema32NumericChecks
         var areaCommand = Make(areaOriginal, "2*1,5");
         var areaAck = Applied(areaCommand);
         Value(id, SqlPositionNumericField.ManualArea, 3d);
+        void RejectAreaJournal(SqlPurchasePriceKeyCommand action, string setClause, string error = "Physical numeric evidence mismatch.")
+        {
+            Check(action.RequiresOwnedAreaClearJournalProof, "Area clear history missed the post-journal native proof.");
+            RejectPostTrigger(action.Intent,action,FormattableString.Invariant($"""
+                CREATE TRIGGER dbo.s1_fixture_area_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    UPDATE dbo.positions SET {setClause} WHERE id={id}
+                        AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{action.Intent.OperationId:D}');
+                END;
+                """),ex=>ex is InvalidDataException && ex.Message==error,formulaJournalFault:true);
+        }
         var clearArea = Make(Read(id, SqlPositionNumericField.ManualArea), "");
+        RejectAreaJournal(clearArea,"area_manual=0");
+        RejectAreaJournal(clearArea,"""extra_json=N'{"m2":true}'""","Manual area row became a summary.");
+        Value(id, SqlPositionNumericField.ManualArea, 3d);
         var clearAreaAck = Applied(clearArea);
-        Check(Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,
-            "Manual area clear must retain SQL NULL.");
+        Check(!clearAreaAck.AlreadyRecorded && Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,
+            "Manual area clear must retain SQL NULL and roll back failed journal receipts.");
         // A manual zero is not automatic area (SQL NULL). Both transitions
         // must be exact and inverse must restore the previous nullable value.
         var zeroArea = Make(Read(id, SqlPositionNumericField.ManualArea), "0");
         var zeroAreaAck = Applied(zeroArea);
         Value(id, SqlPositionNumericField.ManualArea, 0d);
-        Applied(zeroArea.CreateInverse(session,zeroAreaAck,Guid.NewGuid()));
+        var staleClearUndo = Execute(clearArea.CreateInverse(session,clearAreaAck,Guid.NewGuid()));
+        Check(staleClearUndo.State==SqlWriteExecutionState.Rejected &&
+            staleClearUndo.Conflict is { Target.Field: "area_manual", Expected.Value: null, Current.Value: 0d },
+            "Manual area Undo missed the exact NULL-to-zero conflict.");
+        var zeroAreaUndo = zeroArea.CreateInverse(session,zeroAreaAck,Guid.NewGuid());
+        Check(!zeroAreaUndo.RequiresOwnedAreaClearJournalProof,"Undo of ordinary area input joined the clear-history path.");
+        Applied(zeroAreaUndo);
         Check(Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,
             "Undo of manual zero must restore automatic area (SQL NULL).");
         var areaUndo = clearArea.CreateInverse(session,clearAreaAck,Guid.NewGuid());
+        RejectAreaJournal(areaUndo,"area_manual=NULL");
+        Check(Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,"Failed Area Undo did not roll back.");
         var areaUndoAck = Applied(areaUndo);
+        Check(!areaUndoAck.AlreadyRecorded,"Failed Area Undo retained its journal receipt.");
         Value(id, SqlPositionNumericField.ManualArea, 3d);
-        Applied(areaUndo.CreateInverse(session,areaUndoAck,Guid.NewGuid()));
+        var areaRedo = areaUndo.CreateInverse(session,areaUndoAck,Guid.NewGuid());
+        RejectAreaJournal(areaRedo,"area_manual=0");
+        Value(id, SqlPositionNumericField.ManualArea, 3d);
+        Check(!Applied(areaRedo).AlreadyRecorded,"Failed Area Redo retained its journal receipt.");
         Check(Read(id, SqlPositionNumericField.ManualArea).Price.Value is null,"Manual area redo failed.");
         Applied(Make(Read(id,SqlPositionNumericField.ManualArea),"3"));
         var staleArea = Make(Read(id,SqlPositionNumericField.ManualArea),"4");
