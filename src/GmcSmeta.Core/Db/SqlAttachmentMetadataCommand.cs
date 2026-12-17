@@ -161,13 +161,15 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
         if (!actualBefore.SequenceEqual(before))
             throw new SqlWriteDependencyException("Выбранные вложения или основной PDF изменились.");
         if (delete)
+        {
             SqlServerAttachments.ApplyDelete(conn, tx, contractId, selected);
+            RequireExactAfter(conn, tx);
+        }
         else
             SqlServerAttachments.ApplyRole(conn, tx, contractId, selected[0], signed, primary);
-        var actualAfter = SqlServerAttachments.ReadMutationEntries(conn, tx, contractId, affected, includePrimary);
-        if (!actualAfter.SequenceEqual(after))
-            throw new InvalidDataException("SQL не подтвердил точные изменения вложений.");
-        return new(intent, [new(intent.Changes.Single().Target, Proof(actualBefore), Proof(actualAfter))]);
+        // Role receipt is provisional until the executor checks the native
+        // selected rows and any primary peers after recording the journal.
+        return new(intent, [new(intent.Changes.Single().Target, Proof(actualBefore), Proof(after))]);
     }
 
     internal void RequireActiveOwnerAfterWrite(SqlConnection conn, SqlTransaction tx)
@@ -175,5 +177,14 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
         var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId, ownedMutation: true);
         if (finalContext.Archived || finalContext.ObjectId != objectId)
             throw new SqlWriteDependencyException("Владелец вложений изменился после записи.");
+        if (delete) return;
+        RequireExactAfter(conn, tx);
+    }
+
+    private void RequireExactAfter(SqlConnection conn, SqlTransaction tx)
+    {
+        var actualAfter = SqlServerAttachments.ReadMutationEntries(conn, tx, contractId, affected, includePrimary);
+        if (!actualAfter.SequenceEqual(after))
+            throw new InvalidDataException("SQL не подтвердил точные изменения вложений.");
     }
 }

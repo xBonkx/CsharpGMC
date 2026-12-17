@@ -229,7 +229,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         try
         {
             displayGroup!.RequireCurrent(conn, tx);
-            var cells = ReadCurrentSummarySupplierWork(conn, tx, token)
+            var cells = ReadCurrentSummarySupplierWork(conn, tx, token, readback: true)
                 .ToDictionary(row => (row.PositionId, SqlPositionNumericPolicy.Column(row.Field)), SqlScopedNumericCell.From);
             return MatchesOwnedReadback(receipt, cells);
         }
@@ -240,10 +240,11 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     }
 
     private IReadOnlyList<SqlPurchasePriceOriginal> ReadCurrentSummarySupplierWork(
-        SqlConnection conn, SqlTransaction tx, CancellationToken token = default) =>
+        SqlConnection conn, SqlTransaction tx, CancellationToken token = default, bool readback = false) =>
         SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
             originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(),
-            token, new SqlFeedProjectionBudget(), Field);
+            token, new SqlFeedProjectionBudget(), readback && markup ? null : Field,
+            includeMarkupCost: markup && !readback);
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialPlanMarkup(string nonce,
         SqlScopedNumericCell sale, SqlScopedNumericCell plan, Guid operation, Guid session, decimal percent)
@@ -457,8 +458,6 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (originals.Any(o => o.Identity.ComponentNumeric) &&
             (fixtureNonce is null || displayGroup is not null && field != SqlPositionNumericField.PurchasePrice))
             throw new SqlWriteDependencyException("Component numeric writes require owned material scope.");
-        if (markupPercent is not null && displayGroup?.IsOwnedSummarySupplierWorkCost == true)
-            throw new SqlWriteDependencyException("Supplier group markup requires separate native cost proof.");
         requireInEstimate |= originals.Any(o => o.Identity.ComponentNumeric);
         var column = SqlPositionNumericPolicy.Column(field);
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);

@@ -107,9 +107,30 @@ public sealed class HistoryReadLifecycleTests
         Assert.True(assignment >= 0 && rows > assignment);
         var context = source[source.IndexOf("private bool CheckHistoryContext()", StringComparison.Ordinal)..
             source.IndexOf("private void SearchBox_TextChanged", StringComparison.Ordinal)];
-        Assert.Contains("!accepted.IsCompletedContinuationOf(_scopedCursor?.Invoke())", context);
+        Assert.Contains("accepted.IsCompletedContinuationOf(live)", context);
+        var outdated = context[context.IndexOf("private bool RejectStaleGlobalHistory", StringComparison.Ordinal)..
+            context.IndexOf("private bool RevokeHistoryContext", StringComparison.Ordinal)];
+        Assert.Contains("live?.IsCompletedContinuationOf(accepted) != true", outdated);
+        Assert.Contains("return RevokeHistoryContext();", outdated);
+        Assert.Contains("ClearHistoryRows();", outdated);
+        Assert.DoesNotContain("_globalHistoryCursor = null;", outdated);
         Assert.Contains("_globalHistoryCursor = null;", context);
-        Assert.Contains("Activated += (_, _) => { if (_historyLoaded) CheckHistoryContext(); };", source);
+        Assert.Contains("if (_historyLoaded && !CheckHistoryContext() && !_contextRevoked", source);
+        Assert.Contains("await refresh();", source);
+        Assert.Contains("_refreshOwnedGlobalHistory = nonce is not null && contractId is null", source);
+        Assert.Contains("displayed = SqlFeedSnapshot.RequireRecoveryBasis(live, _globalHistoryCursor);", source);
+        var readStart = source.IndexOf("private async Task LoadHistoryAsync", StringComparison.Ordinal);
+        var worker = source.IndexOf("var snapshot = await Task.Run", readStart, StringComparison.Ordinal);
+        Assert.True(worker > readStart);
+        var preflight = source[readStart..worker];
+        Assert.Contains("_loadCancellation is not null", preflight);
+        Assert.Contains("if (!RequestCurrent() || !CheckHistoryOwner()) return;", preflight);
+        Assert.Contains("ClearHistoryRows();", preflight);
+        var catchStart = source.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+        var finallyStart = source.IndexOf("finally", catchStart, StringComparison.Ordinal);
+        Assert.Contains("ClearHistoryRows();", source[catchStart..finallyStart]);
+        Assert.DoesNotContain("_globalHistoryCursor = null;", source[catchStart..finallyStart]);
+        Assert.Contains("e.Key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None && _refreshOwnedGlobalHistory is { } refresh", source);
         Assert.Contains("ReferenceEquals(rows, _all) && CheckHistoryContext()", source);
     }
 
@@ -128,7 +149,7 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("SqlServerHistory.ReadOwnedSchema32OnWorker(connectionString, nonce, contractId, expectedObjectId, displayed, token: token)", source);
         Assert.Contains("if (_scopedContextCurrent?.Invoke() == false) return RevokeHistoryContext();", source);
         Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", source);
-        Assert.Contains("!snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())", source);
+        Assert.Contains("!snapshot.Cursor.IsCompletedContinuationOf(liveFloor)", source);
         Assert.Contains("Rows: rows, Cursor: cursor", source);
         var app = Path.Combine(root.FullName, "src", "GmcSmeta.App");
         var shell = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
@@ -150,7 +171,7 @@ public sealed class HistoryReadLifecycleTests
         Assert.Contains("words.Length == 0 ? rows", source);
         Assert.Contains("public string SearchLine { get; }", source);
         var filter = source[source.IndexOf("private void ApplyFilter()", StringComparison.Ordinal)..
-            source.IndexOf("private void HistoryWindow_PreviewKeyDown", StringComparison.Ordinal)];
+            source.IndexOf("private async void HistoryWindow_PreviewKeyDown", StringComparison.Ordinal)];
         Assert.Contains("generation == _filterGeneration", filter);
         Assert.Contains("ReferenceEquals(rows, _all) && CheckHistoryContext()", filter);
         Assert.Contains("HistoryGrid.ItemsSource = shown;\n        if (!Current()) return;", filter.Replace("\r\n", "\n"));

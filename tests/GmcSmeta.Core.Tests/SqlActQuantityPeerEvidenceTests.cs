@@ -16,6 +16,11 @@ public sealed class SqlActQuantityPeerEvidenceTests
         Assert.NotNull(root);
         var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
         var apply=source[source.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal)..];
+        Assert.Contains("PeerEvidenceRowBudget(ids.Length,fullFormulaScope,fixedFormulaTargets:fixedFormulaTargets)",source);
+        Assert.Contains("PeerEvidenceRowBudget(rows,fullFormulaScope,fixedFormulaTargets)",source);
+        var retained=source.IndexOf("otherLines.Add(ReadOtherLine(reader,contractId,formulaBudget))",StringComparison.Ordinal);
+        var countGuard=source.IndexOf("if(otherLines.Count>=peerRowBudget)",StringComparison.Ordinal);
+        Assert.True(countGuard>=0 && countGuard<retained);
         Assert.Contains("if(rows.Count==ids.Length",source);
         var read=apply.IndexOf("var current=Read(conn,tx,",StringComparison.Ordinal);
         Assert.True(read>=0 && read<apply.IndexOf("SqlActChargeCommand.ApplySelected(conn,tx,",StringComparison.Ordinal));
@@ -173,6 +178,53 @@ public sealed class SqlActQuantityPeerEvidenceTests
         var mandatory=(full?6L:5L)*rows+historical+(full?1:0)+1;
         Assert.True(mandatory+3L*budget<=SqlWriteBinaryCodec.MaxItems);
         Assert.True(mandatory+3L*(budget+1)>SqlWriteBinaryCodec.MaxItems);
+    }
+
+    [Theory]
+    [InlineData("sum",false)]
+    [InlineData("pos",false)]
+    [InlineData("sum",true)]
+    public void FullFormulaGraphReservesExactFixedTargetsBeforePlanning(string mode,bool signedPeer)
+    {
+        const long act=10,position=31;
+        var date=new DateTime(2026,1,1);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v","MAIN","","1",
+            date,date,date,mode,"main",null,"",null,false)
+            {LinkedInitialNet=signedPeer ? """{"Year":2026,"StartNet":125.51,"YearNet":50.10}""" : null};
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var header=(SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(flags).Single().Invoke(
+            [scope,act,SqlActChargeField.Pnr,SqlWriteValue.From(0d),false,Array.Empty<SqlWriteValue>(),null,null]);
+        if(signedPeer)
+            typeof(SqlActChargeOriginal).GetProperty("OrdinaryInitialSignedPeer",flags)!.SetValue(header,"exact peer digest");
+        SqlActQuantityCommand.Row[] rows=
+        [
+            new(act,position,3,SqlWriteValue.From(4d),SqlWriteValue.From(10d),
+                SqlWriteValue.From(15d),SqlWriteValue.From(12d),"",14d,11d),
+            new(act,position+1,3,SqlWriteValue.From(8d),SqlWriteValue.From(20d),
+                SqlWriteValue.From(16d),SqlWriteValue.From(13d),"@31*2")
+        ];
+        var session=Guid.NewGuid();
+        var nonce=Guid.NewGuid().ToString("N");
+        SqlActQuantityCommand Build(int peerCount)
+        {
+            var peers=Enumerable.Range(0,peerCount).Select(i=>new SqlActQuantityCommand.OtherLine(
+                1000L+i,1000L+i,position,SqlWriteValue.From(0.000002d))).ToArray();
+            var graph=new SqlActQuantityCommand.Original(header,rows,peers,true,
+                mode=="pos"?SqlWriteValue.From(148d):null);
+            return SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,graph,Guid.NewGuid(),session,
+                [new(position,5m,"",false)],Guid.NewGuid());
+        }
+        // Capture the exact existing intent shape, including distinct header
+        // targets and historical rates; +1 is the nonempty peer digest.
+        var fixedTargets=Build(0).Intent.Expectations.Count+1;
+        var atLimit=(SqlWriteBinaryCodec.MaxItems-fixedTargets)/3;
+        var overflow=Assert.Throws<SqlWriteDependencyException>(()=>Build(atLimit+1));
+        Assert.Contains("exact receipt target budget",overflow.Message);
+        var allowed=Build(atLimit);
+        Assert.Equal(fixedTargets+3*atLimit,allowed.Intent.Expectations.Count);
+        Assert.Contains(allowed.Intent.Changes,c=>c.Target==rows[1].Target && c.Desired.Equals(SqlWriteValue.From(10d)));
+        Assert.Contains(allowed.Intent.Changes,c=>c.Target==rows[1].FormulaTarget && c.Desired.Equals(SqlWriteValue.From("@31*2")));
+        Assert.Contains(allowed.Intent.Changes,c=>c.Target==rows[0].HistoricalWorkTarget && c.Desired.Equals(SqlWriteValue.From(11d)));
     }
 
     [Theory]

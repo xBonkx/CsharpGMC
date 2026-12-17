@@ -244,7 +244,63 @@ internal static class SqlSchema32FileChecks
         var b=before.Entries.Single(x=>x.Name=="b.pdf");
         var stale=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,a.Id,false,false,Guid.NewGuid(),session);
         var promote=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,b.Id,true,true,Guid.NewGuid(),peer);
+        var unmarkFault=SqlAttachmentMetadataCommand.CreateRole(cs,nonce,before,a.Id,false,false,Guid.NewGuid(),session);
+        foreach (var (faultedRole, assignment) in new[] { (promote, "is_primary=1"), (unmarkFault, "role=N' '") })
+        {
+            using var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce);
+            using var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            var refused=false;
+            try
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                var prepared=SqlWriteExecutor.Prepare(faultedRole.Intent,faultedRole);
+                var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,faultedRole.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"Attachment role fault requires a fresh intent.");
+                faultedRole.Validate(conn,tx,faultedRole.Intent);
+                var provisional=faultedRole.Apply(conn,tx,faultedRole.Intent);
+                // The normal guard already admitted the business DML. Disarm
+                // only the fault target in this rollback-only transaction;
+                // otherwise the guard (51005) masks the terminal comparison.
+                using var disarm=new SqlCommand("""
+                    DECLARE @id int=OBJECT_ID(N'dbo.attachments',N'U');
+                    IF @id IS NULL THROW 51007,'Missing attachment fault target',1;
+                    DECLARE @ddl nvarchar(max)=N'DISABLE TRIGGER dbo.'+
+                      QUOTENAME(N'gmc_v2_guard_'+CONVERT(nvarchar(16),@id))+N' ON dbo.attachments';
+                    EXEC sys.sp_executesql @ddl;
+                    """,conn,tx);
+                disarm.ExecuteNonQuery();
+                // Re-enable the previous primary after promotion, or replace
+                // the cleared role with a single native space.
+                using var trigger=new SqlCommand(FormattableString.Invariant($"""
+                    CREATE TRIGGER dbo.pilot_r5604_attachment_role_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE dbo.attachments SET {assignment} WHERE id={a.Id}
+                            AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{faultedRole.Intent.OperationId:D}');
+                    END;
+                    """),conn,tx);
+                trigger.ExecuteNonQuery();
+                SqlWriteReceiptStore.Record(conn,tx,faultedRole.Intent,provisional);
+                try { faultedRole.RequireActiveOwnerAfterWrite(conn,tx); }
+                catch (InvalidDataException ex) when (ex.Message=="SQL не подтвердил точные изменения вложений.")
+                {
+                    refused=SqlWriteReceiptStore.Lookup(conn,tx,faultedRole.Intent).State==SqlWriteJournalState.Recorded;
+                }
+            }
+            finally
+            {
+                tx.Rollback();
+                SqlWriteProtocolAdmission.Clear(conn);
+            }
+            Check(refused && Attach(fixture.FirstContract).Entries.SequenceEqual(before.Entries),
+                "Attachment role terminal fault accepted or rollback changed attachments.");
+        }
         var promotionAck=Applied(promote.Intent,promote);
+        Check(!promotionAck.AlreadyRecorded,"Faulted attachment role left a durable receipt.");
+        Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,unmarkFault.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+            "Faulted attachment unmark left a durable receipt.");
+        Pass("s1_schema32_attachment_role_post_journal_primary_and_native_unmark_drift_rejects");
         Check(!register.MatchesReadback(RegistrationReadback(attachmentAck),attachmentAck),
             "Later primary change was mistaken for original registration state.");
         Check(Execute(stale.Intent,stale).State==SqlWriteExecutionState.Rejected,"Stale attachment unmark accepted.");

@@ -96,22 +96,29 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     // Each ordinary row has four separate position originals plus its
     // quantity (and formula in a complete graph). Historical prices add
     // their own logical targets. A nonempty peer set also has one digest.
-    // Header/extra dependencies and byte size remain checked by the intent.
-    internal static int PeerEvidenceRowBudget(int ordinaryRows,bool fullFormulaScope,int historicalTargets=0)
+    // Charge known fixed witnesses for formula graphs before retaining peers.
+    // Dependent extra changes and byte size remain checked by the intent.
+    internal static int PeerEvidenceRowBudget(int ordinaryRows,bool fullFormulaScope,int historicalTargets=0,
+        int fixedFormulaTargets=0)
     {
-        if(ordinaryRows<0 || historicalTargets<0 || historicalTargets>2L*ordinaryRows)
+        if(ordinaryRows<0 || historicalTargets<0 || historicalTargets>2L*ordinaryRows || fixedFormulaTargets<0)
             throw new ArgumentOutOfRangeException(nameof(ordinaryRows));
-        var mandatory=(fullFormulaScope?6L:5L)*ordinaryRows+historicalTargets+(fullFormulaScope?1:0);
+        var mandatory=(fullFormulaScope?6L:5L)*ordinaryRows+historicalTargets+(fullFormulaScope?1:0)+fixedFormulaTargets;
         return (int)(Math.Max(0L,SqlWriteBinaryCodec.MaxItems-mandatory-1)/3);
     }
 
-    private static int PeerEvidenceRowBudget(IReadOnlyCollection<Row> rows,bool fullFormulaScope) =>
+    private static int FixedFormulaTargets(SqlActChargeOriginal header,bool fullFormulaScope) =>
+        fullFormulaScope ? HeaderDependencies(header).Select(e=>e.Target).Distinct().Count()+
+            (header.Identity.SmrMode=="pos"?1:0) : 0;
+
+    private static int PeerEvidenceRowBudget(IReadOnlyCollection<Row> rows,bool fullFormulaScope,int fixedFormulaTargets) =>
         PeerEvidenceRowBudget(rows.Count,fullFormulaScope,
-            rows.Sum(row=>(row.HistoricalPrice.HasValue?1:0)+(row.HistoricalWorkPrice.HasValue?1:0)));
+            rows.Sum(row=>(row.HistoricalPrice.HasValue?1:0)+(row.HistoricalWorkPrice.HasValue?1:0)),fixedFormulaTargets);
 
     private static void RequirePeerEvidenceBudget(Original original)
     {
-        if(original.OtherLines.Length>PeerEvidenceRowBudget(original.Rows,original.FullFormulaScope))
+        if(original.OtherLines.Length>PeerEvidenceRowBudget(original.Rows,original.FullFormulaScope,
+            FixedFormulaTargets(original.Header,original.FullFormulaScope)))
             throw new SqlWriteDependencyException("Complete KS quantity exceeds the exact receipt target budget.");
     }
     internal const int MaxFormulaCharacters=1024;
@@ -691,7 +698,8 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         IReadOnlyCollection<long>? extraTargets=null,bool captureRestMoney=false)
     {
         ids=Selection(ids,fullFormulaScope);
-        var peerRowBudget=PeerEvidenceRowBudget(ids.Length,fullFormulaScope);
+        var fixedFormulaTargets=FixedFormulaTargets(header,fullFormulaScope);
+        var peerRowBudget=PeerEvidenceRowBudget(ids.Length,fullFormulaScope,fixedFormulaTargets:fixedFormulaTargets);
         var contractId=header.Identity.ContractId;
         var actId=header.ActId;
         var positional=header.Identity.SmrMode=="pos";
@@ -820,7 +828,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Exact existing line selection unavailable.");
         // Refine the coarse SQL TOP once the exact historical price targets
         // are known. Encountering the first excess row rejects the full graph.
-        peerRowBudget=PeerEvidenceRowBudget(rows,fullFormulaScope);
+        peerRowBudget=PeerEvidenceRowBudget(rows,fullFormulaScope,fixedFormulaTargets);
         var otherLines=new List<OtherLine>();
         while(reader.Read())
         {
@@ -952,9 +960,17 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         return SqlWriteValue.From(amount);
     }
 
+    private static IEnumerable<SqlWriteExpectation> HeaderDependencies(SqlActChargeOriginal header)
+    {
+        foreach(var dependency in header.Dependencies(bindGrossAdjustment:true)) yield return dependency;
+        if(header.OrdinaryInitialSignedPeer is string signedPeer)
+            yield return new(new(SqlWriteEntity.Act,header.ActId,"ordinary_initial_signed_peer"),
+                SqlWriteValue.From(signedPeer));
+    }
+
     private static IEnumerable<SqlWriteExpectation> Dependencies(Original original)
     {
-        foreach(var dependency in original.Header.Dependencies(bindGrossAdjustment:true)) yield return dependency;
+        foreach(var dependency in HeaderDependencies(original.Header)) yield return dependency;
         if(original.FullFormulaScope)
             yield return new(new(SqlWriteEntity.Act,original.Header.ActId,"quantity_fixed_extras"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(original.FixedExtras)));
@@ -970,9 +986,6 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         }
         // One fingerprint target, no extra SQL lock per historical field.
         // Existing position Aggregate and exact peer reread remain authoritative.
-        if(original.Header.OrdinaryInitialSignedPeer is string signedPeer)
-            yield return new(new(SqlWriteEntity.Act,original.Header.ActId,"ordinary_initial_signed_peer"),
-                SqlWriteValue.From(signedPeer));
         if(original.OtherLines.Length!=0)
             yield return new(new(SqlWriteEntity.Act,original.Header.ActId,"quantity_peer_native_fields"),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(original.OtherLines.Select(l=>new

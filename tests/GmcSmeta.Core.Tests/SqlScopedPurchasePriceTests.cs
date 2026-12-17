@@ -189,6 +189,72 @@ public sealed class SqlScopedPurchasePriceTests
     }
 
     [Fact]
+    public void FilteredSupplierMarkupKeepsExactOwnCostAndOnlySelectedSellInHistory()
+    {
+        var epoch = Guid.NewGuid();
+        SqlNoteWriteBaseline Identity(long position)
+        {
+            var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
+                .GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+            void Set(string property, object value) => typeof(SqlNoteWriteBaseline)
+                .GetField($"<{property}>k__BackingField", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic)!.SetValue(identity, value);
+            Set(nameof(identity.Schema32Fixture), true);
+            Set(nameof(identity.ProtocolEpoch), epoch);
+            Set(nameof(identity.ContractId), 12L);
+            Set(nameof(identity.ObjectId), 13L);
+            Set(nameof(identity.SystemId), 14L);
+            Set(nameof(identity.PositionId), position);
+            Set(nameof(identity.Field), "note");
+            Set(nameof(identity.Name), SqlWriteValue.From("Фланец"));
+            Set(nameof(identity.Unit), SqlWriteValue.From("шт"));
+            Set(nameof(identity.CatalogId), SqlWriteValue.From(null));
+            Set(nameof(identity.Form), SqlWriteValue.From(null));
+            return identity;
+        }
+        SqlScopedNumericCell Cell(SqlNoteWriteBaseline identity, SqlPositionNumericField field, double? value) =>
+            new(identity, field, SqlWriteValue.From(value), SqlWriteValue.From(null));
+
+        var first = Identity(15);
+        var second = Identity(16);
+        var sell = Cell(first, SqlPositionNumericField.WorkSell, 90d);
+        var cost = Cell(first, SqlPositionNumericField.WorkCost, Math.BitIncrement(100d));
+        var skippedSell = Cell(second, SqlPositionNumericField.WorkSell, null);
+        var skippedCost = Cell(second, SqlPositionNumericField.WorkCost, null);
+        var membership = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([sell, skippedSell], "Поставщик",
+            new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>
+            { [15] = new(101, 200, "buy"), [16] = new(102, 200, "buy"), [17] = new(103, 200, "buy") });
+        var owner = Guid.NewGuid();
+        var write = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(Guid.NewGuid().ToString("N"),
+            [(sell, cost), (skippedSell, skippedCost)], Guid.NewGuid(), owner, 20m, Guid.NewGuid(), membership);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand command) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(change =>
+                new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
+        var confirmed = Confirm(write);
+        var inverse = write.CreateInverse(owner, confirmed, Guid.NewGuid());
+        var redo = inverse.CreateInverse(owner, Confirm(inverse), Guid.NewGuid());
+        Assert.Equal(120d, write.Intent.Changes.Single(c => c.Target.Id == 15).Desired.Value);
+        Assert.Null(write.Intent.Changes.Single(c => c.Target.Id == 16).Desired.Value);
+        Assert.Equal(write.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        foreach (var command in new[] { write, inverse, redo })
+        {
+            Assert.True(command.IsOwnedSummarySupplierWorkCost);
+            Assert.All(command.Intent.Changes, change => Assert.Equal("work_sell", change.Target.Field));
+            Assert.Equal(new long[] { 15, 16 }, command.Intent.Changes.Select(c => c.Target.Id));
+            Assert.Equal(cost.Value, command.Intent.Expectations.Single(e => e.Target.Id == 15 && e.Target.Field == "work_cost").Expected);
+            Assert.Contains(membership.Evidence, command.Intent.Expectations);
+        }
+        var values = new Dictionary<(long Id, string Field), SqlScopedNumericCell>
+        {
+            [(15, "work_sell")] = Cell(first, SqlPositionNumericField.WorkSell, 120d),
+            [(15, "work_cost")] = cost, [(16, "work_sell")] = skippedSell, [(16, "work_cost")] = skippedCost
+        };
+        Assert.True(write.MatchesOwnedReadback(confirmed.Receipt!, values));
+        values[(15, "work_cost")] = Cell(first, SqlPositionNumericField.WorkCost, 100d);
+        Assert.False(write.MatchesOwnedReadback(confirmed.Receipt!, values));
+    }
+
+    [Fact]
     public void MaterialSaleReceiptUsesTheExistingOwnershipExclusionsExceptTheProvedProcurementRow()
     {
         var scoped = SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility;

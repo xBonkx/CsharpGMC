@@ -521,8 +521,10 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWork(
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
         CancellationToken token, SqlFeedProjectionBudget budget, SqlPositionNumericField? field = null,
-        bool allowIneligible = false)
+        bool allowIneligible = false, bool includeMarkupCost = false)
     {
+        if (includeMarkupCost && field != SqlPositionNumericField.WorkSell)
+            throw new ArgumentException("Exact markup cost requires a supplier work-sell original.");
         if (field is not (null or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell))
             throw new ArgumentOutOfRangeException(nameof(field));
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -534,17 +536,17 @@ internal static class SqlPlainPositionRead
         var sql = WithSchema32Eligibility(CandidateSql)
             .Replace(PlainPositionEligibility, SummarySupplierWorkCostEligibility, StringComparison.Ordinal)
             .Replace("{{value}}", "p." + SqlPositionNumericPolicy.Column(primary), StringComparison.Ordinal)
-            .Replace("{{extra}}", field is null ? ",p.work_sell" : "", StringComparison.Ordinal)
+            .Replace("{{extra}}", field is null ? ",p.work_sell" : includeMarkupCost ? ",p.work_cost" : "", StringComparison.Ordinal)
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
         return ReadCore(conn, tx, targets, sql, (reader, contract, position) =>
         {
             budget.ChargeIdentity(reader);
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture: true);
-            SqlPurchasePriceOriginal Read(int ordinal, SqlPositionNumericField selected) =>
-                new(identity, SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal)),
-                    SqlWriteValue.From(null), selected);
+            SqlWriteValue Native(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
+            SqlPurchasePriceOriginal Read(int ordinal, SqlPositionNumericField selected, SqlWriteValue? cost = null) =>
+                new(identity, Native(ordinal), SqlWriteValue.From(null), selected, cost);
             return field is null ? new[] { Read(6, primary), Read(11, SqlPositionNumericField.WorkSell) }
-                : new[] { Read(6, primary) };
+                : new[] { Read(6, primary, includeMarkupCost ? Native(11) : null) };
         }, null, token, allowIneligible).SelectMany(row => row).ToArray();
     }
 

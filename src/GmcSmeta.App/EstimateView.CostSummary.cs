@@ -962,7 +962,7 @@ public partial class EstimateView
     private IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? ScopedSummarySupplierWorkMembers(
         SummaryRow row, string column, ScopedCells originals)
     {
-        if (column is not ("w_ucost" or "w_usell") || _summaryMode != "sup" || row.Kind != "system" ||
+        if (column is not ("w_ucost" or "w_usell" or "markup") || _summaryMode != "sup" || row.Kind != "system" ||
             row.SupplierGroupKey is not { Length: > 0 } supplier || _scopedSummarySuppliers is not { } native)
             return null;
         var entries = SummaryRecs.Where(entry => string.Equals(entry.Supplier, supplier, StringComparison.Ordinal))

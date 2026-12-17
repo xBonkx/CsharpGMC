@@ -110,12 +110,12 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
-    public void MountedSupplierWorkSellSharesTheScalarProofWithoutAdmittingMarkup()
+    public void MountedSupplierMarkupSharesScalarProofOnlyInInlineSupplierGroup()
     {
         var feed = Source("EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("SqlPositionNumericPolicy.Column(row.Field)", feed);
         var ui = Source("EstimateView.CostSummary.cs");
-        Assert.Contains("column is not (\"w_ucost\" or \"w_usell\")", ui);
+        Assert.Contains("column is not (\"w_ucost\" or \"w_usell\" or \"markup\")", ui);
         Assert.Contains("ScopedSummaryNumericField(column)!), out var number", ui);
         Assert.Contains("ids.Any(suppliers.ContainsKey)", ui);
         var read = Source("Db/SqlPlainPositionRead.cs", "GmcSmeta.Core");
@@ -124,9 +124,11 @@ public sealed class CostSummaryCommandScopeSourceTests
         var proof = Source("Db/SqlCostGroupOriginal.cs", "GmcSmeta.Core");
         Assert.Contains("row.Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)", proof);
         var writer = Source("Db/SqlPurchasePriceKeyCommand.cs", "GmcSmeta.Core");
-        Assert.Contains("token, new SqlFeedProjectionBudget(), Field", writer);
+        Assert.Contains("readback && markup ? null : Field", writer);
+        Assert.Contains("includeMarkupCost: markup && !readback", writer);
         Assert.Contains("row => (row.PositionId, SqlPositionNumericPolicy.Column(row.Field))", writer);
-        Assert.Contains("Supplier group markup requires separate native cost proof", writer);
+        Assert.Contains("includeMarkupCost ? Native(11) : null", read);
+        Assert.Contains("original.MarkupCost!.Equals(cost.Value)", writer);
         var sql = Source("Db/SqlPurchasePriceWriteSql.cs", "GmcSmeta.Core");
         Assert.Contains("field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?", sql);
     }
