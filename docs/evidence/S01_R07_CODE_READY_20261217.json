@@ -1,0 +1,62 @@
+{
+  "date": "2026-12-17",
+  "task": "R07 / old 004 / acceptance 534",
+  "status": "CODE READY; runtime acceptance pending",
+  "source_commit": "464956a4e",
+  "claim_commits": [
+    "a882ef1a7",
+    "295aa4f7e"
+  ],
+  "source_main_before": "c5b48d0c4",
+  "production_files": [
+    "ActsEditorView.ScopedWrites.cs",
+    "SqlActQuantityCommand.cs",
+    "SqlActChargeCommand.cs",
+    "SqlActAdjustmentCommand.cs"
+  ],
+  "xunit": {
+    "passed": 94,
+    "failed": 0,
+    "skipped": 0,
+    "filter": [
+      "SqlLinkedInitialChargeTests",
+      "SqlActQuantityUndoRedoSourceTests",
+      "SqlActQuantityPeerEvidenceTests",
+      "SqlActAdjustedSignatureAdmissionTests",
+      "SqlActAdjustmentAggregateProofTests",
+      "SqlLinkedActReceiptReadbackSourceTests",
+      "ActMutationLineScopeTests"
+    ],
+    "trx": "artifacts/s01-r07/s01-r07-focused.trx"
+  },
+  "builds": {
+    "App.Checks Release": {
+      "warnings": 79,
+      "errors": 0
+    },
+    "Pilot.E2E Release": {
+      "warnings": 1,
+      "errors": 0
+    }
+  },
+  "not_executed": [
+    "live SQL",
+    "WPF",
+    "COMMIT/disconnect",
+    "two clients",
+    "load/heap/lock measurements",
+    "full release suite"
+  ],
+  "version": "v1.35.31 unchanged",
+  "production_database": "not opened or copied",
+  "publication": "none",
+  "claim": "released",
+  "context7": "/microsoftdocs/sql-docs OUTPUT/AFTER-trigger semantics confirmed; no new API or DML",
+  "diff": {
+    "product_added": 17,
+    "product_removed": 20,
+    "tests_added": 81,
+    "tests_removed": 32
+  },
+  "todo_validation": "542 R-ID rows / 540 unique; all states preserved; pre-existing duplicate R21.04/R65 unchanged; R07 moved once to 534, original 004 absent, own claim released"
+}
