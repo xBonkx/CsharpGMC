@@ -223,6 +223,44 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             null, null, null, nonce, requireInEstimate: true, materialFact: fact);
     }
 
+    // Bulk Materials markup uses a factor, not a percent: preserve the legacy
+    // PriceFromFactor/onlyEmpty/wholeRubles decisions and skip/equal semantics
+    // on the one displayed standalone actual-fact row. Null with skipped=true
+    // means the legacy target was absent; null with skipped=false is the exact
+    // unchanged no-op, including any retained price formula.
+    internal static SqlPurchasePriceKeyCommand? CreateOwnedMaterialFactMarkupFactor(string nonce,
+        SqlScopedNumericCell sale, SqlProcurementFieldOriginal fact,
+        Guid operation, Guid session, decimal factor, bool onlyEmpty, bool wholeRubles, out bool skipped)
+    {
+        if (factor <= 0m || factor > 101m) throw new ArgumentOutOfRangeException(nameof(factor));
+        skipped = false;
+        if (!Guid.TryParseExact(nonce, "N", out _) ||
+            sale.Field != SqlPositionNumericField.SalePrice ||
+            !SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(fact) ||
+            !SqlPlainPositionRead.SameIdentity(sale.Identity, fact.Identity) ||
+            fact.Value.Value is not double raw || !double.IsFinite(raw))
+            throw new SqlWriteDependencyException("Требуется исходный факт одиночной позиции Материалов.");
+        var retail = sale.Value.Value switch
+        {
+            null => 0m,
+            double value when double.IsFinite(value) =>
+                Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+            _ => throw new SqlWriteDependencyException("Требуется исходная цена одиночной позиции Материалов.")
+        };
+        // The legacy batch converts native SQL FLOAT operands to decimal before
+        // applying the same target policy; do not substitute the display rounding.
+        var cost = Convert.ToDecimal(raw, CultureInfo.InvariantCulture);
+        if (cost == 0m) throw new SqlWriteDependencyException("Сначала впишите закупочную цену.");
+        var target = SqlServerCostOperations.MaterialMarkupTarget(retail, null, cost, factor,
+            priceFromCost: true, onlyEmpty, wholeRubles);
+        if (target is not decimal price) { skipped = true; return null; }
+        if (retail == price) return null;
+        var original = new Basis(sale.Identity, sale.Value, sale.FormulaEvidence, null);
+        return Build([original], SqlPositionNumericField.SalePrice, operation, session,
+            new Dictionary<long, string> { [sale.PositionId] = price.ToString("0.##", CultureInfo.InvariantCulture) },
+            null, null, null, nonce, requireInEstimate: true, materialFact: fact);
+    }
+
     // Historical route name used by the executor and the Summary reconciliation.
     // The same owned supplier monetary proof now also covers direct WorkSell.
     internal bool IsOwnedSummarySupplierWorkCost => displayGroup?.IsOwnedSummarySupplierWorkCost == true;

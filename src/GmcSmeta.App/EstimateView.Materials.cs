@@ -1530,13 +1530,14 @@ public partial class EstimateView
             if (ScopedMaterialsSelection("cost_color", colorIds) is null) colorIds = [];
         }
         var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;
+        var scopedMarkup = scoped && ids.Count == 1 && ScopedMaterialsMarkupSelection() is not null;
         var supplierIds = scoped ? ScopedMaterialsSupplierSelectedIds() : [];
         var scopedSupplier = scoped && ScopedMaterialsSupplierActionSelection(supplierIds) is not null;
         var supplierClearOnly = scopedSupplier && _scopedMaterialsSupplier is { } menuSupplierBasis &&
             ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds);
         var supplierCurrent = scopedSupplier || scoped && clearField?.Field == "supplier"
             ? CaptureScopedMaterialsSupplierContext() : null;
-        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest && !scopedSupplier)
+        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest && !scopedMarkup && !scopedSupplier)
         {
             e.Handled = true;
             return;
@@ -1591,9 +1592,10 @@ public partial class EstimateView
                 MaterialsSupplier_Click, "Building");
             Add("Заявка поставщику…", MaterialsRequest_Click, "File");
         }
-        else if (scopedRequest || scopedSupplier)
+        else if (scopedMarkup || scopedRequest || scopedSupplier)
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
+            if (scopedMarkup) Add("Наценка для выделенных…", MaterialsMarkup_Click, "List");
             if (scopedSupplier) Add(supplierClearOnly ? "Очистить поставщика для выделенных…" :
                 supplierIds.Length > 1 ? $"Поставщик для выделенных… ({supplierIds.Length})" : "Поставщик для выделенных…",
                 MaterialsSupplier_Click, "Building", supplierCurrent);
@@ -1859,11 +1861,107 @@ public partial class EstimateView
         }, _cellRecovery.BeginContract(_contractId, "purchase_price", "Из справочника", "Материалы"));
     }
 
+    // The first scoped bulk-markup slice admits one explicitly selected,
+    // independent Materials row with a displayed actual invoice fact. Groups,
+    // planned-only rows, purchase direction and linked/unsigned acts stay
+    // fail-closed until their own exact proofs are connected.
+    private (MaterialsRow Row, long[] Ids)? ScopedMaterialsMarkupSelection()
+    {
+        if (_scopedReadNonce is null || _scopedMaterialsCursor is not { } cursor || MaterialsGrid is not { } grid)
+            return null;
+        var selected = GridSelectionScope.Rows(grid).OfType<MaterialsRow>().ToArray();
+        var ids = MaterialsSelectedIds();
+        if (selected.Length != 1 || ids.Count != 1) return null;
+        var row = selected[0];
+        if (row.IsSystemHeader || row.IsGroup || row.IsSub || row.PositionId != ids[0] ||
+            ScopedMaterialFactMarkupTarget(row, cursor) is not { Length: 1 } fact || fact[0] != row.PositionId ||
+            ScopedMaterialsTargets(row, "material_fact_markup") is not { Length: 1 } exact || exact[0] != row.PositionId)
+            return null;
+        return (row, exact);
+    }
+
+    private async Task ApplyScopedMaterialsMarkupAsync()
+    {
+        var selection = ScopedMaterialsMarkupSelection();
+        if (selection is not { } markup)
+        {
+            var currentIds = MaterialsSelectedIds();
+            if (currentIds.Count == 0) SetStatus("Выделите строки (можно целую систему)", true);
+            else if (MaterialsLocked) SetStatus("Смета подписана и заблокирована: цену клиенту не пересчитать. Снять блокировку — во вкладке «Смета»", true);
+            else SetStatus("Массовая наценка S-01 пока доступна только для одной независимой позиции Материалов с фактом по счёту.", true);
+            return;
+        }
+        if (_scopedMaterialsInvoiceFact is not { } basis || _scopedReadNonce is not { } nonce ||
+            _scopedMaterialsCursor is not { } cursor)
+        {
+            SetStatus("Массовая наценка S-01 недоступна: обновите исходные данные Материалов.", true);
+            return;
+        }
+        var row = markup.Row;
+        var cells = _scopedMaterialsCells;
+        var data = _materialsData;
+        var visible = _materialsVisibleRows;
+        var grid = MaterialsGrid;
+        var revision = _materialsRevision;
+        var mode = _materialsMode;
+        var order = _materialsOrderVersion;
+        var visit = _materialsFeedVisit;
+        var generation = _materialsLoadVersion;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
+        var owner = Window.GetWindow(this);
+        bool Current() => basis is not null && ReferenceEquals(basis, _scopedMaterialsInvoiceFact) &&
+            ReferenceEquals(cells, _scopedMaterialsCells) && ReferenceEquals(data, _materialsData) &&
+            ReferenceEquals(visible, _materialsVisibleRows) && ReferenceEquals(grid, MaterialsGrid) &&
+            nonce == _scopedReadNonce && ReferenceEquals(cursor, _scopedMaterialsCursor) &&
+            revision == _materialsRevision && mode == _materialsMode && order == _materialsOrderVersion &&
+            visit == _materialsFeedVisit && generation == _materialsLoadVersion &&
+            contract == _contractId && connection == _sqlConnectionString &&
+            ReferenceEquals(owner, Window.GetWindow(this));
+        var dialog = new MaterialsMarkupDialog(markup.Ids.Length) { Owner = owner };
+        _materialsBusy = true;
+        try
+        {
+            if (dialog.ShowDialog() != true) return;
+            _materialsBusy = false;
+            if (!Current() || ScopedMaterialsMarkupSelection() is not { } current ||
+                !ReferenceEquals(current.Row, row) || !current.Ids.SequenceEqual(markup.Ids))
+                throw new SqlWriteDependencyException("Данные или выбор изменились. Повторите действие.");
+            if (!dialog.PriceFromCost)
+                throw new InvalidOperationException("Наценка с пересчётом закупа из розницы пока недоступна в S-01.");
+            if (basis.MarkupSales is not { } sales || !sales.TryGetValue(row.PositionId, out var sale) ||
+                !basis.Originals.TryGetValue(row.PositionId, out var fact))
+                throw new SqlWriteDependencyException("Недоступны точные исходные цены для наценки Материалов.");
+            var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialFactMarkupFactor(nonce, sale, fact,
+                Guid.NewGuid(), _scopedSession, dialog.Factor, dialog.OnlyEmpty, dialog.WholeRubles, out var skipped);
+            if (command is null)
+            {
+                SetStatus(skipped ? "Изменено 0, пропущено 1 строк." : "Цены не изменились.", false);
+                return;
+            }
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            var input = FormattableString.Invariant(
+                $"Коэффициент {dialog.Factor}; только пустые: {dialog.OnlyEmpty}; округлить до рубля: {dialog.WholeRubles}");
+            await SubmitScopedCellAsync(prepared, markup.Ids, "Массовая наценка материалов", "material_fact_markup", input,
+                ownerBeforeAdmission: () => Current() && ScopedMaterialsMarkupSelection() is { } latest &&
+                    ReferenceEquals(latest.Row, row) && latest.Ids.SequenceEqual(markup.Ids));
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Наценка не применена: " + ex.Message, true);
+        }
+        finally
+        {
+            _materialsBusy = false;
+            UpdateUndoButtons();
+        }
+    }
+
     private async void MaterialsMarkup_Click(object sender, RoutedEventArgs e)
     {
         if (_scopedReadNonce is not null)
         {
-            SetStatus("Массовая наценка пока недоступна в S-01: требуется точная проверка исходных цен.", true);
+            await ApplyScopedMaterialsMarkupAsync();
             return;
         }
         if (!MaterialsSnapshotReady) return;
