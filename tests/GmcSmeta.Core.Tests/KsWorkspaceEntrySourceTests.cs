@@ -51,6 +51,22 @@ public sealed class KsWorkspaceEntrySourceTests
     }
 
     [Fact]
+    public void OwnedTreeWorkspaceDoesNotDispatchAgainstAStaleShellFloor()
+    {
+        var shell = Source("MainWindow.SqlServer.cs");
+        var start = shell.IndexOf("private async void OpenOwnedTreeWorkspace", StringComparison.Ordinal);
+        var end = shell.IndexOf("private void OpenCompare", start, StringComparison.Ordinal);
+        var scoped = shell[start..end];
+        var read = scoped.IndexOf("await Workspace.ReadOwnedDocumentLinkMetadataAsync", StringComparison.Ordinal);
+        var route = scoped.IndexOf("if (!Current()) return;", read, StringComparison.Ordinal);
+        var proof = scoped.IndexOf("if (!snapshot.Cursor.IsCompletedContinuationOf(ScopedShellCursor))", route, StringComparison.Ordinal);
+        var refusal = scoped.IndexOf("throw new SqlWriteDependencyException", proof < 0 ? route : proof, StringComparison.Ordinal);
+        Assert.True(read >= 0 && route > read && proof > route && refusal > proof);
+        foreach (var dispatch in new[] { "new ProcurementWindow", "new ShipmentsWindow", "OpenEstimate(fullId ?? doc.Id" })
+            Assert.True(scoped.IndexOf(dispatch, StringComparison.Ordinal) > refusal, dispatch);
+    }
+
+    [Fact]
     public void CacheValidationDefersTabIntentAndRetryKeepsIt()
     {
         var code = Source("MainWindow.xaml.cs");

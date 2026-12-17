@@ -514,6 +514,9 @@ public partial class MainWindow
             var snapshot = await Workspace.ReadOwnedDocumentLinkMetadataAsync(connection, nonce, doc.ObjectId,
                 doc.Id, cursor, fullId, token);
             if (!Current()) return;
+            // Matching local rows do not prove this Snapshot covers commits the shell observed while opening.
+            if (!snapshot.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                throw new SqlWriteDependencyException("Снимок входа в рабочую вкладку устарел. Повторите открытие.");
             if (!Equals(snapshot.Object, parent) || snapshot.Document is not { } actual ||
                 !Equals(DocumentMetadata(actual), DocumentMetadata(doc)) ||
                 (full is not null && (snapshot.FullDocument is not { } actualFull ||

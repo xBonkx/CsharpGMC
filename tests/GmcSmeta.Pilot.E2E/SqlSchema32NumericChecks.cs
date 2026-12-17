@@ -287,6 +287,38 @@ internal static class SqlSchema32NumericChecks
             EstimateComponentQty().Value.Equals(originalChildQty.Value),"Child Qty changed its parent or left fixture drift.");
         Pass("s1_schema32_team_estimate_child_qty_undo_redo_noop_and_stale_refusal");
 
+        SqlScopedNumericCell EstimateComponentArea() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlScopedNumericCell.From(SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn,tx,
+                    [(componentTarget.Contract,componentTarget.Position)],ct,new SqlFeedProjectionBudget())
+                    .Single(o=>o.Field==SqlPositionNumericField.ManualArea)),default).GetAwaiter().GetResult();
+        var originalChildArea = EstimateComponentArea();
+        var childAreaEntry = EstimateChildEdit(originalChildArea, "0", session);
+        var childAreaEntryAck = Applied(childAreaEntry);
+        var zeroChildArea = EstimateComponentArea();
+        Check(zeroChildArea.Value.Equals(SqlWriteValue.From(0d)), "Manual zero became automatic child area.");
+        var childAreaClear = EstimateChildEdit(zeroChildArea, "", session);
+        Check(childAreaClear.RequiresOwnedAreaClearJournalProof, "Component clear bypassed the journal proof.");
+        var childAreaClearAck = Applied(childAreaClear);
+        Check(EstimateComponentArea().Value.Value is null &&
+            Execute(EstimateChildEdit(zeroChildArea, "7", peer)).State == SqlWriteExecutionState.Rejected,
+            "Component SQL NULL did not survive a stale peer write.");
+        var childAreaUndo = childAreaClear.CreateInverse(session, childAreaClearAck, Guid.NewGuid());
+        var childAreaUndoAck = Applied(childAreaUndo);
+        var childAreaRedo = childAreaUndo.CreateInverse(session, childAreaUndoAck, Guid.NewGuid());
+        Check(childAreaUndo.RequiresOwnedAreaClearJournalProof && childAreaRedo.RequiresOwnedAreaClearJournalProof &&
+            EstimateComponentArea().Value.Equals(zeroChildArea.Value),
+            "Exact component area and journal proof did not survive Undo/Redo.");
+        var childAreaRedoAck = Applied(childAreaRedo);
+        Check(EstimateComponentArea().Value.Value is null, "Child-area Redo did not restore native NULL.");
+        // Restore the original captured area before the following checks.
+        Applied(childAreaRedo.CreateInverse(session, childAreaRedoAck, Guid.NewGuid()));
+        if (!childAreaEntryAck.Receipt!.Changes.All(c=>c.Before.Equals(c.After)))
+            Applied(childAreaEntry.CreateInverse(session, childAreaEntryAck, Guid.NewGuid()));
+        Check(EstimateComponentArea().Value.Equals(originalChildArea.Value),
+            "Component area fixture was not restored.");
+        Pass("s1_schema32_estimate_component_clear_exact_null_stale_peer_and_own_history");
+
         SqlScopedNumericCell MaterialsComponentQuantity() =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
                 SqlScopedNumericCell.From(SqlPlainPositionRead.ReadSchema32ComponentValues(conn,tx,

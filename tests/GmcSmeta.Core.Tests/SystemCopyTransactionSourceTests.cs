@@ -30,6 +30,19 @@ public sealed class SystemCopyTransactionSourceTests
     }
 
     [Fact]
+    public void CopyFreezesNullableCatalogAndSourceRowBeforeAnyTriggerChanges()
+    {
+        var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
+        Assert.Contains("catalog_item_id bigint NULL,source_row bigint NULL", physical.Split("stage.ExecuteNonQuery()", StringSplitOptions.None)[0]);
+        Assert.Contains("inserted.catalog_item_id,inserted.source_row INTO @made", physical);
+        Assert.Contains("formula,catalog_item_id,source_row FROM @made", physical);
+        var proof = physical.Split("internal static void VerifySectionMap(", StringSplitOptions.None)[1]
+            .Split("internal static void VerifyContractMap(", StringSplitOptions.None)[0];
+        Assert.Contains("k.catalog_item_id,k.catalog_item_id,k.source_row,k.source_row", proof);
+        Assert.Contains("s.catalog_item_id,d.catalog_item_id,s.source_row,d.source_row", proof);
+    }
+
+    [Fact]
     public void CrossDocumentCopyPublishesNativeMapOnlyAfterTerminalVerification()
     {
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");

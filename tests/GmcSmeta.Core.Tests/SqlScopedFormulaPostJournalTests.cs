@@ -82,8 +82,12 @@ public sealed class SqlScopedFormulaPostJournalTests
     [InlineData(null, "0", false, false)]
     [InlineData(null, "", false, false)]
     [InlineData(3d, "0", false, false)]
-    [InlineData(3d, "", true, false)]
-    public void OnlyDirectRootAreaClearAndItsOwnHistoryRequireJournalProof(
+    [InlineData(3d, "", true, true)]
+    [InlineData(0d, "", true, true)]
+    [InlineData(3.0000000000000004d, " ", true, true)]
+    [InlineData(null, "2", true, false)]
+    [InlineData(null, "", true, false)]
+    public void OnlyDirectAreaClearAndItsOwnHistoryRequireJournalProof(
         double? native, string input, bool component, bool expectedJournalProof)
     {
         var session = Guid.NewGuid();
@@ -92,6 +96,12 @@ public sealed class SqlScopedFormulaPostJournalTests
             original, Guid.NewGuid(), session, input, requireInEstimate: true);
         Assert.Equal(expectedJournalProof, command.RequiresOwnedAreaClearJournalProof);
         var change = Assert.Single(command.Intent.Changes);
+        if (component)
+        {
+            var domain = command.PrepareScope(command.Intent).Requests;
+            foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
+                Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, 16, role), SqlWriteLockMode.Shared), domain);
+        }
         if (change.Expected.Equals(change.Desired)) return;
         SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(c =>

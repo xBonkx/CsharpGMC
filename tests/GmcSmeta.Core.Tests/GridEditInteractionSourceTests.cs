@@ -172,7 +172,7 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("areaClearRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||", handoff);
         Assert.Contains("areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent();", handoff);
         Assert.Contains("return !areaClearRefused;", handoff);
-        Assert.Contains("field == \"area_manual\" && !row.IsSub && string.IsNullOrWhiteSpace(input)", commit[exact..submit]);
+        Assert.Contains("field == \"area_manual\" && string.IsNullOrWhiteSpace(input)", commit[exact..submit]);
         Assert.Contains("AreaClearOwnerCurrent) || areaClearRefused", commit[submit..release]);
 
         var scoped = Source("EstimateView.ScopedCells.cs");

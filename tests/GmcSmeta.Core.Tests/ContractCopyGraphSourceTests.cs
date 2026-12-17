@@ -82,6 +82,8 @@ public sealed class ContractCopyGraphSourceTests
         Assert.Contains("s.contract_id=@source AND k.src IS NULL", proof);
         Assert.Contains("LEFT JOIN #cross_copy_positions p ON p.src=k.src_parent AND p.dst=k.dst_parent", proof);
         Assert.Contains("SELECT k.src_system,k.dst_system,k.src_parent,k.dst_parent", proof);
+        Assert.Contains("k.catalog_item_id,k.catalog_item_id,k.source_row,k.source_row", proof);
+        Assert.Contains("s.catalog_item_id,d.catalog_item_id,s.source_row,d.source_row", proof);
         Assert.Contains("WHERE p.dst IS NULL", proof);
         Assert.Contains("WHERE p.src IS NULL", proof);
         Assert.Contains("IF @withPositions=0", proof);

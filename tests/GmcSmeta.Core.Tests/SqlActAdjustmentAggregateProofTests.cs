@@ -223,6 +223,50 @@ public sealed class SqlActAdjustmentAggregateProofTests
     }
 
     [Fact]
+    public void ContractDiscountRunsExistingNativeRateProofAfterItsProvisionalJournal()
+    {
+        const string db="src/GmcSmeta.Core/Db";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,db))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,db,"SqlContractDiscountCommand.cs"));
+        var apply=source[source.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal)..
+            source.IndexOf("internal bool MatchesReadback(",StringComparison.Ordinal)];
+        Assert.Contains("recordBeforeNativeProof:false",apply);
+        Assert.Contains("recordBeforeNativeProof:true",apply);
+        var business=apply.IndexOf("SqlServerActs.ApplyContractDiscount(",StringComparison.Ordinal);
+        var journal=apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,",StringComparison.Ordinal);
+        var read=apply.IndexOf("ReadRates(conn,tx,current.ContractId,default)",StringComparison.Ordinal);
+        var check=apply.IndexOf("RequirePersistedRates(current,",StringComparison.Ordinal);
+        Assert.True(business>=0 && journal>business && read>journal && check>read);
+        Assert.Single(apply.Split("ReadRates(",StringSplitOptions.None).Skip(1));
+        Assert.DoesNotContain("Commit(",apply);
+
+        var executor=File.ReadAllText(Path.Combine(root.FullName,db,"SqlWriteExecutor.cs"));
+        var dispatch=executor.IndexOf("if (adapter is SqlContractDiscountCommand discount)",StringComparison.Ordinal);
+        var dispatchReturn=executor.IndexOf("Recorded(discount.ApplyAndRecord(conn, tx, intent))",StringComparison.Ordinal);
+        var generic=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && dispatchReturn>dispatch && generic>dispatchReturn);
+    }
+
+    [Fact]
+    public void SameRateDiscountCannotChangeInheritedActRateMembershipOrNativeMoney()
+    {
+        var money=new SqlContractDiscountCommand.DependentMoney(123d,19d,null);
+        var inherited=new SqlContractDiscountCommand.ActRate(1,false,false,-1,1d) { Money=money };
+        var signed=new SqlContractDiscountCommand.ActRate(2,true,false,-1,2d) { Money=money };
+        var original=new SqlContractDiscountCommand.Original(Guid.Empty,1,1,1,"",null,2d,[inherited,signed],"")
+            { Money=money };
+        SqlContractDiscountCommand.RequirePersistedRates(original,2d,2d,[inherited,signed],money);
+        Assert.Throws<InvalidDataException>(()=>SqlContractDiscountCommand.RequirePersistedRates(
+            original,2d,2d,[inherited with { Rate=2d },signed],money));
+        Assert.Throws<InvalidDataException>(()=>SqlContractDiscountCommand.RequirePersistedRates(
+            original,2d,2d,[inherited],money));
+        Assert.Throws<InvalidDataException>(()=>SqlContractDiscountCommand.RequirePersistedRates(
+            original,2d,2d,[inherited,signed with { Money=money with { Pnr=0d } }],money));
+    }
+
+    [Fact]
     public void InheritedDiscountCannotChangeProtectedMoneyOrRates()
     {
         var money=new SqlContractDiscountCommand.DependentMoney(123d,19d,null);

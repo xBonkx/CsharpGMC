@@ -112,6 +112,49 @@ public sealed class MaterialsSupplierActionSourceTests
     }
 
     [Fact]
+    public void SupplierOnlyViewUsesTheSameExactTransitionForExplicitExistingRoots()
+    {
+        const string relative = "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root.FullName, relative));
+        var prepare = source[source.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialSupplier", StringComparison.Ordinal)..
+            source.IndexOf("private Func<bool> CaptureScopedMaterialsSupplierContext", StringComparison.Ordinal)];
+        var admission = prepare.IndexOf("if (ids.Any(id => !basis.Originals.ContainsKey(id)))", StringComparison.Ordinal);
+        var mode = prepare.IndexOf("var supplierGroupedRoots = _materialsMode == \"sup_same\" || _materialsMode == \"sup\" && !basis.Locked;", StringComparison.Ordinal);
+        var arm = prepare.IndexOf("if (explicitRoots || (_materialsMode == \"sup_same\" && groups.Count != 0))", StringComparison.Ordinal);
+        var snapshot = prepare.IndexOf("var peers = _materialsTop.Where", StringComparison.Ordinal);
+        var transition = prepare.IndexOf("SupplierTransition.CreateMultiple(peers, rootTargets, choice, absentPeers)", StringComparison.Ordinal);
+        Assert.True(admission >= 0 && mode > admission && arm > mode && snapshot > arm && transition > snapshot);
+        Assert.Contains("supplierGroupedRoots && groups.Count == 0 && ids.Length > 0", prepare);
+        Assert.Contains("ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null })", prepare);
+        Assert.Contains(".Select(row => row.Supplier).Append(target)", prepare);
+        Assert.Contains("ids.Select(id => basis.Originals[id]), Guid.NewGuid(), _scopedSession, choice, Guid.NewGuid(), keys, transition", prepare);
+    }
+
+    [Fact]
+    public void SupplierOnlyReparentingChangesBothHeaderTotalsWithoutChangingFactOrPlan()
+    {
+        static CostMaterialsPosition Row(long id, string supplier, decimal? fact, decimal? plan) =>
+            new(id, 10, null, "Одинаковый материал", "шт", 2m, 0m, plan, fact, supplier, "", "", false);
+        var selected = Row(1, "A", fact: 2m, plan: 100m);
+        var oldPeer = Row(2, "A", fact: null, plan: 4m);
+        var newPeer = Row(3, "B", fact: 0m, plan: 200m);
+        var moved = selected with { Supplier = "B" };
+        var before = GmcSmeta.Core.Domain.MaterialsProjection.SupplierGroups([selected, oldPeer, newPeer]).ToArray();
+        var after = GmcSmeta.Core.Domain.MaterialsProjection.SupplierGroups([moved, oldPeer, newPeer]).ToArray();
+        Assert.Equal(new[] { "A", "B" }, after.Select(g => g.Supplier).ToArray());
+        Assert.Equal(new[] { 12m, 0m }, before.Select(g => g.Cost).ToArray());
+        Assert.Equal(new[] { 8m, 4m }, after.Select(g => g.Cost).ToArray());
+        Assert.Equal(new[] { 2L }, after[0].Members.Select(row => row.Id).ToArray());
+        Assert.Equal(new[] { 1L, 3L }, after[1].Members.Select(row => row.Id).ToArray());
+        Assert.Same(oldPeer, Assert.Single(after[0].Members));
+        Assert.Same(newPeer, after[1].Members[1]);
+        Assert.Equal(selected, moved with { Supplier = selected.Supplier });
+    }
+
+    [Fact]
     public void SupplierSameTransitionCarriesDistinctProofsIntoApplyReadbackAndInverse()
     {
         const string relative = "src/GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs";

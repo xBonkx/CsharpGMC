@@ -25,7 +25,7 @@ internal static class SqlPositionCopy
                 src_parent bigint NULL,dst_parent bigint NULL);
             CREATE TABLE #cross_copy_positions(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,
                 src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,
-                [order] bigint NOT NULL,formula varbinary(max) NULL);
+                [order] bigint NOT NULL,formula varbinary(max) NULL,catalog_item_id bigint NULL,source_row bigint NULL);
             """, conn, tx);
         stage.ExecuteNonQuery();
     }
@@ -79,10 +79,12 @@ internal static class SqlPositionCopy
                         OR parent.src_system<>k.src_system OR parent.dst_system<>k.dst_system))
                      OR EXISTS(
                       SELECT k.src_system,k.dst_system,k.src_parent,k.dst_parent,k.[order],k.[order],
-                             DATALENGTH(k.formula),k.formula,DATALENGTH(k.formula),k.formula,0,0
+                             DATALENGTH(k.formula),k.formula,DATALENGTH(k.formula),k.formula,0,0,
+                             k.catalog_item_id,k.catalog_item_id,k.source_row,k.source_row
                       EXCEPT SELECT s.system_id,d.system_id,s.parent_id,d.parent_id,s.[order],d.[order],
                              DATALENGTH(s.formulas),CONVERT(varbinary(max),s.formulas),
-                             DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas),ISNULL(s.out_of_kp,0),d.out_of_kp))
+                             DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas),ISNULL(s.out_of_kp,0),d.out_of_kp,
+                             s.catalog_item_id,d.catalog_item_id,s.source_row,d.source_row))
                OR EXISTS(SELECT 1 FROM #cross_copy_sections k JOIN dbo.positions d ON d.system_id=k.dst
                   LEFT JOIN #cross_copy_positions p ON p.dst=d.id WHERE p.dst IS NULL)
                OR EXISTS(SELECT 1 FROM #cross_copy_sections k JOIN dbo.positions s ON s.system_id=k.src
@@ -130,10 +132,12 @@ internal static class SqlPositionCopy
                         OR p.src_system<>k.src_system OR p.dst_system<>k.dst_system))
                     OR EXISTS(
                         SELECT k.src_system,k.dst_system,k.src_parent,k.dst_parent,k.[order],k.[order],
-                            DATALENGTH(k.formula),k.formula,DATALENGTH(k.formula),k.formula,0,0
+                            DATALENGTH(k.formula),k.formula,DATALENGTH(k.formula),k.formula,0,0,
+                            k.catalog_item_id,k.catalog_item_id,k.source_row,k.source_row
                         EXCEPT SELECT s.system_id,d.system_id,s.parent_id,d.parent_id,s.[order],d.[order],
                             DATALENGTH(s.formulas),CONVERT(varbinary(max),s.formulas),
-                            DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas),ISNULL(s.out_of_kp,0),d.out_of_kp))
+                            DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas),ISNULL(s.out_of_kp,0),d.out_of_kp,
+                            s.catalog_item_id,d.catalog_item_id,s.source_row,d.source_row))
                OR EXISTS(SELECT 1 FROM #cross_copy_sections sy JOIN dbo.positions d ON d.system_id=sy.dst
                     LEFT JOIN #cross_copy_positions p ON p.dst=d.id WHERE p.dst IS NULL)
                OR EXISTS(SELECT 1 FROM #cross_copy_sections sy JOIN dbo.positions s ON s.system_id=sy.src
@@ -229,7 +233,7 @@ internal static class SqlPositionCopy
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
         var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE");
-        if (cross) sql.Append(",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL");
+        if (cross) sql.Append(",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL,catalog_item_id bigint NULL,source_row bigint NULL");
         sql.Append(");");
         var expected = new HashSet<long>();
         var earlier = new HashSet<long>();
@@ -282,7 +286,7 @@ internal static class SqlPositionCopy
             // The keyed physical OUTPUT is the same map used to link children.
             // Expand its witness for cross-document and whole-contract copy; no extra per-row reads.
             var output = cross
-                ? $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas) INTO @made"
+                ? $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas),inserted.catalog_item_id,inserted.source_row INTO @made"
                 : $"OUTPUT {source},inserted.id INTO @made(src,dst)";
             sql.Append($"""
                 INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
@@ -299,7 +303,7 @@ internal static class SqlPositionCopy
             earlier.Add(row.Id);
         }
         if (cross)
-            sql.Append("INSERT #cross_copy_positions(src,dst,src_system,dst_system,src_parent,dst_parent,[order],formula) SELECT src,dst,src_system,dst_system,src_parent,dst_parent,[order],formula FROM @made;");
+            sql.Append("INSERT #cross_copy_positions(src,dst,src_system,dst_system,src_parent,dst_parent,[order],formula,catalog_item_id,source_row) SELECT src,dst,src_system,dst_system,src_parent,dst_parent,[order],formula,catalog_item_id,source_row FROM @made;");
         sql.Append("SELECT src,dst FROM @made;");
         command.CommandText = sql.ToString();
         using var result = command.ExecuteReader();

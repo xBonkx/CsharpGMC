@@ -76,11 +76,10 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         if (current.ContractId != contractId || current.ObjectId != objectId)
             throw new SqlWriteDependencyException("Владелец списка вложений изменился.");
         if (owner.Classify(current.ContractId, current.ObjectId, current.Cursor) != AttachmentReadbackOwner.Relation.SameHistory || current.Archived ||
-            !string.Equals(current.Folder, objectFolder, StringComparison.Ordinal) ||
-            current.RegistrationIdentity is not { } payload ||
-            receipt.GeneratedIdentity is { } emitted && !emitted.AsSpan().SequenceEqual(payload))
+            !string.Equals(current.Folder, objectFolder, StringComparison.Ordinal))
             return false;
-        var ids = SqlWriteGeneratedIds.Decode(payload, Intent, FixtureNonce, expected.Length);
+        var ids = DecodeConfirmedReadbackIds(current.RegistrationIdentity, receipt, Intent, FixtureNonce, expected.Length);
+        if (ids is null) return false;
         if (signed && !SqlServerAttachments.SignedPrimaryIds(current).SequenceEqual(
                 primaryIds.Length == 0 ? new[] { ids[0] } : primaryIds))
             return false;
@@ -88,6 +87,21 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         // the durable ordinal→ID payload and FileProof are unchanged. For the
         // live command, direct and journal ACKs also carry the local terminal proof.
         return RowsMatchGeneratedIds(current.Entries, ids, expected, Volatile.Read(ref verifiedAudit));
+    }
+
+    internal static long[]? DecodeConfirmedReadbackIds(byte[]? payload, SqlWriteReceipt confirmed,
+        SqlWriteIntent intent, string nonce, int expectedCount)
+    {
+        if (payload is null || confirmed.GeneratedIdentity is { } emitted && !emitted.AsSpan().SequenceEqual(payload))
+            return null;
+        try { return SqlWriteGeneratedIds.Decode(payload, intent, nonce, expectedCount); }
+        catch (InvalidDataException)
+        {
+            // The independently confirmed receipt proves historical COMMIT,
+            // not the IDs in a malformed supplementary map. Publish the
+            // fresh list as unverified, without inferring which rows are ours.
+            return null;
+        }
     }
 
     internal static bool RowsMatchGeneratedIds(IReadOnlyList<SqlServerAttachments.Entry> rows, long[] ids, FileProof[] expected,

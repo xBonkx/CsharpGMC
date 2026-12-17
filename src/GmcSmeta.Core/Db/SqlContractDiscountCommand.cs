@@ -216,7 +216,13 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent){RequireIntent(intent);return scope;}
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,recordBeforeNativeProof:false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
+        ApplyCore(conn,tx,intent,recordBeforeNativeProof:true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordBeforeNativeProof)
     {
         RequireIntent(intent);
         var current=Read(conn,tx,original.ContractId);
@@ -225,6 +231,11 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         if(SqlServerActs.ApplyContractDiscount(conn,tx,current.ContractId,AsDecimal(current.Rate),percent,
             current.Acts.Count(a=>a.Inherits)) is { } error)
             throw new SqlWriteDependencyException(error);
+        // Keep the journal provisional until the exact rates and native
+        // money are read after the last write, including a no-op receipt.
+        if(recordBeforeNativeProof)
+            SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,intent.Changes.Select(change=>
+                new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired))));
         var (rate,after,money)=ReadRates(conn,tx,current.ContractId,default);
         RequirePersistedRates(current,(double)percent,rate,after,money);
         var afterById=after.ToDictionary(a=>a.Id);

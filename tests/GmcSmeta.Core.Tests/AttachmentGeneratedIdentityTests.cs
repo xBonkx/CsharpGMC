@@ -185,6 +185,47 @@ public sealed class AttachmentGeneratedIdentityTests
         Assert.False(SqlAttachmentRegisterCommand.RowsMatchGeneratedIds([exact with { Id = 9 }], [9], expected, audit));
     }
 
+    [Theory]
+    [InlineData("exact", false, true)]
+    [InlineData("exact", true, true)]
+    [InlineData("missing", true, false)]
+    [InlineData("bad-version", true, false)]
+    [InlineData("other-operation", true, false)]
+    [InlineData("other-owner", true, false)]
+    [InlineData("duplicate-id", true, false)]
+    [InlineData("other-map", false, false)]
+    public void ConfirmedRegistrationReadbackRejectsMissingOrUnprovenSupplementaryIds(
+        string shape, bool recovered, bool matches)
+    {
+        var intent = Intent();
+        long[] ownIds = [7, 9];
+        var ownMap = SqlWriteGeneratedIds.Encode(intent, Nonce, ownIds);
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+        {
+            GeneratedIdentity = recovered ? null : ownMap
+        };
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt, alreadyRecorded: recovered);
+        Assert.Same(receipt, SqlWriteReceipt.RequireConfirmed(intent.ClientSessionId, intent, result));
+        var storedMap = shape switch
+        {
+            "missing" => null,
+            "other-operation" => SqlWriteGeneratedIds.Encode(Intent(session: intent.ClientSessionId, epoch: intent.ProtocolEpoch), Nonce, ownIds),
+            "other-owner" => SqlWriteGeneratedIds.Encode(intent, "aabb44556677889900aabbccddeeff11", ownIds),
+            "other-map" => SqlWriteGeneratedIds.Encode(intent, Nonce, [9, 7]),
+            _ => (byte[])ownMap.Clone()
+        };
+        if (shape == "bad-version") storedMap![0]++;
+        if (shape == "duplicate-id")
+        {
+            var duplicate = Assert.IsType<byte[]>(storedMap);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(duplicate.AsSpan(duplicate.Length - sizeof(long)), ownIds[0]);
+        }
+
+        var ids = SqlAttachmentRegisterCommand.DecodeConfirmedReadbackIds(storedMap, receipt, intent, Nonce, ownIds.Length);
+        if (matches) Assert.Equal(ownIds, ids);
+        else Assert.Null(ids);
+    }
+
     [Fact]
     public void RegistrationOutputRequiresExactlyOneNativeAuditAndUsesItsFullTimestamp()
     {

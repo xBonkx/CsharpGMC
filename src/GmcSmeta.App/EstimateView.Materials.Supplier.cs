@@ -164,9 +164,13 @@ public partial class EstimateView
         if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice))
             throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
         SqlCostGroupOriginal.SupplierTransition? transition = null;
-        var explicitRoots = _materialsMode == "sup_same" && groups.Count == 0 && ids.Length > 0 &&
+        // In both supplier views an explicit root moves to a different
+        // supplier parent. The existing transition proves the affected native
+        // cohorts without making the whole header a write target.
+        var supplierGroupedRoots = _materialsMode == "sup_same" || _materialsMode == "sup" && !basis.Locked;
+        var explicitRoots = supplierGroupedRoots && groups.Count == 0 && ids.Length > 0 &&
             ids.All(id => basis.Originals[id] is { NativeParentId: null, LegalOwner: null });
-        if (_materialsMode == "sup_same" && (groups.Count != 0 || explicitRoots))
+        if (explicitRoots || (_materialsMode == "sup_same" && groups.Count != 0))
         {
             if (_materialsSupplierPublication is not null)
                 throw new SqlWriteDependencyException("Дождитесь сверки предыдущей смены группы.");

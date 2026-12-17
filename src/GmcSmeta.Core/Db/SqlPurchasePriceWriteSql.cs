@@ -88,9 +88,10 @@ internal static class SqlPurchasePriceWriteSql
                 (componentNumeric || edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))))
             throw new ArgumentException("Exact owned estimate formula or component quantity required.");
         if (directAreaClearJournalProof && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.ManualArea ||
-            edits.Count != 1 || terminalGroup is not null || markup || componentNumeric || materialsSaleClear ||
+            edits.Count != 1 || terminalGroup is not null || markup || materialsSaleClear ||
             intent.AtomicGroupId is not null ||
-            edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null } ||
+            edits[0].Original.Identity is not ({ Schema32Fixture: true, ParentId: null, ComponentNumeric: false } or
+                { Schema32Fixture: true, ParentId: not null, ComponentNumeric: true }) ||
             edits[0].Price is not ({ Expected.Value: double, Desired.Value: null } or { Expected.Value: null, Desired.Value: double })))
             throw new ArgumentException("Exact direct owned estimate manual-area clear or its inverse required.");
         var materialPlan = field == SqlPositionNumericField.SalePrice ? intent.Expectations.SingleOrDefault(e =>

@@ -56,9 +56,10 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // The same reviewed direct component Qty owns its logical qty/formula
         // pair and nonsummary parent in Estimate and Materials, including no-op
         // and own history. No component group or other field is admitted here.
-        var directOwnedComponentQuantity = fixtureNonce is not null && field == SqlPositionNumericField.Quantity &&
+        var directOwnedComponent = fixtureNonce is not null &&
             originals.Length == 1 && originals[0].Identity is { ParentId: not null, ComponentNumeric: true } &&
             intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear;
+        var directOwnedComponentQuantity = directOwnedComponent && field == SqlPositionNumericField.Quantity;
         // The EstimateSame editor writes arithmetic for the entire displayed
         // WorkPrice group; its receipt must prove every member and the group.
         var ownedEstimateWorkGroup = fixtureNonce is not null && field == SqlPositionNumericField.WorkPrice &&
@@ -74,7 +75,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 Enumerable.Range(0, originals.Length).All(WritesFormula)));
         // Classify only direct commands by their value transition. The inverse
         // of a normal area entry can also look like a clear, but is not ours.
-        RequiresOwnedAreaClearJournalProof = directOwnedRoot && field == SqlPositionNumericField.ManualArea &&
+        RequiresOwnedAreaClearJournalProof = (directOwnedRoot || directOwnedComponent) && field == SqlPositionNumericField.ManualArea &&
             RequiresInEstimate && (areaClearJournalHistory ??
                 (Changes(0).Price is { Expected.Value: double, Desired.Value: null }));
         // The entire physical JSON column still serializes its short read/patch/write.

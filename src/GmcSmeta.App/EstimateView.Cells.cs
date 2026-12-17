@@ -272,7 +272,7 @@ public partial class EstimateView
                 EndEstimateFormulaEdit();
                 return;
             }
-            if (field == "area_manual" && !row.IsSub && string.IsNullOrWhiteSpace(input))
+            if (field == "area_manual" && string.IsNullOrWhiteSpace(input))
             {
                 // The shared handoff invokes this guard synchronously, after
                 // status callbacks but before reserving a FIFO ticket.
