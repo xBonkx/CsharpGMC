@@ -48,11 +48,16 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
     }
 
     internal static Original Read(SqlConnection conn, SqlTransaction tx, long fullId, long stageId,
-        CancellationToken token = default)
+        CancellationToken token = default, bool protectLifecycleKeys = false)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, fullId, token);
         if (stageId <= 0 || fullId == stageId) throw new ArgumentOutOfRangeException(nameof(stageId));
-        using var cmd = new SqlCommand("""
+        if (protectLifecycleKeys && tx.IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("The stage lifecycle key fence requires a write transaction.");
+        // The schema review requires unfiltered unique meta.key and migration document_id.
+        // On writes retain only the selected keys/ranges, including absent markers, through COMMIT.
+        var lifecycleHint = protectLifecycleKeys ? " WITH (HOLDLOCK,FORCESEEK)" : "";
+        using var cmd = new SqlCommand($$"""
             SELECT pm.epoch,f.object_id,f.name,s.name,f.agreement_id,
                    CONVERT(varchar(16),g.row_version,2),f.company_id
             FROM dbo.contracts s
@@ -68,12 +73,12 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
               AND (f.agreement_id=s.agreement_id OR (f.agreement_id IS NULL AND s.agreement_id IS NULL))
               AND (f.company_id=s.company_id OR (f.company_id IS NULL AND s.company_id IS NULL))
               AND (f.agreement_id IS NULL OR (g.id IS NOT NULL AND g.archived=0))
-              AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
-                  WHERE ml.document_id IN (f.id,s.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml{{lifecycleHint}}
+                  WHERE ml.document_id IN (@full,@stage)
                   AND (f.agreement_id IS NULL OR ml.agreement_id<>f.agreement_id))
-              AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key] IN
-                 (N'gmc_kp_archived:'+CONVERT(nvarchar(32),f.id),
-                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),s.id)) AND m.[value] IS NOT NULL)
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta m{{lifecycleHint}} WHERE m.[key] IN
+                 (N'gmc_kp_archived:'+CONVERT(nvarchar(32),@full),
+                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),@stage)) AND m.[value] IS NOT NULL)
               AND (
             """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");", conn, tx);
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
@@ -160,7 +165,7 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
-        var current = Read(conn, tx, original.FullId, original.StageId);
+        var current = Read(conn, tx, original.FullId, original.StageId, protectLifecycleKeys: true);
         if (current with { Name = original.Name } != original)
             throw new SqlWriteDependencyException("Принадлежность этапа или название полного КП изменились.");
         var change = intent.Changes.Single();
@@ -170,9 +175,18 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
         if (change.Expected.Equals(change.Desired)) return new(intent, [new(change.Target, before, before)]);
         SqlServerStages.WriteStageName(conn, tx, original.FullId, original.StageId,
             (string)change.Desired.Value!, expectedName: original.Name);
-        var after = Read(conn, tx, original.FullId, original.StageId);
-        if (after != (current with { Name = (string)change.Desired.Value! }))
-            throw new InvalidDataException("Переименование этапа не подтверждено.");
+        var after = ReadExactRenamedStage(conn, tx);
         return new(intent, [new(change.Target, before, SqlWriteValue.From(after.Name))]);
+    }
+
+    internal void VerifyTerminalRename(SqlConnection conn, SqlTransaction tx) =>
+        ReadExactRenamedStage(conn, tx);
+
+    private Original ReadExactRenamedStage(SqlConnection conn, SqlTransaction tx)
+    {
+        var after = Read(conn, tx, original.FullId, original.StageId);
+        if (after != (original with { Name = (string)Intent.Changes[0].Desired.Value! }))
+            throw new InvalidDataException("Переименование этапа не подтверждено.");
+        return after;
     }
 }
