@@ -116,9 +116,7 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
         FixtureNonce = fixtureNonce;
         this.original = original;
         Intent = intent;
-        scope = new(original.Identity.IdentityScopes().Select(s =>
-            s.Key == new SqlWriteScopeKey(SqlWriteEntity.Object, original.Identity.ObjectId, SqlWriteScopeRole.State)
-                ? s : s with { Mode = SqlWriteLockMode.Exclusive })
+        scope = new(original.Identity.IdentityScopes(exclusiveContract: true)
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
             .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
     }
@@ -167,17 +165,15 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    // Changed modes must survive the final journal INSERT as well as the
-    // business update and audit. A genuine no-op retains the original path.
-    internal bool RequiresTerminalProof => !Intent.Changes[0].Expected.Equals(Intent.Changes[0].Desired);
+    // Both changed modes and journaled no-ops must survive the last INSERT.
+    // A nonjournaled no-op still performs no business DML or audit.
+    internal bool RequiresTerminalProof => true;
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
         ApplyCore(conn, tx, intent, recordTerminal: false);
 
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
-        if (!RequiresTerminalProof)
-            throw new InvalidOperationException("Terminal mode proof requires a changed mode.");
         return ApplyCore(conn, tx, intent, recordTerminal: true);
     }
 
@@ -186,14 +182,17 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var change = intent.Changes.Single();
         var current = SqlSmrModeOriginal.Read(conn, tx, original.ContractId, schema32Fixture: FixtureNonce is not null,
-            captureCollateral: !change.Expected.Equals(change.Desired));
+            captureCollateral: recordTerminal || !change.Expected.Equals(change.Desired));
         if (!original.SameEvidence(current))
             throw new SqlWriteDependencyException("Displayed SMR switch evidence changed; refresh preview.");
         var mode = (string)change.Desired.Value!;
         var plan = current.Preview(mode);
         if (!plan.Allowed) throw new SqlWriteDependencyException(plan.RefusalReason ?? "Unsafe SMR mode switch.");
-        if (plan.IsNoOp) return new(intent, [new(change.Target, change.Expected, change.Expected)]);
-        var actual = ApplyModeAndAudit(conn, tx, original.Identity, change,
+        if (plan.IsNoOp && !recordTerminal) return new(intent, [new(change.Target, change.Expected, change.Expected)]);
+        var retained = FixtureNonce is null ? null : SqlSystemSmrTransfer.ReadRetainedProof(conn, tx, current.Identity, null);
+        var peers = FixtureNonce is null ? null : SqlSystemSmrTransfer.ReadPeerProof(conn, tx, current.Identity);
+        var actual = plan.IsNoOp ? new SqlWriteAppliedChange(change.Target, change.Expected, change.Expected)
+            : ApplyModeAndAudit(conn, tx, original.Identity, change,
             "SAFE metadata-only SMR: " + plan.CurrentMode + " → " + plan.TargetMode +
             "; work_price/work_sell/formulas/smr_amount untouched; op=" + intent.OperationId.ToString("N"));
         // Record only the exact OUTPUT receipt. It remains provisional until
@@ -212,6 +211,9 @@ public sealed class SqlSmrModeCommand : ISqlWriteAdapter
             current.Identity.TransportNote is not { } noteBefore || !noteBefore.Equals(final.Identity.TransportNote) ||
             SqlTotalsArticlePolicy.Articles.Any(article => !current.Identity.Value(article).Equals(final.Identity.Value(article))))
             throw new SqlWriteDependencyException("SAFE SMR verification changed native mode or protected financial evidence.");
+        if (retained is not null && (retained != SqlSystemSmrTransfer.ReadRetainedProof(conn, tx, final.Identity, null) ||
+            peers != SqlSystemSmrTransfer.ReadPeerProof(conn, tx, final.Identity)))
+            throw new SqlWriteDependencyException("SAFE SMR changed retained native rows or acts after the journal.");
         return receipt;
     }
 

@@ -205,21 +205,22 @@ public sealed partial class SqlTotalsArticleOriginal
         }
     }
 
-    internal IEnumerable<SqlWriteScopeRequest> IdentityScopes()
+    internal IEnumerable<SqlWriteScopeRequest> IdentityScopes(bool exclusiveContract = false)
     {
+        var contractMode = exclusiveContract ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared;
         if (LegalOwner is { } legal)
         {
-            var requests = legal.IdentityScopes(exclusiveContract: false).Append(
-                new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared));
+            var requests = legal.IdentityScopes(exclusiveContract).Append(
+                new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Identity), contractMode));
             if (legal.AgreementId is long agreement)
                 requests = requests.Append(new(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Shared));
             return requests;
         }
         return [
         new(new(SqlWriteEntity.Object, ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
-        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)];
+        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.State), contractMode),
+        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Structure), contractMode),
+        new(new(SqlWriteEntity.Contract, ContractId, SqlWriteScopeRole.Membership), contractMode)];
     }
 
     public static SqlTotalsArticleOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -299,17 +300,32 @@ public sealed partial class SqlTotalsArticleOriginal
           AND (
         """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
 
+    // SMR transfer has the legacy article owner, including a legal document
+    // without stages. It does not acquire general structural editing rights.
+    internal static string SmrOwnerSql(bool includeTransportNote) =>
+        ReadSql(true, includeTransportNote, stageGroup: true).Replace(
+            "AND (c.kind=N'kp' OR c.stage_of IS NOT NULL OR EXISTS(SELECT 1 FROM dbo.contracts s WHERE s.stage_of=c.id))",
+            "AND c.kind IN(N'kp',N'main',N'dop')", StringComparison.Ordinal);
+
     // Legal articles are an explicit opt-in; callers sharing the original KP
     // projection keep the old eligibility and column shape.
     internal static SqlTotalsArticleOriginal ReadDirectOwned(SqlConnection conn, SqlTransaction tx, long contractId,
         string displayedKind, CancellationToken token = default, bool includeTransportNote = false,
-        bool stageGroupHint = false)
+        bool stageGroupHint = false, bool smrOwnerHint = false)
     {
         // Canonical owner metadata can identify a stage group without first
         // issuing a known-ineligible independent-document query.
         if (displayedKind is not ("kp" or "main" or "dop"))
             throw new SqlWriteDependencyException("Document kind is outside direct article scope.");
         SqlTotalsArticleOriginal original;
+        if (smrOwnerHint)
+        {
+            original = Read(conn, tx, contractId, token, schema32Fixture: true,
+                includeTransportNote: includeTransportNote, smrOwner: true);
+            if (original.LegalOwner?.Kind != displayedKind)
+                throw new SqlWriteDependencyException("Displayed SMR document kind changed.");
+            return original;
+        }
         try
         {
             original = Read(conn, tx, contractId, token, schema32Fixture: true,
@@ -342,10 +358,13 @@ public sealed partial class SqlTotalsArticleOriginal
 
     internal static SqlTotalsArticleOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
         CancellationToken token = default, bool schema32Fixture = false, bool includeTransportNote = false,
-        bool legalDocument = false, bool stageGroup = false, bool requireStageTransportKind = false)
+        bool legalDocument = false, bool stageGroup = false, bool requireStageTransportKind = false,
+        bool smrOwner = false)
     {
         RequireReadTransaction(conn, tx, contractId, token);
-        var sql = ReadSql(schema32Fixture, includeTransportNote, legalDocument, stageGroup);
+        if (smrOwner && !schema32Fixture) throw new InvalidOperationException("Owned SMR identity required.");
+        if (smrOwner) stageGroup = true;
+        var sql = smrOwner ? SmrOwnerSql(includeTransportNote) : ReadSql(schema32Fixture, includeTransportNote, legalDocument, stageGroup);
         // The compound stage writer enters under the stage kind. Its
         // calculator part must not silently bypass a disabled article kind.
         // Reuse the same provider command while the protocol fence is held.

@@ -43,7 +43,7 @@ internal sealed partial class SqlStageTargetCommand
     // after the scalar article writer's own proof. Witness existing KS data once
     // around the entire group, not against an obsolete UI snapshot. Hash native
     // rows with the same streaming codec as lifecycle/charge preservation.
-    private static string ReadArticleFinancialWitness(SqlConnection conn, SqlTransaction tx, long fullId,
+    internal static string ReadArticleFinancialWitness(SqlConnection conn, SqlTransaction tx, long fullId,
         SqlSectionIdentity owner, IReadOnlyList<SqlWriteChange> changes, CancellationToken token = default)
     {
         var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;

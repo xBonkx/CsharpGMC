@@ -1,10 +1,59 @@
-using System.Data;
+﻿using System.Data;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlSystemSmrTransferTests
 {
+    [Fact]
+    public void NativeSourceProofDistinguishesCompensatingChangesAndLargeNativeInputs()
+    {
+        string Proof(double first, double second, int count = 2, string? note = null)
+        {
+            using var table = new DataTable();
+            table.Columns.Add("id", typeof(long));
+            table.Columns.Add("qty", typeof(double));
+            table.Columns.Add("note", typeof(string));
+            for (var i = 0; i < count; i++)
+                table.Rows.Add((long)i + 1, i == 0 ? first : second, (object?)note ?? DBNull.Value);
+            using var reader = table.CreateDataReader();
+            return SqlSystemSmrTransfer.ReadNativeProof(reader, [3]);
+        }
+        Assert.NotEqual(Proof(2, 6), Proof(3, 5)); // same sum, different original
+        Assert.NotEqual(Proof(2, 6), Proof(Math.BitIncrement(2d), 6));
+        Assert.NotEqual(Proof(2, 6), Proof(2, 6, note: ""));
+        Assert.Equal(Proof(2, 6, 513), Proof(2, 6, 513));
+        Assert.NotEqual(Proof(2, 6, 513), Proof(2, 6, 512));
+        var longNote = new string('n', 40000);
+        Assert.Equal(Proof(2, 6, note: longNote), Proof(2, 6, note: longNote));
+        Assert.NotEqual(Proof(2, 6, note: longNote), Proof(2, 6, note: longNote + " "));
+    }
+
+    [Fact]
+    public void NativeProofRejectsMissingAndUnexpectedResultSets()
+    {
+        using var table = new DataTable();
+        table.Columns.Add("id", typeof(long));
+        table.Rows.Add(1L);
+        using (var missing = table.CreateDataReader())
+            Assert.Throws<InvalidDataException>(() => SqlSystemSmrTransfer.ReadNativeProof(missing, [1, 1]));
+        using var extra = new DataTableReader([table, table.Copy()]);
+        Assert.Throws<InvalidDataException>(() => SqlSystemSmrTransfer.ReadNativeProof(extra, [1]));
+    }
+
+    [Theory]
+    [InlineData("kp")]
+    [InlineData("main")]
+    [InlineData("dop")]
+    public void SystemAmountsAdmitVerifiedStageOwnersWithoutGrantingStructuralRights(string parentKind)
+    {
+        var owner = new SqlSectionIdentity(42, 4, Guid.NewGuid(), "dns", "kp", null, 11, null,
+            "", null, "", null, false, true, 18, parentKind);
+        Assert.True(SqlSystemSmrTransferOriginal.SupportsDirectOwner(owner));
+        Assert.False(SqlSystemSmrTransferOriginal.SupportsDirectOwner(owner with { Locked = true }));
+        Assert.False(SqlSystemSmrTransferOriginal.SupportsDirectOwner(owner with { ParentKind = null }));
+    }
+
     [Fact]
     public void TransferExecutorJournalsBothChangedAndNoOpBeforeTerminalRead()
     {
@@ -96,16 +145,12 @@ public sealed class SqlSystemSmrTransferTests
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
         var directSql = source.Split("private const string DirectSql", StringSplitOptions.None)[1]
             .Split("\"\"\"", StringSplitOptions.None)[1];
-        Assert.Contains("sy.stage_sys_src IS NULL", directSql);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)", directSql);
-        Assert.Contains("FROM dbo.positions p WHERE p.system_id=sy.id", directSql);
-        Assert.Contains("p.stage_src IS NOT NULL", directSql);
-        Assert.Contains("FROM dbo.positions linked_position WHERE linked_position.stage_src=p.id", directSql);
-        Assert.Contains("FROM dbo.act_lines al WHERE al.position_id=p.id", directSql);
-        // Do not filter the edges by the referring owner's contract. An
-        // invalid cross-owner reference must not disappear from admission.
-        Assert.DoesNotContain("JOIN dbo.acts", directSql);
-        Assert.DoesNotContain("linked_position.system_id", directSql);
+        Assert.Contains("source.contract_id=c.stage_of", directSql);
+        Assert.Contains("source_system.contract_id=c.stage_of", directSql);
+        Assert.Contains("child.stage_of IS NULL OR child.stage_of<>c.id", directSql);
+        Assert.Contains("a.contract_id<>c.id", directSql);
+        Assert.Contains("sy.parent_id IS NULL OR EXISTS", directSql);
+        Assert.DoesNotContain("AND sy.stage_sys_src IS NULL", directSql);
     }
 
     [Fact]
@@ -131,9 +176,9 @@ public sealed class SqlSystemSmrTransferTests
         Assert.Contains("legalDirect: smr.IsLegalDirect", source);
         var db = Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db");
         var read = File.ReadAllText(Path.Combine(db, "SqlSystemSmrTransfer.cs"));
-        Assert.Contains("legalDocument: legalDirect", read);
+        Assert.Contains("SqlTotalsArticleOriginal.SmrOwnerSql(includeTransportNote)", read);
         Assert.Contains("d.stage_of=c.id OR d.stage_of=c.base_contract_id", read);
-        Assert.Contains("|| identity.LegalHasActs", read);
+        Assert.Contains("owner.StageOf is null && identity.StageGroupAllocated", read);
         var command = File.ReadAllText(Path.Combine(db, "SqlSystemSmrTransferCommand.cs"));
         Assert.Contains("final.Entries.Single().LegalFinancialCollateral != legalMoney", command);
         Assert.Contains("SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive", command);

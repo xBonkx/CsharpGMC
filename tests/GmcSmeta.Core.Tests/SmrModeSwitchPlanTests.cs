@@ -1,4 +1,4 @@
-using System.Data;
+﻿using System.Data;
 using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient.Server;
 
@@ -285,7 +285,7 @@ public sealed class SmrModeSwitchPlanTests
         Assert.NotNull(root);
         var command=File.ReadAllText(Path.Combine(root!.FullName,relative));
         var apply=command[command.IndexOf("public SqlWriteReceipt Apply(",StringComparison.Ordinal)..];
-        Assert.Contains("captureCollateral: !change.Expected.Equals(change.Desired)",apply);
+        Assert.Contains("captureCollateral: recordTerminal || !change.Expected.Equals(change.Desired)",apply);
         Assert.Contains("captureCollateral: true",apply);
         Assert.Contains("!current.SameCollateral(final)",apply);
         Assert.Contains("!noteBefore.Equals(final.Identity.TransportNote)",apply);
@@ -299,15 +299,17 @@ public sealed class SmrModeSwitchPlanTests
         Assert.Contains("adapter is SqlSmrModeCommand { RequiresTerminalProof: true } smrMode",executor);
         Assert.Contains("smrMode.ApplyAndRecord(conn, tx, intent)",executor);
         var reader=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlServerSmrMode.cs"));
-        Assert.Contains("SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote: captureCollateral)",reader);
-        Assert.Contains("includeTransportNote: captureCollateral);",reader);
+        Assert.Contains("SqlTotalsArticleOriginal.SmrOwnerSql(captureCollateral)",reader);
+        Assert.Contains("includeTransportNote: captureCollateral, stageGroup: schema32Fixture);",reader);
         Assert.Contains("captureCollateral ? \",c.discount_percent,c.vat_rate ",reader);
         Assert.Contains("(Evidence with { NativeCollateralProof = null, NativeRootMaterialProof = null })",command);
         Assert.Contains("(other.Evidence with { NativeCollateralProof = null, NativeRootMaterialProof = null })",command);
         Assert.Contains("string.Equals(material, other.Evidence.NativeRootMaterialProof, StringComparison.Ordinal)",command);
         Assert.Contains("(captureCollateral ? \",p.price\" : \"\")",reader);
         Assert.DoesNotContain("NativeCollateralProof",command[command.IndexOf("internal IEnumerable<SqlWriteExpectation> Dependencies()",StringComparison.Ordinal)..command.IndexOf("internal bool SameEvidence",StringComparison.Ordinal)]);
-        Assert.True(apply.IndexOf("if (plan.IsNoOp)",StringComparison.Ordinal)<apply.IndexOf("var actual = ApplyModeAndAudit",StringComparison.Ordinal));
+        Assert.Contains("if (plan.IsNoOp && !recordTerminal)",apply);
+        Assert.Contains("var actual = plan.IsNoOp ? new SqlWriteAppliedChange",apply);
+        Assert.Contains("internal bool RequiresTerminalProof => true",command);
     }
 
     [Fact]

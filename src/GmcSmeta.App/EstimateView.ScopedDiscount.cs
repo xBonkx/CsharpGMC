@@ -129,8 +129,8 @@ public partial class EstimateView
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
             // Reuse the safe-mode identity only for the existing independent KP
             // capability. All direct financial owners share one capture path.
-            if (metadata.Kind == "kp" && !metadata.IsStage && !metadata.StageRest &&
-                !document.MoneyFromStages && enabled.Contains(SqlSmrModeCommand.FixtureKind))
+            if (metadata.Kind is ("kp" or "main" or "dop") && !metadata.IsStage && !metadata.StageRest &&
+                !document.MoneyFromStages && document.SmrMode is ("sum" or "pos") && enabled.Contains(SqlSmrModeCommand.FixtureKind))
                 try { mode = SqlSmrModeOriginal.Read(conn, tx, _contractId, ct, schema32Fixture: true); }
                 catch (Exception ex) when (ex is SqlWriteDependencyException or FormatException or OverflowException)
                 { /* unsafe mode switch remains unavailable */ }
@@ -139,7 +139,8 @@ public partial class EstimateView
             if (mode is not null && !transportReadback) articles = mode.Identity;
             else if (!metadata.StageRest && (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand))
                 try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,
-                    includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages); }
+                    includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages,
+                    smrOwnerHint: document.SmrMode == "systems"); }
                 catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
             // Section identity is independent of financial eligibility and
             // is captured in this same displayed Snapshot, including legal

@@ -8,7 +8,7 @@ namespace GmcSmeta.Core.Db;
 // The existing transfer owns calculated amounts, not manually entered
 // amounts. Keep its aggregate, Python rounding, and no-price exclusion
 // identical across legacy and scoped paths.
-internal static class SqlSystemSmrTransfer
+internal static partial class SqlSystemSmrTransfer
 {
     internal const int BatchSize = 256;
     internal const int MaxAmountWitnessSystems = SqlServerSmrMode.MaxCollateralSystems;
@@ -19,7 +19,7 @@ internal static class SqlSystemSmrTransfer
     internal sealed record SystemMetadata(long? Order, string? Heading, string? SourceNumber);
     internal sealed record Entry(long Id, decimal Amount, SqlWriteValue Original,
         SqlWriteValue? DirectName = null, long? DirectParent = null, SqlWriteValue? DirectDiscount = null,
-        SystemMetadata? DirectSystemMetadata = null, string? LegalFinancialCollateral = null);
+        SystemMetadata? DirectSystemMetadata = null, string? LegalFinancialCollateral = null, long? DirectStageSource = null);
     internal sealed record Change(long Id, SqlWriteValue Before, SqlWriteValue After);
 
     private const string ReadSql = """
@@ -32,19 +32,27 @@ internal static class SqlSystemSmrTransfer
 
     // A manually entered system amount owns only one native scalar; no
     // work_sell aggregation or priced-position eligibility is needed.
-    // Reject incoming stage references too, even if a stale cross-contract
-    // link no longer has a matching stage_of header. Position-level edges
-    // may also be corrupt independently of the system/header owner. The
-    // same predicate serves capture, transactional postimage and readback.
+    // Valid stage edges and saved local acts do not prohibit this scalar.
+    // Reject unproved source owners and foreign act lines; the same predicate
+    // serves capture, transactional postimage and readback.
     private const string DirectSql = """
-        SELECT sy.id,sy.smr_amount,sy.name,sy.parent_id,c.discount_percent,sy.[order],sy.heading,sy.source_num
+        SELECT sy.id,sy.smr_amount,sy.name,sy.parent_id,c.discount_percent,sy.[order],sy.heading,sy.source_num,sy.stage_sys_src
         FROM dbo.systems sy JOIN dbo.contracts c ON c.id=sy.contract_id
-        WHERE sy.contract_id=@id AND sy.id=@system AND sy.stage_sys_src IS NULL
-          AND NOT EXISTS(SELECT 1 FROM dbo.systems linked WHERE linked.stage_sys_src=sy.id)
+        WHERE sy.contract_id=@id AND sy.id=@system
+          AND (sy.stage_sys_src IS NULL OR EXISTS(SELECT 1 FROM dbo.systems source
+              WHERE source.id=sy.stage_sys_src AND source.contract_id=c.stage_of))
+          AND NOT EXISTS(SELECT 1 FROM dbo.systems linked JOIN dbo.contracts child ON child.id=linked.contract_id
+              WHERE linked.stage_sys_src=sy.id AND (child.stage_of IS NULL OR child.stage_of<>c.id))
           AND NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.system_id=sy.id AND
-              (p.stage_src IS NOT NULL
-               OR EXISTS(SELECT 1 FROM dbo.positions linked_position WHERE linked_position.stage_src=p.id)
-               OR EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)))
+              ((p.stage_src IS NOT NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions source
+                    JOIN dbo.systems source_system ON source_system.id=source.system_id
+                    WHERE source.id=p.stage_src AND source_system.contract_id=c.stage_of))
+               OR EXISTS(SELECT 1 FROM dbo.positions linked_position
+                    JOIN dbo.systems linked_system ON linked_system.id=linked_position.system_id
+                    JOIN dbo.contracts child ON child.id=linked_system.contract_id
+                    WHERE linked_position.stage_src=p.id AND (child.stage_of IS NULL OR child.stage_of<>c.id))
+               OR EXISTS(SELECT 1 FROM dbo.act_lines al JOIN dbo.acts a ON a.id=al.act_id
+                    WHERE al.position_id=p.id AND a.contract_id<>c.id)))
           AND (sy.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.systems parent
                WHERE parent.id=sy.parent_id AND parent.contract_id=sy.contract_id));
         """;
@@ -109,8 +117,8 @@ internal static class SqlSystemSmrTransfer
         // expectation: a peer may change it before this transaction begins.
         if (directSystemId is not null && tx.IsolationLevel == IsolationLevel.ReadCommitted)
             includeTransportNote = true;
-        var identitySql = SqlTotalsArticleOriginal.ReadSql(schema32Fixture, includeTransportNote,
-            legalDocument: legalDirect);
+        var identitySql = schema32Fixture ? SqlTotalsArticleOriginal.SmrOwnerSql(includeTransportNote)
+            : SqlTotalsArticleOriginal.ReadSql(false, includeTransportNote);
         // Keep the transaction's native article preimage stable for the
         // post-audit check without an exclusive contract applock. Other
         // direct system writers can share this exact contract-row lock.
@@ -125,7 +133,7 @@ internal static class SqlSystemSmrTransfer
             amountsSql = amountsSql.Replace("FROM dbo.systems sy JOIN",
                 "FROM dbo.systems sy WITH (UPDLOCK,HOLDLOCK) JOIN", StringComparison.Ordinal);
         var captureLegalCollateral = legalDirect && tx.IsolationLevel == IsolationLevel.ReadCommitted;
-        using var cmd = new SqlCommand((scoped ? identitySql + dependencies : "") + amountsSql +
+        using var cmd = new SqlCommand((scoped ? identitySql + (schema32Fixture ? "" : dependencies) : "") + amountsSql +
             (captureLegalCollateral ? LegalFinancialSql : "") +
             (captureUntargetedAmounts ? AmountWitnessSql : ""), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
@@ -139,16 +147,17 @@ internal static class SqlSystemSmrTransfer
         if (scoped)
         {
             identity = SqlTotalsArticleOriginal.ReadCurrentResult(reader, contractId, token, schema32Fixture,
-                includeTransportNote, legalDocument: legalDirect);
-            if (legalDirect && (identity.LegalOwner is not { } legal ||
-                !SqlSystemSmrTransferOriginal.SupportsDirectOwner(legal) || identity.LegalHasActs))
-                throw new SqlWriteDependencyException("Сумма системы недоступна для связанного документа с КС или этапами.");
+                includeTransportNote, stageGroup: schema32Fixture);
+            if (schema32Fixture && (identity.LegalOwner is not { } owner ||
+                !SqlSystemSmrTransferOriginal.SupportsDirectOwner(owner) ||
+                owner.StageOf is null && identity.StageGroupAllocated))
+                throw new SqlWriteDependencyException("СМР полного документа рассчитывается по этапам.");
             if (!identity.Locked.Equals(SqlWriteValue.From(false)) ||
                 identity.SmrMode.Value is not string mode || mode is not ("sum" or "pos" or "percent" or "systems"))
                 throw new SqlWriteDependencyException("SMR transfer requires an unsigned ordinary KP with known mode.");
             if (directSystemId is not null && mode != "systems")
                 throw new SqlWriteDependencyException("Режим СМР не «по системам».");
-            if (!reader.NextResult() || !reader.Read() || SqlFlag.Read(reader, 0) || reader.Read())
+            if (!schema32Fixture && (!reader.NextResult() || !reader.Read() || SqlFlag.Read(reader, 0) || reader.Read()))
                 throw new SqlWriteDependencyException("SMR transfer has act or linked system dependencies.");
             if (!reader.NextResult()) throw new InvalidDataException("Missing transfer amounts.");
         }
@@ -157,7 +166,7 @@ internal static class SqlSystemSmrTransfer
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (scoped && entries.Count == BatchSize)
+            if (scoped && entries.Count == MaxAmountWitnessSystems)
                 throw new SqlWriteDependencyException("SMR transfer exceeds bounded system scope.");
             var id = SqlInteger.ReadInt64(reader, 0);
             if (!seen.Add(id)) throw new InvalidDataException("Duplicate SMR system.");
@@ -170,7 +179,8 @@ internal static class SqlSystemSmrTransfer
                     reader.IsDBNull(3) ? null : SqlInteger.ReadInt64(reader, 3), ReadValue(reader, 4),
                     new SystemMetadata(reader.IsDBNull(5) ? null : SqlInteger.ReadInt64(reader, 5),
                         reader.IsDBNull(6) ? null : reader.GetString(6),
-                        reader.IsDBNull(7) ? null : reader.GetString(7))));
+                        reader.IsDBNull(7) ? null : reader.GetString(7)),
+                    DirectStageSource: reader.IsDBNull(8) ? null : SqlInteger.ReadInt64(reader, 8)));
             }
             else
             {

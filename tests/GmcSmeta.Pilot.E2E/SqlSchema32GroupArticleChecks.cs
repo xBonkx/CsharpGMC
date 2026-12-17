@@ -54,6 +54,7 @@ internal static partial class SqlSchema32StructuralChecks
                 check(reader.Read(),"Missing group article fixture.");
                 agreement=SqlInteger.ReadInt64(reader,0); act=SqlInteger.ReadInt64(reader,1);
             }
+            if (mode == "systems") RunSmrCoverage(conn, tx, nonce, session, full, stage, act, check);
             var parentBasis=SqlStageTargetCommand.ReadParentArticleOriginal(conn,tx,full,SqlTotalsArticle.TransportAmount,default);
             var parent=SqlStageTargetCommand.CreateParentArticleOwnedSchema32(nonce,parentBasis,parentBasis.Articles,
                 SqlTotalsArticle.TransportAmount,31.25m,Guid.NewGuid(),session);

@@ -63,13 +63,13 @@ public partial class EstimateView
 
     private ScopedSectionContext? CaptureScopedSectionContext(EstimateDocument snapshot, EditableEstimateRow row) =>
         row.IsSystem && ReferenceEquals(snapshot, _estimate) &&
-        _scopedStructureIdentity is { } identity && _scopedCursor is { IsPartial: false } cursor &&
+        (_scopedStructureIdentity ?? _scopedArticleOriginal?.LegalOwner) is { } identity && _scopedCursor is { IsPartial: false } cursor &&
         _scopedReadNonce is { } nonce
             ? new(snapshot, row, identity, cursor, nonce, _scopedSession, _sqlConnectionString) : null;
 
     private bool ScopedSectionOwnerCurrent(ScopedSectionContext context) =>
         context.Nonce == _scopedReadNonce && context.Owner == _scopedSession &&
-        context.Connection == _sqlConnectionString && context.Identity == _scopedStructureIdentity &&
+        context.Connection == _sqlConnectionString && context.Identity == (_scopedStructureIdentity ?? _scopedArticleOriginal?.LegalOwner) &&
         _scopedCursor?.IsCompletedContinuationOf(context.Cursor) == true &&
         ReferenceEquals(context.Snapshot, _estimate) && ReferenceEquals(context.Row, EstimateGrid.SelectedItem) &&
         ReferenceEquals(context.Row, EstimateGrid.CurrentItem);
@@ -79,7 +79,8 @@ public partial class EstimateView
         ScopedStructureReady(context.Snapshot, [context.Row], reorder);
 
     private bool ScopedSystemAmountReady(ScopedSectionContext context) =>
-        ScopedSectionOwnerCurrent(context) && ScopedStructureContextReady(context.Snapshot) &&
+        ScopedSectionOwnerCurrent(context) && !context.Snapshot.Locked && ScopedEstimateReady(context.Snapshot) &&
+        EstimateWriteStateCurrent() && _visibleEstimateMode == "estimate" && !HasActiveEstimateEdit() && !_inlineStagesOn &&
         CommandSelectionCurrent([context.Row]) && !context.Snapshot.MoneyFromStages &&
         context.Snapshot.SmrMode == "systems" && _scopedCursor is { IsPartial: false } &&
         SqlSystemSmrTransferOriginal.SupportsDirectOwner(context.Identity) &&
