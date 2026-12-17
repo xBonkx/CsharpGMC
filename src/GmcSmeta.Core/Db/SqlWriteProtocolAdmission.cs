@@ -322,9 +322,18 @@ internal static class SqlWriteProtocolAdmission
     private const string GuardCoverageFailure =
         "EXISTS(SELECT 1 FROM sys.tables t LEFT JOIN dbo.gmc_write_guard_manifest m ON m.table_object_id=t.object_id " +
         "LEFT JOIN sys.triggers tr ON tr.object_id=m.trigger_object_id AND tr.parent_id=t.object_id " +
-        "AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),t.object_id) " +
+        "AND tr.parent_class=1 AND tr.name=N'gmc_v2_guard_'+CONVERT(nvarchar(16),t.object_id) " +
+        // A manifest hash proves definition identity, not that the installed
+        // guard was registered for every event in the reviewed protocol shape.
+        "OUTER APPLY (SELECT COUNT_BIG(*) AS total, " +
+        "COUNT_BIG(DISTINCT CASE WHEN e.type_desc IN(N'UPDATE',N'DELETE') THEN e.type END) AS changes, " +
+        "COUNT_BIG(CASE WHEN e.type_desc=N'INSERT' THEN 1 END) AS inserts " +
+        "FROM sys.events e WHERE e.object_id=tr.object_id AND e.is_trigger_event=1) ev " +
         "WHERE " + SqlWriteProtocolSchema.ProtectedTablePredicate +
-        " AND (tr.object_id IS NULL OR tr.is_disabled=1 OR " +
+        " AND (tr.object_id IS NULL OR tr.type<>N'TR' OR tr.is_disabled=1 " +
+        "OR tr.is_instead_of_trigger=1 OR tr.is_not_for_replication=1 " +
+        "OR ev.changes<>2 OR ev.total<>CASE WHEN t.name=N'gmc_write_operations' THEN 2 ELSE 3 END " +
+        "OR ev.inserts<>CASE WHEN t.name=N'gmc_write_operations' THEN 0 ELSE 1 END OR " +
         "ISNULL(HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(tr.object_id))),0x)<>m.definition_hash OR " +
         "(t.name<>N'gmc_write_operations' AND ISNULL(CHARINDEX(N'" + SqlWriteProtocolSchema.BusinessGuardGeneration +
         "',OBJECT_DEFINITION(tr.object_id)),0)=0)))";

@@ -45,6 +45,10 @@ public static partial class SqlServerExcelExistingUpdate
     // Quantity/extra_json are the only fields the existing update is allowed to change.
     private const string ExistingPreservedProjection = @"
         p.id AS position_id,p.system_id,p.parent_id,p.catalog_item_id,p.[order],p.source_row,
+        sy.id AS physical_system_id,sy.contract_id AS system_contract_id,sy.parent_id AS system_parent_id,
+        ps.id AS physical_parent_system_id,ps.contract_id AS parent_system_contract_id,
+        CONVERT(varbinary(max),sy.name) AS system_name,DATALENGTH(sy.name) AS system_name_len,
+        CONVERT(varbinary(max),ps.name) AS parent_system_name,DATALENGTH(ps.name) AS parent_system_name_len,
         p.out_of_kp,p.stage_src,p.area_manual,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,
         CONVERT(varbinary(max),p.num) AS num,DATALENGTH(p.num) AS num_len,
         CONVERT(varbinary(max),p.basis) AS basis,DATALENGTH(p.basis) AS basis_len,
@@ -66,6 +70,13 @@ public static partial class SqlServerExcelExistingUpdate
         CONVERT(varbinary(max),q.buy_name) AS buy_name,DATALENGTH(q.buy_name) AS buy_name_len,
         CONVERT(varbinary(max),q.updated_by) AS updated_by,DATALENGTH(q.updated_by) AS updated_by_len";
 
+    // A row can retain its system_id while the section itself moves to
+    // another contract or changes matching path. Witness the same physical
+    // section and parent before and after the write, without another query.
+    private const string ExistingPreservedSectionJoins = @"
+            LEFT JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id
+            LEFT JOIN dbo.systems ps WITH (HOLDLOCK) ON ps.id=sy.parent_id";
+
     private static void CaptureExistingPreserved(SqlConnection conn, SqlTransaction tx, bool undo,
         bool additionalAreaTargets = false)
     {
@@ -74,7 +85,7 @@ public static partial class SqlServerExcelExistingUpdate
             : "#excel_changes";
         using var capture = new SqlCommand("SELECT " + ExistingPreservedProjection +
             " INTO #excel_preserved FROM " + targets + @" e
-            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.id
+            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.id" + ExistingPreservedSectionJoins + @"
             LEFT JOIN dbo.procurement q WITH (HOLDLOCK) ON q.position_id=p.id;
             CREATE UNIQUE CLUSTERED INDEX IX_excel_preserved ON #excel_preserved(position_id);", conn, tx);
         capture.CommandTimeout = 180;
@@ -102,7 +113,7 @@ public static partial class SqlServerExcelExistingUpdate
                     OR CONVERT(binary(8),p.qty)<>CONVERT(binary(8)," + expectedQuantity + @"))" : "";
         using var verify = new SqlCommand("WITH actual AS (SELECT " + ExistingPreservedProjection + @"
             FROM #excel_preserved e
-            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.position_id
+            JOIN dbo.positions p WITH (HOLDLOCK) ON p.id=e.position_id" + ExistingPreservedSectionJoins + @"
             LEFT JOIN dbo.procurement q WITH (HOLDLOCK) ON q.position_id=p.id)
             SELECT CASE WHEN EXISTS(SELECT * FROM #excel_preserved EXCEPT SELECT * FROM actual)
                 OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM #excel_preserved)" +

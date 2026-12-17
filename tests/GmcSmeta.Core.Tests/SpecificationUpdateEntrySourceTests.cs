@@ -320,6 +320,43 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void MatchedExcelTerminalProofChecksNativeSectionOwnerAndHierarchy()
+    {
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
+        var projection = sql.IndexOf("private const string ExistingPreservedProjection", StringComparison.Ordinal);
+        var joins = sql.IndexOf("private const string ExistingPreservedSectionJoins", StringComparison.Ordinal);
+        var capture = sql.IndexOf("private static void CaptureExistingPreserved(", StringComparison.Ordinal);
+        var terminal = sql.IndexOf("private static void VerifyExistingPreserved(", StringComparison.Ordinal);
+        var end = sql.IndexOf("private const string ProtectedProcurement", StringComparison.Ordinal);
+        Assert.True(projection >= 0 && joins > projection && capture > joins && terminal > capture && end > terminal);
+        var values = sql[projection..joins];
+        Assert.Contains("sy.id AS physical_system_id,sy.contract_id AS system_contract_id,sy.parent_id AS system_parent_id", values);
+        Assert.Contains("ps.id AS physical_parent_system_id,ps.contract_id AS parent_system_contract_id", values);
+        Assert.Contains("CONVERT(varbinary(max),sy.name) AS system_name,DATALENGTH(sy.name) AS system_name_len", values);
+        Assert.Contains("CONVERT(varbinary(max),ps.name) AS parent_system_name,DATALENGTH(ps.name) AS parent_system_name_len", values);
+        Assert.DoesNotContain("ISNULL(sy.", values);
+        Assert.DoesNotContain("ISNULL(ps.", values);
+
+        var membership = sql[joins..capture];
+        Assert.Contains("LEFT JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id", membership);
+        Assert.Contains("LEFT JOIN dbo.systems ps WITH (HOLDLOCK) ON ps.id=sy.parent_id", membership);
+        foreach (var query in new[] { sql[capture..terminal], sql[terminal..end] })
+        {
+            Assert.Contains("ExistingPreservedProjection", query);
+            Assert.Contains("ExistingPreservedSectionJoins", query);
+            Assert.Contains("conn, tx)", query);
+            Assert.Single(query.Split("new SqlCommand(", StringSplitOptions.None).Skip(1));
+        }
+
+        // Area import relocates new details only. Existing summaries keep their
+        // physical section; their intended quantity is checked separately.
+        var area = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.AreaAdditions.cs"));
+        Assert.Contains("JOIN #excel_new_ids n ON n.id=p.id", area);
+        Assert.Contains("OUTPUT INSERTED.id,@system,@qty INTO #excel_area_summary_after", area);
+        Assert.Contains("a.id=e.id AND e.area_role=2", sql[terminal..end]);
+    }
+
+    [Fact]
     public void ExistingPositionsUpdateOnlyQuantityAndProcurementRemainsProtected()
     {
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
