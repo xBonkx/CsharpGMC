@@ -141,7 +141,7 @@ public partial class EstimateView
             !options.CollapsedSystems.SetEquals(old.CollapsedSystems) ||
             !options.CollapsedSuppliers.SetEquals(old.CollapsedSuppliers));
 
-    private bool TryPublishPreparedSummary(CostSummaryData data, bool forceRebind)
+    private bool TryPublishPreparedSummary(CostSummaryData data, bool forceRebind, Func<bool, bool>? continuePublication)
     {
         var prepared = _summaryPreparedProjection;
         _summaryPreparedProjection = null;
@@ -151,7 +151,7 @@ public partial class EstimateView
         // Indices are financial-snapshot specific even if the user changed view.
         PublishSummaryIndices(new(data, prepared.Input.Index, prepared.Input.Labels, prepared.Missing));
         if (!SameSummaryProjectionOptions(options, old)) return false;
-        PublishSummaryProjection(prepared.Input, prepared.Result, forceRebind);
+        PublishSummaryProjection(prepared.Input, prepared.Result, forceRebind, continuePublication);
         return true;
     }
 

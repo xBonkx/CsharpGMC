@@ -69,4 +69,49 @@ public sealed class SqlMaterialSupplierCreateCommandTests
         Assert.Equal(SqlWriteGeneratedIds.PayloadBytes(1) + 8 + 4 + 128, selectedPayload.Length);
         Assert.Equal(proof, selected.DecodeProof(selectedPayload, new(selected.Intent)));
     }
+
+    [Fact]
+    public void FirstAssignmentOfExplicitRootsUsesOneExactGeneratedVector()
+    {
+        var ui = Source("GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatch(", ui);
+        var writer = Source("GmcSmeta.Core/Db", "SqlMaterialSupplierCreateCommand.cs");
+        Assert.Contains("OUTPUT inserted.position_id,inserted.id,inserted.updated_at,inserted.updated_by", writer);
+        Assert.Contains("SqlWriteGeneratedIds.PayloadBytes(createTargets.Length)", writer);
+        Assert.Contains("ReadNativeBatch(conn, tx, delete ? null : proofs", writer);
+    }
+
+    [Fact]
+    public void BatchProofPreservesPositionOrderedIdsTouchesAndExactInverse()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        SqlMaterialSupplierAbsence Target(long position) => new(1, position, epoch, 3, 4,
+            null, "Клапан", "шт", false, null, null) { OrdinaryRootForm = "kp" };
+        var choice = new SqlSupplierChoice(90, "Поставщик 🔧", epoch);
+        var batch = SqlMaterialSupplierCreateCommand.CreateBatch(nonce, [Target(30), Target(20)],
+            choice, operation, session);
+        var reordered = SqlMaterialSupplierCreateCommand.CreateBatch(nonce, [Target(20), Target(30)],
+            choice, operation, session);
+        Assert.Equal(batch.Intent.RequestFingerprint, reordered.Intent.RequestFingerprint);
+        Assert.Equal(new long[] { 20, 30 }, batch.Intent.Changes.Select(c => c.Target.Id));
+        var supplier = new SqlServerSuppliers.Identity(90, choice.Name);
+        SqlMaterialSupplierCreateCommand.CreatedProof[] proofs =
+            [new(210, new DateTime(123), "a", supplier), new(199, new DateTime(124), "b", supplier)];
+        var payload = batch.EncodeBatchProof(proofs);
+        Assert.Equal(proofs, reordered.DecodeBatchProof(payload, new(reordered.Intent)));
+        Assert.Throws<InvalidDataException>(() => batch.EncodeBatchProof([proofs[0], proofs[0]]));
+        var other = SqlMaterialSupplierCreateCommand.CreateBatch(nonce, [Target(20), Target(31)], choice, operation, session);
+        Assert.Throws<InvalidDataException>(() => other.DecodeBatchProof(payload, new(other.Intent)));
+        var receipt = new SqlWriteReceipt(batch.Intent, batch.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        Assert.Throws<InvalidOperationException>(() => other.CreateInverse(session, result, Guid.NewGuid()));
+        var inverse = batch.CreateInverse(session, result, Guid.NewGuid());
+        Assert.Equal(new long[] { 20, 30 }, inverse.Intent.Changes.Select(c => c.Target.Id));
+        Assert.All(inverse.Intent.Changes, c => Assert.Null(c.Desired.Value));
+        Assert.Equal(proofs, inverse.DecodeBatchProof(payload, new(batch.Intent)));
+    }
 }

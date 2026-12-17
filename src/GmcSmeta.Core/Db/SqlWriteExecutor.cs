@@ -181,7 +181,7 @@ public static class SqlWriteExecutor
             if (adapter is SqlStageRenameCommand stageRename)
                 stageRename.VerifyTerminalRename(conn, tx);
             if (adapter is SqlAttachmentRegisterCommand attachmentRegister)
-                attachmentRegister.RequireActiveOwnerAfterWrite(conn, tx);
+                attachmentRegister.VerifyTerminalRegistration(conn, tx, receipt);
             if (adapter is SqlAttachmentMetadataCommand attachmentMetadata)
                 attachmentMetadata.RequireActiveOwnerAfterWrite(conn, tx);
             if (adapter is SqlServerProcurement.OwnedExtraEdit edit)

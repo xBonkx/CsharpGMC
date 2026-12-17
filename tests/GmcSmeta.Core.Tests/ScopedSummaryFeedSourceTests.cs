@@ -3,14 +3,27 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedSummaryFeedSourceTests
 {
     [Fact]
+    public void ScopedSummaryChecksEveryStructuralNotificationBoundary()
+    {
+        var grid = Source("EstimateView.CostSummary.cs").Replace("\r\n", "\n");
+        Assert.Contains("grid.UnselectAllCells();\n            if (!ContinueStructure()) return false;\n            grid.CurrentCell = default;", grid);
+        Assert.Contains("patch.ApplyStructure(source, continuePublication is null ? null : ContinueStructure)", grid);
+        Assert.Contains("expectedSource = source;\n            grid.ItemsSource = source;\n            if (!ContinueStructure()) return;", grid);
+        Assert.Contains("continuePublication?.Invoke(ReferenceEquals(grid.ItemsSource, expectedSource))", grid);
+        var sequence = Source("SummaryRowSequence.cs");
+        Assert.Contains("if (continuePublication?.Invoke() == false) return false;", sequence);
+        Assert.Contains("return continuePublication?.Invoke() != false;", sequence);
+    }
+
+    [Fact]
     public void SummaryOwnedBindingDoesNotAdmitEvidenceWhenAnEditorInterruptsPublication()
     {
         var source = Source("EstimateView.ScopedSummaryFeed.cs");
         var publication = source[source.IndexOf("private void PublishLoadedSummary(", StringComparison.Ordinal)..
             source.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)];
         Assert.Contains("if (!PublicationCurrent()) return false;", publication);
-        Assert.Contains("if (owner is null || (!HasGridEdit(SummaryGrid) && _summaryDeferredRows is null)) return true;", publication);
-        var guard = publication[publication.IndexOf("bool ContinuePublication()", StringComparison.Ordinal)..
+        Assert.Contains("if (owner is null || (bindingCurrent && !HasGridEdit(SummaryGrid) && _summaryDeferredRows is null)) return true;", publication);
+        var guard = publication[publication.IndexOf("bool ContinuePublication(bool bindingCurrent = true)", StringComparison.Ordinal)..
             publication.IndexOf("// Do not admit edits", StringComparison.Ordinal)];
         var owner = guard.IndexOf("if (!PublicationCurrent()) return false;", StringComparison.Ordinal);
         var discard = guard.IndexOf("_summaryDeferredRows = null;", StringComparison.Ordinal);
@@ -20,7 +33,7 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("_costSummaryData = null;", guard[discard..revoke]);
         var button = publication.IndexOf("SummaryExcelButton.IsEnabled", StringComparison.Ordinal);
         var filter = publication.IndexOf("SummaryFillSystemFilter();", StringComparison.Ordinal);
-        var bind = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
+        var bind = publication.IndexOf("SummaryRebuild(continuePublication: owner is null ? null : ContinuePublication);", StringComparison.Ordinal);
         var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
         foreach (var (start, end) in new[] { (button, filter), (filter, bind), (bind, evidence) })
             Assert.Contains("if (!ContinuePublication()) return;", publication[start..end]);
@@ -63,7 +76,7 @@ public sealed class ScopedSummaryFeedSourceTests
         var publication = summary[summary.IndexOf("private void PublishLoadedSummary(", StringComparison.Ordinal)..
             summary.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)];
         var fence = publication.IndexOf("_summaryRevision = \"\";", StringComparison.Ordinal);
-        var rebuild = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
+        var rebuild = publication.IndexOf("SummaryRebuild(continuePublication: owner is null ? null : ContinuePublication);", StringComparison.Ordinal);
         var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
         var admit = publication.IndexOf("_summaryRevision = revision;", StringComparison.Ordinal);
         Assert.True(fence >= 0 && rebuild > fence && evidence > rebuild && admit > evidence);
@@ -107,7 +120,7 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("ReferenceEquals(basis, _summaryFeedBasis)", publication);
         Assert.Contains("basis = observed = cursor;", publication);
         Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData)", publication);
-        var rebuild = publication.IndexOf("SummaryRebuild();", StringComparison.Ordinal);
+        var rebuild = publication.IndexOf("SummaryRebuild(continuePublication: owner is null ? null : ContinuePublication);", StringComparison.Ordinal);
         var guard = publication.IndexOf("if (!ContinuePublication()) return;", rebuild, StringComparison.Ordinal);
         var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
         Assert.True(rebuild >= 0 && guard > rebuild && evidence > guard);

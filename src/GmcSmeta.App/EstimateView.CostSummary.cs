@@ -399,24 +399,25 @@ public partial class EstimateView
     }
 
     // ------------------------------------------------------------------ build
-    private void SummaryRebuild(bool forceRebind = false)
+    private void SummaryRebuild(bool forceRebind = false, Func<bool, bool>? continuePublication = null)
     {
         CancelSummarySearchProjection();
         _summarySearchDebounce?.Stop();
         if (_costSummaryData is not { } data || SummaryGrid is null) return;
-        _summaryProjection.PublishNow(() => SummaryRebuildCurrent(data, forceRebind));
+        _summaryProjection.PublishNow(() => SummaryRebuildCurrent(data, forceRebind, continuePublication));
     }
 
-    private void SummaryRebuildCurrent(CostSummaryData data, bool forceRebind)
+    private void SummaryRebuildCurrent(CostSummaryData data, bool forceRebind, Func<bool, bool>? continuePublication)
     {
-        if (TryPublishPreparedSummary(data, forceRebind)) return;
+        if (continuePublication?.Invoke(true) == false || TryPublishPreparedSummary(data, forceRebind, continuePublication)) return;
         var input = CaptureSummaryProjection(data);
         using var timing = StartupTrace.Measure("embedded_summary_filter_group_format");
-        PublishSummaryProjection(input, BuildSummaryProjection(input, CancellationToken.None), forceRebind);
+        PublishSummaryProjection(input, BuildSummaryProjection(input, CancellationToken.None), forceRebind, continuePublication);
     }
 
-    private void PublishSummaryProjection(SummaryProjectionInput input, SummaryProjection result, bool forceRebind)
+    private void PublishSummaryProjection(SummaryProjectionInput input, SummaryProjection result, bool forceRebind, Func<bool, bool>? continuePublication = null)
     {
+        if (continuePublication?.Invoke(true) == false) return;
         _summaryDeferredRows = null;
         _summarySearchDirty = false;
         _summaryPublishedAmounts = result.AmountSnapshot;
@@ -426,8 +427,10 @@ public partial class EstimateView
         SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(CostMissingPrice.None,
             (mask, key) => mask | SummaryFlag(key)));
         var built = result.Rows;
-        SummaryReplaceRows(built, forceRebind);
+        SummaryReplaceRows(built, forceRebind, continuePublication);
+        if (continuePublication?.Invoke(true) == false) return;
         SummarySyncViewButtons();
+        if (continuePublication?.Invoke(true) == false) return;
         SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, input.Data, result.Amounts, result.Filtered,
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
             shownRows: result.Shown, totalRows: input.Data.Rows.Count);
@@ -472,9 +475,12 @@ public partial class EstimateView
             scroll?.HorizontalOffset ?? 0, currentAnchor, topAnchor);
     }
 
-    private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false)
+    private void SummaryReplaceRows(List<SummaryRow> built, bool forceRebind = false, Func<bool, bool>? continuePublication = null)
     {
         var grid = SummaryGrid;
+        var expectedSource = grid.ItemsSource;
+        bool ContinueStructure() => continuePublication?.Invoke(ReferenceEquals(grid.ItemsSource, expectedSource)) != false;
+        if (!ContinueStructure()) return;
         // Never skip an authoritative replacement or interfere with an active editor.
         if (SummarySnapshotReady && _summaryPendingView is null &&
             grid.ItemsSource is ObservableCollection<SummaryRow> current &&
@@ -494,12 +500,15 @@ public partial class EstimateView
         var state = _summaryPendingView;
         var source = grid.ItemsSource as ObservableCollection<SummaryRow>;
         var editing = HasGridEdit(grid);
-        void ClearBeforeStructure()
+        bool ClearBeforeStructure()
         {
             // WPF's virtualized selection stores row indices. Drop those indices
             // while the old Items collection is still intact, not after a Move/Remove.
+            if (!ContinueStructure()) return false;
             grid.UnselectAllCells();
+            if (!ContinueStructure()) return false;
             grid.CurrentCell = default;
+            return ContinueStructure();
         }
 
         if (source is not null && !forceRebind)
@@ -512,13 +521,12 @@ public partial class EstimateView
             // selection/viewport stays in place, so no capture is necessary.
             var patch = SummaryRowSequence.PreparePatch(source, built);
             if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);
-            patch.ApplyPresentation();
+            if (!patch.ApplyPresentation(continuePublication is null ? null : ContinueStructure)) return;
             if (editing && patch.Structural) { _summaryDeferredRows = built; return; }
             if (!patch.Structural && _summaryPendingView is null) return;
             if (patch.Structural)
             {
-                ClearBeforeStructure();
-                patch.ApplyStructure(source);
+                if (!ClearBeforeStructure() || !patch.ApplyStructure(source, continuePublication is null ? null : ContinueStructure)) return;
             }
         }
         else
@@ -527,12 +535,15 @@ public partial class EstimateView
             if (grid.ItemsSource is not null) state ??= CaptureSummaryView(grid);
             // Explicit sorting changes the order of many live DataGrid items.
             var firstBind = source is null;
-            ClearBeforeStructure();
+            if (!ClearBeforeStructure()) return;
             source = new ObservableCollection<SummaryRow>(built);
+            expectedSource = source;
             grid.ItemsSource = source;
+            if (!ContinueStructure()) return;
             if (firstBind) TableColumnMenu.RequestSummaryFit(grid);
         }
 
+        if (!ContinueStructure()) return;
         var generation = ++_summaryViewRestoreGeneration;
         _summaryPendingView = state;
         if (state is null) return;

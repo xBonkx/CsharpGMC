@@ -61,24 +61,35 @@ internal static class SummaryRowSequence
             Structural = structural;
         }
 
-        internal void ApplyPresentation()
+        internal bool ApplyPresentation(Func<bool>? continuePublication = null)
         {
             for (var i = 0; i < _next.Count; i++)
-                if (!SameRow(_target[i], _next[i])) _target[i].ApplyPresentation(_next[i]);
+                if (!SameRow(_target[i], _next[i]))
+                {
+                    if (continuePublication?.Invoke() == false) return false;
+                    _target[i].ApplyPresentation(_next[i]);
+                }
+            return continuePublication?.Invoke() != false;
         }
 
-        internal void ApplyStructure(System.Collections.ObjectModel.ObservableCollection<Row> current)
+        internal bool ApplyStructure(System.Collections.ObjectModel.ObservableCollection<Row> current, Func<bool>? continuePublication = null)
         {
-            if (!Structural) return;
+            if (!Structural) return true;
             for (var i = 0; i < _target.Count; i++)
             {
                 if (i < current.Count && ReferenceEquals(current[i], _target[i])) continue;
                 var found = -1;
                 for (var j = i + 1; j < current.Count; j++)
                     if (ReferenceEquals(current[j], _target[i])) { found = j; break; }
+                if (continuePublication?.Invoke() == false) return false;
                 if (found >= 0) current.Move(found, i); else current.Insert(i, _target[i]);
             }
-            while (current.Count > _target.Count) current.RemoveAt(current.Count - 1);
+            while (current.Count > _target.Count)
+            {
+                if (continuePublication?.Invoke() == false) return false;
+                current.RemoveAt(current.Count - 1);
+            }
+            return continuePublication?.Invoke() != false;
         }
     }
 

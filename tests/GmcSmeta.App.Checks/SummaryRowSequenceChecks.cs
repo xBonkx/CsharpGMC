@@ -43,6 +43,28 @@ internal static class SummaryRowSequenceChecks
             !ReferenceEquals(groupedLive[0], group) || !group.MemberIds.SequenceEqual(reorderedGroup.MemberIds))
             throw new Exception("Stable group identity must still publish the actual member order.");
 
+        // CollectionChanged is synchronous: a callback can end this owner visit.
+        // The first mutation is observable, but no stale Move/Insert/Remove may follow it.
+        foreach (var target in new[]
+        {
+            new[] { original[1], original[2], original[0] },
+            new[] { original[3], original[4], original[0] },
+            new[] { original[0] }
+        })
+        {
+            var callbackRows = new System.Collections.ObjectModel.ObservableCollection<Row>(original.Take(3));
+            var patch = SummaryRowSequence.PreparePatch(callbackRows, target);
+            var events = 0;
+            object itemsSource = callbackRows;
+            callbackRows.CollectionChanged += (_, _) =>
+            {
+                ++events;
+                itemsSource = new System.Collections.ObjectModel.ObservableCollection<Row>();
+            };
+            Require(!patch.ApplyStructure(callbackRows, () => ReferenceEquals(itemsSource, callbackRows)) && events == 1,
+                "A synchronous owner loss must stop before the next structural mutation.");
+        }
+
         var wanted = new HashSet<string> { "pos:1", "pos:2" };
         var targets = SummaryRowSequence.RestoreCandidates(original, wanted, "pos:25000");
         Require(targets.Count == 3 && ReferenceEquals(targets["pos:25000"], original[^1]), "Selection/anchor targets lost.");

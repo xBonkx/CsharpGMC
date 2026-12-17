@@ -212,7 +212,7 @@ public sealed class SqlServerAttachmentIsolationTests
     }
 
     [Fact]
-    public void ExecutorChecksAttachmentArchiveAfterJournalOnlyForNewWrites()
+    public void ExecutorChecksAttachmentTerminalProofAfterJournalOnlyForNewWrites()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
@@ -229,9 +229,24 @@ public sealed class SqlServerAttachmentIsolationTests
         var journal = At("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);");
         var terminal = At("return (SqlWriteJournalResult.Recorded(receipt), false);");
         Assert.True(prior < validate && validate < journal);
-        var register = At("attachmentRegister.RequireActiveOwnerAfterWrite(conn, tx);");
+        var register = At("attachmentRegister.VerifyTerminalRegistration(conn, tx, receipt);");
         var metadata = At("attachmentMetadata.RequireActiveOwnerAfterWrite(conn, tx);");
         Assert.True(journal < register && register < terminal);
         Assert.True(journal < metadata && metadata < terminal);
+        var adapter = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlAttachmentRegisterCommand.cs"));
+        var apply = adapter.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var verify = adapter.IndexOf("internal void VerifyTerminalRegistration(", StringComparison.Ordinal);
+        Assert.True(0 <= apply && apply < verify);
+        var provisional = adapter[apply..verify];
+        Assert.Contains("SqlServerAttachments.ApplyRegistration(conn", provisional);
+        Assert.Contains("Digest(expected)", provisional);
+        Assert.DoesNotContain("ExecuteReader", provisional);
+        var proof = adapter[verify..];
+        Assert.DoesNotContain("ApplyRegistration(", proof);
+        Assert.Contains("SqlWriteGeneratedIds.Decode(", proof);
+        Assert.Contains("offsets.Remove(SqlInteger.ReadInt64(reader, 0), out var offset)", proof);
+        Assert.Contains("if (!actual.SequenceEqual(expected))", proof);
+        Assert.Contains("SqlServerAttachments.RequireSignedPrimaryIds(reader,", proof);
+        Assert.Contains("finalContext.Archived || finalContext.ObjectId != objectId", proof);
     }
 }

@@ -31,7 +31,7 @@ public sealed class EmbeddedCostReadbackProjectionSourceTests
             Assert.Contains(guard, projection);
         Assert.Contains("private static PreparedSummaryProjection PrepareSummaryProjection", projection);
         Assert.Contains("BuildSummaryProjection(input, token)", projection);
-        Assert.Contains("if (TryPublishPreparedSummary(data, forceRebind)) return;", Source("EstimateView.CostSummary.cs"));
+        Assert.Contains("TryPublishPreparedSummary(data, forceRebind, continuePublication)) return;", Source("EstimateView.CostSummary.cs"));
     }
 
     [Fact]

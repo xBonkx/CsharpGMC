@@ -220,6 +220,7 @@ public partial class LetterEditorWindow : Window
             var values = await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.Open(_connectionString);
+                SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
                 using var command = new SqlCommand(
                     "SELECT id,name,legal_full,signer_post,signer_name FROM dbo.companies ORDER BY name,id", conn);
                 using var reader = command.ExecuteReader();
@@ -231,8 +232,9 @@ public partial class LetterEditorWindow : Window
                         reader.IsDBNull(4) ? "" : reader.GetString(4)));
                 return rows;
             });
+            if (!LegacyAdmissionCurrent) return;
             var choice = Select(this, "Наши организации", values.Select(v => (v.Id, v.Name)).ToArray());
-            if (choice is null) return;
+            if (choice is null || !LegacyAdmissionCurrent) return;
             var co = values.First(v => v.Id == choice.Value.Id);
             SenderBox.Text = string.IsNullOrWhiteSpace(co.Legal) ? co.Name : co.Legal;
             SignerBox.Text = string.Join(' ', new[] { co.Position, co.Signer }.Where(s => !string.IsNullOrWhiteSpace(s)));
@@ -249,6 +251,7 @@ public partial class LetterEditorWindow : Window
             var values = await Task.Run(() =>
             {
                 using var conn = SqlServerDatabase.Open(_connectionString);
+                SqlWriteClientAdmission.RequireLegacyWorkspace(conn);
                 using var cmd = new SqlCommand(
                     "SELECT id,name,customer,customer_full,cust_post,cust_name FROM dbo.objects " +
                     "WHERE archived=0 ORDER BY name,id", conn);
@@ -262,8 +265,9 @@ public partial class LetterEditorWindow : Window
                         r.IsDBNull(5) ? "" : r.GetString(5)));
                 return rows;
             });
+            if (!LegacyAdmissionCurrent) return;
             var choice = Select(this, "Выбрать объект", values.Select(v => (v.Id, v.Name)).ToArray());
-            if (choice is null) return;
+            if (choice is null || !LegacyAdmissionCurrent) return;
             var obj = values.First(v => v.Id == choice.Value.Id);
             ObjectBox.Text = obj.Name;
             _letter.ObjectId = obj.Id;

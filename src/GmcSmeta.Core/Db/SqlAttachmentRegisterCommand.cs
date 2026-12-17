@@ -146,7 +146,18 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         var ids = SqlServerAttachments.ApplyRegistration(conn, tx, contractId, files, signed, folder);
         if (ids.Length != expected.Length || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
             throw new InvalidDataException("Неверные ID зарегистрированных вложений.");
-        // Read actual SQL-native values after all DML, including the primary flag.
+        var change = intent.Changes.Single();
+        return new(intent, [new(change.Target, SqlWriteValue.From(null),
+            SqlWriteValue.From(SqlActSignatureCommand.Digest(expected)))])
+        { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids) };
+    }
+
+    internal void VerifyTerminalRegistration(SqlConnection conn, SqlTransaction tx, SqlWriteReceipt receipt)
+    {
+        var ids = SqlWriteGeneratedIds.Decode(receipt.GeneratedIdentity ??
+            throw new InvalidDataException("Нет подтверждения ID зарегистрированных вложений."),
+            Intent, FixtureNonce, expected.Length);
+        // Prove the provisional receipt after business DML and the journal INSERT.
         // Chunk only reads, not the transaction or user operation.
         const int rowsPerRead = 200;
         var actual = new FileProof[ids.Length];
@@ -186,14 +197,6 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
             SqlServerAttachments.RequireSignedPrimaryIds(reader,
                 primaryIds.Length == 0 ? new[] { ids[0] } : primaryIds);
         }
-        var change = intent.Changes.Single();
-        return new(intent, [new(change.Target, SqlWriteValue.From(null),
-            SqlWriteValue.From(SqlActSignatureCommand.Digest(actual)))])
-        { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids) };
-    }
-
-    internal void RequireActiveOwnerAfterWrite(SqlConnection conn, SqlTransaction tx)
-    {
         var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId, ownedMutation: true);
         if (finalContext.Archived || finalContext.ObjectId != objectId ||
             !string.Equals(finalContext.Folder, objectFolder, StringComparison.Ordinal))

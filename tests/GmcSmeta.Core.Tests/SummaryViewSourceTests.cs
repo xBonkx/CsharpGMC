@@ -190,8 +190,8 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[sort..reset]);
         Assert.Contains("SummaryRefreshExplicitView();", source[sort..reset]);
         Assert.Contains("if (!SummaryViewChangeAllowed()) return;", source[reset..]);
-        Assert.Contains("private void SummaryRebuild(bool forceRebind = false)", source);
-        Assert.Contains("SummaryReplaceRows(built, forceRebind);", source);
+        Assert.Contains("private void SummaryRebuild(bool forceRebind = false, Func<bool, bool>? continuePublication = null)", source);
+        Assert.Contains("SummaryReplaceRows(built, forceRebind, continuePublication);", source);
         Assert.Contains("if (source is not null && !forceRebind)", source);
         Assert.Contains("var firstBind = source is null;", source);
     }
@@ -225,8 +225,8 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("var patch = SummaryRowSequence.PreparePatch(source, built);", replace);
         Assert.Contains("if (patch.Structural && !editing) state ??= CaptureSummaryView(grid);", replace);
         Assert.Contains("if (editing && patch.Structural) { _summaryDeferredRows = built; return; }", replace);
-        var clear = replace.IndexOf("ClearBeforeStructure();", StringComparison.Ordinal);
-        var patch = replace.IndexOf("patch.ApplyStructure(source);", StringComparison.Ordinal);
+        var clear = replace.IndexOf("if (!ClearBeforeStructure()", StringComparison.Ordinal);
+        var patch = replace.IndexOf("patch.ApplyStructure(source, continuePublication is null ? null : ContinueStructure)", StringComparison.Ordinal);
         var dispatch = replace.IndexOf("grid.Dispatcher.BeginInvoke(DispatcherPriority.Loaded", StringComparison.Ordinal);
         var restore = replace.IndexOf("RestoreCandidates(grid.Items.OfType<SummaryRow>()", StringComparison.Ordinal);
         var current = replace.IndexOf("new DataGridCellInfo(restoredCurrent, column)", StringComparison.Ordinal);

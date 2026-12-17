@@ -11,6 +11,29 @@ public sealed class LettersWindowLifecycleTests
         return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
     }
 
+    [Theory]
+    [InlineData("Company_Click", "using var command = new SqlCommand", "var co =")]
+    [InlineData("Object_Click", "using var cmd = new SqlCommand", "var obj =")]
+    public void LetterPickersRequireLegacyAdmissionBeforeReadAndDraftApplication(
+        string handler, string query, string apply)
+    {
+        var source = Source("LetterEditorWindow.xaml.cs");
+        var start = source.IndexOf($"private async void {handler}(", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("    });", source.IndexOf("catch (Exception ex)", start, StringComparison.Ordinal),
+            StringComparison.Ordinal);
+        var route = source[start..end];
+        var open = route.IndexOf("SqlServerDatabase.Open(", StringComparison.Ordinal);
+        var gate = route.IndexOf("SqlWriteClientAdmission.RequireLegacyWorkspace(conn);", StringComparison.Ordinal);
+        var sql = route.IndexOf(query, StringComparison.Ordinal);
+        Assert.True(open >= 0 && open < gate && gate < sql, "The same reopened connection must pass the server guard before reading the picker.");
+        var firstOwner = route.IndexOf("if (!LegacyAdmissionCurrent) return;", sql, StringComparison.Ordinal);
+        var modal = route.IndexOf("var choice = Select(", StringComparison.Ordinal);
+        var secondOwner = route.IndexOf("|| !LegacyAdmissionCurrent", modal, StringComparison.Ordinal);
+        Assert.True(sql < firstOwner && firstOwner < modal && modal < secondOwner &&
+            secondOwner < route.IndexOf(apply, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void LetterSendingReadsNativeAfterImageAndOnlyPublishesAfterCommit()
     {

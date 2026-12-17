@@ -4,7 +4,7 @@ public sealed class SharedGridProjectionSlotSourceTests
 {
     [Theory]
     [InlineData("EstimateView.Materials.cs", "_materialsProjection", "if (data is null || MaterialsGrid is null) return;", "MaterialsRebuildCurrent(data, preserveRows)")]
-    [InlineData("EstimateView.CostSummary.cs", "_summaryProjection", "if (_costSummaryData is not { } data || SummaryGrid is null) return;", "SummaryRebuildCurrent(data, forceRebind)")]
+    [InlineData("EstimateView.CostSummary.cs", "_summaryProjection", "if (_costSummaryData is not { } data || SummaryGrid is null) return;", "SummaryRebuildCurrent(data, forceRebind, continuePublication)")]
     [InlineData("EstimateView.CostTotals.cs", "_totalsProjection", "if (d is null || view is null) return;", "TotalsShowCurrent(d, view, preserveRows, publicationCurrent)")]
     public void ImmediateFullViewConsumesPendingProjectionOnlyAfterValidContext(string file, string field, string guard, string publish)
     {

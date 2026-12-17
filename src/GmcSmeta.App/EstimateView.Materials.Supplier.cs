@@ -344,9 +344,16 @@ public partial class EstimateView
             SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
             return;
         }
-        // A missing row is writable only in the explicit one-root fixture.
+        // Only explicitly selected independent roots can own first assignment.
+        // Missing and existing rows do not share an inverse.
         var first = selection is [{ IsGroup: false, IsSub: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
+        var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&
+            _materialsMode == "kp" && ids.Length is > 1 and <= SqlProcurementFieldCommand.MaxPositions &&
+            selection.All(row => !row.IsGroup && !row.IsSub) &&
+            ids.All(id => basis.Absent.TryGetValue(id, out var item) &&
+                item is { ParentId: null, OrdinaryRootForm: not null })
+            ? ids.Select(id => basis.Absent[id]).ToArray() : null;
         var existing = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
             _materialsMode == "kp" && selection.All(r => !r.IsGroup && !r.IsSub) &&
             ids.Length is > 0 and <= SqlProcurementFieldCommand.MaxPositions && ids.All(basis.Originals.ContainsKey)
@@ -359,8 +366,8 @@ public partial class EstimateView
             return;
         }
         var contextCurrent = CaptureScopedMaterialsSupplierContext();
-        var initial = first is null
-            ? ids.Select(id => basis.Originals[id].SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
+        var initial = first is null && firstBatch is null
+            ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
             first is not null || existing is not null ? "Поставщик (можно ввести нового):" :
@@ -386,6 +393,19 @@ public partial class EstimateView
                     : SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, dialog.Value, operation, _scopedSession);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                     "Поставщик материалов", "supplier", dialog.Value, recoveryPosition: first.PositionId,
+                    ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
+                        GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
+                            .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
+            }
+            else if (firstBatch is not null && dialog.Value.Trim().Length != 0)
+            {
+                if (_scopedReadNonce is not { } nonce ||
+                    !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) || choice is null)
+                    throw new SqlWriteDependencyException("Выберите существующего поставщика из справочника.");
+                var command = SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice,
+                    Guid.NewGuid(), _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Поставщик материалов", "supplier", dialog.Value, recoveryPositions: ids,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
                             .SequenceEqual(selection, ReferenceEqualityComparer.Instance));

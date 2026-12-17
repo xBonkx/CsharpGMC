@@ -159,7 +159,44 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Throws<ArgumentException>(() => Create(before, new(Name: "КП", Date: "29.02.2027")));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", Number: "1")));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", VatRate: 22m)));
-        Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", Note: "другое")));
+        var withCompany = before with { Companies = [new(new(2, "Directory", 20m), 20d)] };
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Create(withCompany, new(Name: "КП", Date: "29.02.2028", CompanyId: 2L)));
+        var ds = before with { Identity = before.Identity with { DocumentKind = "dop" } };
+        Assert.Throws<SqlWriteDependencyException>(() => Create(ds, new(Kind: "dop", Name: "КП", Date: "29.02.2028")));
+    }
+
+    [Fact]
+    public void Date_name_and_note_share_one_header_intent_and_exact_inverse()
+    {
+        var before = Original(" КП ");
+        var command = Create(before, new(Name: "КП 2", Date: "29.02.2028", Note: "другое"))!;
+        var changes = command.Intent.Changes.ToDictionary(c => c.Target.Field);
+        Assert.Equal(3, changes.Count);
+        Assert.Equal(SqlWriteValue.From(null), changes["date"].Expected);
+        Assert.Equal(SqlWriteValue.From(" КП "), changes["name"].Expected);
+        Assert.Equal(SqlWriteValue.From(null), changes["note"].Expected);
+        Assert.Equal(changes.Keys.Select(field =>
+                new SqlWriteScopeKey(SqlWriteEntity.Contract, before.Id, SqlWriteScopeRole.Field, field).Resource).Order(),
+            command.PrepareScope(command.Intent).Requests
+                .Where(r => r.Mode == SqlWriteLockMode.Exclusive).Select(r => r.Key.Resource).Order());
+        var after = before with
+        {
+            Identity = before.Identity with { Date = "29.02.2028", NativeDate = "29.02.2028" },
+            Row = before.Row with { Name = "КП 2", Note = "другое" }
+        };
+        static SqlWriteReceipt Receipt(Command c) => new(c.Intent,
+            c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)));
+        var receipt = Receipt(command);
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.False(command.MatchesReadback(after with { Row = after.Row with { Note = "чужое" } }, receipt));
+        var undo = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        var undone = Receipt(undo);
+        Assert.True(undo.MatchesReadback(before, undone));
+        var redo = undo.CreateInverse(undo.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, undone), Guid.NewGuid());
+        Assert.True(redo.MatchesReadback(after, Receipt(redo)));
     }
 
     [Theory]

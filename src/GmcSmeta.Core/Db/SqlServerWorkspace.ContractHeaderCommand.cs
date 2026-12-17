@@ -117,8 +117,10 @@ public static partial class SqlServerWorkspace
             // NULL, empty text, or legacy spacing into an explicit change.
             if (!StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()))
             {
-                if (changes.Count != 0)
-                    throw new SqlWriteDependencyException("Дата КП сохраняется отдельно от других реквизитов.");
+                // The original modal saves ordinary text and date together.
+                // Keep company/VAT changes outside this owner transition.
+                if (changes.Any(c => c.Target.Field is not ("name" or "note")))
+                    throw new SqlWriteDependencyException("Дату КП сохраняйте отдельно от организации и НДС.");
                 changes.Add(new(Target(basis.Id, "date"), SqlWriteValue.From(owner.NativeDate),
                     SqlWriteValue.From(value.Date)));
             }
