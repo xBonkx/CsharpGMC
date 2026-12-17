@@ -411,6 +411,36 @@ public static partial class SqlServerProcurement
         internal ImmutableDictionary<long, LinkedNoteOriginal> LinkedNoteOriginals { get; init; } =
             ImmutableDictionary<long, LinkedNoteOriginal>.Empty;
         internal Guid? ConfirmedLinkedNoteCreation { get; init; }
+
+        // The visible rows and the native originals are the two parts of one
+        // published snapshot. A later or incomplete selection must not supply
+        // a new identity or a DATE/NULL for even one member of the group.
+        internal bool TryCaptureDueDates(IReadOnlyList<BuyRow?> selected,
+            out ImmutableArray<SqlProcurementFieldOriginal> originals)
+        {
+            originals = [];
+            if (!WriteScope || Cursor.IsPartial ||
+                selected.Count is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions) return false;
+            const SqlProcurementField field = SqlProcurementField.DueDate;
+            var found = ImmutableArray.CreateBuilder<SqlProcurementFieldOriginal>(selected.Count);
+            var positions = new HashSet<long>();
+            var procurements = new HashSet<long>();
+            foreach (var row in selected)
+            {
+                if (row is not { PositionId: > 0, ProcurementId: > 0, Work: false } ||
+                    !positions.Add(row.PositionId) || !procurements.Add(row.ProcurementId.Value) ||
+                    !Originals.TryGetValue((row.PositionId, field), out var original) ||
+                    original.PositionId != row.PositionId || original.ProcurementId != row.ProcurementId ||
+                    original.Field != field || original.ContractId != ContractId ||
+                    original.ProtocolEpoch != Cursor.ProtocolEpoch || original.Identity.SystemId != row.SystemId ||
+                    !original.Value.MatchesNative(row.DueDate) ||
+                    ReviewedRows is not null && !ReviewedRows.Includes(row.PositionId, row.ProcurementId.Value))
+                    return false;
+                found.Add(original);
+            }
+            originals = found.MoveToImmutable();
+            return true;
+        }
     }
 
     // All screen data and SQL-native editable originals originate in this

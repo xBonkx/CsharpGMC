@@ -167,37 +167,43 @@ public static partial class SqlServerDatabase
         long positionId, long contractId, long objectId,
         string contractName, string systemName)
     {
-        long? parentId = null;
-        string? parentExtra = null;
-        decimal oldQty = 0m;
-        string parentName = "";
+        long summaryId, summarySystem;
+        decimal oldQty;
+        string parentName;
+        // The original point read still starts from the edited position and
+        // joins by native PK. A parent_id alone does not prove document ownership.
         using (var select = new SqlCommand(
-            "SELECT p.parent_id,par.extra_json,par.qty,par.name " +
+            "SELECT p.parent_id,par.extra_json,par.qty,par.name,p.system_id,par.system_id,sy.contract_id " +
             "FROM dbo.positions p JOIN dbo.positions par ON par.id=p.parent_id " +
-            "WHERE p.id=@id", conn, tx))
+            "JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.id=@id", conn, tx))
         {
             select.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
             using var r = select.ExecuteReader();
-            if (r.Read())
-            {
-                parentId = SqlInteger.ReadInt64(r, 0);
-                parentExtra = r.IsDBNull(1) ? null : r.GetString(1);
-                oldQty = r.IsDBNull(2) ? 0m :
-                    Convert.ToDecimal(r.GetValue(2), CultureInfo.InvariantCulture);
-                parentName = r.IsDBNull(3) ? "" : r.GetString(3);
-            }
+            if (!r.Read() || !Area.IsSummary(r.IsDBNull(1) ? null : r.GetString(1))) return;
+            summaryId = SqlInteger.ReadInt64(r, 0);
+            var childSystem = SqlInteger.ReadInt64(r, 4);
+            summarySystem = SqlInteger.ReadInt64(r, 5);
+            var childContract = SqlInteger.ReadInt64(r, 6);
+            RequireAreaSummaryOwner(positionId, summaryId, childSystem, summarySystem, childContract, contractId);
+            oldQty = r.IsDBNull(2) ? 0m : Convert.ToDecimal(r.GetValue(2), CultureInfo.InvariantCulture);
+            parentName = r.IsDBNull(3) ? "" : r.GetString(3);
         }
-        if (parentId is not long summaryId || !Area.IsSummary(parentExtra))
-            return;
 
+        // Do not filter away an invalid sibling: abort the complete edit
+        // so the child unit/catalog and the parent quantity remain atomic.
         var values = new List<(string Name, string Unit, double Qty, double? Manual)>();
+        var editedChildFound = false;
         using (var children = new SqlCommand(
-            "SELECT name,unit,qty,area_manual FROM dbo.positions WITH (UPDLOCK,HOLDLOCK) " +
+            "SELECT name,unit,qty,area_manual,id,system_id FROM dbo.positions WITH (UPDLOCK,HOLDLOCK) " +
             "WHERE parent_id=@id", conn, tx))
         {
             children.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
             using var r = children.ExecuteReader();
             while (r.Read())
+            {
+                var id = SqlInteger.ReadInt64(r, 4);
+                RequireAreaSummaryMember(id, SqlInteger.ReadInt64(r, 5), summaryId, summarySystem);
+                editedChildFound |= id == positionId;
                 values.Add((
                     r.IsDBNull(0) ? "" : r.GetString(0),
                     r.IsDBNull(1) ? "" : r.GetString(1),
@@ -205,7 +211,10 @@ public static partial class SqlServerDatabase
                         Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture),
                     r.IsDBNull(3) ? null :
                         Convert.ToDouble(r.GetValue(3), CultureInfo.InvariantCulture)));
+            }
         }
+        if (!editedChildFound)
+            throw new DBConcurrencyException("Комплектующая больше не входит в сводную строку м².");
         var next = AreaCellPresentation.SummaryQuantity(values);
         if (Math.Abs(oldQty - next) <= 0.0000005m) return;
 
@@ -250,9 +259,10 @@ public static partial class SqlServerDatabase
         }
 
         using (var update = new SqlCommand(
-            "UPDATE dbo.positions SET qty=@qty WHERE id=@id", conn, tx))
+            "UPDATE dbo.positions SET qty=@qty WHERE id=@id AND system_id=@system", conn, tx))
         {
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = summaryId;
+            update.Parameters.Add("@system", SqlDbType.BigInt).Value = summarySystem;
             update.Parameters.Add("@qty", SqlDbType.Float).Value = (double)next;
             if (update.ExecuteNonQuery() != 1)
                 throw new DBConcurrencyException("Сводная строка м² удалена другим пользователем.");
@@ -260,4 +270,18 @@ public static partial class SqlServerDatabase
         LogPositionChange(conn, tx, summaryId, contractId, objectId, "update",
             $"{contractName} / {systemName} / {parentName}: обновлена площадь сводной строки до {next}");
     }
+    internal static void RequireAreaSummaryOwner(long positionId, long summaryId, long childSystem, long summarySystem,
+        long childContract, long expectedContract)
+    {
+        RequireAreaSummaryMember(positionId, childSystem, summaryId, summarySystem);
+        if (childContract != expectedContract)
+            throw new DBConcurrencyException("Сводная строка м² относится к другому договору.");
+    }
+
+    internal static void RequireAreaSummaryMember(long positionId, long systemId, long summaryId, long summarySystem)
+    {
+        if (positionId == summaryId || systemId != summarySystem)
+            throw new DBConcurrencyException("В сводной строке м² есть неверная связь комплектующей с разделом.");
+    }
+
 }

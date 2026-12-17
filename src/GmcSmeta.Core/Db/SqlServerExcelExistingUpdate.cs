@@ -183,6 +183,36 @@ public static partial class SqlServerExcelExistingUpdate
         if (string.IsNullOrWhiteSpace(revision))
             throw new InvalidOperationException("Не найдена meta.rev.");
 
+        var (objectId, protection, areaMode, projection, baseline) =
+            ReadPreviewInTransaction(conn, tx, contractId, captureBaseline, token);
+        token.ThrowIfCancellationRequested();
+        tx.Commit();
+        token.ThrowIfCancellationRequested();
+        return new ExcelExistingSnapshot(contractId, objectId, revision, protection,
+            projection.Rows, projection.InsertionSystems)
+        {
+            AdditionBlocker = projection.AdditionIssue, DocumentBaseline = baseline,
+            Composition = new ExcelExistingComposition(contractId, objectId, areaMode, projection.NativeSections)
+        };
+    }
+
+    internal sealed record PreviewPayload(long ObjectId, bool Protected, string AreaMode,
+        ExcelExistingAreaProjection Projection, CellWriteBaseline? DocumentBaseline);
+
+    // Caller has already admitted the target and owns the read transaction.
+    // Keep the matcher projection and its native baseline in one image; no
+    // protocol selection, connection, revision or commit belongs here.
+    // Header and archive reads intentionally retain the legacy HOLDLOCKs;
+    // do not mix these reads with a versioned Snapshot.
+    internal static PreviewPayload ReadPreviewInTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, bool captureBaseline, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (contractId is <= 0 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(contractId));
+        if (conn.State != ConnectionState.Open || !ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel != IsolationLevel.Serializable)
+            throw new InvalidOperationException("Для предпросмотра нужна активная транзакция чтения КП.");
+
         long objectId;
         bool protection;
         string areaMode;
@@ -212,15 +242,7 @@ public static partial class SqlServerExcelExistingUpdate
             ? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, (int)contractId, token)
                 ?? throw new DBConcurrencyException("Не прочитан исходный снимок КП.")
             : null;
-        token.ThrowIfCancellationRequested();
-        tx.Commit();
-        token.ThrowIfCancellationRequested();
-        return new ExcelExistingSnapshot(contractId, objectId, revision, protection,
-            projection.Rows, projection.InsertionSystems)
-        {
-            AdditionBlocker = projection.AdditionIssue, DocumentBaseline = baseline,
-            Composition = new ExcelExistingComposition(contractId, objectId, areaMode, projection.NativeSections)
-        };
+        return new PreviewPayload(objectId, protection, areaMode, projection, baseline);
     }
 
     public static ExcelExistingUpdatePlan Prepare(string connectionString, long contractId,

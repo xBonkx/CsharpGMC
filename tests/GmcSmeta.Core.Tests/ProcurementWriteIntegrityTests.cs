@@ -140,6 +140,35 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Single(verifier.Split("verify.ExecuteNonQuery()", StringSplitOptions.None).Skip(1));
     }
 
+    [Theory]
+    [InlineData("missing-audit", "a.id IS NULL OR l.id IS NULL")]
+    [InlineData("different-timestamp", "CONVERT(varbinary(32),l.ts)")]
+    [InlineData("wrong-position-or-owner", "l.entity_id,l.contract_id,l.object_id")]
+    [InlineData("changed-audit-text", "SELECT a.ts_bytes,e.position_id,@contract,a.object_id")]
+    [InlineData("trailing-audit-space", "CONVERT(varbinary(max),l.details),DATALENGTH(l.details)")]
+    [InlineData("changed-movement-creation", "CONVERT(varbinary(32),m.created_at)")]
+    public void OrdinaryMovementCreationProvesItsAuditAndNativeTimestampBeforeCommit(string fault, string evidence)
+    {
+        var source = Source("SqlServerProcurement.Movements.cs");
+        int begin = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovements(", StringComparison.Ordinal);
+        int receipt = source.IndexOf("DocumentWriteReceipt(", begin, StringComparison.Ordinal);
+        int terminal = source.IndexOf("VerifyIndependentMovementBatch(", receipt, StringComparison.Ordinal);
+        int commit = source.IndexOf("tx.Commit()", terminal, StringComparison.Ordinal);
+        int definition = source.IndexOf("private static void VerifyIndependentMovementBatch(", commit, StringComparison.Ordinal);
+        int end = source.IndexOf("// Same exact contract/lock/archive/work-name guards", definition, StringComparison.Ordinal);
+        Assert.True(begin >= 0 && receipt > begin && terminal > receipt && commit > terminal && definition > commit && end > definition);
+        var apply = source[commit..definition];
+        var verify = source[definition..end];
+        Assert.Contains("OUTPUT INSERTED.id,@position,CONVERT(varbinary(32),INSERTED.ts),INSERTED.object_id", apply);
+        Assert.Contains("CONVERT(varbinary(max),@details),DATALENGTH(@details)", apply);
+        Assert.True(apply.IndexOf("pending.Add(insert)", StringComparison.Ordinal) < apply.IndexOf("pending.Add(log)", StringComparison.Ordinal));
+        Assert.Contains("COUNT_BIG(*) FROM #gmc_independent_movement_audit", verify);
+        Assert.Contains("LEFT JOIN dbo.change_log l ON l.id=a.id", verify);
+        Assert.True(verify.Contains(evidence, StringComparison.Ordinal), fault);
+        Assert.Contains("DROP TABLE #gmc_independent_movement_audit", verify);
+        Assert.Single(verify.Split("verify.ExecuteNonQuery()", StringSplitOptions.None).Skip(1));
+    }
+
     [Fact]
     public void MovementBatchReadsAllTargetsBeforeBoundedOrderedWrites()
     {
@@ -159,7 +188,7 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.True(method.LastIndexOf("FlushWrites();", StringComparison.Ordinal) <
             method.IndexOf("Independent movement batch readback mismatch", StringComparison.Ordinal));
         Assert.Contains("OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes,@parent,@stage_src,@out_of_kp,@position_qty_bytes", method);
-        Assert.Contains("INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes,parent_id,stage_src,out_of_kp,position_qty_bytes)", method);
+        Assert.Contains("INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes,parent_id,stage_src,out_of_kp,position_qty_bytes,created_bytes)", method);
         Assert.Contains("p.system_id<>e.system_id OR c.object_id<>e.object_id", method);
         Assert.Contains("DATALENGTH(p.name)<>DATALENGTH(e.name_bytes)", method);
         Assert.Contains("CONVERT(varbinary(max),p.name)<>e.name_bytes", method);

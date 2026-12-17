@@ -97,13 +97,13 @@ public sealed class LettersWindowLifecycleTests
     [InlineData("connection-dispose", true)]
     [InlineData("already-classified", true)]
     [InlineData("success", false)]
-    public void ArchiveRestoreKeepsTheSameFilesWhenCommitOrCleanupIsUncertain(string point, bool uncertain)
+    public void LetterWritesKeepTheSameFilesWhenCommitOrCleanupIsUncertain(string point, bool uncertain)
     {
         var failure = new IOException(point);
         var classified = new LetterCommitUncertainException("existing commit classification", failure);
         var order = new List<string>();
         var attempts = 0;
-        var error = Record.Exception(() => SqlServerLettersBackup.RunRestoreWithCommitBoundary(markCommitStarted =>
+        Action<Action> write = markCommitStarted =>
         {
             attempts++;
             using var connection = new RestoreResource(() =>
@@ -121,14 +121,22 @@ public sealed class LettersWindowLifecycleTests
             order.Add("commit");
             if (point == "commit") throw failure;
             if (point == "already-classified") throw classified;
-        }));
-        Assert.Equal(1, attempts);
-        Assert.Equal(point == "pre-commit" ? ["transaction", "connection"] :
-            new[] { "commit", "transaction", "connection" }, order);
-        if (point == "success") Assert.Null(error);
-        else if (point == "already-classified") Assert.Same(classified, error);
-        else if (uncertain) Assert.Same(failure, Assert.IsType<LetterCommitUncertainException>(error).InnerException);
-        else Assert.Same(failure, error);
+        };
+        Action<Action<Action>>[] boundaries = [SqlServerLettersBackup.RunRestoreWithCommitBoundary,
+            operation => SqlServerLetters.RunWithCommitBoundary(operation, "save outcome uncertain")];
+        foreach (var run in boundaries)
+        {
+            order.Clear();
+            attempts = 0;
+            var error = Record.Exception(() => run(write));
+            Assert.Equal(1, attempts);
+            Assert.Equal(point == "pre-commit" ? ["transaction", "connection"] :
+                new[] { "commit", "transaction", "connection" }, order);
+            if (point == "success") Assert.Null(error);
+            else if (point == "already-classified") Assert.Same(classified, error);
+            else if (uncertain) Assert.Same(failure, Assert.IsType<LetterCommitUncertainException>(error).InnerException);
+            else Assert.Same(failure, error);
+        }
     }
 
     private sealed class RestoreResource(Action dispose) : IDisposable
@@ -154,6 +162,28 @@ public sealed class LettersWindowLifecycleTests
         var unknownHandler = archive[unknown..archive.IndexOf("catch (Exception ex) when (restoredSql)", unknown, StringComparison.Ordinal)];
         Assert.Contains("throw new LetterCommitUncertainException", unknownHandler);
         Assert.DoesNotContain("DeleteProfileTree", unknownHandler);
+    }
+
+    [Fact]
+    public void LetterSaveBoundaryProtectsPublishedAttachmentAndReleaseOnProviderCleanupFailure()
+    {
+        var sql = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        AssertBefore(sql, "private void SaveCore(", "RunWithCommitBoundary(markCommitStarted =>",
+            "SaveOnce(original, release, validateContext, useAgreementRecipient, preserveHistoricalContext, copySource, markCommitStarted)");
+        AssertBefore(sql, "private void SaveOnce(", "using var conn = Open();", "using var tx = conn.BeginTransaction");
+        AssertBefore(sql, "private void SaveOnce(", "VerifySavedLetterAfterImage(conn, tx, document,", "markCommitStarted();");
+        AssertBefore(sql, "private void SaveOnce(", "markCommitStarted();", "CommitPreservingArchive(tx);");
+        AssertBefore(sql, "private void SaveOnce(", "original.AcceptSaved(document);", "markCommitStarted();");
+
+        var archive = Source("LettersArchive.cs");
+        AssertBefore(archive, "public LetterAttachment AddFile(", "File.Move(temporary, dest);",
+            "try { Sql.Save(letter); }");
+        AssertBefore(archive, "public LetterAttachment AddFile(", "catch (LetterCommitUncertainException ex)",
+            "File.Delete(GmcSmeta.Core.Demo.DemoMode.ProfilePath(dest));");
+        AssertBefore(archive, "public string Build(", "Directory.Move(staging, destination);", "Sql.Save(letter, new LetterRelease(");
+        AssertBefore(archive, "public string Build(", "using (var ms = File.OpenRead(Path.Combine(destination,", "Sql.Save(letter, new LetterRelease(");
+        AssertBefore(archive, "public string Build(", "catch (LetterCommitUncertainException ex)",
+            "DeleteProfileTree(destination);");
     }
 
     [Fact]

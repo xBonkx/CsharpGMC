@@ -227,8 +227,9 @@ public sealed class LettersArchive
             GmcSmeta.Core.Demo.DemoMode.ProfilePath(destination);
             Directory.Move(staging, destination);
             published = true;
-            using var ms = File.OpenRead(Path.Combine(destination, "Состав.json"));
-            var manifestHash = Convert.ToHexString(SHA256.HashData(ms)).ToLowerInvariant();
+            string manifestHash;
+            using (var ms = File.OpenRead(Path.Combine(destination, "Состав.json")))
+                manifestHash = Convert.ToHexString(SHA256.HashData(ms)).ToLowerInvariant();
             Sql.Save(letter, new LetterRelease(relative, LettersRules.Fingerprint(letter), combine, manifestHash));
             return destination;
         }

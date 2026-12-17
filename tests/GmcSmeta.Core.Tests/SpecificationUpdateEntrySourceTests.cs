@@ -188,6 +188,46 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void StandardPreviewReusesTheSameTransactionForNativeCompositionAndBaseline()
+    {
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));
+        var entry = sql.IndexOf("public static ExcelExistingSnapshot Read(", StringComparison.Ordinal);
+        var core = sql.IndexOf("internal static PreviewPayload ReadPreviewInTransaction(", StringComparison.Ordinal);
+        var prepare = sql.IndexOf("public static ExcelExistingUpdatePlan Prepare(", StringComparison.Ordinal);
+        Assert.True(entry >= 0 && core > entry && prepare > core);
+
+        var wrapper = sql[entry..core];
+        int At(string text) => wrapper.IndexOf(text, StringComparison.Ordinal);
+        var validate = At("SqlServerWorkspace.RequirePilotDatabase(connectionString)");
+        var target = At("VerifyConnectedWritableTarget(conn, connectionString, token)");
+        var begin = At("conn.BeginTransaction(IsolationLevel.Serializable)");
+        var revision = At("SqlWriteClientAdmission.ReadLegacyRevision(conn, token, tx)");
+        var payload = At("ReadPreviewInTransaction(conn, tx, contractId, captureBaseline, token)");
+        var commit = At("tx.Commit()");
+        Assert.True(validate >= 0 && target > validate && begin > target && revision > begin &&
+            payload > revision && commit > payload);
+        Assert.Contains("if (string.IsNullOrWhiteSpace(revision))", wrapper[revision..payload]);
+        Assert.Contains("DocumentBaseline = baseline", wrapper[commit..]);
+        Assert.Contains("areaMode, projection.NativeSections", wrapper[commit..]);
+
+        var shared = sql[core..prepare];
+        int Find(string text) => shared.IndexOf(text, StringComparison.Ordinal);
+        var active = Find("!ReferenceEquals(tx.Connection, conn)");
+        var isolate = Find("tx.IsolationLevel != IsolationLevel.Serializable");
+        var owner = Find("FROM dbo.contracts c WITH (HOLDLOCK)");
+        var archived = Find("SqlServerWorkspace.IsKpArchived(conn, tx, contractId)");
+        var rows = Find("ReadSpecificationRows(conn, tx, contractId, areaMode, token)");
+        var baseline = Find("SqlServerDatabase.ReadCellWriteBaseline(conn, tx, (int)contractId, token)");
+        Assert.True(active >= 0 && isolate > active && owner > isolate && archived > owner &&
+            rows > archived && baseline > rows);
+        Assert.Contains("var baseline = captureBaseline", shared[rows..baseline]);
+        Assert.DoesNotContain("ReadLegacyRevision", shared);
+        Assert.DoesNotContain("SqlReadCancellation.Open(", shared);
+        Assert.DoesNotContain("BeginTransaction(", shared);
+        Assert.DoesNotContain("Commit(", shared);
+    }
+
+    [Fact]
     public void ExistingApplyReusesMatchedPositionCoreInItsOriginalTransaction()
     {
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));

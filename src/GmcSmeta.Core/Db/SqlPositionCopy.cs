@@ -22,7 +22,9 @@ internal static class SqlPositionCopy
         // Session-scoped tables: this batch must have no parameters so later SQL sees them.
         using var stage = new SqlCommand("""
             CREATE TABLE #cross_copy_sections(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,
-                src_parent bigint NULL,dst_parent bigint NULL);
+                src_parent bigint NULL,dst_parent bigint NULL,
+                dst_order bigint NULL,dst_name varbinary(max) NULL,dst_heading varbinary(max) NULL,
+                dst_source_num varbinary(max) NULL,dst_smr_amount varbinary(max) NULL);
             CREATE TABLE #cross_copy_positions(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,
                 src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,
                 [order] bigint NOT NULL,formula varbinary(max) NULL,catalog_item_id bigint NULL,source_row bigint NULL);
@@ -116,8 +118,13 @@ internal static class SqlPositionCopy
                 LEFT JOIN dbo.systems d ON d.id=k.dst
                 LEFT JOIN #cross_copy_sections p ON p.src=k.src_parent AND p.dst=k.dst_parent
                 WHERE s.id IS NULL OR d.id IS NULL OR (k.dst_parent IS NOT NULL AND p.dst IS NULL) OR EXISTS(
-                    SELECT @source,@target,k.src_parent,k.dst_parent
-                    EXCEPT SELECT s.contract_id,d.contract_id,s.parent_id,d.parent_id))
+                    SELECT @source,@target,k.src_parent,k.dst_parent,k.dst_order,
+                        DATALENGTH(k.dst_name),k.dst_name,DATALENGTH(k.dst_heading),k.dst_heading,
+                        DATALENGTH(k.dst_source_num),k.dst_source_num,DATALENGTH(k.dst_smr_amount),k.dst_smr_amount
+                    EXCEPT SELECT s.contract_id,d.contract_id,s.parent_id,d.parent_id,d.[order],
+                        DATALENGTH(d.name),CONVERT(varbinary(max),d.name),DATALENGTH(d.heading),CONVERT(varbinary(max),d.heading),
+                        DATALENGTH(d.source_num),CONVERT(varbinary(max),d.source_num),
+                        DATALENGTH(d.smr_amount),CONVERT(varbinary(max),d.smr_amount)))
                OR EXISTS(SELECT 1 FROM dbo.systems s LEFT JOIN #cross_copy_sections k ON k.src=s.id
                     WHERE s.contract_id=@source AND k.src IS NULL)
                 THROW 51007,'Contract copy section map changed',1;

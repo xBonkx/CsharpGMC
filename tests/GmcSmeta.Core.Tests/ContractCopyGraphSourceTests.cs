@@ -141,6 +141,33 @@ public sealed class ContractCopyGraphSourceTests
         Assert.Equal(expected, SqlServerWorkspace.MatchesCopiedContractInitialValues(reader, 1, originalTime, phase));
     }
 
+    [Theory]
+    [InlineData("[order]", "dst_order", false)]
+    [InlineData("name", "dst_name", true)]
+    [InlineData("heading", "dst_heading", true)]
+    [InlineData("source_num", "dst_source_num", true)]
+    [InlineData("smr_amount", "dst_smr_amount", true)]
+    public void WholeContractCopyKeepsNativeSectionOutputForTerminalProof(string column, string staged, bool binary)
+    {
+        var copy = Read("SqlServerWorkspace.cs").Split("private static void CopyStructure(")[1];
+        var output = copy.Split("OUTPUT {source},inserted.id,{originalParent},")[1].Split(" INTO @made")[0];
+        var target = "d." + column;
+        Assert.Contains(binary ? $"CONVERT(varbinary(max),inserted.{column})" : $"inserted.{column}", output);
+        var stage = copy.Split("const string map = \"")[1].Split('"')[0].Split(',');
+        Assert.Contains(staged, stage);
+        Assert.Contains("INSERT #cross_copy_sections(\").Append(map).Append(\") SELECT \").Append(map).Append(\" FROM @made;", copy);
+        Assert.Contains("IF @@ROWCOUNT<>1 THROW", copy);
+        Assert.Contains("expected.Count != 0", copy);
+
+        var code = Read("SqlPositionCopy.cs");
+        Assert.Contains("INSERT #cross_copy_sections(src,dst,src_parent,dst_parent) VALUES", code);
+        var proof = code.Split("internal static void VerifyContractMap(")[1].Split("private static void CopyCore(")[0];
+        var proofSection = proof[..proof.IndexOf("Contract copy section map changed", StringComparison.Ordinal)];
+        Assert.Contains(binary ? $"DATALENGTH(k.{staged}),k.{staged}" : $"k.{staged}", proofSection);
+        Assert.Contains(binary ? $"DATALENGTH({target}),CONVERT(varbinary(max),{target})" : target, proofSection);
+        Assert.Contains("EXCEPT SELECT s.contract_id,d.contract_id,s.parent_id,d.parent_id", proofSection);
+    }
+
     [Fact]
     public void WholeContractGraphChecksPhysicalOwnershipEdgesAndBothMembershipDirections()
     {

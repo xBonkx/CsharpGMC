@@ -293,17 +293,27 @@ END;
         return current.Files.Skip(old.Files.Count).All(x => x.Kind == "Подтверждение отправки");
     }
 
-    /// <summary>
-    /// Serializable, per-year SQL application lock and a unique index enforce race-free allocation.
-    /// A release and/or sending record is committed in the same transaction as the letter revision.
-    /// </summary>
+    private const string UncertainSaveMessage =
+        "Исход COMMIT архива писем неизвестен. Не повторяйте запись до сверки SQL и файлов.";
+
+    internal static void RunWithCommitBoundary(Action<Action> write, string uncertaintyMessage)
+    {
+        var commitStarted = false;
+        try { write(() => commitStarted = true); }
+        catch (Exception ex) when (commitStarted && ex is not LetterCommitUncertainException)
+        {
+            // Provider disposal can fail after COMMIT. Preserve any published
+            // files until SQL and files have been reconciled.
+            throw new LetterCommitUncertainException(uncertaintyMessage, ex);
+        }
+    }
+
     internal static void CommitPreservingArchive(SqlTransaction tx)
     {
         try { tx.Commit(); }
         catch (Exception ex)
         {
-            throw new LetterCommitUncertainException(
-                "Исход COMMIT архива писем неизвестен. Не повторяйте запись до сверки SQL и файлов.", ex);
+            throw new LetterCommitUncertainException(UncertainSaveMessage, ex);
         }
     }
 
@@ -311,8 +321,18 @@ END;
         bool useAgreementRecipient = false) =>
         SaveCore(document, release, validateContext, useAgreementRecipient, preserveHistoricalContext: false);
 
+    /// <summary>
+    /// Serializable, per-year SQL application lock and a unique index enforce race-free allocation.
+    /// A release and/or sending record is committed in the same transaction as the letter revision.
+    /// </summary>
     private void SaveCore(LetterDocument original, LetterRelease? release, bool validateContext,
-        bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource = null)
+        bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource = null) =>
+        RunWithCommitBoundary(markCommitStarted =>
+            SaveOnce(original, release, validateContext, useAgreementRecipient, preserveHistoricalContext, copySource, markCommitStarted),
+            UncertainSaveMessage);
+
+    private void SaveOnce(LetterDocument original, LetterRelease? release, bool validateContext,
+        bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource, Action markCommitStarted)
     {
         LettersRules.Validate(original);
         var document = original.PrepareSave(release is not null);
@@ -501,6 +521,7 @@ END;
         // On the release route, its former final INSERT is now in the verifier batch.
         VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner,
             validatedObjectId, validatedContractId, existing?.Sent ?? document.Sent);
+        markCommitStarted();
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);

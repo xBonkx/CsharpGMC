@@ -84,7 +84,12 @@ public static partial class SqlServerProcurement
             CREATE TABLE #gmc_independent_movements(
                 id bigint NOT NULL PRIMARY KEY, position_id bigint NOT NULL UNIQUE, qty float NOT NULL,
                 system_id bigint NOT NULL, object_id bigint NOT NULL, name_bytes varbinary(max) NOT NULL,
-                parent_id bigint NULL, stage_src bigint NULL, out_of_kp bigint NULL, position_qty_bytes binary(8) NULL);
+                parent_id bigint NULL, stage_src bigint NULL, out_of_kp bigint NULL, position_qty_bytes binary(8) NULL,
+                created_bytes varbinary(32) NULL);
+            CREATE TABLE #gmc_independent_movement_audit(
+                id bigint NOT NULL PRIMARY KEY, position_id bigint NOT NULL UNIQUE,
+                ts_bytes varbinary(32) NULL, object_id bigint NULL,
+                details_bytes varbinary(max) NOT NULL, details_length bigint NOT NULL);
             """, conn, tx))
             create.ExecuteNonQuery();
         // Preserve the per-row INSERT and audit statement order/trigger semantics,
@@ -104,8 +109,9 @@ public static partial class SqlServerProcurement
             var basis = target.ResidualBasis ?? throw new InvalidDataException("Missing independent movement position evidence.");
             var insert = new SqlBatchCommand(
                 "INSERT dbo.movements (position_id,kind,qty,[date],doc,note,[user]) " +
-                "OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes,@parent,@stage_src,@out_of_kp,@position_qty_bytes " +
-                "INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes,parent_id,stage_src,out_of_kp,position_qty_bytes) " +
+                "OUTPUT INSERTED.id,@position,@qty,@system,@object,@name_bytes,@parent,@stage_src,@out_of_kp,@position_qty_bytes," +
+                "CONVERT(varbinary(32),INSERTED.created_at) " +
+                "INTO #gmc_independent_movements(id,position_id,qty,system_id,object_id,name_bytes,parent_id,stage_src,out_of_kp,position_qty_bytes,created_bytes) " +
                 "VALUES (@position,@kind,@qty,@date,@doc,@note,@user)");
             insert.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
             insert.Parameters.Add(new SqlParameter("@kind", SqlDbType.NVarChar, 30) { Value = kind });
@@ -125,6 +131,9 @@ public static partial class SqlServerProcurement
 
             var log = new SqlBatchCommand(
                 "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
+                "OUTPUT INSERTED.id,@position,CONVERT(varbinary(32),INSERTED.ts),INSERTED.object_id," +
+                "CONVERT(varbinary(max),@details),DATALENGTH(@details) " +
+                "INTO #gmc_independent_movement_audit(id,position_id,ts_bytes,object_id,details_bytes,details_length) " +
                 "VALUES (SYSDATETIME(),@user,N'movement',@position,@kind,@details,@contract)");
             log.Parameters.Add(new SqlParameter("@user", SqlDbType.NVarChar, 255) { Value = user });
             log.Parameters.Add(new SqlParameter("@position", SqlDbType.BigInt) { Value = row.PositionId });
@@ -145,9 +154,10 @@ public static partial class SqlServerProcurement
         int contractId, int count, string kind, DateTime? when, string doc, string note, string user)
     {
         // OUTPUT identifies the created rows before triggers run. Prove the
-        // same rows and owner at the caller's final transactional boundary.
+        // same rows, paired audit and owner at the caller's final transactional boundary.
         using (var verify = new SqlCommand("""
             IF (SELECT COUNT_BIG(*) FROM #gmc_independent_movements)<>@count
+               OR (SELECT COUNT_BIG(*) FROM #gmc_independent_movement_audit)<>@count
                OR EXISTS(
                 SELECT e.id FROM #gmc_independent_movements e
                 LEFT JOIN dbo.movements m ON m.id=e.id
@@ -155,6 +165,8 @@ public static partial class SqlServerProcurement
                 LEFT JOIN dbo.systems sy ON sy.id=p.system_id
                 LEFT JOIN dbo.contracts c ON c.id=sy.contract_id
                 LEFT JOIN dbo.objects o ON o.id=c.object_id
+                LEFT JOIN #gmc_independent_movement_audit a ON a.position_id=e.position_id
+                LEFT JOIN dbo.change_log l ON l.id=a.id
                 WHERE m.id IS NULL OR c.id IS NULL OR o.id IS NULL
                    OR c.id<>@contract OR c.locked IS NULL OR c.locked<>0
                    OR p.system_id<>e.system_id OR c.object_id<>e.object_id
@@ -162,23 +174,37 @@ public static partial class SqlServerProcurement
                    OR CONVERT(varbinary(max),p.name)<>e.name_bytes
                    OR ISNULL(o.archived,0)<>0 OR ISNULL(c.stage_rest,0)<>0
                    OR m.shipment_id IS NOT NULL
+                   OR a.id IS NULL OR l.id IS NULL
+                   OR EXISTS(
+                    SELECT CONVERT(varbinary(32),l.ts),l.entity_id,l.contract_id,l.object_id,
+                           CONVERT(varbinary(max),l.[user]),DATALENGTH(l.[user]),
+                           CONVERT(varbinary(max),l.entity),DATALENGTH(l.entity),
+                           CONVERT(varbinary(max),l.action),DATALENGTH(l.action),
+                           CONVERT(varbinary(max),l.details),DATALENGTH(l.details)
+                    EXCEPT
+                    SELECT a.ts_bytes,e.position_id,@contract,a.object_id,
+                           CONVERT(varbinary(max),@user),DATALENGTH(@user),
+                           CONVERT(varbinary(max),N'movement'),DATALENGTH(N'movement'),
+                           CONVERT(varbinary(max),@kind),DATALENGTH(@kind),
+                           a.details_bytes,a.details_length)
                    OR EXISTS(
                     SELECT p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty)
                     EXCEPT
                     SELECT e.parent_id,e.stage_src,e.out_of_kp,e.position_qty_bytes)
                    OR EXISTS(
-                    SELECT m.position_id,m.qty,m.[date],
+                    SELECT m.position_id,m.qty,m.[date],CONVERT(varbinary(32),m.created_at),
                         CONVERT(varbinary(max),m.kind),DATALENGTH(m.kind),
                         CONVERT(varbinary(max),m.doc),DATALENGTH(m.doc),
                         CONVERT(varbinary(max),m.note),DATALENGTH(m.note),
                         CONVERT(varbinary(max),m.[user]),DATALENGTH(m.[user])
                     EXCEPT
-                    SELECT e.position_id,e.qty,@date,
+                    SELECT e.position_id,e.qty,@date,e.created_bytes,
                         CONVERT(varbinary(max),@kind),DATALENGTH(@kind),
                         CONVERT(varbinary(max),@doc),DATALENGTH(@doc),
                         CONVERT(varbinary(max),@note),DATALENGTH(@note),
                         CONVERT(varbinary(max),@user),DATALENGTH(@user)))
                 THROW 51007,'Independent movement batch readback mismatch',1;
+            DROP TABLE #gmc_independent_movement_audit;
             DROP TABLE #gmc_independent_movements;
             """, conn, tx))
         {

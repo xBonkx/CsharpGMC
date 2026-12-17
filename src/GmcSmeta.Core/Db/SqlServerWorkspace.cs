@@ -638,7 +638,12 @@ public static partial class SqlServerWorkspace
             using var insert = new SqlCommand { Connection = conn, Transaction = tx };
             insert.Parameters.Add("@contract", SqlDbType.BigInt).Value = targetId;
             var sql = new System.Text.StringBuilder(
-                "SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,src_parent bigint NULL,dst_parent bigint NULL);");
+                """
+                SET NOCOUNT ON;
+                DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,src_parent bigint NULL,
+                    dst_order bigint NOT NULL,dst_name varbinary(max) NULL,dst_heading varbinary(max) NULL,
+                    dst_source_num varbinary(max) NULL,dst_smr_amount varbinary(max) NULL,dst_parent bigint NULL);
+                """);
             var expected = new HashSet<long>();
             for (var index = 0; index < chunk.Length; index++)
             {
@@ -680,12 +685,17 @@ public static partial class SqlServerWorkspace
                 insert.Parameters.Add(sourceNum, SqlDbType.NVarChar, 32).Value = sy.SourceNum;
                 sql.Append($"""
                     INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num)
-                    OUTPUT {source},inserted.id,{originalParent},inserted.parent_id INTO @made
+                    OUTPUT {source},inserted.id,{originalParent},
+                        inserted.[order],CONVERT(varbinary(max),inserted.name),CONVERT(varbinary(max),inserted.heading),
+                        CONVERT(varbinary(max),inserted.source_num),CONVERT(varbinary(max),inserted.smr_amount),
+                        inserted.parent_id INTO @made
                     VALUES (@contract,{parent},{name},{order},{amount},{heading},{sourceNum});
                     IF @@ROWCOUNT<>1 THROW 51007,'Section copy insert count changed',1;
                     """);
             }
-            sql.Append("INSERT #cross_copy_sections(src,dst,src_parent,dst_parent) SELECT src,dst,src_parent,dst_parent FROM @made;");
+            // The keyed OUTPUT is the pre-trigger target postimage; keep exact native bytes for the final proof.
+            const string map = "src,dst,src_parent,dst_parent,dst_order,dst_name,dst_heading,dst_source_num,dst_smr_amount";
+            sql.Append("INSERT #cross_copy_sections(").Append(map).Append(") SELECT ").Append(map).Append(" FROM @made;");
             sql.Append("SELECT src,dst FROM @made;");
             insert.CommandText = sql.ToString();
             using var result = insert.ExecuteReader();

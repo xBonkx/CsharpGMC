@@ -98,18 +98,9 @@ public static class SqlServerLettersBackup
         });
     }
 
-    internal static void RunRestoreWithCommitBoundary(Action<Action> restore)
-    {
-        var commitStarted = false;
-        try { restore(() => commitStarted = true); }
-        catch (Exception ex) when (commitStarted && ex is not LetterCommitUncertainException)
-        {
-            // Provider disposal can fail after COMMIT. The archive owner must
-            // keep the already published files until SQL and files are reconciled.
-            throw new LetterCommitUncertainException(
-                "Исход восстановления архива неизвестен. Не повторяйте запись до сверки SQL и файлов.", ex);
-        }
-    }
+    internal static void RunRestoreWithCommitBoundary(Action<Action> restore) =>
+        SqlServerLetters.RunWithCommitBoundary(restore,
+            "Исход восстановления архива неизвестен. Не повторяйте запись до сверки SQL и файлов.");
 
     internal static void ValidateRestoreInputs(IReadOnlyList<LetterDocument> letters,
         IReadOnlyList<ReleaseRecord> releases)

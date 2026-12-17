@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -77,6 +78,58 @@ public sealed class ProcurementReviewedBulkScalarTests
             Assert.Equal(expected, actual);
             Assert.Equal(expected.Count != 0, group.ConflictsWith(peerScope));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BulkDueDateCaptureReturnsOnlyTheWholeCurrentSelection(bool reviewed)
+    {
+        const SqlProcurementField field = SqlProcurementField.DueDate;
+        var epoch = Guid.NewGuid();
+        var dueDate = new DateTime(2026, 12, 24);
+        var count = reviewed ? 2 : SqlProcurementFieldCommand.MaxOwnedPositions;
+        var originals = Enumerable.Range(1, count).Select(i => Original(epoch, i, field)).ToArray();
+        SqlServerProcurement.BuyRow ScreenRow(long id, DateTime? day) =>
+            new(id, "Раздел", "Материал", "шт", 1, 1, "", "", "", "", null, "", "", "",
+                null, day, "", "", false, 0, 0, false, false, [], SystemId: 19)
+            { ProcurementId = 10000 + id };
+        var rows = originals.Select(o => ScreenRow(o.PositionId, (DateTime?)o.Value.Value)).ToArray();
+        var neighbor = ScreenRow(SqlProcurementFieldCommand.MaxOwnedPositions + 1, dueDate);
+        var displayed = reviewed
+            ? rows.Concat(Enumerable.Range(3, SqlProcurementFieldCommand.MaxOwnedPositions - 1)
+                .Select(i => ScreenRow(i, dueDate))).ToImmutableList()
+            : rows.ToImmutableList();
+        var snapshot = new SqlServerProcurement.ScopedBuySnapshot(
+            new(displayed, [], "", dueDate) { CanWrite = true }, new(epoch, 15, 5, 6),
+            originals.ToImmutableDictionary(o => (o.PositionId, o.Field)), null, 17, true, !reviewed)
+            { ReviewedRows = reviewed ? SqlServerProcurement.BuyEditScope.For(rows) : null };
+
+        Assert.True(snapshot.TryCaptureDueDates(rows, out var captured));
+        Assert.Equal(originals, captured.ToArray());
+        Assert.Null(captured[0].Value.Value);
+        Assert.Equal(dueDate, captured[^1].Value.Value);
+
+        void Refuses(SqlServerProcurement.ScopedBuySnapshot basis, SqlServerProcurement.BuyRow? tail)
+        {
+            Assert.False(basis.TryCaptureDueDates([.. rows[..^1], tail], out var rejected));
+            Assert.Empty(rejected); // never expose the accepted prefix
+        }
+
+        Refuses(snapshot, rows[^1] with { ProcurementId = rows[^1].ProcurementId + 1 });
+        Refuses(snapshot, rows[^1] with { DueDate = null }); // SQL NULL is not the displayed date
+        Refuses(snapshot, rows[^1] with { DueDate = DateTime.SpecifyKind(dueDate, DateTimeKind.Utc) });
+        Refuses(snapshot, rows[^1] with { SystemId = 20 });
+        Refuses(snapshot, rows[0]);
+        Refuses(snapshot, null);
+        var key = (rows[^1].PositionId, field);
+        Refuses(snapshot with { Originals = snapshot.Originals.Remove(key) }, rows[^1]);
+        Refuses(snapshot with { Originals = snapshot.Originals.SetItem(key,
+            Original(Guid.NewGuid(), rows[^1].PositionId, field)) }, rows[^1]);
+        Refuses(snapshot with { ContractId = 99 }, rows[^1]);
+        if (reviewed)
+            Refuses(snapshot with { Originals = snapshot.Originals.Add((neighbor.PositionId, field),
+                Original(epoch, neighbor.PositionId, field)) }, neighbor);
     }
 
     [Fact]

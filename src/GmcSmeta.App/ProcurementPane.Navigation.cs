@@ -93,6 +93,14 @@ public partial class ProcurementPane
         if (reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails() ||
             field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate or SqlProcurementField.Supplier) &&
             (!reviewedOrder || !ScopedOrderFields.Contains(field)))) return false;
+        if (field == SqlProcurementField.DueDate)
+        {
+            if (!basis.TryCaptureDueDates(selected.Select(r =>
+                    r.SnapshotRow?.PositionId == r.PositionId ? r.SnapshotRow : null).ToArray(), out var dates))
+                return false;
+            originals = dates.ToArray();
+            return true;
+        }
         var found = new SqlProcurementFieldOriginal[selected.Length];
         for (var i = 0; i < selected.Length; i++)
         {
