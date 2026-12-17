@@ -1,0 +1,134 @@
+{
+  "date": "2026-12-17",
+  "task": "S-01 / R09",
+  "previous_number": "006",
+  "acceptance_number": "536",
+  "status": "CODE READY",
+  "done": false,
+  "implementation_commit": "ff277f17fa66de241e3aff2a27641e515f63ec54",
+  "verified_integrated_head": "2782694951b3a00e5a186f5c82aceba6aae744f0",
+  "verified_main_before_integration": "4422cd05c32a4c848803a1c1b7340bf69263235e",
+  "legacy_routes": [
+    "EstimateView.Header / CostTotals.Queue -> SqlServerCostTotals.SaveTotalsFieldCore",
+    "EstimateView.Materials -> SqlServerCostOperations.SaveTransport",
+    "SqlServerStages.SaveStageMoneyCore / RestoreStageMoneyCore / ReadParentMoneyParts / TotalParentMoney / StageMoneyAllocation.Share / Proportional"
+  ],
+  "reused_routes": [
+    "SqlTotalsArticleCommand DML / exact scalar postimage / supplier proof",
+    "SqlStageTargetCommand / ParentArticlePlan / existing canonical percent-pos-systems calculators",
+    "common FIFO / scopes / provisional journal / authoritative readback / unknown-COMMIT settlement / own receipt inverse"
+  ],
+  "changes": [
+    "article-only generic legal owner, root-child pair witnessed before and after the group and on readback",
+    "parent source articles support existing legal KP/main/dop/stages/KS and forms using the previous proportional plan",
+    "transaction-local native peer act/header/line/metadata/internal-cost/note proof after all DML and journal",
+    "only explicit compound transport cost/note targets masked, verified by existing exact postimage",
+    "shared metadata witness hashes exact native UTF-16 including NULL, long text and unpaired surrogate"
+  ],
+  "preserved_boundaries": [
+    "lifecycle rename/target policy remains KP-only; financial articles use a separate capture",
+    "own stage target / signed owner immutable",
+    "derived parent SMR/transport after first target remain read-only",
+    "existing budgets and protocol admission; no DDL / calculator / queue / fallback / additional COMMIT"
+  ],
+  "known_missing_required_code": [],
+  "tests": {
+    "command": "dotnet test tests/GmcSmeta.Core.Tests/GmcSmeta.Core.Tests.csproj --filter \"FullyQualifiedName~StageFinancialArticleTests|FullyQualifiedName~ParentPnrJournalUndoTests|FullyQualifiedName~StageProportionalTerminalTests|FullyQualifiedName~EstimateDocumentActionsSourceTests|FullyQualifiedName~ScopedMaterialsFeedSourceTests|FullyQualifiedName~StageTargetMaterialTagScopeTests|FullyQualifiedName~ScopedStageSourceOwnershipTests|FullyQualifiedName~StageMoneyAllocationTests|FullyQualifiedName~StageSystemMoneyPolicyTests\" --no-restore --verbosity quiet",
+    "passed": 74,
+    "failed": 0,
+    "skipped": 0,
+    "exit_code": 0,
+    "log": "artifacts\\s01-r09-code-ready-20261217\\integrated-tests.log",
+    "red_evidence": {
+      "parent_capability_and_inverse": 3,
+      "stage_capability_and_terminal_wiring": 4,
+      "collateral_native_witness": 1
+    },
+    "test_assertion_maintenance": "Updated old capture name and pre-existing supplier-create adjacency literals; checks retained."
+  },
+  "builds": [
+    {
+      "command": "dotnet build tests/GmcSmeta.App.Checks/GmcSmeta.App.Checks.csproj -c Release --no-restore --verbosity quiet",
+      "warnings": 99,
+      "errors": 0,
+      "exit_code": 0,
+      "log": "artifacts\\s01-r09-code-ready-20261217\\integrated-app.log"
+    },
+    {
+      "command": "dotnet build tests/GmcSmeta.Pilot.E2E/GmcSmeta.Pilot.E2E.csproj -c Release --no-restore --verbosity quiet",
+      "warnings": 1,
+      "errors": 0,
+      "exit_code": 0,
+      "log": "artifacts\\s01-r09-code-ready-20261217\\integrated-pilot.log",
+      "execution": "not run"
+    }
+  ],
+  "prepared_pilot_matrix": {
+    "file": "tests/GmcSmeta.Pilot.E2E/SqlSchema32GroupArticleChecks.cs",
+    "kinds": [
+      "kp",
+      "main",
+      "dop"
+    ],
+    "forms": [
+      "ordinary",
+      "dns",
+      "r4"
+    ],
+    "modes": [
+      "sum",
+      "percent",
+      "pos",
+      "systems"
+    ],
+    "execution": "compiled only; rollback-only matrix not run",
+    "behaviors": [
+      "parent proportional article with historical KS",
+      "legal direct stage exact receipt/readback",
+      "post-journal long peer-note mutation rejected"
+    ]
+  },
+  "not_executed": [
+    "live SQL / actual transaction COMMIT and rollback fault rehearsal",
+    "legacy/new runtime differential across ordinary and legal/special stages",
+    "WPF header / Totals / Materials / active editor and exact owner publication",
+    "live compound supplier calculator / exact Undo-Redo / stale-field conflict",
+    "unknown-COMMIT lost-response settlement / two clients / no repeat DML",
+    "2500+ rows / physical query plans / SQL lock ranges and timings / memory / load",
+    "full xUnit and WPF suites"
+  ],
+  "reason": "Code implementation handoff; acceptance belongs to primary owner-chat agent under common 300+ tasks; full suite only for separately authorized release.",
+  "context7": {
+    "library": "/microsoftdocs/sql-docs",
+    "requested_version": "2016",
+    "served_version": "current, 2016 not indexed",
+    "findings": [
+      "OUTPUT is pre-AFTER-trigger evidence",
+      "HOLDLOCK/UPDLOCK retained within transaction; terminal proof must follow all group DML and journal"
+    ]
+  },
+  "source_sha256_at_verified_head": {
+    "src/GmcSmeta.App/EstimateView.Materials.cs": "43dc167289e3638a98903464e64a0ff381a5360d0853a9e63412d15fcc7ffa46",
+    "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs": "c4ee31711d970b469d802d3af374c76c0d469c5fe1feaa2e52d29c254f8a0bab",
+    "src/GmcSmeta.Core/Db/SqlServerStages.Money.cs": "e8b86e57bc108f068bc7dac5c61344e6c6c7f206a83b2474829c007ae3d5ee4d",
+    "src/GmcSmeta.Core/Db/SqlStageTargetCommand.FinancialArticles.cs": "79faf0fce92cfea9275c83454949c1352cc3a395ae8116f9f55dd002e9fbb466",
+    "src/GmcSmeta.Core/Db/SqlStageTargetCommand.ParentArticle.cs": "82eec54f9de1211fefa699469dabfee3e143a6b72e16f26cba41ddbb1ae84103",
+    "src/GmcSmeta.Core/Db/SqlStageTargetCommand.cs": "d9506117333c4a921b9e4f2fef244203c1443b54d725970bad15e72d5238f382",
+    "src/GmcSmeta.Core/Db/SqlTotalsArticleCommand.ParentGroup.cs": "efde1a731e96dbccad9c8b8906832f99d327f1756079c929256fb88450a27595",
+    "src/GmcSmeta.Core/Db/SqlTotalsArticleCommand.cs": "95b00da6e7a0e62715f642644c24344f009699942f26b4e1b3937530af1b1545",
+    "tests/GmcSmeta.Core.Tests/ParentPnrJournalUndoTests.cs": "08e0fabbf0d42bd3842ba4b2bea919bb7b47cb5c5dc0752b39d4b002615fafb3",
+    "tests/GmcSmeta.Core.Tests/ScopedMaterialsFeedSourceTests.cs": "5fa74b9188cc8bb07c21026b4e2533dae1ccdf725ff18ddc89e3b459c7d5fc5f",
+    "tests/GmcSmeta.Core.Tests/StageFinancialArticleTests.cs": "b3271f4c0fb75dce0eb5b0844099de28ac38bfff03c7015cb84d13681cbe0b79",
+    "tests/GmcSmeta.Core.Tests/StageProportionalTerminalTests.cs": "739a1664c3594eef404189f087ba40623de3edbb81430e1cca2f0ed29cb50d09",
+    "tests/GmcSmeta.Pilot.E2E/SqlSchema32GroupArticleChecks.cs": "a9b56cf354cc72c7e98b2b95cda49e0a2dd534b47febf2f774033a9d8300fa42",
+    "tests/GmcSmeta.Pilot.E2E/SqlSchema32StructuralChecks.cs": "0574e151e9b7d54e4c2e0d41cf83e25a34fa5e54dff8a902e4cd9fc811fc2864"
+  },
+  "version": "v1.35.31",
+  "working_database_opened_or_copied": false,
+  "release_published": false,
+  "tag_created": false,
+  "installation_changed": false,
+  "cutover_authorized": false,
+  "profile": "docs/S1_TOTALS_ARTICLES_20261213.md#s01-r09-code-ready-1712",
+  "reusable_patterns": "docs/DEVELOPMENT_PATTERNS.md"
+}

@@ -1,3 +1,11 @@
+## 17.12.2026 — S-01 №006/R09: scoped финансовые статьи legal/stage — CODE READY, не опубликовано
+
+Прежде новый режим запрещал финансовые статьи при КС/юридическом parent и использовал KP-only rename guard. Теперь две существующие UI точки получают точный финансовый owner через общий direct-article reader; legal KP/main/dop и этапные суммы идут через прежние SqlTotalsArticleCommand/SqlStageTargetCommand/StageMoneyAllocation и caller-owned DML. Lifecycle/подпись/immutable target границы сохранены. После всех DML/журнала проверяются native peer КС/строки/metadata и нетронутые расходы/notes; compound cost/note проверяет прежний exact postimage. Metadata fingerprint переведён с JSON на общий exact native UTF-16 codec; NULL/длина/непарный суррогат различимы. Нового калькулятора/очереди/DDL/fallback нет.
+
+Файлы: EstimateView.Materials.cs/ScopedDiscount.cs; SqlServerStages.Money.cs; SqlStageTargetCommand.cs/.ParentArticle.cs/.FinancialArticles.cs; SqlTotalsArticleCommand.cs/.ParentGroup.cs; существующие source/unit тесты и новый StageFinancialArticleTests; SqlSchema32StructuralChecks/GroupArticleChecks. Реализация ff277f17f. Итоговые 74/74 адресных xUnit PASS, Release App.Checks 99 предупреждений/0 ошибок, Pilot 1 предупреждение/0 ошибок. Исправлены устаревшие source literals supplier-create/capture, тесты не отключались. Pilot matrix KP/main/dop × form × mode с post-journal peer fault только подготовлена/скомпилирована. Live SQL/WPF/COMMIT/два клиента/нагрузка не выполнялись, полный прогон отложен до отдельно разрешённого релиза.
+
+R09 передан в едином TODO №536; галочки приёмки открыты, вся S-01 не DONE, переключение не разрешено. v1.35.31/RELEASE_VERSION, рабочая БД и установка без изменений; релиз/тег/публикация отсутствуют. Полная карта, риски, результаты и остаток: [S1_TOTALS_ARTICLES_20261213.md](S1_TOTALS_ARTICLES_20261213.md#s01-r09-code-ready-1712), [JSON](evidence/S01_R09_CODE_READY_20261217.json). Полезные наработки сохранены в DEVELOPMENT_PATTERNS.md.
+
 
 ## 17.12.2026 — S-01 №005/R08: полный lifecycle КС через общего owner — CODE READY, не выпуск
 
