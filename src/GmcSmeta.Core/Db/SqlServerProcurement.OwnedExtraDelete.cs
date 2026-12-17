@@ -67,9 +67,11 @@ public static partial class SqlServerProcurement
                 throw new SqlWriteDependencyException("Состав или порядок системы изменился. Обновите закупки перед удалением.");
             var signedHistoryProof = owner.HasSignedActs
                 ? ReadSignedExtraDeletionProof(conn, tx, contract, ids, ct) : null;
+            var foreignHistoryProof = owner.HasForeignActLines
+                ? ReadForeignExtraDeletionProof(conn, tx, contract, ids, ct) : null;
             return new OwnedExtraDeletePreview(decisions,
                 new OwnedExtraDelete(nonce, cursor, identity, plan, proof, orders, operation, session,
-                    owner.StageTarget, signedHistoryProof));
+                    owner.StageTarget, signedHistoryProof, foreignHistoryProof));
         }, token);
     }
 
@@ -90,7 +92,8 @@ public static partial class SqlServerProcurement
         return identity;
     }
 
-    internal sealed record ExtraDeleteOwner(SqlSectionIdentity Identity, SqlWriteValue StageTarget, bool HasSignedActs = false);
+    internal sealed record ExtraDeleteOwner(SqlSectionIdentity Identity, SqlWriteValue StageTarget,
+        bool HasSignedActs = false, bool HasForeignActLines = false);
 
     private static ExtraDeleteOwner ReadIndependentExtraDeleteOwner(SqlConnection conn, SqlTransaction tx, int contract,
         CancellationToken token)
@@ -100,16 +103,18 @@ public static partial class SqlServerProcurement
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
         token.ThrowIfCancellationRequested();
-        if (reader.FieldCount != 17 || reader.GetName(15) != "stage_sum" ||
-            reader.GetName(16) != "has_signed_acts" || reader.GetFieldType(16) != typeof(bool) || !reader.Read())
+        if (reader.FieldCount != 18 || reader.GetName(15) != "stage_sum" ||
+            reader.GetName(16) != "has_signed_acts" || reader.GetFieldType(16) != typeof(bool) ||
+            reader.GetName(17) != "has_foreign_act_lines" || reader.GetFieldType(17) != typeof(bool) || !reader.Read())
             throw new SqlWriteDependencyException("Не подтверждён владелец дополнительных закупок.");
         var identity = SqlSectionIdentity.ReadOwnedRow(reader, contract, 0);
         var stageTarget = SqlWriteValue.From(reader.IsDBNull(15) ? null : (object)reader.GetDouble(15));
         var hasSignedActs = reader.GetBoolean(16);
+        var hasForeignActLines = reader.GetBoolean(17);
         if (reader.Read() || reader.NextResult())
             throw new SqlWriteDependencyException("Удаление связанных строк этапа требует отдельного атомарного маршрута.");
         token.ThrowIfCancellationRequested();
-        return new(identity, stageTarget, hasSignedActs);
+        return new(identity, stageTarget, hasSignedActs, hasForeignActLines);
     }
 
     // Later readback is not a new structural admission. Check the same
@@ -341,13 +346,14 @@ public static partial class SqlServerProcurement
         private readonly ExtraInspection[] plan;
         private readonly string proof;
         private readonly string? signedHistoryProof;
+        private readonly string? foreignHistoryProof;
         private readonly IReadOnlyDictionary<long,long> procurementIds;
         private readonly ExtraOrder[] originalOrders, expectedOrders;
         private readonly long[] ids, systems;
 
         internal OwnedExtraDelete(string nonce, SqlWriteFeedCursor cursor, SqlSectionIdentity identity,
             ExtraInspection[] plan, ExtraDeleteNativeProof proof, ExtraOrder[] orders, Guid operation, Guid session,
-            SqlWriteValue? stageTarget = null, string? signedHistoryProof = null)
+            SqlWriteValue? stageTarget = null, string? signedHistoryProof = null, string? foreignHistoryProof = null)
         {
             if (!Guid.TryParseExact(nonce, "N", out _) || cursor.IsPartial ||
                 identity.ProtocolEpoch != cursor.ProtocolEpoch ||
@@ -362,7 +368,12 @@ public static partial class SqlServerProcurement
                 (signedHistoryProof.Length != 64 || !signedHistoryProof.All(Uri.IsHexDigit)))
                 throw new SqlWriteDependencyException("Требуется точный исходный состав подписанных КС.");
             this.signedHistoryProof = signedHistoryProof;
-            owner = new(identity, stageTarget ?? SqlWriteValue.From(null), signedHistoryProof is not null);
+            if (foreignHistoryProof is not null &&
+                (foreignHistoryProof.Length != 64 || !foreignHistoryProof.All(Uri.IsHexDigit)))
+                throw new SqlWriteDependencyException("Требуется точный исходный состав связанных строк КС.");
+            this.foreignHistoryProof = foreignHistoryProof;
+            owner = new(identity, stageTarget ?? SqlWriteValue.From(null), signedHistoryProof is not null,
+                foreignHistoryProof is not null);
             if (owner.StageTarget.Value is not (null or double))
                 throw new SqlWriteDependencyException("Требуется исходная сумма этапа SQL FLOAT или NULL.");
             this.plan = plan.ToArray();
@@ -396,6 +407,10 @@ public static partial class SqlServerProcurement
                 dependencies = dependencies.Append(new SqlWriteExpectation(
                     new(SqlWriteEntity.Contract, identity.ContractId, "extra_delete_signed_history"),
                     SqlWriteValue.From(signedHistoryProof)));
+            if (foreignHistoryProof is not null)
+                dependencies = dependencies.Append(new SqlWriteExpectation(
+                    new(SqlWriteEntity.Contract, identity.ContractId, "extra_delete_foreign_history"),
+                    SqlWriteValue.From(foreignHistoryProof)));
             Intent = new(operation, session, Kind, changes, dependencies,
                 atomicGroupId: operation, protocolEpoch: cursor.ProtocolEpoch);
         }
@@ -433,7 +448,8 @@ public static partial class SqlServerProcurement
                 ReadExtraDeleteProof(conn, tx, contract, plan, default, procurementIds).Digest != proof ||
                 !ReadExtraOrders(conn, tx, contract, systems, default, excluded, out var survivorAmounts)
                     .SequenceEqual(originalOrders) ||
-                survivorAmounts is null || !MatchesSignedHistory(conn, tx, contract))
+                survivorAmounts is null || !MatchesSignedHistory(conn, tx, contract) ||
+                !MatchesForeignHistory(conn, tx, contract))
                 throw new SqlWriteDependencyException("Исходные строки, связи или порядок изменились. Удаление отменено целиком.");
             ApplyExtraDeletion(conn, tx, contract, plan, procurementIds);
             var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
@@ -454,7 +470,8 @@ public static partial class SqlServerProcurement
                     out var actualSurvivorAmounts).SequenceEqual(expectedOrders) ||
                 !string.Equals(survivorAmounts, actualSurvivorAmounts, StringComparison.Ordinal) ||
                 !ExtraDeletionAbsent(conn, tx, ids, default, procurementIds) ||
-                !MatchesSignedHistory(conn, tx, contract))
+                !MatchesSignedHistory(conn, tx, contract) ||
+                !MatchesForeignHistory(conn, tx, contract))
                 throw new InvalidDataException("После записи квитанции не подтверждены удаление, порядок или владелец.");
         }
 
@@ -464,6 +481,10 @@ public static partial class SqlServerProcurement
         private bool MatchesSignedHistory(SqlConnection conn, SqlTransaction tx, int contract) =>
             signedHistoryProof is null ||
             ReadSignedExtraDeletionProof(conn, tx, contract, ids, default) == signedHistoryProof;
+
+        private bool MatchesForeignHistory(SqlConnection conn, SqlTransaction tx, int contract) =>
+            foreignHistoryProof is null ||
+            ReadForeignExtraDeletionProof(conn, tx, contract, ids, default) == foreignHistoryProof;
 
         internal bool CaptureConfirmedAbsence(SqlConnection conn, SqlTransaction tx, SqlWriteFeedCursor next,
             SqlWriteExecutionResult result, CancellationToken token)

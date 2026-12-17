@@ -61,6 +61,13 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains("owner.HasSignedActs", deletion);
         Assert.Contains("ReadSignedExtraDeletionProof(conn, tx, contract, ids, ct)", deletion);
         Assert.Contains("signedHistoryProof is null ||", deletion);
+        Assert.Contains("ReadForeignExtraDeletionProof(conn, tx, contract, ids, ct)", deletion);
+        Assert.Contains("foreignHistoryProof is null ||", deletion);
+        Assert.Contains("!MatchesForeignHistory(conn, tx, contract)", apply);
+        Assert.Contains("!MatchesForeignHistory(conn, tx, contract)", proof);
+        Assert.Contains("extra_delete_foreign_history", deletion);
+        Assert.Contains("reader.FieldCount != 18", deletion);
+        Assert.Contains("reader.GetName(17) != \"has_foreign_act_lines\"", deletion);
     }
 
     [Fact]
@@ -75,16 +82,28 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Contains(",c.stage_sum,CONVERT(bit", extra);
         Assert.Contains("AND c.locked=0", extra);
         Assert.Contains("WHERE a.contract_id=c.id AND a.signed<>0) THEN 1 ELSE 0 END) AS has_signed_acts", extra);
+        Assert.Contains("AS has_foreign_act_lines", extra);
         Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id OR a.signed<>0)", general);
-        Assert.Contains("al.position_id=p.id AND (a.contract_id<>c.id))))", extra);
+        Assert.DoesNotContain("al.position_id=p.id AND (a.contract_id<>c.id))))", extra);
+        Assert.Contains("WHERE al.position_id=p.id AND a.contract_id<>c.id", extra);
         Assert.Contains("c.stage_rest=0 AND o.archived=0", extra);
         Assert.Contains("r.locked=0", extra);
-        // The signed-line exception is exclusively for the deletion adapter.
-        // Every other ownership, graph and cross-owner act predicate survives.
+        // The signed-line and exact parent<->stage cross-owner exceptions are
+        // exclusively for the deletion adapter. The general structural reader
+        // still rejects every cross-owner act line; malformed or non-direct
+        // cross-owner references stay rejected by deletion as well.
         const string graph = "AND NOT EXISTS(SELECT 1 FROM dbo.systems sy";
-        Assert.Equal(general[general.IndexOf(graph, StringComparison.Ordinal)..]
-                .Replace("a.contract_id<>c.id OR a.signed<>0", "a.contract_id<>c.id", StringComparison.Ordinal),
-            extra[extra.IndexOf(graph, StringComparison.Ordinal)..]);
+        Assert.True(general.IndexOf(graph, StringComparison.Ordinal) >= 0 &&
+            extra.IndexOf(graph, StringComparison.Ordinal) >= 0);
+        Assert.Contains("WHERE a.contract_id<>d.id", general);
+        Assert.Contains("AND (a.contract_id=c.id OR d.id=c.id OR owner.stage_of=c.id OR d.stage_of=c.id))", general);
+        Assert.DoesNotContain("owner.stage_of=d.id AND", general);
+        Assert.Contains("WHERE a.contract_id<>d.id", extra);
+        Assert.Contains("AND NOT (p.parent_id IS NULL AND (", extra);
+        Assert.Contains("(owner.stage_of=d.id AND (owner.id=c.id OR d.id=c.id))", extra);
+        Assert.Contains("OR (d.stage_of=owner.id AND (owner.id=c.id OR d.id=c.id))", extra);
+        Assert.Contains("(c.stage_of IS NULL AND EXISTS(SELECT 1 FROM dbo.contracts child", extra);
+        Assert.Contains("OR (c.stage_of IS NOT NULL AND a.contract_id=c.stage_of)", extra);
     }
 
     [Fact]
@@ -121,5 +140,43 @@ public sealed class ExtraDeletionProcurementIdentitySourceTests
         Assert.Equal(GmcSmeta.Core.Db.SqlWriteBinaryCodec.MaxItems + 1, command.Parameters["@limit"].Value);
         Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
             GmcSmeta.Core.Db.SqlServerProcurement.BuildSignedExtraDeletionProofQuery(7, [11L, 11L]));
+    }
+
+    [Fact]
+    public void ForeignExtraDeletionWitnessKeepsBothStageOwnersAndForeignOrderBounded()
+    {
+        using var command = GmcSmeta.Core.Db.SqlServerProcurement.BuildForeignExtraDeletionProofQuery(7, [11L, 15L]);
+        Assert.Contains("WHERE g.id=@id OR g.stage_of=@id OR g.id=(SELECT stage_of FROM dbo.contracts WHERE id=@id)", command.CommandText);
+        Assert.Contains("WHERE a.contract_id IN", command.CommandText);
+        Assert.Contains("gmc_foreign_contract", command.CommandText);
+        Assert.Contains("p.id NOT IN (", command.CommandText);
+        Assert.Contains("11,15", command.CommandText);
+        Assert.Contains("ORDER BY sy.contract_id,sy.[order],sy.id,p.[order],p.id", command.CommandText);
+        Assert.Equal(7, command.Parameters["@id"].Value);
+        Assert.Equal(GmcSmeta.Core.Db.SqlWriteBinaryCodec.MaxItems + 1, command.Parameters["@limit"].Value);
+        Assert.Throws<GmcSmeta.Core.Db.SqlWriteDependencyException>(() =>
+            GmcSmeta.Core.Db.SqlServerProcurement.BuildForeignExtraDeletionProofQuery(7, [11L, 11L]));
+    }
+
+    [Fact]
+    public void ForeignExtraDeletionWitnessIsBoundedAndIgnoresOnlyLocalPositionOrder()
+    {
+        const string relativePath = "src/GmcSmeta.Core/Db/SqlServerProcurement.OwnedExtraDelete.Foreign.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relativePath))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relativePath));
+        Assert.Contains("TOP(@limit)", source);
+        Assert.Contains("for (var set = 0; set < 5; set++)", source);
+        Assert.Contains("if (set != 0 && !reader.NextResult())", source);
+        Assert.Contains("if (reader.NextResult())", source);
+        Assert.Contains("++rows > SqlWriteBinaryCodec.MaxItems", source);
+        Assert.Contains("localOrder = set == 4 && !reader.IsDBNull(0) && !reader.GetBoolean(0)", source);
+        Assert.Contains("if (localOrder && reader.GetName(column) == \"order\")", source);
+        Assert.Contains("budget.Charge(reader, column)", source);
+        Assert.Contains("MaxPayloadBytes", source);
+        Assert.Contains("extra-deletion-foreign-history-v1", source);
+        Assert.Contains("p.id NOT IN (", source);
+        Assert.Contains("ORDER BY sy.contract_id,sy.[order],sy.id,p.[order],p.id", source);
     }
 }
