@@ -348,9 +348,10 @@ public partial class EstimateView
         var first = selection is [{ IsGroup: false, IsSub: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
         var existing = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
-            _materialsMode == "kp" && selection is [{ IsGroup: false, IsSub: false }] &&
-            ids.Length == 1 && basis.Originals.TryGetValue(ids[0], out var original) &&
-            SqlMaterialSupplierCreateCommand.CanReassign(original) ? original : null;
+            _materialsMode == "kp" && selection.All(r => !r.IsGroup && !r.IsSub) &&
+            ids.Length is > 0 and <= SqlProcurementFieldCommand.MaxPositions && ids.All(basis.Originals.ContainsKey)
+            ? ids.Select(id => basis.Originals[id]).ToArray() : null;
+        if (existing is not null && !SqlMaterialSupplierCreateCommand.CanReassign(existing)) existing = null;
         // An admitted legal component still only supports clearing.
         if (ScopedMaterialsSupplierClearOnly(basis, ids))
         {
@@ -397,7 +398,7 @@ public partial class EstimateView
                 var command = SqlMaterialSupplierCreateCommand.ReassignByName(nonce, existing, dialog.Value,
                     Guid.NewGuid(), _scopedSession);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Поставщик материалов", "supplier", dialog.Value, recoveryPosition: existing.PositionId,
+                    "Поставщик материалов", "supplier", dialog.Value, recoveryPositions: ids,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
                             .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
