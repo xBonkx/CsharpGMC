@@ -27,7 +27,8 @@ internal static class SqlPositionCopy
                 dst_source_num varbinary(max) NULL,dst_smr_amount varbinary(max) NULL);
             CREATE TABLE #cross_copy_positions(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,
                 src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,
-                [order] bigint NOT NULL,formula varbinary(max) NULL,catalog_item_id bigint NULL,source_row bigint NULL);
+                [order] bigint NOT NULL,formula varbinary(max) NULL,catalog_item_id bigint NULL,source_row bigint NULL,
+                dst_extra_remapped bit NULL,dst_extra varbinary(max) NULL);
             """, conn, tx);
         stage.ExecuteNonQuery();
     }
@@ -144,7 +145,10 @@ internal static class SqlPositionCopy
                         EXCEPT SELECT s.system_id,d.system_id,s.parent_id,d.parent_id,s.[order],d.[order],
                             DATALENGTH(s.formulas),CONVERT(varbinary(max),s.formulas),
                             DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas),ISNULL(s.out_of_kp,0),d.out_of_kp,
-                            s.catalog_item_id,d.catalog_item_id,s.source_row,d.source_row))
+                            s.catalog_item_id,d.catalog_item_id,s.source_row,d.source_row)
+                    OR (k.dst_extra_remapped=1 AND EXISTS(
+                        SELECT DATALENGTH(k.dst_extra),k.dst_extra
+                        EXCEPT SELECT DATALENGTH(d.extra_json),CONVERT(varbinary(max),d.extra_json))))
                OR EXISTS(SELECT 1 FROM #cross_copy_sections sy JOIN dbo.positions d ON d.system_id=sy.dst
                     LEFT JOIN #cross_copy_positions p ON p.dst=d.id WHERE p.dst IS NULL)
                OR EXISTS(SELECT 1 FROM #cross_copy_sections sy JOIN dbo.positions s ON s.system_id=sy.src
@@ -240,7 +244,9 @@ internal static class SqlPositionCopy
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
         var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE");
-        if (cross) sql.Append(",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL,catalog_item_id bigint NULL,source_row bigint NULL");
+        var extraColumns = remapExtra is null ? "" : ",dst_extra_remapped,dst_extra";
+        var extraDeclaration = remapExtra is null ? "" : ",dst_extra_remapped bit NOT NULL,dst_extra varbinary(max) NULL";
+        if (cross) sql.Append($",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL{extraDeclaration},catalog_item_id bigint NULL,source_row bigint NULL");
         sql.Append(");");
         var expected = new HashSet<long>();
         var earlier = new HashSet<long>();
@@ -285,15 +291,21 @@ internal static class SqlPositionCopy
                 else throw new DBConcurrencyException("Родитель не скопирован перед комплектующим.");
             }
             var extra = "p.extra_json";
+            var extraOutput = "";
             if (remapExtra is not null)
             {
                 extra = "@extra" + suffix;
-                command.Parameters.Add(extra, SqlDbType.NVarChar, -1).Value = remapExtra(row.Extra);
+                var remapped = remapExtra(row.Extra);
+                command.Parameters.Add(extra, SqlDbType.NVarChar, -1).Value = remapped;
+                // Only a changed location needs the additional target postimage.
+                // Keep untouched extra_json out of the temp LOB; keep NULL exact when it is witnessed.
+                extraOutput = string.Equals(row.Extra, remapped, StringComparison.Ordinal)
+                    ? ",0,NULL" : ",1,CONVERT(varbinary(max),inserted.extra_json)";
             }
             // The keyed physical OUTPUT is the same map used to link children.
             // Expand its witness for cross-document and whole-contract copy; no extra per-row reads.
             var output = cross
-                ? $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas),inserted.catalog_item_id,inserted.source_row INTO @made"
+                ? $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas){extraOutput},inserted.catalog_item_id,inserted.source_row INTO @made"
                 : $"OUTPUT {source},inserted.id INTO @made(src,dst)";
             sql.Append($"""
                 INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
@@ -310,7 +322,7 @@ internal static class SqlPositionCopy
             earlier.Add(row.Id);
         }
         if (cross)
-            sql.Append("INSERT #cross_copy_positions(src,dst,src_system,dst_system,src_parent,dst_parent,[order],formula,catalog_item_id,source_row) SELECT src,dst,src_system,dst_system,src_parent,dst_parent,[order],formula,catalog_item_id,source_row FROM @made;");
+            sql.Append($"INSERT #cross_copy_positions(src,dst,src_system,dst_system,src_parent,dst_parent,[order]{extraColumns},formula,catalog_item_id,source_row) SELECT src,dst,src_system,dst_system,src_parent,dst_parent,[order]{extraColumns},formula,catalog_item_id,source_row FROM @made;");
         sql.Append("SELECT src,dst FROM @made;");
         command.CommandText = sql.ToString();
         using var result = command.ExecuteReader();

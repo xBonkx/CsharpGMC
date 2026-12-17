@@ -196,6 +196,42 @@ public sealed class ContractCopyGraphSourceTests
     }
 
     [Fact]
+    public void ContractCopyEntryConfirmsOnlyRemappedAreaMetadataBeforeCommit()
+    {
+        var ui = Read("../../GmcSmeta.App/MainWindow.SqlServer.cs");
+        Assert.Contains("SqlServerWorkspace.CopyContract(captured.Connection, sourceId, data, revision)", ui);
+        var route = Read("SqlServerWorkspace.cs").Split("public static long CopyContract(")[1];
+        Assert.Contains("extra => AreaCollapsePlan.RemapOriginalLocation(extra, made)", route);
+        var revision = route.IndexOf("afterCopy(id);", StringComparison.Ordinal);
+        var proof = route.IndexOf("SqlPositionCopy.VerifyContractMap(conn, tx, sourceId, id, withPositions);", StringComparison.Ordinal);
+        Assert.True(revision >= 0 && revision < proof);
+
+        var code = Read("SqlPositionCopy.cs");
+        var copySection = code.Split("internal static void CopyMappedSection(")[1]
+            .Split("internal static void VerifySectionMap(")[0];
+        Assert.Contains("wholeContract: false, null,", copySection);
+        var sectionProof = code.Split("internal static void VerifySectionMap(")[1]
+            .Split("internal static void VerifyContractMap(")[0];
+        Assert.DoesNotContain("dst_extra", sectionProof);
+
+        var contractProof = code.Split("internal static void VerifyContractMap(")[1]
+            .Split("private static void CopyCore(")[0];
+        Assert.Contains("k.dst_extra_remapped=1 AND EXISTS(", contractProof);
+        Assert.Contains("SELECT DATALENGTH(k.dst_extra),k.dst_extra", contractProof);
+        Assert.Contains("EXCEPT SELECT DATALENGTH(d.extra_json),CONVERT(varbinary(max),d.extra_json)", contractProof);
+
+        var batch = code.Split("private static void InsertBatch(")[1];
+        Assert.Contains("remapExtra is null ? \"\" : \",dst_extra_remapped,dst_extra\"", batch);
+        Assert.Contains("var remapped = remapExtra(row.Extra)", batch);
+        Assert.Contains("string.Equals(row.Extra, remapped, StringComparison.Ordinal)", batch);
+        Assert.Contains("\",0,NULL\" : \",1,CONVERT(varbinary(max),inserted.extra_json)\"", batch);
+        Assert.Contains(".Value = remapped;", batch);
+        Assert.Contains("inserted.formulas){extraOutput},inserted.catalog_item_id", batch);
+        Assert.Contains("[order]{extraColumns},formula,catalog_item_id,source_row FROM @made;", batch);
+        Assert.Contains("IF @@ROWCOUNT<>1 THROW", batch);
+    }
+
+    [Fact]
     public void WholeContractGraphChecksPhysicalOwnershipEdgesAndBothMembershipDirections()
     {
         var code = Read("SqlPositionCopy.cs");
