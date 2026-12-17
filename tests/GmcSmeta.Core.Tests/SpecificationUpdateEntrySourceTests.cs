@@ -284,6 +284,42 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
+    public void MatchedExcelUndoReusesStagedInverseWithoutTakingOverProofOrCommit()
+    {
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.Undo.cs"));
+        var entry = sql.IndexOf("public static SqlServerDatabase.SaveResult UndoQuantities(", StringComparison.Ordinal);
+        var core = sql.IndexOf("internal static void UndoStagedMatchedRowsInTransaction(", StringComparison.Ordinal);
+        var read = sql.IndexOf("private static ExcelExistingUndoSnapshot LoadUndoSnapshot(", StringComparison.Ordinal);
+        Assert.True(entry >= 0 && core > entry && read > core);
+
+        var wrapper = sql[entry..core];
+        int At(string token) => wrapper.IndexOf(token, StringComparison.Ordinal);
+        var lockRevision = At("SqlServerDatabase.LockRevision(conn, tx)");
+        var scopeProof = At("now.DocumentFingerprintV1()");
+        var stage = At("""BulkCopy(conn, tx, "#excel_undo_qty", table)""");
+        var undo = At("UndoStagedMatchedRowsInTransaction(conn, tx, contractId, snapshot.QuantityEdits.Count, cancellationToken)");
+        var audit = At("N'excel_undo_v1',@details");
+        var revision = At("SqlServerWorkspace.BumpRevision(conn, tx)");
+        var afterValues = At("THROW 51007,'Excel Undo values differ after DML',1");
+        var preserved = At("VerifyExistingPreserved(conn, tx)");
+        var commit = At("try { tx.Commit(); }");
+        Assert.True(lockRevision >= 0 && scopeProof > lockRevision && stage > scopeProof && undo > stage &&
+            audit > undo && revision > audit && afterValues > revision && preserved > afterValues && commit > preserved);
+        Assert.DoesNotContain("UPDATE p SET qty=e.old_qty", wrapper);
+
+        var inverse = sql[core..read];
+        var cas = inverse.IndexOf("SqlInteger.RequireInt64(validate.ExecuteScalar()) != 0", StringComparison.Ordinal);
+        var capture = inverse.IndexOf("CaptureExistingPreserved(conn, tx, undo: true)", StringComparison.Ordinal);
+        var dml = inverse.IndexOf("UPDATE p SET qty=e.old_qty,extra_json=e.old_extra", StringComparison.Ordinal);
+        Assert.True(cas >= 0 && capture > cas && dml > capture);
+        Assert.Contains("update.ExecuteNonQuery() != expectedRows", inverse);
+        Assert.DoesNotContain("BumpRevision(", inverse);
+        Assert.DoesNotContain("BeginTransaction(", inverse);
+        Assert.DoesNotContain("Commit(", inverse);
+        Assert.DoesNotContain("VerifyExistingPreserved(", inverse);
+    }
+
+    [Fact]
     public void ExistingPositionsUpdateOnlyQuantityAndProcurementRemainsProtected()
     {
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.cs"));

@@ -142,51 +142,7 @@ public static partial class SqlServerExcelExistingUpdate
                 old.SourceRow is int source ? source : DBNull.Value);
 
         BulkCopy(conn, tx, "#excel_undo_qty", table);
-        cancellationToken.ThrowIfCancellationRequested();
-        // A single changed linked document, child, formula, money field or imported
-        // provenance invalidates the ENTIRE undo. We never partially revert rows.
-        using (var validate = new SqlCommand(
-            @"SELECT COUNT_BIG(*) FROM #excel_undo_qty e
-              LEFT JOIN dbo.positions p WITH (UPDLOCK,HOLDLOCK) ON p.id=e.id
-              LEFT JOIN dbo.systems s WITH (HOLDLOCK) ON s.id=p.system_id
-              WHERE p.id IS NULL OR s.contract_id<>@contract OR p.system_id<>e.sy
-                OR ISNULL(p.parent_id,-1)<>ISNULL(e.parent,-1)
-                OR p.qty<>e.applied_qty OR p.price<>e.old_price
-                OR EXISTS(SELECT p.purchase_price,p.work_price
-                          EXCEPT SELECT e.old_purchase_price,e.old_work_price)
-                OR p.name<>e.old_name OR p.unit<>e.old_unit
-                OR ISNULL(p.note,N'')<>e.old_note
-                OR ISNULL(p.formulas,N'')<>e.old_formula
-                OR " + ExistingMetadataDiffers("e.applied_extra") + @"
-                OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
-                OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
-                    ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')
-                OR (ISNULL(p.formulas,N'') NOT IN (N'',N'{}'))
-                OR (e.area_role<>2 AND EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id))
-                OR EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=e.id)
-                OR EXISTS(SELECT 1 FROM dbo.shipment_lines sh WITH (HOLDLOCK) WHERE sh.position_id=e.id)
-                OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id AND " + ProtectedProcurement + @")
-                OR EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=e.id)
-                OR EXISTS(SELECT 1 FROM dbo.positions st WITH (HOLDLOCK) WHERE st.stage_src=e.id)
-                OR p.stage_src IS NOT NULL OR (e.area_role<>1 AND p.parent_id IS NOT NULL)
-                OR p.out_of_kp=1 OR p.area_manual IS NOT NULL", conn, tx))
-        {
-            validate.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            validate.CommandTimeout = 180;
-            if (SqlInteger.RequireInt64(validate.ExecuteScalar()) != 0)
-                throw new DBConcurrencyException(
-                    "Undo отказан: количество, цены, формулы, дети, документы или происхождение строки изменились.");
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        CaptureExistingPreserved(conn, tx, undo: true);
-        using (var update = new SqlCommand(
-            @"UPDATE p SET qty=e.old_qty,extra_json=e.old_extra
-              FROM dbo.positions p JOIN #excel_undo_qty e ON e.id=p.id", conn, tx))
-        {
-            update.CommandTimeout = 180;
-            if (update.ExecuteNonQuery() != snapshot.QuantityEdits.Count)
-                throw new DBConcurrencyException("Undo: не все количества восстановлены.");
-        }
+        UndoStagedMatchedRowsInTransaction(conn, tx, contractId, snapshot.QuantityEdits.Count, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var undoDetail = UndoJournalDetail(operationId);
         using (var log = new SqlCommand(
@@ -240,6 +196,63 @@ public static partial class SqlServerExcelExistingUpdate
         catch (Exception ex) { throw new ExcelExistingUndoCommitUncertainException(operationId, ex) { Audit = recovery }; }
         // Dedicated persistent Undo is not a generic full-document Undo step.
         return recovery.Result;
+    }
+
+    // Caller has admitted this inverse and staged #excel_undo_qty in the
+    // same write transaction. Keep staging and the captured collateral until
+    // the caller proves values and collateral after its journal, before commit.
+    internal static void UndoStagedMatchedRowsInTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, int expectedRows, CancellationToken cancellationToken)
+    {
+        if (expectedRows <= 0) throw new ArgumentOutOfRangeException(nameof(expectedRows));
+        if (conn.State != ConnectionState.Open || !ReferenceEquals(tx.Connection, conn))
+            throw new InvalidOperationException("Для отмены Excel нужна активная транзакция записи.");
+
+        cancellationToken.ThrowIfCancellationRequested();
+        // A single changed linked document, child, formula, money field or imported
+        // provenance invalidates the ENTIRE undo. We never partially revert rows.
+        using (var validate = new SqlCommand(
+            @"SELECT COUNT_BIG(*) FROM #excel_undo_qty e
+              LEFT JOIN dbo.positions p WITH (UPDLOCK,HOLDLOCK) ON p.id=e.id
+              LEFT JOIN dbo.systems s WITH (HOLDLOCK) ON s.id=p.system_id
+              WHERE p.id IS NULL OR s.contract_id<>@contract OR p.system_id<>e.sy
+                OR ISNULL(p.parent_id,-1)<>ISNULL(e.parent,-1)
+                OR p.qty<>e.applied_qty OR p.price<>e.old_price
+                OR EXISTS(SELECT p.purchase_price,p.work_price
+                          EXCEPT SELECT e.old_purchase_price,e.old_work_price)
+                OR p.name<>e.old_name OR p.unit<>e.old_unit
+                OR ISNULL(p.note,N'')<>e.old_note
+                OR ISNULL(p.formulas,N'')<>e.old_formula
+                OR " + ExistingMetadataDiffers("e.applied_extra") + @"
+                OR ISNULL(p.source_row,-1)<>ISNULL(e.old_source_row,-1)
+                OR (e.area_role<>2 AND ISNULL(p.source_row,0)<=0 AND
+                    ISNULL(p.extra_json,N'') NOT LIKE N'%""src""%')
+                OR (ISNULL(p.formulas,N'') NOT IN (N'',N'{}'))
+                OR (e.area_role<>2 AND EXISTS(SELECT 1 FROM dbo.positions child WITH (HOLDLOCK) WHERE child.parent_id=e.id))
+                OR EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=e.id)
+                OR EXISTS(SELECT 1 FROM dbo.shipment_lines sh WITH (HOLDLOCK) WHERE sh.position_id=e.id)
+                OR EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=e.id AND " + ProtectedProcurement + @")
+                OR EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=e.id)
+                OR EXISTS(SELECT 1 FROM dbo.positions st WITH (HOLDLOCK) WHERE st.stage_src=e.id)
+                OR p.stage_src IS NOT NULL OR (e.area_role<>1 AND p.parent_id IS NOT NULL)
+                OR p.out_of_kp=1 OR p.area_manual IS NOT NULL", conn, tx))
+        {
+            validate.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            validate.CommandTimeout = 180;
+            if (SqlInteger.RequireInt64(validate.ExecuteScalar()) != 0)
+                throw new DBConcurrencyException(
+                    "Undo отказан: количество, цены, формулы, дети, документы или происхождение строки изменились.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        CaptureExistingPreserved(conn, tx, undo: true);
+        using (var update = new SqlCommand(
+            @"UPDATE p SET qty=e.old_qty,extra_json=e.old_extra
+              FROM dbo.positions p JOIN #excel_undo_qty e ON e.id=p.id", conn, tx))
+        {
+            update.CommandTimeout = 180;
+            if (update.ExecuteNonQuery() != expectedRows)
+                throw new DBConcurrencyException("Undo: не все количества восстановлены.");
+        }
     }
 
     private static ExcelExistingUndoSnapshot LoadUndoSnapshot(
