@@ -134,6 +134,31 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Fact]
+    public void StandaloneRestoreProtectedPairPreservesSameNumericIdInTwoTablesAndExactOwner()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var original = new SqlStandaloneTrashRestoreCommand.Original(
+            new(17, "contract", "КП", "Объект", 0, null, "user"), "snapshot", epoch,
+            11, 21, false, [21], [], [], RequiresProtectedIdentity: true);
+        var command = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), Guid.NewGuid());
+        var pair = new SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity(4294967301L, 4294967301L, 4294967301L);
+        var payload = pair.Encode(command.Intent, nonce);
+        Assert.Equal(pair, SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity.Decode(payload, command.Intent, nonce));
+        Assert.Throws<InvalidDataException>(() => SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity.Decode(
+            payload, command.Intent, "0123456789abcdef0123456789abcdef"));
+        var other = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), command.Intent.ClientSessionId);
+        Assert.Throws<InvalidDataException>(() => SqlStandaloneTrashRestoreCommand.NativeRestoreIdentity.Decode(
+            payload, other.Intent, nonce));
+        Assert.Throws<InvalidDataException>(() => command.RequireRestoredIdentity(
+            pair with { ObjectId = pair.ObjectId + 1 }, payload));
+        Assert.Throws<InvalidDataException>(() => command.RequireRestoredIdentity(
+            pair with { AuditId = pair.AuditId + 1 }, payload));
+        Assert.Throws<InvalidDataException>(() => command.RequireRestoredIdentity(pair, null));
+        Assert.Equal(pair, command.RequireRestoredIdentity(pair, payload));
+    }
+
+    [Fact]
     public void StandaloneRestoreSharesTrashLockAndProtectsExactDestination()
     {
         const string nonce = "abcdef0123456789abcdef0123456789";

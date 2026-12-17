@@ -17,6 +17,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     private readonly string? requestedName;
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
     private readonly bool delete, summarySingleton;
+    private readonly string? summaryFirstName;
+    private readonly long? summaryCatalogId;
     private readonly SqlProcurementFieldOriginal[] rows;
     private readonly SqlMaterialSupplierAbsence[] createTargets;
     private SqlProcurementFieldOriginal? reassignment => rows.FirstOrDefault();
@@ -66,6 +68,20 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     {
         RequireOriginal(nonce, original);
         return new(nonce, original, null, RequireName(name), operation, session, null, false);
+    }
+
+    internal static SqlMaterialSupplierCreateCommand CreateSummary(string nonce, SqlMaterialSupplierAbsence original,
+        long? catalogId, SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session)
+    {
+        RequireOriginal(nonce, original);
+        proposedName = RequireName(proposedName.Trim());
+        if (original.Locked || catalogId is <= 0 ||
+            choice is not null && (choice.ProtocolEpoch != original.ProtocolEpoch ||
+                !string.Equals(choice.Name, proposedName, StringComparison.Ordinal)))
+            throw new SqlWriteDependencyException("Изменился исходный снимок закупки Сводной.");
+        return new(nonce, original, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name),
+            choice is null ? proposedName : null, operation, session, null, false,
+            summarySingleton: true, summaryFirstName: proposedName, summaryCatalogId: catalogId);
     }
 
     private static string RequireName(string name)
@@ -127,7 +143,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     private SqlMaterialSupplierCreateCommand(string nonce, SqlMaterialSupplierAbsence original, SqlServerSuppliers.Identity? selected,
         string? requestedName, Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous, bool delete,
         SqlProcurementFieldOriginal[]? targets = null, SqlMaterialSupplierAbsence[]? creation = null,
-        bool summarySingleton = false)
+        bool summarySingleton = false, string? summaryFirstName = null, long? summaryCatalogId = null)
     {
         FixtureNonce = nonce;
         this.original = original;
@@ -136,6 +152,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         this.previous = previous;
         this.delete = delete;
         this.summarySingleton = summarySingleton;
+        this.summaryFirstName = summaryFirstName;
+        this.summaryCatalogId = summaryCatalogId;
         rows = targets ?? [];
         createTargets = creation ?? [];
         SqlWriteTarget Position(string field) => new(SqlWriteEntity.Position, original.PositionId, field);
@@ -150,6 +168,11 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         };
         if (selected is { } supplier)
             evidence.Add(new(new(SqlWriteEntity.Supplier, supplier.Id, "name"), SqlWriteValue.From(supplier.Name)));
+        if (summaryFirstName is not null)
+        {
+            evidence.Add(new(Position("summary_first_supplier_name"), SqlWriteValue.From(summaryFirstName)));
+            evidence.Add(new(Position("catalog_id"), SqlWriteValue.From(summaryCatalogId)));
+        }
         if (previous is { } history)
         {
             evidence.Add(new(Position("supplier_history_operation"), SqlWriteValue.From(history.OperationId.ToString("N"))));
@@ -206,7 +229,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     internal SqlMaterialSupplierCreateCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
     {
         SqlWriteReceipt.RequireConfirmed(session, Intent, result);
-        return new(FixtureNonce, original, selected, requestedName, operation, session, new(Intent), !delete, rows, createTargets, summarySingleton);
+        return new(FixtureNonce, original, selected, requestedName, operation, session, new(Intent), !delete, rows, createTargets,
+            summarySingleton, summaryFirstName, summaryCatalogId);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -226,7 +250,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             Scope(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.State),
             Scope(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Structure),
             Scope(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Membership,
-                reassignment is null ? SqlWriteLockMode.Shared : SqlWriteLockMode.Exclusive),
+                reassignment is null && !summarySingleton ? SqlWriteLockMode.Shared : SqlWriteLockMode.Exclusive),
             Scope(SqlWriteEntity.System, original.SystemId, SqlWriteScopeRole.Structure),
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Structure),
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Identity),
@@ -292,7 +316,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
                   "OUTPUT inserted.id,inserted.updated_at,inserted.updated_by INTO @created ") +
               " SELECT id,updated_at,updated_by FROM @created;", conn, tx);
         BindIdentity(write, supplier);
-        write.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value = Environment.UserName;
+        write.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value =
+            summaryFirstName is not null ? ChangeLog.CurrentUser : Environment.UserName;
         write.Parameters.Add("@procurement", SqlDbType.BigInt).Value = (object?)prior?.Id ?? DBNull.Value;
         CreatedProof proof;
         if (delete)
@@ -311,7 +336,10 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             if (proof.Id <= 0 || reader.Read() || reader.NextResult())
                 throw new InvalidDataException("Нет единственного ID изменённой закупки.");
         }
-        SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, delete);
+        if (summaryFirstName is not null)
+            SqlServerCostSummary.LogSupplierAssignment(conn, tx, original.PositionId, delete ? "" : summaryFirstName);
+        else
+            SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, delete);
         var change = intent.Changes.Single();
         var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
         { GeneratedIdentity = EncodeProof(intent, proof) };
@@ -705,8 +733,11 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false)
     {
         using var cmd = new SqlCommand((requireKeyShape ? UniquePositionKeySql : "") +
-            NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null), conn, tx);
+            NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
+                summaryFirstName is not null), conn, tx);
         BindIdentity(cmd, supplier);
+        if (summaryFirstName is not null)
+            cmd.Parameters.Add("@catalog", SqlDbType.BigInt).Value = (object?)summaryCatalogId ?? DBNull.Value;
         cmd.Parameters.Add("@bytes", SqlDbType.BigInt).Value = 2L * original.Name.Length;
         cmd.Parameters.Add("@metaBytes", SqlDbType.BigInt).Value = 2L * SqlWriteBinaryCodec.MaxTextLength;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
@@ -736,7 +767,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         return true;
     }
 
-    private static string NativeSql(bool writing, bool supplierKnown)
+    private static string NativeSql(bool writing, bool supplierKnown, bool summaryFirst = false)
     {
         var ownerLock = writing ? " WITH (HOLDLOCK)" : "";
         var rowLock = writing ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
@@ -746,7 +777,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             " JOIN dbo.systems sy" + ownerLock + " ON sy.id=p.system_id JOIN dbo.contracts c" + ownerLock +
             " ON c.id=sy.contract_id JOIN dbo.objects o" + ownerLock + " ON o.id=c.object_id" +
             (!supplierKnown ? " LEFT JOIN dbo.suppliers s" : " JOIN dbo.suppliers s") + ownerLock + " ON s.id=@supplier" +
-            " WHERE p.id=@position AND c.id=@cid " + SqlPlainPositionRead.MaterialSupplierCreateOwner + ";" +
+            " WHERE p.id=@position AND c.id=@cid " + SqlPlainPositionRead.MaterialSupplierCreateOwner +
+            (summaryFirst ? " AND (p.catalog_item_id=@catalog OR (p.catalog_item_id IS NULL AND @catalog IS NULL))" : "") + ";" +
             // Only read bounded text for this exact native row. Any changed
             // value (including NULL vs empty) makes the inverse ineligible.
             " SELECT id,supplier_id,source,stage,DATALENGTH(order_ref),DATALENGTH(invoice_ref),paid_date,due_date,cost_price," +

@@ -14,11 +14,13 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     internal sealed record Original(SqlServerTrash.TrashEntry Entry, string Digest, Guid Epoch,
-        long ObjectId, long RootId, bool DestinationExists, long[] Contracts, long[] Agreements, long[] LinkedContracts);
+        long ObjectId, long RootId, bool DestinationExists, long[] Contracts, long[] Agreements, long[] LinkedContracts,
+        bool RequiresProtectedIdentity = false);
 
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
-    private string Marker => $" | S1:{Intent.OperationId:N}:trash:{original.Entry.Id}";
+    internal static string AuditPrefix(string title, Guid operation, long trashId) =>
+        FormattableString.Invariant($"из корзины: {title} | S1:{operation:N}:trash:{trashId}");
 
     private SqlStandaloneTrashRestoreCommand(string nonce, Original original, Guid operation, Guid session)
     {
@@ -56,11 +58,17 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     internal static SqlStandaloneTrashRestoreCommand CreateOwnedSchema32(string nonce, Original original,
         Guid operation, Guid session) => new(nonce, original, operation, session);
 
-    private static string Fingerprint(Original value) => SqlActSignatureCommand.Digest(new
+    private static string Fingerprint(Original value)
     {
-        value.Entry.Id, value.Digest, value.Epoch, value.ObjectId, value.RootId,
-        value.DestinationExists, value.Contracts, value.Agreements, value.LinkedContracts
-    });
+        var ordinary = SqlActSignatureCommand.Digest(new
+        {
+            value.Entry.Id, value.Digest, value.Epoch, value.ObjectId, value.RootId,
+            value.DestinationExists, value.Contracts, value.Agreements, value.LinkedContracts
+        });
+        return value.RequiresProtectedIdentity
+            ? SqlActSignatureCommand.Digest(new { Ordinary = ordinary, ProtectedRestorePair = true })
+            : ordinary;
+    }
 
     private static Original Read(SqlConnection conn, SqlTransaction tx, SqlServerTrash.StageRestoreRecord record,
         Guid epoch, bool forWrite, CancellationToken token)
@@ -102,40 +110,70 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, displayed.Id, token: ct, allowObject: true);
             if (!SqlServerTrash.SameTrashMetadata(record.Entry, displayed))
                 throw new SqlWriteDependencyException("Запись корзины изменилась. Обновите список.");
-            return Read(conn, tx, record, epoch, false, ct);
+            return Read(conn, tx, record, epoch, false, ct) with
+            { RequiresProtectedIdentity = SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct) };
         }, token);
 
-    private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token) =>
-        ReadRestoredId(conn, tx, token, out _);
-
-    private long ReadRestoredId(SqlConnection conn, SqlTransaction tx, CancellationToken token, out long objectId)
+    private NativeRestoreIdentity ReadRestoredIdentity(SqlConnection conn, SqlTransaction tx, CancellationToken token,
+        byte[]? emitted = null, NativeRestoreIdentity? terminal = null)
     {
-        // Match our own unique audit marker, never the latest similarly
-        // named object. RestoreCore has already checked exact inserted rows.
+        // Exact candidate IDs are bound to their own audit bytes, not just a
+        // reusable suffix. Check owner, current hierarchy and physical trash absence.
         var isObject = original.Entry.Kind == "object";
         var join = isObject
-            ? "JOIN dbo.objects o ON o.id=l.entity_id AND o.id=l.object_id WHERE o.archived=0 "
+            ? "JOIN dbo.objects o ON o.id=l.entity_id AND o.id=l.object_id "
             : "JOIN dbo.contracts c ON c.id=l.entity_id AND c.id=l.contract_id AND c.object_id=l.object_id " +
-              "JOIN dbo.objects o ON o.id=c.object_id WHERE c.kind=N'kp' AND c.stage_of IS NULL AND o.archived=0 " +
-              "AND ((@existing=1 AND o.id=@object) OR (@existing=0 AND o.id<>@object)) ";
-        using var cmd = new SqlCommand("SELECT TOP(2) l.entity_id,l.object_id FROM dbo.change_log l " + join +
-            "AND l.entity=@kind AND l.action=N'restore' AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker " +
-            "AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)", conn, tx);
+              "JOIN dbo.objects o ON o.id=c.object_id ";
+        var scope = isObject ? "AND l.contract_id IS NULL" :
+            "AND c.kind=N'kp' AND c.stage_of IS NULL AND (c.stage_rest=0 OR c.stage_rest IS NULL) " +
+            "AND ((@existing=1 AND o.id=@object) OR (@existing=0 AND o.id<>@object))";
+        // The audit has a PK on id, not on its owner or marker. A fresh write
+        // already knows the physical PK; protected journal-only recovery gets
+        // it from the immutable operation's PK before touching change_log.
+        var payload = original.RequiresProtectedIdentity
+            ? emitted ?? SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, NativeRestoreIdentity.PayloadBytes, token)
+                ?? throw new InvalidDataException("Нет защищённых ID квитанции восстановления.")
+            : emitted;
+        var keyed = terminal ?? (payload is null ? null : NativeRestoreIdentity.Decode(payload, Intent, FixtureNonce));
+        var recheckSlot = emitted is not null;
+        using var cmd = new SqlCommand("SELECT TOP(2) l.entity_id,l.object_id,l.id FROM dbo.change_log l " + join + """
+            CROSS APPLY (VALUES (@prefix+N':root:'+CONVERT(nvarchar(20),l.entity_id)
+                  +N':owner:'+CONVERT(nvarchar(20),l.object_id))) exact(details)
+            WHERE o.archived=0 AND l.entity=@kind AND l.action=N'restore'
+              AND DATALENGTH(l.details)=DATALENGTH(exact.details)
+              AND CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),exact.details)
+              AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@trash)
+            """ + " " + scope + (keyed.HasValue ? " AND l.id=@audit AND l.entity_id=@root AND l.object_id=@owner_id" : "") +
+                ";" + (recheckSlot ? "\n" + SqlWriteGeneratedIds.ReadPayloadSql : ""), conn, tx);
         cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = original.Entry.Kind;
-        cmd.Parameters.Add("@marker", SqlDbType.NVarChar, 100).Value = Marker;
+        cmd.Parameters.Add("@prefix", SqlDbType.NVarChar, -1).Value = AuditPrefix(original.Entry.Title, Intent.OperationId, original.Entry.Id);
         cmd.Parameters.Add("@trash", SqlDbType.BigInt).Value = original.Entry.Id;
         if (!isObject)
         {
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
             cmd.Parameters.Add("@existing", SqlDbType.Bit).Value = original.DestinationExists;
         }
+        if (keyed is { } known)
+        {
+            cmd.Parameters.Add("@audit", SqlDbType.BigInt).Value = known.AuditId;
+            cmd.Parameters.Add("@root", SqlDbType.BigInt).Value = known.RootId;
+            cmd.Parameters.Add("@owner_id", SqlDbType.BigInt).Value = known.ObjectId;
+        }
+        if (recheckSlot) SqlWriteGeneratedIds.BindPayloadRead(cmd, Intent, NativeRestoreIdentity.PayloadBytes);
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read()) throw new SqlWriteDependencyException("Нет подтверждённого ID восстановления.");
-        var id = SqlInteger.ReadInt64(reader, 0);
-        objectId = SqlInteger.ReadInt64(reader, 1);
-        if (objectId <= 0 || id <= 0 || id == original.RootId || reader.Read() || reader.NextResult())
+        var actual = new NativeRestoreIdentity(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
+            SqlInteger.ReadInt64(reader, 2));
+        if (reader.Read() || reader.NextResult() != recheckSlot)
             throw new InvalidDataException("Неоднозначный ID восстановленной записи.");
+        if (recheckSlot)
+        {
+            payload = SqlWriteGeneratedIds.DecodePayloadRow(reader, NativeRestoreIdentity.PayloadBytes);
+            if (reader.NextResult())
+                throw new InvalidDataException("Лишний результат подтверждения восстановления.");
+        }
+        RequireRestoredIdentity(actual, payload, emitted);
         reader.Close();
         if (original.LinkedContracts.Length != 0)
         {
@@ -146,12 +184,69 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
             using var links = new SqlCommand(
                 $"SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id IN ({ids}) AND base_contract_id=@id AND object_id=@object",
                 conn, tx);
-            links.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            links.Parameters.Add("@id", SqlDbType.BigInt).Value = actual.RootId;
             links.Parameters.Add("@object", SqlDbType.BigInt).Value = original.ObjectId;
             if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(links, token)) != original.LinkedContracts.Length)
                 throw new SqlWriteDependencyException("Связи производных КП изменились после восстановления.");
         }
-        return id;
+        return actual;
+    }
+
+    internal NativeRestoreIdentity RequireRestoredIdentity(NativeRestoreIdentity actual, byte[]? payload,
+        byte[]? emitted = null)
+    {
+        var objectRestore = original.Entry.Kind == "object";
+        if (actual.RootId <= 0 || actual.ObjectId <= 0 || actual.AuditId <= 0 || actual.RootId == original.RootId ||
+            (objectRestore ? actual.RootId != actual.ObjectId :
+                original.DestinationExists != (actual.ObjectId == original.ObjectId)))
+            throw new InvalidDataException("Не подтверждён физический владелец восстановления.");
+        if (original.RequiresProtectedIdentity || payload is not null || emitted is not null)
+        {
+            if (payload is null || emitted is not null && !emitted.AsSpan().SequenceEqual(payload) ||
+                NativeRestoreIdentity.Decode(payload, Intent, FixtureNonce) != actual)
+                throw new InvalidDataException("Не совпали собственные ID квитанции восстановления.");
+        }
+        return actual;
+    }
+
+    // IDs belong to different tables: identical numeric values are valid.
+    internal readonly record struct NativeRestoreIdentity(long RootId, long ObjectId, long AuditId)
+    {
+        private const int Version = 1;
+        internal static int PayloadBytes => SqlWriteBinaryCodec.JournalHeaderSize(includesEpoch: true)
+            - sizeof(int) + 16 + 3 * sizeof(long);
+
+        internal byte[] Encode(SqlWriteIntent intent, string nonce)
+        {
+            if (intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty || RootId <= 0 || ObjectId <= 0 || AuditId <= 0 ||
+                !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce))
+                throw new InvalidDataException("Нет точных ID или поколения восстановления.");
+            using var buffer = new MemoryStream(PayloadBytes);
+            using var writer = new BinaryWriter(buffer);
+            SqlWriteBinaryCodec.WriteJournalIdentity(writer, Version, intent.OperationId, intent.ClientSessionId,
+                epoch, intent.RequestFingerprint);
+            SqlWriteBinaryCodec.WriteGuid(writer, Guid.ParseExact(nonce, "N"));
+            writer.Write(RootId);
+            writer.Write(ObjectId);
+            writer.Write(AuditId);
+            return buffer.ToArray();
+        }
+
+        internal static NativeRestoreIdentity Decode(byte[] payload, SqlWriteIntent intent, string nonce)
+        {
+            if (payload.Length != PayloadBytes || intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty ||
+                !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce))
+                throw new InvalidDataException("Неверная квитанция ID восстановления.");
+            using var reader = new BinaryReader(new MemoryStream(payload, writable: false));
+            if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, intent.OperationId, intent.ClientSessionId,
+                    epoch, intent.RequestFingerprint) ||
+                SqlWriteBinaryCodec.ReadGuid(reader) != Guid.ParseExact(nonce, "N"))
+                throw new InvalidDataException("Квитанция ID относится к другой операции восстановления.");
+            var value = new NativeRestoreIdentity(reader.ReadInt64(), reader.ReadInt64(), reader.ReadInt64());
+            if (value.RootId <= 0 || value.ObjectId <= 0 || value.AuditId <= 0)
+                throw new InvalidDataException("Неверные ID квитанции восстановления.");
+            return value;
+        }
     }
 
     private SqlWriteValue After(SqlWriteTarget target) => target.Entity == SqlWriteEntity.Trash
@@ -164,19 +259,20 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token, out long objectId, out long? documentId)
     {
-        var id = ReadRestoredId(conn, tx, token, out objectId);
-        documentId = original.Entry.Kind == "contract" ? id : null;
+        var actual = ReadRestoredIdentity(conn, tx, token);
+        objectId = actual.ObjectId;
+        documentId = original.Entry.Kind == "contract" ? actual.RootId : null;
         return Intent.Changes.ToDictionary(c => c.Target, c => After(c.Target));
     }
 
     internal Task<long> ReadConfirmedRestoredIdAsync(string cs, Guid owner, SqlWriteExecutionResult result)
     {
-        _ = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        var receipt = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs, FixtureNonce, (conn, tx, ct) =>
         {
             if (SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct).ProtocolEpoch != Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола восстановления.");
-            return ReadRestoredId(conn, tx, ct);
+            return ReadRestoredIdentity(conn, tx, ct, receipt.GeneratedIdentity).RootId;
         }, default);
     }
 
@@ -187,17 +283,33 @@ internal sealed class SqlStandaloneTrashRestoreCommand : ISqlWriteAdapter
     }
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        throw new InvalidOperationException("Восстановление требует терминальной квитанции общего исполнителя.");
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
         using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, original.Entry.Id, forWrite: true, allowObject: true);
-        var current = Read(conn, tx, record, original.Epoch, true, default);
+        var current = Read(conn, tx, record, original.Epoch, true, default) with
+            { RequiresProtectedIdentity = original.RequiresProtectedIdentity };
         if (Fingerprint(current) != Fingerprint(original))
             throw new SqlWriteDependencyException("Корзина или объект назначения изменились после подтверждения.");
+        SqlWriteReceipt? receipt = null;
+        NativeRestoreIdentity expected = default;
         var restored = SqlServerTrash.RestoreCore(conn, tx, record,
-            original.Entry.Kind == "contract" && original.DestinationExists ? original.ObjectId : null, intent.OperationId);
-        if (restored.Kind != original.Entry.Kind || restored.Id != ReadRestoredId(conn, tx, default))
+            original.Entry.Kind == "contract" && original.DestinationExists ? original.ObjectId : null, intent.OperationId,
+            recordStandalone: (root, owner, audit) =>
+            {
+                expected = new(root, owner, audit);
+                receipt = new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, After(c.Target))))
+                {
+                    GeneratedIdentity = original.RequiresProtectedIdentity ? expected.Encode(intent, FixtureNonce) : null
+                };
+                SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            });
+        if (receipt is null || restored.Kind != original.Entry.Kind || restored.Id != expected.RootId ||
+            ReadRestoredIdentity(conn, tx, default, receipt.GeneratedIdentity, expected) != expected)
             throw new InvalidDataException("Не подтверждён восстановленный документ.");
-        return new(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, After(c.Target))));
+        return receipt;
     }
 }

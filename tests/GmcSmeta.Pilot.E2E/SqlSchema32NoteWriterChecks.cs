@@ -830,8 +830,57 @@ internal static class SqlSchema32NoteWriterChecks
                 SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind + "',N'" + SqlSchema32NoteCommand.CommandKind + "');");
             try
             {
+                void CheckMarkerWriteWithNoCount(SqlServerWorkspace.SqlKpArchiveCommand command)
+                {
+                    var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                    using var originalSetting = new SqlCommand("SELECT @@OPTIONS & 512;", conn);
+                    var noCount = SqlInteger.RequireInt32(originalSetting.ExecuteScalar()) != 0;
+                    using var trial = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+                    try
+                    {
+                        SqlWriteClientAdmission.RequireOwnedFixture(conn, trial, nonce);
+                        var prior = SqlWritePreparation.Read(conn, trial, prepared.ExecutionScope, command.Intent,
+                            admitMissing: true, schema32FixtureNonce: nonce);
+                        Check(prior.State == SqlWriteJournalState.NotRecorded, "Trial marker operation already existed.");
+                        Exec("SET NOCOUNT ON;", trial);
+                        var receipt = command.ApplyAndRecord(conn, trial, command.Intent);
+                        Check(receipt.Changes.Single().After.Equals(command.Intent.Changes.Single().Desired) &&
+                            SqlWriteReceiptStore.Lookup(conn, trial, command.Intent).State == SqlWriteJournalState.Recorded,
+                            "NOCOUNT suppressed exact marker proof or provisional receipt.");
+                    }
+                    finally
+                    {
+                        trial.Rollback();
+                        Exec(noCount ? "SET NOCOUNT ON;" : "SET NOCOUNT OFF;");
+                    }
+                }
                 var archive = SqlServerWorkspace.SqlKpArchiveCommand.CaptureAsync(cs, nonce, archiveOriginal.Cursor,
                     archiveOriginal.Document, Guid.NewGuid(), owner).GetAwaiter().GetResult();
+                // A concurrent/external re-creation with SQL NULL looks
+                // active in the shell, but is not the captured absent row.
+                using (var drift = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    var prepared = SqlWriteExecutor.Prepare(archive.Intent, archive);
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn, drift, nonce);
+                    _ = SqlWritePreparation.Read(conn, drift, prepared.ExecutionScope, archive.Intent,
+                        admitMissing: true, schema32FixtureNonce: nonce);
+                    using var insertNull = new SqlCommand("INSERT dbo.meta ([key],[value]) VALUES (@key,NULL);", conn, drift);
+                    insertNull.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value =
+                        "gmc_kp_archived:" + archive.DocumentId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    insertNull.ExecuteNonQuery();
+                    try
+                    {
+                        _ = archive.ApplyAndRecord(conn, drift, archive.Intent);
+                        throw new InvalidOperationException("Archive accepted a stale absent-marker owner over native NULL.");
+                    }
+                    catch (SqlWriteDependencyException)
+                    {
+                        Check(SqlWriteReceiptStore.Lookup(conn, drift, archive.Intent).State == SqlWriteJournalState.NotRecorded,
+                            "Archive with stale tri-state wrote a receipt before aborting.");
+                    }
+                    finally { drift.Rollback(); }
+                }
+                CheckMarkerWriteWithNoCount(archive);
                 var result = SqlWriteExecutor.Execute(cs, archive.Intent, archive);
                 _ = SqlWriteReceipt.RequireConfirmed(owner, archive.Intent, result);
                 var exactMarker = SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, t, token) =>
@@ -857,6 +906,7 @@ internal static class SqlSchema32NoteWriterChecks
                         historical.Document, Guid.NewGuid(), session).GetAwaiter().GetResult();
                 var restore = CaptureRestore(owner);
                 var staleRestore = CaptureRestore(staleWriterSession);
+                CheckMarkerWriteWithNoCount(restore);
                 using (var faultTx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
                 {
                     var prepared = SqlWriteExecutor.Prepare(restore.Intent, restore);
@@ -901,6 +951,7 @@ internal static class SqlSchema32NoteWriterChecks
                     SqlServerDatabase.Revision(conn) == rev, "Restore did not reconcile by journal without changing meta.rev.");
                 Pass("s1_schema32_kp_restore_historical_link_exact_marker_terminal_absence_and_stale_peer");
                 Pass("s1_schema32_kp_archive_exact_marker_receipt_and_stale_peer_refusal");
+                Pass("s1_schema32_kp_archive_restore_nocount_provisional_rollback");
             }
             finally
             {

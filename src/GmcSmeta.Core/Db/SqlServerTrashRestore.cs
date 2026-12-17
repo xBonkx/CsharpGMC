@@ -289,13 +289,13 @@ public static partial class SqlServerTrash
     }
 
     internal static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, StageRestoreRecord record,
-        long? intoObjectId, Guid scopedStageOperation) =>
+        long? intoObjectId, Guid scopedStageOperation, Action<long, long, long>? recordStandalone = null) =>
         RestoreCore(conn, tx, record.Entry.Id, record.Entry.Kind, record.Entry.Title, record.Entry.ObjectName,
-            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation);
+            record.Entry.Rows, record.Document.RootElement, intoObjectId, scopedStageOperation, recordStandalone);
 
     private static RestoredItem RestoreCore(SqlConnection conn, SqlTransaction tx, long trashId,
         string kind, string title, string objectName, long rowCount, JsonElement root,
-        long? intoObjectId, Guid? scopedStageOperation)
+        long? intoObjectId, Guid? scopedStageOperation, Action<long, long, long>? recordStandalone = null)
     {
         var scoped = scopedStageOperation is not null;
         if (kind is not ("object" or "contract"))
@@ -333,6 +333,8 @@ public static partial class SqlServerTrash
 
         long? stageParent = kind == "contract" && decoded["contracts"][0].GetValueOrDefault("stage_of") is object parentLink
             ? Convert.ToInt64(parentLink, CultureInfo.InvariantCulture) : null;
+        if (recordStandalone is not null && stageParent is not null)
+            throw new InvalidOperationException("Самостоятельное восстановление не применяется к этапу.");
         if (stageParent is long fullId)
             ValidateStageRestore(conn, tx, fullId, decoded, intoObjectId, verifiedReferences, scoped);
         if (scoped)
@@ -459,6 +461,7 @@ public static partial class SqlServerTrash
         Relink(conn, tx, root, "price_links", "price_history", "contract_id", maps["contracts"]);
         Relink(conn, tx, root, "metal_links", "metal_entries", "object_id", maps["objects"]);
 
+        long auditId = 0;
         var restoredId = kind == "object" ? maps["objects"].Values.Single() : maps["contracts"].Values.Single();
         if (stageParent is long restoredParent)
         {
@@ -486,6 +489,10 @@ public static partial class SqlServerTrash
 
         if (!scoped || stageParent is null)
             CompleteRestore();
+        // This callback records the provisional standalone receipt, never commits.
+        // Keep the existing exact remapped-row proof after both the audit and receipt.
+        if (recordStandalone is not null)
+            recordStandalone(restoredId, RestoredObjectId(), auditId);
         if (scoped)
             VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns);
         return new RestoredItem(kind, restoredId);
@@ -496,9 +503,15 @@ public static partial class SqlServerTrash
             del.Parameters.Add("@id", SqlDbType.BigInt).Value = trashId;
             if (SqlDmlCount.Execute(del) != 1)
                 throw new DBConcurrencyException("Запись корзины не удалена после восстановления.");
-            Log(conn, tx, kind, restoredId, "restore", $"из корзины: {title}" +
-                (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : ""));
+            var details = recordStandalone is not null && scopedStageOperation is Guid standalone
+                ? SqlStandaloneTrashRestoreCommand.AuditPrefix(title, standalone, trashId) +
+                    FormattableString.Invariant($":root:{restoredId}:owner:{RestoredObjectId()}")
+                : $"из корзины: {title}" +
+                    (scopedStageOperation is Guid op ? $" | S1:{op:N}:trash:{trashId}" : "");
+            auditId = Log(conn, tx, kind, restoredId, "restore", details, captureId: recordStandalone is not null);
         }
+
+        long RestoredObjectId() => kind == "object" ? restoredId : RequiredId(decoded["contracts"][0], "object_id");
     }
 
     // Verify the exact remapped rows and their membership, after all scoped
@@ -919,12 +932,14 @@ public static partial class SqlServerTrash
         _ => SqlDbType.NVarChar,
     };
 
-    private static void Log(SqlConnection conn, SqlTransaction tx,
-        string entity, long id, string action, string details)
+    private static long Log(SqlConnection conn, SqlTransaction tx,
+        string entity, long id, string action, string details, bool captureId = false)
     {
         // Владелец журнала — как в Python log_change/_log_owner: для документа ещё и его объект.
         using var cmd = new SqlCommand(
+            (captureId ? "DECLARE @written table(id bigint NOT NULL); " : "") +
             "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
+            (captureId ? "OUTPUT INSERTED.id INTO @written(id) " : "") +
             "VALUES (@ts,@user,@entity,@id,@action,@details,@contract,@obj)", conn, tx);
         cmd.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
         var user = Environment.UserName;
@@ -937,8 +952,15 @@ public static partial class SqlServerTrash
             entity == "contract" ? id : DBNull.Value;
         cmd.Parameters.Add("@obj", SqlDbType.BigInt).Value = entity == "object" ? id
             : entity == "contract" ? ScalarObject(conn, tx, id) : DBNull.Value;
-        if (SqlDmlCount.Execute(cmd) != 1)
+        SqlParameter? audit = null;
+        if (captureId)
+        {
+            audit = cmd.Parameters.Add("@audit_id", SqlDbType.BigInt);
+            audit.Direction = ParameterDirection.Output;
+        }
+        if (SqlDmlCount.Execute(cmd, captureId ? " SET @audit_id=(SELECT id FROM @written);" : "") != 1)
             throw new DBConcurrencyException("Не подтверждён журнал восстановления.");
+        return audit is null ? 0 : SqlInteger.RequireInt64(audit.Value);
     }
 
     private static object ScalarObject(SqlConnection conn, SqlTransaction tx, long contractId)

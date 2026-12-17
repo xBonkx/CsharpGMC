@@ -6,6 +6,63 @@ namespace GmcSmeta.Core.Tests;
 public sealed class KsAsyncExportSourceTests
 {
     [Fact]
+    public void StandaloneActProofUsesExactNativeSheetAndAppliedNumbering()
+    {
+        var system = new SqlServerActs.ActSheetSystem(4, "System", false, 0);
+        var row = new SqlServerActs.ActSheetRow(10, 4, "1", "Name", "m", 2m, 4m, 3m, false, "I",
+            8, 2m, "1+1", 4m, 3m, 0m, 2m, true) { NativeLineBits = (1, 2, 3) };
+        SqlServerActs.ActSheetData Sheet() => new([system with { }], [row with { }],
+            new Dictionary<long, string> { [10] = "1" }, new Dictionary<long, string> { [10] = "1.1" }, true, "r4");
+        var expected = Sheet();
+        var fresh = Sheet();
+        Assert.True(SqlServerKsPrintData.SameEditorSheet(expected, fresh));
+        Assert.False(SqlServerKsPrintData.SameEditorSheet(expected,
+            fresh with { Positions = [row with { NativeLineBits = (2, 2, 3) }] }));
+        Assert.False(SqlServerKsPrintData.SameEditorSheet(expected,
+            fresh with { Positions = [row with { LineFormula = "2+0" }] }));
+        Assert.False(SqlServerKsPrintData.SameEditorSheet(expected,
+            fresh with { Positions = [row with { LineId = 9 }] }));
+        Assert.False(SqlServerKsPrintData.SameEditorSheet(expected,
+            fresh with { Systems = [system with { ParentId = 5 }] }));
+        Assert.False(SqlServerKsPrintData.SameEditorSheet(expected,
+            fresh with { RefNumbers = new Dictionary<long, string> { [10] = "2" } }));
+        Assert.False(SqlServerKsPrintData.SameEditorSheet(expected, fresh with { NumManual = false }));
+        Assert.False(SqlServerKsPrintData.SameEditorSheet(expected, fresh with { Form = "dns" }));
+    }
+
+    [Fact]
+    public void StandaloneActBatchProofBindsEveryRealWorkbookTabInOrderAndKeepsBoundedHistory()
+    {
+        var day = new DateTime(2026, 12, 17);
+        var first = GroupPackage(day);
+        var second = GroupPackage(day.AddDays(1));
+        var epoch = Guid.NewGuid();
+        var displayed = new SqlWriteFeedCursor(epoch, 10, 2, 9);
+        var final = new SqlWriteFeedCursor(epoch, 11, 2, 9);
+        IReadOnlySet<string> kinds = new HashSet<string>();
+        var page = new SqlWriteFeedPage(final, [new(Guid.NewGuid(), Guid.NewGuid(), epoch, "", 11,
+            [new(SqlWriteEntity.Contract, 77, "number")])]);
+        Assert.Same(final, SqlKpExportProjection.Confirm(displayed, kinds, page, 10, kinds, () =>
+            SqlServerKsPrintData.SameEditorExport([first, second], [GroupPackage(day), GroupPackage(day.AddDays(1))], default)));
+        Assert.False(final.IsCompletedContinuationOf(new SqlWriteFeedCursor(epoch, 12, 2, 9)));
+        Assert.False(SqlServerKsPrintData.SameEditorExport([first, second], [second, first], default));
+        Assert.False(SqlServerKsPrintData.SameEditorExport([first, second], [first], default));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlKpExportProjection.Confirm(displayed, kinds, page, 11, kinds,
+            () => throw new InvalidOperationException("Expired history cannot allow a final reread.")));
+    }
+
+    [Fact]
+    public void StandaloneActExportReconcilesLaterReadWithAcceptedNativeEditorBeforeRendering()
+    {
+        var ui = AppResourceSource.ReadSource("ActsEditorView.Export.cs");
+        Assert.Contains("requiredEditorDisplay: proof", ui);
+        Assert.Contains("SameEditorSheet(sheet, freshSheet)", ui);
+        Assert.Contains("appliedOptions", ui);
+        Assert.Contains("validatedCursor = await SqlServerKsPrintData.ProveOwnedEditorExportAsync", ui);
+        Assert.Contains("validatedCursor is not null && !validatedCursor.IsCompletedContinuationOf(observed)", ui);
+    }
+
+    [Fact]
     public void ReadOnlyGroupProofBindsFullRowsWitnessesLegalScopeDeductionsAndHistory()
     {
         var day = new DateTime(2026, 12, 17);
@@ -80,7 +137,7 @@ public sealed class KsAsyncExportSourceTests
         Assert.DoesNotContain("GetAwaiter().GetResult()", export);
         Assert.Contains("private async void ExportVor_Click(", export);
         Assert.Contains("private async void ExportAll_Click(", export);
-        Assert.Contains("await read(token)", export);
+        Assert.Contains("await read(token, proof)", export);
         Assert.Contains("SqlServerKsPrintData.ReadOwnedActAsync", export);
         Assert.Contains("SqlServerKsPrintData.ReadOwnedAllAsync", export);
         Assert.Contains("allowFill:target.ScopedNonce is null", export);
@@ -98,7 +155,7 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("exportCursor is not null && !exportCursor.IsCompletedContinuationOf(observed)", export);
         Assert.Contains("many.All(p => ReferenceEquals(p.ReadCursor, batchCursor) &&", export);
         Assert.Contains("ReferenceEquals(p.ReadKinds, batchKinds)", export);
-        var snapshotRead = export.IndexOf("var snapshot = await read(token);", StringComparison.Ordinal);
+        var snapshotRead = export.IndexOf("var snapshot = await read(token, proof);", StringComparison.Ordinal);
         var evidence = export.IndexOf("(exportCursor, exportKinds) = snapshot switch", StringComparison.Ordinal);
         var evidenceGuard = export.IndexOf("RequireExportContext();", evidence, StringComparison.Ordinal);
         Assert.True(snapshotRead >= 0 && evidence > snapshotRead && evidenceGuard > evidence);
@@ -107,7 +164,7 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("token.ThrowIfCancellationRequested();", export);
         Assert.Contains("build={phases.BuildMs}ms; save={phases.SaveMs}ms", export);
         var stage = export.IndexOf("phases = render(snapshot, stream, token);", StringComparison.Ordinal);
-        var guard = export.IndexOf("RequireExportContext();", stage, StringComparison.Ordinal);
+        var guard = export.IndexOf("RequireExportContext(allowObservedAdvance: true);", stage, StringComparison.Ordinal);
         var publish = export.IndexOf("await Task.Run(prepared.Publish);", StringComparison.Ordinal);
         Assert.True(stage >= 0 && guard > stage && publish > guard);
         Assert.DoesNotContain("new MemoryStream()", export);
@@ -125,10 +182,10 @@ public sealed class KsAsyncExportSourceTests
         var end = code.IndexOf("System.Diagnostics.Trace.WriteLine", stage, StringComparison.Ordinal);
         Assert.True(stage >= 0 && end > stage);
         var route = code[stage..end];
-        var probe = route.IndexOf("await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync(", StringComparison.Ordinal);
+        var probe = route.IndexOf("await SqlServerKsPrintData.ProveOwnedEditorExportAsync(", StringComparison.Ordinal);
         var guard = route.IndexOf("RequireExportContext();", probe < 0 ? 0 : probe, StringComparison.Ordinal);
         Assert.True(probe >= 0 && guard > probe);
-        Assert.Contains("target.ConnectionString, exportNonce, exportCursor, exportKinds, token", route);
+        Assert.Contains("rendered!, exportCursor, exportKinds, token", route);
         Assert.Matches(@"RequireExportContext\(\);\s*}\s*timings\.Restart\(\);\s*if \(target\.ScopedNonce is null\)\s*await Task\.Run\(prepared\.Publish\);\s*else\s*prepared\.Publish\(\);", route);
     }
 
@@ -207,9 +264,12 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("with { ReadCursor = cursor, ReadKinds = kinds }", package);
         Assert.Equal(2, package.Split("SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct)", StringSplitOptions.None).Length - 1);
         Assert.Contains("ScopeReports(readCursor is null ? snapshot : snapshot with { ReadCursor = readCursor, ReadKinds = readKinds }, reports, token)", package);
-        Assert.Contains("probeCursor:cursor,probeKinds:kinds", package);
-        Assert.Contains("if(!checkpoint.Unchanged || checkpoint.HistoryLost)", package);
-        Assert.Contains("if(cursor is not { IsPartial:false } || kinds is null)", package);
+        Assert.Contains("SqlKpExportProjection.VerifyAsync<IReadOnlyList<Package>>(cs, nonce, renderedCursor, renderedKinds,", package);
+        Assert.Contains("fresh => SameEditorExport(rendered, fresh, token), token", package);
+        var proof = File.ReadAllText(Path.Combine(db, "SqlKpExportProjection.cs"));
+        Assert.Contains("if (cursor is not { IsPartial: false } || kinds is null)", proof);
+        Assert.Contains("SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, cursor, out var minimum, token: ct)", proof);
+        Assert.Contains("!SqlFeedSnapshot.CannotRetainHistory(page.Cursor, cursor, minimum)", proof);
         Assert.Contains("snapshot with { Report = report, Lines = lines[index].AsReadOnly() }", package);
         Assert.Contains("ReadGroupCore(conn,contractId,scope,groupKey", package);
         Assert.Contains("KsLegalRequisites.RequirePrintAgreement(scope, report, legalSources, groupReport)", package);

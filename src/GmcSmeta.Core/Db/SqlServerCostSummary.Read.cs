@@ -68,6 +68,17 @@ public static partial class SqlServerCostSummary
     internal sealed record SummarySupplierWitness(long ProcurementId, long? SupplierId, string Source,
         string? SupplierName, long SystemId, long ObjectId, string? PositionName, string? Unit, string? Form, long? CatalogId)
     {
+        internal bool IsProcurementAbsent => ProcurementId == 0;
+
+        internal bool MatchesAbsence(SqlMaterialSupplierAbsence current, Guid epoch, long contract, long position) =>
+            IsProcurementAbsent && current.ProtocolEpoch == epoch && current.ContractId == contract &&
+            current.PositionId == position && current.ParentId is null && !current.Locked &&
+            current.SystemId == SystemId && current.ObjectId == ObjectId &&
+            string.Equals(current.Name, PositionName, StringComparison.Ordinal) &&
+            string.Equals(current.Unit, Unit, StringComparison.Ordinal) &&
+            string.Equals(current.OrdinaryRootForm, Form, StringComparison.Ordinal) &&
+            Form is "" or "kp";
+
         internal bool Matches(SqlProcurementFieldOriginal current, Guid epoch, long contract, long position) =>
             current.ProtocolEpoch == epoch && current.ContractId == contract && current.PositionId == position &&
             current.Field == SqlProcurementField.Supplier && current.NativeParentId is null &&
@@ -80,7 +91,7 @@ public static partial class SqlServerCostSummary
             current.Identity.CatalogId.Equals(SqlWriteValue.From(CatalogId));
 
         internal bool MatchesProcurement(long id, SqlWriteValue supplier, SqlWriteValue? source, string? name) =>
-            ProcurementId == id && supplier.Equals(SqlWriteValue.From(SupplierId)) &&
+            !IsProcurementAbsent && ProcurementId == id && supplier.Equals(SqlWriteValue.From(SupplierId)) &&
             source is not null && source.Equals(SqlWriteValue.From(Source)) &&
             string.Equals(SupplierName, name, StringComparison.Ordinal);
     }
@@ -141,7 +152,7 @@ public static partial class SqlServerCostSummary
         out ContractTotals? documentTotals, out TagRules rules, CancellationToken token = default,
         SqlTransaction? transaction = null, int? rehearsalSchema = null,
         Dictionary<long, long>? financialProcurements = null, Totals.ClientCapture? clientCapture = null,
-        Dictionary<long, SummarySupplierWitness>? supplierWitnesses = null)
+        Dictionary<long, SummarySupplierWitness>? supplierWitnesses = null, bool includeSupplierAbsences = false)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
@@ -151,6 +162,10 @@ public static partial class SqlServerCostSummary
         using var command = new SqlCommand(supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
             financialProcurements is null ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql, conn);
         var supplierBudgetExceeded = false;
+        // A large set of missing rows must not revoke previously admitted
+        // existing-row edits. Budget the opt-in additional evidence separately.
+        var supplierAbsences = supplierWitnesses is not null && includeSupplierAbsences
+            ? new Dictionary<long, SummarySupplierWitness>() : null;
         if (transaction is not null) command.Transaction = transaction;
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         using var cancellation = SqlReadCancellation.Register(command, token);
@@ -212,6 +227,15 @@ public static partial class SqlServerCostSummary
                             r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21)));
                     }
                 }
+                if (supplierAbsences is not null && !row.Work && r.GetInt32(22) == 1 &&
+                    r.IsDBNull(16) && r.IsDBNull(17) && r.IsDBNull(18) && r.IsDBNull(12) &&
+                    !r.IsDBNull(2) && !r.IsDBNull(3) && !r.IsDBNull(20) && r.GetString(20) is "" or "kp")
+                {
+                    if (supplierAbsences.Count == SqlFeedSnapshot.MaxLargeRows) supplierAbsences = null;
+                    else supplierAbsences.Add(row.Id, new(0, null, "", null,
+                        row.SystemId, SqlInteger.ReadInt64(r, 19), r.GetString(2), r.GetString(3), r.GetString(20),
+                        r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21)));
+                }
                 // Add (not assignment) preserves rejection of ambiguous root IDs.
                 rowIndex.Add(row.Id, rows.Count);
                 rows.Add(row);
@@ -230,7 +254,11 @@ public static partial class SqlServerCostSummary
                 // Even a component without money (or one marked outside KP)
                 // keeps its root out of the first independent supplier route.
                 if (supplierWitnesses is not null && !r.IsDBNull(0))
-                    supplierWitnesses.Remove(SqlInteger.ReadInt64(r, 0));
+                {
+                    var parent = SqlInteger.ReadInt64(r, 0);
+                    supplierWitnesses.Remove(parent);
+                    supplierAbsences?.Remove(parent);
+                }
                 var cost = CostOf(r, 6, 4);
                 var qty = r.IsDBNull(2) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture));
                 if (isOutOfKp)
@@ -246,6 +274,9 @@ public static partial class SqlServerCostSummary
                 rows[index] = FoldSummaryComponent(owner, qty, cost.Value);
             }
         }
+
+        if (supplierAbsences is not null)
+            foreach (var missing in supplierAbsences) supplierWitnesses!.Add(missing.Key, missing.Value);
 
         var extra = new List<(string, decimal, decimal, string)>();
         using var smrTiming = StartupTrace.Measure("cost_smr_expense_projection");

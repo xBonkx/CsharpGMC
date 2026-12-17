@@ -63,12 +63,13 @@ public sealed class EstimateArchitectureCompletionTests
         Assert.Contains("TryGetConfirmedBurstNumber(id, field, out number)", formulas);
         Assert.Contains("cells.Numbers.TryGetValue((id, field), out number!)", formulas);
         Assert.Contains("editor.SetCurrentValue(TextBox.TextProperty, originals[0].InputText)", formulas);
-        Assert.Contains("cursor, ids, originals, editor.Text, displayInput, preserveUntouched", formulas);
+        Assert.Contains("cursor, ids, originals, financial, editor.Text, displayInput, preserveUntouched", formulas);
         Assert.Contains("pinned.Nonce != _scopedReadNonce", formulas);
         Assert.Contains("pinned.Session != _scopedSession", formulas);
         Assert.Contains("!ReferenceEquals(pinned.Cursor, _scopedCursor)", formulas);
         Assert.Contains("pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids)", formulas);
-        Assert.Contains("!ReferenceEquals(original, current)", formulas);
+        Assert.Contains("!original.SameOwner(current)", formulas);
+        Assert.Contains("=> ReferenceEquals(Owner, current.Owner)", formulas);
         Assert.Contains("(_formulaWasScoped || _scopedReadNonce is not null)", formulas);
         Assert.Contains("if (_formulaWasScoped && !scoped)", formulas);
         Assert.Contains("row.IsPendingInsert || !_rows.Contains(row) || !EstimateGrid.Columns.Contains(cell.Column)", formulas);

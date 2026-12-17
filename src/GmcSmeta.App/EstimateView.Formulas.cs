@@ -18,7 +18,12 @@ public partial class EstimateView
     // Never use a later Snapshot (or a peer's newly published value) to clear a formula.
     private sealed record ScopedFormulaEdit(EditableEstimateRow Row, DataGridColumn Column, TextBox Editor,
         string Nonce, string Connection, int Contract, Guid Session, SqlWriteFeedCursor Cursor,
-        long[] Ids, SqlScopedNumericCell[] Originals, string InitialInput, string DisplayInput, bool PreserveUntouched);
+        long[] Ids, ScopedFormulaOriginal[] Originals, ScopedFinancialBasis? Financial,
+        string InitialInput, string DisplayInput, bool PreserveUntouched);
+    private readonly record struct ScopedFormulaOriginal(object Owner, string InputText)
+    {
+        internal bool SameOwner(ScopedFormulaOriginal current) => ReferenceEquals(Owner, current.Owner);
+    }
     private ScopedFormulaEdit? _scopedFormulaEdit;
     private bool _formulaWasScoped;
     private long _formulaEditGeneration;
@@ -53,6 +58,21 @@ public partial class EstimateView
         return false;
     }
 
+    private bool TryGetFormulaEditorOriginal(long id, string field, ScopedFinancialBasis? financial,
+        out ScopedFormulaOriginal original)
+    {
+        original = default;
+        if (financial is not null)
+        {
+            if (!TryGetFinancialFormulaOriginal(financial, id, field, out var text)) return false;
+            original = new(financial, text);
+            return true;
+        }
+        if (!TryGetDisplayedFormulaNumber(id, field, out var number)) return false;
+        original = new(number, number.InputText);
+        return true;
+    }
+
     private void BeginEstimateFormulaEdit(DataGridPreparingCellForEditEventArgs e)
     {
         EndEstimateFormulaEdit();
@@ -67,10 +87,11 @@ public partial class EstimateView
             if (_scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
                 field is null || !CanEditScopedCell(row, field)) return;
             var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
-            var originals = new SqlScopedNumericCell[ids.Length];
+            var financial = NeedsFinancialEditorGraph(ids, field) ? _scopedEstimateFinancial : null;
+            var originals = new ScopedFormulaOriginal[ids.Length];
             for (var i = 0; i < ids.Length; i++)
             {
-                if (!TryGetDisplayedFormulaNumber(ids[i], field, out var original)) return;
+                if (!TryGetFormulaEditorOriginal(ids[i], field, financial, out var original)) return;
                 originals[i] = original;
             }
             var generation = _formulaEditGeneration;
@@ -81,7 +102,9 @@ public partial class EstimateView
                 generation == _formulaEditGeneration && _formulaWasScoped &&
                 nonce == _scopedReadNonce && connection == _sqlConnectionString &&
                 contract == _contractId && session == _scopedSession &&
-                ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(row, e.Row.Item) &&
+                ReferenceEquals(cursor, _scopedCursor) &&
+                ReferenceEquals(financial, NeedsFinancialEditorGraph(ids, field) ? _scopedEstimateFinancial : null) &&
+                ReferenceEquals(row, e.Row.Item) &&
                 ReferenceEquals(editor, FindTextBox(e.EditingElement)) && CanEditScopedCell(row, field);
             // Typed activation already contains the user's replacement input.
             // Otherwise a single cell starts from native formula/NULL/FLOAT evidence.
@@ -96,7 +119,7 @@ public partial class EstimateView
                 if (!ScopedActivationCurrent()) return;
             }
             _scopedFormulaEdit = new(row, e.Column, editor, nonce, connection, contract,
-                session, cursor, ids, originals, editor.Text, displayInput, preserveUntouched);
+                session, cursor, ids, originals, financial, editor.Text, displayInput, preserveUntouched);
             editor.Unloaded += EstimateFormula_Unloaded;
         }
         // Group editors already accept ordinary arithmetic through the shared
@@ -335,9 +358,10 @@ public partial class EstimateView
                 !ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field) ||
                 !(pinned.Row.IsGroup ? pinned.Row.GroupMemberIds.SequenceEqual(pinned.Ids) :
                     pinned.Ids.Length == 1 && pinned.Ids[0] == pinned.Row.Id) ||
+                !ReferenceEquals(pinned.Financial, NeedsFinancialEditorGraph(pinned.Ids, field) ? _scopedEstimateFinancial : null) ||
                 pinned.Originals.Where((original, i) =>
-                    !TryGetDisplayedFormulaNumber(pinned.Ids[i], field, out var current) ||
-                    !ReferenceEquals(original, current)).Any())
+                    !TryGetFormulaEditorOriginal(pinned.Ids[i], field, pinned.Financial, out var current) ||
+                    !original.SameOwner(current)).Any())
             {
                 SetStatus("Исходные значения формулы S-01 изменились. Отмените ввод и повторите после сверки.", true);
                 return false;

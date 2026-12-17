@@ -1007,7 +1007,7 @@ public partial class EstimateView
         if (row.SupplierGroupKey is { Length: > 0 })
             return !estimate.Locked && ScopedSummarySupplierWorkMembers(row, column, originals) is not null;
         if (column is ("w_ucost" or "w_usell" or "markup") && _scopedSummarySuppliers is { } suppliers &&
-            row.MemberIds.Any(suppliers.ContainsKey)) return false;
+            row.MemberIds.Any(id => suppliers.TryGetValue(id, out var witness) && !witness.IsProcurementAbsent)) return false;
         // A merged row, even a singleton in "same" mode, represents a selector.
         // A filtered selector writes only displayed IDs, with separate evidence
         // for its complete original membership from the same SQL Snapshot.

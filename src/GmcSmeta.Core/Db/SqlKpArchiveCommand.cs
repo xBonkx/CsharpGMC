@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -83,14 +84,23 @@ public static partial class SqlServerWorkspace
             if (row is null || row.Kind != "kp" || row.IsKpArchived != Archive ||
                 row.Id != DocumentId || row.ObjectId != ObjectId ||
                 row.IsStage || row.StageRest || Archive && row.BaseContractId is not null) return false;
-            using var cmd = new SqlCommand(Archive
-                ? "SELECT [value] FROM dbo.meta WHERE [key]=@key " +
-                  "AND DATALENGTH([key])=DATALENGTH(@key) AND CONVERT(varbinary(max),[key])=CONVERT(varbinary(max),@key);"
-                : "SELECT [key] FROM dbo.meta WHERE [key]=@key;", conn, tx);
+            SqlFeedSnapshot.RequireSnapshot(conn, tx);
+            using var cmd = new SqlCommand("SELECT [key],[value] FROM dbo.meta WHERE [key]=@key;", conn, tx);
             cmd.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
-            var native = SqlReadCancellation.Scalar(cmd, token);
-            // A re-created NULL/aliased key is not the physical deletion this receipt proved.
-            return Archive ? receipt.Changes.Single().After.MatchesNative(native) : native is null;
+            using var cancellation = SqlReadCancellation.Register(cmd, token);
+            using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+            return MatchesPublishedMarker(reader, key, Archive, receipt.Changes.Single().After);
+        }
+
+        // Do not certify a partial result. The indexed lookup can match a
+        // collating alias, and a restore proves absence, not a row with NULL.
+        internal static bool MatchesPublishedMarker(DbDataReader reader, string key, bool archive, SqlWriteValue committed)
+        {
+            if (reader.FieldCount != 2) return false;
+            if (!reader.Read()) return !reader.NextResult() && !archive;
+            var exact = archive && reader.GetValue(0) is string nativeKey &&
+                StringComparer.Ordinal.Equals(nativeKey, key) && committed.MatchesNative(reader.GetValue(1));
+            return !reader.Read() && !reader.NextResult() && exact;
         }
 
         private void RequireIntent(SqlWriteIntent intent)

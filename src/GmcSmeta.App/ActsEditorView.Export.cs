@@ -46,6 +46,52 @@ public partial class ActsEditorView
         return target;
     }
 
+    private SqlServerKsPrintData.EditorExportReadCheck CaptureEditorExportProof(
+        ActCommandTarget target, SqlServerKsPrintData.EditorExport route)
+    {
+        var active = Current ?? throw new SqlWriteDependencyException("Нет отображённого акта.");
+        var sheet = _sheet ?? throw new SqlWriteDependencyException("Нет отображённого листа КС.");
+        var details = _details ?? throw new SqlWriteDependencyException("Нет отображённых реквизитов КС.");
+        var totals = _totals ?? throw new SqlWriteDependencyException("Нет отображённых итогов КС.");
+        var observed = _scopedActFeedCursor ?? throw new SqlWriteDependencyException("Нет журнала КС.");
+        var kinds = _scopedActFeedKinds ?? throw new SqlWriteDependencyException("Нет допуска чтения КС.");
+        var linked = _ownedLinkedAct;
+        var appliedOptions = (_dsPerAct, _roundRows, _vatTop);
+        // Customer forms also include earlier acts in the cumulative KS-3.
+        // VOR is only the selected act; do not make it depend on the rest of the local list.
+        var reportActs = route != SqlServerKsPrintData.EditorExport.Vor ? _acts.ToArray() : null;
+        return (conn, tx, cursor, enabled, token) =>
+        {
+            if (!cursor.IsCompletedContinuationOf(observed) || !kinds.SetEquals(enabled))
+                throw new SqlWriteDependencyException("Изменилась история или допуск КС. Обновите редактор.");
+            if (cursor.Version == observed.Version) return;
+
+            // A newer watermark is not evidence that the displayed act was
+            // unchanged. Read the actual editor projection in the same print Snapshot.
+            var acts = SqlServerActs.ActsOfVersion(conn, target.ContractId, tx, 32, token);
+            var (currentTotals, rules) = Totals.ReadOneWithRules(conn, target.ContractId, token, tx, 32);
+            if (acts.SingleOrDefault(a => a.Id == target.ActId) != active ||
+                reportActs is not null && !reportActs.SequenceEqual(acts) || currentTotals != totals ||
+                appliedOptions != (rules.Has(sheet.Form, "ds_per_act"), rules.Has(sheet.Form, "round_rows"),
+                    rules.Has(sheet.Form, "vat_top") || sheet.Form == "dns"))
+                throw new SqlWriteDependencyException("Данные КС изменились. Обновите редактор перед экспортом.");
+            var (freshSheet, freshDetails, _) = ReadActProjection(conn, target.ContractId, target.ActId,
+                currentTotals, rules, token, tx, 32);
+            if (freshDetails != details || freshSheet is null || !SqlServerKsPrintData.SameEditorSheet(sheet, freshSheet))
+                throw new SqlWriteDependencyException("Лист КС изменился. Обновите редактор перед экспортом.");
+            if (linked is { } source)
+            {
+                var scope = SqlServerKsContractScope.Read(conn, source.OverviewDocumentId, 32, token, tx,
+                    requireOverview: true, membershipOnly: true);
+                if (scope.LegalAgreementId != source.AgreementId ||
+                    !scope.Documents.Any(d => d.Id == source.SourceDocumentId) ||
+                    scope.Acts.SingleOrDefault(a => a.Id == source.ActId && a.ContractId == source.SourceDocumentId) is not { } member ||
+                    (member.ExplicitKs3Group, member.ExplicitKs3Date) != source.ExpectedGroup)
+                    throw new SqlWriteDependencyException("Изменилась связь КС-2 с открытой КС-3.");
+            }
+        };
+    }
+
     // -------------------------------------------------------------- выгрузки (меню «Ещё»)
 
     private static string SafeName(string name)
@@ -69,10 +115,10 @@ public partial class ActsEditorView
         };
         if (dlg.ShowDialog() != true) return;
         var isPdf = dlg.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
-        await ExportActFileAsync(target, dlg.FileName, "КС-2 и КС-3",
-            token => target.ScopedNonce is { } nonce
+        await ExportActFileAsync(target, dlg.FileName, "КС-2 и КС-3", SqlServerKsPrintData.EditorExport.Customer,
+            (token, proof) => target.ScopedNonce is { } nonce
                 ? SqlServerKsPrintData.ReadOwnedActAsync(target.ConnectionString,nonce,target.ScopedCursor!,
-                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,single:false,token:token)
+                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,single:false,token:token,requiredEditorDisplay: proof)
                 : Task.Run(()=>SqlServerKsPrintData.ReadForAct(target.ConnectionString,target.ContractId,
                     target.ActId,target.Revision,token),token),
             (package, stream, token) => isPdf
@@ -93,10 +139,10 @@ public partial class ActsEditorView
             Filter = "Excel (*.xlsx)|*.xlsx",
         };
         if (dlg.ShowDialog() != true) return;
-        await ExportActFileAsync(target, dlg.FileName, "ВОР",
-            token => target.ScopedNonce is { } nonce
+        await ExportActFileAsync(target, dlg.FileName, "ВОР", SqlServerKsPrintData.EditorExport.Vor,
+            (token, proof) => target.ScopedNonce is { } nonce
                 ? SqlServerKsPrintData.ReadOwnedActAsync(target.ConnectionString,nonce,target.ScopedCursor!,
-                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,single:true,token:token)
+                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,single:true,token:token,requiredEditorDisplay: proof)
                 : Task.Run(()=>SqlServerKsPrintData.ReadSingle(target.ConnectionString,target.ContractId,
                     target.ActId,target.Revision,token),token),
             (package, stream, token) => SaveKsWorkbook(stream, () => KsVorForms.Create(package, target.ActId), token));
@@ -114,10 +160,10 @@ public partial class ActsEditorView
             Filter = "Excel (*.xlsx)|*.xlsx",
         };
         if (dlg.ShowDialog() != true) return;
-        await ExportActFileAsync(target, dlg.FileName, "всех актов",
-            token => target.ScopedNonce is { } nonce
+        await ExportActFileAsync(target, dlg.FileName, "всех актов", SqlServerKsPrintData.EditorExport.All,
+            (token, proof) => target.ScopedNonce is { } nonce
                 ? SqlServerKsPrintData.ReadOwnedAllAsync(target.ConnectionString,nonce,target.ScopedCursor!,
-                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,token)
+                    target.ContractId,target.ActId,target.ActNumber!,target.ActDate,token,requiredEditorDisplay: proof)
                 : Task.Run(()=>SqlServerKsPrintData.ReadAll(target.ConnectionString,target.ContractId,
                     target.Revision,token),token),
             (packages, stream, token) => SaveKsWorkbook(stream, () => KsCustomerForms.CreateAll(packages), token),
@@ -135,7 +181,8 @@ public partial class ActsEditorView
     // The snapshot and output are independent of the live UI. Recheck the
     // editor context after each await and publish only a complete staged file.
     private async Task ExportActFileAsync<T>(ActCommandTarget target, string destination,
-        string label, Func<CancellationToken, Task<T>> read,
+        string label, SqlServerKsPrintData.EditorExport route,
+        Func<CancellationToken, SqlServerKsPrintData.EditorExportReadCheck?, Task<T>> read,
         Func<T, Stream, CancellationToken, (long BuildMs, long SaveMs)> render, bool checkRequisites = false)
     {
         if (_exportInProgress) return;
@@ -156,7 +203,8 @@ public partial class ActsEditorView
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration;
         SqlWriteFeedCursor? exportCursor = null;
         IReadOnlySet<string>? exportKinds = null;
-        void RequireExportContext()
+        SqlWriteFeedCursor? validatedCursor = null;
+        void RequireExportContext(bool allowObservedAdvance = false)
         {
             token.ThrowIfCancellationRequested();
             if (!IsSameView()) throw new OperationCanceledException();
@@ -164,7 +212,9 @@ public partial class ActsEditorView
             else if(!IsCurrentReadCommand(target) ||
                 _scopedActFeedCursor is not { IsPartial:false } observed ||
                 !observed.IsCompletedContinuationOf(target.ScopedCursor) ||
-                exportCursor is not null && !exportCursor.IsCompletedContinuationOf(observed))
+                validatedCursor is not null && !validatedCursor.IsCompletedContinuationOf(observed) ||
+                validatedCursor is null && exportCursor is not null && !exportCursor.IsCompletedContinuationOf(observed) &&
+                    (!allowObservedAdvance || !observed.IsCompletedContinuationOf(exportCursor)))
                 throw new OperationCanceledException();
         }
 
@@ -175,7 +225,10 @@ public partial class ActsEditorView
             RequireExportContext();
             SetStatus("Подготовка " + label + "…");
             timings.Start();
-            var snapshot = await read(token);
+            RequireExportContext();
+            var proof = target.ScopedNonce is null ? null : CaptureEditorExportProof(target, route);
+            var snapshot = await read(token, proof);
+            IReadOnlyList<SqlServerKsPrintData.Package>? rendered = null;
             var sqlMs = timings.ElapsedMilliseconds;
             if (target.ScopedNonce is not null)
             {
@@ -190,6 +243,12 @@ public partial class ActsEditorView
                             many.All(p => ReferenceEquals(p.ReadCursor, batchCursor) &&
                                 ReferenceEquals(p.ReadKinds, batchKinds)) => (batchCursor, batchKinds),
                     _ => throw new InvalidOperationException("Нет подтверждённого снимка экспорта КС S-01.")
+                };
+                rendered = snapshot switch
+                {
+                    SqlServerKsPrintData.Package only => [only],
+                    IReadOnlyList<SqlServerKsPrintData.Package> ordered => ordered,
+                    _ => throw new InvalidOperationException("Не найден пакет экспорта КС.")
                 };
             }
             RequireExportContext();
@@ -223,11 +282,12 @@ public partial class ActsEditorView
             var renderMs = timings.ElapsedMilliseconds;
             // The owned check and final sibling rename share one Dispatcher
             // turn. Legacy publication keeps its existing worker behavior.
-            RequireExportContext();
+            RequireExportContext(allowObservedAdvance: true);
             if (target.ScopedNonce is { } exportNonce)
             {
-                await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync(
-                    target.ConnectionString, exportNonce, exportCursor, exportKinds, token);
+                validatedCursor = await SqlServerKsPrintData.ProveOwnedEditorExportAsync(target.ConnectionString,
+                    exportNonce, target.ContractId, target.ActId, target.ActNumber!, target.ActDate, route,
+                    rendered!, exportCursor, exportKinds, token);
                 RequireExportContext();
             }
             timings.Restart();

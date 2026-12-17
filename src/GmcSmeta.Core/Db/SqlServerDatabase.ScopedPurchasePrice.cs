@@ -11,7 +11,7 @@ public static partial class SqlServerDatabase
     internal static (SqlWriteValue Price, SqlWriteValue Formulas) PrepareScopedPurchasePrice(
         SqlWriteValue originalPrice, SqlWriteValue originalFormulas, string input, string field = "purchase_price")
     {
-        if (field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
+        if (field is not ("price" or "purchase_price" or "work_price" or "qty")) throw new ArgumentOutOfRangeException(nameof(field));
         ArgumentNullException.ThrowIfNull(originalPrice);
         ArgumentNullException.ThrowIfNull(originalFormulas);
         ArgumentNullException.ThrowIfNull(input);

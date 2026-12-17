@@ -18,6 +18,87 @@ public sealed class SqlLinkedFinancialGraphTests
             [new(SqlWriteEntity.Act, 4, "signed")] = SqlWriteValue.From(false)
         });
 
+    private static SqlFinancialGraphOriginal LinkedRootQuantity(double? native = 6d,
+        string? formulas = " { \"purchase_price\":\"=2*4\" } ", bool locked = false,
+        long? parent = null, long? source = null, bool excluded = false, long? stageOf = null,
+        long? agreement = null, long? stageOwner = 1L)
+    {
+        var cells = Original().Cells.ToDictionary(p => p.Key, p => p.Value);
+        cells[P("qty")] = SqlWriteValue.From(native);
+        cells[P("formulas")] = SqlWriteValue.From(formulas);
+        cells[P("parent_id")] = SqlWriteValue.From(parent);
+        cells[P("stage_src")] = SqlWriteValue.From(source);
+        cells[P("out_of_kp")] = SqlWriteValue.From(excluded);
+        cells[P("system_id")] = SqlWriteValue.From(2L);
+        cells[new(SqlWriteEntity.System,2,"contract_id")] = SqlWriteValue.From(1L);
+        cells[new(SqlWriteEntity.Contract,8,"stage_of")] = SqlWriteValue.From(stageOwner);
+        cells[new(SqlWriteEntity.Contract,8,"smr_amount")] = SqlWriteValue.From(1.25d);
+        cells[new(SqlWriteEntity.Position,9,"stage_src")] = SqlWriteValue.From(3L);
+        cells[new(SqlWriteEntity.Position,9,"qty")] = SqlWriteValue.From(0.5d);
+        cells[L("qty")] = SqlWriteValue.From(0.25d);
+        cells[new(SqlWriteEntity.Act,4,"signed")] = SqlWriteValue.From(true);
+        var identity = new SqlSectionIdentity(1,9,Guid.NewGuid(),"","kp",null,agreement,null,
+            "",null,null,null,locked,true,stageOf);
+        return new(Guid.NewGuid().ToString("N"),identity,new(1,cells));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(6d)]
+    public void LinkedRootQuantityProjectsOnlyOwnQuantityAndFormulaAndRestoresNativeEvidence(double? native)
+    {
+        var original=LinkedRootQuantity(native);
+        var session=Guid.NewGuid();
+        var command=SqlFinancialGraphCommand.CreateEstimateRootQuantity(original,3,"2*9",Guid.NewGuid(),session);
+        Assert.True(SqlFinancialGraphCommand.TryGetEditorEvidence(original,3,"qty",out var before,out var formula));
+        Assert.Equal(SqlWriteValue.From(native),before);
+        Assert.Null(formula.Value);
+        Assert.Equal(new[]{P("formulas"),P("qty")},command.Intent.Changes.Select(c=>c.Target));
+        Assert.Equal(SqlWriteValue.From(18d),command.ExpectedGraph.Cells[P("qty")]);
+        var map=command.ExpectedGraph.Cells[P("formulas")];
+        Assert.Equal("=2*4",EstimateCellFormulaValue(map,"purchase_price"));
+        Assert.Equal("=2*9",EstimateCellFormulaValue(map,"qty"));
+        Assert.All(original.Graph.Cells.Where(p=>p.Key!=P("qty") && p.Key!=P("formulas")),
+            pair=>Assert.Equal(pair.Value,command.ExpectedGraph.Cells[pair.Key]));
+        Assert.Contains(command.Intent.Expectations,e=>e.Target==P("area_summary") && Equals(e.Expected.Value,false));
+
+        SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand c)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),Confirm(command),Guid.NewGuid()));
+        var undo=command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.Equal(original.Graph.Cells[P("formulas")],undo.ExpectedGraph.Cells[P("formulas")]);
+        Assert.Equal(SqlWriteValue.From(native),undo.ExpectedGraph.Cells[P("qty")]);
+        var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
+        Assert.Equal(command.Intent.Changes.ToArray(),redo.Intent.Changes.ToArray());
+
+        static string? EstimateCellFormulaValue(SqlWriteValue evidence,string field) =>
+            GmcSmeta.Core.Domain.EstimateCellFormula.Read((string)evidence.Value!,field);
+    }
+
+    [Fact]
+    public void LinkedRootQuantityHasExactNoopAndRefusesStagesChildrenAndProtectedDocuments()
+    {
+        var original=LinkedRootQuantity();
+        var owner=Guid.NewGuid();
+        var noOp=SqlFinancialGraphCommand.CreateEstimateRootQuantity(original,3,"6",Guid.NewGuid(),owner);
+        Assert.All(noOp.Intent.Changes,c=>Assert.Equal(c.Expected,c.Desired));
+        Assert.Same(original.Graph,noOp.ExpectedGraph);
+        Assert.Throws<InvalidOperationException>(()=>noOp.CreateInverse(owner,new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(noOp.Intent,noOp.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))),
+            Guid.NewGuid()));
+        foreach (var refused in new[]{LinkedRootQuantity(locked:true),LinkedRootQuantity(parent:99),
+            LinkedRootQuantity(source:91),LinkedRootQuantity(excluded:true),LinkedRootQuantity(stageOf:8),
+            LinkedRootQuantity(agreement:97),LinkedRootQuantity(stageOwner:null)})
+        {
+            Assert.False(SqlFinancialGraphCommand.SupportsCell(refused,3,"qty"));
+            Assert.Throws<SqlWriteDependencyException>(()=>
+                SqlFinancialGraphCommand.CreateEstimateRootQuantity(refused,3,"9",Guid.NewGuid(),owner));
+        }
+        Assert.False(SqlFinancialGraphCommand.TryGetEditorEvidence(original,9,"qty",out _,out _));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>
+            SqlFinancialGraphCommand.CreateCells(original,"qty",new Dictionary<long,string>{{3,"9"}},Guid.NewGuid(),owner));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

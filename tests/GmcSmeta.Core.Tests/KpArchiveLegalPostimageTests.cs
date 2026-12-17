@@ -76,7 +76,8 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.Contains("UPDATE dbo.meta",body);
         Assert.Contains("INSERT dbo.meta",body);
         Assert.Contains("DELETE dbo.meta",body);
-        Assert.Contains("write.ExecuteNonQuery() != 1",body);
+        Assert.Contains("SqlDmlCount.Execute(write) != 1",body);
+        Assert.DoesNotContain("ExecuteNonQuery(",body);
         Assert.Contains("Log(conn, tx,",body);
         Assert.DoesNotContain("BumpRevision",body);
         Assert.DoesNotContain("BeginTransaction",body);
@@ -169,12 +170,54 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.Contains("else if (!before.MarkerExists || before.Marker is null)", adapter);
         Assert.Contains("archive: Archive, legalEnabled: true", adapter);
         Assert.Contains("MarkerExists = Archive, Marker = marker", adapter);
-        Assert.Contains("SELECT [key] FROM dbo.meta WHERE [key]=@key;", adapter);
-        Assert.Contains(": native is null;", adapter);
+        Assert.Contains("SELECT [key],[value] FROM dbo.meta WHERE [key]=@key;", adapter);
+        Assert.Contains("if (!reader.Read()) return !reader.NextResult() && !archive;", adapter);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx);", adapter);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/MainWindow.KpArchive.cs"));
         Assert.Contains("if (nonce is null) ToggleKpArchive(doc);", ui);
         Assert.Contains("else RunOwnedKpArchive(doc, nonce);", ui);
         Assert.Contains("КП возвращено в работу", ui);
+    }
+
+    [Fact]
+    public void PublicationRequiresExactlyOneNativeArchiveMarkerOrPhysicalRestoreAbsence()
+    {
+        const string key = "gmc_kp_archived:28";
+        const string marker = "2026-12-17 historical marker ";
+        static DataTable Table(params (string? Key, string? Value)[] rows)
+        {
+            var t = new DataTable(); t.Columns.Add("key", typeof(string)); t.Columns.Add("value", typeof(string));
+            foreach (var (k, v) in rows) t.Rows.Add(k, v);
+            return t;
+        }
+        bool Matches(bool archive, params (string? Key, string? Value)[] rows)
+        {
+            using var data = Table(rows);
+            using var reader = data.CreateDataReader();
+            return SqlServerWorkspace.SqlKpArchiveCommand.MatchesPublishedMarker(reader, key, archive,
+                SqlWriteValue.From(archive ? marker : null));
+        }
+        Assert.True(Matches(true, (key, marker)));
+        Assert.False(Matches(true));
+        Assert.False(Matches(true, (key, marker.TrimEnd())));
+        Assert.False(Matches(true, (key, null)));
+        Assert.False(Matches(true, (key.ToUpperInvariant(), marker)));
+        Assert.False(Matches(true, (key + " ", marker)));
+        Assert.False(Matches(true, (key, marker), (key, marker)));
+        Assert.True(Matches(false));
+        Assert.False(Matches(false, (key, null)));
+        Assert.False(Matches(false, (key, "")));
+        Assert.False(Matches(false, (key + " ", null)));
+
+        using var archived = Table((key, marker));
+        using var empty = Table();
+        using var later = Table();
+        using var ambiguousArchive = new DataTableReader([archived, later]);
+        using var ambiguousRestore = new DataTableReader([empty, later]);
+        Assert.False(SqlServerWorkspace.SqlKpArchiveCommand.MatchesPublishedMarker(ambiguousArchive, key, true,
+            SqlWriteValue.From(marker)));
+        Assert.False(SqlServerWorkspace.SqlKpArchiveCommand.MatchesPublishedMarker(ambiguousRestore, key, false,
+            SqlWriteValue.From(null)));
     }
 
     private static SqlWriteValue[] Header(long? agreementId,string? annex,bool legal=true, double? declaredTotal=null, string? lockedBy=null)

@@ -186,27 +186,35 @@ public static partial class SqlServerKsPrintData
     // global change watermark. Other contracts may commit independently.
     // The displayed act identity/date are required to keep the chosen file
     // name and target meaningful; all export amounts come from this snapshot.
+    internal delegate void EditorExportReadCheck(SqlConnection conn, SqlTransaction tx,
+        SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token);
+
+    internal enum EditorExport { Customer, Vor, All }
+
     internal static Task<Package> ReadOwnedActAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,bool single,CancellationToken token=default,bool forceGroup=false,
-        string? expectedGroup=null) =>
+        string? expectedGroup=null, EditorExportReadCheck? requiredEditorDisplay=null) =>
         ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,(conn,tx,scope,cursor,kinds,ct)=>
             (single ? ReadSingleCore(conn,contractId,actId,scope,ct,tx) :
-                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx)) with { ReadCursor = cursor, ReadKinds = kinds },token,expectedGroup);
+                ReadForActCore(conn,contractId,actId,scope,ct,forceGroup,tx)) with { ReadCursor = cursor, ReadKinds = kinds },token,expectedGroup,requiredEditorDisplay);
 
     internal static Task<IReadOnlyList<Package>> ReadOwnedAllAsync(string cs,string nonce,SqlWriteFeedCursor displayed,
-        long contractId,long actId,string number,DateTime date,CancellationToken token=default) =>
+        long contractId,long actId,string number,DateTime date,CancellationToken token=default,
+        EditorExportReadCheck? requiredEditorDisplay=null) =>
         ReadOwnedAsync(cs,nonce,displayed,contractId,actId,number,date,
-            (conn,tx,scope,cursor,kinds,ct)=>ReadAllCore(conn,contractId,scope,ct,tx,cursor,kinds),token);
+            (conn,tx,scope,cursor,kinds,ct)=>ReadAllCore(conn,contractId,scope,ct,tx,cursor,kinds),token,requiredEditorDisplay:requiredEditorDisplay);
 
     private static Task<T> ReadOwnedAsync<T>(string cs,string nonce,SqlWriteFeedCursor displayed,
         long contractId,long actId,string number,DateTime date,
         Func<SqlConnection,SqlTransaction,SqlServerKsContractScope.Scope,SqlWriteFeedCursor,IReadOnlySet<string>,CancellationToken,T> read,
-        CancellationToken token,string? expectedGroup=null)
+        CancellationToken token,string? expectedGroup=null,EditorExportReadCheck? requiredEditorDisplay=null)
     {
         ArgumentNullException.ThrowIfNull(displayed);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
-            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed,out var minimum);
+            if(requiredEditorDisplay is not null && SqlFeedSnapshot.CannotRetainHistory(cursor,displayed,minimum))
+                throw new SqlWriteDependencyException("Отображённый снимок КС устарел. Обновите редактор перед экспортом.");
             var scope=SqlServerKsContractScope.Read(conn,contractId,32,ct,tx);
             var act=scope.Acts.SingleOrDefault(a=>a.Id==actId && a.ContractId==contractId);
             if(act is null || act.Number!=number || act.Date!=date)
@@ -215,25 +223,52 @@ public static partial class SqlServerKsPrintData
                 !string.Equals(KsWorkspaceProjection.GroupKey(act),expectedGroup,StringComparison.Ordinal))
                 throw new InvalidOperationException("КС-2 перенесена в другую КС-3. Обновите список актов.");
             var kinds=SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct);
+            requiredEditorDisplay?.Invoke(conn,tx,cursor,kinds,ct);
             return read(conn,tx,scope,cursor,kinds,ct);
         },token);
     }
 
-    // The staged file may outlive the poll or a read-only report. Use the same
-    // bounded no-change proof as the progress workbook, never a legacy revision.
-    // Unknown changes, manifest changes and expired/oversized history require
-    // a new report; this read neither holds SQL open during rename nor writes.
-    internal static async Task RequireOwnedExportUnchangedAsync(string cs,string nonce,
-        SqlWriteFeedCursor? cursor,IReadOnlySet<string>? kinds,CancellationToken token)
+    internal static Task<SqlWriteFeedCursor> ProveOwnedEditorExportAsync(string cs, string nonce,
+        long contractId, long actId, string number, DateTime date, EditorExport route,
+        IReadOnlyList<Package> rendered, SqlWriteFeedCursor? renderedCursor,
+        IReadOnlySet<string>? renderedKinds, CancellationToken token)
     {
-        if(cursor is not { IsPartial:false } || kinds is null)
-            throw new SqlWriteDependencyException("Нет полного снимка экспорта КС.");
-        var checkpoint=await SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
-            SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
-                probeCursor:cursor,probeKinds:kinds),token).ConfigureAwait(false);
-        if(!checkpoint.Unchanged || checkpoint.HistoryLost)
-            throw new SqlWriteDependencyException("Данные КС изменились. Обновите отчёт и повторите экспорт.");
+        if (!Enum.IsDefined(route) || rendered.Count == 0 || route != EditorExport.All && rendered.Count != 1 ||
+            rendered.Any(p => p.Scope.SelectedDocumentId != contractId))
+            throw new SqlWriteDependencyException("Экспорт КС не относится к открытому документу.");
+        return SqlKpExportProjection.VerifyAsync<IReadOnlyList<Package>>(cs, nonce, renderedCursor, renderedKinds,
+            (conn, tx, ct) =>
+            {
+                var scope = SqlServerKsContractScope.Read(conn, contractId, 32, ct, tx);
+                var act = scope.Acts.SingleOrDefault(a => a.Id == actId && a.ContractId == contractId);
+                if (act is null || act.Number != number || act.Date != date)
+                    throw new SqlWriteDependencyException("Акт изменился. Обновите КС перед выгрузкой.");
+                return route switch
+                {
+                    EditorExport.Customer => [ReadForActCore(conn, contractId, actId, scope, ct, transaction: tx)],
+                    EditorExport.Vor => [ReadSingleCore(conn, contractId, actId, scope, ct, tx)],
+                    EditorExport.All => ReadAllCore(conn, contractId, scope, ct, tx),
+                    _ => throw new ArgumentOutOfRangeException(nameof(route))
+                };
+            }, fresh => SameEditorExport(rendered, fresh, token), token);
     }
+
+    internal static bool SameEditorExport(IReadOnlyList<Package> rendered, IReadOnlyList<Package> fresh,
+        CancellationToken token)
+    {
+        if (rendered.Count != fresh.Count) return false;
+        for (var i = 0; i < rendered.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!SameGroupExport(rendered[i], fresh[i])) return false;
+        }
+        return true;
+    }
+
+    internal static bool SameEditorSheet(SqlServerActs.ActSheetData expected, SqlServerActs.ActSheetData fresh) =>
+        expected.Form == fresh.Form && expected.NumManual == fresh.NumManual &&
+        expected.Systems.SequenceEqual(fresh.Systems) && expected.Positions.SequenceEqual(fresh.Positions) &&
+        SamePrintMap(expected.RefNumbers, fresh.RefNumbers) && SamePrintMap(expected.RefDisplay, fresh.RefDisplay);
 
     // Only the read-only KS-3 modal supplies this frozen launch target.
     // Saved, selected/ad hoc, and opened-from-member reports retain their

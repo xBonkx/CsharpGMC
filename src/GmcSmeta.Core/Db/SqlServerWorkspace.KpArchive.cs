@@ -76,7 +76,7 @@ public static partial class SqlServerWorkspace
     }
 
     // The caller owns admission, locked preimage, terminal postimage and commit.
-    // Marker DML and business audit are shared with a future scoped caller.
+    // Marker DML and business audit are shared by both write protocols.
     private static void ApplyKpArchiveMarker(SqlConnection conn, SqlTransaction tx, long documentId,
         string key, bool archived, string? marker, KpArchiveState before)
     {
@@ -89,7 +89,7 @@ public static partial class SqlServerWorkspace
             write.Parameters.Add("@key", SqlDbType.NVarChar, 512).Value = key;
             if (marker is not null)
                 write.Parameters.Add("@date", SqlDbType.NVarChar, 32).Value = marker;
-            if (write.ExecuteNonQuery() != 1)
+            if (SqlDmlCount.Execute(write) != 1)
                 throw new DBConcurrencyException("Состояние архива изменилось.");
         }
         Log(conn, tx, "contract", documentId, archived ? "archive_kp" : "unarchive_kp",
@@ -153,7 +153,7 @@ public static partial class SqlServerWorkspace
             r.IsDBNull(6) ? null : Convert.ToBoolean(r.GetValue(6)),
             r.IsDBNull(9) ? null : Convert.ToBoolean(r.GetValue(9)),
             !r.IsDBNull(7), r.IsDBNull(8) ? null : r.GetString(8), header);
-        if (r.Read()) throw new DBConcurrencyException("Неоднозначное состояние архива КП.");
+        if (r.Read() || r.NextResult()) throw new DBConcurrencyException("Неоднозначное состояние архива КП.");
         return state;
     }
 

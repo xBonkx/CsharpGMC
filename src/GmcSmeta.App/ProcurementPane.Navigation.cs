@@ -83,14 +83,23 @@ public partial class ProcurementPane
     {
         originals = [];
         if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
-            _scopedBuySnapshot is not { ReviewedRows: null } basis ||
+            _scopedBuySnapshot is not { } basis ||
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
+        var reviewed = basis.ReviewedRows;
+        // A prepared sparse screen can support this homogeneous scalar
+        // change, but cannot open the combined order/payment or shop routes.
+        if (reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails() ||
+            field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate))) return false;
         var found = new SqlProcurementFieldOriginal[selected.Length];
         for (var i = 0; i < selected.Length; i++)
         {
             if (!basis.Originals.TryGetValue((selected[i].PositionId, field), out var original) ||
-                original.ProtocolEpoch != basis.Cursor.ProtocolEpoch) return false;
+                original.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
+                reviewed is not null && (original.PositionId != selected[i].PositionId ||
+                    original.ContractId != basis.ContractId || original.Field != field ||
+                    selected[i].SnapshotRow?.ProcurementId != original.ProcurementId ||
+                    !reviewed.Includes(original.PositionId, original.ProcurementId))) return false;
             found[i] = original;
         }
         originals = found;
@@ -110,14 +119,17 @@ public partial class ProcurementPane
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
+        var visit = _controlExportVisibilityGeneration;
+        var owner = Window.GetWindow(this);
 
         bool IsCurrentContext() => ReferenceEquals(basis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
             generation == _reloadGeneration &&
             selectionVersion == _scopedBuySelectionVersion;
 
         bool IsCurrent(SqlProcurementField field, SqlProcurementFieldOriginal[] originals) =>
-            IsCurrentContext() && TryGetScopedBulkField(selection, field, out var current) &&
-            originals.SequenceEqual(current);
+            IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
+            owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
+            TryGetScopedBulkField(selection, field, out var current) && originals.SequenceEqual(current);
 
         if (includeSupplier)
         {
@@ -140,7 +152,11 @@ public partial class ProcurementPane
                 var command = SqlProcurementFieldCommand.CreateOwnedSchema32Group(_scopedBuyNonce!,
                     originals, Guid.NewGuid(), _scopedBuySession,
                     originals.ToDictionary(o => o.PositionId, _ => input), _snapshotDay, Guid.NewGuid());
-                if (!SubmitScopedBuyCommand(command, basis)) SetStatus("Контекст закупок изменился.");
+                // The same adapter checks the whole operation's domain budget
+                // before queue admission; no rebase, prefix or second FIFO.
+                var submitted = basis.ReviewedRows is null ? SubmitScopedBuyCommand(command, basis) :
+                    SubmitScopedBuyCommand(command, basis, reviewedEdit: true);
+                if (!submitted) SetStatus("Контекст закупок изменился.");
             }
             catch (Exception ex) { SetStatus(ex.Message); }
         }

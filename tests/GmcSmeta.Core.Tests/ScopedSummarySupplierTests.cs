@@ -27,7 +27,7 @@ public sealed class ScopedSummarySupplierTests
         var reader = Source("GmcSmeta.Core/Db/SqlServerCostSummary.Read.cs");
         Assert.Contains("pr.id, pr.supplier_id, pr.source", reader);
         Assert.Contains("supplierWitnesses is not null ? SupplierSummaryReadBatchSql", reader);
-        Assert.Contains("supplierWitnesses.Remove(SqlInteger.ReadInt64(r, 0))", reader);
+        Assert.Contains("supplierWitnesses.Remove(parent)", reader);
 
         var snapshot = Source("GmcSmeta.App/EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers", snapshot);
@@ -129,6 +129,74 @@ public sealed class ScopedSummarySupplierTests
         Assert.Null(Assert.Single(inverse.Intent.Changes).Desired.Value);
         Assert.Contains(inverse.Intent.Expectations,
             e => e.Target.Field == "summary_supplier_source" && Equals(e.Expected.Value, "shop"));
+    }
+
+    [Fact]
+    public void FirstSummaryAssignmentRequiresPublishedNativeAbsenceBeforeReusingTheSharedWriter()
+    {
+        var route = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
+        Assert.Contains("frozen.IsProcurementAbsent && proposedName.Length == 0", route);
+        Assert.Contains("ReadMaterialSupplierAbsence(conn, tx, edit.Contract, [position]", route);
+        Assert.Contains("frozen.MatchesAbsence(", route);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateSummary(", route);
+        var reader = Source("GmcSmeta.Core/Db/SqlServerCostSummary.Read.cs");
+        Assert.Contains("supplierAbsences?.Remove(parent)", reader);
+        var writer = Source("GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs");
+        Assert.Contains("prior?.Supplier ?? selected", writer);
+        Assert.Contains("ReadNative(conn, tx, delete ? prior : null, default, known, requireKeyShape: true)", writer);
+        Assert.Contains("SqlServerCostSummary.LogSupplierAssignment(conn, tx, original.PositionId", writer);
+        Assert.Contains("DELETE dbo.procurement WHERE id=@procurement AND position_id=@position", writer);
+        Assert.Contains("p.catalog_item_id=@catalog OR (p.catalog_item_id IS NULL AND @catalog IS NULL)", writer);
+        Assert.Contains("""Exact(2, "buy") && Exact(3, "plan")""", writer);
+    }
+
+    [Fact]
+    public void FirstAssignmentWitnessDoesNotRevokeIndependentNumericEditing()
+    {
+        var grid = Source("GmcSmeta.App/EstimateView.CostSummary.cs");
+        Assert.Contains("row.MemberIds.Any(id => suppliers.TryGetValue(id, out var witness) && !witness.IsProcurementAbsent)", grid);
+        Assert.DoesNotContain("row.MemberIds.Any(suppliers.ContainsKey)", grid);
+    }
+
+    [Fact]
+    public void FirstSummaryIntentBindsAbsenceCatalogNameAndOwnProcurementIdentity()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var absent = new SqlMaterialSupplierAbsence(1, 2, epoch, 3, 4,
+            null, "Клапан", "шт", false, null, null) { OrdinaryRootForm = "kp" };
+        var witness = new SqlServerCostSummary.SummarySupplierWitness(0, null, "", null,
+            3, 4, absent.Name, absent.Unit, absent.OrdinaryRootForm, 5);
+        Assert.True(witness.MatchesAbsence(absent, epoch, 1, 2));
+        Assert.False(witness.MatchesAbsence(absent with { ParentId = 9 }, epoch, 1, 2));
+        Assert.False((witness with { ProcurementId = 20 }).MatchesAbsence(absent, epoch, 1, 2));
+        Assert.False(witness.MatchesAbsence(absent with { Locked = true }, epoch, 1, 2));
+
+        var selected = new SqlSupplierChoice(7, "Поставщик", epoch);
+        var summary = SqlMaterialSupplierCreateCommand.CreateSummary(nonce, absent, 5, selected, selected.Name, operation, session);
+        var typed = SqlMaterialSupplierCreateCommand.CreateSummary(nonce, absent, 5, null, " новый ", operation, session);
+        var materials = SqlMaterialSupplierCreateCommand.Create(nonce, absent, selected, operation, session);
+        Assert.Equal(7L, Assert.Single(summary.Intent.Changes).Desired.Value);
+        Assert.Equal("новый", Assert.Single(typed.Intent.Changes).Desired.Value);
+        Assert.NotEqual(summary.Intent.RequestFingerprint, materials.Intent.RequestFingerprint);
+        var otherCatalog = SqlMaterialSupplierCreateCommand.CreateSummary(nonce, absent, null, selected, selected.Name, operation, session);
+        Assert.NotEqual(summary.Intent.RequestFingerprint, otherCatalog.Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateSummary(nonce, absent, 5,
+            new SqlSupplierChoice(7, selected.Name, Guid.NewGuid()), selected.Name, operation, session));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateSummary(nonce, absent, 5,
+            selected, "поставщик", operation, session));
+
+        var proof = new SqlMaterialSupplierCreateCommand.CreatedProof(23, new DateTime(123456), "operator", new(7, selected.Name));
+        var payload = summary.EncodeProof(summary.Intent, proof);
+        Assert.Equal(proof, summary.DecodeProof(payload, new(summary.Intent)));
+        Assert.Throws<InvalidDataException>(() => materials.DecodeProof(payload, new(materials.Intent)));
+        var receipt = new SqlWriteReceipt(summary.Intent, summary.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var inverse = summary.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Null(Assert.Single(inverse.Intent.Changes).Desired.Value);
+        Assert.Equal(proof, inverse.DecodeProof(payload, new(summary.Intent)));
     }
 
     private static string Source(string file)

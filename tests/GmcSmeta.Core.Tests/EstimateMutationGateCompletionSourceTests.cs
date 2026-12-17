@@ -443,7 +443,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             formula.IndexOf("private void EstimateFormula_Unloaded(", StringComparison.Ordinal)];
         AssertOrdered(resolve,
             "!ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field)",
-            "!ReferenceEquals(original, current)).Any()",
+            "!original.SameOwner(current)).Any()",
             "var stageCurrent = stage && _formulaStageSnapshot is not null &&",
             "ReferenceEquals(_formulaStageSnapshot, _inlineStagesData) &&",
             "_formulaRow is { } row && CanEditInlineStage(row, e.Column, out _);",

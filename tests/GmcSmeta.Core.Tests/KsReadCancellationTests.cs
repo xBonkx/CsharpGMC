@@ -30,7 +30,7 @@ public sealed class KsReadCancellationTests
     [InlineData("ActsEditorView.xaml.cs", "selectedActId ??= 0")]
     [InlineData("ContractActsWorkspace.xaml.cs", "cached.Revision == before")]
     [InlineData("ContractActsWorkspace.xaml.cs", "common?.Acts, rules, totals?.Form")]
-    [InlineData("ActsEditorView.Export.cs", "await read(token)")]
+    [InlineData("ActsEditorView.Export.cs", "await read(token, proof)")]
     [InlineData("ActsEditorView.Export.cs", "SqlServerKsPrintData.ReadOwnedActAsync")]
     [InlineData("ActsEditorView.Loading.cs", "_actExportCancellation?.Cancel()")]
     [InlineData("AllContractActsWindow.xaml.cs", "ReadOverview(_connectionString, _contractId, token)")]

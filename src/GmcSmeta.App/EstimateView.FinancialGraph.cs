@@ -33,7 +33,8 @@ public partial class EstimateView
 
     private bool CanEditFinancialCell(EditableEstimateRow row, string? field)
     {
-        if (field is not ("price" or "purchase_price" or "work_price") || _estimate is not { } estimate ||
+        if (field is not ("price" or "purchase_price" or "work_price" or "qty") || _estimate is not { } estimate ||
+            field == "qty" && (row.IsGroup || row.Source.ParentPositionId is not null) ||
             !FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) || !ScopedEstimateReady(estimate) ||
             _scopedCellBurst is not null || _inlineStagesOn || _visibleEstimateMode != "estimate" ||
             row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
@@ -51,6 +52,23 @@ public partial class EstimateView
         FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) &&
         ids.Any(id => _scopedCells?.Numbers.ContainsKey((id, field)) != true);
 
+
+    // Linked quantity is a single direct editor route, not a bulk/paste capability.
+    private bool NeedsFinancialEditorGraph(IReadOnlyList<long> ids, string field) =>
+        NeedsFinancialGraph(ids,field) || field == "qty" && ids.Count == 1 &&
+        FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) &&
+        _scopedCells?.Numbers.ContainsKey((ids[0], field)) != true &&
+        SqlFinancialGraphCommand.SupportsCell(_scopedEstimateFinancial!.Original, ids[0], field);
+
+    private bool TryGetFinancialFormulaOriginal(ScopedFinancialBasis? basis, long id, string field, out string text)
+    {
+        text = "";
+        if (basis is null || !FinancialBasisCurrent(basis, _scopedCursor) ||
+            !SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, id, field, out var native, out var formula))
+            return false;
+        text = SqlScopedNumericCell.DisplayEvidence(native, formula);
+        return true;
+    }
 
     private async Task SubmitFinancialInputAsync(EditableEstimateRow row, string field, string input,
         IReadOnlyList<long> ids, Func<bool>? ownerBeforeAdmission)
@@ -72,11 +90,13 @@ public partial class EstimateView
             if (basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены.");
             _scopedWritePending = true;
             preparing = true;
-            SetStatus("Подготовка изменения цены…", false);
+            SetStatus(field == "qty" ? "Подготовка изменения количества…" : "Подготовка изменения цены…", false);
             var inputs = ids.ToDictionary(id => id, _ => input);
             var prepared = await Task.Run(() =>
             {
-                var command = SqlFinancialGraphCommand.CreateCells(basis.Original, field, inputs, Guid.NewGuid(), session);
+                var command = field == "qty"
+                    ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis.Original, ids.Single(), input, Guid.NewGuid(), session)
+                    : SqlFinancialGraphCommand.CreateCells(basis.Original, field, inputs, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             _scopedWritePending = false;

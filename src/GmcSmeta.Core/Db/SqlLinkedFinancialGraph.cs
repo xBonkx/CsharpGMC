@@ -184,10 +184,27 @@ internal static partial class SqlLinkedFinancialGraph
     }
 
     // Call before inverse journal; call VerifyRestored after inverse journal.
-    internal static void Restore(SqlConnection conn, SqlTransaction tx, Snapshot before, Snapshot terminal)
+    internal static void Restore(SqlConnection conn, SqlTransaction tx, Snapshot before, Snapshot terminal,
+        long? estimateRootQuantity = null)
     {
         if (!Same(terminal, Read(conn, tx, before.OwnerId))) throw new SqlWriteDependencyException("Связанные суммы изменились после записи.");
-        foreach (var group in Changes(before, terminal).GroupBy(c=>(c.Target.Entity,c.Target.Field)))
+        var changes=Changes(before, terminal);
+        if (estimateRootQuantity is long root)
+        {
+            if (changes.Any(c=>c.Target.Entity!=SqlWriteEntity.Position || c.Target.Id!=root ||
+                c.Target.Field is not ("qty" or "formulas")))
+                throw new SqlWriteDependencyException("Изменения вне исходной строки количества.");
+            // Restore the exact raw pair in one mutation, like SaveCellCore.
+            // Replaying the input text would normalize historical NULL/JSON.
+            if (changes.Count==0) return;
+            using var restore=new SqlCommand("UPDATE dbo.positions SET qty=@qty,formulas=@map WHERE id=@root",conn,tx);
+            restore.Parameters.Add("@root",SqlDbType.BigInt).Value=root;
+            restore.Parameters.Add("@qty",SqlDbType.Float).Value=before.Cells[new(SqlWriteEntity.Position,root,"qty")].Value??DBNull.Value;
+            restore.Parameters.Add("@map",SqlDbType.NVarChar,-1).Value=before.Cells[new(SqlWriteEntity.Position,root,"formulas")].Value??DBNull.Value;
+            if (SqlDmlCount.Execute(restore)!=1) throw new DBConcurrencyException("Исчезла исходная строка количества.");
+            return;
+        }
+        foreach (var group in changes.GroupBy(c=>(c.Target.Entity,c.Target.Field)))
         {
             var table = group.Key switch
             {

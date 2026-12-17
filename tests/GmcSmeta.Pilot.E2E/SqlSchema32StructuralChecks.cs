@@ -2886,12 +2886,59 @@ internal static partial class SqlSchema32StructuralChecks
         },default));
         Check(detachedAfterRejection==2,"Rejected restore changed a detached peer document.");
         SetDerivedLock(false);
+        var postJournalFault=RestoreStandalone(standaloneFixture.Trash,peer);
+        using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                var prepared=SqlWriteExecutor.Prepare(postJournalFault.Intent,postJournalFault);
+                var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,postJournalFault.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce);
+                Check(prior.State==SqlWriteJournalState.NotRecorded,"Restore fault requires a fresh intent.");
+                using var record=SqlServerTrash.ReadStageRestoreRecord(conn,tx,standaloneFixture.Trash,
+                    forWrite:true,allowObject:true);
+                var refused=false;
+                try
+                {
+                    _=SqlServerTrash.RestoreCore(conn,tx,record,standaloneFixture.Object,postJournalFault.Intent.OperationId,
+                        recordStandalone:(root,owner,audit)=>
+                        {
+                            Check(owner==standaloneFixture.Object && audit>0,"Restore fault lost its native IDs.");
+                            var provisional=new SqlWriteReceipt(postJournalFault.Intent,postJournalFault.Intent.Changes
+                                .Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+                            SqlWriteReceiptStore.Record(conn,tx,postJournalFault.Intent,provisional);
+                            var recorded=SqlWriteReceiptStore.Lookup(conn,tx,postJournalFault.Intent);
+                            Check(recorded.State==SqlWriteJournalState.Recorded,"Restore fault did not reach post-journal.");
+                            AdmitFixtureDrift(conn,tx,SqlStandaloneTrashRestoreCommand.FixtureKind,creationParent);
+                            using var drift=new SqlCommand("UPDATE dbo.contracts SET note=note+N' drift' WHERE id=@root",conn,tx);
+                            drift.Parameters.Add("@root",SqlDbType.BigInt).Value=root;
+                            Check(SqlDmlCount.Execute(drift)==1,"Restore fault did not modify the exact restored root.");
+                        });
+                }
+                catch (InvalidDataException ex) when (ex.Message=="Не подтверждено восстановленное поле: contracts.note")
+                {
+                    refused=true;
+                }
+                Check(refused,"Post-journal drift bypassed the common exact restored-row check.");
+            }
+            finally
+            {
+                tx.Rollback();
+                SqlWriteProtocolAdmission.Clear(conn);
+            }
+        }
+        Check(Shown(standaloneFixture.Trash).Id==standaloneFixture.Trash &&
+            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,postJournalFault.Intent).State==
+                SqlWriteExecutionState.ConfirmedFenced,"Post-journal restore fault was not rolled back.");
         var standaloneAck=Applied(standaloneRestore.Intent,standaloneRestore);
         var restoredStandalone=Await(standaloneRestore.ReadConfirmedRestoredIdAsync(cs,session,standaloneAck));
+        var standaloneRecovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,standaloneRestore.Intent);
         Check(restoredStandalone!=standaloneFixture.Contract &&
+            Await(standaloneRestore.ReadConfirmedRestoredIdAsync(cs,session,standaloneRecovered))==restoredStandalone &&
             Execute(duplicateRestore.Intent,duplicateRestore).State==SqlWriteExecutionState.Rejected &&
-            Execute(competingDiscard.Intent,competingDiscard).State==SqlWriteExecutionState.Rejected &&
-            SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,standaloneRestore.Intent).State==SqlWriteExecutionState.ConfirmedApplied,
+            Execute(competingDiscard.Intent,competingDiscard).State==SqlWriteExecutionState.Rejected,
             "Standalone restore identity, competing writer or journal recovery failed.");
         try
         {
@@ -2905,6 +2952,43 @@ internal static partial class SqlSchema32StructuralChecks
         var replacementRestore=RestoreStandalone(missingDestination.Trash,session);
         var replacementAck=Applied(replacementRestore.Intent,replacementRestore);
         var replacementContract=Await(replacementRestore.ReadConfirmedRestoredIdAsync(cs,session,replacementAck));
+        foreach (var (command, owner, root) in new[]
+        {
+            (objectRestore, peer, restoredObject), (replacementRestore, session, replacementContract)
+        })
+        {
+            var recovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,command.Intent);
+            Check(Await(command.ReadConfirmedRestoredIdAsync(cs,owner,recovered))==root,
+                "Journal-only recovery lost the exact physical root/owner.");
+        }
+        // A later mismatching audit must not resolve an otherwise-confirmed
+        // operation to the visible row. Keep this synthetic drift rollback-only.
+        using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                AdmitFixtureDrift(conn,tx,SqlStandaloneTrashRestoreCommand.FixtureKind,creationParent);
+                using var fault=new SqlCommand("""
+                    UPDATE dbo.change_log SET details=details+N' '
+                    WHERE entity=N'contract' AND entity_id=@root AND action=N'restore'
+                      AND details LIKE @marker+N'%';
+                    """,conn,tx);
+                fault.Parameters.Add("@root",SqlDbType.BigInt).Value=restoredStandalone;
+                fault.Parameters.Add("@marker",SqlDbType.NVarChar,100).Value=
+                    "%"+FormattableString.Invariant($" | S1:{standaloneRestore.Intent.OperationId:N}:trash:{standaloneFixture.Trash}");
+                Check(SqlDmlCount.Execute(fault)==1,"Exact restore marker was not found for the recovery fault.");
+                var refused=false;
+                try { _=standaloneRestore.ReadReceiptValues(conn,tx,default); }
+                catch (SqlWriteDependencyException) { refused=true; }
+                Check(refused,"Stale audit bytes were accepted by standalone recovery.");
+            }
+            finally
+            {
+                tx.Rollback();
+                SqlWriteProtocolAdmission.Clear(conn);
+            }
+        }
         // Read receipt and navigation from the same authoritative Snapshot,
         // including a replacement object whose ID did not exist in the intent.
         GmcSmeta.Core.Domain.Workspace.ScopedObjectNavigation Navigation(SqlStandaloneTrashRestoreCommand command,

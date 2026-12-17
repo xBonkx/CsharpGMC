@@ -667,6 +667,7 @@ public partial class EstimateView
 
     private bool CanPasteScopedNumber(EditableEstimateRow row, string? field) =>
         _scopedCellBurst is null && !row.IsGroup && !(row.IsSub && field == "qty") &&
+        !(field == "qty" && NeedsFinancialEditorGraph([row.Id], field)) &&
         field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
 
     private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
@@ -744,7 +745,7 @@ public partial class EstimateView
         {
             if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return true;
             var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
-            if (NeedsFinancialGraph(ids, field))
+            if (NeedsFinancialEditorGraph(ids, field))
             {
                 _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission);
                 return true;

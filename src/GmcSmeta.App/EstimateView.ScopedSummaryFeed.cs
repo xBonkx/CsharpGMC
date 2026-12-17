@@ -25,7 +25,8 @@ public partial class EstimateView
         var suppliers = !locked && enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
             ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;
         var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, token,
-            transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers);
+            transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers,
+            includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind));
         if (document is null || document.Id != contract)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // Only fields actually editable on this tab. The same Snapshot
