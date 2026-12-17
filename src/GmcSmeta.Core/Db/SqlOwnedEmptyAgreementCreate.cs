@@ -91,7 +91,10 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
         return result;
     }
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
+        throw new InvalidOperationException("Legal agreement creation requires proof after the journal.");
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         RequireExact(intent);
         if(Read(conn,tx,original.ObjectId,original.Epoch,true)!=original)
@@ -108,18 +111,20 @@ internal sealed class SqlOwnedEmptyAgreementCreate : ISqlWriteAdapter
             log.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(intent.OperationId);
             if(log.ExecuteNonQuery()!=1) throw new DBConcurrencyException("Не записано подтверждение нового договора.");
         }
-        if(ReadCreatedId(conn,tx,original.ObjectId,intent.OperationId)!=createdId)
-            throw new InvalidDataException("Неверный ID нового юридического договора.");
-        // The marker is DML too. After its triggers, prove that both the
-        // new agreement and the original empty document membership are intact.
-        _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,createdId,desired,requireEmptyObject:true);
         var change=intent.Changes.Single();
-        return new(intent,[new(change.Target,SqlWriteValue.From(null),SqlWriteValue.From(intent.OperationId.ToString("N")))])
+        var receipt=new SqlWriteReceipt(intent,[new(change.Target,SqlWriteValue.From(null),SqlWriteValue.From(intent.OperationId.ToString("N")))])
         {
             GeneratedIdentity=original.RequiresProtectedIdentity
                 ? SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[createdId])
                 : null
         };
+        // The journal can also change the business state. Its receipt is still
+        // provisional: a failed terminal check rolls back both rows and evidence.
+        SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        if(ReadCreatedId(conn,tx,original.ObjectId,intent.OperationId)!=createdId)
+            throw new InvalidDataException("Неверный ID нового юридического договора.");
+        _=SqlEmptyObjectAgreementCreate.VerifyCreated(conn,tx,original.ObjectId,createdId,desired,requireEmptyObject:true);
+        return receipt;
     }
 
     private static long ReadCreatedId(SqlConnection conn,SqlTransaction tx,long objectId,Guid operation)

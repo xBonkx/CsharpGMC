@@ -42,6 +42,12 @@ public static class SqlServerDirector
         !string.IsNullOrWhiteSpace(cachedRevision) && cachedRevision == currentRevision &&
         cachedDay?.Date == day.Date;
 
+    // A discarded projection is never authority to adopt another epoch,
+    // a partial page, an absent owner, or a regressed watermark.
+    internal static SqlWriteFeedCursor? RequireDeferredViewFloor(SqlWriteFeedCursor? rejected, SqlWriteFeedCursor? live) =>
+        rejected is { IsPartial: false } && live?.IsCompletedContinuationOf(rejected) == true &&
+        live.Version > rejected.Version ? live : null;
+
     // Null means the caller's same-mode snapshot is current. The day matters
     // because procurement due-state can change without a database revision.
     public static ReadSnapshot? ReadIfChanged(string connectionString, string mode,

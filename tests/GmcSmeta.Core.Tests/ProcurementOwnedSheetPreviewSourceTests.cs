@@ -22,8 +22,8 @@ public sealed class ProcurementOwnedSheetPreviewSourceTests
         Assert.DoesNotContain("ApplySheet(",preview);
         Assert.DoesNotContain("BeginWrite(",preview);
         Assert.Contains("PrepareOwnedSheetInvoicesAsync(",preview);
-        Assert.Contains("ConfirmOwnedInvoiceApply(sheet, preview) || !IsCurrent()",preview);
-        Assert.Contains("Text=FormatOwnedInvoiceReview(preview)",preview);
+        Assert.Contains("ConfirmOwnedInvoiceApply(sheet, preview, command.Field) || !IsCurrent()",preview);
+        Assert.Contains("Text=FormatOwnedInvoiceReview(preview, field)",preview);
         Assert.Contains("VerticalScrollBarVisibility=ScrollBarVisibility.Auto",preview);
         Assert.Contains("ModalFormKeyboard.Configure(dialog,cancel,cancel,review,apply)",preview);
         Assert.Contains("SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis)",preview);

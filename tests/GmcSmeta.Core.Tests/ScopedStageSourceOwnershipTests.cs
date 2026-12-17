@@ -54,7 +54,7 @@ public sealed class ScopedStageSourceOwnershipTests
         Assert.Contains("OPTION(MAXRECURSION 128)", source);
         Assert.Contains("Path = SectionPathEvidence(snapshot, x.StageId, sourceSystem, pathDigests)", source);
         Assert.Contains("GroupEvidence(current, pruneSections) != GroupEvidence(original, pruneSections)", source);
-        var transition = source.IndexOf("var removedSections = VerifySectionTransitions(current, after, inputs, pruneSections);",
+        var transition = source.IndexOf("var removedSections = VerifySectionTransitions(current, after, inputs, pruneSections, createdSections);",
             postDml, StringComparison.Ordinal);
         var sectionAbsence = source.IndexOf("VerifyScopedRemovedAllocationSections(conn, tx, removedSections);",
             transition, StringComparison.Ordinal);

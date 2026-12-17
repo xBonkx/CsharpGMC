@@ -5,6 +5,79 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class DirectorReadLifecycleTests
 {
+    [Fact]
+    public void DirectorResumesRejectedSameGenerationPublicationOnExistingIdleTimer()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "DirectorView.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "DirectorView.xaml.cs"));
+        Assert.Contains("await TickOwnedDirectorAsync()", code);
+        Assert.Contains("await ReloadAsync(recovery: recovery)", code);
+        Assert.Contains("SqlServerDirector.RequireDeferredViewFloor(rejectedProjection, live)", code);
+        Assert.Contains("if (recovery is null && rejectedProjection is not null", code);
+    }
+
+    [Fact]
+    public void DirectorDeferredFloorOnlyAcceptsANewerCompleteCursorOfTheSameGeneration()
+    {
+        var epoch = Guid.NewGuid();
+        var rejected = new SqlWriteFeedCursor(epoch, 10, 5, 6);
+        var live = new SqlWriteFeedCursor(epoch, 11, 5, 6);
+        Assert.Same(live, SqlServerDirector.RequireDeferredViewFloor(rejected, live));
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(rejected, new SqlWriteFeedCursor(epoch, 10, 5, 6)));
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(rejected, new SqlWriteFeedCursor(epoch, 9, 5, 6)));
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(rejected, new SqlWriteFeedCursor(Guid.NewGuid(), 11, 5, 6)));
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(rejected, new SqlWriteFeedCursor(epoch, 11, 6, 6)));
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(rejected, new SqlWriteFeedCursor(epoch, 11, 5, 8)));
+        var partial = new SqlWriteFeedCursor(epoch, 10, 5, 6, 12, 11, Guid.NewGuid());
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(partial, live));
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(rejected, partial));
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(null, live));
+        Assert.Null(SqlServerDirector.RequireDeferredViewFloor(rejected, null));
+    }
+
+    [Fact]
+    public void DirectorRecoveryUsesOneReadGateAndNeverPublishesAfterOwnerOrActivationIsLost()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "DirectorView.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "DirectorView.xaml.cs"));
+        Assert.Equal(1, code.Split("new DispatcherTimer(", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, code.Split("await _readGate.WaitAsync(token)", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, code.Split("BuildSnapshot(_connectionString, mode, cached, token,", StringSplitOptions.None).Length - 1);
+        var unloaded = code[code.IndexOf("Unloaded +=", StringComparison.Ordinal)..code.IndexOf("internal void RequestRefresh", StringComparison.Ordinal)];
+        Assert.Contains("_deferredOwnedRefresh = null;", unloaded);
+        Assert.Contains("++_loadGeneration;", unloaded);
+        Assert.Contains("_readCancellation?.Cancel();", unloaded);
+        var idle = code[code.IndexOf("private bool CanStartOwnedIdleRead()", StringComparison.Ordinal)..
+            code.IndexOf("private SqlWriteFeedCursor RequireCurrentOwnerCursor", StringComparison.Ordinal)];
+        Assert.Contains("IsLoaded && IsVisible && IsEnabled", idle);
+        Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", idle);
+        Assert.Contains("!ReferenceEquals(recovery, _deferredOwnedRefresh) || _readCancellation is not null", idle);
+        Assert.Contains("recovery.Generation != _loadGeneration || recovery.Mode != SelectedDirectorMode()", idle);
+        Assert.Contains("live is { IsPartial: false } && !live.IsCompletedContinuationOf(recovery.Floor)", idle);
+        Assert.Contains("if (live is not { IsPartial: false }) return;", idle);
+
+        var reload = code[code.IndexOf("private async Task ReloadAsync", StringComparison.Ordinal)..
+            code.IndexOf("private static string Pct", StringComparison.Ordinal)];
+        var run = reload.IndexOf("var data = await Task.Run", StringComparison.Ordinal);
+        var publication = reload.IndexOf("// A failed or superseded bind never advances", run, StringComparison.Ordinal);
+        var catchStart = reload.IndexOf("catch (Exception ex)", publication, StringComparison.Ordinal);
+        Assert.True(run > 0 && publication > run && catchStart > publication);
+        Assert.Contains("_deferredOwnedRefresh = null;", reload[..run]);
+        Assert.Contains("displayed?.IsCompletedContinuationOf(recovery.Floor) != true", reload[..run]);
+        Assert.Contains("if (recovery is not null && !CanStartOwnedIdleRead())", reload[run..publication]);
+        Assert.Contains("(recovery is null || CanStartOwnedIdleRead())", reload[run..publication]);
+        Assert.Contains("if (recovery is null && rejectedProjection is not null", reload[catchStart..]);
+        Assert.DoesNotContain("await ReloadAsync", reload[catchStart..]);
+        Assert.DoesNotContain("_ownedCursor = ", reload[catchStart..]);
+        Assert.Contains("if (entered) _readGate.Release();", reload[catchStart..]);
+    }
+
     [Theory]
     [InlineData("17", "17", 0, true)]
     [InlineData("17", "18", 0, false)]
@@ -57,7 +130,8 @@ public sealed class DirectorReadLifecycleTests
         var shell = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.xaml.cs"));
         Assert.Contains("ScopedShellNonce == nonce ? ScopedShellCursor : null", shell);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(_ownedCursor, RequireCurrentOwnerCursor())", code);
-        Assert.Contains("!OwnsCurrentProjection(data.Cursor)", code);
+        Assert.Contains("!OwnsProspectiveProjection(data.Cursor)", code);
+        Assert.Contains("if (OwnsCurrentProjection(candidate)) return true;", code);
         Assert.Contains("OwnsCurrentProjection(_ownedCursor)", code);
         Assert.Contains("OwnsCurrentProjection(_ownedCursor)", code);
         Assert.Contains("validatedCursor.IsCompletedContinuationOf(live)", code);
@@ -143,7 +217,7 @@ public sealed class DirectorReadLifecycleTests
         Assert.True(predicate >= 0 && predicate < rebind);
         var bound = code[predicate..rebind];
         Assert.Contains("ReferenceEquals(DirectorGrid.ItemsSource, data.Rows)", bound);
-        Assert.Contains("OwnsCurrentProjection(data.Cursor)", bound);
+        Assert.Contains("OwnsProspectiveProjection(data.Cursor)", bound);
         Assert.Contains("row.ObjectId == currentId", restore);
         Assert.Contains("DirectorGrid.Columns.Contains(column)", restore);
         Assert.Contains("DirectorGrid.CurrentCell = new DataGridCellInfo", restore);
@@ -169,7 +243,7 @@ public sealed class DirectorReadLifecycleTests
         Assert.DoesNotContain("_ownedCursor = ", code[read..reuse]);
         Assert.Contains("bool SameBoundProjection() => ReferenceEquals(DirectorGrid.ItemsSource, data.Rows) &&", code[read..reuse]);
         Assert.Contains("mode == ((ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? \"contracts\")", code[read..reuse]);
-        Assert.Contains("OwnsCurrentProjection(data.Cursor);", code[read..reuse]);
+        Assert.Contains("OwnsProspectiveProjection(data.Cursor);", code[read..reuse]);
         Assert.Matches(@"(?s)if \(!SameBoundProjection\(\)\)\s*throw [^;]*;\s*if \(OwnedNonce is not null\) _ownedCursor = data\.Cursor;\s*_snapshots\[mode\] = data;", code[reuse..bind]);
         Assert.DoesNotContain("_ownedCursor = ", code[bind..finish]);
         Assert.Contains("if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;", code[finish..ready]);

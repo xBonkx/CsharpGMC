@@ -1,0 +1,64 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedSummarySupplierMarkupRoutingTests
+{
+    [Fact]
+    public void SupplierMarkupNeverFallsThroughToAFinancialWriterWithoutSupplierMembership()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var ready = Between(source, "private bool ScopedSummaryNumericReady", "private IEnumerable<long>? ScopedSummaryFullSameIds");
+        Assert.Contains("!IsScopedSummarySupplierMarkup(row, column)", ready);
+        Assert.Contains("ScopedSummarySupplierWorkMembers(row, column, originals) is not null", ready);
+
+        var ending = Between(source, "internal void SummaryGrid_CellEditEnding", "private sealed record SummaryWriteReceipt");
+        Assert.Contains("column == \"markup\" && !IsScopedSummarySupplierMarkup(row, column)", ending);
+        Assert.Contains("SubmitFinancialSummaryMarkupInputAsync(edit, text)", ending);
+        Assert.Contains("? PrepareScopedSummarySupplierMarkup(edit, text)", ending);
+        Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)", ending);
+        Assert.Single(ending.Split("SubmitScopedCellAsync(", StringSplitOptions.None).Skip(1));
+    }
+
+    [Fact]
+    public void SupplierMarkupBindsFrozenSnapshotAndFullMembershipToTheExistingInverseCapableWriter()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var begin = Between(source, "internal void SummaryGrid_BeginningEdit", "internal void SummaryGrid_PreparingCellForEdit");
+        Assert.Contains("IsScopedSummarySupplierMarkup(row, column) ? _scopedSummarySuppliers : null", begin);
+        var admit = Between(source, "private bool ScopedSummaryInlineAdmissionCurrent", "private static string? SummaryInlineText");
+        Assert.Contains("ReferenceEquals(edit.SupplierMarkupWitnesses, _scopedSummarySuppliers)", admit);
+        Assert.Contains("ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers)", admit);
+        var prepare = Between(source, "private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup", "private static SqlTotalsArticle? ScopedSummaryTransportArticle");
+        Assert.Contains("ScopedSummarySupplierWorkMembers(row, \"markup\", originals)", prepare);
+        Assert.Contains("edit.MemberIds.Select", prepare);
+        Assert.Contains("\"work_sell\"", prepare);
+        Assert.Contains("\"work_cost\"", prepare);
+        Assert.Contains("FromOwnedSummarySupplierWorkCost", prepare);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup", prepare);
+        Assert.DoesNotContain("SqlFinancialGraphCommand", prepare);
+        var proof = Between(source, "private IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? ScopedSummarySupplierWorkMembers",
+            "private bool ScopedSummaryNumericReady");
+        Assert.Contains("SummaryRecs.Where(entry", proof);
+        Assert.Contains("row.MemberIds.All(full.ContainsKey)", proof);
+        Assert.Contains("witness.ProcurementId, supplierId, witness.Source", proof);
+        Assert.Contains("!witness.IsProcurementAbsent", source);
+    }
+
+    private static string Between(string text, string first, string next)
+    {
+        var start = text.IndexOf(first, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = text.IndexOf(next, start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        return text[start..end];
+    }
+
+    private static string Source(string file)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "src", "GmcSmeta.App", file);
+            if (File.Exists(path)) return File.ReadAllText(path);
+        }
+        throw new FileNotFoundException(file);
+    }
+}

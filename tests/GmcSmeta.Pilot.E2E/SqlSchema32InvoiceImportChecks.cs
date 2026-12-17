@@ -422,6 +422,49 @@ internal static class SqlSchema32InvoiceImportChecks
                 Check(SqlWriteReceipt.IsConfirmed(peer,restore.Intent,
                     SqlWriteExecutor.Execute(cs,restore.Intent,restore)),"Retained invoice cleanup failed.");
             }
+            // The same adapter accepts a separate homogeneous DATE cohort.
+            // If necessary, seed an exact native price: legacy Excel would
+            // otherwise copy positions.purchase_price into an empty fact.
+            var missingCosts=ids.Select(id=>Original(id,SqlProcurementField.FactCost))
+                .Where(o=>o.Value.Value is null).ToArray();
+            var seedCost=missingCosts.Length==0 ? null : SqlProcurementFieldCommand.CreateOwnedSchema32Group(
+                nonce,missingCosts,Guid.NewGuid(),session,missingCosts.ToDictionary(o=>o.PositionId,_=>"12"),
+                default,Guid.NewGuid());
+            var costAck=seedCost is null ? null : SqlWriteExecutor.Execute(cs,seedCost.Intent,seedCost);
+            Check(seedCost is null || SqlWriteReceipt.IsConfirmed(session,seedCost.Intent,costAck),
+                "Missing exact fixture cost originals for due-date import.");
+            try
+            {
+                var untouched=ids.SelectMany(id=>new[]{SqlProcurementField.PaidDate,SqlProcurementField.Stage,
+                    SqlProcurementField.InvoiceRef,SqlProcurementField.FactCost}
+                    .Select(field=>Original(id,field))).ToArray();
+                var dates=seed.Rows.Select((row,i)=>row with { InvoiceRef="", DueDate=new DateTime(2026,12,21+i,17,30,0) }).ToArray();
+                var datesPreview=Await(SqlServerProcurement.PreviewOwnedSheetAsync(cs,nonce,contract,dates,seed.Cursor,default));
+                var datesWrite=Prepare(datesPreview);
+                Check(datesWrite.Field==SqlProcurementField.DueDate,"Expected exact due-date cohort, not invoice.");
+                var datesSaved=Confirm(datesWrite);
+                var recovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,datesWrite.Intent);
+                Check(SqlWriteReceipt.IsConfirmed(session,datesWrite.Intent,recovered) &&
+                    datesSaved.Receipt!.Changes.All(c=>c.Target.Field=="due_date" && c.Before.Value is null) &&
+                    dates.All(r=>Equals(Original(r.PositionId!.Value,SqlProcurementField.DueDate).Value.Value,r.DueDate!.Value.Date)) &&
+                    untouched.All(o=>o.SameEvidence(Original(o.PositionId,o.Field))),
+                    "Date import or recovery changed anything besides the two raw SQL DATEs.");
+                var inverse=datesWrite.CreateInverse(session,recovered,Guid.NewGuid());
+                var datesUndone=Confirm(inverse);
+                Check(datesUndone.Receipt!.Changes.All(c=>c.Target.Field=="due_date" && c.After.Value is null) &&
+                    ids.All(id=>Original(id,SqlProcurementField.DueDate).Value.Value is null) &&
+                    untouched.All(o=>o.SameEvidence(Original(o.PositionId,o.Field))),
+                    "Own date inverse did not preserve collateral or restore exact SQL NULL.");
+            }
+            finally
+            {
+                if(seedCost is not null && costAck is not null)
+                {
+                    var undoSeed=seedCost.CreateInverse(session,costAck,Guid.NewGuid());
+                    Check(SqlWriteReceipt.IsConfirmed(session,undoSeed.Intent,SqlWriteExecutor.Execute(cs,undoSeed.Intent,undoSeed)),
+                        "Date fixture cost cleanup failed.");
+                }
+            }
         }
         finally { Enable(false); }
     }

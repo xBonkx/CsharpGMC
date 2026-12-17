@@ -343,7 +343,8 @@ public static partial class SqlServerStages
 
     /// <summary>Раздел этапа по источнику: создаются недостающие с привязкой stage_sys_src.</summary>
     private static long StageSystemFor(SqlConnection conn, SqlTransaction tx, long stageId,
-        long fullId, long srcSystemId, HashSet<long>? creating = null)
+        long fullId, long srcSystemId, HashSet<long>? creating = null,
+        Action<long, long, long>? onCreated = null)
     {
         creating ??= new HashSet<long>();
         if (creating.Count >= 128 || !creating.Add(srcSystemId))
@@ -377,7 +378,7 @@ public static partial class SqlServerStages
             if (found is long id) return id;
         }
         long? parentStageId = srcParentId is long parent
-            ? StageSystemFor(conn, tx, stageId, fullId, parent, creating) : null;
+            ? StageSystemFor(conn, tx, stageId, fullId, parent, creating, onCreated) : null;
         // Копия раздела: имя/порядок/заголовок от источника, привязка stage_sys_src.
         long newId;
         using (var insert = new SqlCommand(
@@ -393,6 +394,7 @@ public static partial class SqlServerStages
             insert.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
             newId = SqlInteger.RequireInt64(insert.ExecuteScalar());
         }
+        onCreated?.Invoke(stageId, srcSystemId, newId);
         return newId;
     }
 
@@ -1351,7 +1353,8 @@ public static partial class SqlServerStages
         long fullId, long sourceId, long sourceSystemId, decimal sourceQty,
         decimal qty, long? currentId, string? qtyFormula, bool inlineEdit, ScopedRemoval? removal = null,
         bool? scopedCommitmentChecked = null, bool exactNativeQuantity = false,
-        Action<long, long>? onCreatedComponent = null, Action<long, long>? onCreatedRoot = null)
+        Action<long, long>? onCreatedComponent = null, Action<long, long>? onCreatedRoot = null,
+        Action<long, long, long>? onCreatedSection = null)
     {
         // The scoped caller has already compared the native original and
         // performed the commitment check if the root changes. A false proof
@@ -1375,7 +1378,7 @@ public static partial class SqlServerStages
         }
         else if (currentId is null)
         {
-            var stageSystemId = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
+            var stageSystemId = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId, onCreated: onCreatedSection);
             currentId = CopyStageRow(conn, tx, stageId, stageSystemId, sourceId, (double)qty, null);
             onCreatedRoot?.Invoke(sourceId, currentId.Value);
             if (!string.IsNullOrEmpty(qtyFormula))
@@ -1399,7 +1402,7 @@ public static partial class SqlServerStages
             update.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Позиция этапа изменилась.");
-            var parentSystem = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId);
+            var parentSystem = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId, onCreated: onCreatedSection);
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
                 parentSystem, sourceQty, qty, commitmentChecked, exactNativeQuantity, onCreatedComponent);
         }

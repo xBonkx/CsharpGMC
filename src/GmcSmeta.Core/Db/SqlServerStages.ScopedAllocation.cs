@@ -14,7 +14,8 @@ public static partial class SqlServerStages
     internal static IReadOnlyList<StageMoneyRefresh> ApplyScopedAllocations(SqlConnection conn, SqlTransaction tx,
         long fullId, IReadOnlyList<SqlStageAllocationCommand.Edit> edits,
         IReadOnlyList<SqlStageAllocationCommand.OwnedSectionRemoval>? prune = null,
-        Action<long, long, long>? onCreated = null, Func<bool>? afterFinalWrite = null)
+        Action<long, long, long>? onCreated = null, Func<bool>? afterFinalWrite = null,
+        Action<long, long, long>? onCreatedSection = null)
     {
         var stages = edits.Select(edit => edit.Input.StageId).Distinct().OrderBy(id => id).ToArray();
         foreach (var stage in stages)
@@ -60,7 +61,7 @@ public static partial class SqlServerStages
                 SetQtyCore(conn, tx, stageId, fullId, root.Id, root.SystemId, root.DisplayQuantity,
                     input.Quantity, prior?.Id, input.Formula, input.Inline,
                     scopedCommitmentChecked: commitmentChecked,
-                    onCreatedComponent: recordCreated, onCreatedRoot: recordCreated);
+                    onCreatedComponent: recordCreated, onCreatedRoot: recordCreated, onCreatedSection: onCreatedSection);
             }
             audit.Add((root.Id, $"Распределение: {names[stageId]} / {prior?.DisplayQuantity ?? 0m:0.######} → {input.Quantity:0.######}"));
             if (audit.Count == 250)

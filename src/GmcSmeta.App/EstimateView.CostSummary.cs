@@ -985,9 +985,13 @@ public partial class EstimateView
             row.MemberIds.All(full.ContainsKey) ? full : null;
     }
 
+    private static bool IsScopedSummarySupplierMarkup(SummaryRow row, string column) =>
+        column == "markup" && row.Kind == "system" && row.SupplierGroupKey is { Length: > 0 };
+
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
-        if (column == "markup" && !estimate.Locked && ScopedSummaryInputReady(estimate) &&
+        if (column == "markup" && !IsScopedSummarySupplierMarkup(row, column) &&
+            !estimate.Locked && ScopedSummaryInputReady(estimate) &&
             row.Kind is ("pos" or "system") && !row.IsTransport &&
             FinancialBasisCurrent(_scopedSummaryFinancial, _scopedSummaryCursor) &&
             row.MemberIds.Length is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
@@ -1028,10 +1032,7 @@ public partial class EstimateView
 
     private SqlWritePreparedCommand PrepareScopedSummaryNumeric(SummaryRow row, string column, string input)
     {
-        if (column == "markup" && _scopedReadNonce is { } markupNonce && SummaryCellAllowed(row, column))
-            return PrepareScopedSummaryMarkup(row.MemberIds, SummaryMarkupInput.Parse(input)
-                ?? throw new ArgumentException("Недопустимая наценка."), _scopedSummaryNumbers, markupNonce, null);
-        if (!SummaryCellAllowed(row, column) ||
+        if (column == "markup" || !SummaryCellAllowed(row, column) ||
             ScopedSummaryNumericField(column) is not { } field ||
             _scopedSummaryNumbers is not { } originals || _scopedReadNonce is not { } nonce)
             throw new SqlWriteDependencyException("Недоступны точные исходные данные сводной S-01.");
@@ -1050,14 +1051,31 @@ public partial class EstimateView
                 ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Same, name: row.Name, unit: row.Unit,
                     fullGroupIds: ScopedSummaryFullSameIds([(row.Name, row.Unit)]))
                 : null;
-        if (column == "markup")
-            return PrepareScopedSummaryMarkup(row.MemberIds, SummaryMarkupInput.Parse(input)
-                ?? throw new ArgumentException("Недопустимая наценка."), originals, nonce, group);
         var command = group is null
             ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, input,
                 requireInEstimate: true)
             : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
                 row.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true);
+        return SqlWriteExecutor.Prepare(command.Intent, command);
+    }
+
+    private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup(ScopedSummaryInlineEdit edit, string input)
+    {
+        var row = edit.Row;
+        if (!IsScopedSummarySupplierMarkup(row, edit.Field) || !ScopedSummaryInlineAdmissionCurrent(edit) ||
+            edit.NumericOriginals is not { } originals ||
+            ScopedSummarySupplierWorkMembers(row, "markup", originals) is not { } supplierMembers)
+            throw new SqlWriteDependencyException("Недоступен точный состав группы поставщика для наценки.");
+
+        var percent = SummaryMarkupInput.Parse(input) ?? throw new ArgumentException("Недопустимая наценка.");
+        var pairs = edit.MemberIds.Select(id =>
+            (Sell: originals.Numbers[(id, "work_sell")], Cost: originals.Numbers[(id, "work_cost")])).ToArray();
+        // Full supplier membership is separate from the edited subset.
+        // Native cost is a dependency, not a write; the same proof survives Undo/Redo.
+        var group = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(
+            pairs.Select(pair => pair.Sell).ToArray(), row.SupplierGroupKey!, supplierMembers);
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(edit.Nonce, pairs,
+            Guid.NewGuid(), _scopedSession, percent, Guid.NewGuid(), group);
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
@@ -1154,7 +1172,7 @@ public partial class EstimateView
         string? IdentityTextField, SqlNoteWriteBaseline? IdentityTextOriginal,
         SqlServerCostSummary.SummarySupplierWitness? SupplierOriginal, string Field,
         CostSummaryData? Data, ScopedCells? NumericOriginals, SqlTotalsArticleOriginal? Articles,
-        bool Unfiltered);
+        bool Unfiltered, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? SupplierMarkupWitnesses);
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
 
@@ -1189,6 +1207,9 @@ public partial class EstimateView
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) &&
         SummaryGrid.Items.Contains(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
+        (!IsScopedSummarySupplierMarkup(edit.Row, edit.Field) ||
+            (edit.SupplierMarkupWitnesses is not null &&
+                ReferenceEquals(edit.SupplierMarkupWitnesses, _scopedSummarySuppliers))) &&
         ReferenceEquals(edit.Articles, _scopedSummaryArticles) &&
         ReferenceEquals(edit.Data, _costSummaryData);
 
@@ -1231,7 +1252,8 @@ public partial class EstimateView
             row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode, cursor, owner, observed,
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
-            _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered);
+            _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
+            IsScopedSummarySupplierMarkup(row, column) ? _scopedSummarySuppliers : null);
     }
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
@@ -1363,13 +1385,14 @@ public partial class EstimateView
             {
                 if (originalEdit is not { } edit || !ScopedSummaryInlineAdmissionCurrent(edit))
                     throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
-                if (column == "markup")
+                if (column == "markup" && !IsScopedSummarySupplierMarkup(row, column))
                 {
                     _scopedSummaryInlineEdit = null;
                     _ = SubmitFinancialSummaryMarkupInputAsync(edit, text);
                     return;
                 }
-                var prepared = row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :
+                var prepared = column == "markup" ? PrepareScopedSummarySupplierMarkup(edit, text) :
+                    row.IsTransport ? PrepareScopedSummaryTransport(row, column, text) :
                     originalEdit is { IdentityTextField: not null } ? PrepareScopedSummaryIdentityText(originalEdit, text) :
                     PrepareScopedSummaryNumeric(row, column, text);
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
@@ -1663,16 +1686,6 @@ public partial class EstimateView
             !ids.All(id => _scopedSummaryFinancial!.Original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, id, "work_sell")) &&
                 _scopedSummaryFinancial.Original.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, id, "work_cost")))) return false;
         return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds());
-    }
-
-    private SqlWritePreparedCommand PrepareScopedSummaryMarkup(IReadOnlyList<long> ids, decimal percent,
-        ScopedCells? originals, string nonce, SqlCostGroupOriginal? group)
-    {
-        if (!FinancialBasisCurrent(_scopedSummaryFinancial, _scopedSummaryCursor) || nonce != _scopedReadNonce)
-            throw new SqlWriteDependencyException("Обновите исходный финансовый снимок сводной.");
-        var command = SqlFinancialGraphCommand.CreateSummaryMarkup(_scopedSummaryFinancial!.Original, ids.ToArray(),
-            percent, Guid.NewGuid(), _scopedSession);
-        return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
     private async Task ApplyScopedSummaryMarkupAsync(List<long> ids, bool allRows)

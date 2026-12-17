@@ -14,6 +14,48 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Fact]
+    public void DueDateCohortFillsOnlyBlankDatesAndKeepsUnchangedRowsOutOfHistory()
+    {
+        var date = new DateTime(2026, 12, 21, 14, 30, 0);
+        var plan = Plan();
+        var rows = new[] { plan.Rows[0] with { InvoiceRef="", DueDate=date },
+            plan.Rows[0] with { PositionId=12, Name="Peer", InvoiceRef="same", DueDate=date } };
+        var targets = new[] { plan.Targets[0], plan.Targets[0] with { Id=12, Name="Peer", DueDate=date.Date, InvoiceRef="same" } };
+        var reviewed = plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        var inputs=RequireOwnedSheetDueDateInputs(reviewed);
+        Assert.Equal("21.12.2026",Assert.Single(inputs).Value);
+        Assert.Equal(11,Assert.Single(inputs).Key);
+        Assert.Equal(SqlProcurementField.DueDate,ClassifyOwnedSheetFill(reviewed));
+        var mixed=rows.ToArray();
+        mixed[0]=mixed[0] with { InvoiceRef="new invoice" };
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetDueDateInputs(
+            reviewed with { Rows=mixed, Decisions=PlanSheet(mixed,targets,false) }));
+    }
+
+    [Theory]
+    [InlineData("stage")]
+    [InlineData("cost")]
+    [InlineData("shop")]
+    [InlineData("spaces")]
+    [InlineData("changed-date")]
+    public void DueDateCohortRefusesHiddenLegacyCollateralAndConflicts(string fault)
+    {
+        var plan=Plan();
+        var proposed=plan.Rows[0] with { InvoiceRef="", DueDate=new DateTime(2026,12,21) };
+        var target=plan.Targets[0];
+        switch (fault)
+        {
+            case "stage": proposed=proposed with { Stage="ordered" }; break;
+            case "cost": proposed=proposed with { CostPrice=12m }; break;
+            case "shop": target=target with { Stage="shop_work", NativeSource="buy" }; break;
+            case "spaces": target=target with { InvoiceRef="   " }; break;
+            case "changed-date": target=target with { DueDate=new DateTime(2026,12,22) }; break;
+        }
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetDueDateInputs(
+            plan with { Rows=[proposed], Targets=[target], Decisions=PlanSheet([proposed],[target],false) }));
+    }
+
+    [Fact]
     public void WholeSheetMustOnlyFillEmptyInvoicesForReviewedExistingPositions()
     {
         var plan=Plan();
@@ -221,7 +263,7 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var full=capture.IndexOf("targetsForRead is null ? MaxOwnedSheetCandidates + 1",StringComparison.Ordinal);
         var match=capture.IndexOf("var decisions = PlanSheet(rows, snapshot.Candidates, snapshot.Locked)",StringComparison.Ordinal);
         var check=capture.IndexOf("!expectedInvoiceTargets.SetEquals(ids) || decisions.Any(d=>d.State is not (\"READY\" or \"UNCHANGED\"))",StringComparison.Ordinal);
-        var witness=capture.IndexOf("ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token)",StringComparison.Ordinal);
+        var witness=capture.IndexOf("ReadOwnedSheetNativeProof(conn, tx, contractId, ids, token, requiredDueDateParity:requiredDueDateParity)",StringComparison.Ordinal);
         Assert.True(choose>=0 && exact>choose && full>exact && match>full && check>match && witness>check);
         var writer=File.ReadAllText(Path.Combine(db,"SqlServerProcurement.SheetInvoiceWrite.cs"));
         Assert.Contains("SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive",writer);
@@ -343,7 +385,7 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var prepare=source[source.IndexOf("internal static Task<OwnedSheetInvoiceWrite> PrepareOwnedSheetInvoicesAsync(",
             StringComparison.Ordinal)..source.IndexOf("private static void RequireInvoiceImportAdmitted(",StringComparison.Ordinal)];
         var admission=prepare.IndexOf("RequireInvoiceImportAdmitted(conn,tx,ct);",StringComparison.Ordinal);
-        var originals=prepare.IndexOf("var originals=ReadInvoiceOriginals(",StringComparison.Ordinal);
+        var originals=prepare.IndexOf("var originals=ReadSheetWriteOriginals(",StringComparison.Ordinal);
         var writer=prepare.IndexOf("SqlProcurementFieldCommand.CreateOwnedSchema32Group(",StringComparison.Ordinal);
         var scope=prepare.IndexOf("var prepared=new OwnedSheetInvoiceWrite(",StringComparison.Ordinal);
         var proof=prepare.IndexOf("var latest=CaptureOwnedSheetPlan(",StringComparison.Ordinal);
@@ -367,7 +409,7 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var before=apply.IndexOf("var protectedBefore=ReadOwnedSheetNativeProof(",StringComparison.Ordinal);
         var write=apply.IndexOf("writer.Apply(conn,tx,writer.Intent)",StringComparison.Ordinal);
         var record=apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,Intent,receipt)",StringComparison.Ordinal);
-        var values=apply.IndexOf("var values=ReadInvoiceOriginals(",StringComparison.Ordinal);
+        var values=apply.IndexOf("var values=ReadSheetWriteOriginals(",StringComparison.Ordinal);
         var proof=apply.IndexOf("MatchesInvoiceAfterImage(writer.Intent",StringComparison.Ordinal);
         var other=apply.IndexOf("!string.Equals(protectedBefore,ReadOwnedSheetNativeProof(",StringComparison.Ordinal);
         Assert.True(before>=0 && write>before && record>write && values>record && proof>values && other>proof);

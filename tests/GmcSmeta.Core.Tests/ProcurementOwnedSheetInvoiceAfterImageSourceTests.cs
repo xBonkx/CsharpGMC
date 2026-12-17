@@ -15,17 +15,17 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.True(applyAt >= 0 && end > applyAt);
         var apply = source[applyAt..end];
         var nestedWrite = apply.IndexOf("writer.Apply(conn,tx,writer.Intent)", StringComparison.Ordinal);
-        var native = apply.IndexOf("ReadInvoiceOriginals(conn,tx,contractId,ids)", StringComparison.Ordinal);
+        var native = apply.IndexOf("ReadSheetWriteOriginals(conn,tx,contractId,ids,Field)", StringComparison.Ordinal);
         var exact = apply.IndexOf("MatchesInvoiceAfterImage(writer.Intent,", StringComparison.Ordinal);
         var journal = apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,Intent,receipt)", StringComparison.Ordinal);
         var receipt = apply.IndexOf("return receipt;", StringComparison.Ordinal);
         Assert.True(nestedWrite >= 0 && journal > nestedWrite && native > journal && exact > native && receipt > exact);
-        Assert.Single(apply.Split("ReadInvoiceOriginals(", StringSplitOptions.None).Skip(1));
+        Assert.Single(apply.Split("ReadSheetWriteOriginals(", StringSplitOptions.None).Skip(1));
         Assert.Contains("row.Dependencies().Append", apply);
         Assert.Contains("row.ProtocolEpoch!=Intent.ProtocolEpoch", apply);
         Assert.Contains("preserveOthersOnly:true,invoiceWrites:ids", apply);
         Assert.Equal(2,apply.Split("ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token",StringSplitOptions.None).Length-1);
-        Assert.Contains("ReadInvoiceOriginals(conn,tx,contractId,ids)",apply);
+        Assert.Contains("ReadSheetWriteOriginals(conn,tx,contractId,ids,Field)",apply);
         Assert.DoesNotContain("Execute", apply);
         Assert.DoesNotContain("Commit(", apply);
     }
@@ -52,6 +52,9 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.Contains("invoiceWrites.Count!=ids.Count",proof);
         Assert.Contains("CASE WHEN p.id IN (",proof);
         Assert.Contains("invoice_ref END AS invoice_ref",proof);
+        Assert.Contains("due_date END AS due_date",proof);
+        Assert.Contains("proof.cost_price IS NOT NULL OR p.purchase_price IS NULL",proof);
+        Assert.Contains("proof.stage IS NOT NULL AND proof.order_ref IS NOT NULL AND proof.invoice_ref IS NOT NULL",proof);
         Assert.Contains("updated_at END AS updated_at",proof);
         Assert.Contains("updated_by END AS updated_by",proof);
     }

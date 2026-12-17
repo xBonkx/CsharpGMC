@@ -70,6 +70,8 @@ public partial class DirectorView : UserControl
     private CancellationTokenSource? _readCancellation;
     private CancellationTokenSource? _exportCancellation;
     private DispatcherTimer? _ownedPollTimer;
+    private sealed record DeferredOwnedRefresh(string Mode, long Generation, SqlWriteFeedCursor Floor);
+    private DeferredOwnedRefresh? _deferredOwnedRefresh;
     public event Action<int>? ObjectOpenRequested;
 
     public DirectorView(string connectionString) : this(connectionString, null, null, null) { }
@@ -91,11 +93,7 @@ public partial class DirectorView : UserControl
                 {
                     _ownedPollTimer = new DispatcherTimer(DispatcherPriority.Background)
                     { Interval = TimeSpan.FromSeconds(10) };
-                    _ownedPollTimer.Tick += async (_, _) =>
-                    {
-                        if (_readCancellation is null && CanPublishOwnedPoll())
-                            await ReloadAsync(poll: true);
-                    };
+                    _ownedPollTimer.Tick += async (_, _) => await TickOwnedDirectorAsync();
                 }
                 _ownedPollTimer.Start();
             }
@@ -103,6 +101,7 @@ public partial class DirectorView : UserControl
         Unloaded += (_, _) =>
         {
             _ownedPollTimer?.Stop();
+            _deferredOwnedRefresh = null;
             ++_loadGeneration;
             _snapshotReady = false;
             _readCancellation?.Cancel();
@@ -133,11 +132,39 @@ public partial class DirectorView : UserControl
         if (DirectorTiles.Columns != columns) DirectorTiles.Columns = columns;
     }
 
-    private bool CanPublishOwnedPoll() =>
-        OwnedNonce is not null && _snapshotReady && IsLoaded && IsVisible && IsEnabled &&
+    private bool CanStartOwnedIdleRead() =>
+        OwnedNonce is not null && IsLoaded && IsVisible && IsEnabled &&
         Window.GetWindow(this) is { IsActive: true } && _exportCancellation is null &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
         Mouse.LeftButton == MouseButtonState.Released;
+
+    private bool CanPublishOwnedPoll() => _snapshotReady && CanStartOwnedIdleRead();
+
+    private string SelectedDirectorMode() =>
+        (ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts";
+
+    private async Task TickOwnedDirectorAsync()
+    {
+        if (_readCancellation is not null || !CanStartOwnedIdleRead()) return;
+        if (_deferredOwnedRefresh is not { } recovery)
+        {
+            if (_readCancellation is null && CanPublishOwnedPoll())
+                await ReloadAsync(poll: true);
+            return;
+        }
+        var live = _currentOwnerCursor?.Invoke();
+        if (!ReferenceEquals(recovery, _deferredOwnedRefresh) || _readCancellation is not null ||
+            !CanStartOwnedIdleRead()) return;
+        if (recovery.Generation != _loadGeneration || recovery.Mode != SelectedDirectorMode() ||
+            live is { IsPartial: false } && !live.IsCompletedContinuationOf(recovery.Floor))
+        {
+            _deferredOwnedRefresh = null;
+            return;
+        }
+        if (live is not { IsPartial: false }) return;
+        // A single re-read of this exact complete floor, via the existing read gate.
+        await ReloadAsync(recovery: recovery);
+    }
 
     private SqlWriteFeedCursor RequireCurrentOwnerCursor() =>
         _currentOwnerCursor?.Invoke() is { IsPartial: false } current ? current :
@@ -159,9 +186,13 @@ public partial class DirectorView : UserControl
             (cell.Item as DirectorPreviewRow)?.ObjectId, cell.Column);
     }
 
-    private async Task ReloadAsync(bool poll = false)
+    private async Task ReloadAsync(bool poll = false, DeferredOwnedRefresh? recovery = null)
     {
         if (poll && (_readCancellation is not null || !CanPublishOwnedPoll())) return;
+        if (recovery is not null && (!ReferenceEquals(recovery, _deferredOwnedRefresh) ||
+            recovery.Generation != _loadGeneration || recovery.Mode != SelectedDirectorMode() ||
+            _readCancellation is not null || !CanStartOwnedIdleRead())) return;
+        _deferredOwnedRefresh = null;
         var generation = ++_loadGeneration;
         _readCancellation?.Cancel();
         if (!poll) _exportCancellation?.Cancel();
@@ -172,6 +203,13 @@ public partial class DirectorView : UserControl
         var selection = poll ? default : CaptureSelection(mode);
         var kp = mode == "kp";
         var entered = false;
+        SqlWriteFeedCursor? rejectedProjection = null;
+        bool OwnsProspectiveProjection(SqlWriteFeedCursor? candidate)
+        {
+            if (OwnsCurrentProjection(candidate)) return true;
+            rejectedProjection = candidate;
+            return false;
+        }
         try
         {
             if (!poll)
@@ -215,17 +253,23 @@ public partial class DirectorView : UserControl
             // advanced the shell. Its own observed cursor is an independent floor.
             var displayed = OwnedNonce is null ? null :
                 SqlFeedSnapshot.RequireRecoveryBasis(_ownedCursor, RequireCurrentOwnerCursor());
+            if (recovery is not null &&
+                (displayed?.IsCompletedContinuationOf(recovery.Floor) != true || !CanStartOwnedIdleRead()))
+                throw new SqlWriteDependencyException("Восстановление сводки прервано. Обновите сводку.");
             var data = await Task.Run(() => BuildSnapshot(_connectionString, mode, cached, token,
                 OwnedNonce, displayed), token);
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
             if (poll && !CanPublishOwnedPoll()) return;
-            if (!OwnsCurrentProjection(data.Cursor))
+            if (recovery is not null && !CanStartOwnedIdleRead())
+                throw new SqlWriteDependencyException("Восстановление сводки прервано. Обновите сводку.");
+            if (!OwnsProspectiveProjection(data.Cursor))
                 throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
             if (data.Day != DateTime.Today)
                 throw new InvalidOperationException("Дата изменилась во время загрузки. Обновите сводку.");
             bool SameBoundProjection() => ReferenceEquals(DirectorGrid.ItemsSource, data.Rows) &&
                 (OwnedNonce is null || mode == ((ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts")) &&
-                OwnsCurrentProjection(data.Cursor);
+                (recovery is null || CanStartOwnedIdleRead()) &&
+                OwnsProspectiveProjection(data.Cursor);
             // An unchanged feed only advances the checkpoint of the rows still bound.
             if (poll && ReferenceEquals(cached?.Rows, data.Rows))
             {
@@ -242,7 +286,7 @@ public partial class DirectorView : UserControl
             _snapshotReady = false;
             ExportButton.IsEnabled = false;
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
-            if (!OwnsCurrentProjection(data.Cursor))
+            if (!OwnsProspectiveProjection(data.Cursor))
                 throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
             DirectorGrid.ItemsSource = data.Rows;
             if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
@@ -301,6 +345,14 @@ public partial class DirectorView : UserControl
             LoadStatus.Text = "Не удалось загрузить сводку: " + ex.Message;
             LoadStatusPanel.Visibility = Visibility.Visible;
             RetryButton.Visibility = Visibility.Visible;
+            if (recovery is null && rejectedProjection is not null && OwnedNonce is not null)
+            {
+                var live = _currentOwnerCursor?.Invoke();
+                if (SqlServerDirector.RequireDeferredViewFloor(rejectedProjection, live) is { } floor &&
+                    !token.IsCancellationRequested && generation == _loadGeneration && IsLoaded &&
+                    mode == SelectedDirectorMode())
+                    _deferredOwnedRefresh = new(mode, generation, floor);
+            }
             StartupTrace.Mark("director_load_failed");
         }
         finally

@@ -124,8 +124,13 @@ internal static class SqlSchema32EmptyAgreementCreateChecks
                 """,conn,fault);
             poison.ExecuteNonQuery();
             var refused=false;
-            try { _=adapter.Apply(conn,fault,adapter.Intent); }
-            catch(T error) when(error.Message==reason) { refused=true; }
+            try { _=adapter.ApplyAndRecord(conn,fault,adapter.Intent); }
+            catch(T error) when(error.Message==reason)
+            {
+                Check(SqlWriteReceiptStore.Lookup(conn,fault,adapter.Intent).State==SqlWriteJournalState.Recorded,
+                    "Expected the fault to be caught after the provisional journal insert.");
+                refused=true;
+            }
             finally { fault.Rollback(); }
             Check(refused,"Injected native agreement mutation was not rejected by the adapter.");
         }

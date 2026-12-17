@@ -179,12 +179,12 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(createSupplier.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlOwnedAgreementSubjectCommand subject)
                 return (SqlWriteJournalResult.Recorded(subject.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlOwnedEmptyAgreementCreate legalCreate)
+                return (SqlWriteJournalResult.Recorded(legalCreate.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlAgreementPdfRegisterCommand agreementPdf)
                 return (SqlWriteJournalResult.Recorded(agreementPdf.ApplyAndRecord(conn, tx, intent)), false);
-            if (adapter is SqlStageAllocationCommand { RequiresInlineTerminalProof: true } inlineAllocation)
-                return (SqlWriteJournalResult.Recorded(inlineAllocation.ApplyAndRecordInline(conn, tx, intent)), false);
-            if (adapter is SqlStageAllocationCommand { RequiresSelectedReturnTerminalProof: true } selectedReturn)
-                return (SqlWriteJournalResult.Recorded(selectedReturn.ApplyAndRecordSelectedReturn(conn, tx, intent)), false);
+            if (adapter is SqlStageAllocationCommand allocation)
+                return (SqlWriteJournalResult.Recorded(allocation.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlSectionRenameCommand { RequiresOwnedJournalProof: true } sectionRename)
                 return (SqlWriteJournalResult.Recorded(sectionRename.ApplyAndRecordOwned(conn, tx, intent)), false);
             if (adapter is SqlStandaloneTrashRestoreCommand standaloneRestore)

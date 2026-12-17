@@ -1478,7 +1478,7 @@ internal static partial class SqlSchema32StructuralChecks
                 """,conn,tx);
             trigger.ExecuteNonQuery();
             var refused=false;
-            try { _=inlineFault.ApplyAndRecordInline(conn,tx,inlineFault.Intent); }
+            try { _=inlineFault.ApplyAndRecord(conn,tx,inlineFault.Intent); }
             catch(InvalidOperationException ex) when(ex.Message=="Actual receipt does not match the exact submitted command.")
             {
                 refused=SqlWriteReceiptStore.Lookup(conn,tx,inlineFault.Intent).State==SqlWriteJournalState.Recorded;
@@ -2360,7 +2360,15 @@ internal static partial class SqlSchema32StructuralChecks
                 var largeClear=SqlStageAllocationCommand.CreateClearOwnedSchema32(
                     nonce,largeClearBasis,largeStage,Guid.NewGuid(),session)
                     ?? throw new InvalidOperationException("Missing large clear command.");
-                var largeReceipt=largeClear.Apply(conn,tx,largeClear.Intent);
+                var largePlan=SqlWriteExecutor.Prepare(largeClear.Intent,largeClear);
+                Check(SqlWritePreparation.Read(conn,tx,largePlan.ExecutionScope,largeClear.Intent,
+                    admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                    "Large clear requires a fresh intent.");
+                var largeReceipt=largeClear.ApplyAndRecord(conn,tx,largeClear.Intent);
+                Check(SqlWriteReceiptStore.Lookup(conn,tx,largeClear.Intent) is
+                    { State: SqlWriteJournalState.Recorded, Receipt: { } journalReceipt } &&
+                    journalReceipt.Changes.SequenceEqual(largeReceipt.Changes),
+                    "Large clear lacks its single transaction-local journal receipt.");
                 var largeClearReadback=largeClear.ReadReceiptValues(conn,tx,default);
                 var largeDistribution=SqlServerStages.ReadStageDistributionCore(conn,doc,tx,default);
                 Check(largeReceipt.Changes.Count==4*largeRoots && largeReceipt.Changes.All(c=>

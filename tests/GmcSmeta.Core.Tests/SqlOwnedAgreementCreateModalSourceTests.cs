@@ -111,11 +111,27 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         var audit=command.IndexOf("log.ExecuteNonQuery()",StringComparison.Ordinal);
         var proof=command.IndexOf(
             "VerifyCreated(conn,tx,original.ObjectId,createdId,desired,requireEmptyObject:true)",StringComparison.Ordinal);
-        var receipt=command.IndexOf("return new(intent",StringComparison.Ordinal);
+        var receipt=command.IndexOf("return receipt;",StringComparison.Ordinal);
         Assert.True(audit>=0 && proof>audit && receipt>proof);
         var recovery=command[command.IndexOf("private long ReadExactCreatedId(",StringComparison.Ordinal)..];
         Assert.Contains("VerifyCreated(conn,tx,original.ObjectId,id,desired)",recovery);
         Assert.DoesNotContain("requireEmptyObject:true",recovery);
+    }
+
+    [Fact]
+    public void FirstLegalCreationChecksNativeRowsAfterTheJournalBeforeReturningSuccess()
+    {
+        var command=Source("Db/SqlOwnedEmptyAgreementCreate.cs","GmcSmeta.Core");
+        var journal=command.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        var terminalMarker=command.IndexOf("ReadCreatedId(conn,tx,original.ObjectId,intent.OperationId)",StringComparison.Ordinal);
+        var terminalCard=command.IndexOf(
+            "VerifyCreated(conn,tx,original.ObjectId,createdId,desired,requireEmptyObject:true)",StringComparison.Ordinal);
+        Assert.True(journal>=0 && terminalMarker>journal && terminalCard>journal,
+            "The original marker and all native values must be checked after the final journal DML.");
+        var executor=Source("Db/SqlWriteExecutor.cs","GmcSmeta.Core");
+        var dispatch=executor.IndexOf("legalCreate.ApplyAndRecord(conn, tx, intent)",StringComparison.Ordinal);
+        var fallback=executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);",StringComparison.Ordinal);
+        Assert.True(dispatch>=0 && dispatch<fallback,"The owned creation must bypass generic journaling.");
     }
 
     [Fact]
