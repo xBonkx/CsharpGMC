@@ -97,22 +97,32 @@ public static class SqlServerDirector
             };
         }, token);
 
-    // The exported rows already belong to a complete published Snapshot.
-    // Probe its journal again without re-reading or recalculating the report.
-    internal static async Task RequireOwnedExportCurrentAsync(string connectionString, string nonce,
-        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds, DateTime day, CancellationToken token)
+    // The preview and native rows were published as one mode/day snapshot.
+    // The bounded journal is the cheap proof; when it cannot decide relevance,
+    // re-read the same complete mode/day projection under that final Snapshot.
+    internal static async Task<SqlWriteFeedCursor> RequireOwnedExportCurrentAsync(string connectionString,
+        string nonce, string mode, SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds,
+        IReadOnlyList<DirectorRow> expected, DateTime day, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (cursor is not { IsPartial: false } || kinds is null)
             throw new SqlWriteDependencyException("Нет полного снимка сводки руководителя.");
+        if (mode is not ("kp" or "contracts") || expected.Any(row => row.KpOnly != (mode == "kp")))
+            throw new SqlWriteDependencyException("Режим сводки изменился. Обновите сводку перед экспортом.");
         if (day != DateTime.Today)
             throw new InvalidOperationException("Дата изменилась. Обновите сводку перед экспортом.");
-        var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
-            SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                probeCursor: cursor, probeKinds: kinds), token).ConfigureAwait(false);
-        if (!checkpoint.Unchanged || checkpoint.HistoryLost || day != DateTime.Today)
-            throw new SqlWriteDependencyException("Сводка изменилась. Обновите её и повторите экспорт.");
+        var proved = await SqlKpExportProjection.VerifyAsync(connectionString, nonce, cursor, kinds,
+            (conn, tx, ct) => ReadRows(conn, mode, day, ct, tx),
+            fresh => SameExportRows(mode, expected, fresh), token).ConfigureAwait(false);
+        if (day != DateTime.Today)
+            throw new SqlWriteDependencyException("Дата изменилась. Обновите сводку перед экспортом.");
+        return proved;
     }
+
+    internal static bool SameExportRows(string mode, IReadOnlyList<DirectorRow> expected,
+        IReadOnlyList<DirectorRow> fresh) =>
+        mode is ("kp" or "contracts") && expected.All(row => row.KpOnly == (mode == "kp")) &&
+        expected.SequenceEqual(fresh);
 
     private static IReadOnlyList<DirectorRow> ReadRows(SqlConnection conn, string mode,
         DateTime day, CancellationToken token, SqlTransaction? transaction = null)

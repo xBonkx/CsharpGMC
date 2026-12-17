@@ -731,18 +731,21 @@ public static partial class SqlServerCostSummary
             update.Parameters.AddWithValue("@id", procurementId.Value);
             update.ExecuteNonQuery();
         }
-        using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details) " +
-            "VALUES (@ts,@user,N'procurement',@id,N'update',@details)", conn, tx))
-        {
-            log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
-            log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
-            log.Parameters.AddWithValue("@id", positionId);
-            log.Parameters.AddWithValue("@details", $"поставщик → {supplierName.Trim()}");
-            log.ExecuteNonQuery();
-        }
+        LogSupplierAssignment(conn, tx, positionId, supplierName);
         var committedRevision = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
         return committedRevision;
+    }
+
+    internal static void LogSupplierAssignment(SqlConnection conn, SqlTransaction tx, long positionId, string supplierName)
+    {
+        using var log = new SqlCommand(
+            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details) " +
+            "VALUES (@ts,@user,N'procurement',@id,N'update',@details)", conn, tx);
+        log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
+        log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
+        log.Parameters.AddWithValue("@id", positionId);
+        log.Parameters.AddWithValue("@details", $"поставщик → {supplierName.Trim()}");
+        log.ExecuteNonQuery();
     }
 }

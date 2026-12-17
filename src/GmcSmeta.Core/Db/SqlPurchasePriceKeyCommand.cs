@@ -47,9 +47,17 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear;
         // A new or edited formula on a direct owned estimate row and that exact
         // command's inverse/redo use the extra post-journal native proof.
-        RequiresOwnedFormulaCreationJournalProof = directOwnedRoot && SqlPositionNumericPolicy.HasFormula(field) && RequiresInEstimate &&
-            (formulaCreationHistory || formulaCreationFromEstimateEditor && Changes(0).Formula is { } formula &&
-                formula.Desired.Value is string and not "null");
+        // A direct, ordinary Estimate component Qty owns its logical qty/formula
+        // pair even for a numeric input or no-op. Use the existing journal
+        // dispatch; Materials commands and group writers do not take this path.
+        var directOwnedComponentQuantity = fixtureNonce is not null && field == SqlPositionNumericField.Quantity &&
+            originals.Length == 1 && originals[0].Identity is { ParentId: not null, ComponentNumeric: true } &&
+            intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear;
+        RequiresOwnedFormulaCreationJournalProof = RequiresInEstimate &&
+            (directOwnedRoot && SqlPositionNumericPolicy.HasFormula(field) &&
+                (formulaCreationHistory || formulaCreationFromEstimateEditor && Changes(0).Formula is { } formula &&
+                    formula.Desired.Value is string and not "null") ||
+             directOwnedComponentQuantity && (formulaCreationHistory || formulaCreationFromEstimateEditor));
         // Classify only direct commands by their value transition. The inverse
         // of a normal area entry can also look like a clear, but is not ours.
         RequiresOwnedAreaClearJournalProof = directOwnedRoot && field == SqlPositionNumericField.ManualArea &&

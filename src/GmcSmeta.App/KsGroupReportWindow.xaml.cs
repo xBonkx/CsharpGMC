@@ -347,10 +347,10 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             // Revalidate the exact rendered package before allowing publication.
             if (IsScopedReadOnly)
             {
-                await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync(_connectionString,
+                var proved = await SqlServerKsPrintData.ProveOwnedGroupExportAsync(_connectionString,
                     _scopedNonce ?? throw new InvalidOperationException("Нет владельца отчёта КС."),
-                    package.ReadCursor, package.ReadKinds, token);
-                if (!IsCurrent()) return;
+                    _contractId, _groupKey, _selectedActIds, _memberActId, package, token);
+                if (!IsCurrent() || !proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())) return;
             }
 
             // Commit point: until here an existing destination is untouched.

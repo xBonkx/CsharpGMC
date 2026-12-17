@@ -8,7 +8,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool _scopedContractHeaderOpening;
-    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits, string? DateText, string? BasisDate)? _scopedContractHeaderDraft;
+    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits, string? DateText, string? BasisDate, string? NumberText, string? BasisNumber)? _scopedContractHeaderDraft;
 
     private bool ScopedContractHeaderCurrent(EstimateDocument snapshot) =>
         _scopedReadNonce is not null && !snapshot.Locked &&
@@ -53,7 +53,7 @@ public partial class EstimateView
                 var fresh = Workspace.ReadDocumentMetadata(conn, id, ct, tx);
                 if (fresh is null || HeaderOnly(fresh) != HeaderOnly(document))
                     throw new SqlWriteDependencyException("КП изменилось. Обновите вкладку и повторите.");
-                return ContractHeaderCommand.ReadInSnapshot(conn, tx, id, document.ObjectId, checkpoint.Cursor.ProtocolEpoch, ct, includeCompanies: true);
+                return ContractHeaderCommand.ReadInSnapshot(conn, tx, id, document.ObjectId, checkpoint.Cursor.ProtocolEpoch, ct, includeCompanies: true, includeNumberAdmission: true);
             }, cancellation.Token);
             if (!Current()) return;
             var info = basis.Row.Display;
@@ -73,7 +73,7 @@ public partial class EstimateView
             // an implicit assignment by the dialog's new-document default.
             if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;
             dialog.KindCombo.IsEnabled = dialog.TagCombo.IsEnabled = false;
-            dialog.NumberBox.IsReadOnly = true;
+            dialog.NumberBox.IsReadOnly = !basis.NumberEligible;
             var initialVatText = dialog.VatBox.Text;
             var initialVatValue = dialog.VatValue();
             dialog.CompanyCombo.SelectionChanged += (_, _) =>
@@ -94,6 +94,13 @@ public partial class EstimateView
                     else
                         dialog.DateBox.ToolTip = $"Дата изменилась. Дата из черновика: «{dateText}». Проверьте и введите нужную дату.";
                 }
+                if (draft.NumberText is { } numberText)
+                {
+                    if (basis.NumberEligible && StringComparer.Ordinal.Equals(draft.BasisNumber, basis.Identity.NativeNumber))
+                        dialog.NumberBox.Text = numberText;
+                    else
+                        dialog.NumberBox.ToolTip = $"Номер из черновика: «{numberText}». Сверьте номер и связанность документа.";
+                }
                 if (draft.VatText is { } vatText)
                 {
                     if (draft.BasisCompany != info.CompanyId || draft.BasisVatBits != BitConverter.DoubleToInt64Bits(info.VatRate))
@@ -104,15 +111,17 @@ public partial class EstimateView
             }
             if (dialog.ShowDialog() != true || dialog.Result is not { } value) return;
             var changedDate = !StringComparer.Ordinal.Equals(value.Date, info.Date.Trim());
+            var changedNumber = basis.NumberEligible && !StringComparer.Ordinal.Equals(value.Number, info.Number.Trim());
             var changedCompany = value.CompanyId != info.CompanyId;
             var changedVat = value.VatRate != initialVatValue;
             // Do not write the rounded display of an untouched native FLOAT, including a name/note retry.
             var submittedVat = changedCompany || changedVat ? value.VatRate : null;
             _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note, value.CompanyId,
                 changedCompany || changedVat ? dialog.VatBox.Text : null, info.CompanyId, BitConverter.DoubleToInt64Bits(info.VatRate),
-                changedDate ? dialog.DateBox.Text : null, basis.Identity.NativeDate);
+                changedDate ? dialog.DateBox.Text : null, basis.Identity.NativeDate,
+                changedNumber ? dialog.NumberBox.Text : null, basis.Identity.NativeNumber);
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
-            var command = ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: info.Number, Date: value.Date,
+            var command = ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: changedNumber ? value.Number : info.Number, Date: value.Date,
                 Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
                 Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
             if (command is null) { _scopedContractHeaderDraft = null; return; }

@@ -58,11 +58,19 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> ReadReceiptValues(
         SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
+        VerifyTerminalForget(conn, tx, token);
+        return new Dictionary<SqlWriteTarget, SqlWriteValue>
+        { [Intent.Changes[0].Target] = SqlWriteValue.From(null) };
+    }
+
+    internal void VerifyTerminalForget(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
         // Absence alone is not proof: a different employee may have restored
         // or discarded the entry. Require our exact immutable journal marker.
         using var cmd = new SqlCommand("""
             SELECT COUNT_BIG(*) FROM dbo.change_log
             WHERE entity=N'trash' AND entity_id=@id AND action=N'forget'
+              AND DATALENGTH(details)=DATALENGTH(@marker)
               AND CONVERT(varbinary(max),details)=CONVERT(varbinary(max),@marker)
               AND NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@id);
             """, conn, tx);
@@ -71,8 +79,6 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd, token)) != 1)
             throw new SqlWriteDependencyException("Не подтверждено окончательное удаление этой записи корзины.");
-        return new Dictionary<SqlWriteTarget, SqlWriteValue>
-        { [Intent.Changes[0].Target] = SqlWriteValue.From(null) };
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -94,8 +100,9 @@ internal sealed class SqlTrashForgetCommand : ISqlWriteAdapter
         if (!SqlServerTrash.ForgetCore(conn, tx, original.Entry.Id, record.Entry.Kind,
             record.Document.RootElement, Marker))
             throw new SqlWriteDependencyException("Запись корзины уже отсутствует.");
-        var after = ReadReceiptValues(conn, tx, default);
+        // This receipt remains provisional until exact absence and our audit
+        // marker are proved after recording it, in the same transaction.
         var change = intent.Changes[0];
-        return new(intent, [new(change.Target, change.Expected, after[change.Target])]);
+        return new(intent, [new(change.Target, change.Expected, SqlWriteValue.From(null))]);
     }
 }

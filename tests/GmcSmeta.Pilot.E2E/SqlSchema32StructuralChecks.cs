@@ -2670,6 +2670,71 @@ internal static partial class SqlSchema32StructuralChecks
         }
         Check(Execute(staleForget.Intent,staleForget).State==SqlWriteExecutionState.Rejected,
             "Stale permanent discard ignored changed metadata.");
+        var discardBeforeFault=Shown(discardId);
+        foreach (var restorePhysicalId in new[] { true, false })
+        {
+            var fault=Forget(discardId,session);
+            using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                try
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                    var prepared=SqlWriteExecutor.Prepare(fault.Intent,fault);
+                    var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,fault.Intent,
+                        admitMissing:true,schema32FixtureNonce:nonce);
+                    Check(prior.State==SqlWriteJournalState.NotRecorded,"Discard fault requires a fresh intent.");
+                    using(var original=new SqlCommand("""
+                        SELECT id,kind,title,object_name,[rows],deleted_at,deleted_by,data INTO #discard_fault_original
+                        FROM dbo.trash WHERE id=@id;
+                        """,conn,tx))
+                    {
+                        original.Parameters.Add("@id",SqlDbType.BigInt).Value=discardId;
+                        Check(original.ExecuteNonQuery()==1,"Missing discard fault original.");
+                    }
+                    var provisional=fault.Apply(conn,tx,fault.Intent);
+                    SqlWriteReceiptStore.Record(conn,tx,fault.Intent,provisional);
+
+                    // Synthetic transaction-local drift at the post-Record boundary.
+                    // Keep the real business guards enabled; a separate fresh intent
+                    // admits the fault, without modifying the recorded operation.
+                    AdmitFixtureDrift(conn,tx,SqlTrashForgetCommand.FixtureKind,creationParent);
+                    using var drift=new SqlCommand(restorePhysicalId ? """
+                        SET IDENTITY_INSERT dbo.trash ON;
+                        BEGIN TRY
+                          INSERT dbo.trash(id,kind,title,object_name,[rows],deleted_at,deleted_by,data)
+                          SELECT id,kind,title,object_name,[rows],deleted_at,deleted_by,data FROM #discard_fault_original;
+                        END TRY
+                        BEGIN CATCH
+                          SET IDENTITY_INSERT dbo.trash OFF;
+                          THROW;
+                        END CATCH;
+                        SET IDENTITY_INSERT dbo.trash OFF;
+                        """ : """
+                        UPDATE dbo.change_log SET details=details+N' '
+                        WHERE entity=N'trash' AND entity_id=@id AND action=N'forget';
+                        """,conn,tx);
+                    drift.Parameters.Add("@id",SqlDbType.BigInt).Value=discardId;
+                    Check(drift.ExecuteNonQuery()==1,"Did not inject a single discard fault.");
+                    Check(SqlWriteReceiptStore.Lookup(conn,tx,fault.Intent).State==SqlWriteJournalState.Recorded,
+                        "Discard fault did not reach the post-journal boundary.");
+                    var rejected=false;
+                    try { fault.VerifyTerminalForget(conn,tx,default); }
+                    catch(SqlWriteDependencyException) { rejected=true; }
+                    Check(rejected,"Discard terminal proof accepted reappearance or altered audit marker.");
+                }
+                finally
+                {
+                    tx.Rollback();
+                    SqlWriteProtocolAdmission.Clear(conn);
+                }
+            }
+            Check(SqlServerTrash.SameTrashMetadata(discardBeforeFault,Shown(discardId)),
+                "Discard fault rollback changed the original physical entry.");
+            Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,fault.Intent).State==SqlWriteExecutionState.ConfirmedFenced,
+                "Faulted discard left a durable receipt.");
+        }
+        Pass("s1_schema32_trash_forget_post_journal_physical_absence_and_exact_audit");
         var forget=Forget(discardId,session);
         var duplicateForget=Forget(discardId,peer);
         var forgetObject=Forget(objectDiscardId,peer);

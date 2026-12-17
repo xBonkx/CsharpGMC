@@ -107,6 +107,33 @@ public sealed class SqlServerTrashRestoreTests
     }
 
     [Fact]
+    public void PermanentDiscardProvesExactAuditAndPhysicalAbsenceOnlyAfterJournal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file));
+        var executor = Source("SqlWriteExecutor.cs");
+        var replay = executor.IndexOf("return (prior, prior.State == SqlWriteJournalState.Recorded);", StringComparison.Ordinal);
+        var apply = executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var journal = executor.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", StringComparison.Ordinal);
+        var proof = executor.IndexOf("if (adapter is SqlTrashForgetCommand trashForget)", StringComparison.Ordinal);
+        var finish = executor.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false);", StringComparison.Ordinal);
+        Assert.True(replay >= 0 && apply > replay && journal > apply && proof > journal && finish > proof);
+        Assert.Contains("trashForget.VerifyTerminalForget(conn, tx, default);", executor[proof..finish]);
+
+        var command = Source("SqlTrashForgetCommand.cs");
+        var write = command[command.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal)..];
+        Assert.Contains("SqlServerTrash.ForgetCore(conn, tx", write);
+        Assert.DoesNotContain("VerifyTerminalForget", write);
+        Assert.DoesNotContain("ReadReceiptValues", write);
+        Assert.Contains("VerifyTerminalForget(conn, tx, token);", command);
+        Assert.Contains("DATALENGTH(details)=DATALENGTH(@marker)", command);
+        Assert.Contains("CONVERT(varbinary(max),details)=CONVERT(varbinary(max),@marker)", command);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM dbo.trash WHERE id=@id)", command);
+    }
+
+    [Fact]
     public void StandaloneRestoreSharesTrashLockAndProtectsExactDestination()
     {
         const string nonce = "abcdef0123456789abcdef0123456789";

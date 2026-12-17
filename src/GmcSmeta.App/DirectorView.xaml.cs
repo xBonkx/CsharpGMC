@@ -317,7 +317,7 @@ public partial class DirectorView : UserControl
     // Regular spaces keep the same visual grouping and let the cell wrap.
     private static string DisplayText(string value) =>
         value.Replace('\u00A0', ' ').Replace('\u202F', ' ');
-    private sealed record DirectorSnapshot(List<DirectorPreviewRow> Rows,
+    private sealed record DirectorSnapshot(List<DirectorPreviewRow> Rows, IReadOnlyList<DirectorRow> NativeRows,
         decimal Total, decimal Closed, decimal Out, decimal Earned, string Revision, DateTime Day,
         SqlWriteFeedCursor? Cursor, IReadOnlySet<string>? EnabledKinds);
 
@@ -384,7 +384,7 @@ public partial class DirectorView : UserControl
             sumOut += d.OutCost;
             sumEarned += d.Earned;
         }
-        return new DirectorSnapshot(items, sumTotal, sumClosed, sumOut, sumEarned, snapshot.Revision, snapshot.Day, snapshot.Cursor, snapshot.EnabledKinds);
+        return new DirectorSnapshot(items, rows, sumTotal, sumClosed, sumOut, sumEarned, snapshot.Revision, snapshot.Day, snapshot.Cursor, snapshot.EnabledKinds);
     }
 
     private void Mode_Changed(object sender, SelectionChangedEventArgs e)
@@ -430,21 +430,32 @@ public partial class DirectorView : UserControl
             }
         }
         var rows = DirectorGrid.Items.OfType<DirectorPreviewRow>().ToArray();
+        var sort = DirectorGrid.Items.SortDescriptions.ToArray();
         var title = HeadingText.Text;
         using var cancellation = new CancellationTokenSource();
         _exportCancellation = cancellation;
         var token = cancellation.Token;
-        Task RequireFresh(CancellationToken ct) =>
-            SqlServerDirector.RequireOwnedExportCurrentAsync(_connectionString, OwnedNonce!,
-                basis!.Cursor, basis.EnabledKinds, basis.Day, ct);
+        SqlWriteFeedCursor? validatedCursor = null;
+        async Task RequireFresh(CancellationToken ct) =>
+            validatedCursor = await SqlServerDirector.RequireOwnedExportCurrentAsync(_connectionString, OwnedNonce!,
+                mode, basis?.Cursor, basis?.EnabledKinds, basis!.NativeRows, basis.Day, ct);
+        bool CursorCurrent()
+        {
+            if (_currentOwnerCursor?.Invoke() is not { IsPartial: false } live) return false;
+            if (validatedCursor is not null) return validatedCursor.IsCompletedContinuationOf(live);
+            // The same-generation shell may advance while the file is staged.
+            // Only the final proved cursor can authorize publication.
+            return displayed?.IsCompletedContinuationOf(live) == true || live.IsCompletedContinuationOf(displayed);
+        }
         bool CurrentExport() => !token.IsCancellationRequested && IsLoaded && IsVisible &&
             _snapshotReady && generation == _loadGeneration &&
             ReferenceEquals(source, DirectorGrid.ItemsSource) &&
+            DirectorGrid.Items.SortDescriptions.SequenceEqual(sort) &&
             displayed is { IsPartial: false } && ReferenceEquals(displayed, _ownedCursor) &&
             ReferenceEquals(basis, _snapshots.GetValueOrDefault(mode)) &&
             basis?.Day == DateTime.Today &&
             mode == ((ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "contracts") &&
-            OwnsCurrentProjection(displayed);
+            CursorCurrent();
         try
         {
             ExportButton.IsEnabled = false;

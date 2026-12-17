@@ -40,6 +40,42 @@ public sealed class SqlScopedFormulaPostJournalTests
     }
 
     [Theory]
+    [InlineData(true, "9", true, false)]
+    [InlineData(true, "1*6", true, true)]
+    [InlineData(false, "9", false, false)]
+    [InlineData(false, "1*6", false, true)]
+    public void DirectEstimateComponentQuantityUsesExistingJournalThroughOwnHistory(
+        bool fromEstimateEditor, string text, bool journalProof, bool unchanged)
+    {
+        var owner = Guid.NewGuid();
+        var original = Original("\"=1*6\"", component: true);
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(Guid.NewGuid().ToString("N"),
+            original, Guid.NewGuid(), owner, text, requireInEstimate: true,
+            formulaCreationFromEstimateEditor: fromEstimateEditor);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(change =>
+                new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
+        Assert.Equal(journalProof, command.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Equal(unchanged, command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)));
+        if (journalProof)
+            Assert.Throws<InvalidOperationException>(() => command.Apply(null!, null!, command.Intent));
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), Confirm(command), Guid.NewGuid()));
+        if (unchanged)
+        {
+            Assert.Throws<InvalidOperationException>(() => command.CreateInverse(owner, Confirm(command), Guid.NewGuid()));
+            return;
+        }
+
+        var undo = command.CreateInverse(owner, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(journalProof, undo.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Equal(journalProof, redo.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Equal(original.FormulaEvidence, undo.Intent.Changes.Single(c => c.Target.Field == "formula_qty").Desired);
+        Assert.Equal(original.Value, undo.Intent.Changes.Single(c => c.Target.Field == "qty").Desired);
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
+    [Theory]
     [InlineData(0d, "", false, true)]
     [InlineData(3.0000000000000004d, " ", false, true)]
     [InlineData(null, "2", false, false)]

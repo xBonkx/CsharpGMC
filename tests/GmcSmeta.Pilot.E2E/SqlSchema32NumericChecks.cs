@@ -221,6 +221,71 @@ internal static class SqlSchema32NumericChecks
         Check(!redoLogicalAck.AlreadyRecorded,"Formula fault left a durable Redo receipt.");
         Value(logicalId,SqlPositionNumericField.Quantity,6d,"2*3");
         Pass("s1_schema32_direct_formula_create_undo_redo_verify_after_journal");
+
+        // Reuse a seeded nonsummary component; do not modify fixture schema.
+        var componentTarget = SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var select=new SqlCommand("""
+                SELECT sy.contract_id,p.id,p.parent_id,parent.qty
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.positions parent ON parent.id=p.parent_id
+                WHERE p.name=N'Position child A';
+                """,conn,tx);
+            using var r=SqlReadCancellation.ExecuteReader(select,ct);
+            Check(r.Read(),"Missing ordinary quantity component.");
+            var saved=(Contract:SqlInteger.ReadInt64(r,0), Position:SqlInteger.ReadInt64(r,1),
+                Parent:SqlInteger.ReadInt64(r,2), Quantity:r.GetDouble(3));
+            Check(!r.Read(),"Ambiguous ordinary quantity component.");
+            return saved;
+        },default).GetAwaiter().GetResult();
+        SqlScopedNumericCell EstimateComponentQty() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+            {
+                var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct);
+                var originals=SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn,tx,
+                    [(componentTarget.Contract,componentTarget.Position)],ct,new SqlFeedProjectionBudget(),includeQuantity:true);
+                var qty=originals.Single(o=>o.Field==SqlPositionNumericField.Quantity);
+                Check(qty.Identity.ComponentNumeric && qty.Identity.ParentId==componentTarget.Parent &&
+                    qty.ProtocolEpoch==cursor.ProtocolEpoch,"Estimate child quantity lost exact parent or epoch.");
+                return SqlScopedNumericCell.From(qty);
+            },default).GetAwaiter().GetResult();
+        SqlPurchasePriceKeyCommand EstimateChildEdit(SqlScopedNumericCell basis,string text,Guid actor) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,basis,Guid.NewGuid(),actor,text,
+                requireInEstimate:true,formulaCreationFromEstimateEditor:true);
+        var originalChildQty=EstimateComponentQty();
+        var childQtyEdit=EstimateChildEdit(originalChildQty,"2*11",session);
+        var staleChildQty=EstimateChildEdit(originalChildQty,"27",peer);
+        Check(childQtyEdit.RequiresOwnedFormulaCreationJournalProof,"Direct Estimate component quantity skipped journal proof.");
+        var childQtyAck=Applied(childQtyEdit);
+        var afterChildQty=EstimateComponentQty();
+        Check(afterChildQty.Value.Equals(SqlWriteValue.From(22d)) && afterChildQty.InputText=="=2*11",
+            "Estimate child quantity or formula was not published.");
+        Check(Execute(staleChildQty).State==SqlWriteExecutionState.Rejected &&
+            EstimateComponentQty().FormulaEvidence.Equals(afterChildQty.FormulaEvidence),
+            "Stale quantity interfered with a peer's confirmed formula.");
+        var noOpChildQty=EstimateChildEdit(afterChildQty,afterChildQty.InputText,session);
+        var noOpChildAck=Applied(noOpChildQty);
+        Check(noOpChildQty.RequiresOwnedFormulaCreationJournalProof &&
+            noOpChildAck.Receipt!.Changes.All(c=>c.Before.Equals(c.After)),"Child quantity no-op changed values or skipped terminal proof.");
+        Refuse<InvalidOperationException>(()=>noOpChildQty.CreateInverse(session,noOpChildAck,Guid.NewGuid()));
+        var childQtyUndo=childQtyEdit.CreateInverse(session,childQtyAck,Guid.NewGuid());
+        var childQtyUndoAck=Applied(childQtyUndo);
+        var undoneChildQty=EstimateComponentQty();
+        Check(undoneChildQty.Value.Equals(originalChildQty.Value) &&
+            undoneChildQty.FormulaEvidence.Equals(originalChildQty.FormulaEvidence),"Child Undo lost native original.");
+        var childQtyRedo=childQtyUndo.CreateInverse(session,childQtyUndoAck,Guid.NewGuid());
+        var childQtyRedoAck=Applied(childQtyRedo);
+        Check(EstimateComponentQty().FormulaEvidence.Equals(afterChildQty.FormulaEvidence),"Child Redo lost exact formula.");
+        Applied(childQtyRedo.CreateInverse(session,childQtyRedoAck,Guid.NewGuid()));
+        var childParentAfter=SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            using var get=new SqlCommand("SELECT qty FROM dbo.positions WHERE id=@parent",conn,tx);
+            get.Parameters.Add("@parent",SqlDbType.BigInt).Value=componentTarget.Parent;
+            return SqlReadCancellation.Scalar(get,ct);
+        },default).GetAwaiter().GetResult();
+        Check(Equals(childParentAfter,componentTarget.Quantity) &&
+            EstimateComponentQty().Value.Equals(originalChildQty.Value),"Child Qty changed its parent or left fixture drift.");
+        Pass("s1_schema32_team_estimate_child_qty_undo_redo_noop_and_stale_refusal");
         var next=redoLogical.AdvanceOwnedLogical(session,redoLogicalAck);
         Check(Equals(next.Value.Value,6d) && next.InputText=="2*3","Logical ACK did not preserve formula.");
         Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));

@@ -298,6 +298,22 @@ public sealed class MaterialsSnapshotProjectionSourceTests
 
 
     [Fact]
+    public void EstimateDirectComponentQuantityUsesNativeSiblingProjectionNotMaterialsNotesOrPaste()
+    {
+        var app=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
+        var read=Read("Db/SqlPlainPositionRead.cs","GmcSmeta.Core");
+        var original=Read("Db/SqlPurchasePriceOriginal.cs","GmcSmeta.Core");
+        Assert.Contains("includeQuantity: wantQuantity", app);
+        Assert.Contains("""numbers.TryAdd((area.PositionId, "qty"), SqlScopedNumericCell.From(area))""", app);
+        Assert.Contains("""(row.IsSub && field is not ("note" or "area_manual" or "basis" or "qty"))""", app);
+        Assert.Contains("""!(row.IsSub && field == "qty")""", app);
+        Assert.Contains("includeComponentQuantity: includeQuantity", original);
+        Assert.Contains("new SqlPurchasePriceOriginal(identity,", original);
+        Assert.Contains("SqlPositionNumericField.Quantity", original);
+        Assert.Contains("""includeComponentQuantity ? ",p.qty,p.formulas" : "" """.TrimEnd(), read);
+    }
+
+    [Fact]
     public void OrdinaryComponentManualAreaUsesSameOwnedOriginalAndNativeReceipt()
     {
         var app=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
@@ -315,7 +331,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
             app.IndexOf("// The combined plain projection already carries root colors.", StringComparison.Ordinal));
         var edit=app[app.IndexOf("private bool CanEditScopedCell",StringComparison.Ordinal)..
             app.IndexOf("private bool CanPasteScopedNumber",StringComparison.Ordinal)];
-        Assert.Contains("(row.IsSub && field is not (\"note\" or \"area_manual\" or \"basis\"))",edit);
+        Assert.Contains("(row.IsSub && field is not (\"note\" or \"area_manual\" or \"basis\" or \"qty\"))",edit);
         Assert.Contains("(row.IsAreaSummary && field is not (\"note\" or \"basis\")) || row.OutOfKp",edit);
         Assert.Contains("originals.Numbers.ContainsKey((row.Id, field))",edit);
         Assert.Contains("tx.IsolationLevel != IsolationLevel.Snapshot",read);

@@ -477,12 +477,18 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     private void RequireSummarySingleton(SqlConnection connection, SqlTransaction transaction, CancellationToken token)
     {
         if (!summarySingleton) return;
+        RequireSummarySingleton(connection, transaction, originals[0].PositionId, token);
+    }
+
+    internal static void RequireSummarySingleton(SqlConnection connection, SqlTransaction transaction,
+        long positionId, CancellationToken token)
+    {
         // The supplier route already holds exclusive contract Membership for
         // writes. Prove the same leaf again after audit/DML and on owner ACK;
         // a child exists even if it supplies no financial amount.
         using var command = new SqlCommand(
             "SELECT TOP (1) 1 FROM dbo.positions WHERE parent_id=@position", connection, transaction);
-        command.Parameters.Add("@position", SqlDbType.BigInt).Value = originals[0].PositionId;
+        command.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
         using var cancellation = SqlReadCancellation.Register(command, token);
         using var reader = SqlReadCancellation.ExecuteReader(command, token);
         if (reader.Read())

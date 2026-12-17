@@ -119,6 +119,54 @@ public sealed class SqlContractHeaderCommandTests
     }
 
     [Theory]
+    [InlineData(null, "КП-002")]
+    [InlineData("", "КП-002")]
+    [InlineData("  КП-001  ", "")]
+    [InlineData("КП-001", "КП-002")]
+    public void Standalone_number_undo_redo_keep_exact_native_value_and_owner(string? beforeNumber, string next)
+    {
+        var before = Original(" КП ");
+        before = before with { NumberEligible = true,
+            Identity = before.Identity with { Number = beforeNumber ?? "", NativeNumber = beforeNumber } };
+        var request = new ContractProperties(Name: "КП", Number: next);
+        var command = Create(before, request)!;
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("number", change.Target.Field);
+        Assert.Equal(SqlWriteValue.From(beforeNumber), change.Expected);
+        Assert.Equal(SqlWriteValue.From(next), change.Desired);
+        foreach (var role in new[] { SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
+            Assert.Contains(command.PrepareScope(command.Intent).Requests,
+                s => s == new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, before.Id, role), SqlWriteLockMode.Exclusive));
+        var after = before with { Identity = before.Identity with { Number = next, NativeNumber = next } };
+        static SqlWriteReceipt Receipt(Command c) => new(c.Intent,
+            c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)));
+        var receipt = Receipt(command);
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { NativeNumber = next + " " } }, receipt));
+        var undo = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        var undone = Receipt(undo);
+        Assert.True(undo.MatchesReadback(before, undone));
+        var redo = undo.CreateInverse(undo.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, undone), Guid.NewGuid());
+        Assert.True(redo.MatchesReadback(after, Receipt(redo)));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before with { NumberEligible = false }, request));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, request with { Name = "чужое поле" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, request with { Date = "05.01.2027" }));
+    }
+
+    [Fact]
+    public void Standalone_number_untouched_spacing_is_not_written()
+    {
+        var before = Original() with { NumberEligible = true };
+        before = before with { Identity = before.Identity with { Number = "  КП-1  ", NativeNumber = "  КП-1  " } };
+        Assert.Null(Create(before, new(Name: "КП", Number: "КП-1")));
+        Assert.Throws<ArgumentException>(() => Create(before, new(Name: "КП", Number: new string('Я', 65))));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before with
+            { Identity = before.Identity with { DocumentKind = "dop" } }, new(Kind: "dop", Name: "КП", Number: "КП-2")));
+    }
+
+    [Theory]
     [InlineData(null, "29.02.2028")]
     [InlineData("", "29.02.2028")]
     [InlineData(" 27.02.2028 ", "")]
@@ -285,10 +333,12 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("changedCompany || changedVat ? dialog.VatBox.Text : null", source);
         Assert.Contains("if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;", source);
         Assert.DoesNotContain("dialog.CompanyCombo.IsEnabled = ", source);
-        Assert.Contains("dialog.NumberBox.IsReadOnly = true;", source);
+        Assert.Contains("includeNumberAdmission: true", source);
+        Assert.Contains("dialog.NumberBox.IsReadOnly = !basis.NumberEligible;", source);
+        Assert.Contains("basis.NumberEligible && StringComparer.Ordinal.Equals(draft.BasisNumber, basis.Identity.NativeNumber)", source);
         Assert.Contains("if (historicalDs)\n            {", source.ReplaceLineEndings("\n"));
         Assert.Contains("dialog.NameBox.IsReadOnly = dialog.NoteBox.IsReadOnly = dialog.DateBox.IsReadOnly = true;", source);
-        Assert.Contains("new(Kind: info.Kind, Number: info.Number, Date: value.Date,", source);
+        Assert.Contains("new(Kind: info.Kind, Number: changedNumber ? value.Number : info.Number, Date: value.Date,", source);
         Assert.Contains("StringComparer.Ordinal.Equals(draft.BasisDate, basis.Identity.NativeDate)", source);
         Assert.Contains("dialog.VatBox.IsReadOnly = !historicalDs && !sameCompany;", source);
         Assert.Contains("if (sameCompany) dialog.VatBox.Text = initialVatText;", source);
@@ -389,7 +439,11 @@ public sealed class SqlContractHeaderCommandTests
         Assert.True(audit >= 0 && audit < journal && journal < proof && proof < publish);
         Assert.DoesNotContain("Read(conn, tx,", source[audit..journal]);
         Assert.Contains("!after.Identity.SameNative(desired) || after.Controls != before.Controls", source[proof..publish]);
-        Assert.Contains("!SameUnchangedDisplay(before.Row.Display with { Date = desired.Date, CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display)", source[proof..publish]);
+        Assert.Contains("!SameUnchangedDisplay(before.Row.Display with { Number = desired.Number, Date = desired.Date,", source[proof..publish]);
+        Assert.Contains("CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display)", source[proof..publish]);
+        Assert.Contains("!NumberHasNoIncoming(conn, tx, original.Id, write: true, default)", source[proof..publish]);
+        Assert.Contains("!NumberHasNoIncoming(conn, tx, original.Id, write: true, default)", source[..proof]);
+
         Assert.Contains("ReadField(before, field)", source[proof..publish]);
         Assert.Contains("RequireSelectedCompany(conn, tx, desired);", source[proof..publish]);
         Assert.Contains("SELECT name,vat_rate FROM dbo.companies WITH (HOLDLOCK) WHERE id=@company", source);

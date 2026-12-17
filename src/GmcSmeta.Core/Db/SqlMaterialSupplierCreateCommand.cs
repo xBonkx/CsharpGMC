@@ -16,7 +16,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     private readonly SqlServerSuppliers.Identity? selected;
     private readonly string? requestedName;
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
-    private readonly bool delete;
+    private readonly bool delete, summarySingleton;
     private readonly SqlProcurementFieldOriginal[] rows;
     private readonly SqlMaterialSupplierAbsence[] createTargets;
     private SqlProcurementFieldOriginal? reassignment => rows.FirstOrDefault();
@@ -92,9 +92,17 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             row.Value.Value is long id && id > 0 && !string.IsNullOrEmpty(row.SupplierName));
 
     internal static SqlMaterialSupplierCreateCommand ReassignByName(string nonce, SqlProcurementFieldOriginal[] selection,
-        string name, Guid operation, Guid session)
+        string name, Guid operation, Guid session) =>
+        ReassignByNameCore(nonce, selection, name, operation, session, summarySingleton: false);
+
+    internal static SqlMaterialSupplierCreateCommand ReassignSummaryByName(string nonce, SqlProcurementFieldOriginal original,
+        string name, Guid operation, Guid session) =>
+        ReassignByNameCore(nonce, [original], name, operation, session, summarySingleton: true);
+
+    private static SqlMaterialSupplierCreateCommand ReassignByNameCore(string nonce, SqlProcurementFieldOriginal[] selection,
+        string name, Guid operation, Guid session, bool summarySingleton)
     {
-        if (!CanReassign(selection))
+        if (!CanReassign(selection) || (summarySingleton && selection[0].Companion?.Value is not string))
             throw new SqlWriteDependencyException("Нет подтверждённой закупки для назначения поставщика.");
         var rows = selection.OrderBy(r => r.PositionId).ToArray();
         var row = rows[0];
@@ -104,7 +112,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             (string)identity.Unit.Value!, row.DocumentLocked, row.DocumentLockedBy, row.DocumentLockedAt)
             { OrdinaryRootForm = (string)identity.Form.Value! };
         RequireOriginal(nonce, owner);
-        return new(nonce, owner, null, RequireName(name), operation, session, null, false, rows);
+        return new(nonce, owner, null, RequireName(name), operation, session, null, false, rows, summarySingleton: summarySingleton);
     }
 
     private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original)
@@ -118,7 +126,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
 
     private SqlMaterialSupplierCreateCommand(string nonce, SqlMaterialSupplierAbsence original, SqlServerSuppliers.Identity? selected,
         string? requestedName, Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous, bool delete,
-        SqlProcurementFieldOriginal[]? targets = null, SqlMaterialSupplierAbsence[]? creation = null)
+        SqlProcurementFieldOriginal[]? targets = null, SqlMaterialSupplierAbsence[]? creation = null,
+        bool summarySingleton = false)
     {
         FixtureNonce = nonce;
         this.original = original;
@@ -126,6 +135,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         this.requestedName = requestedName;
         this.previous = previous;
         this.delete = delete;
+        this.summarySingleton = summarySingleton;
         rows = targets ?? [];
         createTargets = creation ?? [];
         SqlWriteTarget Position(string field) => new(SqlWriteEntity.Position, original.PositionId, field);
@@ -151,6 +161,11 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         {
             evidence.Add(new(new(SqlWriteEntity.Procurement, row.ProcurementId, "supplier_id"), row.Value));
             evidence.Add(new(Position("catalog_id"), row.Identity.CatalogId));
+            if (summarySingleton)
+            {
+                evidence.Add(new(Position("summary_supplier_leaf"), SqlWriteValue.From(true)));
+                evidence.Add(new(Position("summary_supplier_source"), row.Companion!));
+            }
             foreach (var directoryEntry in rows.Select(OldSupplier).OfType<SqlServerSuppliers.Identity>().Distinct())
                 evidence.Add(new(new(SqlWriteEntity.Supplier, directoryEntry.Id, "name"), SqlWriteValue.From(directoryEntry.Name)));
         }
@@ -191,7 +206,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     internal SqlMaterialSupplierCreateCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
     {
         SqlWriteReceipt.RequireConfirmed(session, Intent, result);
-        return new(FixtureNonce, original, selected, requestedName, operation, session, new(Intent), !delete, rows, createTargets);
+        return new(FixtureNonce, original, selected, requestedName, operation, session, new(Intent), !delete, rows, createTargets, summarySingleton);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -422,6 +437,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         var old = rows.Select(OldSupplier).ToArray();
         var native = ReadReassignmentNative(conn, tx);
         var from = delete ? AssignedToAll(prior!.Supplier) : old;
+        RequireSummaryLeaf(conn, tx, default);
         if (!MatchesReassignment(conn, tx, from))
             throw new SqlWriteDependencyException("Назначение или принадлежность закупки изменились.");
         var supplier = prior?.Supplier ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
@@ -439,9 +455,11 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
                 cmd.Parameters.Add($"@before{i}", SqlDbType.BigInt).Value = (object?)from[i]?.Id ?? DBNull.Value;
                 cmd.Parameters.Add($"@after{i}", SqlDbType.BigInt).Value = (object?)to[i]?.Id ?? DBNull.Value;
             }
-            cmd.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value = Environment.UserName;
+            cmd.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value = summarySingleton ? ChangeLog.CurrentUser : Environment.UserName;
             cmd.ExecuteNonQuery();
-            if (delete && old.Distinct().Count() > 1)
+            if (summarySingleton)
+                SqlServerCostSummary.LogSupplierAssignment(conn, tx, row.PositionId, delete ? old[0]?.Name ?? "" : requestedName!);
+            else if (delete && old.Distinct().Count() > 1)
                 SqlServerCostOperations.LogMaterialSupplierMixedUndo(conn, tx, row.ContractId, changed);
             else
                 SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, row.ContractId,
@@ -454,11 +472,18 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
             { GeneratedIdentity = EncodeProof(intent, proof) };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+        RequireSummaryLeaf(conn, tx, default);
         RequireDirectory(conn, tx, old, supplier);
         if (!native.SequenceEqual(ReadReassignmentNative(conn, tx)) ||
             !MatchesReassignment(conn, tx, to) || ReadProtectedProof(conn, tx, new(intent), default) != proof)
             throw new SqlWriteDependencyException("После журнала назначение поставщика изменилось.");
         return receipt;
+    }
+
+    private void RequireSummaryLeaf(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        if (summarySingleton)
+            SqlProcurementFieldCommand.RequireSummarySingleton(conn, tx, original.PositionId, token);
     }
 
     private SqlServerSuppliers.Identity?[] AssignedToAll(SqlServerSuppliers.Identity supplier) =>
@@ -541,7 +566,9 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             rows.Select(r => (r.ContractId, r.PositionId)).ToArray(),
             SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true);
         return current.Count == rows.Length && rows.Zip(current.OrderBy(r => r.PositionId), expected).All(pair =>
-            pair.First.SameOwnership(pair.Second) && pair.Second.Value.Equals(SqlWriteValue.From(pair.Third?.Id)) &&
+            pair.First.SameOwnership(pair.Second) &&
+            (!summarySingleton || Equals(pair.First.Companion, pair.Second.Companion)) &&
+            pair.Second.Value.Equals(SqlWriteValue.From(pair.Third?.Id)) &&
             string.Equals(pair.Second.SupplierName, pair.Third?.Name, StringComparison.Ordinal));
     }
 
@@ -559,6 +586,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         var proof = ReadProtectedProof(conn, tx, new(Intent), token);
         if (reassignment is { } row)
         {
+            RequireSummaryLeaf(conn, tx, token);
             var old = rows.Select(OldSupplier).ToArray();
             RequireDirectory(conn, tx, old, proof.Supplier);
             if (proof.Id != row.ProcurementId || !MatchesReassignment(conn, tx, delete ? old : AssignedToAll(proof.Supplier)))

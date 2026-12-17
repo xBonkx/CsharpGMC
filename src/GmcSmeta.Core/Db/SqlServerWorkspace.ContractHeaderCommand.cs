@@ -28,7 +28,7 @@ public static partial class SqlServerWorkspace
             string? KpPhase, string? SourceFile, string? SourceSheet, SqlWriteValue Order, SqlWriteValue CreatedAt,
             SqlWriteValue StageNo, string? LockedBy, SqlWriteValue LockedAt);
         internal sealed record Basis(Guid Epoch, long Id, Owner Identity, ContractPropertiesRow Row,
-            NativeControls? Controls = null, IReadOnlyList<NativeCompany>? Companies = null);
+            NativeControls? Controls = null, IReadOnlyList<NativeCompany>? Companies = null, bool NumberEligible = false);
         private readonly Basis original;
         private readonly NativeCompany? selectedCompany;
 
@@ -72,7 +72,7 @@ public static partial class SqlServerWorkspace
             // Do not normalize compound inputs into an apparently ordinary change.
             if (owner.DocumentKind is not ("kp" or "dop") || input.Kind != owner.DocumentKind ||
                 input.BaseContractId.HasValue || input.AgreementId.HasValue ||
-                !string.IsNullOrEmpty(input.AnnexNumber) || input.Number != owner.Number ||
+                !string.IsNullOrEmpty(input.AnnexNumber) ||
                 input.Form != (owner.Form ?? ""))
                 throw new SqlWriteDependencyException("Для этого режима доступны дата, название, организация, НДС и примечание КП.");
             var value = NormalizeContractProperties(basis.Id, input);
@@ -90,6 +90,15 @@ public static partial class SqlServerWorkspace
                 // Historical DS with no parent/legal identity: only company/VAT are owned.
                 if (changes.Count != 0 || !StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()))
                     throw new SqlWriteDependencyException("Для этого ДС доступны только организация и НДС.");
+            }
+            if (!StringComparer.Ordinal.Equals(value.Number, owner.Number.Trim()))
+            {
+                if (owner.DocumentKind != "kp" || !basis.NumberEligible || changes.Count != 0 ||
+                    !StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()) || value.CompanyId != owner.CompanyId ||
+                    value.VatRate.HasValue)
+                    throw new SqlWriteDependencyException("Номер сохраняется отдельно и только у КП без этапов, ДС и актов.");
+                Add("number", owner.NativeNumber, value.Number);
+                return new(nonce, basis, operation, session, changes, selected);
             }
             if (value.CompanyId != owner.CompanyId)
             {
@@ -132,10 +141,62 @@ public static partial class SqlServerWorkspace
                 .CreateInverse(operation, FixtureKind), selectedCompany);
 
         internal static Basis ReadInSnapshot(SqlConnection conn, SqlTransaction tx, long id, long objectId,
-            Guid epoch, CancellationToken token, bool includeCompanies = false)
+            Guid epoch, CancellationToken token, bool includeCompanies = false, bool includeNumberAdmission = false)
         {
             var basis = Read(conn, tx, id, objectId, epoch, false, token);
-            return includeCompanies ? basis with { Companies = ReadNativeCompanies(conn, tx, token) } : basis;
+            if (includeCompanies) basis = basis with { Companies = ReadNativeCompanies(conn, tx, token) };
+            return includeNumberAdmission && NumberOwnerEligible(basis) &&
+                NumberIndexesPresent(conn, tx, token) && NumberHasNoIncoming(conn, tx, id, write: false, token)
+                ? basis with { NumberEligible = true } : basis;
+        }
+
+        // Reuse the reviewed exact leading keys from the legal fixture. An
+        // absent or untrusted index leaves only the previous header fields
+        // enabled; no serializable scan across the contracts/acts tables.
+        private static bool NumberIndexesPresent(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+        {
+            using var cmd = new SqlCommand("""
+                SELECT CASE WHEN NOT EXISTS (
+                    SELECT 1 FROM (VALUES
+                        (N'contracts',N'IX_s1_subject_base',N'base_contract_id'),
+                        (N'contracts',N'IX_s1_subject_stage',N'stage_of'),
+                        (N'acts',N'IX_s1_subject_acts',N'contract_id')
+                    ) AS needed(tbl,idx,col)
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM sys.indexes i JOIN sys.index_columns k
+                           ON i.object_id=k.object_id AND i.index_id=k.index_id AND k.key_ordinal=1
+                        JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                        WHERE i.object_id=OBJECT_ID(N'dbo.'+needed.tbl,N'U') AND i.name=needed.idx
+                           AND i.type IN (1,2) AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0
+                           AND i.allow_row_locks=1 AND c.name=needed.col
+                           AND c.system_type_id=c.user_type_id AND c.system_type_id=TYPE_ID(N'bigint')
+                           AND c.is_computed=0)
+                ) THEN 1 ELSE 0 END;
+                """, conn, tx);
+            using var cancellation = SqlReadCancellation.Register(cmd, token);
+            return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
+        }
+
+        private static bool NumberOwnerEligible(Basis basis) =>
+            basis.Identity.DocumentKind == "kp" && basis.Controls is { StageNo.Value: null };
+
+        private static bool NumberHasNoIncoming(SqlConnection conn, SqlTransaction tx, long id, bool write,
+            CancellationToken token)
+        {
+            var hold = write ? ",HOLDLOCK" : "";
+            using var cmd = new SqlCommand($$"""
+                SELECT CASE WHEN
+                  NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
+                      WHERE base_contract_id=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_stage(stage_of)){{hold}})
+                      WHERE stage_of=@id)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.acts WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){{hold}})
+                      WHERE contract_id=@id)
+                  THEN 1 ELSE 0 END;
+                """, conn, tx);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+            using var cancellation = SqlReadCancellation.Register(cmd, token);
+            return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
         }
 
         private static Basis Read(SqlConnection conn, SqlTransaction tx, long id, long objectId,
@@ -195,10 +256,13 @@ public static partial class SqlServerWorkspace
         {
             RequireExact(intent);
             var scopes = new List<SqlWriteScopeRequest>();
+            var number = intent.Changes.Any(c => c.Target.Field == "number");
             foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
             {
                 scopes.Add(new(new(SqlWriteEntity.Object, original.Identity.ObjectId, role), SqlWriteLockMode.Shared));
-                scopes.Add(new(new(SqlWriteEntity.Contract, original.Id, role), SqlWriteLockMode.Shared));
+                scopes.Add(new(new(SqlWriteEntity.Contract, original.Id, role), number &&
+                    role is SqlWriteScopeRole.Identity or SqlWriteScopeRole.Membership
+                        ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared));
             }
             return new(scopes.Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
         }
@@ -215,6 +279,7 @@ public static partial class SqlServerWorkspace
 
         private static SqlWriteValue ReadField(Basis basis, string field) => field switch
         {
+            "number" => SqlWriteValue.From(basis.Identity.NativeNumber),
             "date" => SqlWriteValue.From(basis.Identity.NativeDate),
             "name" => SqlWriteValue.From(basis.Row.Name),
             "note" => SqlWriteValue.From(basis.Row.Note),
@@ -230,6 +295,7 @@ public static partial class SqlServerWorkspace
                 var value = (desired ? change.Desired : change.Expected).Value;
                 owner = change.Target.Field switch
                 {
+                    "number" => owner with { Number = (string?)value ?? "", NativeNumber = (string?)value },
                     "date" => owner with { Date = (string?)value ?? "", NativeDate = (string?)value },
                     "company_id" => owner with { CompanyId = (long?)value },
                     "vat_rate" => owner with { VatRate = (double)value! },
@@ -309,6 +375,10 @@ public static partial class SqlServerWorkspace
                 if (!current.Equals(change.Expected))
                     throw new SqlWriteConflictException(new(change.Target, change.Expected, current, change.Desired, Isolated: false));
             }
+            var number = intent.Changes.Any(c => c.Target.Field == "number");
+            if (number && (!NumberOwnerEligible(before) || !NumberIndexesPresent(conn, tx, default) ||
+                !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)))
+                throw new SqlWriteDependencyException("Не подтверждён самостоятельный номер КП без связанных этапов, ДС и актов.");
             var desired = ProjectOwner(before.Identity, desired: true);
             RequireSelectedCompany(conn, tx, desired);
             WriteContractHeaderFields(conn, tx, original.Id,
@@ -326,7 +396,9 @@ public static partial class SqlServerWorkspace
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
             RequireSelectedCompany(conn, tx, desired);
             if (!after.Identity.SameNative(desired) || after.Controls != before.Controls ||
-                !SameUnchangedDisplay(before.Row.Display with { Date = desired.Date, CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display) ||
+                (number && !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)) ||
+                !SameUnchangedDisplay(before.Row.Display with { Number = desired.Number, Date = desired.Date,
+                    CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display) ||
                 new[] { "name", "note" }.Any(field =>
                 !ReadField(after, field).Equals(intent.Changes.SingleOrDefault(c => c.Target.Field == field)?.Desired ??
                     ReadField(before, field))))

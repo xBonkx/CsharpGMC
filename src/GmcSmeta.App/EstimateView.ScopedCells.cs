@@ -568,20 +568,42 @@ public partial class EstimateView
                 var areas = new List<SqlPurchasePriceOriginal>();
                 try
                 {
-                    foreach (var chunk in areaIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                    var includeQuantity = (fields & SqlPositionFeedFields.Quantity) != 0;
+                    try { CaptureChildren(includeQuantity); }
+                    catch (SqlWriteDependencyException) when (includeQuantity)
                     {
-                        token.ThrowIfCancellationRequested();
-                        foreach (var area in SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,
-                            chunk.Select(id => ((long)contractId, id)).ToArray(), token, areaBudget))
+                        // A large formula map must not remove the earlier area-only capability.
+                        areas.Clear();
+                        areaBudget = budget.Fork();
+                        CaptureChildren(false);
+                    }
+
+                    void CaptureChildren(bool wantQuantity)
+                    {
+                        foreach (var chunk in areaIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                         {
-                            if (area.ProtocolEpoch != expectedEpoch)
-                                throw new SqlWriteDependencyException("Изменилось поколение исходной площади S-01.");
-                            areas.Add(area);
+                            token.ThrowIfCancellationRequested();
+                            foreach (var area in SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,
+                                chunk.Select(id => ((long)contractId, id)).ToArray(), token, areaBudget,
+                                includeQuantity: wantQuantity))
+                            {
+                                if (area.ProtocolEpoch != expectedEpoch)
+                                    throw new SqlWriteDependencyException("Изменилось поколение исходных данных комплектующих S-01.");
+                                areas.Add(area);
+                            }
                         }
                     }
-                    // Publish only the completely captured optional set.
+                    // Publish only the completely captured optional set. A malformed
+                    // quantity key is not enough to disable the same child's manual area.
                     foreach (var area in areas)
-                        numbers.Add((area.PositionId, "area_manual"), SqlScopedNumericCell.From(area));
+                    {
+                        if (area.Field == SqlPositionNumericField.Quantity)
+                        {
+                            try { numbers.TryAdd((area.PositionId, "qty"), SqlScopedNumericCell.From(area)); }
+                            catch (System.IO.InvalidDataException) { /* noncanonical child formula stays read-only */ }
+                        }
+                        else numbers.Add((area.PositionId, "area_manual"), SqlScopedNumericCell.From(area));
+                    }
                 }
                 catch (SqlWriteDependencyException) { /* component area remains read-only */ }
             }
@@ -624,7 +646,7 @@ public partial class EstimateView
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
-            field is null || row.IsSystem || (row.IsSub && field is not ("note" or "area_manual" or "basis")) ||
+            field is null || row.IsSystem || (row.IsSub && field is not ("note" or "area_manual" or "basis" or "qty")) ||
             (row.IsAreaSummary && field is not ("note" or "basis")) || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
@@ -644,7 +666,8 @@ public partial class EstimateView
     }
 
     private bool CanPasteScopedNumber(EditableEstimateRow row, string? field) =>
-        _scopedCellBurst is null && !row.IsGroup && field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
+        _scopedCellBurst is null && !row.IsGroup && !(row.IsSub && field == "qty") &&
+        field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
 
     private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
         string? groupKey = null, bool formulaCreationFromEstimateEditor = false)

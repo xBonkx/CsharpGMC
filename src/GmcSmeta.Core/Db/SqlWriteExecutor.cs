@@ -193,6 +193,8 @@ public static class SqlWriteExecutor
                 attachmentRegister.VerifyTerminalRegistration(conn, tx, receipt);
             if (adapter is SqlAttachmentMetadataCommand attachmentMetadata)
                 attachmentMetadata.RequireActiveOwnerAfterWrite(conn, tx);
+            if (adapter is SqlTrashForgetCommand trashForget)
+                trashForget.VerifyTerminalForget(conn, tx, default);
             if (adapter is SqlServerProcurement.OwnedExtraEdit edit)
                 edit.VerifyTerminalEdit(conn, tx);
             if (adapter is SqlProcurementFieldCommand procurement)

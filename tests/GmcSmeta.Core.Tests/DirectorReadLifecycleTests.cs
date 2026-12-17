@@ -19,6 +19,23 @@ public sealed class DirectorReadLifecycleTests
     }
 
     [Fact]
+    public void DirectorExportProvesActualModeDayProjectionAndVisibleSort()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "DirectorView.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "DirectorView.xaml.cs"));
+        var sql = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerDirector.cs"));
+        Assert.Contains("basis!.NativeRows, basis.Day, ct", app);
+        Assert.Contains("DirectorGrid.Items.SortDescriptions.SequenceEqual(sort)", app);
+        Assert.Contains("validatedCursor.IsCompletedContinuationOf(live)", app);
+        Assert.Contains("SqlKpExportProjection.VerifyAsync(connectionString, nonce, cursor, kinds,", sql);
+        Assert.Contains("ReadRows(conn, mode, day, ct, tx)", sql);
+        Assert.Contains("SameExportRows(mode, expected, fresh)", sql);
+    }
+
+    [Fact]
     public void CancelledReadDoesNotOpenSql()
     {
         using var cancellation = new CancellationTokenSource();
@@ -42,7 +59,8 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(_ownedCursor, RequireCurrentOwnerCursor())", code);
         Assert.Contains("!OwnsCurrentProjection(data.Cursor)", code);
         Assert.Contains("OwnsCurrentProjection(_ownedCursor)", code);
-        Assert.Contains("OwnsCurrentProjection(displayed)", code);
+        Assert.Contains("OwnsCurrentProjection(_ownedCursor)", code);
+        Assert.Contains("validatedCursor.IsCompletedContinuationOf(live)", code);
         Assert.Contains("_snapshots.GetValueOrDefault(mode)", code);
         Assert.Contains("_snapshots.Clear();", code);
         Assert.Contains("SqlServerDirector.ReadOwned(connectionString, nonce, mode, displayed, token,", code);
@@ -98,7 +116,7 @@ public sealed class DirectorReadLifecycleTests
         Assert.Contains("!ReferenceEquals(basis.Cursor, displayed)", export);
         Assert.Contains("basis.EnabledKinds is null", export);
         Assert.Contains("if (basis.Day != DateTime.Today)", export);
-        Assert.Contains("basis!.Cursor, basis.EnabledKinds, basis.Day, ct", export);
+        Assert.Contains("mode, basis?.Cursor, basis?.EnabledKinds, basis!.NativeRows, basis.Day, ct", export);
         Assert.Contains("ReferenceEquals(basis, _snapshots.GetValueOrDefault(mode))", export);
         Assert.Contains("basis?.Day == DateTime.Today", export);
         Assert.Contains("requireFresh: OwnedNonce is null ? null : RequireFresh", export);
@@ -166,13 +184,61 @@ public sealed class DirectorReadLifecycleTests
     public async Task OwnedExportRejectsMissingSnapshotBeforeConnecting()
     {
         await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
-            SqlServerDirector.RequireOwnedExportCurrentAsync("invalid", "invalid", null, null,
+            SqlServerDirector.RequireOwnedExportCurrentAsync("invalid", "invalid", "contracts", null, null, [],
                 DateTime.Today, CancellationToken.None));
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            SqlServerDirector.RequireOwnedExportCurrentAsync("invalid", "invalid", null, null,
+            SqlServerDirector.RequireOwnedExportCurrentAsync("invalid", "invalid", "contracts", null, null, [],
                 DateTime.Today, cancellation.Token));
+    }
+
+    [Fact]
+    public async Task DirectorExportRejectsPreviousDayAndWrongModeBeforeConnecting()
+    {
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 7, 2, 9);
+        IReadOnlySet<string> kinds = new HashSet<string>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SqlServerDirector.RequireOwnedExportCurrentAsync("invalid", "invalid", "contracts", cursor, kinds, [],
+                DateTime.Today.AddDays(-1), CancellationToken.None));
+        await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
+            SqlServerDirector.RequireOwnedExportCurrentAsync("invalid", "invalid", "contracts", cursor, kinds,
+                [DirectorProofRow(kp: true)], DateTime.Today, CancellationToken.None));
+    }
+
+    private static DirectorRow DirectorProofRow(bool kp) =>
+        new DirectorRow(4, "Стройка", kp, 120m, 60m, 50m, 90m, 40m,
+            80m, 40m, 50m, 88.8m, 2m, 15m, 10m, 5m, 43m, 2, 60m)
+        { LegalScope = kp ? null : new(2, 3, 0) };
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DirectorModeIgnoresUnrelatedCommitButRejectsNativeChangesAndStaleProof(bool kp)
+    {
+        var epoch = Guid.NewGuid();
+        var initial = new SqlWriteFeedCursor(epoch, 10, 2, 9);
+        var last = new SqlWriteFeedCursor(epoch, 11, 2, 9);
+        var changed = new SqlWriteNotification(Guid.NewGuid(), Guid.NewGuid(), epoch, "", 11,
+            [new(SqlWriteEntity.Contract, 77, "number")]);
+        var page = new SqlWriteFeedPage(last, [changed]);
+        IReadOnlySet<string> manifest = new HashSet<string>();
+        var row = DirectorProofRow(kp);
+        var mode = kp ? "kp" : "contracts";
+        Assert.Same(last, SqlKpExportProjection.Confirm(initial, manifest, page, 10, manifest, () =>
+            SqlServerDirector.SameExportRows(mode, [row], [DirectorProofRow(kp)])));
+        Assert.False(last.IsCompletedContinuationOf(new SqlWriteFeedCursor(epoch, 12, 2, 9)));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlKpExportProjection.Confirm(initial, manifest, page, 11, manifest,
+            () => throw new InvalidOperationException("Expired history must not reread.")));
+        var changedRows = new[]
+        {
+            row with { MarginPct = 50.01m }, row with { Coverage = null }, row with { Late = 3 },
+            row with { Progress = null }, row with { KpOnly = !kp }, row with { LegalScope = new(0, 0, 1) }
+        };
+        foreach (var fresh in changedRows)
+            Assert.Throws<SqlWriteDependencyException>(() => SqlKpExportProjection.Confirm(initial, manifest, page, 10, manifest,
+                () => SqlServerDirector.SameExportRows(mode, [row], [fresh])));
+        Assert.False(SqlServerDirector.SameExportRows(mode, [row], []));
     }
 
     [Fact]
@@ -204,8 +270,8 @@ public sealed class DirectorReadLifecycleTests
     [InlineData("Db/SqlServerDirector.cs", "SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,")]
     [InlineData("Db/SqlServerDirector.cs", "probeCursor: cachedDay == day ? cachedCursor : null")]
     [InlineData("Db/SqlServerDirector.cs", "checkpoint.Cursor.IsPartial ||")]
-    [InlineData("Db/SqlServerDirector.cs", "probeCursor: cursor, probeKinds: kinds")]
-    [InlineData("Db/SqlServerDirector.cs", "if (!checkpoint.Unchanged || checkpoint.HistoryLost || day != DateTime.Today)")]
+    [InlineData("Db/SqlServerDirector.cs", "SqlKpExportProjection.VerifyAsync(connectionString, nonce, cursor, kinds,")]
+    [InlineData("Db/SqlServerDirector.cs", "fresh => SameExportRows(mode, expected, fresh), token")]
     [InlineData("Db/SqlServerDirector.cs", "!checkpoint.Cursor.IsCompletedContinuationOf(displayed)")]
     [InlineData("Db/SqlServerDirector.cs", "(c.kind=N'kp' OR c.kind IS NULL) AND c.stage_of IS NULL")]
     [InlineData("Db/SqlServerDirector.cs", "c.kind IN (N'main',N'dop')")]

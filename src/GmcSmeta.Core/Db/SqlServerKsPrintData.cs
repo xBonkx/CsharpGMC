@@ -235,6 +235,46 @@ public static partial class SqlServerKsPrintData
             throw new SqlWriteDependencyException("Данные КС изменились. Обновите отчёт и повторите экспорт.");
     }
 
+    // Only the read-only KS-3 modal supplies this frozen launch target.
+    // Saved, selected/ad hoc, and opened-from-member reports retain their
+    // existing builders and legal/financial admission.
+    internal static Task<SqlWriteFeedCursor> ProveOwnedGroupExportAsync(string cs, string nonce,
+        long contractId, string groupKey, IReadOnlyList<long>? selected, long? memberId,
+        Package rendered, CancellationToken token)
+    {
+        if (rendered.Scope.SelectedDocumentId != contractId || selected is not null && memberId is not null)
+            throw new SqlWriteDependencyException("Изменился исходный документ отчёта КС.");
+        var member = memberId is long id ? rendered.Scope.Acts.SingleOrDefault(a => a.Id == id && a.ContractId == contractId)
+            ?? throw new SqlWriteDependencyException("Исходный акт отчёта КС недоступен.") : null;
+        return SqlKpExportProjection.VerifyAsync(cs, nonce, rendered.ReadCursor, rendered.ReadKinds,
+            (conn, tx, ct) =>
+            {
+                var scope = SqlServerKsContractScope.Read(conn, contractId, 32, ct, tx);
+                if (member is null)
+                    return ReadGroupCore(conn, contractId, scope, groupKey, ct, tx, selected);
+                var actual = scope.Acts.SingleOrDefault(a => a.Id == member.Id && a.ContractId == contractId);
+                if (actual is null || actual.Number != member.Number || actual.Date != member.Date ||
+                    !string.Equals(KsWorkspaceProjection.GroupKey(actual), groupKey, StringComparison.Ordinal))
+                    throw new SqlWriteDependencyException("Исходный акт изменился или перенесён. Откройте отчёт заново.");
+                return ReadForActCore(conn, contractId, actual.Id, scope, ct, forceGroup: true, transaction: tx);
+            }, fresh => SameGroupExport(rendered, fresh), token);
+    }
+
+    internal static bool SameGroupExport(Package rendered, Package fresh) =>
+        rendered.Scope.Revision == fresh.Scope.Revision && rendered.Scope.Storage == fresh.Scope.Storage &&
+        SqlServerKsContractScope.MatchesGroupWrite(rendered.Scope, fresh.Scope) &&
+        rendered.Report.Acts.SequenceEqual(fresh.Report.Acts) &&
+        rendered.Report.Previous.SequenceEqual(fresh.Report.Previous) &&
+        rendered.Report == fresh.Report with { Acts = rendered.Report.Acts, Previous = rendered.Report.Previous } &&
+        rendered.Requisites == fresh.Requisites &&
+        rendered.Lines.SequenceEqual(fresh.Lines) && rendered.Sections.SequenceEqual(fresh.Sections) &&
+        SamePrintMap(rendered.Contractors, fresh.Contractors) &&
+        SamePrintMap(rendered.LegalAgreements, fresh.LegalAgreements);
+
+    private static bool SamePrintMap<T>(IReadOnlyDictionary<long, T> rendered, IReadOnlyDictionary<long, T> fresh) =>
+        rendered.Count == fresh.Count && rendered.All(pair => fresh.TryGetValue(pair.Key, out var value) &&
+            EqualityComparer<T>.Default.Equals(pair.Value, value));
+
     private static IReadOnlyList<Package> ReadAllCore(SqlConnection conn,long contractId,
         SqlServerKsContractScope.Scope scope,CancellationToken token,SqlTransaction? transaction=null,
         SqlWriteFeedCursor? readCursor=null,IReadOnlySet<string>? readKinds=null)

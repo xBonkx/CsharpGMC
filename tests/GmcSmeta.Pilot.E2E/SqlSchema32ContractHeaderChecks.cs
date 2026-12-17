@@ -17,9 +17,10 @@ internal static class SqlSchema32ContractHeaderChecks
         selectObject.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
         var objectId = SqlInteger.RequireInt64(selectObject.ExecuteScalar());
         var revision = SqlServerDatabase.Revision(conn);
-        Command.Basis Capture() => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, tx, token) =>
+        Command.Basis Capture(bool number = false) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, tx, token) =>
             Command.ReadInSnapshot(c, tx, contract, objectId,
-                SqlFeedSnapshot.CaptureSchema32ReadCursor(c, tx, token).ProtocolEpoch, token), default).GetAwaiter().GetResult();
+                SqlFeedSnapshot.CaptureSchema32ReadCursor(c, tx, token).ProtocolEpoch, token,
+                includeNumberAdmission: number), default).GetAwaiter().GetResult();
 
         var original = Capture();
         Command Create(Guid session, string name, string note) => Command.Create(nonce, original,
@@ -45,6 +46,7 @@ internal static class SqlSchema32ContractHeaderChecks
         first = Create(owner, "S-01 R41.02 name", original.Row.Display.Note);
         var stale = Create(peer, "S-01 R41.02 stale", original.Row.Display.Note);
         var peerNote = Create(peer, original.Row.Display.Name, "S-01 R41.02 peer note");
+        var numberExercised = false;
         Enable(true);
         try
         {
@@ -116,9 +118,35 @@ internal static class SqlSchema32ContractHeaderChecks
             Check(restored.Row.Name == original.Row.Name && restored.Row.Note == original.Row.Note &&
                 restored.Identity == original.Identity && revision == SqlServerDatabase.Revision(conn),
                 "The native original or legacy revision changed.");
+            // Run only when the reviewed legal-fixture keys were already
+            // provisioned. Do not construct or enable schema as a side effect.
+            var numberBasis = Capture(number: true);
+            if (numberBasis.NumberEligible)
+            {
+                var old = numberBasis.Identity;
+                var next = old.Number == "QA R41-20 номер" ? "" : "QA R41-20 номер";
+                var write = Command.Create(nonce, numberBasis, new(Number: next, Date: old.Date,
+                    Name: numberBasis.Row.Display.Name, Note: numberBasis.Row.Display.Note,
+                    CompanyId: old.CompanyId, Form: old.Form ?? ""), Guid.NewGuid(), owner)!;
+                _ = Apply(write, owner, out var saved);
+                Check(Capture().Identity.NativeNumber == next &&
+                    SqlWriteReceipt.IsConfirmed(owner, write.Intent,
+                        SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, write.Intent)), "Number was not durably recorded.");
+                var undoNumber = write.CreateInverse(owner, saved, Guid.NewGuid());
+                _ = Apply(undoNumber, owner, out var undone);
+                Check(Capture().Identity.SameNative(old), "Undo of number lost native original.");
+                var redoNumber = undoNumber.CreateInverse(owner, undone, Guid.NewGuid());
+                _ = Apply(redoNumber, owner, out var redone);
+                Check(Capture().Identity.NativeNumber == next, "Redo of number did not restore requested value.");
+                _ = Apply(redoNumber.CreateInverse(owner, redone, Guid.NewGuid()), owner, out _);
+                Check(Capture().Identity.SameNative(old) && revision == SqlServerDatabase.Revision(conn),
+                    "Scoped number altered other ownership or legacy revision.");
+                numberExercised = true;
+            }
         }
         finally { Enable(false); }
-        return "s1_schema32_r41_contract_header_exact_peer_conflict_inverse_and_readback";
+        return "s1_schema32_r41_contract_header_exact_peer_conflict_inverse_and_readback" +
+            (numberExercised ? "_number_undo_redo" : "_number_guarded");
     }
 
     private static void Check(bool condition, string message)

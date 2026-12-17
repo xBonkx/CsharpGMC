@@ -34,6 +34,8 @@ public partial class EstimateView
             SummaryGrid.ItemsSource is IEnumerable<SummaryRow> visible && visible.Any(r => ReferenceEquals(r, row));
         if (!Current()) return;
 
+        var proposedName = input.Trim();
+        var creationAdmitted = _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
         _summarySupplierReadPending = true;
         try
         {
@@ -48,19 +50,40 @@ public partial class EstimateView
                     SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true).Single();
                 if (!frozen.Matches(original, edit.Cursor.ProtocolEpoch, edit.Contract, position))
                     throw new SqlWriteDependencyException("Исходный поставщик или строка закупки изменились. Обновите сводную.");
-                var directory = string.IsNullOrWhiteSpace(input) ? null :
+                var directory = proposedName.Length == 0 ? null :
                     SqlSupplierChoice.ReadDirectory(conn, tx, edit.Cursor.ProtocolEpoch, token);
-                if (!SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice))
+                var createByName = !SqlSupplierChoice.TryResolveDirectoryName(directory, proposedName, out var choice);
+                if (createByName && (!creationAdmitted || directory is null ||
+                    directory.Any(s => string.Equals(s.Name.Trim(), proposedName, StringComparison.OrdinalIgnoreCase))))
                     throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Проверьте справочник.");
-                return (Original: original, Choice: choice);
+                return (Original: original, Choice: choice, CreateByName: createByName);
             }, CancellationToken.None);
 
             if (!Current()) return;
-            if (Equals(result.Original.Value.Value, result.Choice?.Id)) return;
-            var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(edit.Nonce, [result.Original],
-                Guid.NewGuid(), session, result.Choice, Guid.NewGuid(), groups: [], summarySingleton: true);
-            await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), [position],
-                row.Name, "supplier", input);
+            if (!result.CreateByName && Equals(result.Original.Value.Value, result.Choice?.Id)) return;
+            var operation = Guid.NewGuid();
+            var prepared = result.CreateByName
+                ? PrepareNewSupplier()
+                : PrepareKnownSupplier();
+            await SubmitScopedCellAsync(prepared, [position], row.Name, "supplier", input,
+                ownerBeforeAdmission: () => session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
+                    ReferenceEquals(window, Window.GetWindow(this)) && ScopedSummaryInlineAdmissionCurrent(edit) &&
+                    ReferenceEquals(_scopedSummarySuppliers?.GetValueOrDefault(position), frozen) &&
+                    (!result.CreateByName || _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true));
+
+            SqlWritePreparedCommand PrepareNewSupplier()
+            {
+                var command = SqlMaterialSupplierCreateCommand.ReassignSummaryByName(edit.Nonce, result.Original,
+                    proposedName, operation, session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+
+            SqlWritePreparedCommand PrepareKnownSupplier()
+            {
+                var command = SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(edit.Nonce, [result.Original],
+                    operation, session, result.Choice, Guid.NewGuid(), groups: [], summarySingleton: true);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }
         }
         catch (Exception ex)
         {

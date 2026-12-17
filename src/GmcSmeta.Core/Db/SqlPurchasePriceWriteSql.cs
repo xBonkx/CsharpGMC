@@ -68,11 +68,15 @@ internal static class SqlPurchasePriceWriteSql
             !markup && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
+        var componentQuantityJournalProof = directFormulaJournalProof && componentNumeric &&
+            field == SqlPositionNumericField.Quantity &&
+            edits[0].Original.Identity is { Schema32Fixture: true, ParentId: not null, ComponentNumeric: true };
         if (directFormulaJournalProof && (!recordTerminalGroup || !logicalKey || !hasFormula ||
-            edits.Count != 1 || terminalGroup is not null || markup || componentNumeric || materialsSaleClear ||
+            edits.Count != 1 || terminalGroup is not null || markup || materialsSaleClear ||
             intent.AtomicGroupId is not null ||
-            edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))
-            throw new ArgumentException("Exact direct owned estimate formula required.");
+            !componentQuantityJournalProof &&
+            (componentNumeric || edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null })))
+            throw new ArgumentException("Exact direct owned estimate formula or component quantity required.");
         if (directAreaClearJournalProof && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.ManualArea ||
             edits.Count != 1 || terminalGroup is not null || markup || componentNumeric || materialsSaleClear ||
             intent.AtomicGroupId is not null ||
@@ -276,27 +280,28 @@ internal static class SqlPurchasePriceWriteSql
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
-        if (directAreaClearJournalProof || materialFact is not null)
+        if (directAreaClearJournalProof || materialFact is not null || componentQuantityJournalProof)
         {
             // Prove the exact OUTPUT preimage without an early persisted-row
             // read. The existing finalRead validates the postimage after Record.
             sql.Length = finalReadStart;
-            if (materialFact is not null) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
+            if (materialFact is not null || componentQuantityJournalProof) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
             else sql.AppendLine("SELECT id,bp FROM @actual;");
         }
         cmd.CommandText = bulk ? sql.ToString().Replace("@requested", SqlNumericBatchTransport.TableName) : sql.ToString();
         SqlWriteReceipt receipt;
         using (var reader = cmd.ExecuteReader())
         {
-            if (directAreaClearJournalProof || materialFact is not null)
+            if (directAreaClearJournalProof || materialFact is not null || componentQuantityJournalProof)
             {
                 var change = edits[0].Price;
-                var exactFormula = materialFact is not null;
+                var exactFormula = materialFact is not null || componentQuantityJournalProof;
                 var witness = new SqlNativeValueWitness(bufferedSqlText: exactFormula);
                 if (reader.FieldCount != (exactFormula ? 3 : 2) || !reader.Read() || reader.GetInt64(0) != change.Target.Id ||
                     !witness.Matches(reader, 1, change.Expected) ||
                     exactFormula && !witness.Matches(reader, 2, edits[0].Formulas.Expected) || reader.Read() || reader.NextResult())
-                    throw new InvalidDataException(exactFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");
+                    throw new InvalidDataException(componentQuantityJournalProof ? "Unexpected component quantity preimage." :
+                        exactFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");
                 receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
             }
             else

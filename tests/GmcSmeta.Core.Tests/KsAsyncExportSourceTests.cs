@@ -1,7 +1,74 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class KsAsyncExportSourceTests
 {
+    [Fact]
+    public void ReadOnlyGroupProofBindsFullRowsWitnessesLegalScopeDeductionsAndHistory()
+    {
+        var day = new DateTime(2026, 12, 17);
+        var original = GroupPackage(day);
+        var reloaded = GroupPackage(day);
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 10, 2, 9);
+        var next = new SqlWriteFeedCursor(epoch, 11, 2, 9);
+        IReadOnlySet<string> kinds = new HashSet<string>();
+        var news = new SqlWriteFeedPage(next, [new(Guid.NewGuid(), Guid.NewGuid(), epoch, "", 11,
+            [new(SqlWriteEntity.Contract, 77, "number")])]);
+        Assert.Same(next, SqlKpExportProjection.Confirm(cursor, kinds, news, 10, kinds,
+            () => SqlServerKsPrintData.SameGroupExport(original, reloaded)));
+        Assert.False(next.IsCompletedContinuationOf(new SqlWriteFeedCursor(epoch, 12, 2, 9)));
+
+        var changed = new[]
+        {
+            reloaded with { Lines = [reloaded.Lines[0] with { Witness = reloaded.Lines[0].Witness!.Value with { Formula = "2+0" } }] },
+            reloaded with { Lines = [reloaded.Lines[0] with { Witness = reloaded.Lines[0].Witness!.Value with { ActLineId = 99 } }] },
+            reloaded with { Sections = [new(5, 1, "Other")] },
+            reloaded with { Report = reloaded.Report with { Deductions = new(0m, 1m) } },
+            reloaded with { Report = reloaded.Report with { Previous = [new("Old", day.AddDays(-1), 2m, 0m, 2m)] } },
+            reloaded with { Requisites = reloaded.Requisites with { CustomerPosition = "Other" } },
+            reloaded with { LegalAgreements = new Dictionary<long, KsLegalRequisites.Agreement>
+                { [1] = reloaded.LegalAgreements[1] with { Number = "Other" } } },
+            reloaded with { Contractors = new Dictionary<long, SqlServerKsPrintData.Contractor>
+                { [1] = reloaded.Contractors[1] with { SignerPosition = "Other" } } },
+            reloaded with { Scope = reloaded.Scope with { OptionalDeductionsActIds = new HashSet<long>() } }
+        };
+        foreach (var fresh in changed)
+            Assert.Throws<SqlWriteDependencyException>(() => SqlKpExportProjection.Confirm(cursor, kinds, news, 10, kinds,
+                () => SqlServerKsPrintData.SameGroupExport(original, fresh)));
+    }
+
+    private static SqlServerKsPrintData.Package GroupPackage(DateTime day)
+    {
+        var act = new SqlServerActs.ActInfo(2, "A", day, day, day, true, 1, 4m, ContractId: 1, Ks3Net: 4m);
+        var scope = new SqlServerKsContractScope.Scope(1, "A",
+            [new(1, 12, "main", "A", "B", null, "r4", 20m, "Site")], [act])
+            { OptionalDeductionsActIds = new HashSet<long> { 2 }, LegalAgreementId = 3 };
+        var report = new KsGroupReport("A", "A", day, day, day, 4m, 0m, 4m, 4m, 4m, [act], [])
+            { Deductions = new(1m, 0m) };
+        var line = new SqlServerKsPrintData.Line(2, "S", "N", "m", "1", 2m, 2m, 0m, false)
+            { Witness = new(10, 4, BitConverter.DoubleToInt64Bits(2.0), BitConverter.DoubleToInt64Bits(2.0), null, "1+1") };
+        var contractor = new SqlServerKsPrintData.Contractor(1, "Date", "Company", "Legal", "Chief", "Name");
+        return new(scope, report, new(12, "Site", "Customer", "Site", "Org", "Chief", "Name",
+            "", "", "", "", "Work", "", "Part"), [line],
+            new Dictionary<long, SqlServerKsPrintData.Contractor> { [1] = contractor })
+        {
+            Sections = [new(5, 1, "S")],
+            LegalAgreements = new Dictionary<long, KsLegalRequisites.Agreement> { [1] = new(3, "A", "Date", contractor) }
+        };
+    }
+
+    [Fact]
+    public void ReadOnlyGroupExportProvesTheSameLaunchRouteAndFinalFloor()
+    {
+        var ui = AppResourceSource.ReadSource("KsGroupReportWindow.xaml.cs");
+        Assert.Contains("ProveOwnedGroupExportAsync(_connectionString,", ui);
+        Assert.Contains("_contractId, _groupKey, _selectedActIds, _memberActId, package, token", ui);
+        Assert.Contains("proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())", ui);
+    }
+
     [Fact]
     public void ExportsAwaitWorkerAndPublishOnlyAfterContextCheck()
     {
@@ -97,12 +164,12 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("new[] { printPackage }, () => IsCurrent() && IsLoaded && IsVisible", code);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination, render), token);", code);
         var check = code.IndexOf("if (!IsCurrent()) return;", code.IndexOf("ExportFilePublication.Stage(destination, render)", StringComparison.Ordinal), StringComparison.Ordinal);
-        var probe = code.IndexOf("await SqlServerKsPrintData.RequireOwnedExportUnchangedAsync", StringComparison.Ordinal);
-        var finalGuard = code.IndexOf("if (!IsCurrent()) return;", probe < 0 ? 0 : probe, StringComparison.Ordinal);
+        var probe = code.IndexOf("await SqlServerKsPrintData.ProveOwnedGroupExportAsync", StringComparison.Ordinal);
+        var finalGuard = code.IndexOf("if (!IsCurrent() || !proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())) return;", probe < 0 ? 0 : probe, StringComparison.Ordinal);
         var publish = code.IndexOf("prepared.Publish();", StringComparison.Ordinal);
         var cancellation = code.IndexOf("token.ThrowIfCancellationRequested();", StringComparison.Ordinal);
         Assert.True(check >= 0 && probe > check && finalGuard > probe && publish > finalGuard && cancellation > publish);
-        Assert.Contains("package.ReadCursor, package.ReadKinds, token", code);
+        Assert.Contains("_contractId, _groupKey, _selectedActIds, _memberActId, package, token", code);
         Assert.Contains("visit == _visibilityGeneration", code);
         Assert.Contains("IsVisibleChanged += (_,_) => ++_visibilityGeneration", code);
         Assert.Matches(@"if \(IsScopedReadOnly\)\s*prepared\.Publish\(\);\s*else\s*await Task\.Run", code[finalGuard..]);
