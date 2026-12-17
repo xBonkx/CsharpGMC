@@ -53,11 +53,19 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var directOwnedComponentQuantity = fixtureNonce is not null && field == SqlPositionNumericField.Quantity &&
             originals.Length == 1 && originals[0].Identity is { ParentId: not null, ComponentNumeric: true } &&
             intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear;
+        // The EstimateSame editor writes arithmetic for the entire displayed
+        // WorkPrice group; its receipt must prove every member and the group.
+        var ownedEstimateWorkGroup = fixtureNonce is not null && field == SqlPositionNumericField.WorkPrice &&
+            intent.AtomicGroupId is not null && displayGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
+            originals.Length >= 2 && originals.All(o => o.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) &&
+            !markup && !materialsSaleClear;
+        bool WritesFormula(int i) => Changes(i).Formula?.Desired.Value is string and not "null";
         RequiresOwnedFormulaCreationJournalProof = RequiresInEstimate &&
             (directOwnedRoot && SqlPositionNumericPolicy.HasFormula(field) &&
-                (formulaCreationHistory || formulaCreationFromEstimateEditor && Changes(0).Formula is { } formula &&
-                    formula.Desired.Value is string and not "null") ||
-             directOwnedComponentQuantity && (formulaCreationHistory || formulaCreationFromEstimateEditor));
+                (formulaCreationHistory || formulaCreationFromEstimateEditor && WritesFormula(0)) ||
+             directOwnedComponentQuantity && (formulaCreationHistory || formulaCreationFromEstimateEditor) ||
+             ownedEstimateWorkGroup && (formulaCreationHistory || formulaCreationFromEstimateEditor &&
+                Enumerable.Range(0, originals.Length).All(WritesFormula)));
         // Classify only direct commands by their value transition. The inverse
         // of a normal area entry can also look like a clear, but is not ours.
         RequiresOwnedAreaClearJournalProof = directOwnedRoot && field == SqlPositionNumericField.ManualArea &&
@@ -179,12 +187,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
         IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
         IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null,
-        bool requireInEstimate = false, bool clearMaterialsSalePrice = false)
+        bool requireInEstimate = false, bool clearMaterialsSalePrice = false, bool formulaCreationFromEstimateEditor = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         return BuildOwnedLogical(nonce, originals.Take(MaxOwnedPositions + 1).ToArray(),
             operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate,
-            clearMaterialsSalePrice: clearMaterialsSalePrice);
+            clearMaterialsSalePrice: clearMaterialsSalePrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
     }
 
     // The displayed owner already holds both native planning values from
@@ -765,8 +773,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         }
         if (firstConflict is not null)
             throw new SqlWriteConflictException(firstConflict with { Isolated = conflicts == 1 });
+        var estimateGroupFormula = RequiresOwnedFormulaCreationJournalProof && displayGroup?.Mode == SqlCostGroupMode.EstimateSame;
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
-            terminalGroup: markup || RequiresOwnedEstimatePriceLikeJournalProof ||
+            terminalGroup: markup || RequiresOwnedEstimatePriceLikeJournalProof || estimateGroupFormula ||
                 RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record,
             directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof,
             directAreaClearJournalProof: RequiresOwnedAreaClearJournalProof, materialsSaleClear: materialsSaleClear);

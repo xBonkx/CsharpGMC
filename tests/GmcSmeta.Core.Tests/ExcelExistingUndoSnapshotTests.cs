@@ -44,6 +44,32 @@ public sealed class ExcelExistingUndoSnapshotTests
     }
 
     [Fact]
+    public void ApplyAndUndoRequireExactOwnJournalRowsBeforeCommit()
+    {
+        const string relativePath="src/GmcSmeta.Core/Db/SqlServerExcelExistingUpdate";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relativePath+".cs"))) root=root.Parent;
+        Assert.NotNull(root);
+        var apply=File.ReadAllText(Path.Combine(root.FullName,relativePath+".cs"));
+        var undo=File.ReadAllText(Path.Combine(root.FullName,relativePath+".Undo.cs"));
+        Assert.Contains("OUTPUT 1,INSERTED.id,INSERTED.ts INTO #excel_audit",apply);
+        Assert.Contains("OUTPUT 2,INSERTED.id,INSERTED.ts INTO #excel_audit",apply);
+        Assert.Contains("OUTPUT 1,INSERTED.id,INSERTED.ts INTO #excel_audit",undo);
+        var helper=File.ReadAllText(Path.Combine(root.FullName,relativePath+".Journal.cs"));
+        Assert.Contains("l.id=own.id AND l.ts=own.ts",helper);
+        Assert.Contains("l.entity_id=@contract AND l.contract_id=@contract AND l.object_id=@obj",helper);
+        Assert.Contains("DATALENGTH(l.details)=DATALENGTH(wanted.details)",helper);
+        Assert.Contains("CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),wanted.details)",helper);
+        Assert.Contains("(1,N'excel_safe_update',@commitDetails),(2,N'excel_snapshot_v1',@details)",helper);
+        Assert.Contains("(1,N'excel_undo_v1',@details)",helper);
+        Assert.Contains("SqlDmlCount.Execute(evidence, terminalProof + ExcelAuditProofSql(undo: false))",apply);
+        var bump=undo.IndexOf("BumpRevision(conn, tx)",StringComparison.Ordinal);
+        var proof=undo.IndexOf("ExcelAuditProofSql(undo: true)",StringComparison.Ordinal);
+        var commit=undo.IndexOf("try { tx.Commit(); }",StringComparison.Ordinal);
+        Assert.True(bump>=0 && proof>bump && commit>proof);
+    }
+
+    [Fact]
     public void SnapshotRoundTripRetainsPriceFormulaSourceAndRevision()
     {
         var original = Snapshot();

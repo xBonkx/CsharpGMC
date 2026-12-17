@@ -28,9 +28,11 @@ public partial class HistoryWindow : Window
     private bool _contextRevoked;
     private long _filterGeneration;
     private Func<bool>? _initialPublicationCurrent;
-    // Retained complete observation, even if a refresh clears the projection.
-    private SqlWriteFeedCursor? _globalHistoryCursor;
-    private readonly Func<Task>? _refreshOwnedGlobalHistory;
+    // Last complete cursor actually published, even if a refresh clears the projection.
+    private SqlWriteFeedCursor? _acceptedHistoryCursor;
+    private readonly Func<Task>? _refreshOwnedHistory;
+    private readonly bool _globalHistory;
+    private bool _historyNeedsRefresh;
     private CancellationTokenSource? _loadCancellation;
     private readonly Func<bool>? _scopedContextCurrent;
     private readonly Func<SqlWriteFeedCursor?>? _scopedCursor;
@@ -48,6 +50,7 @@ public partial class HistoryWindow : Window
             ArgumentNullException.ThrowIfNull(scopedCursor);
             if (displayed is not { IsPartial: false }) throw new ArgumentException("Exact history cursor required.", nameof(displayed));
         }
+        _globalHistory = !contractId.HasValue;
         _scopedContextCurrent = scopedContextCurrent;
         _scopedCursor = scopedCursor;
         _searchTimer = GridSearchDebounce.Create(ApplyFilter, () => _historyLoaded && IsLoaded);
@@ -57,13 +60,13 @@ public partial class HistoryWindow : Window
         SubtitleText.Text = "Загрузка истории…";
         Loaded += async (_, _) => await LoadHistoryAsync(connectionString, contractId,
             expectedObjectId, nonce, displayed);
-        _refreshOwnedGlobalHistory = nonce is not null && contractId is null
+        _refreshOwnedHistory = nonce is not null
             ? () => LoadHistoryAsync(connectionString, contractId, expectedObjectId, nonce, displayed)
             : null;
         Activated += async (_, _) =>
         {
-            if (_historyLoaded && !CheckHistoryContext() && !_contextRevoked &&
-                _refreshOwnedGlobalHistory is { } refresh)
+            if (_historyLoaded) CheckHistoryContext();
+            if (_historyNeedsRefresh && !_contextRevoked && _refreshOwnedHistory is { } refresh)
                 await refresh();
         };
         Closed += (_, _) => { _closed = true; _loadCancellation?.Cancel(); _searchTimer.Stop(); };
@@ -72,7 +75,7 @@ public partial class HistoryWindow : Window
     private async Task LoadHistoryAsync(string connectionString, long? contractId,
         long? expectedObjectId, string? nonce, SqlWriteFeedCursor? displayed)
     {
-        if (_loadCancellation is not null || (_historyLoaded && _refreshOwnedGlobalHistory is null) ||
+        if (_loadCancellation is not null || (_historyLoaded && _refreshOwnedHistory is null) ||
             !CheckHistoryOwner()) return;
         if (nonce is not null)
         {
@@ -82,22 +85,23 @@ public partial class HistoryWindow : Window
                 RevokeHistoryContext();
                 return;
             }
-            if (_globalHistoryCursor is { } accepted && !accepted.IsCompletedContinuationOf(live) &&
+            if (_acceptedHistoryCursor is { } accepted && !accepted.IsCompletedContinuationOf(live) &&
                 !live.IsCompletedContinuationOf(accepted))
             {
                 RevokeHistoryContext();
                 return;
             }
-            displayed = SqlFeedSnapshot.RequireRecoveryBasis(live, _globalHistoryCursor);
+            displayed = SqlFeedSnapshot.RequireRecoveryBasis(live, _acceptedHistoryCursor);
         }
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
+        _historyNeedsRefresh = false;
         var token = cancellation.Token;
         bool RequestCurrent() => !_closed && IsLoaded && !token.IsCancellationRequested &&
             ReferenceEquals(_loadCancellation, cancellation);
         try
         {
-            if (_refreshOwnedGlobalHistory is not null)
+            if (_refreshOwnedHistory is not null)
             {
                 ClearHistoryRows();
                 if (!RequestCurrent() || !CheckHistoryOwner()) return;
@@ -136,8 +140,7 @@ public partial class HistoryWindow : Window
                 if (snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true) return RevokeHistoryContext();
                 var liveFloor = _scopedCursor?.Invoke();
                 if (!snapshot.Cursor.IsCompletedContinuationOf(liveFloor))
-                    return _refreshOwnedGlobalHistory is null ? RevokeHistoryContext() :
-                        RejectStaleGlobalHistory(snapshot.Cursor, liveFloor);
+                    return RejectStaleHistory(snapshot.Cursor, liveFloor);
                 return true;
             }
             if (!PublicationCurrent()) return;
@@ -152,24 +155,37 @@ public partial class HistoryWindow : Window
                 SubtitleText.Text = "Документ не найден.";
                 if (!PublicationCurrent()) return;
                 EmptyText.Text = "Документ не найден или уже удалён.";
-                if (PublicationCurrent()) EmptyText.Visibility = Visibility.Visible;
+                if (PublicationCurrent())
+                {
+                    if (nonce is not null)
+                    {
+                        // This exact Snapshot did not find the requested document under
+                        // its pinned object. Reopening must capture a new owner.
+                        _contextRevoked = true;
+                        _acceptedHistoryCursor = null;
+                    }
+                    EmptyText.Visibility = Visibility.Visible;
+                }
                 return;
             }
             if (scope is not null) Title = $"История: {scope.Title}";
             if (!PublicationCurrent()) return;
             TitleText.Text = Title;
             if (!PublicationCurrent()) return;
-            // The global log covers all documents. Keep the actual bound Snapshot
-            // floor after the initial bind, not just the shell cursor at dialog open.
-            _globalHistoryCursor = !contractId.HasValue ? snapshot.Cursor : null;
             _all = snapshot.Rows;
             _summaryText = scope is null
                 ? $"Все действия в базе — последние {SqlServerHistory.Limit}"
                 : $"{scope.ObjectName} · всё, что меняли в этом документе (и ведомости объекта), свежее сверху";
-            if (_refreshOwnedGlobalHistory is not null) _summaryText += " · F5 — обновить";
+            if (_refreshOwnedHistory is not null) _summaryText += " · F5 — обновить";
             _historyLoaded = true;
-            ApplyFilter();
-            PublicationCurrent();
+            if (nonce is null) { ApplyFilter(); return; }
+            if (TryApplyFilter() && PublicationCurrent())
+                _acceptedHistoryCursor = snapshot.Cursor;
+            else if (RequestCurrent() && CheckHistoryOwner() && ReferenceEquals(_all, snapshot.Rows))
+            {
+                ClearHistoryRows();
+                if (RequestCurrent() && CheckHistoryOwner()) _historyNeedsRefresh = true;
+            }
         }
         catch (Exception ex)
         {
@@ -177,7 +193,7 @@ public partial class HistoryWindow : Window
             if (!RequestCurrent() || !CheckHistoryOwner()) return;
             ClearHistoryRows();
             if (!RequestCurrent() || !CheckHistoryOwner()) return;
-            SubtitleText.Text = _refreshOwnedGlobalHistory is null
+            SubtitleText.Text = _refreshOwnedHistory is null
                 ? "Не удалось загрузить историю." : "Не удалось загрузить историю. F5 — повторить.";
             if (!RequestCurrent() || !CheckHistoryOwner()) return;
             EmptyText.Text = ex.Message;
@@ -199,18 +215,24 @@ public partial class HistoryWindow : Window
 
     private bool CheckHistoryContext()
     {
+        // While binding a candidate, the old retained cursor is not its proof.
+        if (_initialPublicationCurrent is { } candidate) return candidate();
         if (!CheckHistoryOwner()) return false;
-        if (_globalHistoryCursor is not { } accepted) return true;
+        if (_acceptedHistoryCursor is not { } accepted) return true;
         var live = _scopedCursor?.Invoke();
-        return accepted.IsCompletedContinuationOf(live) || RejectStaleGlobalHistory(accepted, live);
+        return accepted.IsCompletedContinuationOf(live) || RejectStaleHistory(accepted, live);
     }
 
-    private bool RejectStaleGlobalHistory(SqlWriteFeedCursor accepted, SqlWriteFeedCursor? live)
+    private bool RejectStaleHistory(SqlWriteFeedCursor accepted, SqlWriteFeedCursor? live)
     {
         if (live?.IsCompletedContinuationOf(accepted) != true) return RevokeHistoryContext();
+        var load = _loadCancellation;
         ClearHistoryRows();
-        if (CheckHistoryOwner()) EmptyText.Visibility = Visibility.Collapsed;
-        if (CheckHistoryOwner()) SubtitleText.Text = "Снимок журнала устарел. F5 — обновить.";
+        if (!ReferenceEquals(_loadCancellation, load) || !CheckHistoryOwner()) return false;
+        _historyNeedsRefresh = true;
+        EmptyText.Visibility = Visibility.Collapsed;
+        if (ReferenceEquals(_loadCancellation, load) && CheckHistoryOwner())
+            SubtitleText.Text = "Снимок журнала устарел. F5 — обновить.";
         return false;
     }
 
@@ -218,11 +240,12 @@ public partial class HistoryWindow : Window
     {
         if (_closed || _contextRevoked) return false;
         _contextRevoked = true;
-        _globalHistoryCursor = null;
+        _historyNeedsRefresh = false;
+        _acceptedHistoryCursor = null;
         ClearHistoryRows();
         if (_closed) return false;
         EmptyText.Visibility = Visibility.Collapsed;
-        if (!_closed) SubtitleText.Text = _refreshOwnedGlobalHistory is not null
+        if (!_closed) SubtitleText.Text = _globalHistory
             ? "Контекст журнала изменился. Откройте историю повторно."
             : "Контекст документа изменился. Откройте историю повторно.";
         return false;
@@ -247,35 +270,37 @@ public partial class HistoryWindow : Window
         GridSearchDebounce.ClearAndFocus(SearchBox);
     }
 
-    private void ApplyFilter()
+    private void ApplyFilter() => _ = TryApplyFilter();
+
+    private bool TryApplyFilter()
     {
         // Если договор не найден, не затираем сообщение о причине пустой истории.
-        if (!_historyLoaded || !CheckHistoryContext()) return;
+        if (!_historyLoaded || !CheckHistoryContext()) return false;
 
         var generation = ++_filterGeneration;
         var rows = _all;
-        var initial = _initialPublicationCurrent;
         bool Current() => generation == _filterGeneration && _historyLoaded &&
-            ReferenceEquals(rows, _all) && CheckHistoryContext() && (initial?.Invoke() ?? true);
+            ReferenceEquals(rows, _all) && CheckHistoryContext();
         _searchTimer.Stop();
         var words = HistoryPresentation.SearchWords(SearchBox.Text);
         IReadOnlyList<Row> shown = words.Length == 0 ? rows : rows
             .Where(row => HistoryPresentation.MatchesSearchWords(words, row.SearchLine))
             .ToList();
-        if (!Current()) return;
+        if (!Current()) return false;
         HistoryGrid.ItemsSource = shown;
-        if (!Current()) return;
+        if (!Current()) return false;
         SubtitleText.Text = $"{_summaryText}. Показано: {shown.Count} из {rows.Count}";
-        if (!Current()) return;
+        if (!Current()) return false;
         EmptyText.Text = rows.Count == 0
             ? "Пока изменений нет. Всё, что поменяют в документе, появится здесь."
             : "По запросу ничего не найдено.";
         if (Current()) EmptyText.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        return Current() && ReferenceEquals(HistoryGrid.ItemsSource, shown);
     }
 
     private async void HistoryWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None && _refreshOwnedGlobalHistory is { } refresh)
+        if (e.Key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None && _refreshOwnedHistory is { } refresh)
         {
             e.Handled = true;
             if (!e.IsRepeat) await refresh();

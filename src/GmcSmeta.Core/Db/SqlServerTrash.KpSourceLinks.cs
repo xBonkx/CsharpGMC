@@ -1,5 +1,7 @@
 using System.Data;
+using System.Text;
 using System.Text.Json;
+using System.Xml;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -56,6 +58,67 @@ public static partial class SqlServerTrash
             """, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = sourceId;
         cmd.ExecuteNonQuery();
+    }
+
+    internal sealed record ContractDeleteSourceLink(long Id, long ContractId, long ObjectId, string Kind);
+
+    private static ContractDeleteSourceLink[] CaptureContractDeleteSourceLinks(Dictionary<string, object?> dump) =>
+        dump.TryGetValue("kp_source_links", out var witnesses) && witnesses is List<Dictionary<string, object?>> rows
+            ? rows.Select(row => new ContractDeleteSourceLink(RequiredId(row, "id"),
+                RequiredId(row, "base_contract_id"), RequiredId(row, "object_id"), (string)row["kind"]!)).ToArray()
+            : [];
+
+    internal static string EncodeContractDeleteSourceLinks(long sourceId, long objectId, IReadOnlyList<ContractDeleteSourceLink> links)
+    {
+        if (sourceId <= 0 || objectId <= 0) throw new ArgumentOutOfRangeException(nameof(sourceId));
+        // At most the already captured/validated source links from the
+        // trash snapshot, not another document graph or a SQL read-to-end.
+        var payload = new StringBuilder();
+        using (var xml = XmlWriter.Create(payload, new XmlWriterSettings { OmitXmlDeclaration = true }))
+        {
+            xml.WriteStartElement("links");
+            long previous = 0;
+            foreach (var link in links)
+            {
+                if (link.Id <= previous || link.Id == sourceId || link.ContractId != sourceId ||
+                    link.ObjectId != objectId || link.Kind is not ("kp" or "main"))
+                    throw new InvalidDataException("Недопустимый состав производных документов КП.");
+                xml.WriteStartElement("link");
+                xml.WriteAttributeString("id", XmlConvert.ToString(link.Id));
+                xml.WriteAttributeString("object", XmlConvert.ToString(link.ObjectId));
+                xml.WriteAttributeString("kind", link.Kind);
+                xml.WriteEndElement();
+                previous = link.Id;
+            }
+            xml.WriteEndElement();
+        }
+        return payload.ToString();
+    }
+
+    internal static void DetachCapturedContractKpSourceLinks(SqlConnection conn, SqlTransaction tx,
+        long sourceId, long objectId, IReadOnlyList<ContractDeleteSourceLink> links)
+    {
+        if (links.Count == 0) return;
+        // Transfer the exact, already validated trash link set in the
+        // existing provider batch. Only a snapshot member can be detached.
+        using var cmd = new SqlCommand($"""
+            INSERT #contract_delete_keys (kind,id,link_object_id,link_kind)
+            SELECT 11,x.node.value('(@id)[1]','bigint'),x.node.value('(@object)[1]','bigint'),x.node.value('(@kind)[1]','nvarchar(16)')
+            FROM @links.nodes('/links/link') x(node);
+            IF @@ROWCOUNT<>@link_count THROW 51007,'Unexpected contract deletion link witness',1;
+            UPDATE linked SET base_contract_id=NULL
+            FROM dbo.contracts linked
+            JOIN #contract_delete_keys snapshot ON snapshot.kind=11 AND snapshot.id=linked.id
+                AND snapshot.link_object_id=linked.object_id AND DATALENGTH(linked.kind)=DATALENGTH(snapshot.link_kind)
+                AND CONVERT(varbinary(32),linked.kind)=CONVERT(varbinary(32),snapshot.link_kind)
+            JOIN dbo.contracts source ON source.id=linked.base_contract_id
+            WHERE source.id=@id AND linked.id<>source.id AND ({SafeKpSourceLinkPredicate})
+            """, conn, tx);
+        cmd.Parameters.Add("@links", SqlDbType.Xml).Value = EncodeContractDeleteSourceLinks(sourceId, objectId, links);
+        cmd.Parameters.Add("@link_count", SqlDbType.Int).Value = links.Count;
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = sourceId;
+        if (SqlDmlCount.Execute(cmd) != links.Count)
+            throw new DBConcurrencyException("Состав производных документов КП изменился после записи в корзину.");
     }
 
     // Four parameters per link, bounded below SQL Server's 2100-parameter

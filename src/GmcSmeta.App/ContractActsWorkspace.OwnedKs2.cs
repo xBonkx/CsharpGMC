@@ -139,7 +139,8 @@ public partial class ContractActsWorkspace
 
     // This is the explicitly admitted owned schema32 mode only. It must not
     // mount the legacy overview, settings, or progress readers alongside KS2.
-    internal void BindOwnedKs2(string connection, string nonce, int contractId, string title, SqlWriteFeedCursor launchCursor)
+    internal void BindOwnedKs2(string connection, string nonce, int contractId, string title,
+        SqlWriteFeedCursor launchCursor, Func<ProgressExportBinding?> readProgressExportOwner)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connection, nonce);
         ArgumentNullException.ThrowIfNull(launchCursor);
@@ -170,6 +171,7 @@ public partial class ContractActsWorkspace
                     _ownedProgressKinds = null;
                 }
             }
+            _readProgressExportOwner = readProgressExportOwner;
             if (ActsPage.IsVisible) EmbeddedEditor.RefreshOnTabReturn();
             else ResumeSummaryIfNeeded();
             return;
@@ -177,6 +179,7 @@ public partial class ContractActsWorkspace
 
         _ownedKs2Nonce = nonce;
         _ownedKs2LaunchCursor = launchCursor;
+        _readProgressExportOwner = readProgressExportOwner;
         _bound = true;
         _connectionString = connection;
         _contractId = contractId;

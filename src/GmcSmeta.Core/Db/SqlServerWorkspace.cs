@@ -340,7 +340,7 @@ public static partial class SqlServerWorkspace
         CheckRevision(conn, tx, expectedRevision);
         RequireKpActive(conn, tx, sourceId);
 
-        var src = ReadSourceContract(conn, tx, sourceId);
+        var src = ReadSourceContract(conn, tx, sourceId, SqlSchemaCompatibility.HasPreviewColumns(conn));
         var (objName, archived) = ReadObjectName(conn, tx, src.ObjectId);
         if (archived)
             throw new InvalidOperationException("Архивный объект нельзя изменять.");
@@ -406,7 +406,7 @@ public static partial class SqlServerWorkspace
                 objName + ": " + Documents.ContractTitleText(v.Kind, v.Number, v.Date, v.Name), id, src.ObjectId);
             Log(conn, tx, "contract", id, "copy", "из «" + src.Title + "»", id, src.ObjectId);
 
-            if (SqlSchemaCompatibility.HasPreviewColumns(conn))
+            if (src.DiscountPercent is not null)
             {
                 using var discount = new SqlCommand("""
                     UPDATE dst SET discount_percent=src.discount_percent
@@ -445,7 +445,7 @@ public static partial class SqlServerWorkspace
                 SELECT d.id,d.object_id,d.[order],d.kind,d.name,d.number,d.[date],d.company_id,d.base_contract_id,
                     d.vat_rate,d.form,d.ks_site_part,d.smr_mode,d.smr_percent,d.smr_amount,d.transport_amount,
                     d.m2_mode,d.pnr_amount,d.transport_note,d.transport_cost
-                """ + legalColumns + """
+                """ + legalColumns + (src.DiscountPercent is null ? "" : ",s.discount_percent,d.discount_percent") + """
                  FROM dbo.contracts d JOIN dbo.objects o ON o.id=d.object_id AND o.archived=0
                  JOIN dbo.contracts s ON s.id=@source AND s.object_id=d.object_id
                  WHERE d.id=@id AND d.stage_of IS NULL AND d.stage_rest=0 AND d.locked=0
@@ -460,7 +460,7 @@ public static partial class SqlServerWorkspace
             long? OptionalId(int i) => actual.IsDBNull(i) ? null : SqlInteger.ReadInt64(actual, i);
             double Number(int i) => Convert.ToDouble(actual.GetValue(i), CultureInfo.InvariantCulture);
             double? OptionalNumber(int i) => actual.IsDBNull(i) ? null : Number(i);
-            if (actual.FieldCount != 22 || !actual.Read() ||
+            if (actual.FieldCount != (src.DiscountPercent is null ? 22 : 24) || !actual.Read() ||
                 SqlInteger.ReadInt64(actual, 0) != id || SqlInteger.ReadInt64(actual, 1) != src.ObjectId ||
                 SqlInteger.ReadInt64(actual, 2) != order || Text(3) != v.Kind || Text(4) != v.Name ||
                 Text(5) != v.Number || Text(6) != v.Date || OptionalId(7) != company ||
@@ -469,6 +469,7 @@ public static partial class SqlServerWorkspace
                 Number(14) != src.SmrAmount || Number(15) != src.TransportAmount || Text(16) != src.M2Mode ||
                 Number(17) != src.PnrAmount || Text(18) != src.TransportNote || OptionalNumber(19) != src.TransportCost ||
                 OptionalId(20) != agreementId || (legalEnabled && v.Kind == "main" && Text(21) != v.AnnexNumber) ||
+                (src.DiscountPercent is { } discount && !MatchesCopiedContractDiscount(actual, 22, discount)) ||
                 actual.Read() || actual.NextResult())
                 throw new DBConcurrencyException("Не подтверждены реквизиты или связи скопированного договора.");
         }
@@ -476,18 +477,27 @@ public static partial class SqlServerWorkspace
 
     // ---------------------------------------------------------------- внутреннее копирование
 
+    internal static bool MatchesCopiedContractDiscount(DbDataReader actual, int sourceOrdinal, SqlWriteValue original)
+    {
+        // Agreement between source and copy alone is insufficient if an
+        // earlier business trigger changed the value both ended up sharing.
+        var witness = new SqlNativeValueWitness();
+        return witness.Matches(actual, sourceOrdinal, original) && witness.Matches(actual, sourceOrdinal + 1, original);
+    }
+
     private sealed record SourceContract(long ObjectId, long? CompanyId, double VatRate,
         string Kind, string Number, string Date, string Name, string Title,
         string SmrMode, double SmrPercent, double SmrAmount, double TransportAmount,
         string M2Mode, double PnrAmount, double? TransportCost, string TransportNote,
-        string KsSitePart, string Form);
+        string KsSitePart, string Form, SqlWriteValue? DiscountPercent);
 
-    private static SourceContract ReadSourceContract(SqlConnection conn, SqlTransaction tx, long id)
+    private static SourceContract ReadSourceContract(SqlConnection conn, SqlTransaction tx, long id, bool captureDiscount)
     {
         using var cmd = new SqlCommand(
             "SELECT object_id,company_id,vat_rate,kind,number,[date],name,smr_mode,smr_percent," +
             "smr_amount,transport_amount,m2_mode,pnr_amount,transport_cost,transport_note," +
-            "ks_site_part,form FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx);
+            "ks_site_part,form" + (captureDiscount ? ",discount_percent" : "") +
+            " FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE id=@id", conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         using var r = cmd.ExecuteReader();
         if (!r.Read()) throw new ArgumentException("Документ не найден.");
@@ -503,7 +513,8 @@ public static partial class SqlServerWorkspace
             Dbl(2), kind, number, date, name,
             Documents.ContractTitleText(kind, number, date, name),
             Text(7), Dbl(8), Dbl(9), Dbl(10), Text(11), Dbl(12),
-            r.IsDBNull(13) ? null : Dbl(13), Text(14), Text(15), Text(16));
+            r.IsDBNull(13) ? null : Dbl(13), Text(14), Text(15), Text(16),
+            captureDiscount ? SqlWriteValue.From(r.IsDBNull(17) ? null : r.GetValue(17)) : null);
     }
 
     private static (string Name, bool Archived) ReadObjectName(SqlConnection conn, SqlTransaction tx, long objectId)
@@ -1207,8 +1218,9 @@ public static partial class SqlServerWorkspace
             throw new DBConcurrencyException("Документ больше не принадлежит выбранной карточке.");
         SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, contractId);
         CaptureContractDeletionKeys(conn, tx, contractId);
-        var (trashId, trashPayload) = SqlServerTrash.KeepContractWithPayload(conn, tx, contractId, expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);
-        SqlServerTrash.DetachKpSourceLinks(conn, tx, contractId);
+        var (trashId, trashPayload, sourceLinks) = SqlServerTrash.KeepContractWithPayload(conn, tx, contractId,
+            expectedObjectId: expectedObjectId, confirmedDiscard: confirmedDiscard);
+        SqlServerTrash.DetachCapturedContractKpSourceLinks(conn, tx, contractId, info.ObjectId, sourceLinks);
         Log(conn, tx, "contract", contractId, "delete", $"{info.ObjectName}: {info.Title}", contractId, null);
 
         // Порядок как в Python delete_sql_document_tree: строки актов раньше позиций

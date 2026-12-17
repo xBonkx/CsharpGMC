@@ -212,7 +212,8 @@ public static partial class SqlServerWorkspace
         // Create in a parameterless session batch, not inside the parameterized
         // sp_executesql scope of Execute; later commands must see the table.
         using (var create = new SqlCommand("""
-            CREATE TABLE #contract_delete_keys (kind tinyint NOT NULL, id bigint NOT NULL, PRIMARY KEY (kind,id));
+            CREATE TABLE #contract_delete_keys (kind tinyint NOT NULL, id bigint NOT NULL,
+                link_object_id bigint NULL, link_kind nvarchar(16) NULL, PRIMARY KEY (kind,id));
             SELECT TOP (0) id+CONVERT(bigint,0) AS id,item_id,
                 CONVERT(binary(8),price) AS price_bits,CONVERT(binary(8),purchase_price) AS purchase_bits,
                 DATALENGTH([date]) AS date_length,CONVERT(varbinary(max),[date]) AS date_bytes,created_at
@@ -261,6 +262,15 @@ public static partial class SqlServerWorkspace
                   AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.id=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.stage_of=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.contracts c WHERE c.base_contract_id=@id)
+                  AND NOT EXISTS(
+                    SELECT 1 FROM #contract_delete_keys k WHERE k.kind=11 AND NOT EXISTS(
+                      SELECT 1 FROM dbo.contracts link
+                      WHERE link.id=k.id AND link.object_id=k.link_object_id
+                        AND DATALENGTH(link.kind)=DATALENGTH(k.link_kind)
+                        AND CONVERT(varbinary(32),link.kind)=CONVERT(varbinary(32),k.link_kind)
+                        AND link.base_contract_id IS NULL AND link.stage_of IS NULL
+                        AND ISNULL(link.stage_rest,0)=0 AND ISNULL(link.locked,0)=0
+                        AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=link.id)))
                   AND NOT EXISTS(SELECT 1 FROM dbo.systems WHERE contract_id=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.acts WHERE contract_id=@id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.smr_costs WHERE contract_id=@id)
@@ -310,10 +320,21 @@ public static partial class SqlServerWorkspace
 
     private static void RequireSingleDeletion(SqlConnection conn, SqlTransaction tx, string table, long id)
     {
-        if (table is not ("objects" or "contracts")) throw new ArgumentException(nameof(table));
-        using var cmd = new SqlCommand($"DELETE dbo.[{table}] WHERE id=@id", conn, tx);
+        var sql = table switch
+        {
+            "objects" => "DELETE dbo.[objects] WHERE id=@id",
+            // Detachment already ran. Refuse any late reference before a
+            // schema with SET NULL could silently detach an uncaptured row.
+            "contracts" => """
+                DELETE c FROM dbo.contracts c WHERE c.id=@id
+                AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id AND d.id<>c.id)
+                """,
+            _ => throw new ArgumentException(nameof(table))
+        };
+        using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-        if (cmd.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Удаляемая запись изменилась.");
+        if ((table == "contracts" ? SqlDmlCount.Execute(cmd) : cmd.ExecuteNonQuery()) != 1)
+            throw new DBConcurrencyException("Удаляемая запись изменилась.");
     }
 
     private static void CommitDeletion(SqlTransaction tx)

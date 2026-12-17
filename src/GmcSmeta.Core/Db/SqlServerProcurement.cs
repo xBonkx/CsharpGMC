@@ -1265,22 +1265,28 @@ public static partial class SqlServerProcurement
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
 
-        var problem = ApplyIndependentMovementDeletion(conn, tx, contractId, positionId, movementId);
+        var problem = ApplyIndependentMovementDeletion(conn, tx, contractId, positionId, movementId,
+            out var movement, out var ledger);
         if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        VerifyIndependentMovementDeletion(conn, tx, contractId, positionId, movementId, movement!);
+        VerifyIndependentMovementLedger(conn, tx, positionId, movementId, ledger, editedQuantityBits: null);
         tx.Commit();
         return receipt;
     }
 
     private static string? ApplyIndependentMovementDeletion(SqlConnection conn, SqlTransaction tx,
-        int contractId, long positionId, long movementId)
+        int contractId, long positionId, long movementId, out MovementMutationOriginal? movement,
+        out IndependentMovementLedger? ledger)
     {
-        var movement = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId);
+        ledger = null;
+        movement = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId, true, out var indexName);
         var blocker = IndependentMovementError(movement?.Id, movement?.PositionId, movement?.Kind,
             movement?.ShipmentId, positionId);
         if (blocker is not null) return blocker;
         if (movement is null) throw new InvalidDataException("Missing movement original.");
+        ledger = CaptureIndependentMovementLedger(conn, tx, movement, indexName);
         var name = movement.PositionName ?? "";
 
         using (var delete = new SqlCommand(
@@ -1308,8 +1314,14 @@ public static partial class SqlServerProcurement
                 throw new DBConcurrencyException("Не удалось записать аудит удаления движения.");
         }
 
-        // Verify global ID absence and preserve the original owner and position
-        // basis after both the deletion and its audit.
+        return null;
+    }
+
+    private static void VerifyIndependentMovementDeletion(SqlConnection conn, SqlTransaction tx,
+        int contractId, long positionId, long movementId, MovementMutationOriginal movement)
+    {
+        // Preserve the original owner and global ID absence after the
+        // deletion, audit, revision write and receipt, before COMMIT.
         using (var verify = new SqlCommand("""
             SELECT p.name,p.system_id,c.object_id,
                    p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty)
@@ -1340,7 +1352,6 @@ public static partial class SqlServerProcurement
                 reader.Read() || reader.NextResult())
                 throw new DBConcurrencyException("SQL не подтвердил удаление движения.");
         }
-        return null;
     }
 
     private static string PositionName(SqlConnection conn, SqlTransaction tx, long positionId)

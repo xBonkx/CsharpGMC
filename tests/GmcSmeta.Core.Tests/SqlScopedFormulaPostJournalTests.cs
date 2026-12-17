@@ -149,7 +149,8 @@ public sealed class SqlScopedFormulaPostJournalTests
     }
 
     private static SqlScopedNumericCell Original(string? nativeFormula,
-        SqlPositionNumericField field = SqlPositionNumericField.Quantity, double? value = 6d, bool component = false)
+        SqlPositionNumericField field = SqlPositionNumericField.Quantity, double? value = 6d, bool component = false,
+        Guid? epoch = null, long positionId = 15, long systemId = 14)
     {
         // Only construct the SqlDataReader-backed identity synthetically; the
         // real command, canonical formula, receipt, and inverse are used.
@@ -158,11 +159,11 @@ public sealed class SqlScopedFormulaPostJournalTests
             .GetField($"<{property}>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(basis, value);
         Set(nameof(basis.Schema32Fixture), true);
-        Set(nameof(basis.ProtocolEpoch), Guid.NewGuid());
+        Set(nameof(basis.ProtocolEpoch), epoch ?? Guid.NewGuid());
         Set(nameof(basis.ContractId), 12L);
         Set(nameof(basis.ObjectId), 13L);
-        Set(nameof(basis.SystemId), 14L);
-        Set(nameof(basis.PositionId), 15L);
+        Set(nameof(basis.SystemId), systemId);
+        Set(nameof(basis.PositionId), positionId);
         Set(nameof(basis.Field), "note");
         Set(nameof(basis.Name), SqlWriteValue.From("Фланец"));
         Set(nameof(basis.Unit), SqlWriteValue.From("шт"));
@@ -199,6 +200,89 @@ public sealed class SqlScopedFormulaPostJournalTests
         Assert.Contains("!witness.Matches(reader, 2, afterPrice)", writer[terminal..]);
     }
 
+    [Theory]
+    [InlineData(null, "1*6", SqlPositionNumericField.WorkPrice, true, true, true)]
+    [InlineData("null", "1*6", SqlPositionNumericField.WorkPrice, true, true, true)]
+    [InlineData("\"=1*6\"", "1*6", SqlPositionNumericField.WorkPrice, true, true, true)]
+    [InlineData(null, "1*6", SqlPositionNumericField.WorkPrice, false, true, false)]
+    [InlineData(null, "1*6", SqlPositionNumericField.WorkPrice, true, false, false)]
+    [InlineData(null, "6", SqlPositionNumericField.WorkPrice, true, true, false)]
+    [InlineData(null, "1*6", SqlPositionNumericField.PurchasePrice, true, true, false)]
+    [InlineData(null, "1*6", SqlPositionNumericField.SalePrice, true, true, false)]
+    public void OnlyTheExistingWorkFormulaGroupCarriesTheJournalWitnessAndOwnInverse(string? native, string input,
+        SqlPositionNumericField field, bool estimate, bool editor, bool journal)
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var first = Original(native, field, epoch: epoch);
+        // Same displayed section-independent group, including an unchanged member.
+        var second = Original("\"=1*6\"", field, epoch: epoch, positionId: 17, systemId: 18);
+        var rows = new[] { first, second };
+        var key = GmcSmeta.Core.Domain.EstimateGroups.Key("Фланец", "шт");
+        var group = SqlCostGroupOriginal.FromOwnedEstimate(rows, key);
+        var groupId = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        SqlPurchasePriceKeyCommand Prepare(SqlCostGroupOriginal witness) =>
+            SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, Guid.NewGuid(), session,
+                rows.ToDictionary(row=>row.PositionId,_=>input), groupId, witness, requireInEstimate: estimate,
+                formulaCreationFromEstimateEditor: editor);
+        var command = Prepare(group);
+        var changed = command.Intent.Changes;
+        Assert.Equal(journal,command.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Equal(groupId,command.Intent.AtomicGroupId);
+        Assert.Equal(4,changed.Count);
+        Assert.Contains(group.Evidence,command.Intent.Expectations);
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(SqlCostGroupOriginal.FromOwnedEstimate(
+            [first, Original(null, field, epoch: epoch, positionId: 19, systemId: 18)], key)));
+        if (!journal) return;
+
+        Assert.Throws<InvalidOperationException>(()=>command.Apply(null!,null!,command.Intent));
+        Assert.All(changed.Where(c=>c.Target.Id==second.PositionId), c=>Assert.Equal(c.Expected,c.Desired));
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent,action.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        if (native is "\"=1*6\"")
+        {
+            Assert.All(changed,c=>Assert.Equal(c.Expected,c.Desired));
+            Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(session,Confirm(command),Guid.NewGuid()));
+            return;
+        }
+        var undo = command.CreateInverse(session,Confirm(command),Guid.NewGuid());
+        Assert.True(undo.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Contains(group.Evidence,undo.Intent.Expectations);
+        Assert.Equal(native,undo.Intent.Changes.Single(c=>c.Target.Id==first.PositionId && c.Target.Field=="formula_work_price").Desired.Value);
+        Assert.Equal(6d,undo.Intent.Changes.Single(c=>c.Target.Id==first.PositionId && c.Target.Field=="work_price").Desired.Value);
+        var redo = undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
+        Assert.True(redo.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Contains(group.Evidence,redo.Intent.Expectations);
+        Assert.Equal(changed.ToArray(),redo.Intent.Changes.ToArray());
+    }
+
+    [Fact]
+    public void EstimateSameWorkFormulaMovesTheExactGroupWitnessBehindTheJournal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var cells = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedCells.cs"));
+        Assert.Contains("formulaCreationFromEstimateEditor: !row.IsGroup || field == \"work_price\"", cells);
+        var command = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceKeyCommand.cs"));
+        var physical = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceWriteSql.cs"));
+        Assert.Contains("RequiresOwnedFormulaCreationJournalProof && displayGroup?.Mode == SqlCostGroupMode.EstimateSame", command);
+        Assert.Contains("var groupedOwnedWorkFormula = directFormulaJournalProof", physical);
+        Assert.Contains("field == SqlPositionNumericField.WorkPrice && intent.AtomicGroupId is not null", physical);
+        var read = physical.IndexOf("else if (groupedOwnedWorkFormula)",StringComparison.Ordinal);
+        Assert.True(read >= 0);
+        Assert.Contains("DATALENGTH(c.smr_mode)=DATALENGTH(N'pos')",physical[read..]);
+        Assert.Contains("SqlPlainPositionRead.CostTextReceiptEligibility",physical[read..]);
+        var journal = physical.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal);
+        Assert.True(journal >= 0);
+        Assert.Contains("replay + finalRead + terminalGroup!.BindCurrent(cmd)",physical[journal..]);
+        Assert.Contains("terminalGroup!.ReadCurrentResult(reader)",physical[journal..]);
+        Assert.Contains("|| directFormulaJournalProof)",physical);
+    }
+
     [Fact]
     public void DirectFormulaCreationAndItsInverseUseTheExistingPostJournalWitness()
     {
@@ -212,7 +296,7 @@ public sealed class SqlScopedFormulaPostJournalTests
         Assert.Contains("bool formulaCreationFromEstimateEditor = false", cells);
         Assert.Contains("formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor", cells);
         Assert.Contains("formulaCreationFromEstimateEditor: true", cells);
-        Assert.Contains("formulaCreationFromEstimateEditor: !row.IsGroup", cells);
+        Assert.Contains("formulaCreationFromEstimateEditor: !row.IsGroup || field == \"work_price\"", cells);
         foreach (var other in new[] { "Materials", "CostSummary", "Work" })
             Assert.DoesNotContain("formulaCreationFromEstimateEditor",
                 File.ReadAllText(Path.Combine(app, $"EstimateView.{other}.cs")));

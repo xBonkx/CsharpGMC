@@ -118,7 +118,7 @@ public static partial class SqlServerExcelExistingUpdate
                 old_price FLOAT NOT NULL, old_purchase_price FLOAT NULL,
                 old_work_price FLOAT NULL, old_note NVARCHAR(MAX) NOT NULL,
                 old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL, applied_extra NVARCHAR(MAX) NOT NULL,
-                old_source_row INT NULL);", conn, tx))
+                old_source_row INT NULL);" + ExcelAuditStagingSql, conn, tx))
             create.ExecuteNonQuery();
         var table = new DataTable();
         foreach (var (name, type) in new (string, Type)[] {
@@ -187,15 +187,16 @@ public static partial class SqlServerExcelExistingUpdate
                 throw new DBConcurrencyException("Undo: не все количества восстановлены.");
         }
         cancellationToken.ThrowIfCancellationRequested();
+        var undoDetail = UndoJournalDetail(operationId);
         using (var log = new SqlCommand(
             @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+              OUTPUT 1,INSERTED.id,INSERTED.ts INTO #excel_audit
               VALUES(SYSDATETIME(),@user,N'contract',@contract,
                 N'excel_undo_v1',@details,@contract,@obj)", conn, tx))
         {
             CommonParams(log, contractId, objectId, snapshot.PlanId);
-            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-                UndoJournalDetail(operationId);
-            if (log.ExecuteNonQuery() != 1)
+            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = undoDetail;
+            if (SqlDmlCount.Execute(log) != 1)
                 throw new DBConcurrencyException("Undo-журнал не записан.");
         }
         SqlServerWorkspace.BumpRevision(conn, tx);
@@ -203,7 +204,7 @@ public static partial class SqlServerExcelExistingUpdate
         // The collateral witness below excludes the two values Undo owns.
         // Prove those values as stored after the business, audit and revision
         // writes, in the existing revision readback batch.
-        using (var rev = new SqlCommand("""
+        using (var rev = new SqlCommand(ExcelAuditProofSql(undo: true) + """
             IF EXISTS (
                 SELECT 1 FROM #excel_undo_qty e LEFT JOIN dbo.positions p ON p.id=e.id
                 WHERE p.id IS NULL OR EXISTS (
@@ -214,8 +215,12 @@ public static partial class SqlServerExcelExistingUpdate
             ) THROW 51007,'Excel Undo values differ after DML',1;
             SELECT [value] FROM dbo.meta WITH (HOLDLOCK) WHERE [key]=N'rev';
             """, conn, tx) { CommandTimeout = 180 })
+        {
+            CommonParams(rev, contractId, objectId, snapshot.PlanId);
+            rev.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = undoDetail;
             undoneRevision = Convert.ToString(rev.ExecuteScalar(), CultureInfo.InvariantCulture) ??
                 throw new DBConcurrencyException("Не найдена ревизия после Undo.");
+        }
         VerifyExistingPreserved(conn, tx);
         cancellationToken.ThrowIfCancellationRequested();
         // After this point never assume a failed acknowledgement means rollback.

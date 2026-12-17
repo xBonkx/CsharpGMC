@@ -18,7 +18,7 @@ public sealed class ContractDeleteTerminalProofTests
             .Split("private static void Execute(", StringSplitOptions.None)[0];
         var owner = route.IndexOf("expectedOwner != info.ObjectId", StringComparison.Ordinal);
         var capture = route.IndexOf("CaptureContractDeletionKeys(conn, tx, contractId)", StringComparison.Ordinal);
-        var trash = route.IndexOf("var (trashId, trashPayload) = SqlServerTrash.KeepContractWithPayload", StringComparison.Ordinal);
+        var trash = route.IndexOf("var (trashId, trashPayload, sourceLinks) = SqlServerTrash.KeepContractWithPayload", StringComparison.Ordinal);
         var deleted = route.IndexOf("RequireSingleDeletion(conn, tx, \"contracts\", contractId)", StringComparison.Ordinal);
         var bump = route.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal);
         var proof = route.IndexOf("VerifyContractDeletion(conn, tx, contractId, trashId, trashPayload, info)", StringComparison.Ordinal);
@@ -54,6 +54,47 @@ public sealed class ContractDeleteTerminalProofTests
         foreach (var table in new[] {"systems","positions","acts","act_lines","shipment_lines",
                      "procurement","movements","smr_costs","attachments","spec_revisions"})
             Assert.Contains($"JOIN dbo.{table} r ON r.id=k.id", readback);
+    }
+
+    [Fact]
+    public void ContractDeletionDetachesOnlySnapshotLinksAndProvesExactSurvivorsBeforeCommit()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Source(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", file + ".cs"));
+        var route = Source("SqlServerWorkspace").Split("public static void DeleteContract(", StringSplitOptions.None)[1];
+        Assert.Contains("trashPayload, sourceLinks", route);
+        var trash = Source("SqlServerTrash");
+        Assert.Contains("CaptureContractDeleteSourceLinks(dump)", trash);
+        var detach = Source("SqlServerTrash.KpSourceLinks");
+        Assert.Contains("JOIN #contract_delete_keys snapshot", detach);
+        Assert.Contains("snapshot.kind=11", detach);
+        Assert.Contains("IF @@ROWCOUNT<>@link_count", detach);
+        Assert.Contains("SqlDmlCount.Execute(cmd) != links.Count", detach);
+        var terminal = Source("SqlServerWorkspace.DeletePreview");
+        Assert.Contains("d.base_contract_id=c.id AND d.id<>c.id", terminal);
+        Assert.Contains("link.id=k.id AND link.object_id=k.link_object_id", terminal);
+        Assert.Contains("link.base_contract_id IS NULL", terminal);
+        Assert.Contains("CONVERT(varbinary(32),link.kind)=CONVERT(varbinary(32),k.link_kind)", terminal);
+        Assert.Contains("a.contract_id=link.id", terminal);
+    }
+
+    [Fact]
+    public void TrashLinksEncodeTheExactSortedNativeIdsAndWhitelistedKinds()
+    {
+        var links = new[] { new SqlServerTrash.ContractDeleteSourceLink(20, 10, 14, "kp"), new(9876543210, 10, 14, "main") };
+        var xml = System.Xml.Linq.XElement.Parse(SqlServerTrash.EncodeContractDeleteSourceLinks(10, 14, links));
+        Assert.Equal(links.Select(link => link.Id), xml.Elements("link").Select(item => (long)item.Attribute("id")!));
+        Assert.Equal(links.Select(link => link.ObjectId), xml.Elements("link").Select(item => (long)item.Attribute("object")!));
+        Assert.Equal(links.Select(link => link.Kind), xml.Elements("link").Select(item => (string)item.Attribute("kind")!));
+        Assert.Empty(System.Xml.Linq.XElement.Parse(SqlServerTrash.EncodeContractDeleteSourceLinks(10, 14, [])).Elements());
+        foreach (var foreign in new[] { links[0] with { ContractId = 11 }, links[0] with { ObjectId = 15 },
+                     links[0] with { Id = 10 }, links[0] with { Kind = "main " }, links[0] with { Kind = "dop" } })
+            Assert.Throws<InvalidDataException>(() => SqlServerTrash.EncodeContractDeleteSourceLinks(10, 14, [foreign]));
+        Assert.Throws<InvalidDataException>(() => SqlServerTrash.EncodeContractDeleteSourceLinks(10, 14, [links[0], links[0]]));
+        Assert.Throws<InvalidDataException>(() => SqlServerTrash.EncodeContractDeleteSourceLinks(10, 14, [links[1], links[0]]));
     }
 
     [Fact]

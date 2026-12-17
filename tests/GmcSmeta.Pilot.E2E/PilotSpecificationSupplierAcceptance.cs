@@ -1,5 +1,6 @@
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 using System.Data;
 using System.Globalization;
 
@@ -77,6 +78,19 @@ internal static class PilotSpecificationSupplierAcceptance
                 PilotRunner.Check(!SqlServerExcelExistingUpdate.WasCommitted(cs, contract, plan.OperationId()),
                     "Rejected collateral Apply must not leave a receipt");
             }
+            var auditOwner = $"contract_id={contract.ToString(CultureInfo.InvariantCulture)} AND entity_id=contract_id";
+            string PaddedAudit(string action) =>
+                $"UPDATE dbo.change_log SET details=CONCAT(details,N' ') WHERE {auditOwner} AND action=N'{action}'";
+            // Fail on the native payload even when the padding still compares
+            // equal as a SQL string, or is irrelevant to a JSON parser.
+            foreach (var journalAction in new[] { "excel_safe_update", "excel_snapshot_v1" })
+            {
+                RejectCollateralFault(p, contract, "excel_snapshot_v1", PaddedAudit(journalAction),
+                    () => SqlServerExcelExistingUpdate.Apply(cs, file, plan), expectAuditFault: true);
+                Verify(2, "plan");
+                PilotRunner.Check(!SqlServerExcelExistingUpdate.WasCommitted(cs, contract, plan.OperationId()),
+                    "Damaged Excel journal pair must not leave a committed marker or quantity.");
+            }
             var saved = SqlServerExcelExistingUpdate.Apply(cs, file, plan);
             PilotRunner.Check(saved.Saved && saved.MergedConcurrentChanges && saved.Revision == p.Revision(),
                 "Quantity update with supplier and unrelated revision: " + saved.Error);
@@ -108,6 +122,12 @@ internal static class PilotSpecificationSupplierAcceptance
                 PilotRunner.Check(!SqlServerExcelExistingUpdate.WasUndone(cs, contract, plan.OperationId()),
                     "Rejected collateral Undo must not leave an undo receipt");
             }
+            RejectCollateralFault(p, contract, "excel_undo_v1", PaddedAudit("excel_undo_v1"),
+                () => SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision),
+                expectAuditFault: true);
+            Verify(3, "plan");
+            PilotRunner.Check(!SqlServerExcelExistingUpdate.WasUndone(cs, contract, plan.OperationId()),
+                "Damaged Undo marker must not leave a committed reversal.");
             // No replay of an already committed Undo is allowed.
             var undone = SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision);
             PilotRunner.Check(undone.Saved && undone.MergedConcurrentChanges, "Quantity undo with supplier and unrelated revision: " + undone.Error);
@@ -178,7 +198,7 @@ internal static class PilotSpecificationSupplierAcceptance
     // Only the synthetic pilot runs this fault injection. No production DDL.
     // The trigger is installed after preview and removed even when the assertion fails.
     private static void RejectCollateralFault(PilotRunner p, long contract, string action,
-        string mutation, Action write)
+        string mutation, Action write, bool expectAuditFault = false)
     {
         const string trigger = "dbo.tr_pilot_excel_preservation";
         var revision = p.Revision();
@@ -191,7 +211,10 @@ internal static class PilotSpecificationSupplierAcceptance
         try
         {
             try { write(); }
-            catch (DBConcurrencyException) { rejected = true; }
+            catch (DBConcurrencyException) when (!expectAuditFault) { rejected = true; }
+            catch (SqlException ex) when (expectAuditFault && ex.Number == 51007 &&
+                ex.Message.Contains("Exact Excel operation journal did not persist", StringComparison.Ordinal))
+            { rejected = true; }
         }
         finally
         {

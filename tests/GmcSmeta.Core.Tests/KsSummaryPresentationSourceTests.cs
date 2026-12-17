@@ -71,11 +71,11 @@ public sealed class KsSummaryPresentationSourceTests
         var export = File.ReadAllText(Path.Combine(app, "ContractActsWorkspace.Export.cs"));
         Assert.Contains("!CanExportOwnedProgress(_ownedProgressCursor)", export);
         Assert.Contains("ReferenceEquals(cursor, _ownedProgressCursor)", export);
-        Assert.Contains("nonce is null || CanExportOwnedProgress(cursor)", export);
+        Assert.Contains("nonce is null || OwnedVisitCurrent()", export);
         Assert.Contains("cursor is { IsPartial: false }", export);
-        Assert.Contains("cursor.IsCompletedContinuationOf(launch)", export);
-        Assert.Contains("cursor.IsCompletedContinuationOf(observed)", export);
-        Assert.Contains("cursor.IsCompletedContinuationOf(editor)", export);
+        Assert.Contains("CoversProgressFloor(cursor, launch, recheck)", export);
+        Assert.Contains("CoversProgressFloor(cursor, observed, recheck)", export);
+        Assert.Contains("CoversProgressFloor(cursor, editor, recheck)", export);
         var dialog = export.IndexOf("ContractDocumentSave.Destination", StringComparison.Ordinal);
         var afterDialog = export.IndexOf("if (path is null || !IsCurrent()) return;", dialog, StringComparison.Ordinal);
         var stage = export.IndexOf("await Task.Run(() => ExportFilePublication.Stage", StringComparison.Ordinal);

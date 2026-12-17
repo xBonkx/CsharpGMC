@@ -64,19 +64,23 @@ internal static class SqlPurchasePriceWriteSql
             markup || componentNumeric || !edits[0].Original.Identity.Schema32Fixture ||
             terminalGroup is { IsOwnedMaterials: false }))
             throw new ArgumentException("Exact owned Materials sale-price clear required.");
+        var groupedOwnedWorkFormula = directFormulaJournalProof &&
+            terminalGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
+            field == SqlPositionNumericField.WorkPrice && intent.AtomicGroupId is not null && edits.Count >= 2 &&
+            edits.All(edit => edit.Original.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false });
         if (terminalGroup is not null && (!logicalKey ||
-            !markup && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
+            !markup && !estimatePriceLike && !groupedOwnedWorkFormula && !materialsSaleClear && !materialsSaleGroup &&
+            !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
         var componentQuantityJournalProof = directFormulaJournalProof && componentNumeric &&
             field == SqlPositionNumericField.Quantity &&
             edits[0].Original.Identity is { Schema32Fixture: true, ParentId: not null, ComponentNumeric: true };
-        if (directFormulaJournalProof && (!recordTerminalGroup || !logicalKey || !hasFormula ||
-            edits.Count != 1 || terminalGroup is not null || markup || materialsSaleClear ||
-            intent.AtomicGroupId is not null ||
-            !componentQuantityJournalProof &&
-            (componentNumeric || edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null })))
-            throw new ArgumentException("Exact direct owned estimate formula or component quantity required.");
+        if (directFormulaJournalProof && (!recordTerminalGroup || !logicalKey || !hasFormula || markup || materialsSaleClear ||
+            !groupedOwnedWorkFormula && (edits.Count != 1 || terminalGroup is not null || intent.AtomicGroupId is not null ||
+                !componentQuantityJournalProof &&
+                (componentNumeric || edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))))
+            throw new ArgumentException("Exact owned estimate formula or component quantity required.");
         if (directAreaClearJournalProof && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.ManualArea ||
             edits.Count != 1 || terminalGroup is not null || markup || componentNumeric || materialsSaleClear ||
             intent.AtomicGroupId is not null ||
@@ -274,6 +278,9 @@ internal static class SqlPurchasePriceWriteSql
                 : SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
         else if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
+        else if (groupedOwnedWorkFormula)
+            sql.Append(" WHERE c.smr_mode COLLATE Latin1_General_100_BIN2=N'pos' AND DATALENGTH(c.smr_mode)=DATALENGTH(N'pos') ")
+                .Append(SqlPlainPositionRead.CostTextReceiptEligibility);
         else if (componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.CostTextReceiptEligibility);
         sql.AppendLine(" ORDER BY a.id;");

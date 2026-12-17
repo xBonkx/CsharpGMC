@@ -576,7 +576,11 @@ public partial class EstimateView : UserControl
                     {
                         if (_scopedCursor is not { IsPartial:false } ksCursor)
                             throw new InvalidOperationException("Сначала обновите исходный снимок договора S-01.");
-                        ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title, ksCursor);
+                        ks.BindOwnedKs2(_sqlConnectionString, ksNonce, _contractId, _estimate.Title, ksCursor,
+                            () => IsLoaded && IsVisible && !_detached && !_serverConflict && !_estimateReadbackPublicationPending &&
+                                _scopedReadNonce == ksNonce && _estimate is { } shown &&
+                                (_scopedFeedCursor ?? _scopedCursor) is { IsPartial: false } floor
+                                ? new(_doc, shown.Title, floor) : null);
                     }
                     else
                         ks.Bind(_sqlConnectionString, _contractId, _estimate.Title);

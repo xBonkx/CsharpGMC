@@ -376,7 +376,7 @@ public static partial class SqlServerExcelExistingUpdate
                 old_purchase_price FLOAT NULL, old_work_price FLOAT NULL,
                 old_note NVARCHAR(MAX) NOT NULL,
                 old_formula NVARCHAR(MAX) NOT NULL, old_extra NVARCHAR(MAX) NOT NULL, new_extra NVARCHAR(MAX) NOT NULL,
-                old_source_row INT NULL);" + InsertAdditionStagingSql, conn, tx))
+                old_source_row INT NULL);" + InsertAdditionStagingSql + ExcelAuditStagingSql, conn, tx))
             create.ExecuteNonQuery();
 
         if (additionalPreservedIds.Length > 0)
@@ -517,6 +517,7 @@ public static partial class SqlServerExcelExistingUpdate
         cancellationToken.ThrowIfCancellationRequested();
         using (var journal = new SqlCommand(
             @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+              OUTPUT 1,INSERTED.id,INSERTED.ts INTO #excel_audit
               VALUES(SYSDATETIME(),@user,N'contract',@contract,
                 N'excel_safe_update',@details,@contract,@obj)", conn, tx))
         {
@@ -556,6 +557,7 @@ public static partial class SqlServerExcelExistingUpdate
         snapshot.Validate(operationId, plan.ContractId);
         using (var evidence = new SqlCommand(
             @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
+              OUTPUT 2,INSERTED.id,INSERTED.ts INTO #excel_audit
               VALUES(SYSDATETIME(),@user,N'contract',@contract,
                 N'excel_snapshot_v1',@details,@contract,@obj)", conn, tx))
         {
@@ -565,7 +567,8 @@ public static partial class SqlServerExcelExistingUpdate
             if (hasAreaMoves) evidence.CommandTimeout = 180;
             var terminalProof = hasAreaMoves ? VerifyAreaAdditionsSql :
                 areaMode.Length == 0 && adds.Length > 0 ? VerifyOrdinaryAdditionsSql : "";
-            if (SqlDmlCount.Execute(evidence, terminalProof) != 1)
+            evidence.Parameters.Add("@commitDetails", SqlDbType.NVarChar, -1).Value = detail;
+            if (SqlDmlCount.Execute(evidence, terminalProof + ExcelAuditProofSql(undo: false)) != 1)
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
         }
         if (hasExistingPreservedTargets)

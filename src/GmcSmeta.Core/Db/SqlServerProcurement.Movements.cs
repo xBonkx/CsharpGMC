@@ -271,25 +271,29 @@ public static partial class SqlServerProcurement
         CellWriteBaseline? documentBefore;
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
-        var problem = ApplyIndependentMovementEdit(conn, tx, contractId, positionId, movementId, qty, when, doc, note, out var expected);
+        var problem = ApplyIndependentMovementEdit(conn, tx, contractId, positionId, movementId, qty, when, doc, note,
+            out var expected, out var ledger);
         if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         // The revision write may run triggers too. Prove the same target and
         // position after all writes, while rollback still remains possible.
         VerifyIndependentMovementEdit(conn, tx, contractId, positionId, movementId, expected!);
+        VerifyIndependentMovementLedger(conn, tx, positionId, movementId, ledger, BitConverter.DoubleToInt64Bits((double)qty));
         tx.Commit();
         return receipt;
     }
 
     private static string? ApplyIndependentMovementEdit(SqlConnection conn, SqlTransaction tx,
         int contractId, long positionId, long movementId, decimal qty, DateTime? when, string doc, string note,
-        out MovementMutationOriginal? expected)
+        out MovementMutationOriginal? expected, out IndependentMovementLedger? ledger)
     {
         expected = null;
-        var before = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId);
+        ledger = null;
+        var before = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId, true, out var indexName);
         if (before is null || IndependentMovementError(before.Id, before.PositionId, before.Kind, before.ShipmentId, positionId) is not null)
             return "Движение не найдено или связано с ведомостью. Редактирование отменено.";
+        ledger = CaptureIndependentMovementLedger(conn, tx, before, indexName);
         using (var update = new SqlCommand(
             "UPDATE m SET qty=@qty,[date]=@date,doc=@doc,note=@note " +
             "FROM dbo.movements m WITH (UPDLOCK,HOLDLOCK) " +
@@ -345,9 +349,14 @@ public static partial class SqlServerProcurement
         (long? ParentId, long? StageSource, long? Outside, long? QuantityBits) PositionBasis);
 
     private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
-        int contractId, long positionId, long movementId)
+        int contractId, long positionId, long movementId) =>
+        ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId, false, out _);
+
+    private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
+        int contractId, long positionId, long movementId, bool findLedgerIndex, out string? indexName)
     {
-        using var read = new SqlCommand("""
+        indexName = null;
+        const string originalSql = """
             SELECT m.id,m.position_id,m.kind,m.qty,m.[date],m.doc,m.note,m.[user],
                    m.shipment_id,p.name,p.system_id,c.object_id,m.created_at,
                    p.parent_id,p.stage_src,CONVERT(bigint,p.out_of_kp),CONVERT(binary(8),p.qty)
@@ -358,14 +367,15 @@ public static partial class SqlServerProcurement
             JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=c.object_id
             WHERE m.id=@mid AND m.position_id=@position AND sy.contract_id=@contract
               AND c.locked=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;
-            """, conn, tx);
+            """;
+        using var read = new SqlCommand(originalSql + (findLedgerIndex ? "\n" + IndependentMovementIndexSql : ""), conn, tx);
         read.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
         read.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
         read.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         using var reader = read.ExecuteReader();
         if (!reader.Read())
         {
-            if (reader.NextResult()) throw new InvalidDataException("Unexpected movement read result.");
+            if (!findLedgerIndex && reader.NextResult()) throw new InvalidDataException("Unexpected movement read result.");
             return null;
         }
         string? Text(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
@@ -378,8 +388,104 @@ public static partial class SqlServerProcurement
             reader.IsDBNull(12) ? null : reader.GetDateTime(12),
             (basis.ParentId, basis.StageSource, basis.Outside,
                 basis.QuantityBytes is { } bytes ? BitConverter.ToInt64(bytes) : null));
-        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous movement original.");
+        if (reader.Read()) throw new InvalidDataException("Ambiguous movement original.");
+        if (findLedgerIndex)
+        {
+            if (!reader.NextResult() || reader.FieldCount != 1)
+                throw new InvalidDataException("Missing movement range metadata.");
+            if (reader.Read())
+            {
+                indexName = reader.GetString(0);
+                if (reader.Read()) throw new InvalidDataException("Ambiguous movement range metadata.");
+            }
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected movement read result.");
         return original;
+    }
+
+    // Only the native, unfiltered leading position key can authorize this
+    // extra proof; an unavailable/oversized range does not extend legacy admission.
+    private const int IndependentMovementLedgerLimit = 4096;
+    private const string IndependentMovementIndexSql = """
+        SELECT TOP (1) i.name FROM sys.indexes i
+        JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
+          AND k.key_ordinal=1 AND k.is_included_column=0
+        JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+        WHERE i.object_id=OBJECT_ID(N'dbo.movements',N'U') AND i.type IN (1,2)
+          AND i.has_filter=0 AND i.is_disabled=0 AND i.is_hypothetical=0
+          AND c.name=N'position_id' AND c.system_type_id=TYPE_ID(N'bigint')
+          AND c.user_type_id=c.system_type_id AND c.max_length=8 AND c.is_computed=0
+        ORDER BY i.index_id;
+        """;
+
+    internal readonly record struct IndependentMovementLedgerRow(long Id, string? Kind, long? Shipment, long? QuantityBits);
+    private sealed record IndependentMovementLedger(string IndexName, IReadOnlyList<IndependentMovementLedgerRow> Rows);
+
+    internal static string IndependentMovementLedgerSql(string indexName)
+    {
+        if (string.IsNullOrEmpty(indexName) || indexName.Length > 128)
+            throw new InvalidDataException("Invalid movement index name.");
+        // Only a sys.indexes identifier is interpolated; brackets are escaped.
+        // No ordering step: stock Pilot has (position_id, kind), not (position_id, id).
+        var indexIdentifier = "[" + indexName.Replace("]", "]]", StringComparison.Ordinal) + "]";
+        return $"""
+            SELECT TOP (@take) m.id,m.kind,m.shipment_id,m.qty
+            FROM dbo.movements AS m WITH (HOLDLOCK,FORCESEEK ({indexIdentifier} (position_id)))
+            WHERE m.position_id=@position;
+            """;
+    }
+
+    private static IReadOnlyList<IndependentMovementLedgerRow>? ReadIndependentMovementLedger(
+        SqlConnection conn, SqlTransaction tx, long positionId, string indexName)
+    {
+        using var command = new SqlCommand(IndependentMovementLedgerSql(indexName), conn, tx);
+        command.Parameters.Add("@take", SqlDbType.Int).Value = IndependentMovementLedgerLimit + 1;
+        command.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
+        using var reader = command.ExecuteReader();
+        var rows = new List<IndependentMovementLedgerRow>();
+        while (reader.Read())
+        {
+            if (rows.Count == IndependentMovementLedgerLimit) return null;
+            rows.Add(new(SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2),
+                reader.IsDBNull(3) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(3))));
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Unexpected movement ledger result.");
+        return rows;
+    }
+
+    private static IndependentMovementLedger? CaptureIndependentMovementLedger(SqlConnection conn, SqlTransaction tx,
+        MovementMutationOriginal target, string? indexName)
+    {
+        if (indexName is null || ReadIndependentMovementLedger(conn, tx, target.PositionId, indexName) is not { } rows)
+            return null;
+        if (!rows.Contains(new(target.Id, target.Kind, target.ShipmentId, BitConverter.DoubleToInt64Bits(target.Quantity))))
+            throw new DBConcurrencyException("Движение отсутствует в исходном журнале позиции.");
+        return new(indexName, rows);
+    }
+
+    internal static bool MatchesIndependentMovementLedger(IReadOnlyList<IndependentMovementLedgerRow> before,
+        IReadOnlyList<IndependentMovementLedgerRow>? after, long target, long? editedQuantityBits)
+    {
+        var deleting = editedQuantityBits is null;
+        if (target <= 0 || after is null || after.Count != before.Count - (deleting ? 1 : 0)) return false;
+        var remaining = new Dictionary<long, IndependentMovementLedgerRow>(before.Count);
+        foreach (var row in before)
+            if (row.Id <= 0 || !remaining.TryAdd(row.Id, row)) return false;
+        if (!remaining.TryGetValue(target, out var original) || original.Shipment is not null) return false;
+        if (deleting) remaining.Remove(target);
+        else remaining[target] = original with { QuantityBits = editedQuantityBits };
+        foreach (var row in after)
+            if (!remaining.Remove(row.Id, out var expected) || expected != row) return false;
+        return remaining.Count == 0;
+    }
+
+    private static void VerifyIndependentMovementLedger(SqlConnection conn, SqlTransaction tx, long positionId,
+        long movementId, IndependentMovementLedger? ledger, long? editedQuantityBits)
+    {
+        if (ledger is not null && !MatchesIndependentMovementLedger(ledger.Rows,
+            ReadIndependentMovementLedger(conn, tx, positionId, ledger.IndexName), movementId, editedQuantityBits))
+            throw new DBConcurrencyException("SQL не подтвердил точный остаток движений позиции.");
     }
 
     /// <summary>

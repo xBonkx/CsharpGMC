@@ -689,7 +689,7 @@ public partial class EstimateView
                 requireInEstimate: true, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor)
             : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
                 inputs, Guid.NewGuid(), groupKey is null ? null : SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey),
-                requireInEstimate: true);
+                requireInEstimate: true, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
@@ -767,7 +767,7 @@ public partial class EstimateView
             else
             {
                 prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input),
-                    row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: !row.IsGroup);
+                    row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: !row.IsGroup || field == "work_price");
             }
             if (prepared.Adapter is not SqlFinancialGraphCommand && !row.IsGroup && IsScopedBurstField(field))
                 return AcceptScopedCellBurst(row, field, input, prepared);

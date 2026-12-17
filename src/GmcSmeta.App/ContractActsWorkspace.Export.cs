@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -10,13 +11,20 @@ public partial class ContractActsWorkspace
 {
     private CancellationTokenSource? _summaryExportCancellation;
 
-    // A pinned workbook may still publish when the owner advances to a floor
-    // already covered by its snapshot, but not after a newer observation.
-    private bool CanExportOwnedProgress(SqlWriteFeedCursor? cursor) =>
+    internal sealed record ProgressExportBinding(DocRow Document, string Title, SqlWriteFeedCursor Cursor);
+    private Func<ProgressExportBinding?>? _readProgressExportOwner;
+
+    private static bool CoversProgressFloor(SqlWriteFeedCursor? cursor, SqlWriteFeedCursor floor, bool recheck) =>
+        cursor?.IsCompletedContinuationOf(floor) == true || recheck && floor.IsCompletedContinuationOf(cursor);
+
+    // Before the final proof, a completely known same-generation advance
+    // can still be covered by the final Snapshot. At publication all floors
+    // must be covered by that very Snapshot, not merely compatible with it.
+    private bool CanExportOwnedProgress(SqlWriteFeedCursor? cursor, bool recheck = false) =>
         cursor is { IsPartial: false } &&
-        _ownedKs2LaunchCursor is { } launch && cursor.IsCompletedContinuationOf(launch) &&
-        (_ownedProgressObserved is not { } observed || cursor.IsCompletedContinuationOf(observed)) &&
-        (EmbeddedEditor.ScopedReadCursor is not { } editor || cursor.IsCompletedContinuationOf(editor));
+        _ownedKs2LaunchCursor is { } launch && CoversProgressFloor(cursor, launch, recheck) &&
+        (_ownedProgressObserved is not { } observed || CoversProgressFloor(cursor, observed, recheck)) &&
+        (EmbeddedEditor.ScopedReadCursor is not { } editor || CoversProgressFloor(cursor, editor, recheck));
 
     private async void SummaryExport_Click(object sender, RoutedEventArgs e)
     {
@@ -35,7 +43,7 @@ public partial class ContractActsWorkspace
 
         // Snapshot collections are replaced on reload, never edited by the UI.
         // Capture the act order, title and date before the dialog/worker.
-        var acts = _summaryActs.OrderBy(a => a.Date).ThenBy(a => a.Id).ToArray();
+        var acts = SqlKsProgressExportProjection.InWorkbookOrder(_summaryActs);
         var title = _title;
         var date = DateTime.Today;
         var version = _summaryVersion;
@@ -45,21 +53,38 @@ public partial class ContractActsWorkspace
         var connection = _connectionString;
         var contract = _contractId;
         var owner = Window.GetWindow(this);
+        var readOwner = _readProgressExportOwner;
+        var boundOwner = nonce is null ? null : readOwner?.Invoke();
+        if (nonce is not null && (owner is not { IsLoaded: true } || boundOwner is null ||
+            boundOwner.Title != title || boundOwner.Document.Id != contract ||
+            !CoversProgressFloor(cursor, boundOwner.Cursor, recheck: true))) return;
         using var cancellation = new CancellationTokenSource();
         _summaryExportCancellation = cancellation;
         var token = cancellation.Token;
         var originalContent = SummaryExportButton.Content;
         SummaryExportButton.IsEnabled = false;
         ExportFilePublication.PreparedExport? prepared = null;
+        SqlWriteFeedCursor? verified = null;
+        bool OwnedVisitCurrent()
+        {
+            var live = readOwner?.Invoke();
+            return ReferenceEquals(readOwner, _readProgressExportOwner) && boundOwner is not null && live is not null &&
+                ReferenceEquals(owner, Window.GetWindow(this)) && owner is { IsLoaded: true } &&
+                ReferenceEquals(boundOwner.Document, live.Document) && live.Title == title && title == _title &&
+                ReferenceEquals(totals, _totals) && live.Cursor.IsCompletedContinuationOf(boundOwner.Cursor) &&
+                CanExportOwnedProgress(verified ?? cursor, recheck: verified is null) &&
+                CoversProgressFloor(verified ?? cursor, live.Cursor, recheck: verified is null);
+        }
         bool IsCurrent() => !token.IsCancellationRequested && version == _summaryVersion &&
             IsLoaded && IsVisible && SummaryPage.Visibility == Visibility.Visible &&
             ReferenceEquals(summary, _summary) && nonce == _ownedKs2Nonce &&
             connection == _connectionString && contract == _contractId &&
             ReferenceEquals(kinds, _ownedProgressKinds) &&
             ReferenceEquals(cursor, _ownedProgressCursor) &&
-            (nonce is null || CanExportOwnedProgress(cursor));
+            (nonce is null || OwnedVisitCurrent());
         try
         {
+            if (nonce is not null && !IsCurrent()) return;
             var invalid = Path.GetInvalidFileNameChars();
             var path = ContractDocumentSave.Destination(owner, "Сохранить в Excel",
                 "Excel (*.xlsx)|*.xlsx", ".xlsx",
@@ -78,18 +103,15 @@ public partial class ContractActsWorkspace
             var renderMs = timer.ElapsedMilliseconds;
             if (!IsCurrent()) return;
 
-            // The owned refresh poll is suspended for this export. The
-            // displayed floor alone cannot detect another client's changes
-            // during the dialog or rendering. Reuse its bounded no-change
-            // checkpoint, without rereading the summary or holding SQL open
-            // while publishing the file.
             if (nonce is not null)
             {
-                var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
-                    SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                        probeCursor: cursor, probeKinds: kinds), token);
-                if (!checkpoint.Unchanged || checkpoint.HistoryLost)
-                    throw new SqlWriteDependencyException("Данные сводной изменились. Обновите сводную и повторите экспорт.");
+                // The normal case still uses only the bounded retained feed.
+                // When a change needs proof, compare the actual projection in
+                // that final Snapshot, not a cursor from another view or mode.
+                verified = await SqlKpExportProjection.VerifyAsync(connection, nonce, cursor, kinds,
+                    (conn, tx, ct) => SqlKsProgressExportProjection.Read(conn, tx, contract, ct),
+                    fresh => SqlKsProgressExportProjection.SameWorkbookInputs(boundOwner!.Document,
+                        totals, summary, acts, fresh, token), token);
                 if (!IsCurrent()) return;
             }
 

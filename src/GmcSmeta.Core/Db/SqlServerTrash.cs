@@ -75,9 +75,10 @@ public static partial class SqlServerTrash
         long? expectedObjectId = null, string? confirmedDiscard = null) =>
         KeepContractCore(conn, tx, contractId, allowStage, expectedObjectId, confirmedDiscard, null).Id;
 
-    internal static (long Id, string Payload) KeepContractWithPayload(SqlConnection conn, SqlTransaction tx,
-        long contractId, long? expectedObjectId, string? confirmedDiscard) =>
-        KeepContractCore(conn, tx, contractId, false, expectedObjectId, confirmedDiscard, null);
+    internal static (long Id, string Payload, IReadOnlyList<ContractDeleteSourceLink> SourceLinks)
+        KeepContractWithPayload(SqlConnection conn, SqlTransaction tx, long contractId, long? expectedObjectId,
+            string? confirmedDiscard) =>
+        KeepContractCore(conn, tx, contractId, false, expectedObjectId, confirmedDiscard, null, captureSourceLinks: true);
 
     internal sealed record StageDeletionProof(string Digest, int Systems, int Positions);
 
@@ -93,8 +94,9 @@ public static partial class SqlServerTrash
             ((List<Dictionary<string, object?>>)dump["systems"]!).Count,
             ((List<Dictionary<string, object?>>)dump["positions"]!).Count);
 
-    private static (long Id, string Payload) KeepContractCore(SqlConnection conn, SqlTransaction tx, long contractId, bool allowStage,
-        long? expectedObjectId, string? confirmedDiscard, StageDeletionProof? stageProof)
+    private static (long Id, string Payload, IReadOnlyList<ContractDeleteSourceLink> SourceLinks)
+        KeepContractCore(SqlConnection conn, SqlTransaction tx, long contractId, bool allowStage,
+            long? expectedObjectId, string? confirmedDiscard, StageDeletionProof? stageProof, bool captureSourceLinks = false)
     {
         string title, objectName;
         using (var cmd = new SqlCommand(
@@ -122,7 +124,11 @@ public static partial class SqlServerTrash
                 throw new InvalidOperationException("Состав удаляемых данных изменился. Повторите проверку.");
             dump = preview.Dump;
         }
-        return Store(conn, tx, "contract", title, objectName, dump, stageProof);
+        // Use the links from the exact validated dump going into Store,
+        // never a second query after its INSERT (which can fire triggers).
+        var sourceLinks = captureSourceLinks ? CaptureContractDeleteSourceLinks(dump) : [];
+        var stored = Store(conn, tx, "contract", title, objectName, dump, stageProof);
+        return (stored.Id, stored.Payload, sourceLinks);
     }
 
     internal static IReadOnlyList<string> ValidateContractDeletion(SqlConnection conn, SqlTransaction tx, long contractId, long objectId) =>

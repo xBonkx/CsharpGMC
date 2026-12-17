@@ -147,6 +147,62 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
+    public void EditAndDeleteProtectTheIndexedNativeLedgerThroughTheLastWrite()
+    {
+        var edits = Source("SqlServerProcurement.Movements.cs");
+        var deletes = Source("SqlServerProcurement.cs");
+        void RequiresTerminalLedger(string source, string operation)
+        {
+            var start = source.IndexOf($"public static SqlServerDatabase.SaveResult {operation}Movement(", StringComparison.Ordinal);
+            var receipt = source.IndexOf("DocumentWriteReceipt(", start, StringComparison.Ordinal);
+            var proof = source.IndexOf("VerifyIndependentMovementLedger(", receipt, StringComparison.Ordinal);
+            var commit = source.IndexOf("tx.Commit()", receipt, StringComparison.Ordinal);
+            Assert.True(start >= 0 && receipt > start && proof > receipt && commit > proof);
+        }
+        RequiresTerminalLedger(edits, "Edit");
+        RequiresTerminalLedger(deletes, "Delete");
+        Assert.Contains("k.key_ordinal=1 AND k.is_included_column=0", edits);
+        Assert.Contains("i.has_filter=0 AND i.is_disabled=0 AND i.is_hypothetical=0", edits);
+        var query = edits[edits.IndexOf("SELECT TOP (@take) m.id,m.kind,m.shipment_id,m.qty", StringComparison.Ordinal)..];
+        var end = query.IndexOf("WHERE m.position_id=@position;", StringComparison.Ordinal);
+        Assert.InRange(end, 0, 250);
+        Assert.Contains("WITH (HOLDLOCK,FORCESEEK ({indexIdentifier} (position_id)))", query[..end]);
+        Assert.DoesNotContain("ORDER BY", query[..end]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IndependentLedgerRejectsPeerChangesEvenIfDisplayedBalanceIsUnchanged(bool delete)
+    {
+        static long Bits(double value) => BitConverter.DoubleToInt64Bits(value);
+        long? edited = delete ? null : Bits(4d);
+        SqlServerProcurement.IndependentMovementLedgerRow target = new(1, "in", null, Bits(3d));
+        SqlServerProcurement.IndependentMovementLedgerRow issue = new(2, "out", 10, Bits(2d));
+        SqlServerProcurement.IndependentMovementLedgerRow returned = new(3, "back", 10, Bits(1d));
+        SqlServerProcurement.IndependentMovementLedgerRow[] before = [target, issue, returned];
+        SqlServerProcurement.IndependentMovementLedgerRow[] after = delete ? [returned, issue] :
+            [returned, target with { QuantityBits = edited }, issue];
+        bool Matches(params SqlServerProcurement.IndependentMovementLedgerRow[] rows) =>
+            SqlServerProcurement.MatchesIndependentMovementLedger(before, rows, target.Id, edited);
+
+        Assert.True(Matches(after));
+        Assert.False(Matches(after[1..]));
+        Assert.False(Matches([.. after, new(5, "in", null, Bits(0d))]));
+        Assert.False(Matches([returned, .. after[1..^1], issue with { Id = 99 }]));
+        Assert.False(Matches([returned, .. after[1..^1], issue with { Shipment = 11 }]));
+        Assert.False(Matches([returned with { Kind = "back " }, .. after[1..]]));
+        Assert.False(Matches([returned with { QuantityBits = Bits(2d) }, .. after[1..^1],
+            issue with { QuantityBits = Bits(3d) }])); // exact same net remainder
+        Assert.False(Matches([returned, .. after[1..^1], issue with { QuantityBits = Bits(Math.BitIncrement(2d)) }]));
+        Assert.False(Matches([returned, .. after[1..^1], returned]));
+        Assert.False(SqlServerProcurement.MatchesIndependentMovementLedger(before, null, target.Id, edited));
+        Assert.False(SqlServerProcurement.MatchesIndependentMovementLedger(before, after, issue.Id, edited));
+        Assert.Contains("FORCESEEK ([IX odd]]name] (position_id))",
+            SqlServerProcurement.IndependentMovementLedgerSql("IX odd]name"));
+    }
+
+    [Fact]
     public void IndependentMovementCoresDoNotOwnRevisionOrCommitAndVerifyActualRows()
     {
         var source = Source("SqlServerProcurement.Movements.cs");

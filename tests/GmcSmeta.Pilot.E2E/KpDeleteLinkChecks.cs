@@ -44,6 +44,8 @@ internal static class KpDeleteLinkChecks
                 "The fixture must actually contain the legacy source link.");
             var before = Scalar($"SELECT COUNT(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={derived}");
             Require(before == 2501, "Copy fixture must contain 2501 independent rows.");
+            var replacement = SqlServerWorkspace.CreateEmptyContract(cs, obj,
+                new("kp", "OTHER", "04.12.2026", "Другой исходник", null, null), Rev());
             var originalRev = Rev();
             if (expectBlocked)
             {
@@ -78,6 +80,33 @@ internal static class KpDeleteLinkChecks
                     Scalar($"SELECT COUNT(*) FROM dbo.price_history WHERE id={priceHistoryId} AND contract_id={source} AND purchase_price IS NULL AND DATALENGTH([date])=20") == 1,
                     "Rejected deletion did not roll back its own price, trash or revision changes.");
             }
+            // The stored/confirmed link can drift before detachment, after
+            // detachment, or a late non-witness link can be introduced.
+            foreach (var (eventClause, drift, expectedError) in new[]
+            {
+                ("ON dbo.trash AFTER INSERT",
+                    $"UPDATE dbo.contracts SET base_contract_id={replacement} WHERE id={derived}",
+                    "Состав производных документов КП изменился"),
+                ("ON dbo.meta AFTER UPDATE",
+                    $"IF EXISTS(SELECT 1 FROM inserted WHERE [key]=N'rev') UPDATE dbo.contracts SET kind=N'kp' WHERE id={derived}",
+                    "Удаление документа или его запись в корзине не подтверждены"),
+                ("ON dbo.change_log AFTER INSERT",
+                    $"IF EXISTS(SELECT 1 FROM inserted WHERE entity=N'contract' AND entity_id={source} AND action=N'delete') UPDATE dbo.contracts SET base_contract_id={source} WHERE id={replacement}",
+                    "Удаляемая запись изменилась")
+            })
+            {
+                Execute($"CREATE TRIGGER dbo.qa_contract_delete_link_drift {eventClause} AS BEGIN SET NOCOUNT ON; {drift}; END;");
+                try
+                {
+                    Reject(() => SqlServerWorkspace.DeleteContract(cs, source, Rev(), obj, preview.DiscardToken), expectedError);
+                }
+                finally { Execute("DROP TRIGGER dbo.qa_contract_delete_link_drift"); }
+                Require(Rev() == originalRev && Scalar("SELECT COUNT_BIG(*) FROM dbo.trash") == 0 &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id={source} AND object_id={obj}") == 1 &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id={derived} AND kind=N'main' AND base_contract_id={source}") == 1 &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id={replacement} AND base_contract_id IS NULL") == 1,
+                    "Rejected deletion did not roll back its own trash, source links or revision.");
+            }
             SqlServerWorkspace.DeleteContract(cs, source, Rev(), obj, preview.DiscardToken);
             Require(Scalar($"SELECT COUNT(*) FROM dbo.price_history WHERE id={priceHistoryId} AND contract_id IS NULL AND price=17.5 AND purchase_price IS NULL AND DATALENGTH([date])=20") == 1,
                 "Deleting a contract lost its exact detached price history.");
@@ -88,8 +117,6 @@ internal static class KpDeleteLinkChecks
                 Scalar($"SELECT CONVERT(bigint,SUM(p.qty*p.price)) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={derived}") == 87535,
                 "Deleting the source changed the derived estimate.");
             var trash = Scalar("SELECT MAX(id) FROM dbo.trash");
-            var replacement = SqlServerWorkspace.CreateEmptyContract(cs, obj,
-                new("kp", "OTHER", "04.12.2026", "Другой исходник", null, null), Rev());
             Execute($"UPDATE dbo.contracts SET base_contract_id={replacement} WHERE id={derived}");
             var changedRev = Rev();
             Reject(() => SqlServerTrash.Restore(cs, trash, Rev(), obj));
