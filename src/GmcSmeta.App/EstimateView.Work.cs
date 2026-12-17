@@ -89,7 +89,7 @@ public partial class EstimateView
             return;
         }
 
-        var limit = scoped ? SqlPurchasePriceWriteCommand.MaxPositions : SqlServerDatabase.MaxAtomicNumericPasteRows;
+        var limit = SqlServerDatabase.MaxAtomicNumericPasteRows;
         if (values.Count > limit)
         {
             SetStatus($"За раз можно вставить не более {limit} чисел. Весь пакет отклонён.", true);
@@ -155,7 +155,19 @@ public partial class EstimateView
             {
                 var inputs = edits.ToDictionary(edit => edit.PositionId,
                     edit => edit.Value.ToString(CultureInfo.InvariantCulture));
-                var prepared = PrepareScopedNumeric(field, inputs);
+                var financialBasis = _scopedEstimateFinancial;
+                var financialSession = _scopedSession;
+                var prepared = NeedsFinancialGraph(inputs.Keys, field)
+                    ? await Task.Run(() =>
+                    {
+                        var command = SqlFinancialGraphCommand.CreateCells(financialBasis!.Original, field, inputs,
+                            Guid.NewGuid(), financialSession, nullActPriceIsZero: false);
+                        return SqlWriteExecutor.Prepare(command.Intent, command);
+                    })
+                    : PrepareScopedNumeric(field, inputs);
+                if (!OwnerCurrent() || !TargetsCurrent() || !ReferenceEquals(snapshot, _estimate) ||
+                    !ReferenceEquals(scopedCursor, _scopedCursor) || !ReferenceEquals(financialBasis, _scopedEstimateFinancial) || financialSession != _scopedSession)
+                    throw new SqlWriteDependencyException("Диапазон или данные изменились во время подготовки вставки.");
                 var recovery = string.Join("\n", edits.Select(edit => $"{edit.PositionId}: {inputs[edit.PositionId]}"));
                 await SubmitScopedCellAsync(prepared, edits.Select(edit => edit.PositionId).ToArray(),
                     "Массовая вставка", field, recovery);

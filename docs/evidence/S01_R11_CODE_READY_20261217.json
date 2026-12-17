@@ -1,0 +1,48 @@
+{
+  "task": "S01 R11, former queue 008",
+  "checked_main": "4b554e6a8e249177846c455f8300efd26c0421fe",
+  "implementation_status": "CODE READY; acceptance pending",
+  "unit": {
+    "passed": 140,
+    "failed": 0,
+    "skipped": 0
+  },
+  "builds": {
+    "App.Checks Debug": {
+      "warnings": 81,
+      "errors": 0
+    },
+    "Pilot.E2E Debug": {
+      "warnings": 1,
+      "errors": 0
+    }
+  },
+  "sql": {
+    "Status": "PASS",
+    "FailureType": "",
+    "Database": "GmcSmetaPilot_SqlConcur_b8edb8b8c38b",
+    "FinancialGraphOnly": true,
+    "ProtocolResults": [
+      "r11_legal_unsigned_price_signed_witness_inverse",
+      "r11_kp_unsigned_price_stage_money_signed_witness_inverse",
+      "r11_summary_markup_act_work_and_inverse",
+      "r11_same_cell_stale_rejected_without_overwrite",
+      "r11_unrelated_note_survives_write_and_own_inverse",
+      "r11_postjournal_fault_rolls_back_business_and_receipt"
+    ],
+    "DatabaseRetained": true,
+    "DatabaseDeleted": false,
+    "HostsTouched": false,
+    "Scope": "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite"
+  },
+  "sql_final_delta": "Final LOB preallocation/canonical byte-budget read adjustment compiled and unit checked; separate SQL rerun of that read adjustment remains acceptance.",
+  "acceptance_remaining": [
+    "two independent WPF clients",
+    "complete linked modes and working-volume cases",
+    "lost COMMIT/reconnect campaign",
+    "plans/locks/provider counts/memory/UI timing R73",
+    "SQL Server 2012",
+    "full suite only for separately authorized release"
+  ],
+  "profile": "../S1_PURCHASE_PRICE_20261213.md#s01-r11-code-ready-1712"
+}

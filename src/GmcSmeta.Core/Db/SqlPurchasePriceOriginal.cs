@@ -52,7 +52,17 @@ public sealed class SqlPurchasePriceOriginal
     {
         long bytes = 0;
         var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
-        return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture, requireInEstimate, includeComponents);
+        if (targets.Count > (schema32Fixture ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions))
+            throw new SqlWriteDependencyException("Exact numeric original selection exceeds its reviewed budget.");
+        if (targets.Count <= SqlNoteWriteBaseline.MaxRefreshPositions)
+            return SqlPlainPositionRead.Read(conn, tx, targets, SqlPlainPositionField.Numeric, Project, field, includeMarkupCost, schema32Fixture, requireInEstimate, includeComponents);
+        // Bounded native reads share the same transaction and cumulative byte
+        // budget. Chunking transport never splits the atomic write/COMMIT.
+        var result = new List<SqlPurchasePriceOriginal>(targets.Count);
+        foreach (var chunk in targets.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            result.AddRange(SqlPlainPositionRead.Read(conn, tx, chunk, SqlPlainPositionField.Numeric, Project, field,
+                includeMarkupCost, schema32Fixture, requireInEstimate, includeComponents));
+        return result.AsReadOnly();
 
         SqlPurchasePriceOriginal Project(SqlDataReader reader, long contractId, long positionId)
         {

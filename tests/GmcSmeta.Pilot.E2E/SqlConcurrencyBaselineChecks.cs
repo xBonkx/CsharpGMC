@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
@@ -14,7 +14,7 @@ internal static class SqlConcurrencyBaselineChecks
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
         double Ms, long AllocatedBytes);
 
-    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false)
     {
         if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote))
             return 1;
@@ -38,7 +38,7 @@ internal static class SqlConcurrencyBaselineChecks
         try
         {
             SqlConnectionStringBuilder admin;
-            if (strictFixtureOnly)
+            if (strictFixtureOnly || financialGraphOnly)
             {
                 var instance = Environment.GetEnvironmentVariable("GMC_S01_NEW_INSTANCE") ?? "";
                 if (!Regex.IsMatch(instance, @"\AGmcSqlConcur_[0-9a-f]{8}\z", RegexOptions.CultureInvariant))
@@ -78,10 +78,11 @@ internal static class SqlConcurrencyBaselineChecks
                 provenance.Parameters.Add("@token", SqlDbType.NVarChar, 40).Value = nonce;
                 provenance.ExecuteNonQuery();
             }
-            if (strictFixtureOnly)
+            if (strictFixtureOnly || financialGraphOnly)
             {
                 phase = "strict_fixture_setup";
-                _ = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true);
+                var targets = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true,
+                    prepareExtra: financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null);
                 using var proof = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME)", seed);
                 var identity = proof.ExecuteScalar() as string;
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
@@ -91,6 +92,11 @@ internal static class SqlConcurrencyBaselineChecks
                     FixtureProfile = "strict-full-v2" };
                 File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
                     new JsonSerializerOptions { WriteIndented = true }));
+                if (financialGraphOnly)
+                {
+                    phase = "r11_financial_graph";
+                    protocolResults = SqlR11FinancialGraphChecks.Run(cs, nonce, seed, targets);
+                }
                 status = "PASS";
                 return 0;
             }
@@ -292,10 +298,10 @@ internal static class SqlConcurrencyBaselineChecks
             var report = new
             {
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
-                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, ProtocolResults = protocolResults,
+                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, FinancialGraphOnly = financialGraphOnly, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
                 RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                Scope = financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
                 NoteTraceContract = noteObservation is null ? null : "gmc-s01-serial-provider-handoff-v1",
                 NoteUnfinishedProviderPhases = noteObservation is null ? null : unfinishedProviderPhases

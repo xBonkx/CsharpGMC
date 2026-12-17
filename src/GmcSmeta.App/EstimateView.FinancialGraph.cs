@@ -1,0 +1,131 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private sealed record ScopedFinancialBasis(SqlWriteFeedCursor Cursor, SqlFinancialGraphOriginal Original);
+    private ScopedFinancialBasis? _scopedEstimateFinancial;
+    private ScopedFinancialBasis? _scopedSummaryFinancial;
+    private ScopedFinancialBasis? _scopedMaterialsFinancial;
+
+    private static ScopedFinancialBasis? ReadScopedFinancialBasis(SqlConnection connection, SqlTransaction transaction,
+        string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token)
+    {
+        if (cursor.IsPartial || !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            var original = SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce);
+            token.ThrowIfCancellationRequested();
+            if (original.Identity.ProtocolEpoch != cursor.ProtocolEpoch)
+                throw new SqlWriteDependencyException("Изменилось поколение финансового снимка.");
+            return new(cursor, original);
+        }
+        catch (SqlWriteDependencyException) { return null; }
+    }
+
+    private bool FinancialBasisCurrent(ScopedFinancialBasis? basis, SqlWriteFeedCursor? cursor) =>
+        basis is not null && cursor is { IsPartial: false } && ReferenceEquals(basis.Cursor, cursor) &&
+        basis.Original.Identity.ContractId == _contractId && basis.Original.Identity.ProtocolEpoch == cursor.ProtocolEpoch;
+
+    private bool CanEditFinancialCell(EditableEstimateRow row, string? field)
+    {
+        if (field is not ("price" or "purchase_price" or "work_price") || _estimate is not { } estimate ||
+            !FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) || !ScopedEstimateReady(estimate) ||
+            _scopedCellBurst is not null || _inlineStagesOn || _visibleEstimateMode != "estimate" ||
+            row.IsSystem || row.IsSub || row.IsAreaSummary || row.OutOfKp ||
+            !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
+            !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
+                row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos", estimate.BasisAllowed,
+                _serverConflict, Volatile.Read(ref _pendingWrites))) return false;
+        var ids = row.IsGroup ? row.GroupMemberIds : new[] { (long)row.Id };
+        return ids.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
+            ids.All(id => SqlFinancialGraphCommand.SupportsCell(_scopedEstimateFinancial!.Original, id, field));
+    }
+
+    private bool NeedsFinancialGraph(IEnumerable<long> ids, string field) =>
+        field is ("price" or "purchase_price" or "work_price") &&
+        FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) &&
+        ids.Any(id => _scopedCells?.Numbers.ContainsKey((id, field)) != true);
+
+
+    private async Task SubmitFinancialInputAsync(EditableEstimateRow row, string field, string input,
+        IReadOnlyList<long> ids, Func<bool>? ownerBeforeAdmission)
+    {
+        var basis = _scopedEstimateFinancial;
+        var document = _estimate;
+        var cursor = _scopedCursor;
+        var session = _scopedSession;
+        var nonce = _scopedReadNonce;
+        var connection = _sqlConnectionString;
+        var recovery = _cellRecovery.Begin(ids, field, input, row.Source.Name);
+        var preparing = false;
+        bool Current() => ReferenceEquals(basis, _scopedEstimateFinancial) && ReferenceEquals(document, _estimate) &&
+            ReferenceEquals(cursor, _scopedCursor) && session == _scopedSession && nonce == _scopedReadNonce &&
+            connection == _sqlConnectionString && !_detached && document is not null && ScopedEstimateReady(document) &&
+            CanEditFinancialCell(row, field) && (ownerBeforeAdmission?.Invoke() ?? true);
+        try
+        {
+            if (basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены.");
+            _scopedWritePending = true;
+            preparing = true;
+            SetStatus("Подготовка изменения цены…", false);
+            var inputs = ids.ToDictionary(id => id, _ => input);
+            var prepared = await Task.Run(() =>
+            {
+                var command = SqlFinancialGraphCommand.CreateCells(basis.Original, field, inputs, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            _scopedWritePending = false;
+            preparing = false;
+            if (!Current()) throw new SqlWriteDependencyException("Данные или редактор изменились во время подготовки. Ввод сохранён для восстановления.");
+            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, Current);
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(recovery, false, ex.Message);
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+        finally { if (preparing) _scopedWritePending = false; }
+    }
+
+
+    private async Task SubmitFinancialSummaryMarkupInputAsync(ScopedSummaryInlineEdit edit, string input)
+    {
+        var basis = _scopedSummaryFinancial;
+        var session = _scopedSession;
+        var ids = edit.MemberIds.ToArray();
+        var recovery = _cellRecovery.Begin(ids, "markup", input, edit.Row.Name);
+        var preparing = false;
+        bool Current() => ReferenceEquals(basis, _scopedSummaryFinancial) && session == _scopedSession &&
+            ScopedSummaryInlineAdmissionCurrent(edit) && FinancialBasisCurrent(basis, _scopedSummaryCursor);
+        try
+        {
+            if (basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор наценки.");
+            var percent = SummaryMarkupInput.Parse(input) ?? throw new ArgumentException("Недопустимая наценка.");
+            _scopedWritePending = true;
+            preparing = true;
+            var prepared = await Task.Run(() =>
+            {
+                var command = SqlFinancialGraphCommand.CreateSummaryMarkup(basis.Original, ids, percent, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            _scopedWritePending = false;
+            preparing = false;
+            if (!Current()) throw new SqlWriteDependencyException("Данные наценки изменились во время подготовки.");
+            await SubmitScopedCellAsync(prepared, ids, edit.Row.Name, "markup", input, Current);
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(recovery, false, ex.Message);
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+        finally { if (preparing) _scopedWritePending = false; }
+    }
+
+}

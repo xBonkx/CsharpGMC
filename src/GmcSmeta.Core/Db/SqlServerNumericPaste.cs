@@ -219,69 +219,16 @@ public static partial class SqlServerDatabase
             bulk.WriteToServer(changes);
         }
 
-        // Field name comes only from the four-element whitelist in PrepareNumericPaste.
-        using (var update = new SqlCommand(
-            $"UPDATE p SET [{field}]=s.val, formulas=s.formulas " +
-            "FROM dbo.positions AS p JOIN #paste_changes AS s ON s.id=p.id", conn, tx)
-            { CommandTimeout = 120 })
-        {
-            if (update.ExecuteNonQuery() != changes.Rows.Count)
-                throw new DBConcurrencyException("Часть позиций исчезла при записи. Вся вставка отменена.");
-        }
-
-        if (field is "price" or "work_price")
-        {
-            using var updateActs = new SqlCommand(
-                $"UPDATE al SET [{field}]=s.val FROM dbo.act_lines AS al " +
-                "JOIN #paste_changes AS s ON s.id=al.position_id " +
-                "JOIN dbo.acts AS a ON a.id=al.act_id " +
-                "WHERE a.signed=0 AND a.contract_id=@contract", conn, tx)
-                { CommandTimeout = 120 };
-            updateActs.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            updateActs.ExecuteNonQuery();
-        }
+        WriteNumericRows(conn,tx,"#paste_changes",field,changes.Rows.Count);
+        WriteNumericActRows(conn,tx,"#paste_changes",field,contractId,nullAsZero:false,filterOwner:true);
 
         // Apply area-summary recalculation after ALL child quantities were updated.
         if (field == "qty")
             foreach (var id in touchedAreaChildren)
                 RefreshAreaParent(conn, tx, id, contractId, objectId, title, "");
 
-        if (field == "work_price")
-        {
-            var acts = new List<long>();
-            using (var readActs = new SqlCommand(
-                "SELECT DISTINCT al.act_id FROM dbo.act_lines AS al " +
-                "JOIN #paste_changes AS s ON s.id=al.position_id " +
-                "JOIN dbo.acts AS a ON a.id=al.act_id " +
-                "WHERE a.signed=0 AND a.contract_id=@contract", conn, tx))
-            {
-                readActs.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                using var reader = readActs.ExecuteReader();
-                while (reader.Read())
-                    acts.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));
-            }
-            SyncActWork(conn, tx, acts);
-        }
-
-        using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-            "SELECT @ts,@user,N'position',p.id,N'update'," +
-            "CONCAT(@title,N' / ',sy.name,N' / ',p.name,N': ',@field,N': «'," +
-            "s.old_value,N'» → «',s.new_value,N'» (Excel)'),@contract,@object " +
-            "FROM #paste_changes AS s " +
-            "JOIN dbo.positions AS p ON p.id=s.id " +
-            "JOIN dbo.systems AS sy ON sy.id=p.system_id", conn, tx)
-            { CommandTimeout = 120 })
-        {
-            log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
-            log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-            log.Parameters.Add("@title", SqlDbType.NVarChar, -1).Value = title;
-            log.Parameters.Add("@field", SqlDbType.NVarChar, 32).Value = field;
-            log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            if (log.ExecuteNonQuery() != changes.Rows.Count)
-                throw new DBConcurrencyException("История массовой вставки записана не полностью.");
-        }
+        if (field == "work_price") SyncNumericActRows(conn,tx,"#paste_changes",contractId);
+        WriteNumericRowsAudit(conn,tx,"#paste_changes",field,contractId,objectId,title,changes.Rows.Count);
 
         SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, changedPrices);
         var nextRevision = BumpPositionRevision(conn, tx);

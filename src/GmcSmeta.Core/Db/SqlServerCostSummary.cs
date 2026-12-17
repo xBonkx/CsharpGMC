@@ -481,8 +481,16 @@ public static partial class SqlServerCostSummary
             changed += updates.Count;
         }
         SqlServerDatabase.SyncActWork(conn, tx, touchedActs);
-        if (changed > 0)
-        {
+        WriteSmrMarkupAudit(conn, tx, contractId, changed, percent);
+        var committedRevision = changed > 0 ? SqlServerDatabase.BumpPositionRevision(conn, tx) : rev;
+        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, committedRevision, documentBefore);
+        tx.Commit();
+        return new SqlServerCostOperations.BatchResult(changed, skipped, committedRevision) { WriteReceipt = receipt };
+    }
+
+    internal static void WriteSmrMarkupAudit(SqlConnection conn, SqlTransaction tx, int contractId, int changed, decimal percent)
+    {
+        if (changed <= 0) return;
             using (var log = new SqlCommand(
                 "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
                 "VALUES (@ts,@user,N'contract',@id,N'update',@details,@contract,NULL)", conn, tx))
@@ -495,17 +503,12 @@ public static partial class SqlServerCostSummary
                 log.Parameters.AddWithValue("@contract", contractId);
                 log.ExecuteNonQuery();
             }
-        }
-        var committedRevision = changed > 0 ? SqlServerDatabase.BumpPositionRevision(conn, tx) : rev;
-        var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, committedRevision, documentBefore);
-        tx.Commit();
-        return new SqlServerCostOperations.BatchResult(changed, skipped, committedRevision) { WriteReceipt = receipt };
     }
 
     // Explicit, already validated rows, all in the caller's original transaction.
     // The SQL-native float values are still calculated by the existing callers;
     // never replace Python-compatible rounding with SQL arithmetic.
-    private static void ApplySmrMarkupBatch(SqlConnection conn, SqlTransaction tx,
+    internal static void ApplySmrMarkupBatch(SqlConnection conn, SqlTransaction tx,
         int contractId, IReadOnlyList<(long Id, decimal Amount)> rows)
     {
         if (rows.Count is < 1 or > 500) throw new ArgumentOutOfRangeException(nameof(rows));

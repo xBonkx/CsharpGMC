@@ -459,7 +459,7 @@ public partial class EstimateView
         if (snapshot is null || !snapshot.PositionsInOrder.Any(row => row.Id == sourceId && !row.IsSystem)) return;
         if (_scopedReadNonce is not null)
         {
-            await SaveScopedPriceLikeAsync(sourceId, field, expectedPlan, snapshot);
+            await SaveScopedPriceLikeAsync(sourceId, field, expectedPlan, snapshot, selectionCurrent);
             return;
         }
         var connection = _sqlConnectionString;

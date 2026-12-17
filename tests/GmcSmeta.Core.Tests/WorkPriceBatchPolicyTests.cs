@@ -40,8 +40,12 @@ public sealed class WorkPriceBatchPolicyTests
         Assert.Contains("a.signed=0", method);
         Assert.Contains("WHERE id=@id AND signed=0", method);
         Assert.Contains("SELECT qty, work_price FROM dbo.act_lines WHERE act_id=@id", method);
-        Assert.Contains("FinanceReader.PythonRound(qty * work)", method);
-        Assert.Contains("FinanceReader.PythonRound(sum)", method);
+        Assert.Contains("amount=CalculateActWork(ReadRows())", method);
+        var calculatorStart=source.IndexOf("internal static double CalculateActWork(",StringComparison.Ordinal);
+        Assert.True(calculatorStart>=0 && calculatorStart<start);
+        var calculator=source[calculatorStart..start];
+        Assert.Matches(@"FinanceReader\.PythonRound\(qty\s*\*\s*work\)",calculator);
+        Assert.Contains("FinanceReader.PythonRound(sum)",calculator);
         Assert.Contains("r.NextResult() != positional", method);
         Assert.Contains("SqlDmlCount.Execute(update) != 1", method);
         Assert.DoesNotContain("ExecuteScalar()", method);
@@ -58,5 +62,11 @@ public sealed class WorkPriceBatchPolicyTests
             WorkPriceBatchPolicy.EnsureWritable(5, 5, true, true, "pos"));
         Assert.Throws<InvalidOperationException>(() =>
             WorkPriceBatchPolicy.EnsureWritable(5, 5, true, false, "sum"));
+    }
+
+    [Fact]
+    public void ActWorkRoundsEachLineBeforeAdding()
+    {
+        Assert.Equal(0.24d,GmcSmeta.Core.Db.SqlServerDatabase.CalculateActWork([(1d,0.125d),(1d,0.125d)]));
     }
 }

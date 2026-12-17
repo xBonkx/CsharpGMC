@@ -10,8 +10,10 @@ namespace GmcSmeta.Core.Db;
 /// the immutable intent and receipt do not own any foreign formula keys.
 /// Same physical formulas lock and SQL CAS as the earlier adapter; no new writer queue.
 /// </summary>
-public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
+public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 {
+    internal const int MaxOwnedPositions = PriceLikeBatchPlan.MaxChanges + 1;
+    internal bool IsOwnedFinancialSelection => FixtureNonce is not null && originals.Length > SqlPurchasePriceWriteCommand.MaxPositions;
     public const string CommandKind = "position_purchase_price_key";
     public const string HistoryKind = "position_purchase_price_key_history";
     internal const string FixtureKind = "fixture32_position_numeric";
@@ -66,8 +68,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                     SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)))
             .Concat(displayGroup?.SummarySupplierScopes() ?? [])
             .Concat(intent.Expectations.Select(e => SqlPlainPositionRead.FieldScope(e.Target, SqlWriteLockMode.Shared)))
-            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
-        if (scope.Requests.Count + 2 > SqlWriteScopeLocks.MaxRequests)
+            .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))), estimateColorSelection: false, financialSelection: IsOwnedFinancialSelection);
+        if (scope.Requests.Count + 2 > scope.RequestLimit)
             throw new SqlWriteDependencyException("Complete numeric group exceeds the transaction scope budget.");
         details = new string[originals.Length];
         for (var i = 0; i < originals.Length; i++)
@@ -172,7 +174,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         bool requireInEstimate = false, bool clearMaterialsSalePrice = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
-        return BuildOwnedLogical(nonce, originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
+        return BuildOwnedLogical(nonce, originals.Take(MaxOwnedPositions + 1).ToArray(),
             operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate,
             clearMaterialsSalePrice: clearMaterialsSalePrice);
     }
@@ -188,7 +190,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         ArgumentNullException.ThrowIfNull(rows);
         SqlPositionNumericPolicy.RequireMarkupPercent(percent);
         if (!Guid.TryParseExact(nonce, "N", out _) || atomicGroupId == Guid.Empty ||
-            rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+            rows.Count is < 1 or > MaxOwnedPositions ||
             rows.Any(row => row.Sell is null || row.Cost is null ||
                 row.Sell.Field != SqlPositionNumericField.WorkSell || row.Cost.Field != SqlPositionNumericField.WorkCost ||
                 !row.Sell.Identity.Schema32Fixture || !SqlPlainPositionRead.SameIdentity(row.Sell.Identity, row.Cost.Identity)) ||
@@ -347,8 +349,8 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         IEnumerable<SqlScopedNumericCell> originals, long sourceId, string catalogKey,
         PriceLikeBatchPlan.Plan expected, Guid operation, Guid session, Guid atomicGroupId)
     {
-        var rows = originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray();
-        if (rows.Length is < 2 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+        var rows = originals.Take(MaxOwnedPositions + 1).ToArray();
+        if (rows.Length is < 2 or > MaxOwnedPositions ||
             rows.Select(row => row.Field).Distinct().Count() != 1 ||
             rows[0].Field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice))
             throw new ArgumentException("Exact bounded price-like group required.");
@@ -372,7 +374,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalMixedPart(string nonce,
         IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
         IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId) =>
-        BuildOwnedLogical(nonce, originals.Take(SqlPurchasePriceWriteCommand.MaxPositions + 1).ToArray(),
+        BuildOwnedLogical(nonce, originals.Take(MaxOwnedPositions + 1).ToArray(),
             operation, session, inputs, atomicGroupId, mixedPart: true);
 
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
@@ -384,7 +386,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
         ArgumentNullException.ThrowIfNull(inputs);
         if (rows.Length < (group is null || mixedPart || displayGroup?.IsOwnedSummary == true ? 1 : 2) ||
-            rows.Length > (group is null ? 1 : SqlPurchasePriceWriteCommand.MaxPositions) ||
+            rows.Length > (group is null ? 1 : MaxOwnedPositions) ||
             rows.Any(o => o is null || !o.Identity.Schema32Fixture) ||
             rows.Select(o => o.PositionId).Distinct().Count() != rows.Length ||
             rows.Select(o => o.ContractId).Distinct().Count() != 1 ||
@@ -538,7 +540,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 .Append(new(Target(originals[0], "formula_purchase_price"), materialPlan.FormulaEvidence));
         var intent = new SqlWriteIntent(operationId, session,
             fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, PreparedChanges(),
-            dependencies, group, originals[0].Identity.ProtocolEpoch);
+            dependencies.Distinct(), group, originals[0].Identity.ProtocolEpoch);
         return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsSalePrice,
             formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
     }
@@ -626,6 +628,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        if (IsOwnedMaterialMarkup) throw new InvalidOperationException("Material markup must use its complete financial graph adapter.");
         return scope;
     }
 

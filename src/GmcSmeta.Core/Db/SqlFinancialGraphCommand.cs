@@ -1,0 +1,299 @@
+using System.Globalization;
+using Microsoft.Data.SqlClient;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSectionIdentity Identity, SqlLinkedFinancialGraph.Snapshot Graph)
+{
+    internal static readonly string IdentitySql="SELECT "+SqlSectionOrderOriginal.OwnedIdentityColumns+" "+
+        SqlSectionOrderOriginal.OwnedIdentityFrom+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
+    internal static SqlSectionIdentity ReadIdentity(SqlConnection conn,SqlTransaction tx,long owner)
+    {
+        using var cmd=new SqlCommand(IdentitySql,conn,tx);
+        cmd.Parameters.Add("@id",System.Data.SqlDbType.BigInt).Value=owner;
+        using var reader=cmd.ExecuteReader();
+        var identity=SqlSectionIdentity.ReadOwned(reader,owner,default);
+        if(reader.NextResult()) throw new InvalidDataException("Unexpected financial identity result.");
+        return identity;
+    }
+    internal static SqlFinancialGraphOriginal Capture(SqlConnection conn, SqlTransaction tx, long owner, string nonce)
+    {
+        if(tx.IsolationLevel!=System.Data.IsolationLevel.Snapshot) throw new SqlWriteDependencyException("Финансовый оригинал требует Snapshot отображения.");
+        if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Fixture nonce required.");
+        var identity=ReadIdentity(conn,tx,owner);
+        return new(nonce,identity,SqlLinkedFinancialGraph.Read(conn,tx,owner));
+    }
+}
+
+internal sealed class SqlFinancialGraphCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind=SqlPurchasePriceKeyCommand.FixtureKind;
+    internal string FixtureNonce=>original.FixtureNonce;
+    public string Kind=>FixtureKind;
+    public SqlWriteIntent Intent {get;}
+    private readonly SqlFinancialGraphOriginal original;
+    private readonly SqlLinkedFinancialGraph.Snapshot expected;
+    private readonly SqlWriteScopePlan scope;
+    private readonly Action<SqlConnection,SqlTransaction,List<SqlServerStages.StageMoneyRefresh>>? forward;
+    private readonly SqlCostGroupOriginal? group;
+    private readonly bool inverse;
+    private readonly Action<SqlConnection,SqlTransaction>? externalGuard;
+    private readonly SqlWriteExpectation[] extraDependencies;
+    internal IEnumerable<long> PositionIds=>Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct();
+    internal SqlLinkedFinancialGraph.Snapshot ExpectedGraph=>expected;
+    internal SqlFinancialGraphOriginal Original=>original;
+
+    private SqlFinancialGraphCommand(SqlFinancialGraphOriginal original, SqlLinkedFinancialGraph.Snapshot expected,
+        Guid operation,Guid session,Action<SqlConnection,SqlTransaction,List<SqlServerStages.StageMoneyRefresh>>? forward,
+        SqlCostGroupOriginal? group=null,bool inverse=false, Action<SqlConnection,SqlTransaction>? externalGuard=null,
+        IEnumerable<SqlWriteExpectation>? extraDependencies=null,IReadOnlyList<SqlWriteChange>? witnesses=null)
+    {
+        this.original=original;this.expected=expected;this.forward=forward;this.group=group;this.inverse=inverse;this.externalGuard=externalGuard;this.extraDependencies=(extraDependencies??[]).ToArray();
+        var effectChanges=SqlLinkedFinancialGraph.Changes(original.Graph,expected);
+        var effectTargets=effectChanges.Select(c=>c.Target).ToHashSet();
+        var changes=effectChanges.Concat((witnesses??[]).Where(w=>!effectTargets.Contains(w.Target))).ToArray();
+        if(changes.Length==0) throw new ArgumentException("Финансовые значения не изменились.");
+        Intent=new(operation,session,FixtureKind,changes,
+            new[]{new SqlWriteExpectation(new(SqlWriteEntity.Contract,original.Identity.ContractId,"financial_graph"),SqlWriteValue.From(SqlLinkedFinancialGraph.Digest(original.Graph)))}
+                .Concat(original.Identity.Dependencies()).Concat(this.extraDependencies),
+            protocolEpoch:original.Identity.ProtocolEpoch);
+        var writes=changes.Select(c=>c.Target).ToHashSet();
+        scope=new(original.Graph.Cells.Select(e=>SqlPlainPositionRead.FieldScope(e.Key,writes.Contains(e.Key)?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared))
+            .Concat(this.extraDependencies.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
+            .Concat(this.extraDependencies.Select(e=>(e.Target.Entity,e.Target.Id)).Distinct().Select(k=>new SqlWriteScopeRequest(new(k.Entity,k.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)))
+            .Concat(original.Graph.Cells.Keys.Select(k=>(k.Entity,k.Id)).Distinct().SelectMany(k=>new[]{SqlWriteScopeRole.State,SqlWriteScopeRole.Identity,SqlWriteScopeRole.Membership,SqlWriteScopeRole.Structure}
+                .Select(role=>new SqlWriteScopeRequest(new(k.Entity,k.Id,role),SqlWriteLockMode.Shared))))
+            .Concat(original.Identity.IdentityScopes(false))
+            .Concat(group?.SummarySupplierScopes()??[]),estimateColorSelection:false,financialSelection:true);
+    }
+
+    internal static bool SupportsCell(SqlFinancialGraphOriginal o,long position,string field)=>
+        field is "price" or "purchase_price" or "work_price" && o.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,position,field));
+
+    private static void Own(SqlFinancialGraphOriginal o,long position)
+    {
+        object? V(SqlWriteEntity e,long id,string f)=>o.Graph.Cells.TryGetValue(new(e,id,f),out var v)?v.Value:null;
+        if(V(SqlWriteEntity.Position,position,"system_id") is not long sy ||
+            !Equals(V(SqlWriteEntity.System,sy,"contract_id"),o.Identity.ContractId))
+            throw new SqlWriteDependencyException("Позиция не принадлежит финансовому владельцу.");
+    }
+
+    internal static SqlFinancialGraphCommand CreateInline(SqlFinancialGraphOriginal o,long position,string field,string input,Guid operation,Guid session)
+    {
+        if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
+        Own(o,position);
+        if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
+        var priceTarget=new SqlWriteTarget(SqlWriteEntity.Position,position,field);
+        var formulaTarget=new SqlWriteTarget(SqlWriteEntity.Position,position,"formulas");
+        var old=o.Graph.Cells[priceTarget];var oldFormula=o.Graph.Cells[formulaTarget];
+        var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,oldFormula,input,field);
+        var direct=new[]{new SqlWriteChange(priceTarget,old,next.Price),new SqlWriteChange(formulaTarget,oldFormula,next.Formulas)};
+        // SaveCellCore exits before touching acts on an exact cell/formula no-op.
+        if(old.Equals(next.Price)&&oldFormula.Equals(next.Formulas))
+            return new(o,o.Graph,operation,session,(_,_,_)=>{},witnesses:direct);
+        var refresh=field=="price" && (old.Value is null?(decimal?)null:Convert.ToDecimal(old.Value,CultureInfo.InvariantCulture)) !=
+            (next.Price.Value is null?(decimal?)null:Convert.ToDecimal(next.Price.Value,CultureInfo.InvariantCulture));
+        var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,true,refresh,[]);
+        var expected=SqlLinkedFinancialGraph.Project(o.Graph,direct,true,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[]);
+        return new(o,expected,operation,session,(conn,tx,money)=>
+        {
+            var error=SqlServerDatabase.ValidateCellInput(field,input,out var numeric,out var trimmed,out var value);
+            if(error is not null) throw new SqlWriteDependencyException(error);
+            var linked=new List<long>();
+            var saved=SqlServerDatabase.SaveCellCore(conn,tx,position,o.Identity.ContractId,field,input,numeric,trimmed,value,"",out _,linked);
+            if(!saved.Saved) throw new SqlWriteDependencyException(saved.Error??"Финансовая запись отклонена.");
+            if(linked.Count>0) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linked,money,scopedIds:true);
+        });
+    }
+
+    internal static SqlFinancialGraphCommand CreateCells(SqlFinancialGraphOriginal o,string field,IReadOnlyDictionary<long,string> inputs,
+        Guid operation,Guid session,bool nullActPriceIsZero=true)
+    {
+        if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
+        if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
+        var witnesses=new List<SqlWriteChange>();var direct=new List<SqlWriteChange>();var changed=new Dictionary<long,string>();var refresh=false;
+        foreach(var pair in inputs)
+        {
+            Own(o,pair.Key);
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,field);var ft=new SqlWriteTarget(SqlWriteEntity.Position,pair.Key,"formulas");
+            var old=o.Graph.Cells[target];var raw=o.Graph.Cells[ft];
+            var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,pair.Value,field);
+            witnesses.Add(new(target,old,next.Price));witnesses.Add(new(ft,raw,next.Formulas));
+            if(old.Equals(next.Price)&&raw.Equals(next.Formulas)) continue;
+            direct.Add(new(target,old,next.Price));direct.Add(new(ft,raw,next.Formulas));changed.Add(pair.Key,pair.Value);
+            if(field=="price" && (old.Value is null?(decimal?)null:Convert.ToDecimal(old.Value,CultureInfo.InvariantCulture)) !=
+                (next.Price.Value is null?(decimal?)null:Convert.ToDecimal(next.Price.Value,CultureInfo.InvariantCulture))) refresh=true;
+        }
+        var linkedIds=direct.Where(c=>c.Target.Field=="price" &&
+            (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
+            (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToHashSet();
+        var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,nullActPriceIsZero,refresh,[],linkedIds);
+        var expected=SqlLinkedFinancialGraph.Project(o.Graph,direct,nullActPriceIsZero,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[],linkedIds);
+        return new(o,expected,operation,session,(conn,tx,money)=>
+        {
+            SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,o.Identity.ContractId,o.Identity.ObjectId,field,direct,o.Graph,expected,nullActPriceIsZero);
+            var linked=direct.Where(c=>c.Target.Field=="price" &&
+                (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
+                (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToArray();
+            if(linked.Length>0) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linked,money,scopedIds:true);
+        },witnesses:witnesses);
+    }
+
+    internal static SqlFinancialGraphCommand CreatePriceLike(SqlFinancialGraphOriginal o,PriceLikeBatchPlan.Plan plan,string field,
+        Guid operation,Guid session,SqlCostGroupOriginal? group=null,long? sourceId=null)
+    {
+        if(field is not ("price" or "purchase_price") || plan.TargetIds.Count is <1 or >PriceLikeBatchPlan.MaxChanges ||
+            plan.TargetIds.Distinct().Count()!=plan.TargetIds.Count) throw new ArgumentException("Недопустимый пакет одинаковых цен.");
+        if(o.Identity.Locked) throw new SqlWriteDependencyException("Документ подписан.");
+        if(sourceId is not long source) throw new ArgumentException("Исходная позиция обязательна для переноса одинаковых цен.");
+        object? V(long id,string f)=>o.Graph.Cells[new(SqlWriteEntity.Position,id,f)].Value;
+        var rows=o.Graph.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.Position && k.Field=="system_id")
+            .Select(k=>k.Id).Where(id=>Equals(o.Graph.Cells[new(SqlWriteEntity.System,Convert.ToInt64(V(id,"system_id")),"contract_id")].Value,o.Identity.ContractId))
+            .Select(id=>new PriceLikeBatchPlan.Position(id,V(id,"name") as string??"",V(id,"unit") as string??"",V(id,"parent_id") is null,
+                Equals(V(id,"out_of_kp"),true),V(id,"price") is null?0m:Convert.ToDecimal(V(id,"price"),CultureInfo.InvariantCulture),
+                V(id,"purchase_price") is null?null:Convert.ToDecimal(V(id,"purchase_price"),CultureInfo.InvariantCulture),V(id,"formulas") as string)).ToArray();
+        if(!PriceLikeBatchPlan.Matches(plan,PriceLikeBatchPlan.Build(rows,source,field))) throw new SqlWriteDependencyException("Изменился состав одинаковых позиций.");
+        var direct=new List<SqlWriteChange>();var formulas=new Dictionary<long,string?>();
+        foreach(var id in plan.TargetIds)
+        {
+            Own(o,id);
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,id,field);var ft=new SqlWriteTarget(SqlWriteEntity.Position,id,"formulas");
+            var old=o.Graph.Cells[target];var raw=o.Graph.Cells[ft];
+            var next=SqlServerDatabase.PrepareScopedPurchasePrice(old,raw,plan.Price?.ToString(CultureInfo.InvariantCulture)??"",field);
+            direct.Add(new(target,old,SqlWriteValue.From(plan.Price is decimal p?(object)(double)p:null)));
+            var map=string.IsNullOrWhiteSpace(raw.Value as string)?new System.Text.Json.Nodes.JsonObject():
+                System.Text.Json.Nodes.JsonNode.Parse((string)raw.Value!) as System.Text.Json.Nodes.JsonObject ?? throw new InvalidDataException("Некорректные формулы.");
+            map.Remove(field);
+            var normalized=SqlWriteValue.From(map.ToJsonString(new System.Text.Json.JsonSerializerOptions {Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping}));
+            direct.Add(new(ft,raw,normalized));formulas.Add(id,(string)normalized.Value!);
+        }
+        var refresh=field=="price";
+        var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,false,refresh,[]);
+        var expected=SqlLinkedFinancialGraph.Project(o.Graph,direct,false,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[]);
+        return new(o,expected,operation,session,(conn,tx,money)=>SqlServerPriceLike.ApplyPriceLikeCore(conn,tx,o.Identity.ContractId,
+            o.Identity.ObjectId,"",field,plan,money,formulas),group);
+    }
+
+    internal static SqlFinancialGraphCommand CreateSummaryMarkup(SqlFinancialGraphOriginal o,IReadOnlyCollection<long> ids,decimal percent,
+        Guid operation,Guid session,SqlCostGroupOriginal? group=null)
+    {
+        if(o.Identity.Locked) throw new SqlWriteDependencyException("Документ подписан.");
+        var updates=new List<(long Id,decimal Amount)>();var direct=new List<SqlWriteChange>();
+        foreach(var id in ids.Distinct())
+        {
+            Own(o,id);
+            if(o.Graph.Cells[new(SqlWriteEntity.Position,id,"parent_id")].Value is not null ||
+                !Equals(o.Graph.Cells[new(SqlWriteEntity.Position,id,"out_of_kp")].Value,false))
+                throw new SqlWriteDependencyException("Наценка требует корневые строки сметы.");
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,id,"work_sell");
+            var cost=o.Graph.Cells[new(SqlWriteEntity.Position,id,"work_cost")];var old=o.Graph.Cells[target];
+            var value=SqlPositionNumericPolicy.PrepareMarkup(old,cost,percent);
+            if(!old.Equals(value)) {direct.Add(new(target,old,value));updates.Add((id,Convert.ToDecimal(value.Value,CultureInfo.InvariantCulture)));}
+        }
+        var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,true,false,[]);
+        projected=SqlLinkedFinancialGraph.ProjectMarkupActs(projected,updates.Select(p=>p.Id).ToArray());
+        return new(o,projected,operation,session,(conn,tx,money)=>
+        {
+            var acts=new HashSet<long>();
+            foreach(var chunk in updates.Chunk(500))
+            {
+                SqlServerCostSummary.ApplySmrMarkupBatch(conn,tx,checked((int)o.Identity.ContractId),chunk);
+                acts.UnionWith(SqlServerDatabase.TouchedUnsignedActs(conn,tx,chunk.Select(p=>p.Id).ToArray(),o.Identity.ContractId));
+            }
+            SqlServerDatabase.SyncActWork(conn,tx,acts);
+            SqlServerCostSummary.WriteSmrMarkupAudit(conn,tx,checked((int)o.Identity.ContractId),updates.Count,percent);
+        },group,witnesses:ids.Distinct().Select(id=>
+        {
+            var t=new SqlWriteTarget(SqlWriteEntity.Position,id,"work_sell");
+            return new SqlWriteChange(t,o.Graph.Cells[t],projected.Cells[t]);
+        }).ToArray());
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent){Require(intent);return scope;}
+    public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>Require(intent);
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>throw new InvalidOperationException("Financial graph requires terminal journal proof.");
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        Require(intent);
+        if(SqlFinancialGraphOriginal.ReadIdentity(conn,tx,original.Identity.ContractId)!=original.Identity ||
+            !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
+            throw new SqlWriteDependencyException("Финансовый оригинал изменился.");
+        group?.RequireCurrent(conn,tx);
+        externalGuard?.Invoke(conn,tx);
+        var money=new List<SqlServerStages.StageMoneyRefresh>();
+        if(inverse)
+        {
+            SqlLinkedFinancialGraph.Restore(conn,tx,expected,original.Graph);
+            SqlServerDatabase.WriteFinancialRestoreAudit(conn,tx,original.Identity.ContractId,original.Identity.ObjectId,
+                SqlLinkedFinancialGraph.Changes(original.Graph,expected));
+        }
+        else forward!(conn,tx,money);
+        var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        externalGuard?.Invoke(conn,tx);
+        group?.RequireCurrent(conn,tx);
+        if(money.Count>0) SqlServerStages.VerifyLinkedPriceMoney(conn,tx,original.Identity.ContractId,money);
+        if(SqlFinancialGraphOriginal.ReadIdentity(conn,tx,original.Identity.ContractId)!=original.Identity ||
+            !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
+            throw new SqlWriteDependencyException("Не подтверждён окончательный финансовый граф.");
+        return receipt;
+    }
+    internal SqlFinancialGraphCommand CreateInverse(Guid ownerSession,SqlWriteExecutionResult result,Guid operation)
+    {
+        SqlWriteReceipt.RequireConfirmed(ownerSession,Intent,result);
+        return new(original with {Graph=expected},original.Graph,operation,ownerSession,null,inverse:true,externalGuard:externalGuard,extraDependencies:extraDependencies,
+            witnesses:Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)).ToArray());
+    }
+    internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
+    {
+        SqlWriteReceipt.RequireConfirmed(ownerSession,Intent,result);return original with {Graph=expected};
+    }
+    internal bool MatchesReadback(SqlFinancialGraphOriginal current)=>current.Identity==original.Identity &&
+        current.FixtureNonce==FixtureNonce && SqlLinkedFinancialGraph.Same(expected,current.Graph);
+
+    internal static SqlFinancialGraphCommand CreateMaterialMarkup(SqlFinancialGraphOriginal o,SqlPurchasePriceKeyCommand key)
+    {
+        if(!key.IsOwnedMaterialMarkup) throw new ArgumentException("Material markup intent required.");
+        var direct=new List<SqlWriteChange>();
+        var keyTargets=key.Intent.Changes.Select(c=>c.Target).ToHashSet();
+        foreach(var c in key.Intent.Changes.Where(c=>!c.Target.Field.StartsWith("formula_",StringComparison.Ordinal)))
+        {
+            Own(o,c.Target.Id);
+            if(!o.Graph.Cells[c.Target].Equals(c.Expected)) throw new SqlWriteDependencyException("Изменился исходный материал.");
+            direct.Add(c);
+        }
+        foreach(var c in key.Intent.Changes.Where(c=>c.Target.Field.StartsWith("formula_",StringComparison.Ordinal)))
+        {
+            var target=new SqlWriteTarget(SqlWriteEntity.Position,c.Target.Id,"formulas");
+            var raw=o.Graph.Cells[target];
+            var desired=SqlFormulaKeyEvidence.Patch(raw,c.Target.Field[8..],c.Expected,c.Desired);
+            direct.Add(new(target,raw,desired));
+        }
+        // Legacy material markup skips equal target cells entirely, including
+        // historical unsigned act prices. Preserve those direct no-op witnesses.
+        var effective=direct.Where(c=>!c.Expected.Equals(c.Desired)).ToArray();
+        var refresh=false;
+        var projected=SqlLinkedFinancialGraph.Project(o.Graph,effective,false,refresh,[]);
+        var expected=SqlLinkedFinancialGraph.Project(o.Graph,effective,false,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[]);
+        void Guard(SqlConnection conn,SqlTransaction tx)
+        {
+            key.RequireMaterialMarkupMembership(conn,tx);
+            key.ReadCurrentMaterialMarkup(conn,tx);
+        }
+        return new(o,expected,key.Intent.OperationId,key.Intent.ClientSessionId,(conn,tx,money)=>
+        {
+            var column=key.Field==SqlPositionNumericField.SalePrice?"price":"purchase_price";
+            SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,o.Identity.ContractId,o.Identity.ObjectId,column,effective,o.Graph,expected,nullActPriceIsZero:false,materialMarkup:true);
+
+        },externalGuard:Guard,extraDependencies:key.Intent.Expectations.Where(e=>
+            e.Target.Entity==SqlWriteEntity.Procurement || e.Target.Field.StartsWith("material_markup_",StringComparison.Ordinal) ||
+            e.Target.Entity==SqlWriteEntity.Position && e.Target.Field is "price" or "purchase_price" or "formula_price" or "formula_purchase_price" &&
+            !keyTargets.Contains(e.Target)),witnesses:direct);
+    }
+
+    private void Require(SqlWriteIntent intent)
+    {
+        if(!ReferenceEquals(intent,Intent)) throw new InvalidOperationException("Exact financial intent required.");
+    }
+}

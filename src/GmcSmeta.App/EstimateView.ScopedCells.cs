@@ -620,6 +620,7 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
+        if (CanEditFinancialCell(row, field)) return true;
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
@@ -635,7 +636,7 @@ public partial class EstimateView
                     Volatile.Read(ref _pendingWrites))) return false;
         if (row.IsGroup)
             return field is ("price" or "purchase_price" or "work_price") &&
-                row.GroupMemberIds.Count <= SqlPurchasePriceWriteCommand.MaxPositions &&
+                row.GroupMemberIds.Count <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
                 row.GroupMemberIds.All(id => originals.Numbers.ContainsKey((id, field)));
         return field == "note" ? originals.Notes.ContainsKey(row.Id) :
             field is "basis" or "name" or "unit" ? originals.AdditionalText.ContainsKey((row.Id, field)) :
@@ -648,8 +649,14 @@ public partial class EstimateView
     private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
         string? groupKey = null, bool formulaCreationFromEstimateEditor = false)
     {
+        if (NeedsFinancialGraph(inputs.Keys, field))
+        {
+            var financial = SqlFinancialGraphCommand.CreateCells(_scopedEstimateFinancial!.Original, field,
+                inputs, Guid.NewGuid(), _scopedSession);
+            return SqlWriteExecutor.Prepare(financial.Intent, financial);
+        }
         if (_scopedCells is not { } originals || _scopedReadNonce is not { } nonce ||
-            inputs.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
+            inputs.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)
             throw new SqlWriteDependencyException("Недоступен точный атомарный пакет S-01.");
         var rows = inputs.Keys.Select(id => originals.Numbers[(id, field)]).ToArray();
         var operation = Guid.NewGuid();
@@ -663,24 +670,44 @@ public partial class EstimateView
     }
 
     private bool ScopedPriceLikeReady(PriceLikeBatchPlan.MenuPreview preview, string field) =>
-        _scopedCells is { } originals && preview.GroupIds.Count is >= 2 and <= SqlPurchasePriceWriteCommand.MaxPositions &&
-        preview.GroupIds.All(id => originals.Numbers.ContainsKey((id, field)));
+        preview.GroupIds.Count is >= 2 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
+        (_scopedCells is { } originals && preview.GroupIds.All(id => originals.Numbers.ContainsKey((id, field))) ||
+         FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) &&
+         preview.GroupIds.All(id => SqlFinancialGraphCommand.SupportsCell(_scopedEstimateFinancial!.Original, id, field)));
 
     private async Task SaveScopedPriceLikeAsync(long sourceId, string field, PriceLikeBatchPlan.Plan expected,
-        EstimateDocument snapshot)
+        EstimateDocument snapshot, Func<bool> selectionCurrent)
     {
         try
         {
             var preview = PriceLikeBatchPlan.Preview(snapshot.PositionsInOrder, sourceId);
             if (!CanStartPriceLike() || !ReferenceEquals(snapshot, _estimate) ||
                 !PriceLikeBatchPlan.Matches(expected, preview.ExpectedPlan(field)) ||
-                !ScopedPriceLikeReady(preview, field) || _scopedReadNonce is not { } nonce ||
-                _scopedCells is not { } originals)
+                !ScopedPriceLikeReady(preview, field) || _scopedReadNonce is not { } nonce)
                 throw new SqlWriteDependencyException("Состав или цена одинаковых позиций изменились. Откройте меню заново.");
-            var rows = preview.GroupIds.Select(id => originals.Numbers[(id, field)]);
-            var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalPriceLike(nonce, rows, sourceId,
-                preview.GroupKey, expected, Guid.NewGuid(), _scopedSession, Guid.NewGuid());
-            await SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), expected.TargetIds,
+            var financialBasis = _scopedEstimateFinancial;
+            var numericBasis = _scopedCells;
+            var cursor = _scopedCursor;
+            var session = _scopedSession;
+            var needsGraph = NeedsFinancialGraph(preview.GroupIds, field);
+            var nativeRows = needsGraph ? null : preview.GroupIds.Select(id => numericBasis!.Numbers[(id, field)]).ToArray();
+            var prepared = await Task.Run(() =>
+            {
+                if (needsGraph)
+                {
+                    var financial = SqlFinancialGraphCommand.CreatePriceLike(financialBasis!.Original,
+                        expected, field, Guid.NewGuid(), session, sourceId: sourceId);
+                    return SqlWriteExecutor.Prepare(financial.Intent, financial);
+                }
+                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalPriceLike(nonce, nativeRows!, sourceId,
+                    preview.GroupKey, expected, Guid.NewGuid(), session, Guid.NewGuid());
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            if (!CanStartPriceLike() || !selectionCurrent() || !ReferenceEquals(snapshot, _estimate) ||
+                !ReferenceEquals(cursor, _scopedCursor) || !ReferenceEquals(numericBasis, _scopedCells) ||
+                !ReferenceEquals(financialBasis, _scopedEstimateFinancial) || session != _scopedSession || nonce != _scopedReadNonce)
+                throw new SqlWriteDependencyException("Данные или выбор изменились во время подготовки переноса.");
+            await SubmitScopedCellAsync(prepared, expected.TargetIds,
                 "Перенос цены", field, expected.Price!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
@@ -688,17 +715,22 @@ public partial class EstimateView
 
     private bool TrySubmitScopedCell(EditableEstimateRow row, string field, string input, Func<bool>? ownerBeforeAdmission = null)
     {
-        if (!CanEditScopedCell(row, field) || _scopedCells is not { } originals || _scopedReadNonce is not { } nonce)
-            return false;
+        if (!CanEditScopedCell(row, field) || _scopedReadNonce is not { } nonce) return false;
+        var originals = _scopedCells;
         try
         {
             if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return true;
             var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
+            if (NeedsFinancialGraph(ids, field))
+            {
+                _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission);
+                return true;
+            }
             SqlWritePreparedCommand prepared;
             if (field is "note" or "basis" or "name" or "unit")
             {
                 var original = _scopedCellBurst?.Text.GetValueOrDefault((row.Id, field))
-                    ?? (field == "note" ? originals.Notes[row.Id] : originals.AdditionalText[(row.Id, field)]);
+                    ?? (field == "note" ? originals!.Notes[row.Id] : originals!.AdditionalText[(row.Id, field)]);
                 var command = SqlSchema32NoteCommand.Create(nonce, original, Guid.NewGuid(), _scopedSession, input);
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
@@ -713,7 +745,7 @@ public partial class EstimateView
                 prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input),
                     row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: !row.IsGroup);
             }
-            if (!row.IsGroup && IsScopedBurstField(field))
+            if (prepared.Adapter is not SqlFinancialGraphCommand && !row.IsGroup && IsScopedBurstField(field))
                 return AcceptScopedCellBurst(row, field, input, prepared);
             _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission);
             return true;

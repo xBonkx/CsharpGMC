@@ -1,0 +1,221 @@
+using System.Collections.ObjectModel;
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+// Native effect evidence only. Admission/queue/receipt belong to the caller.
+// Capture in the displayed Snapshot and compare again under the write scope;
+// never construct the expected terminal graph by reading after DML.
+internal static partial class SqlLinkedFinancialGraph
+{
+    internal sealed class Snapshot
+    {
+        internal long OwnerId { get; }
+        internal IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue> Cells { get; }
+        internal Snapshot(long ownerId, IDictionary<SqlWriteTarget, SqlWriteValue> cells)
+        {
+            OwnerId = ownerId;
+            Cells = new ReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>(new Dictionary<SqlWriteTarget, SqlWriteValue>(cells));
+        }
+    }
+
+    internal static Snapshot Read(SqlConnection conn, SqlTransaction tx, long ownerId)
+    {
+        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        long nativeBytes = 0;
+        using var cmd = new SqlCommand("""
+            DECLARE @owners TABLE(id BIGINT PRIMARY KEY);
+            INSERT @owners SELECT id FROM dbo.contracts WHERE id=@owner OR stage_of=@owner;
+            SELECT c.id,c.name,c.object_id,c.kind,c.stage_of,c.stage_rest,c.stage_sum,c.locked,c.form,
+                c.smr_mode,c.smr_percent,c.smr_amount,c.transport_amount,c.pnr_amount,t.id AS material_tag_id
+            FROM dbo.contracts c JOIN @owners o ON o.id=c.id LEFT JOIN dbo.tags t ON t.[key]=c.form ORDER BY c.id;
+            SELECT s.id,s.name,s.contract_id,s.stage_sys_src,s.smr_amount
+            FROM dbo.systems s JOIN @owners o ON o.id=s.contract_id ORDER BY s.id;
+            SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost
+            FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+            JOIN @owners o ON o.id=s.contract_id ORDER BY p.id;
+            SELECT a.id,a.contract_id,a.signed,a.smr_amount FROM dbo.acts a
+            WHERE a.contract_id IN (SELECT id FROM @owners)
+                OR EXISTS (SELECT 1 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
+                JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id WHERE l.act_id=a.id)
+            ORDER BY a.id;
+            SELECT l.id,l.act_id,l.position_id,l.price,l.qty,l.work_price
+            FROM dbo.act_lines l WHERE l.act_id IN (SELECT id FROM dbo.acts WHERE contract_id IN (SELECT id FROM @owners))
+                OR EXISTS (SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                    JOIN @owners o ON o.id=s.contract_id WHERE p.id=l.position_id) ORDER BY l.id;
+            SELECT o.id,o.archived FROM dbo.objects o WHERE o.id IN
+                (SELECT c.object_id FROM dbo.contracts c JOIN @owners x ON x.id=c.id) ORDER BY o.id;
+            SELECT t.id,t.[key],t.rules FROM dbo.tags t WHERE t.[key] IN
+                (SELECT c.form FROM dbo.contracts c JOIN @owners x ON x.id=c.id) ORDER BY t.id;
+            """, conn, tx);
+        cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = ownerId;
+        using var reader = cmd.ExecuteReader();
+        var entities = new[] { SqlWriteEntity.Contract, SqlWriteEntity.System, SqlWriteEntity.Position,
+            SqlWriteEntity.Act, SqlWriteEntity.ActLine, SqlWriteEntity.Object, SqlWriteEntity.Tag };
+        foreach (var entity in entities)
+        {
+            while (reader.Read())
+            {
+                var id = SqlInteger.ReadInt64(reader, 0);
+                // Bound native evidence, including dependencies, before allocating a receipt.
+                if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
+                for (var i = 1; i < reader.FieldCount; i++)
+                {
+                    var target = new SqlWriteTarget(entity, id, reader.GetName(i));
+                    // Reject an oversized native LOB before allocating it. The
+                    // cumulative bound counts the actual canonical evidence,
+                    // rather than an estimate that rejects 10,001 ordinary rows.
+                    if (!reader.IsDBNull(i) && reader.GetFieldType(i) == typeof(string))
+                    {
+                        var length = reader.GetChars(i, 0, null, 0, 0);
+                        if (length > SqlWriteBinaryCodec.MaxTextLength || length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - nativeBytes)
+                            throw new SqlWriteDependencyException("Связанный финансовый текст превышает допустимый размер.");
+                    }
+                    var value = SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i));
+                    nativeBytes += SqlWriteBinaryCodec.TargetSize(target) + SqlWriteBinaryCodec.ScalarSize(value);
+                    if (nativeBytes > SqlWriteBinaryCodec.MaxPayloadBytes)
+                        throw new SqlWriteDependencyException("Связанный финансовый граф превышает допустимый размер.");
+                    cells.Add(target, value);
+                }
+            }
+            if (entity != entities[^1] && !reader.NextResult()) throw new InvalidDataException("Неполный финансовый граф.");
+        }
+        if (!cells.ContainsKey(new(SqlWriteEntity.Contract, ownerId, "object_id")))
+            throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
+        return new(ownerId, cells);
+    }
+
+    internal static string Digest(Snapshot graph)=>SqlWriteFingerprint.ComputeEvidence(writer=>
+    {
+        writer.Write(graph.OwnerId);
+        foreach(var p in graph.Cells.OrderBy(p=>p.Key.Entity).ThenBy(p=>p.Key.Id).ThenBy(p=>p.Key.Field,StringComparer.Ordinal))
+        {
+            SqlWriteBinaryCodec.Target(writer,p.Key);SqlWriteBinaryCodec.Scalar(writer,p.Value);
+        }
+    });
+
+    internal static bool Same(Snapshot expected, Snapshot actual) => expected.OwnerId == actual.OwnerId &&
+        expected.Cells.Count == actual.Cells.Count && expected.Cells.All(p => actual.Cells.TryGetValue(p.Key, out var v) && p.Value.Equals(v));
+
+    // Direct changes include the caller's exact formulas. Single-cell null price
+    // writes 0 to acts; price-like mass copy writes SQL NULL. Keep that distinction.
+    internal static Snapshot Project(Snapshot before, IReadOnlyList<SqlWriteChange> direct,
+        bool nullActPriceIsZero, bool refreshLinked,
+        IReadOnlyList<SqlServerStages.StageMoneyRefresh> money, IReadOnlySet<long>? linkedSourceIds=null)
+    {
+        var result = before.Cells.ToDictionary(p => p.Key, p => p.Value);
+        object? Value(SqlWriteEntity e, long id, string f) => before.Cells[new(e, id, f)].Value;
+        IEnumerable<long> Rows(SqlWriteEntity e, string field) => before.Cells.Keys.Where(k => k.Entity == e && k.Field == field).Select(k => k.Id);
+        var linesByPosition=Rows(SqlWriteEntity.ActLine,"position_id")
+            .Where(id=>Value(SqlWriteEntity.ActLine,id,"position_id") is long)
+            .GroupBy(id=>(long)Value(SqlWriteEntity.ActLine,id,"position_id")!)
+            .ToDictionary(g=>g.Key,g=>g.ToArray());
+        foreach (var change in direct)
+        {
+            if (!before.Cells.TryGetValue(change.Target, out var old) || !old.Equals(change.Expected))
+                throw new SqlWriteDependencyException("Исходные финансовые значения изменились.");
+            result[change.Target] = change.Desired;
+        }
+        var prices = direct.Where(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == "price")
+            .ToDictionary(c => c.Target.Id, c => c.Desired);
+        void Lines(long position, SqlWriteValue amount, long owner)
+        {
+            if(!linesByPosition.TryGetValue(position,out var positionLines)) return;
+            foreach (var line in positionLines)
+            {
+                var act = Convert.ToInt64(Value(SqlWriteEntity.ActLine, line, "act_id"));
+                // Legacy source UPDATE has no owner filter: reject a foreign
+                // line instead of silently excluding it from receipt/inverse.
+                if (!Equals(Value(SqlWriteEntity.Act, act, "signed"), false)) continue;
+                if (Convert.ToInt64(Value(SqlWriteEntity.Act, act, "contract_id")) != owner)
+                    throw new SqlWriteDependencyException("Строка КС принадлежит другому договору.");
+                result[new(SqlWriteEntity.ActLine, line, "price")] = amount;
+            }
+        }
+        foreach (var p in prices) Lines(p.Key,
+            nullActPriceIsZero && p.Value.Value is null ? SqlWriteValue.From(0d) : p.Value, before.OwnerId);
+        ProjectWork(before, result, direct, nullActPriceIsZero);
+        if (refreshLinked)
+        {
+            foreach (var position in Rows(SqlWriteEntity.Position, "stage_src"))
+            {
+                if (Value(SqlWriteEntity.Position, position, "stage_src") is not long source || !prices.TryGetValue(source, out var price) ||
+                    linkedSourceIds is not null && !linkedSourceIds.Contains(source)) continue;
+                var system = Convert.ToInt64(Value(SqlWriteEntity.Position, position, "system_id"));
+                var stage = Convert.ToInt64(Value(SqlWriteEntity.System, system, "contract_id"));
+                var full = before.OwnerId;
+                bool False(SqlWriteEntity e, long id, string f) => Equals(Value(e, id, f), false);
+                var obj = Convert.ToInt64(Value(SqlWriteEntity.Contract, full, "object_id"));
+                if (!Equals(Value(SqlWriteEntity.Contract, full, "kind"), "kp") || Value(SqlWriteEntity.Contract, full, "stage_of") is not null ||
+                    !False(SqlWriteEntity.Contract, full, "locked") || !False(SqlWriteEntity.Object, obj, "archived") ||
+                    !Equals(Value(SqlWriteEntity.Contract, stage, "stage_of"), full) ||
+                    !Equals(Value(SqlWriteEntity.Contract, stage, "object_id"), obj) ||
+                    !Equals(Value(SqlWriteEntity.Contract, stage, "kind"), "kp") || Value(SqlWriteEntity.Contract, stage, "stage_sum") is not null) continue;
+                var rest = Value(SqlWriteEntity.Contract, stage, "stage_rest");
+                if (!(Equals(rest, false) && False(SqlWriteEntity.Contract, stage, "locked") || Equals(rest, true) &&
+                    !Rows(SqlWriteEntity.Act, "contract_id").Any(id => Equals(Value(SqlWriteEntity.Act, id, "contract_id"), stage)))) continue;
+                var old = Value(SqlWriteEntity.Position, position, "price");
+                // SQL <> is UNKNOWN when either operand is NULL.
+                if (old is not double oldPrice || price.Value is not double newPrice || oldPrice == newPrice ||
+                    Value(SqlWriteEntity.Position, source, "stage_src") is not null) continue;
+                result[new(SqlWriteEntity.Position, position, "price")] = price;
+                Lines(position, price, stage);
+            }
+        }
+        foreach (var plan in money)
+        {
+            if (plan.Smr is double smr) result[new(SqlWriteEntity.Contract, plan.StageId, "smr_amount")] = SqlWriteValue.From(smr);
+            result[new(SqlWriteEntity.Contract, plan.StageId, "transport_amount")] = SqlWriteValue.From(plan.Transport);
+            result[new(SqlWriteEntity.Contract, plan.StageId, "pnr_amount")] = SqlWriteValue.From(plan.Pnr);
+            if (plan.TerminalSystems is not null)
+                foreach (var s in plan.TerminalSystems) result[new(SqlWriteEntity.System, s.Key, "smr_amount")] = s.Value.Amount;
+        }
+        if (result.Count != before.Cells.Count) throw new SqlWriteDependencyException("Изменился состав финансового графа.");
+        return new(before.OwnerId, result);
+    }
+
+    internal static IReadOnlyList<SqlWriteChange> Changes(Snapshot before, Snapshot after)
+    {
+        if (before.OwnerId != after.OwnerId || before.Cells.Count != after.Cells.Count || before.Cells.Keys.Any(k => !after.Cells.ContainsKey(k)))
+            throw new SqlWriteDependencyException("Изменился состав финансового графа.");
+        return before.Cells.Where(p => !p.Value.Equals(after.Cells[p.Key]))
+            .Select(p => new SqlWriteChange(p.Key, p.Value, after.Cells[p.Key])).ToArray();
+    }
+
+    // Call before inverse journal; call VerifyRestored after inverse journal.
+    internal static void Restore(SqlConnection conn, SqlTransaction tx, Snapshot before, Snapshot terminal)
+    {
+        if (!Same(terminal, Read(conn, tx, before.OwnerId))) throw new SqlWriteDependencyException("Связанные суммы изменились после записи.");
+        foreach (var group in Changes(before, terminal).GroupBy(c=>(c.Target.Entity,c.Target.Field)))
+        {
+            var table = group.Key switch
+            {
+                (SqlWriteEntity.Position, "price" or "purchase_price" or "formulas" or "work_price" or "work_sell" or "work_cost") => "positions",
+                (SqlWriteEntity.ActLine, "price" or "work_price") => "act_lines",
+                (SqlWriteEntity.Act, "smr_amount") => "acts",
+                (SqlWriteEntity.Contract, "smr_amount" or "transport_amount" or "pnr_amount") => "contracts",
+                (SqlWriteEntity.System, "smr_amount") => "systems",
+                _ => throw new SqlWriteDependencyException("Недопустимый финансовый inverse.")
+            };
+            foreach(var chunk in group.Chunk(500))
+            {
+                using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
+                var values=new string[chunk.Length];
+                for(var i=0;i<chunk.Length;i++)
+                {
+                    values[i]=$"(@id{i},@v{i})";
+                    cmd.Parameters.Add("@id"+i,SqlDbType.BigInt).Value=chunk[i].Target.Id;
+                    cmd.Parameters.Add("@v"+i,group.Key.Field=="formulas"?SqlDbType.NVarChar:SqlDbType.Float).Value=chunk[i].Expected.Value??DBNull.Value;
+                }
+                cmd.CommandText=$"UPDATE t SET [{group.Key.Field}]=v.amount FROM dbo.{table} t JOIN (VALUES "+string.Join(",",values)+") v(id,amount) ON v.id=t.id";
+                if(SqlDmlCount.Execute(cmd)!=chunk.Length) throw new DBConcurrencyException("Исчезла строка финансового inverse.");
+            }
+        }
+    }
+
+    internal static void VerifyRestored(SqlConnection conn, SqlTransaction tx, Snapshot before)
+    {
+        if (!Same(before, Read(conn, tx, before.OwnerId))) throw new SqlWriteDependencyException("Не подтверждено точное восстановление финансового графа.");
+    }
+}

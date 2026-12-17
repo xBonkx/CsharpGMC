@@ -82,7 +82,8 @@ public partial class EstimateView
         long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null,
         Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
         SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
-        Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null);
+        Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
+        ScopedFinancialBasis? Financial = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -279,7 +280,8 @@ public partial class EstimateView
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
                 PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
-                MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback);
+                MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
+                Financial: ReadScopedFinancialBasis(conn, tx, nonce, _contractId, cursor, enabled, ct));
         }, token);
     }
 
@@ -400,6 +402,8 @@ public partial class EstimateView
         if (estimate.Locked && (steps[^1].Command.Adapter switch
         {
             SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
+            SqlFinancialGraphCommand financial => financial.Intent.Changes.Any(change => change.Target.Entity != SqlWriteEntity.Position ||
+                change.Target.Field is not ("purchase_price" or "formulas")),
             // Internal material formatting is editable even in signed KP.
             // Customer notes and the other text fields remain prohibited.
             SqlSchema32NoteCommand => steps[^1].Command.Intent.Changes.Any(change =>
@@ -464,6 +468,7 @@ public partial class EstimateView
             {
                 SqlSchema32NoteCommand note => PrepareInverse(note.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPurchasePriceKeyCommand number => PrepareInverse(number.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlFinancialGraphCommand financial => PrepareInverse(financial.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlMaterialSupplierCreateCommand supplier => PrepareInverse(supplier.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlTotalsArticleCommand article => PrepareInverse(article.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -490,6 +495,7 @@ public partial class EstimateView
         {
             SqlSchema32NoteCommand note => SqlWriteExecutor.Prepare(note.Intent, note),
             SqlPurchasePriceKeyCommand number => SqlWriteExecutor.Prepare(number.Intent, number),
+            SqlFinancialGraphCommand financial => SqlWriteExecutor.Prepare(financial.Intent, financial),
             SqlProcurementFieldCommand procurement => SqlWriteExecutor.Prepare(procurement.Intent, procurement),
             SqlMaterialSupplierCreateCommand supplier => SqlWriteExecutor.Prepare(supplier.Intent, supplier),
             SqlTotalsArticleCommand article => SqlWriteExecutor.Prepare(article.Intent, article),
@@ -545,7 +551,7 @@ public partial class EstimateView
         // An Undo/Redo can itself lose the transaction-local postimage on journal
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
-        if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
+        if (!(prepared.Adapter is SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
                 ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
@@ -912,6 +918,8 @@ public partial class EstimateView
             (pending.Command.Adapter is SqlContractDiscountCommand discountCommand
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
                     discountCommand.MatchesReadback(discount, pending.Receipt)
+                : pending.Command.Adapter is SqlFinancialGraphCommand financial
+                    ? loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
                 : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
                     ? number.IsOwnedSummarySupplierWorkCost
                         ? loaded.SummarySupplierWorkCostReadbackOperation == pending.Receipt.OperationId

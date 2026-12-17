@@ -164,7 +164,8 @@ internal static class SqlWriteProtocolAdmission
     private static readonly Dictionary<string, Func<ISqlWriteAdapter, string?>> Fixture32 = new(StringComparer.Ordinal)
     {
         { SqlSchema32NoteCommand.CommandKind, adapter => (adapter as SqlSchema32NoteCommand)?.Nonce },
-        { SqlPurchasePriceKeyCommand.FixtureKind, adapter => (adapter as SqlPurchasePriceKeyCommand)?.FixtureNonce },
+        { SqlPurchasePriceKeyCommand.FixtureKind, adapter => adapter switch
+            { SqlPurchasePriceKeyCommand number => number.FixtureNonce, SqlFinancialGraphCommand financial => financial.FixtureNonce, _ => null } },
         { SqlProcurementFieldCommand.FixtureKind, adapter => (adapter as SqlProcurementFieldCommand)?.FixtureNonce },
         { SqlServerProcurement.OwnedExtraDelete.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedExtraDelete)?.FixtureNonce },
         { SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind, adapter => (adapter as SqlServerProcurement.OwnedLinkedNoteCreate)?.FixtureNonce },

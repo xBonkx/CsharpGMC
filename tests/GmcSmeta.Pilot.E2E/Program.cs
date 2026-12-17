@@ -1,4 +1,4 @@
-using System.Data;
+﻿using System.Data;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -13,6 +13,7 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args is ["--s01-r11-financial-graph"]) return SqlConcurrencyBaselineChecks.Run(financialGraphOnly: true);
 #if S01_STRICT_TEST
         // Packaged Pilot cannot enter legacy, network, restored-copy or normal E2E routes.
         if (args is ["--s01-provision-fixture"]) return SqlConcurrencyBaselineChecks.Run(strictFixtureOnly: true);

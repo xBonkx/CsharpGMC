@@ -37,7 +37,8 @@ internal static class SqlPurchasePriceWriteSql
         SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false, bool materialsSaleClear = false,
         bool directFormulaJournalProof = false, bool directAreaClearJournalProof = false)
     {
-        if (edits.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions)
+        if (edits.Count < 1 || edits.Count > (edits[0].Original.Identity.Schema32Fixture
+                ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions))
             throw new ArgumentException("Exact bounded numeric group required.");
         var field = edits[0].Original.Field;
         var hasFormula = SqlPositionNumericPolicy.HasFormula(field);
@@ -127,7 +128,20 @@ internal static class SqlPurchasePriceWriteSql
         }
         if (materialPlan is not null)
             cmd.Parameters.Add("@mp_cost", SqlDbType.Float).Value = materialPlan.Expected.Value!;
-        var sql = new StringBuilder($"""
+        var bulk = edits.Count > SqlPurchasePriceWriteCommand.MaxPositions;
+        var sql = new StringBuilder();
+        var changedCount = edits.Count(edit => !edit.Price.Expected.Equals(edit.Price.Desired) ||
+            !edit.Formulas.Expected.Equals(edit.Formulas.Desired));
+        if (bulk)
+        {
+            if (!logicalKey || !edits[0].Original.Identity.Schema32Fixture)
+                throw new SqlWriteDependencyException("Expanded batch requires an owned financial adapter.");
+            SqlNumericBatchTransport.Stage(connection, transaction, edits, hasFormula, markup);
+            sql.AppendLine("SET NOCOUNT ON; DECLARE @actual TABLE(id bigint PRIMARY KEY,bp float,bf nvarchar(max));");
+        }
+        else
+        {
+        sql.Append($"""
             SET NOCOUNT ON;
             DECLARE @requested TABLE(id bigint PRIMARY KEY,bp float,ap float,bf nvarchar(max),af nvarchar(max),
               changed bit NOT NULL,details nvarchar(max),{SqlPlainPositionWriteIdentity.Shape}
@@ -139,7 +153,7 @@ internal static class SqlPurchasePriceWriteSql
             .Append(SqlPlainPositionWriteIdentity.Columns);
         if (markup) sql.Append(",bc");
         sql.Append(") VALUES ");
-        var changedCount = 0;
+        changedCount = 0;
         for (var index = 0; index < edits.Count; index++)
         {
             var edit = edits[index];
@@ -182,6 +196,7 @@ internal static class SqlPurchasePriceWriteSql
             sql.Append(')');
         }
         sql.AppendLine(";");
+        }
         // Only this journal-owning path needs to replay the bounded input
         // parameters in a later batch; the original OUTPUT proof stays in place.
         var verifyUnchangedSummary = recordTerminalGroup && terminalGroup?.IsOwnedSummarySupplierWorkCost == true;
@@ -269,7 +284,7 @@ internal static class SqlPurchasePriceWriteSql
             if (materialFact is not null) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
             else sql.AppendLine("SELECT id,bp FROM @actual;");
         }
-        cmd.CommandText = sql.ToString();
+        cmd.CommandText = bulk ? sql.ToString().Replace("@requested", SqlNumericBatchTransport.TableName) : sql.ToString();
         SqlWriteReceipt receipt;
         using (var reader = cmd.ExecuteReader())
         {
@@ -299,6 +314,7 @@ internal static class SqlPurchasePriceWriteSql
                 var replay = terminalInput + "INSERT @actual SELECT id,bp,bf FROM @requested;";
                 cmd.CommandText = terminalGroup is null ? replay + finalRead :
                     replay + finalRead + terminalGroup!.BindCurrent(cmd);
+                if (bulk) cmd.CommandText = cmd.CommandText.Replace("@requested", SqlNumericBatchTransport.TableName);
                 using var reader = cmd.ExecuteReader();
                 var terminal = terminalGroup is null ? Actual(reader, verifyGroup: false) : Actual(reader, verifyGroup: true);
                 foreach (var _ in terminal) { }

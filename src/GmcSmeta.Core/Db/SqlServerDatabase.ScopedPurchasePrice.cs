@@ -9,14 +9,15 @@ public static partial class SqlServerDatabase
     // Match existing SaveCellCore normalization/no-op semantics. Keep the exact SQL
     // raw map for no-op and history evidence, including NULL, whitespace and ordering.
     internal static (SqlWriteValue Price, SqlWriteValue Formulas) PrepareScopedPurchasePrice(
-        SqlWriteValue originalPrice, SqlWriteValue originalFormulas, string input)
+        SqlWriteValue originalPrice, SqlWriteValue originalFormulas, string input, string field = "purchase_price")
     {
+        if (field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
         ArgumentNullException.ThrowIfNull(originalPrice);
         ArgumentNullException.ThrowIfNull(originalFormulas);
         ArgumentNullException.ThrowIfNull(input);
         if (originalPrice.Value is not (null or double) || originalFormulas.Value is not (null or string))
             throw new ArgumentException("SQL-native purchase price and formula map required.");
-        var error = ValidateCellInput("purchase_price", input, out _, out _, out var value);
+        var error = ValidateCellInput(field, input, out _, out _, out var value);
         if (error is not null) throw new ArgumentException(error, nameof(input));
         var oldJson = (string?)originalFormulas.Value;
         JsonObject formulas;
@@ -25,8 +26,8 @@ public static partial class SqlServerDatabase
             formulas = string.IsNullOrWhiteSpace(oldJson) ? new JsonObject() :
                 JsonNode.Parse(oldJson) as JsonObject ?? throw new FormatException("Некорректный JSON формул.");
             var formulaText = NumberText.FormulaText(input);
-            if (formulaText is null) formulas.Remove("purchase_price");
-            else formulas["purchase_price"] = formulaText;
+            if (formulaText is null) formulas.Remove(field);
+            else formulas[field] = formulaText;
         }
         catch (Exception ex) when (ex is JsonException or FormatException or ArgumentException)
         {

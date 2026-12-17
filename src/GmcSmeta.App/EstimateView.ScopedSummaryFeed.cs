@@ -14,7 +14,8 @@ public partial class EstimateView
 
     private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers,
         SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer, bool HistoryLost,
-        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers);
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers)
+    { internal ScopedFinancialBasis? Financial { get; init; } }
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token)
@@ -76,7 +77,8 @@ public partial class EstimateView
         if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
-        return new(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers);
+        return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers)
+        { Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token) };
     }
 
     private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureSummaryRecoveryCheckpoint(
@@ -174,6 +176,7 @@ public partial class EstimateView
         _scopedSummaryCursor = cursor;
         _scopedSummaryOwner = owner;
         _scopedSummaryNumbers = owned?.Numbers;
+        _scopedSummaryFinancial = owned?.Financial;
         _scopedSummarySuppliers = owned?.Suppliers;
         _scopedSummaryArticles = owned?.Articles;
         _scopedSummaryTransfer = owned?.Transfer;

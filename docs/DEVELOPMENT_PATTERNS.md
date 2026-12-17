@@ -506,3 +506,11 @@ R08/№535 переиспользует ReadLegalNativeGraph → прежний 
 Для R65–R76/300+: использовать существующую общую кампанию и подготовленную `SqlSchema32ActLifecycleCoverageChecks`, не выдавать её компиляцию за исполнение. Проверять native drift, journal trigger, потерянный ответ COMMIT, собственную отмену и реальное пересечение двух процессов отдельно. Исследовательские старые source FAIL и непроверенные сценарии перечислять, а не молча объявлять полный suite зелёным.
 
 Перед завершением следующих блоков применяется новое правило владельца от 17.12.2026 в AGENTS.md: проверить наличие полезных наработок и обновить существующую памятку/профильный документ. Нового параллельного TODO для таких записей не требуется.
+
+### R11 — связанные финансовые эффекты и точная собственная отмена (17.12.2026)
+
+Для price-like, legal/stage/KS price и Summary/Materials markup использовать `SqlFinancialGraphOriginal/SqlFinancialGraphCommand`, а обычный logical numeric writer сохранять там, где его полного proof достаточно. Исходный graph/cursor — из отображённого Snapshot; desired graph — до intent через существующие material/allocation/system/act-work calculators. Не заменять expected after чтением после DML. Один executor/FIFO и COMMIT, native proof после business audit и provisional journal, собственный inverse из before/after с теми же внешними guards. Не использовать structural act bans как допуск финансовой операции.
+
+`SqlServerDatabase.NumericRows` — общее DML для legacy numeric paste и scoped financial cells; inline NULL→0 в act lines отличается от native NULL массовой вставки. Material factor action не вызывает новый stage refresh, equal/skip сохраняют формулу; work_sell markup не меняет исторический work_price акта. Scoped XML передаёт ID, SqlBulkCopy — native FLOAT/NULL/text в существующей транзакции. Canonical field/identity/state/membership/Agreement scopes не заменять coarse lock; expanded budget допускается только concrete financial adapters. До материализации LOB проверять GetChars/общий byte budget.
+
+140 адресных xUnit и 6 SQL случаев на свежей retained LocalDB; WPF/два клиента/полный suite/нагрузка и итоговый повтор LOB-read остаются приёмке. [Критерии, ограничения, проверки](S1_PURCHASE_PRICE_20261213.md#s01-r11-code-ready-1712).

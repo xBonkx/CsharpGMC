@@ -10,7 +10,7 @@ public static partial class SqlServerStages
 {
     // The caller owns the transaction and protects dependencies before entering this method.
     internal static void RefreshLinkedPrices(SqlConnection conn, SqlTransaction tx, long fullId,
-        IReadOnlyCollection<long> sourceIds, List<StageMoneyRefresh>? deferredMoney = null)
+        IReadOnlyCollection<long> sourceIds, List<StageMoneyRefresh>? deferredMoney = null, bool scopedIds = false)
     {
         if (sourceIds.Count == 0) return;
         using var sync = new SqlCommand("""
@@ -50,7 +50,13 @@ public static partial class SqlServerStages
             SELECT id FROM @stages ORDER BY id;
             """, conn, tx);
         sync.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
-        sync.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(sourceIds);
+        if (scopedIds)
+        {
+            sync.CommandText=sync.CommandText.Replace("JOIN OPENJSON(@ids) changes ON TRY_CONVERT(BIGINT, changes.[value])=src.id",
+                "JOIN (SELECT n.value('@id','bigint') id FROM @ids.nodes('/r/p') x(n)) changes ON changes.id=src.id",StringComparison.Ordinal);
+            sync.Parameters.Add("@ids",SqlDbType.Xml).Value=new System.Xml.Linq.XElement("r",sourceIds.Select(id=>new System.Xml.Linq.XElement("p",new System.Xml.Linq.XAttribute("id",id)))).ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+        }
+        else sync.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(sourceIds);
         var stages = new List<long>();
         using (var reader = sync.ExecuteReader())
             while (reader.Read()) stages.Add(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture));

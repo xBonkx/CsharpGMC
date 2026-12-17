@@ -165,7 +165,8 @@ public static class SqlServerPriceLike
     // stages and acts. This core neither acquires ownership nor commits.
     internal static void ApplyPriceLikeCore(SqlConnection conn, SqlTransaction tx,
         long contractId, long objectId, string contractName, string field, PriceLikeBatchPlan.Plan plan,
-        List<SqlServerStages.StageMoneyRefresh>? deferredStageMoney = null)
+        List<SqlServerStages.StageMoneyRefresh>? deferredStageMoney = null,
+        IReadOnlyDictionary<long, string?>? scopedFormulas = null, bool refreshLinked = true)
     {
         if (field is not ("price" or "purchase_price"))
             throw new ArgumentOutOfRangeException(nameof(field));
@@ -177,19 +178,18 @@ public static class SqlServerPriceLike
         // SQL field and JSON path are hard-coded by this core's whitelist.
         // OPENJSON permits one UPDATE for thousands of rows and an exact count
         // check. A mismatch throws and rolls back *all* values/acts/change log.
+        var formulaSql = scopedFormulas is null ? $"JSON_MODIFY(CASE WHEN p.formulas IS NULL OR LTRIM(RTRIM(p.formulas))=N'' THEN N'{{}}' ELSE p.formulas END, '$.{field}', NULL)" : "src.formulas";
+        var sourceSql = scopedFormulas is null ? "JOIN OPENJSON(@ids) src ON TRY_CONVERT(BIGINT, src.[value])=p.id" :
+            "JOIN (SELECT n.value('@id','bigint') id, n.value('(f/text())[1]','nvarchar(max)') formulas FROM @ids.nodes('/r/p') x(n)) src ON src.id=p.id";
         var sql = $@"
             DECLARE @updated TABLE (position_id BIGINT PRIMARY KEY, old_price FLOAT NULL);
             UPDATE p SET [{field}]=@value,
-                formulas=JSON_MODIFY(
-                    CASE WHEN p.formulas IS NULL OR LTRIM(RTRIM(p.formulas))=N''
-                         THEN N'{{}}' ELSE p.formulas END,
-                    '$.{field}', NULL)
+                formulas={formulaSql}
             OUTPUT inserted.id, deleted.[{field}]
             INTO @updated(position_id,old_price)
             FROM dbo.positions p
             JOIN dbo.systems sy ON sy.id=p.system_id
-            JOIN OPENJSON(@ids) src
-                ON TRY_CONVERT(BIGINT, src.[value])=p.id
+            {sourceSql}
             WHERE sy.contract_id=@contract AND p.parent_id IS NULL
               AND p.out_of_kp=0;
             IF (SELECT COUNT(1) FROM @updated) <> @expected
@@ -213,7 +213,9 @@ public static class SqlServerPriceLike
 
         using (var command = new SqlCommand(sql, conn, tx) { CommandTimeout = 90 })
         {
-            command.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = idsJson;
+            if (scopedFormulas is null) command.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value = idsJson;
+            else command.Parameters.Add("@ids", SqlDbType.Xml).Value = new System.Xml.Linq.XElement("r", plan.TargetIds.Select(id =>
+                new System.Xml.Linq.XElement("p",new System.Xml.Linq.XAttribute("id",id),new System.Xml.Linq.XElement("f",scopedFormulas[id])))).ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
             command.Parameters.Add("@expected", SqlDbType.Int).Value = plan.TargetIds.Count;
             command.Parameters.Add("@value", SqlDbType.Float).Value = amount;
             command.Parameters.Add("@valueText", SqlDbType.NVarChar, 60).Value = priceText;
@@ -227,7 +229,7 @@ public static class SqlServerPriceLike
                     "Не все одинаковые позиции обновлены — изменения отменены.");
         }
 
-        if (field == "price")
-            SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, plan.TargetIds, deferredStageMoney);
+        if (field == "price" && refreshLinked)
+            SqlServerStages.RefreshLinkedPrices(conn, tx, contractId, plan.TargetIds, deferredStageMoney, scopedIds: scopedFormulas is not null);
     }
 }

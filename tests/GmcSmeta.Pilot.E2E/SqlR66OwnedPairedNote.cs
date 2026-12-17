@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
@@ -82,7 +82,7 @@ internal static class SqlR66OwnedPairedNote
     }
 
     // Shared fresh synthetic seed; preparation is not a strict functional test.
-    internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch, bool strictFullAccess = false)
+    internal static SqlR66PairedController.Target[] PrepareTargets(string initialCs,string nonce,SqlConnection seed,bool scoped,out Guid epoch, bool strictFullAccess = false, Action<SqlConnection,SqlTransaction>? prepareExtra = null)
     {
         if (strictFullAccess && !scoped) throw new InvalidOperationException("Full diagnostics requires owned scoped fixture.");
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(initialCs,nonce);
@@ -162,6 +162,7 @@ internal static class SqlR66OwnedPairedNote
                 using var shape=new SqlCommand(SqlSchema32ReviewChecks.SyntheticShapeDdl,seed,tx);
                 shape.ExecuteNonQuery();
                 if (strictFullAccess) SeedStrictManualDocuments(seed, tx, manualDocs);
+                prepareExtra?.Invoke(seed, tx);
                 using var journal=new SqlCommand(SqlWriteProtocolSchema.JournalDdl+
                     "\nALTER TABLE dbo.gmc_write_operations ENABLE CHANGE_TRACKING;",seed,tx);
                 journal.ExecuteNonQuery();

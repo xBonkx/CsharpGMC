@@ -50,7 +50,7 @@ public sealed class SqlCostGroupOriginal
         (string Name, string Unit)[]? selectedMaterialKeys = null, long[]? selectedGroupIds = null,
         bool ownedSummary = false, bool summaryUnsigned = true, IEnumerable<long>? fullSummaryIds = null,
         string[]? colorKeys = null, long[]? colorSystems = null, long[]? colorGroupIds = null,
-        IReadOnlyDictionary<long, SummarySupplierMember>? supplierMembers = null)
+        IReadOnlyDictionary<long, SummarySupplierMember>? supplierMembers = null, bool financialSelection = false)
     {
         this.ownedMaterials = ownedMaterials;
         this.ownedMaterialsUnsigned = ownedMaterialsUnsigned;
@@ -63,7 +63,8 @@ public sealed class SqlCostGroupOriginal
         if ((colorKeys is null) != (colorSystems is null) || (colorKeys is null) != (colorGroupIds is null) ||
             colorKeys is not null && (mode != SqlCostGroupMode.EstimateSame || ownedMaterials || ownedSummary))
             throw new ArgumentException("Exact estimate color selector required.");
-        var limit = colorKeys is null ? SqlPurchasePriceWriteCommand.MaxPositions : SqlNoteWriteBatchAdapter.MaxEstimateColorPositions;
+        var limit = colorKeys is not null ? SqlNoteWriteBatchAdapter.MaxEstimateColorPositions : financialSelection
+            ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions;
         var ids = displayedIds.Take(limit + 1).Order().ToArray();
         if (ids.Length < 1 || ids.Length > limit ||
             ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
@@ -184,7 +185,7 @@ public sealed class SqlCostGroupOriginal
             throw new ArgumentException("Exact displayed KP group required.");
         var first = rows[0].Identity;
         var result = new SqlCostGroupOriginal(first.ContractId, mode, null,
-            first.Name.Value as string, first.Unit.Value as string, null, rows.Select(row => row.PositionId))
+            first.Name.Value as string, first.Unit.Value as string, null, rows.Select(row => row.PositionId), financialSelection: true)
         { ProtocolEpoch = first.ProtocolEpoch };
         if (result.estimateKey != displayedKey)
             throw new SqlWriteDependencyException("Displayed KP group key changed.");
@@ -592,13 +593,13 @@ public sealed class SqlCostGroupOriginal
         SqlCostGroupMode mode, long? systemId = null, string? name = null, string? unit = null, string? supplier = null,
         IEnumerable<long>? fullGroupIds = null)
     {
-        if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+        if (rows.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             mode is not (SqlCostGroupMode.System or SqlCostGroupMode.Same or SqlCostGroupMode.Supplier or SqlCostGroupMode.SummaryAll))
             throw new ArgumentException("Exact displayed Summary selector required.");
         var first = rows[0].Identity;
         var result = new SqlCostGroupOriginal(first.ContractId, mode, systemId, name, unit, supplier,
             rows.Select(row => row.PositionId), ownedSummary: true,
-            summaryUnsigned: rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field)), fullSummaryIds: fullGroupIds)
+            summaryUnsigned: rows.Any(row => SqlPositionNumericPolicy.RequiresUnsigned(row.Field)), fullSummaryIds: fullGroupIds, financialSelection: true)
         { ProtocolEpoch = first.ProtocolEpoch };
         result.RequireOwnedTargets(rows);
         return result;
@@ -629,7 +630,7 @@ public sealed class SqlCostGroupOriginal
     internal static SqlCostGroupOriginal FromOwnedSummarySameSelection(IReadOnlyList<SqlScopedNumericCell> rows,
         IEnumerable<(string Name, string Unit)> groups, IEnumerable<long>? fullGroupIds = null)
     {
-        if (rows.Count is < 1 or > SqlPurchasePriceWriteCommand.MaxPositions ||
+        if (rows.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             rows.Any(row => row.Field != SqlPositionNumericField.WorkSell))
             throw new ArgumentException("Exact bounded Summary markup selection required.");
         var keys = groups.Take(rows.Count + 1).Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit))
@@ -644,7 +645,7 @@ public sealed class SqlCostGroupOriginal
         var ids = rows.Select(row => row.PositionId).Order().ToArray();
         var result = new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
             null, null, null, ids, selectedMaterialKeys: keys, selectedGroupIds: ids, ownedSummary: true,
-            fullSummaryIds: fullGroupIds)
+            fullSummaryIds: fullGroupIds, financialSelection: true)
         { ProtocolEpoch = rows[0].Identity.ProtocolEpoch };
         result.RequireOwnedTargets(rows);
         return result;

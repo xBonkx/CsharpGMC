@@ -33,23 +33,28 @@ public static class SqlWriteScopeLocks
     // Ordinary writers remain at 1000, with no coarse-lock fallback.
     // This is a correctness bound, NOT a measured server capacity.
     internal const int MaxEstimateColorRequests = 16 * SqlNoteWriteBatchAdapter.MaxEstimateColorPositions + 64;
+    // Same exact resources and canonical lock transport. A price-like operation
+    // can include the source plus 10,000 targets; never split its transaction.
+    // This bounds correctness/transport, not measured SQL server capacity.
+    internal const int MaxFinancialRequests = 32 * SqlPurchasePriceKeyCommand.MaxOwnedPositions + 64;
     internal const int CompactTransportThreshold = 128;
     internal const int ReservedExecutorRequests = 2; // operation + protocol
     internal const int MaxDomainRequests = MaxRequests - ReservedExecutorRequests;
 
     // Enforce the existing SQL batch budget at preparation, before a FIFO
     // reservation or connection is opened. Do not split an atomic intent.
-    internal static void RequireDomainBudget(SqlWriteScopePlan domain, bool estimateColorSelection = false)
+    internal static void RequireDomainBudget(SqlWriteScopePlan domain, bool estimateColorSelection = false,
+        bool financialSelection = false)
     {
         ArgumentNullException.ThrowIfNull(domain);
-        if (domain.IsEstimateColorSelection != estimateColorSelection ||
+        if (domain.IsEstimateColorSelection != estimateColorSelection || domain.IsFinancialSelection != financialSelection ||
             domain.Requests.Count > domain.RequestLimit - ReservedExecutorRequests)
             throw new SqlWriteDependencyException("Complete atomic operation exceeds the transaction scope budget.");
     }
     public static void Acquire(SqlConnection connection, SqlTransaction transaction,
         SqlWriteScopePlan plan, int lockTimeoutMs = 15000)
     {
-        if (plan.IsEstimateColorSelection)
+        if (plan.IsEstimateColorSelection || plan.IsFinancialSelection)
             throw new ArgumentException("Expanded palette scope requires exact executor admission.", nameof(plan));
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         AppendAcquisition(command, plan, lockTimeoutMs);
@@ -88,7 +93,7 @@ public static class SqlWriteScopeLocks
         if (plan.Requests.Count > plan.RequestLimit) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
         var count = prefixCount ?? plan.Requests.Count;
         if (count < 1 || count > plan.Requests.Count ||
-            plan.IsEstimateColorSelection && prefixCount is not null && count != ReservedExecutorRequests)
+            (plan.IsEstimateColorSelection || plan.IsFinancialSelection) && prefixCount is not null && count != ReservedExecutorRequests)
             throw new ArgumentOutOfRangeException(nameof(prefixCount));
         // A caller may append non-scope parameters, but it must not bind
         // another acquisition over an existing timeout/resource namespace.
@@ -182,7 +187,7 @@ public static class SqlWriteScopeLocks
 
     internal static void ReadAcquisition(DbDataReader reader, int start, int count, int requestLimit = MaxRequests)
     {
-        if (requestLimit is not (MaxRequests or MaxEstimateColorRequests) ||
+        if (requestLimit is not (MaxRequests or MaxEstimateColorRequests or MaxFinancialRequests) ||
             start < 0 || count < 1 || start > requestLimit - count)
             throw new ArgumentOutOfRangeException(nameof(count));
         if (reader.FieldCount != 2 || reader.GetName(0) != "gmc_scope_code" ||

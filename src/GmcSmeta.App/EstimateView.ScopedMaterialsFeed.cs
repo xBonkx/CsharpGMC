@@ -21,7 +21,11 @@ public partial class EstimateView
     private SqlTotalsArticleOriginal? _scopedMaterialsArticles;
     private ScopedMaterialsSupplierBasis? _scopedMaterialsSupplier;
     private sealed record ScopedMaterialsSnapshot(SqlWriteFeedCursor Cursor, CostMaterialsData Data, ScopedCells? Cells,
-        SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds, ScopedMaterialsSupplierBasis? Suppliers, bool HistoryLost);
+        SqlTotalsArticleOriginal? Articles, IReadOnlySet<string> EnabledKinds, ScopedMaterialsSupplierBasis? Suppliers, bool HistoryLost)
+    {
+        internal ScopedMaterialsMarkupBasis? Markup { get; init; }
+        internal ScopedFinancialBasis? Financial { get; init; }
+    }
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, string kind, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
@@ -30,16 +34,21 @@ public partial class EstimateView
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
         var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token,
-            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind));
+            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ||
+                enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind));
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint); }
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
         var materialNoteFallback = (kind is "kp" or "main" or "dop") && !stageGroupHint && !cursor.IsPartial &&
             enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind);
-        return new(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,
+        return new ScopedMaterialsSnapshot(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,
             materialNoteFallback), articles, enabledKinds,
-            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost);
+            ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
+        {
+            Markup = ReadScopedMaterialsMarkup(conn, tx, contract, data, cursor, enabledKinds, token),
+            Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token)
+        };
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
@@ -107,6 +116,8 @@ public partial class EstimateView
         _materialsCellBaseline = null;
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
+        _scopedMaterialsMarkup = scoped.Markup;
+        _scopedMaterialsFinancial = scoped.Financial;
         _scopedMaterialsSupplier = scoped.Suppliers;
         _scopedMaterialsInvoiceFact = scoped.Suppliers?.InvoiceFact;
         _scopedMaterialsArticles = scoped.Articles;

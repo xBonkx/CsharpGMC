@@ -40,18 +40,23 @@ public sealed class SqlWriteScopePlan
 {
     public ReadOnlyCollection<SqlWriteScopeRequest> Requests { get; }
     internal bool IsEstimateColorSelection { get; }
+    internal bool IsFinancialSelection { get; }
     internal int RequestLimit => IsEstimateColorSelection
-        ? SqlWriteScopeLocks.MaxEstimateColorRequests : SqlWriteScopeLocks.MaxRequests;
+        ? SqlWriteScopeLocks.MaxEstimateColorRequests : IsFinancialSelection
+        ? SqlWriteScopeLocks.MaxFinancialRequests : SqlWriteScopeLocks.MaxRequests;
 
     public SqlWriteScopePlan(IEnumerable<SqlWriteScopeRequest> requests) : this(requests, false) { }
 
     // Only the exact owned estimate palette may request this larger compact
     // plan. Executor admission checks the concrete adapter again; the public
     // constructor and all other writers retain their original budget.
-    internal SqlWriteScopePlan(IEnumerable<SqlWriteScopeRequest> requests, bool estimateColorSelection)
+    internal SqlWriteScopePlan(IEnumerable<SqlWriteScopeRequest> requests, bool estimateColorSelection,
+        bool financialSelection = false)
     {
         ArgumentNullException.ThrowIfNull(requests);
         IsEstimateColorSelection = estimateColorSelection;
+        IsFinancialSelection = financialSelection;
+        if (estimateColorSelection && financialSelection) throw new ArgumentException("One reviewed scope family required.");
         var normalized = new Dictionary<string, SqlWriteScopeRequest>(StringComparer.Ordinal);
         foreach (var request in requests)
         {
@@ -87,12 +92,13 @@ public sealed class SqlWriteScopePlan
         canonical[0] = new(SqlWriteScopeKey.ForOperation(operationId), SqlWriteLockMode.Exclusive);
         canonical[1] = new(protocol, SqlWriteLockMode.Shared);
         Requests.CopyTo(canonical, SqlWriteScopeLocks.ReservedExecutorRequests);
-        return new(IsEstimateColorSelection, canonical);
+        return new(IsEstimateColorSelection, IsFinancialSelection, canonical);
     }
 
-    private SqlWriteScopePlan(bool estimateColorSelection, SqlWriteScopeRequest[] canonical)
+    private SqlWriteScopePlan(bool estimateColorSelection, bool financialSelection, SqlWriteScopeRequest[] canonical)
     {
         IsEstimateColorSelection = estimateColorSelection;
+        IsFinancialSelection = financialSelection;
         Requests = Array.AsReadOnly(canonical);
     }
 

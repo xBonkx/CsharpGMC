@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Runtime.CompilerServices;
 using GmcSmeta.Core.Db;
 
@@ -95,47 +95,75 @@ public sealed class ScopedMaterialsMarkupFactorTests
             "not-a-nonce", sale, fact, Guid.NewGuid(), Guid.NewGuid(), 1.44m, false, true, out _));
     }
 
-    [Fact]
-    public void ScopedBulkMarkupIsBoundedAndFailsClosedOutsideTheAdmittedRow()
+    [Theory]
+    [InlineData(true, false, false, 0d, 100d, null, 144d)]
+    [InlineData(true, false, true, 0d, null, 101d, 145d)]
+    [InlineData(false, false, true, 144d, null, 999d, 100d)]
+    [InlineData(false, true, false, 144d, null, null, 100d)]
+    public void CompleteBulkUsesLegacyOperandsAndBothDirections(bool fromCost, bool onlyEmpty,
+        bool wholeRubles, double retail, double? planned, double? fact, double expected)
     {
-        var grid = Source("App/EstimateView.Materials.cs");
-        var selection = grid[grid.IndexOf("private (MaterialsRow Row, long[] Ids)? ScopedMaterialsMarkupSelection()",
-            StringComparison.Ordinal)..grid.IndexOf("private async Task ApplyScopedMaterialsMarkupAsync()",
-            StringComparison.Ordinal)];
-        Assert.Contains("if (_scopedReadNonce is null || _scopedMaterialsCursor is not { } cursor || MaterialsGrid is not { } grid)", selection);
-        Assert.Contains("if (selected.Length != 1 || ids.Count != 1) return null;", selection);
-        Assert.Contains("row.IsSystemHeader || row.IsGroup || row.IsSub || row.PositionId != ids[0]", selection);
-        Assert.Contains("ScopedMaterialFactMarkupTarget(row, cursor) is not { Length: 1 } fact || fact[0] != row.PositionId", selection);
-        Assert.Contains("ScopedMaterialsTargets(row, \"material_fact_markup\") is not { Length: 1 } exact || exact[0] != row.PositionId", selection);
-        Assert.DoesNotContain("ScopedMaterialPlanMarkupTarget", selection);
-        Assert.DoesNotContain("MarkupMaterials", selection);
+        var sale = Original("\"kept unless changed\"", SqlPositionNumericField.SalePrice, retail);
+        var formulas = SqlWriteValue.From("{\"price\":\"p\",\"purchase_price\":\"c\",\"qty\":\"untouched\"}");
+        var row = new SqlMaterialMarkupOriginal(
+            new(sale.Identity, sale.Value, formulas, SqlPositionNumericField.SalePrice),
+            new(sale.Identity, SqlWriteValue.From(planned), formulas, SqlPositionNumericField.PurchasePrice),
+            fact is null ? null : 57L, SqlWriteValue.From(fact));
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialMarkup(Guid.NewGuid().ToString("N"),
+            [row], Guid.NewGuid(), Guid.NewGuid(), 1.44m, fromCost, onlyEmpty, wholeRubles, out var skipped);
+        Assert.NotNull(command);
+        Assert.Equal(0, skipped);
+        var field = fromCost ? "price" : "purchase_price";
+        Assert.Equal(expected, command.Intent.Changes.Single(c => c.Target.Field == field).Desired.Value);
+        Assert.Null(command.Intent.Changes.Single(c => c.Target.Field == "formula_" + field).Desired.Value);
+        Assert.Contains(command.Intent.Expectations, e => e.Target.Field == "material_markup_procurement_id");
+        Assert.Equal(2, command.Intent.Changes.Count);
+    }
 
-        var apply = grid[grid.IndexOf("private async Task ApplyScopedMaterialsMarkupAsync()",
-            StringComparison.Ordinal)..grid.IndexOf("private async void MaterialsMarkup_Click(",
-            StringComparison.Ordinal)];
-        Assert.Contains("if (!dialog.PriceFromCost)", apply);
-        Assert.Contains("Наценка с пересчётом закупа из розницы пока недоступна в S-01.", apply);
-        Assert.Contains("basis.MarkupSales is not { } sales || !sales.TryGetValue(row.PositionId, out var sale)", apply);
-        Assert.Contains("CreateOwnedMaterialFactMarkupFactor(nonce, sale, fact,", apply);
-        Assert.Contains("SubmitScopedCellAsync(prepared, markup.Ids, \"Массовая наценка материалов\", \"material_fact_markup\", input,", apply);
-        Assert.Contains("Смета подписана и заблокирована: цену клиенту не пересчитать.", apply);
-        Assert.Contains("Массовая наценка S-01 пока доступна только для одной независимой позиции Материалов с фактом по счёту.", apply);
-        Assert.DoesNotContain("MarkupMaterials", apply);
+    [Fact]
+    public void BulkRetainsSkippedAndEqualFormulaWitnessesBesideChangedRow()
+    {
+        var first = Original(null, SqlPositionNumericField.SalePrice, 0d);
+        var secondIdentity = (SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        foreach (var property in typeof(SqlNoteWriteBaseline).GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
+            property.SetValue(secondIdentity, property.GetValue(first.Identity));
+        typeof(SqlNoteWriteBaseline).GetField("<PositionId>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(secondIdentity, 16L);
+        SqlMaterialMarkupOriginal Row(SqlNoteWriteBaseline id, double retail) => new(
+            new(id, SqlWriteValue.From(retail), SqlWriteValue.From("{\"price\":\"retain\"}"), SqlPositionNumericField.SalePrice),
+            new(id, SqlWriteValue.From(100d), SqlWriteValue.From("{}"), SqlPositionNumericField.PurchasePrice),
+            null, SqlWriteValue.From(null));
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialMarkup(Guid.NewGuid().ToString("N"),
+            [Row(first.Identity, 0d), Row(secondIdentity, 144d)], Guid.NewGuid(), Guid.NewGuid(),
+            1.44m, true, true, false, out var skipped);
+        Assert.NotNull(command);
+        Assert.Equal(1, skipped);
+        var unchanged = command.Intent.Changes.Where(c => c.Target.Id == 16).ToArray();
+        Assert.Equal(2, unchanged.Length);
+        Assert.All(unchanged, c => Assert.Equal(c.Expected, c.Desired));
+        Assert.Equal("\"retain\"", unchanged.Single(c => c.Target.Field == "formula_price").Desired.Value);
+    }
 
-        var legacy = grid[grid.IndexOf("private async void MaterialsMarkup_Click(",
-            StringComparison.Ordinal)..grid.IndexOf("private async void MaterialsRequest_Click(", StringComparison.Ordinal)];
-        Assert.Contains("await ApplyScopedMaterialsMarkupAsync();", legacy);
-        Assert.DoesNotContain("Массовая наценка пока недоступна в S-01: требуется точная проверка исходных цен.", grid);
-        Assert.Contains("SqlServerCostOperations.MarkupMaterials(", legacy);
-        Assert.Contains("var scopedMarkup = scoped && ids.Count == 1 && ScopedMaterialsMarkupSelection() is not null;", grid);
-        Assert.Contains("else if (scopedMarkup || scopedRequest || scopedSupplier)", grid);
-        Assert.Contains("if (scopedMarkup) Add(\"Наценка для выделенных…\", MaterialsMarkup_Click, \"List\");", grid);
-        Assert.DoesNotContain("MarkupMaterials", grid[..grid.IndexOf("private (MaterialsRow Row, long[] Ids)? ScopedMaterialsMarkupSelection()", StringComparison.Ordinal)]);
-
-        var core = Source("Core/Db/SqlPurchasePriceKeyCommand.cs");
-        Assert.Contains("SqlServerCostOperations.MaterialMarkupTarget(retail, null, cost, factor,", core);
-        Assert.Contains("priceFromCost: true, onlyEmpty, wholeRubles)", core);
-        Assert.DoesNotContain("CostFromRetail", core);
+    [Fact]
+    public void CompleteNoopStillCarriesWitnessesAndRejectsChangedSourceOrProcurement()
+    {
+        var sale = Original(null, SqlPositionNumericField.SalePrice, 144d);
+        var row = new SqlMaterialMarkupOriginal(
+            new(sale.Identity, sale.Value, SqlWriteValue.From("{\"price\":\"keep\"}"), SqlPositionNumericField.SalePrice),
+            new(sale.Identity, SqlWriteValue.From(100d), SqlWriteValue.From("{}"), SqlPositionNumericField.PurchasePrice),
+            null, SqlWriteValue.From(null));
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialMarkup(Guid.NewGuid().ToString("N"),
+            [row], Guid.NewGuid(), Guid.NewGuid(), 1.44m, true, false, false, out var skipped,
+            fullRootMembership: [15L]);
+        Assert.NotNull(command);
+        Assert.Equal(0, skipped);
+        Assert.All(command.Intent.Changes, change => Assert.Equal(change.Expected, change.Desired));
+        command.RequireMaterialMarkupDependencies([row]);
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireMaterialMarkupDependencies(
+            [row with { ProcurementId = 57L }]));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireMaterialMarkupDependencies(
+            [row with { Plan = new(row.Plan.Identity, SqlWriteValue.From(101d), row.Plan.Formulas, row.Plan.Field) }]));
+        Assert.Equal(new long[] { 15 }, command.MaterialMarkupRootMembership);
     }
 
     private static SqlProcurementFieldOriginal Fact(SqlNoteWriteBaseline identity, double cost) =>
