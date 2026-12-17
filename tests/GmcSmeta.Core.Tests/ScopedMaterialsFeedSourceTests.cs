@@ -9,6 +9,8 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("MaterialsPanel.IsVisibleChanged", timer);
         Assert.Contains("await PollScopedMaterialsAsync();", timer);
         var route = Source("EstimateView.ScopedMaterialsFeed.cs");
+        // A no-op poll advances the probe, not the originals still backing the grid.
+        Assert.Contains("probeCursor: probeCursor, probeKinds: probeKinds, retainedDisplayed: displayed)", route);
         Assert.Contains("_materialsFeedVisit == visit", route);
         Assert.Contains("!HasGridEdit(MaterialsGrid)", route);
         Assert.Contains("ReferenceEquals(displayed, _scopedMaterialsCursor)", route);

@@ -390,6 +390,7 @@ public partial class ShipmentsPane
         if (reusableRevision.Length == 0) ++_viewportGeneration;
         SetStatus("Загрузка ведомости из SQL Server…");
         var bindingOrdinaryScopedShipment = false;
+        var resumeOrdinarySelection = false;
         try
         {
             StartupTrace.Mark("shipment_load_begin");
@@ -417,6 +418,15 @@ public partial class ShipmentsPane
                 NewShipmentButton.IsEnabled = false;
                 IsEnabled = false;
                 SetStatus("Выдача пока не поддерживается в этом режиме.");
+                return;
+            }
+            // SelectionChanged still advances the generation while the pane is disabled.
+            // Retire that successful read before the binder can reselect its older target.
+            if (nonce is not null && !requiredReadback && readback is null &&
+                readbackSelectionGeneration != _shipmentSelectionGeneration)
+            {
+                _resumeShipmentId ??= Current?.Id ?? 0;
+                _needsReloadAfterAttach = resumeOrdinarySelection = true;
                 return;
             }
             if (snapshot is null)
@@ -496,6 +506,9 @@ public partial class ShipmentsPane
                 _building = false;
                 if (!_quantityBusy) IsEnabled = ReadAdmissionCurrent;
             }
+            if (resumeOrdinarySelection && generation == _loadGeneration &&
+                attachment == _attachmentGeneration && _shipmentReadback is null)
+                ResumeShipmentReadIfNeeded();
             if (bindingOrdinaryScopedShipment)
             {
                 if (token.IsCancellationRequested) ResumeShipmentReadIfNeeded();
