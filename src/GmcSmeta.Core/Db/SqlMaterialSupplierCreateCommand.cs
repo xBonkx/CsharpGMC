@@ -123,18 +123,32 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         (row.Value.Value is null ? row.SupplierName is null :
             row.Value.Value is long id && id > 0 && !string.IsNullOrEmpty(row.SupplierName));
 
+    internal static bool CanReassignComponent(SqlProcurementFieldOriginal row) =>
+        row.Field == SqlProcurementField.Supplier && row.Identity.Schema32Fixture && row.PositionId > 0 &&
+        row.NativeParentId is > 0 && row.NativeParentId != row.PositionId && row.LegalOwner is null &&
+        row.LegalOutOfKp != true && row.Identity.StageSourceId is null && !row.DocumentLocked &&
+        row.Identity.SystemId > 0 && !EstimateStatistics.IsWorkName((string)row.Identity.Name.Value!) &&
+        row.Identity.Form.Value is "" or "kp" &&
+        (row.Value.Value is null ? row.SupplierName is null :
+            row.Value.Value is long id && id > 0 && !string.IsNullOrEmpty(row.SupplierName));
+
     internal static SqlMaterialSupplierCreateCommand ReassignByName(string nonce, SqlProcurementFieldOriginal[] selection,
         string name, Guid operation, Guid session) =>
         ReassignByNameCore(nonce, selection, name, operation, session, summarySingleton: false);
+
+    internal static SqlMaterialSupplierCreateCommand ReassignComponentByName(string nonce, SqlProcurementFieldOriginal original,
+        string name, Guid operation, Guid session) =>
+        ReassignByNameCore(nonce, [original], name, operation, session, summarySingleton: false, component: true);
 
     internal static SqlMaterialSupplierCreateCommand ReassignSummaryByName(string nonce, SqlProcurementFieldOriginal original,
         string name, Guid operation, Guid session) =>
         ReassignByNameCore(nonce, [original], name, operation, session, summarySingleton: true);
 
     private static SqlMaterialSupplierCreateCommand ReassignByNameCore(string nonce, SqlProcurementFieldOriginal[] selection,
-        string name, Guid operation, Guid session, bool summarySingleton)
+        string name, Guid operation, Guid session, bool summarySingleton, bool component = false)
     {
-        if (!CanReassign(selection) || (summarySingleton && selection[0].Companion?.Value is not string))
+        if (component ? selection.Length != 1 || !CanReassignComponent(selection[0]) :
+                !CanReassign(selection) || (summarySingleton && selection[0].Companion?.Value is not string))
             throw new SqlWriteDependencyException("Нет подтверждённой закупки для назначения поставщика.");
         var rows = selection.OrderBy(r => r.PositionId).ToArray();
         var row = rows[0];
@@ -143,8 +157,9 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             identity.SystemId, identity.ObjectId, row.NativeParentId, (string)identity.Name.Value!,
             (string)identity.Unit.Value!, row.DocumentLocked, row.DocumentLockedBy, row.DocumentLockedAt)
             { OrdinaryRootForm = (string)identity.Form.Value! };
-        RequireOriginal(nonce, owner);
-        return new(nonce, owner, null, RequireName(name), operation, session, null, false, rows, summarySingleton: summarySingleton);
+        RequireOriginal(nonce, owner, component);
+        return new(nonce, owner, null, RequireName(name), operation, session, null, false, rows,
+            summarySingleton: summarySingleton);
     }
 
     private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false)

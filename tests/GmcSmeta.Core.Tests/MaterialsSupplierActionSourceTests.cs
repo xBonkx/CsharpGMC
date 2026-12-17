@@ -720,6 +720,36 @@ public sealed class MaterialsSupplierActionSourceTests
     }
 
     [Fact]
+    public void SupplierNewNameAndAbsentFirstAssignmentKeepIndependentRowRoutes()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var owned = File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs"));
+        var create = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs"));
+        // A new typed supplier works on ordinary independent existing rows in
+        // KP and same views; supplier cohorts still go through the transition.
+        Assert.Contains("_materialsMode is \"kp\" or \"same\" && selection.All(r => !r.IsGroup && !r.IsSub)", owned);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.ReassignByName(", owned);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.ReassignComponentByName(", owned);
+        Assert.Contains("selection is [{ IsGroup: false, IsSub: true }]", owned);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CanReassignComponent", owned);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateBatchByName(", owned);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponentByName(", owned);
+        // One supplier may be assigned to several selected independent roots
+        // without a procurement row in any view, but never to displayed groups,
+        // components or mixed absent/existing rows through this batch route.
+        Assert.Contains("var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&", owned);
+        Assert.Contains("ids.Length is > 1 and <= SqlProcurementFieldCommand.MaxPositions &&", owned);
+        Assert.Contains("selection.All(row => !row.IsGroup && !row.IsSub) &&", owned);
+        Assert.Contains("item is { ParentId: null, OrdinaryRootForm: not null }", owned);
+        Assert.DoesNotContain("_materialsMode == \"kp\" && ids.Length is > 1", owned);
+        Assert.Contains("CreateBatchByName(string nonce, SqlMaterialSupplierAbsence[] selection", create);
+        Assert.Contains("RequireOriginal(nonce, original, component: true)", create);
+    }
+
+    [Fact]
     public void MaterialSupplierClearAdmitsOnlyGenuineStageCopiesAndKeepsRowsLocal()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

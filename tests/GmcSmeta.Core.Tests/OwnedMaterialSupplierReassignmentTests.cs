@@ -48,7 +48,7 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
             root = root.Parent;
         var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.Supplier.cs"));
-        Assert.Contains("_materialsMode == \"kp\" && selection.All(", ui);
+        Assert.Contains("_materialsMode is \"kp\" or \"same\" && selection.All(", ui);
         var writer = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlMaterialSupplierCreateCommand.cs"));
         Assert.Contains("material_procurement_id", writer);
         Assert.Contains("SqlProcurementFieldCommand.MaxPositions", writer);

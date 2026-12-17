@@ -152,6 +152,48 @@ public sealed class SqlMaterialSupplierCreateCommandTests
     }
 
     [Fact]
+    public void TypedComponentReassignmentKeepsParentProofAndRefusesRoots()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
+            .GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string property, object value) => typeof(SqlNoteWriteBaseline)
+            .GetField($"<{property}>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(identity, value);
+        Set("Field", "supplier");
+        Set("ProtocolEpoch", epoch);
+        Set("Schema32Fixture", true);
+        Set("ContractId", 5L);
+        Set("SystemId", 10L);
+        Set("ObjectId", 6L);
+        Set("PositionId", 30L);
+        Set("Name", SqlWriteValue.From("Фильтр"));
+        Set("Unit", SqlWriteValue.From("шт."));
+        Set("CatalogId", SqlWriteValue.From(null));
+        Set("Form", SqlWriteValue.From("kp"));
+        SqlProcurementFieldOriginal Row(long? parent) => new(identity, 100, SqlProcurementField.Supplier,
+            SqlWriteValue.From(31L), SqlWriteValue.From("shop"), "Старый", nativeParentId: parent,
+            materialSupplier: true);
+        var component = Row(21);
+        Assert.True(SqlMaterialSupplierCreateCommand.CanReassignComponent(component));
+        Assert.False(SqlMaterialSupplierCreateCommand.CanReassignComponent(Row(null)));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.ReassignComponentByName(
+            nonce, Row(null), "Новый", Guid.NewGuid(), session));
+        var command = SqlMaterialSupplierCreateCommand.ReassignComponentByName(
+            nonce, component, "  Новый  ", Guid.NewGuid(), session);
+        Assert.Equal("Новый", Assert.Single(command.Intent.Changes).Desired.Value);
+        Assert.Equal(21L, command.Intent.Expectations.Single(e => e.Target.Field == "parent_id").Expected.Value);
+        foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
+            Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, 21, role), SqlWriteLockMode.Shared),
+                command.PrepareScope(command.Intent).Requests);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.ReassignByName(
+            nonce, [component], "Новый", Guid.NewGuid(), session));
+    }
+
+    [Fact]
     public void FirstAssignmentOfExplicitRootsUsesOneExactGeneratedVector()
     {
         var ui = Source("GmcSmeta.App", "EstimateView.Materials.Supplier.cs");

@@ -437,17 +437,28 @@ public partial class EstimateView
         // never the root batch or an aggregate's selection.
         var first = selection is [{ IsGroup: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
+        // Selected absent independent roots may get one supplier in any view.
+        // Displayed groups, components and mixed absent/existing selections stay
+        // with their narrower routes.
         var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&
-            _materialsMode == "kp" && ids.Length is > 1 and <= SqlProcurementFieldCommand.MaxPositions &&
+            ids.Length is > 1 and <= SqlProcurementFieldCommand.MaxPositions &&
             selection.All(row => !row.IsGroup && !row.IsSub) &&
             ids.All(id => basis.Absent.TryGetValue(id, out var item) &&
                 item is { ParentId: null, OrdinaryRootForm: not null })
             ? ids.Select(id => basis.Absent[id]).ToArray() : null;
+        // A typed new supplier keeps the ordinary independent-row route in KP
+        // and same-name/unit views. Supplier view cohorts use their transition.
         var existing = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
-            _materialsMode == "kp" && selection.All(r => !r.IsGroup && !r.IsSub) &&
+            _materialsMode is "kp" or "same" && selection.All(r => !r.IsGroup && !r.IsSub) &&
             ids.Length is > 0 and <= SqlProcurementFieldCommand.MaxPositions && ids.All(basis.Originals.ContainsKey)
             ? ids.Select(id => basis.Originals[id]).ToArray() : null;
         if (existing is not null && !SqlMaterialSupplierCreateCommand.CanReassign(existing)) existing = null;
+        var existingComponent = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
+            _materialsMode is "kp" or "same" && selection is [{ IsGroup: false, IsSub: true }] &&
+            ids.Length == 1 && ids[0] == selection[0].PositionId && basis.Originals.ContainsKey(ids[0]) &&
+            ScopedMaterialsIndependentComponent(basis, ids[0]) &&
+            SqlMaterialSupplierCreateCommand.CanReassignComponent(basis.Originals[ids[0]])
+            ? basis.Originals[ids[0]] : null;
         // An admitted legal component still only supports clearing.
         if (ScopedMaterialsSupplierClearOnly(basis, ids))
         {
@@ -455,11 +466,12 @@ public partial class EstimateView
             return;
         }
         var contextCurrent = CaptureScopedMaterialsSupplierContext();
-        var initial = first is null && firstBatch is null
+        var initial = first is null && firstBatch is null && existingComponent is null
             ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
-            first is not null || firstBatch is not null || existing is not null ? "Поставщик (можно ввести нового):" :
+            first is not null || firstBatch is not null || existing is not null || existingComponent is not null
+                ? "Поставщик (можно ввести нового):" :
                 $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
             initial.Length == 1 ? initial[0] : "") { Owner = Window.GetWindow(this) };
         dialog.EnableSupplierCompletion(basis.Directory?.Select(s => s.Name) ?? Enumerable.Empty<string>());
@@ -496,6 +508,19 @@ public partial class EstimateView
                 var command = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
                     ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice, operation, _scopedSession)
                     : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Поставщик материалов", "supplier", dialog.Value, recoveryPositions: ids,
+                    ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
+                        GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
+                            .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
+            }
+            else if (existingComponent is not null && dialog.Value.Trim().Length != 0 &&
+                !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out _))
+            {
+                if (_scopedReadNonce is not { } nonce)
+                    throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
+                var command = SqlMaterialSupplierCreateCommand.ReassignComponentByName(nonce, existingComponent,
+                    dialog.Value, Guid.NewGuid(), _scopedSession);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                     "Поставщик материалов", "supplier", dialog.Value, recoveryPositions: ids,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
