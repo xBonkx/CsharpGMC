@@ -44,6 +44,28 @@ public sealed class StageClearAuxiliarySourceTests
         Assert.Contains("onCreatedRoot?.Invoke(sourceId, currentId.Value)", kernel[insert..]);
     }
 
+    [Fact]
+    public void SelectedReturnProvesPhysicalAbsenceOnceAfterRecordingAndBeforePublication()
+    {
+        var path = Source();
+        var source = File.ReadAllText(path);
+        Assert.Contains("selectedReturn: action == StageBatchPlanner.Action.ReturnSelected", source);
+        var apply = source.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
+        var after = source.IndexOf("var after = Read(", apply, StringComparison.Ordinal);
+        var receipt = source.IndexOf("provisionalReceipt = new SqlWriteReceipt", after, StringComparison.Ordinal);
+        var record = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, provisionalReceipt)", after, StringComparison.Ordinal);
+        var rows = source.IndexOf("VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds)", after, StringComparison.Ordinal);
+        var sections = source.IndexOf("VerifyScopedRemovedAllocationSections(conn, tx, removedSections)", after, StringComparison.Ordinal);
+        var publish = source.IndexOf("confirmedReadback = after", after, StringComparison.Ordinal);
+        Assert.True(receipt > after && record > receipt && rows > record && sections > rows && publish > sections);
+        Assert.Equal(1, source[after..publish].Split("VerifyScopedRemovedAllocationRows(").Length - 1);
+
+        var executor = File.ReadAllText(Path.Combine(Path.GetDirectoryName(path)!, "SqlWriteExecutor.cs"));
+        var dispatch = executor.IndexOf("SqlStageAllocationCommand { RequiresSelectedReturnTerminalProof: true }", StringComparison.Ordinal);
+        var generic = executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal);
+        Assert.InRange(dispatch, 0, generic - 1);
+    }
+
     private static string Source([CallerFilePath] string test = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(test)!, "../../src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs"));
 }

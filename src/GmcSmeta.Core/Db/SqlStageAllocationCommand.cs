@@ -77,7 +77,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
 
     private SqlStageAllocationCommand(string nonce, Original original, IEnumerable<Input> requested,
         Guid operation, Guid session, IReadOnlyList<OwnedSectionRemoval>? prune = null,
-        bool preserveClearMembership = false)
+        bool preserveClearMembership = false, bool selectedReturn = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _))
             throw new ArgumentException("Exact owned fixture nonce required.", nameof(nonce));
@@ -102,6 +102,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         this.preserveClearMembership = preserveClearMembership ||
             original.WholeDocument && original.TargetStages.Count == 1 &&
             pruneSections.Length == 0 && inputs.All(x => !x.Inline && Removes(x));
+        RequiresSelectedReturnTerminalProof = selectedReturn && !original.WholeDocument &&
+            !this.preserveClearMembership && pruneSections.Length == 0 && inputs.All(x => !x.Inline && Removes(x));
         if (this.preserveClearMembership && (original.TargetStages.Count != 1 || pruneSections.Length != 0))
             throw new SqlWriteDependencyException("Изменился состав этапа для точной отмены очистки.");
         // Intent counts all changes and separate row/group dependencies
@@ -417,7 +419,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             id => { targetCount = AddAllocationTargets(targetCount,nativeNodeCounts[id],dependencyCount); });
         if (changes.Count == 0) return null;
         return new(nonce, original, changes.Select(c =>
-            new Input(stages[c.StageIndex], c.PositionId, c.After, Inline: false)), operation, session);
+            new Input(stages[c.StageIndex], c.PositionId, c.After, Inline: false)), operation, session,
+            selectedReturn: action == StageBatchPlanner.Action.ReturnSelected);
     }
 
     // Legacy ClearStage removes existing linked allocations, including tiny
@@ -834,7 +837,20 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    internal bool RequiresSelectedReturnTerminalProof { get; }
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordBeforeTerminalProof: false);
+
+    internal SqlWriteReceipt ApplyAndRecordSelectedReturn(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        if (!RequiresSelectedReturnTerminalProof)
+            throw new InvalidOperationException("Для этого распределения не допускается отдельная проверка возврата.");
+        return ApplyCore(conn, tx, intent, recordBeforeTerminalProof: true);
+    }
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        bool recordBeforeTerminalProof)
     {
         RequireIntent(intent);
         var g = original.Group;
@@ -922,6 +938,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             }
         }
         var removedSections = VerifySectionTransitions(current, after, inputs, pruneSections);
+        SqlWriteReceipt? provisionalReceipt = null;
+        // Keep the existing final physical proof after the last write (including
+        // receipt INSERT triggers), without repeating the absence queries.
+        if (recordBeforeTerminalProof)
+        {
+            provisionalReceipt = new SqlWriteReceipt(intent, applied);
+            SqlWriteReceiptStore.Record(conn, tx, intent, provisionalReceipt);
+        }
         SqlServerStages.VerifyScopedRemovedAllocationRows(conn, tx, removedPhysicalIds);
         SqlServerStages.VerifyScopedRemovedAllocationSections(conn, tx, removedSections);
         if (createdPhysicalIds?.Count is > 0)
@@ -930,12 +954,16 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             !MatchesClearMembership(clearBefore, ReadClearMembership(conn, tx, original.TargetStages[0]),
                 removedPhysicalIds, restoredPhysicalIds))
             throw new InvalidDataException("Очистка изменила посторонние строки или разделы этапа.");
-        var receipt = new SqlWriteReceipt(intent, applied);
+        if (provisionalReceipt is null)
+        {
+            var receipt = new SqlWriteReceipt(intent, applied);
+            provisionalReceipt = receipt;
+        }
         // A private post-DML original becomes usable only with the exact
         // confirmed receipt. Never substitute a later database snapshot.
         confirmedReadback = after;
         confirmedRemovedSections = removedSections;
-        return receipt;
+        return provisionalReceipt;
     }
 
     private static long[] VerifySectionTransitions(Original before, Original after,
