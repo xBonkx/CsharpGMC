@@ -408,7 +408,8 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("OpenScopedBuyOrder(scopedSelection)", pane);
         Assert.Contains("OpenScopedBuyOrder(selection)", nav);
         Assert.Contains("OpenScopedBuyShop(selection)", nav);
-        Assert.Contains("SqlServerProcurement.ShopSupplier, \"shop_queued\"", requests);
+        Assert.Contains("SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, SqlServerProcurement.ShopSupplier, out supplier)", requests);
+        Assert.Contains("supplier, \"shop_queued\"", requests);
     }
     [Fact]
     public void MoreMenuBulkPaymentCannotOpenWithARetiredSelectionOrVisit()

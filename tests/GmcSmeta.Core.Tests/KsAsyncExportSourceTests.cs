@@ -228,7 +228,10 @@ public sealed class KsAsyncExportSourceTests
         Assert.True(check >= 0 && probe > check && finalGuard > probe && publish > finalGuard && cancellation > publish);
         Assert.Contains("_contractId, _groupKey, _selectedActIds, _memberActId, package, token", code);
         Assert.Contains("visit == _visibilityGeneration", code);
-        Assert.Contains("IsVisibleChanged += (_,_) => ++_visibilityGeneration", code);
+        var visibility = code.IndexOf("IsVisibleChanged += (_, _)", StringComparison.Ordinal);
+        var advanceVisit = code.IndexOf("++_visibilityGeneration;", StringComparison.Ordinal);
+        var visibleRead = code.IndexOf("if (IsScopedReadOnly && IsVisible) StartInitialRead();", StringComparison.Ordinal);
+        Assert.True(visibility >= 0 && visibility < advanceVisit && advanceVisit < visibleRead);
         Assert.Matches(@"if \(IsScopedReadOnly\)\s*prepared\.Publish\(\);\s*else\s*await Task\.Run", code[finalGuard..]);
         Assert.Contains("_lifetime.Cancel();", code);
         Assert.Contains("catch (OperationCanceledException) when (token.IsCancellationRequested)", code);

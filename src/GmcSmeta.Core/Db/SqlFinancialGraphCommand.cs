@@ -49,7 +49,7 @@ internal sealed class SqlFinancialGraphCommand : ISqlWriteAdapter
         Guid operation,Guid session,Action<SqlConnection,SqlTransaction,List<SqlServerStages.StageMoneyRefresh>>? forward,
         SqlCostGroupOriginal? group=null,bool inverse=false, Action<SqlConnection,SqlTransaction>? externalGuard=null,
         IEnumerable<SqlWriteExpectation>? extraDependencies=null,IReadOnlyList<SqlWriteChange>? witnesses=null,
-        long? estimateRootQuantity=null)
+        long? estimateRootQuantity=null,IReadOnlyCollection<long>? summaryMarkupActWrites=null)
     {
         this.original=original;this.expected=expected;this.forward=forward;this.group=group;this.inverse=inverse;this.externalGuard=externalGuard;this.extraDependencies=(extraDependencies??[]).ToArray();
         this.estimateRootQuantity=estimateRootQuantity;
@@ -62,6 +62,11 @@ internal sealed class SqlFinancialGraphCommand : ISqlWriteAdapter
                 .Concat(original.Identity.Dependencies()).Concat(this.extraDependencies),
             protocolEpoch:original.Identity.ProtocolEpoch);
         var writes=changes.Select(c=>c.Target).ToHashSet();
+        // SyncActWork physically updates these headers even when their
+        // totals stay equal. Reserve the same exact field in that forward
+        // route without fabricating a receipt change or an Undo write.
+        if(summaryMarkupActWrites is not null)
+            foreach(var act in summaryMarkupActWrites) writes.Add(new(SqlWriteEntity.Act,act,"smr_amount"));
         scope=new(original.Graph.Cells.Select(e=>SqlPlainPositionRead.FieldScope(e.Key,writes.Contains(e.Key)?SqlWriteLockMode.Exclusive:SqlWriteLockMode.Shared))
             .Concat(this.extraDependencies.Select(e=>SqlPlainPositionRead.FieldScope(e.Target,SqlWriteLockMode.Shared)))
             .Concat(this.extraDependencies.Select(e=>(e.Target.Entity,e.Target.Id)).Distinct().Select(k=>new SqlWriteScopeRequest(new(k.Entity,k.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)))
@@ -265,9 +270,12 @@ internal sealed class SqlFinancialGraphCommand : ISqlWriteAdapter
     internal static SqlFinancialGraphCommand CreateSummaryMarkup(SqlFinancialGraphOriginal o,IReadOnlyCollection<long> ids,decimal percent,
         Guid operation,Guid session,SqlCostGroupOriginal? group=null)
     {
+        ArgumentNullException.ThrowIfNull(ids);
+        var selected=ids.Take(WorkPriceBatchPolicy.MaxBatchRows+1).ToArray();
+        WorkPriceBatchPolicy.ValidateSelection(o.Identity.ContractId,selected,0m);
         if(o.Identity.Locked) throw new SqlWriteDependencyException("Документ подписан.");
         var updates=new List<(long Id,decimal Amount)>();var direct=new List<SqlWriteChange>();
-        foreach(var id in ids.Distinct())
+        foreach(var id in selected)
         {
             Own(o,id);
             if(o.Graph.Cells[new(SqlWriteEntity.Position,id,"parent_id")].Value is not null ||
@@ -278,23 +286,28 @@ internal sealed class SqlFinancialGraphCommand : ISqlWriteAdapter
             var value=SqlPositionNumericPolicy.PrepareMarkup(old,cost,percent);
             if(!old.Equals(value)) {direct.Add(new(target,old,value));updates.Add((id,Convert.ToDecimal(value.Value,CultureInfo.InvariantCulture)));}
         }
-        var projected=SqlLinkedFinancialGraph.Project(o.Graph,direct,true,false,[]);
-        projected=SqlLinkedFinancialGraph.ProjectMarkupActs(projected,updates.Select(p=>p.Id).ToArray());
+        var positional=o.Graph.Cells[new(SqlWriteEntity.Contract,o.Identity.ContractId,"smr_mode")].MatchesNative("pos");
+        var projection=direct.Count==0 ? o.Graph : SqlLinkedFinancialGraph.Project(o.Graph,direct,true,false,[]);
+        var (projected,actIds)=SqlLinkedFinancialGraph.ProjectMarkupActs(projection,updates.Select(p=>p.Id).ToArray());
         return new(o,projected,operation,session,(conn,tx,money)=>
         {
             var acts=new HashSet<long>();
             foreach(var chunk in updates.Chunk(500))
             {
                 SqlServerCostSummary.ApplySmrMarkupBatch(conn,tx,checked((int)o.Identity.ContractId),chunk);
-                acts.UnionWith(SqlServerDatabase.TouchedUnsignedActs(conn,tx,chunk.Select(p=>p.Id).ToArray(),o.Identity.ContractId));
+                if(positional)
+                    acts.UnionWith(SqlServerDatabase.TouchedUnsignedActs(conn,tx,chunk.Select(p=>p.Id).ToArray(),o.Identity.ContractId));
             }
+            // No aggregate DML outside the admitted act set. In other SMR
+            // modes the original SyncActWork did not update any act header.
+            if(!acts.SetEquals(actIds)) throw new SqlWriteDependencyException("Изменился состав актов для пересчёта СМР.");
             SqlServerDatabase.SyncActWork(conn,tx,acts);
             SqlServerCostSummary.WriteSmrMarkupAudit(conn,tx,checked((int)o.Identity.ContractId),updates.Count,percent);
-        },group,witnesses:ids.Distinct().Select(id=>
+        },group,witnesses:selected.Select(id=>
         {
             var t=new SqlWriteTarget(SqlWriteEntity.Position,id,"work_sell");
             return new SqlWriteChange(t,o.Graph.Cells[t],projected.Cells[t]);
-        }).ToArray());
+        }).ToArray(),summaryMarkupActWrites:actIds);
     }
 
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent){Require(intent);return scope;}

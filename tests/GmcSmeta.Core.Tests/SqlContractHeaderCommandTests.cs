@@ -207,9 +207,6 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Throws<ArgumentException>(() => Create(before, new(Name: "КП", Date: "29.02.2027")));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", Number: "1")));
         Assert.Throws<SqlWriteDependencyException>(() => Create(before, new(Name: "КП", Date: "29.02.2028", VatRate: 22m)));
-        var withCompany = before with { Companies = [new(new(2, "Directory", 20m), 20d)] };
-        Assert.Throws<SqlWriteDependencyException>(() =>
-            Create(withCompany, new(Name: "КП", Date: "29.02.2028", CompanyId: 2L)));
         var ds = before with { Identity = before.Identity with { DocumentKind = "dop" } };
         Assert.Throws<SqlWriteDependencyException>(() => Create(ds, new(Kind: "dop", Name: "КП", Date: "29.02.2028")));
     }
@@ -304,6 +301,62 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Equal((decimal)newVat, after.Vat);
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", true)]
+    [InlineData(" 27.02.2028 ", true)]
+    public void Standalone_date_and_company_share_one_intent_and_restore_the_exact_native_tuple(string? priorDate, bool clear)
+    {
+        var before = Original(" КП ", "исходное примечание");
+        var oldCompany = clear ? 2L : (long?)null;
+        var nativeVat = Math.BitIncrement(20d);
+        var selectedRate = Math.BitIncrement(22d);
+        var nextCompany = clear ? (long?)null : 2L;
+        const string next = "29.02.2028";
+        before = before with
+        {
+            Identity = before.Identity with { Date = priorDate ?? "", NativeDate = priorDate,
+                CompanyId = oldCompany, VatRate = nativeVat, Form = "qa" },
+            Companies = [new(new(2, "Directory", 22m), selectedRate)],
+            NumberEligible = true,
+        };
+        var requested = new ContractProperties(Date: next, Name: "КП", Note: "исходное примечание",
+            CompanyId: nextCompany, VatRate: clear ? 18m : null, Form: "qa");
+        var command = Create(before, requested)!;
+        var intent = command.Intent;
+        var expectedRate = clear ? 18d : selectedRate;
+        Assert.Equal(new[] { "company_id", "date", "vat_rate" }, intent.Changes.Select(x => x.Target.Field).OrderBy(f => f));
+        Assert.Contains(intent.Changes, c => c.Target.Field == "date" && c.Expected.Equals(SqlWriteValue.From(priorDate)));
+        Assert.Contains(intent.Changes, c => c.Target.Field == "vat_rate" && c.Expected.Equals(SqlWriteValue.From(nativeVat)) &&
+            c.Desired.Equals(SqlWriteValue.From(expectedRate)));
+        Assert.Equal(!clear, intent.Expectations.Any(x => x.Target.Field == "company_directory"));
+        var writes = command.PrepareScope(intent).Requests.Where(r => r.Mode == SqlWriteLockMode.Exclusive)
+            .Select(r => r.Key).ToHashSet();
+        Assert.True(writes.SetEquals(new[] { "company_id", "date", "vat_rate" }.Select(field =>
+            new SqlWriteScopeKey(SqlWriteEntity.Contract, before.Id, SqlWriteScopeRole.Field, field))));
+
+        static SqlWriteReceipt Receipt(Command c) => new(c.Intent,
+            c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)));
+        var after = before with { Identity = before.Identity with
+            { Date = next, NativeDate = next, CompanyId = nextCompany, VatRate = expectedRate } };
+        var receipt = Receipt(command);
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { Form = "else" } }, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { NativeDate = next + " " } }, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { VatRate = nativeVat } }, receipt));
+        var undo = command.CreateInverse(intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        var undone = Receipt(undo);
+        Assert.True(undo.MatchesReadback(before, undone));
+        var redo = undo.CreateInverse(intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, undone), Guid.NewGuid());
+        Assert.True(redo.MatchesReadback(after, Receipt(redo)));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, requested with { Number = "новый номер" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, requested with { Form = "иная форма" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, requested with { BaseContractId = 30 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before, requested with { AgreementId = 30 }));
+    }
+
     [Fact]
     public void Company_change_uses_native_vat_without_explicit_value_and_clear_uses_displayed_override()
     {
@@ -346,6 +399,42 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("var changedVat = value.VatRate != initialVatValue;", source);
         Assert.Contains("var submittedVat = changedCompany || changedVat ? value.VatRate : null;", source);
         Assert.Contains("CompanyId: value.CompanyId, VatRate: submittedVat", source);
+    }
+
+    [Fact]
+    public void Header_submit_rechecks_original_view_after_synchronous_status_without_refusing_its_own_pending_write()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string path = "src/GmcSmeta.App/EstimateView.ScopedContractHeader.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var owner = source.IndexOf("bool OwnerBeforeAdmission()", StringComparison.Ordinal);
+        var idle = source.IndexOf("bool Current()", StringComparison.Ordinal);
+        Assert.True(owner >= 0 && owner < idle);
+        var guard = source[owner..idle];
+        Assert.Contains("!cancellation.IsCancellationRequested", guard);
+        Assert.Contains("ReferenceEquals(document, _doc)", guard);
+        Assert.Contains("ReferenceEquals(snapshot, _estimate)", guard);
+        Assert.Contains("ReferenceEquals(main, Window.GetWindow(this))", guard);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", guard);
+        Assert.Contains("visit == _scopedEstimateVisit", guard);
+        Assert.Contains("ScopedContractHeaderLifecycleCurrent(snapshot)", guard);
+        var lifecycle = source[source.IndexOf("private bool ScopedContractHeaderLifecycleCurrent(", StringComparison.Ordinal)
+            ..source.IndexOf("private bool ScopedContractHeaderCurrent(", StringComparison.Ordinal)];
+        Assert.Contains("main.IsCurrentEstimatePage(_contractId, _objectId, this)", lifecycle);
+        foreach (var notDuringOwnPending in new[] { "ScopedEstimateReady", "CanTransferDocument", "_pendingWrites", "_scopedWritePending" })
+            Assert.DoesNotContain(notDuringOwnPending, guard + lifecycle);
+        Assert.Contains("OwnerBeforeAdmission() && ScopedEstimateReady(snapshot) && CanTransferDocument", source);
+        Assert.Contains("ownerBeforeAdmission: OwnerBeforeAdmission", source);
+
+        var submit = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs"));
+        submit = submit[submit.IndexOf("private async Task SubmitScopedEstimateAsync(", StringComparison.Ordinal)..];
+        var pending = submit.IndexOf("Interlocked.Increment(ref _pendingWrites)", StringComparison.Ordinal);
+        var status = submit.IndexOf("SetStatus($\"Сохранение…", StringComparison.Ordinal);
+        var lastCheck = submit.IndexOf("ownerBeforeAdmission?.Invoke()", StringComparison.Ordinal);
+        var reserve = submit.IndexOf("_scopedOrder.Reserve()", StringComparison.Ordinal);
+        Assert.True(pending >= 0 && pending < status && status < lastCheck && lastCheck < reserve);
     }
 
     [Fact]

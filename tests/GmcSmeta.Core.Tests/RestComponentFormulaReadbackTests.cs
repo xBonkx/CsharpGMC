@@ -156,7 +156,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.Contains("plan = new RestComponentRefreshPlan(components, rootInputs)", source);
 
         var captured = new SqlServerStages.RestRootOriginal("{\"price\":\"=2*3\",\"qty\":\"=1+2\"}",
-            new SqlServerStages.RestComponentRates(120d, null, 2d, 10d, null));
+            new SqlServerStages.RestComponentRates(120d, null, 2d, 10d, null), AreaManual: null);
         var normalized = captured.WithQuantityWrite();
         Assert.Equal("{\"price\":\"=2*3\"}", normalized.Formula);
         Assert.True(normalized.MatchesNative(normalized));
@@ -166,7 +166,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { WorkCost = 0d } }));
         Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { PurchasePrice = 0d } }));
         Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { Price = Math.BitIncrement(120d) } }));
-        var noFormula = new SqlServerStages.RestRootOriginal(null, default);
+        var noFormula = new SqlServerStages.RestRootOriginal(null, default, AreaManual: null);
         Assert.False(noFormula.MatchesNative(noFormula with { Formula = "" }));
         Assert.Equal("{}", noFormula.WithQuantityWrite().Formula);
         var negativeZero = BitConverter.Int64BitsToDouble(long.MinValue);
@@ -174,8 +174,46 @@ public sealed class RestComponentFormulaReadbackTests
             noFormula with { Rates = noFormula.Rates with { WorkCost = 0d } }));
         // No quantity write: exact original spelling and NULLs are preserved.
         var untouched = new SqlServerStages.RestRootOriginal(" { \"price\" : \"=2*3\" } ",
-            new SqlServerStages.RestComponentRates(null, null, null, null, 0d));
+            new SqlServerStages.RestComponentRates(null, null, null, null, 0d), AreaManual: null);
         Assert.False(untouched.MatchesNative(untouched.WithQuantityWrite()));
+    }
+
+    [Fact]
+    public void RootAreaSharesTheExistingCopyPredicateAndIsProvedAfterJournal()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerStages.RestReadback.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("CASE WHEN copy.copy_rates=1 THEN src.area_manual ELSE dst.area_manual END", source);
+        Assert.Contains("CASE WHEN dst.id IS NULL OR {{RestFieldsDifferSql}}", source);
+        Assert.Contains("reader.IsDBNull(8) ? null : reader.GetDouble(8)", source);
+        Assert.Contains("END,p.purchase_price,p.work_sell,p.work_cost,p.area_manual", source);
+        var journal = source.IndexOf("var wroteParentMoney = afterRestMoney?.Invoke() == true;", StringComparison.Ordinal);
+        var verify = source.IndexOf("Scan(confirm: true);", journal, StringComparison.Ordinal);
+        var area = source.IndexOf("reader.IsDBNull(22) ? null : reader.GetDouble(22)", verify, StringComparison.Ordinal);
+        Assert.True(journal >= 0 && verify > journal && area > verify);
+        Assert.Contains("SameNullableRestInput(AreaManual, other.AreaManual)", source);
+        var writers = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs"));
+        Assert.Contains("afterFinalWrite: recordReceipt", writers);
+        Assert.Contains("confirmedHistory: true", writers);
+    }
+
+    [Fact]
+    public void RestRootManualAreaRetainsNullZeroAndNativeBits()
+    {
+        var retainedZero = new SqlServerStages.RestRootOriginal("{\"qty\":\"=1+2\"}", default, AreaManual: 0d);
+        var copiedNull = retainedZero with { AreaManual = null };
+        var nativeArea = retainedZero with { AreaManual = 2.5d };
+        Assert.True(retainedZero.MatchesNative(retainedZero));
+        Assert.True(copiedNull.MatchesNative(copiedNull));
+        Assert.False(retainedZero.MatchesNative(copiedNull));
+        Assert.False(copiedNull.MatchesNative(retainedZero));
+        Assert.False(retainedZero.MatchesNative(retainedZero with { AreaManual = BitConverter.Int64BitsToDouble(long.MinValue) }));
+        Assert.False(nativeArea.MatchesNative(nativeArea with { AreaManual = Math.BitIncrement(2.5d) }));
+        Assert.True(retainedZero.WithQuantityWrite().MatchesNative(retainedZero with { Formula = "{}" }));
+        Assert.True(copiedNull.WithQuantityWrite().MatchesNative(copiedNull with { Formula = "{}" }));
     }
 
     [Fact]

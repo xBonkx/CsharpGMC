@@ -34,17 +34,19 @@ internal static partial class SqlLinkedFinancialGraph
         }
     }
 
-    internal static Snapshot ProjectMarkupActs(Snapshot before,IReadOnlyCollection<long> positions)
+    internal static (Snapshot Graph, long[] ActIds) ProjectMarkupActs(Snapshot before,IReadOnlyCollection<long> positions)
     {
-        var result=before.Cells.ToDictionary(p=>p.Key,p=>p.Value);
         object? V(SqlWriteEntity e,long id,string f)=>before.Cells[new(e,id,f)].Value;
-        if(!Equals(V(SqlWriteEntity.Contract,before.OwnerId,"smr_mode"),"pos")) return before;
+        if(positions.Count==0 || !Equals(V(SqlWriteEntity.Contract,before.OwnerId,"smr_mode"),"pos")) return (before,[]);
         var lines=before.Cells.Keys.Where(k=>k.Entity==SqlWriteEntity.ActLine && k.Field=="act_id").Select(k=>k.Id).ToArray();
         var selected=positions.ToHashSet();
-        var byAct=lines.GroupBy(l=>Convert.ToInt64(V(SqlWriteEntity.ActLine,l,"act_id"))).ToDictionary(g=>g.Key,g=>g.ToArray());
         var acts=lines.Where(l=>V(SqlWriteEntity.ActLine,l,"position_id") is long p && selected.Contains(p))
             .Select(l=>Convert.ToInt64(V(SqlWriteEntity.ActLine,l,"act_id"))).Distinct()
-            .Where(a=>Equals(V(SqlWriteEntity.Act,a,"signed"),false) && Equals(V(SqlWriteEntity.Act,a,"contract_id"),before.OwnerId));
+            .Where(a=>Equals(V(SqlWriteEntity.Act,a,"signed"),false) && Equals(V(SqlWriteEntity.Act,a,"contract_id"),before.OwnerId))
+            .Order().ToArray();
+        if(acts.Length==0) return (before,acts);
+        var result=before.Cells.ToDictionary(p=>p.Key,p=>p.Value);
+        var byAct=lines.GroupBy(l=>Convert.ToInt64(V(SqlWriteEntity.ActLine,l,"act_id"))).ToDictionary(g=>g.Key,g=>g.ToArray());
         foreach(var act in acts)
         {
             var rows=byAct[act]
@@ -53,6 +55,6 @@ internal static partial class SqlLinkedFinancialGraph
                     WorkPrice:V(SqlWriteEntity.ActLine,l,"work_price") is double work?work:0d));
             result[new(SqlWriteEntity.Act,act,"smr_amount")]=SqlWriteValue.From(SqlServerDatabase.CalculateActWork(rows));
         }
-        return new(before.OwnerId,result);
+        return (new(before.OwnerId,result),acts);
     }
 }

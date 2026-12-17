@@ -163,6 +163,91 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Null(before.Cells[new(SqlWriteEntity.Act,4,"smr_amount")].Value);
     }
 
+    [Theory]
+    [InlineData("pos",true)]
+    [InlineData("sum",false)]
+    public void SummaryMarkupOwnsEvenAnEqualPhysicallyUpdatedDraftAmountWithoutInventingAnInverse(string mode,bool positional)
+    {
+        var cells=new Dictionary<SqlWriteTarget,SqlWriteValue>();
+        void Set(SqlWriteEntity entity,long id,string field,object? value)=>cells[new(entity,id,field)]=SqlWriteValue.From(value);
+        Set(SqlWriteEntity.Contract,1,"smr_mode",mode);
+        Set(SqlWriteEntity.System,2,"contract_id",1L);
+        foreach(var (id,cost,sell,material) in new (long,double?,double?,double?)[] {
+            (3,10d,7.25d,4d),(6,null,null,52d),(7,0d,0d,null),(8,double.Epsilon,9d,0d),(9,10d,15d,null)})
+        {
+            Set(SqlWriteEntity.Position,id,"system_id",2L);
+            Set(SqlWriteEntity.Position,id,"parent_id",null);
+            Set(SqlWriteEntity.Position,id,"out_of_kp",false);
+            Set(SqlWriteEntity.Position,id,"purchase_price",material);
+            Set(SqlWriteEntity.Position,id,"work_cost",cost);
+            Set(SqlWriteEntity.Position,id,"work_sell",sell);
+        }
+        void Act(long id,long owner,bool signed,double? current,params (long Line,long Position,double? Qty,double? WorkPrice)[] lines)
+        {
+            Set(SqlWriteEntity.Act,id,"contract_id",owner);
+            Set(SqlWriteEntity.Act,id,"signed",signed);
+            Set(SqlWriteEntity.Act,id,"smr_amount",current);
+            foreach(var l in lines)
+            {
+                Set(SqlWriteEntity.ActLine,l.Line,"act_id",id);
+                Set(SqlWriteEntity.ActLine,l.Line,"position_id",l.Position);
+                Set(SqlWriteEntity.ActLine,l.Line,"qty",l.Qty);
+                Set(SqlWriteEntity.ActLine,l.Line,"work_price",l.WorkPrice);
+            }
+        }
+        Act(11,1,false,5.25d,(21,3,2d,2.5d),(22,18,1d,.25d)); // unchanged total, physical UPDATE
+        Act(12,1,false,null,(23,3,2d,null)); // changed SQL NULL -> numeric 0
+        Act(13,1,false,37d,(24,6,1d,2d),(25,7,1d,3d),(26,8,1d,4d),(27,9,1d,5d));
+        Act(14,1,true,49d,(28,3,1d,6d));
+        Act(15,77,false,81d,(29,3,1d,7d));
+        var identity=new SqlSectionIdentity(1,99,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var original=new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"),identity,new(1,cells));
+        var owner=Guid.NewGuid();
+        var command=SqlFinancialGraphCommand.CreateSummaryMarkup(original,[3,6,7,8,9],50m,Guid.NewGuid(),owner);
+        var scope=command.PrepareScope(command.Intent);
+        SqlWriteTarget Target(long id)=>new(SqlWriteEntity.Act,id,"smr_amount");
+        SqlWriteLockMode ModeFor(SqlWriteScopePlan plan,long id)=>Assert.Single(plan.Requests,r=>
+            r.Key==new SqlWriteScopeKey(SqlWriteEntity.Act,id,SqlWriteScopeRole.Field,"smr_amount")).Mode;
+        Assert.Equal(positional ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared,ModeFor(scope,11));
+        Assert.Equal(positional ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared,ModeFor(scope,12));
+        Assert.All(new long[]{13,14,15},id=>Assert.Equal(SqlWriteLockMode.Shared,ModeFor(scope,id)));
+        Assert.DoesNotContain(command.Intent.Changes,c=>c.Target==Target(11));
+        Assert.Equal(positional ? SqlWriteValue.From(0d) : SqlWriteValue.From(null),command.ExpectedGraph.Cells[Target(12)]);
+        Assert.Equal(SqlWriteValue.From(15d),command.ExpectedGraph.Cells[P("work_sell")]);
+        Assert.All(cells.Where(p=>p.Key!=P("work_sell") && p.Key!=Target(12)),
+            pair=>Assert.Equal(pair.Value,command.ExpectedGraph.Cells[pair.Key]));
+        SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand cmd)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undo=command.CreateInverse(owner,Confirm(command),Guid.NewGuid());
+        var redo=undo.CreateInverse(owner,Confirm(undo),Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph,undo.ExpectedGraph));
+        Assert.True(SqlLinkedFinancialGraph.Same(command.ExpectedGraph,redo.ExpectedGraph));
+        Assert.Equal(SqlWriteLockMode.Shared,ModeFor(undo.PrepareScope(undo.Intent),11));
+        Assert.Equal(positional ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared,ModeFor(undo.PrepareScope(undo.Intent),12));
+        Assert.Throws<ArgumentException>(()=>SqlFinancialGraphCommand.CreateSummaryMarkup(original,[3,3],50m,Guid.NewGuid(),owner));
+        var noOp=SqlFinancialGraphCommand.CreateSummaryMarkup(original,[6,7,8,9],50m,Guid.NewGuid(),owner);
+        Assert.All(noOp.Intent.Changes,c=>Assert.Equal(c.Expected,c.Desired));
+        Assert.All(new long[]{11,12,13,14,15},id=>Assert.Equal(SqlWriteLockMode.Shared,ModeFor(noOp.PrepareScope(noOp.Intent),id)));
+    }
+
+    [Fact]
+    public void SummaryMarkupChecksLiveDraftMembershipBeforeRunningAnyActDml()
+    {
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db"))) root=root.Parent;
+        Assert.NotNull(root);
+        var src=File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db","SqlFinancialGraphCommand.cs"));
+        var factory=src[src.IndexOf("internal static SqlFinancialGraphCommand CreateSummaryMarkup",StringComparison.Ordinal)..
+            src.IndexOf("public SqlWriteScopePlan PrepareScope",StringComparison.Ordinal)];
+        var actual=factory.IndexOf("SqlServerDatabase.TouchedUnsignedActs",StringComparison.Ordinal);
+        var verify=factory.IndexOf("if(!acts.SetEquals(actIds))",StringComparison.Ordinal);
+        var update=factory.IndexOf("SqlServerDatabase.SyncActWork(conn,tx,acts)",StringComparison.Ordinal);
+        Assert.True(actual>=0 && verify>actual && update>verify);
+        Assert.Contains("summaryMarkupActWrites:actIds",factory);
+        Assert.Contains("if(positional)",factory);
+        Assert.DoesNotContain("MarkUpMaterials",factory);
+    }
+
     [Fact]
     public void MoneyIsPlannedFromProjectedNativeMaterialsBeforeDml()
     {

@@ -132,43 +132,61 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         if (current != original) throw new SqlWriteDependencyException("Тег изменён другим сотрудником.");
     }
 
-    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, record: false);
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, record: true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool record)
     {
         RequireIntent(intent);
+        // Record is provisional. The existing final native reads must run after
+        // both the business audit and receipt INSERT, under the same held locks.
         if(operation==Operation.Create)
         {
             var created=ApplyTagCreate(conn,tx,desired);
             LogTagLifecycle(conn,tx,created,"create",CreationDetails);
-            if(ReadCreatedTagId(conn,tx,CreationDetails)!=created.Id || ReadTagForWrite(conn,tx,created.Id)!=created)
-                throw new SqlWriteDependencyException("Журнал не подтвердил ID нового тега.");
             var change=intent.Changes.Single();
-            return new(intent,[new(change.Target,SqlWriteValue.From(null),
+            var createdReceipt=new SqlWriteReceipt(intent,[new(change.Target,SqlWriteValue.From(null),
                 SqlWriteValue.From(SqlActSignatureCommand.Digest(created with { Id=0,Key="" })))])
             { GeneratedIdentity=new SqlTagCreationIdentity(created.Id,created.Key).Encode(intent,FixtureNonce) };
+            if (record)
+                SqlWriteReceiptStore.Record(conn, tx, intent, createdReceipt);
+            if(ReadCreatedTagId(conn,tx,CreationDetails)!=created.Id || ReadTagForWrite(conn,tx,created.Id)!=created)
+                throw new SqlWriteDependencyException("Не подтверждены журнал и точный новый тег.");
+            return createdReceipt;
         }
         if(operation==Operation.Delete)
         {
             ApplyTagDelete(conn,tx,original,objects);
             LogTagLifecycle(conn,tx,original,"delete",original.Name);
-            // Recheck the physical IDs and all cleared references after audit triggers.
+            var deletedReceipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+            if (record)
+                SqlWriteReceiptStore.Record(conn, tx, intent, deletedReceipt);
             RequireDeletedTagPostimage(conn,tx);
-            // Common DML and the final postimage have proved the complete deletion.
-            return new(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+            return deletedReceipt;
         }
         var actual=SqlServerWorkspaceReferenceWrites.ApplyTagUpdate(conn,tx,original,desired);
         if(actual!=original)
-        {
             LogTagUpdate(conn,tx,actual);
-            actual=ReadTagForWrite(conn,tx,original.Id);
-            if(actual!=desired)
-                throw new SqlWriteDependencyException("После аудита изменились значения тега.");
-        }
-        return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
+        var updatedReceipt=new SqlWriteReceipt(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
             SqlWriteValue.From(change.Target.Field switch
             {
                 "name"=>actual.Name, "rules"=>actual.Rules, "note"=>actual.Note,
                 _=>throw new InvalidOperationException("Unexpected tag field.")
             }))));
+        if (record)
+            SqlWriteReceiptStore.Record(conn, tx, intent, updatedReceipt);
+        // Even a no-op intent inserts a receipt. Reuse the same PK read;
+        // only the no-op has no prior terminal SELECT to move here.
+        if (record || actual != original)
+        {
+            actual=ReadTagForWrite(conn,tx,original.Id);
+            if(actual!=desired)
+                throw new SqlWriteDependencyException("Не подтверждены точные сохранённые значения тега.");
+        }
+        return updatedReceipt;
     }
 
     // The scoped schema requires compatibility >=130. Carry the exact bounded
@@ -189,7 +207,7 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@objects",System.Data.SqlDbType.NVarChar,-1).Value=
             System.Text.Json.JsonSerializer.Serialize(objects.Select(o=>o.Id));
         if(SqlInteger.RequireInt64(cmd.ExecuteScalar())!=1)
-            throw new SqlWriteDependencyException("После аудита не подтверждено полное снятие тега.");
+            throw new SqlWriteDependencyException("Не подтверждено полное снятие тега.");
     }
 
     internal Task<Snapshot> CaptureReadbackAsync(string connection,SqlWriteExecutionResult result,

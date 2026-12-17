@@ -82,6 +82,32 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
+    public void SummaryMarkupModalPassesExactOwnedSelectionFenceIntoTheFinalFifoHandoff()
+    {
+        var source=Source("EstimateView.CostSummary.cs");
+        var modal=source[source.IndexOf("private async Task ApplyScopedSummaryMarkupAsync(",StringComparison.Ordinal)..
+            source.IndexOf("private async Task SummaryMarkupAsync(",StringComparison.Ordinal)];
+        Assert.Contains("SubmitScopedCellAsync(prepared, planIds, caption, \"markup\", input, OwnerCurrent)",modal);
+        var owner=modal[modal.IndexOf("bool OwnerCurrent()",StringComparison.Ordinal)..
+            modal.IndexOf("bool Ready()",StringComparison.Ordinal)];
+        Assert.DoesNotContain("ScopedSummaryInputReady",owner);
+        Assert.Contains("ReferenceEquals(data, _costSummaryData)",owner);
+        Assert.Contains("ReferenceEquals(owner, _scopedSummaryOwner)",owner);
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved)",owner);
+        Assert.Contains("SummaryPanel.IsVisible",owner);
+        Assert.Contains("!_summarySearchProjection.IsPending",owner);
+        Assert.Contains("allRows ||",owner);
+        Assert.Contains("selection.SequenceEqual",owner);
+        Assert.Contains("selectedIds.SetEquals(SummarySelectedIds())",owner);
+        var plan=modal.IndexOf("var planIds = ids.ToArray()",StringComparison.Ordinal);
+        var dialog=modal.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
+        var prepare=modal.IndexOf("CreateSummaryMarkup(financial.Original, planIds",StringComparison.Ordinal);
+        var recheck=modal.LastIndexOf("if (!Ready())",StringComparison.Ordinal);
+        var dispatch=modal.IndexOf("SubmitScopedCellAsync(prepared, planIds",StringComparison.Ordinal);
+        Assert.True(plan>=0 && dialog>plan && prepare>dialog && recheck>prepare && dispatch>recheck);
+    }
+
+    [Fact]
     public void SummarySameGroupClientPriceUsesOwnedJournalBeforeTerminalEvidence()
     {
         var executor=Source("Db/SqlWriteExecutor.cs", "GmcSmeta.Core");

@@ -24,6 +24,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly string? _scopedNonce;
     private readonly Func<SqlWriteFeedCursor>? _scopedReadFloor;
     private long _visibilityGeneration;
+    private bool _initialReadStarted;
     internal bool IsScopedReadOnly => _scopedRead is not null;
     internal Func<bool>? EmbeddedSourceCurrent { private get; set; }
     internal bool IsEmbeddedInstalled { get; set; }
@@ -106,17 +107,37 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         ContextMenuIcons.Set(PdfButton, "Download");
         ContextMenuIcons.Set(VorButton, "Download");
         TitleText.Text="КС-3 № " + groupKey;
+        if (IsScopedReadOnly) SetInitialProjectionVisibility(Visibility.Hidden);
         Loaded += OnLoaded;
-        IsVisibleChanged += (_,_) => ++_visibilityGeneration;
+        IsVisibleChanged += (_, _) =>
+        {
+            ++_visibilityGeneration;
+            if (IsScopedReadOnly && IsVisible) StartInitialRead();
+        };
     }
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
+    private void OnLoaded(object sender, RoutedEventArgs e) => StartInitialRead();
+
+    private void StartInitialRead()
     {
+        if (_closed || _initialReadStarted || !IsLoaded || IsScopedReadOnly && !IsVisible) return;
+        _initialReadStarted = true;
         Loaded -= OnLoaded;
-        StatusText.Text="Чтение актов, строк КС и реквизитов из SQL Server…";
+        _ = ReadInitialReportAsync();
+    }
+
+    private async Task ReadInitialReportAsync()
+    {
+        var token = _lifetime.Token;
+        var visit = _visibilityGeneration;
+        bool CurrentView() => !_closed && IsLoaded && !token.IsCancellationRequested &&
+            (!IsScopedReadOnly || IsVisible && visit == _visibilityGeneration);
+        bool committed = false, staged = false;
+        Exception? error = null;
         try
         {
-            var token = _lifetime.Token;
+            StatusText.Text="Чтение актов, строк КС и реквизитов из SQL Server…";
+            if (!CurrentView()) return;
             var package=_scopedRead is not null ? await _scopedRead(token) :
                 await Task.Run(() => _memberActId is long id
                 ? SqlServerKsPrintData.ReadForAct(_connectionString, _contractId, id,
@@ -125,11 +146,18 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 _connectionString,_contractId,_groupKey, token, _expectedRevision)
                 : SqlServerKsPrintData.ReadSelected(_connectionString, _contractId, _groupKey,
                     _selectedActIds, _expectedRevision, token), token);
-            if (_closed || !IsLoaded || token.IsCancellationRequested) return;
+            if (!CurrentView()) return;
             if (IsScopedReadOnly && (package.ReadCursor is not { IsPartial:false } || package.ReadKinds is null))
                 throw new SqlWriteDependencyException("Нет полного снимка отчёта КС-3.");
-            if (IsScopedReadOnly && !package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke()))
-                throw new SqlWriteDependencyException("Снимок КС-3 устарел. Откройте отчёт заново.");
+            bool CanContinue()
+            {
+                if (!CurrentView()) return false;
+                if (IsScopedReadOnly && !package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke()))
+                    throw new SqlWriteDependencyException("Снимок КС-3 устарел. Откройте отчёт заново.");
+                return CurrentView();
+            }
+            if (!CanContinue()) return;
+            staged = true;
             var r=package.Report;
             TitleText.Text=DraftPrefix + "КС-3 № " + r.Key;
             SubtitleText.Text="Договор № " + r.AgreementNumber +
@@ -137,6 +165,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 r.PeriodFrom?.ToString("dd.MM.yyyy") + " — " +
                 r.PeriodTo?.ToString("dd.MM.yyyy");
             CountText.Text=$"Состав КС-3 · {r.Acts.Count} КС-2";
+            if (IsScopedReadOnly && !CanContinue()) return;
             PeriodText.Text=Money.Format(r.PeriodNet);
             YearAmountLabel.Text=r.GrossCumulative ? "С начала года с НДС (начальный остаток)" : "С начала года без НДС";
             StartAmountLabel.Text=r.GrossCumulative ? "С начала работ с НДС (начальный остаток)" : "С начала работ без НДС";
@@ -145,6 +174,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             GrossText.Text=Money.Format(r.PeriodGross);
             VatText.Text=Money.Format(r.PeriodVat);
             NetTotalText.Text=Money.Format(r.PeriodNet);
+            if (IsScopedReadOnly && !CanContinue()) return;
             var deductions = KsCustomerForms.EffectiveDeductions(package);
             ShowDeduction(AdvanceLabelCell, AdvanceValueCell, AdvanceText, deductions.Advance, deductions.Advance != 0m);
             ShowDeduction(WarrantyLabelCell, WarrantyValueCell, WarrantyText, deductions.Warranty, deductions.Warranty != 0m);
@@ -152,35 +182,81 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 deductions.Payable(r.PeriodGross), !deductions.IsEmpty);
             WorkTitleText.Text=string.IsNullOrWhiteSpace(package.Requisites.WorkTitle)
                 ? "Выполненные работы" : package.Requisites.WorkTitle;
+            if (IsScopedReadOnly && !CanContinue()) return;
             ActGrid.ItemsSource=r.Acts;
-            if (_closed || !IsLoaded || token.IsCancellationRequested) return;
+            if (!CanContinue()) return;
             PreviousGrid.ItemsSource=r.Previous;
-            if (_closed || !IsLoaded || token.IsCancellationRequested) return;
+            if (!CanContinue()) return;
             HistoryExpander.Header = $"Предыдущие КС-3 ({r.Previous.Count})";
+            if (IsScopedReadOnly && !CanContinue()) return;
             if (r.Acts.Count == 1) ActGrid.SelectedItem = r.Acts[0];
-            StatusText.Text=$"Группа из {r.Acts.Count} КС-2, " +
+            var status=$"Группа из {r.Acts.Count} КС-2, " +
                 $"{package.Scope.Documents.Count} документ(ов) договора. " +
                 $"Прочитано {package.Lines.Count} строк." +
                 (_selectedActIds is null ? "" : " Предварительный состав: не сохранён в базе.");
             if (package.Scope.InitialCosts is { } initial)
             {
                 var applied = initial.ForDate(r.Date);
-                StatusText.Text += $" · Начальная корректировка без НДС: с начала работ +{Money.Format(applied.StartNet)} ₽; с начала года +{Money.Format(applied.YearNet)} ₽.";
+                status += $" · Начальная корректировка без НДС: с начала работ +{Money.Format(applied.StartNet)} ₽; с начала года +{Money.Format(applied.YearNet)} ₽.";
             }
-            if (_closed || !IsLoaded || token.IsCancellationRequested) return;
-            if (IsScopedReadOnly && !package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke()))
-                throw new SqlWriteDependencyException("Снимок КС-3 устарел. Откройте отчёт заново.");
+            bool CanPublish() => CanContinue() && ReferenceEquals(ActGrid.ItemsSource, r.Acts) &&
+                ReferenceEquals(PreviousGrid.ItemsSource, r.Previous);
+            if (IsScopedReadOnly && (!CanPublish() || !SetInitialProjectionVisibility(Visibility.Visible, CanPublish))) return;
+            StatusText.Text = status;
+            if (IsScopedReadOnly)
+            {
+                // The exact staged rows can configure buttons, but handlers cannot
+                // use the package until all synchronous UI callbacks have returned.
+                if (!SetExportButtons(true, CanPublish, package) || !CanPublish()) return;
+            }
+            else if (!CurrentView()) return;
             _package=package;
-            SetExportButtons(true);
-            UpdateCardCommands();
+            committed = true;
+            if (!IsScopedReadOnly)
+            {
+                SetExportButtons(true);
+                UpdateCardCommands();
+            }
             if (InitialExport == "excel") Excel_Click(this, new RoutedEventArgs());
             else if (InitialExport == "pdf") Pdf_Click(this, new RoutedEventArgs());
             InitialExport = null;
         }
         catch(Exception ex)
         {
-            if (!_closed) StatusText.Text="Не удалось прочитать КС-3: "+ex.Message;
+            if (IsScopedReadOnly && !committed) error = ex;
+            else if (!_closed) StatusText.Text="Не удалось прочитать КС-3: "+ex.Message;
         }
+        finally
+        {
+            // One initial publication per report instance. A rejected visit may
+            // discard its staging but cannot clear any accepted package.
+            if (IsScopedReadOnly && !committed && !_closed && _package is null)
+            {
+                InitialExport = null;
+                bool OwnsStaging() => !_closed && _package is null;
+                if (staged && SetInitialProjectionVisibility(Visibility.Hidden, OwnsStaging))
+                {
+                    ActGrid.ItemsSource = null;
+                    if (OwnsStaging()) PreviousGrid.ItemsSource = null;
+                    if (OwnsStaging()) SetExportButtons(false, OwnsStaging);
+                    if (OwnsStaging()) TitleText.Text = "КС-3 № " + _groupKey;
+                }
+                if (OwnsStaging()) StatusText.Text = error is not null && CurrentView()
+                    ? "Не удалось прочитать КС-3: " + error.Message
+                    : "Просмотр КС-3 отменён. Откройте отчёт заново.";
+            }
+        }
+    }
+
+    private bool SetInitialProjectionVisibility(Visibility visibility, Func<bool>? canContinue = null)
+    {
+        if (canContinue?.Invoke() == false) return false;
+        SubtitleText.Visibility = visibility;
+        if (canContinue?.Invoke() == false) return false;
+        AmountsPanel.Visibility = visibility;
+        if (canContinue?.Invoke() == false) return false;
+        ReportRowsPanel.Visibility = visibility;
+        return canContinue?.Invoke() != false;
     }
 
     private static void ShowDeduction(Border label, Border value, TextBlock text, decimal amount, bool visible)
@@ -227,14 +303,24 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         workbook.SaveAs(stream);
     }
 
-    private void SetExportButtons(bool enabled)
+    private bool SetExportButtons(bool enabled, Func<bool>? canContinue = null, SqlServerKsPrintData.Package? staged = null)
     {
-        ExportButton.IsEnabled = ExcelButton.IsEnabled = PdfButton.IsEnabled = enabled;
-        VorButton.IsEnabled = enabled && SelectedReportAct() is not null;
+        if (canContinue?.Invoke() == false) return false;
+        PdfButton.IsEnabled = enabled;
+        if (canContinue?.Invoke() == false) return false;
+        ExcelButton.IsEnabled = enabled;
+        if (canContinue?.Invoke() == false) return false;
+        ExportButton.IsEnabled = enabled;
+        if (canContinue?.Invoke() == false) return false;
+        var vor = enabled && SelectedReportAct(staged) is not null;
+        VorButton.IsEnabled = vor;
+        return canContinue?.Invoke() != false && (staged is null ||
+            PdfButton.IsEnabled == enabled && ExcelButton.IsEnabled == enabled && ExportButton.IsEnabled == enabled &&
+            VorButton.IsEnabled == vor);
     }
 
-    private SqlServerActs.ActInfo? SelectedReportAct() =>
-        _package is { } p && ActGrid.SelectedItem is SqlServerActs.ActInfo selected
+    private SqlServerActs.ActInfo? SelectedReportAct(SqlServerKsPrintData.Package? staged = null) =>
+        (_package ?? staged) is { } p && ActGrid.SelectedItem is SqlServerActs.ActInfo selected
             ? p.Report.Acts.SingleOrDefault(a => a.Id == selected.Id && a.ContractId == selected.ContractId) : null;
 
     private void UpdateCardCommands()

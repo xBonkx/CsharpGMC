@@ -230,24 +230,45 @@ public partial class ProcurementPane
         if (!submitted) SetStatus("Контекст закупок изменился.");
     }
 
+    private static bool TryGetScopedShopSupplier(SqlServerProcurement.ScopedBuySnapshot basis,
+        out SqlSupplierChoice? supplier) =>
+        SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, SqlServerProcurement.ShopSupplier, out supplier) &&
+        supplier is not null && supplier.ProtocolEpoch == basis.Cursor.ProtocolEpoch &&
+        // For a reviewed subset require the canonical existing directory row,
+        // never infer it from a similar name or a truncated directory.
+        (basis.ReviewedRows is null || string.Equals(supplier.Name, SqlServerProcurement.ShopSupplier,
+            StringComparison.Ordinal));
+
     private void OpenScopedBuyShop(ProcurementPreviewRow[] selected)
     {
-        if (_scopedBuySnapshot is not { ReviewedRows: null } basis || !TryGetScopedOrderOriginals(selected, out var originals))
+        if (_scopedBuySnapshot is not { } basis || !TryGetScopedOrderOriginals(selected, out var originals))
         { SetStatus("Для заявки в цех требуется точный снимок всех выбранных строк закупки."); return; }
+        if (!TryGetScopedShopSupplier(basis, out var supplier))
+        { SetStatus("Заявка в цех требует однозначной существующей записи «Цех» в справочнике."); return; }
+        if (_scopedBuyNonce is not { } nonce) return;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
+        var visit = _controlExportVisibilityGeneration;
+        var owner = Window.GetWindow(this);
+        var observed = _scopedBuyHistoryCursor;
+        bool Current() => nonce == _scopedBuyNonce && owner is { IsLoaded: true } &&
+            ReferenceEquals(owner, Window.GetWindow(this)) && visit == _controlExportVisibilityGeneration &&
+            ReferenceEquals(observed, _scopedBuyHistoryCursor) && observed is { IsPartial: false } &&
+            observed.IsCompletedContinuationOf(basis.Cursor) &&
+            IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion);
+        if (!Current()) return;
         var prompt = new PromptDialog("Заявка в цех",
             $"Отдать в цех {selected.Length} позиций. Номер заявки (можно пусто):", "", allowDefault: false)
-        { Owner = Window.GetWindow(this) };
+        { Owner = owner };
         if (prompt.ShowDialog() != true) return;
-        if (!IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion))
+        if (!Current())
         { SetStatus("Выбор или данные изменились. Повторите заявку в цех."); return; }
         try
         {
             var reference = prompt.Value.Trim();
-            SubmitScopedOrder(basis, originals, SqlServerProcurement.ShopSupplier, "shop_queued",
-                reference.Length == 0 ? null : $"цех {reference}", null, null, false, null);
+            SubmitScopedOrder(basis, originals, true, supplier, "shop_queued",
+                reference.Length == 0 ? null : $"цех {reference}", null, null, false, null, reviewedOrder: true);
         }
         catch (Exception ex) { SetStatus("Заявка в цех не отправлена: " + ex.Message); }
     }

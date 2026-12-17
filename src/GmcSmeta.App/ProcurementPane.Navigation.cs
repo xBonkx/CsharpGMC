@@ -112,7 +112,7 @@ public partial class ProcurementPane
         var hasStage = TryGetScopedBulkField(selection, SqlProcurementField.Stage, out var stages);
         var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
-        var hasShop = basis.ReviewedRows is null && hasOrder;
+        var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         SqlProcurementFieldOriginal[] suppliers = [];
         var hasSupplier = includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers);
         if (!hasStage && !hasDue && !hasOrder && !hasSupplier) return false;
@@ -186,7 +186,8 @@ public partial class ProcurementPane
         }, "File", shortcut: "F4", enabled: hasOrder);
         MenuAction(menu, "Отдать в цех…", (_, _) =>
         {
-            if (IsCurrentContext() && CurrentBuyingSelection(selection))
+            if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
+                owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) && CurrentBuyingSelection(selection))
                 OpenScopedBuyShop(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "Settings", enabled: hasShop);
@@ -370,13 +371,17 @@ public partial class ProcurementPane
         else
         {
             var shopBasis = _scopedBuySnapshot;
+            var shopSelection = _scopedBuySelectionVersion;
+            var shopOwner = Window.GetWindow(this);
             MenuAction(menu, "Отдать в цех…", (_, _) =>
             {
                 if (ReferenceEquals(shopBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
-                    generation == _reloadGeneration && CurrentBuyingSelection(selected))
+                    generation == _reloadGeneration && menuVisit == _controlExportVisibilityGeneration &&
+                    shopSelection == _scopedBuySelectionVersion && shopOwner is { IsLoaded: true } &&
+                    ReferenceEquals(shopOwner, Window.GetWindow(this)) && CurrentBuyingSelection(selected))
                     OpenScopedBuyShop(selected);
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
-            }, "Settings", enabled: _scopedBuySnapshot is { ReviewedRows: null } &&
+            }, "Settings", enabled: shopBasis is not null && TryGetScopedShopSupplier(shopBasis, out _) &&
                 TryGetScopedOrderOriginals(selected, out _));
         }
         MenuAction(menu, "Заявка в цех (печать)…", ProcurementShopOrder_Click, "File",

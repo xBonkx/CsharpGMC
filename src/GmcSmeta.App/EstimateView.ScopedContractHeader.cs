@@ -10,13 +10,16 @@ public partial class EstimateView
     private bool _scopedContractHeaderOpening;
     private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits, string? DateText, string? BasisDate, string? NumberText, string? BasisNumber)? _scopedContractHeaderDraft;
 
-    private bool ScopedContractHeaderCurrent(EstimateDocument snapshot) =>
+    private bool ScopedContractHeaderLifecycleCurrent(EstimateDocument snapshot) =>
+        !_detached && IsLoaded && IsVisible && IsEnabled &&
         _scopedReadNonce is not null && !snapshot.Locked &&
         _scopedCursor is { IsPartial: false } cursor && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
-        _scopedFeedKinds?.Contains(ContractHeaderCommand.FixtureKind) == true &&
-        ScopedEstimateReady(snapshot) && CanTransferDocument && _visibleEstimateMode == "estimate" &&
+        _scopedFeedKinds?.Contains(ContractHeaderCommand.FixtureKind) == true && _visibleEstimateMode == "estimate" &&
         _doc is { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } &&
         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
+
+    private bool ScopedContractHeaderCurrent(EstimateDocument snapshot) =>
+        ScopedContractHeaderLifecycleCurrent(snapshot) && ScopedEstimateReady(snapshot) && CanTransferDocument;
 
     private bool CanStartScopedContractHeader(EstimateDocument snapshot) =>
         !_scopedContractHeaderOpening && ScopedContractHeaderCurrent(snapshot);
@@ -29,15 +32,23 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var session = _scopedSession;
         var id = _contractId;
+        var objectId = _objectId;
+        var visit = _scopedEstimateVisit;
         using var cancellation = new CancellationTokenSource();
         void LostPage(object sender, RoutedEventArgs e) => cancellation.Cancel();
         void LostEstimate(object sender, DependencyPropertyChangedEventArgs e)
         {
             if (e.NewValue is false) cancellation.Cancel();
         }
-        bool Current() => !cancellation.IsCancellationRequested && ReferenceEquals(document, _doc) &&
-            ReferenceEquals(cursor, _scopedCursor) && _contractId == id && _sqlConnectionString == connection &&
-            _scopedReadNonce == nonce && _scopedSession == session && ScopedContractHeaderCurrent(snapshot);
+        // The common submit may run synchronous UI callbacks before FIFO reserve.
+        // Recheck identity there, not the idle gates (our write is already counted).
+        bool OwnerBeforeAdmission() => !cancellation.IsCancellationRequested &&
+            ReferenceEquals(document, _doc) && ReferenceEquals(snapshot, _estimate) &&
+            ReferenceEquals(main, Window.GetWindow(this)) && ReferenceEquals(cursor, _scopedCursor) &&
+            _contractId == id && _objectId == objectId && visit == _scopedEstimateVisit &&
+            _sqlConnectionString == connection && _scopedReadNonce == nonce && _scopedSession == session &&
+            ScopedContractHeaderLifecycleCurrent(snapshot);
+        bool Current() => OwnerBeforeAdmission() && ScopedEstimateReady(snapshot) && CanTransferDocument;
         _scopedContractHeaderOpening = true;
         Unloaded += LostPage;
         EstimateTablePanel.IsVisibleChanged += LostEstimate;
@@ -126,7 +137,8 @@ public partial class EstimateView
                 Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
             if (command is null) { _scopedContractHeaderDraft = null; return; }
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                historicalDs ? "Организация и НДС ДС" : "Реквизиты КП", "header", value.Name);
+                historicalDs ? "Организация и НДС ДС" : "Реквизиты КП", "header", value.Name,
+                ownerBeforeAdmission: OwnerBeforeAdmission);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex) { if (IsLoaded && !_detached && !cancellation.IsCancellationRequested) SetStatus(ex.Message, true); }

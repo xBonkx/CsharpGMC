@@ -1344,7 +1344,7 @@ internal static partial class SqlSchema32StructuralChecks
         var createdId=Await(createStage.ReadConfirmedCreatedIdAsync(cs,session,createAck));
         Check(Execute(staleCreate.Intent,staleCreate).State==SqlWriteExecutionState.Rejected,
             "Stale stage numbering accepted.");
-        foreach(var driftComponent in new[]{false,true})
+        foreach(var restFault in new[]{"tag rules","component quantity","root area NULL to zero"})
         using(var tagConn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
         using(var tagTx=tagConn.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -1362,15 +1362,18 @@ internal static partial class SqlSchema32StructuralChecks
             var priorRest=SqlWritePreparation.Read(tagConn,tagTx,preparedRest.ExecutionScope,preparedRest.Intent,
                 admitMissing:true,schema32FixtureNonce:nonce);
             Check(priorRest.State==SqlWriteJournalState.NotRecorded,"Rest tag fault requires fresh intent.");
-            var fault=driftComponent
-                ? $"""
-                    UPDATE p SET qty=p.qty+1 FROM dbo.positions p
+            var fault=restFault switch
+            {
+                "tag rules" => """UPDATE dbo.tags SET rules=N'{"round_rows":true}' WHERE [key]=N's1-rest-tag-proof';""",
+                _ => $"""
+                    UPDATE p SET {(restFault=="component quantity"?"qty=p.qty+1":"area_manual=0")} FROM dbo.positions p
                     JOIN dbo.systems sy ON sy.id=p.system_id JOIN dbo.contracts c ON c.id=sy.contract_id
                     WHERE c.stage_of={creationParent.ToString(System.Globalization.CultureInfo.InvariantCulture)}
-                      AND c.stage_rest=1 AND p.parent_id IS NOT NULL AND p.stage_src IS NOT NULL;
-                    IF @@ROWCOUNT<>1 THROW 51007,'Missing remainder component',1;
+                      AND c.stage_rest=1 AND p.stage_src IS NOT NULL
+                      AND {(restFault=="component quantity"?"p.parent_id IS NOT NULL":"p.parent_id IS NULL AND p.area_manual IS NULL")};
+                    IF @@ROWCOUNT<>1 THROW 51007,'Missing exact remainder fault target',1;
                     """
-                : """UPDATE dbo.tags SET rules=N'{"round_rows":true}' WHERE [key]=N's1-rest-tag-proof';""";
+            };
             using var tagTrigger=new SqlCommand($"""
                 CREATE TRIGGER dbo.s1_fixture_rest_tag_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
                 BEGIN
@@ -1379,9 +1382,12 @@ internal static partial class SqlSchema32StructuralChecks
                 END;
                 """,tagConn,tagTx);
             tagTrigger.ExecuteNonQuery();
-            var expectedFault=driftComponent
-                ? "Итоговый состав и количества остатка не подтверждены после пересчёта сумм."
-                : "Изменены формы полного КП или созданного остатка.";
+            var expectedFault=restFault switch
+            {
+                "tag rules" => "Изменены формы полного КП или созданного остатка.",
+                "component quantity" => "Итоговый состав и количества остатка не подтверждены после пересчёта сумм.",
+                _ => "Изменились исходные формулы или расценки корня остатка."
+            };
             var refusedRest=false;
             try { _=taggedRest.ApplyAndRecord(tagConn,tagTx,taggedRest.Intent); }
             catch(InvalidDataException ex) when(ex.Message==expectedFault)
@@ -1390,8 +1396,7 @@ internal static partial class SqlSchema32StructuralChecks
                     SqlWriteJournalState.Recorded;
             }
             finally { tagTx.Rollback(); }
-            Check(refusedRest,"Rest creation accepted changed "+(driftComponent?"component quantity":"tag rules")+
-                " after provisional journal INSERT.");
+            Check(refusedRest,"Rest creation accepted changed "+restFault+" after provisional journal INSERT.");
         }
         var createRest=CreateStage(true,session);
         var staleRest=CreateStage(true,peer);

@@ -147,14 +147,17 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("member:member,liveCursor:CurrentReportFloor", overview);
         Assert.Contains("liveCursor: () => IsCurrentReadCommand(target) ? _scopedActFeedCursor : null",
             Source("ActsEditorView.Export.cs"));
-        var load = report[report.IndexOf("private async void OnLoaded(", StringComparison.Ordinal)..
+        var load = report[report.IndexOf("private async Task ReadInitialReportAsync(", StringComparison.Ordinal)..
             report.IndexOf("private static void ShowDeduction(", StringComparison.Ordinal)];
         const string floorGuard = "!package.ReadCursor!.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())";
-        var firstFloor = load.IndexOf(floorGuard, StringComparison.Ordinal);
+        var floor = load.IndexOf(floorGuard, StringComparison.Ordinal);
+        var firstFloor = load.IndexOf("if (!CanContinue()) return;", StringComparison.Ordinal);
         var bind = load.IndexOf("ActGrid.ItemsSource=r.Acts;", StringComparison.Ordinal);
-        var lastFloor = load.LastIndexOf(floorGuard, StringComparison.Ordinal);
+        var terminalPolicy = load.IndexOf("bool CanPublish() => CanContinue()", StringComparison.Ordinal);
+        var lastFloor = load.IndexOf("if (!SetExportButtons(true, CanPublish, package) || !CanPublish()) return;", StringComparison.Ordinal);
         var publishPackage = load.IndexOf("_package=package;", StringComparison.Ordinal);
-        Assert.True(firstFloor >= 0 && firstFloor < bind && bind < lastFloor && lastFloor < publishPackage);
+        Assert.True(floor >= 0 && floor < firstFloor && firstFloor < bind && bind < terminalPolicy &&
+            terminalPolicy < lastFloor && lastFloor < publishPackage);
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerKsPrintData.cs")))
             root = root.Parent;

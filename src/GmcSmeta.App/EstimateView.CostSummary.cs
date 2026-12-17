@@ -1700,6 +1700,7 @@ public partial class EstimateView
             return;
         }
         var cursor = _scopedSummaryCursor;
+        var observed = _summaryFeedObserved;
         var owner = _scopedCursor;
         var session = _scopedSession;
         var contractId = _contractId;
@@ -1710,40 +1711,46 @@ public partial class EstimateView
         var mode = _summaryMode;
         var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
         var originals = _scopedSummaryNumbers;
-        SqlCostGroupOriginal? group = null; // Full native graph retains the exact displayed membership.
+        var planIds = ids.ToArray();
+        var selectedIds = planIds.ToHashSet();
+        // FIFO admission runs this after synchronous status/edit-availability
+        // callbacks. Do not use readiness that sees our own pending write.
+        bool OwnerCurrent() => !_detached && IsLoaded && _visibleEstimateMode == "summary" && SummaryPanel.IsVisible &&
+            !_summaryLoading && !_summaryBusy && !_summarySearchDirty && !_serverConflict && !_refreshing &&
+            !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
+            ReferenceEquals(estimate, _estimate) && _estimate is { Locked: false } &&
+            contractId == _contractId && connection == _sqlConnectionString && session == _scopedSession &&
+            nonce == _scopedReadNonce && visit == _summaryFeedVisit && load == _summaryLoadVersion && mode == _summaryMode &&
+            ReferenceEquals(financial, _scopedSummaryFinancial) && ReferenceEquals(originals, _scopedSummaryNumbers) &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(owner, _scopedSummaryOwner) &&
+            ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(observed, _summaryFeedObserved) &&
+            ReferenceEquals(data, _costSummaryData) && (allRows ||
+                selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance) &&
+                selectedIds.SetEquals(SummarySelectedIds()));
+        bool Ready() => ScopedSummaryInputReady(estimate) && OwnerCurrent();
         var caption = allRows ? "Наценка на все позиции" : "Наценка на выбранные позиции";
-        var dialog = new SummaryMarkupDialog($"{caption} ({ids.Count}). Цена клиенту за ед. будет пересчитана от закупа СМР.")
+        var dialog = new SummaryMarkupDialog($"{caption} ({planIds.Length}). Цена клиенту за ед. будет пересчитана от закупа СМР.")
         { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
         var input = NumberText.QtyText(dialog.Percent) + " %";
         try
         {
-            if (!ScopedSummaryMarkupReady(ids, allRows) || !ReferenceEquals(estimate, _estimate) ||
-                contractId != _contractId || connection != _sqlConnectionString || session != _scopedSession ||
-                !ReferenceEquals(owner, _scopedCursor) || !ReferenceEquals(originals, _scopedSummaryNumbers) ||
-                !ReferenceEquals(financial, _scopedSummaryFinancial) ||
-                !ReferenceEquals(cursor, _scopedSummaryCursor) || !ReferenceEquals(data, _costSummaryData) ||
-                nonce != _scopedReadNonce || visit != _summaryFeedVisit || load != _summaryLoadVersion || mode != _summaryMode ||
-                !allRows && !selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance))
+            if (!Ready())
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Откройте диалог снова.");
             var percent = dialog.Percent;
             var prepared = await Task.Run(() =>
             {
-                var command = SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, ids.ToArray(), percent,
+                var command = SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, planIds, percent,
                     Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
-            if (!ScopedSummaryMarkupReady(ids, allRows) || !ReferenceEquals(financial, _scopedSummaryFinancial) ||
-                !ReferenceEquals(cursor, _scopedSummaryCursor) || !ReferenceEquals(owner, _scopedCursor) ||
-                !ReferenceEquals(data, _costSummaryData) || connection != _sqlConnectionString || contractId != _contractId ||
-                nonce != _scopedReadNonce || session != _scopedSession || visit != _summaryFeedVisit ||
-                load != _summaryLoadVersion || mode != _summaryMode)
+            if (!Ready())
                 throw new SqlWriteDependencyException("Данные или выбор сводной изменились во время подготовки наценки.");
-            await SubmitScopedCellAsync(prepared, ids, caption, "markup", input);
+            await SubmitScopedCellAsync(prepared, planIds, caption, "markup", input, OwnerCurrent);
         }
         catch (Exception ex)
         {
-            _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, "markup", input, caption), false, ex.Message);
+            _cellRecovery.RecordFailure(_cellRecovery.Begin(planIds, "markup", input, caption), false, ex.Message);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
         }

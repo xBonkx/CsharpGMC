@@ -171,6 +171,34 @@ internal static class SqlSchema32FileChecks
                 readback.Rows.Single(r=>r.Id==native.Id).Key==native.Key,
                 "Tag journal-only reconciliation did not recover its exact native ID and key.");
             Pass("s1_schema32_tag_create_generated_identity_requires_opt_in_and_recovers_exact_key");
+
+            var created = readback.Rows.Single(r => r.Id == native.Id);
+            const string note = "ordinary tag update ";
+            var update = SqlTagUpdateCommand.Create(nonce,readback.Cursor,created,created with { Note=note },
+                Guid.NewGuid(),session);
+            Applied(update.Intent,update);
+            var updated = SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,update.Intent);
+            var updatedSnapshot = Await(update.CaptureReadbackAsync(cs,updated));
+            var current = updatedSnapshot.Rows.Single(r => r.Id == native.Id);
+            Check(update.AssessReadback(updatedSnapshot,updated)==(true,(long?)native.Id) && current.Note==note,
+                "Tag update did not persist the exact note on its original ID.");
+
+            var unchanged = SqlTagUpdateCommand.Create(nonce,updatedSnapshot.Cursor,current,current,Guid.NewGuid(),session);
+            var unchangedAck = Applied(unchanged.Intent,unchanged);
+            var unchangedSnapshot = Await(unchanged.CaptureReadbackAsync(cs,unchangedAck));
+            Check(unchanged.AssessReadback(unchangedSnapshot,unchangedAck)==(true,(long?)native.Id),
+                "No-op tag write did not retain the exact tag on its original ID.");
+
+            var beforeDelete = Await(SqlTagUpdateCommand.CaptureDeleteOwnedSchema32Async(cs,nonce,
+                unchangedSnapshot.Cursor,unchangedSnapshot.Rows.Single(r=>r.Id==native.Id)));
+            var tagDelete = SqlTagUpdateCommand.CreateDelete(nonce,beforeDelete,Guid.NewGuid(),session);
+            Applied(tagDelete.Intent,tagDelete);
+            var deleted = SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,tagDelete.Intent);
+            var deletedSnapshot = Await(tagDelete.CaptureReadbackAsync(cs,deleted));
+            Check(tagDelete.AssessReadback(deletedSnapshot,deleted)==(true,null) &&
+                !deletedSnapshot.Rows.Any(r=>r.Id==native.Id || r.Key==native.Key),
+                "Tag delete did not establish exact absence of the created row and key.");
+            Pass("s1_schema32_tag_update_noop_delete_verify_exact_native_lifecycle");
         }
         finally { SetTagAdmission(false); }
         var register=Register(first,session,"a.pdf","b.pdf");

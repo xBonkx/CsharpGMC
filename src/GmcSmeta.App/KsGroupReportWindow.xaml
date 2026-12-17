@@ -171,7 +171,7 @@
                 </ScrollViewer>
             </StackPanel>
         </Border>
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="2" x:Name="ReportRowsPanel">
             <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="HistoryRow" Height="Auto"/></Grid.RowDefinitions>
             <Border Background="White" BorderBrush="#E4E8EF" BorderThickness="1"
                     CornerRadius="6" Margin="0,0,0,4" Padding="4">

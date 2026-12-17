@@ -17,10 +17,10 @@ internal static class SqlSchema32ContractHeaderChecks
         selectObject.Parameters.Add("@id", SqlDbType.BigInt).Value = contract;
         var objectId = SqlInteger.RequireInt64(selectObject.ExecuteScalar());
         var revision = SqlServerDatabase.Revision(conn);
-        Command.Basis Capture(bool number = false) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, tx, token) =>
+        Command.Basis Capture(bool number = false, bool companies = false) => SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (c, tx, token) =>
             Command.ReadInSnapshot(c, tx, contract, objectId,
                 SqlFeedSnapshot.CaptureSchema32ReadCursor(c, tx, token).ProtocolEpoch, token,
-                includeNumberAdmission: number), default).GetAwaiter().GetResult();
+                includeCompanies: companies, includeNumberAdmission: number), default).GetAwaiter().GetResult();
 
         var original = Capture();
         Command Create(Guid session, string name, string note) => Command.Create(nonce, original,
@@ -118,6 +118,72 @@ internal static class SqlSchema32ContractHeaderChecks
             Check(restored.Row.Name == original.Row.Name && restored.Row.Note == original.Row.Note &&
                 restored.Identity == original.Identity && revision == SqlServerDatabase.Revision(conn),
                 "The native original or legacy revision changed.");
+            // The same old Properties dialog can save the date and selected company together.
+            using (var seed = new SqlCommand(
+                "INSERT dbo.companies(name,vat_rate) OUTPUT INSERTED.id VALUES(N'S1 compound header organization',@vat)", conn))
+            {
+                var old = restored.Identity;
+                var native = Math.BitIncrement(old.VatRate == 22d ? 18d : 22d);
+                seed.Parameters.Add("@vat", SqlDbType.Float).Value = native;
+                var selected = SqlInteger.RequireInt64(seed.ExecuteScalar());
+                try
+                {
+                    var basis = Capture(companies: true);
+                    var next = old.Date.Trim() == "29.02.2028" ? "28.02.2028" : "29.02.2028";
+                    var input = new ContractProperties(Number: old.Number, Date: next, CompanyId: selected,
+                        Name: basis.Row.Display.Name, Note: basis.Row.Display.Note, Form: old.Form ?? "");
+                    Command Make() => Command.Create(nonce, basis, input, Guid.NewGuid(), owner)!;
+                    var faulted = Make();
+                    // Drift between provisional receipt and terminal proof must roll back both fields.
+                    using (var fault = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                    {
+                        SqlWriteClientAdmission.RequireOwnedFixture(conn, fault, nonce);
+                        var prepared = SqlWriteExecutor.Prepare(faulted.Intent, faulted);
+                        var prior = SqlWritePreparation.Read(conn, fault, prepared.ExecutionScope, prepared.Intent,
+                            admitMissing: true, schema32FixtureNonce: nonce);
+                        Check(prior.State == SqlWriteJournalState.NotRecorded, "Unexpected compound header receipt.");
+                        using var trigger = new SqlCommand($"""
+                            CREATE TRIGGER dbo.s1_fixture_contract_company_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                            BEGIN
+                                SET NOCOUNT ON;
+                                UPDATE dbo.companies SET vat_rate=0 WHERE id={selected}
+                                    AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{faulted.Intent.OperationId:D}');
+                            END;
+                            """, conn, fault);
+                        trigger.ExecuteNonQuery();
+                        var refused = false;
+                        try { _ = faulted.ApplyAndRecord(conn, fault, faulted.Intent); }
+                        catch (SqlWriteDependencyException ex) when (ex.Message.StartsWith("Выбранная организация изменилась.", StringComparison.Ordinal))
+                        { refused = true; }
+                        finally { fault.Rollback(); }
+                        using var journal = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.gmc_write_operations WHERE operation_id=@op", conn);
+                        journal.Parameters.Add("@op", SqlDbType.UniqueIdentifier).Value = faulted.Intent.OperationId;
+                        Check(refused && Capture().Identity.SameNative(old) && SqlInteger.RequireInt64(journal.ExecuteScalar()) == 0,
+                            "Company directory drift did not roll back compound header and provisional receipt.");
+                    }
+                    var write = Make();
+                    var receipt = Apply(write, owner, out var saved);
+                    Check(receipt.Changes.Count == 3 && Capture().Identity is { } current &&
+                        current.NativeDate == next && current.CompanyId == selected &&
+                        BitConverter.DoubleToInt64Bits(current.VatRate) == BitConverter.DoubleToInt64Bits(native),
+                        "Compound header did not preserve the exact selected native rate.");
+                    var undo = write.CreateInverse(owner, saved, Guid.NewGuid());
+                    _ = Apply(undo, owner, out var undone);
+                    Check(Capture().Identity.SameNative(old), "Compound undo lost the original native owner.");
+                    var redo = undo.CreateInverse(owner, undone, Guid.NewGuid());
+                    _ = Apply(redo, owner, out var redone);
+                    _ = Apply(redo.CreateInverse(owner, redone, Guid.NewGuid()), owner, out _);
+                    Check(Capture().Identity.SameNative(old) && revision == SqlServerDatabase.Revision(conn),
+                        "Compound Undo/Redo changed the legacy revision or original owner.");
+                }
+                finally
+                {
+                    using var remove = new SqlCommand("DELETE dbo.companies WHERE id=@id AND NOT EXISTS(SELECT 1 FROM dbo.contracts WHERE company_id=@id)", conn);
+                    remove.Parameters.Add("@id", SqlDbType.BigInt).Value = selected;
+                    remove.ExecuteNonQuery();
+                }
+            }
+
             // Run only when the reviewed legal-fixture keys were already
             // provisioned. Do not construct or enable schema as a side effect.
             var numberBasis = Capture(number: true);

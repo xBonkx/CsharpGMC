@@ -275,6 +275,33 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("if(!snapshot.Cursor.IsCompletedContinuationOf(cursor)) return (false,null);",scoped);
     }
 
+    [Theory]
+    [InlineData("create", "LogTagLifecycle(conn,tx,created", "ReadTagForWrite(conn,tx,created.Id)!=created")]
+    [InlineData("delete", "LogTagLifecycle(conn,tx,original", "RequireDeletedTagPostimage(conn,tx);")]
+    [InlineData("update including no-op", "LogTagUpdate(conn,tx,actual)", "ReadTagForWrite(conn,tx,original.Id)")]
+    public void ScopedTagLifecycleVerifiesNativeStateAfterItsProvisionalReceipt(string operation,
+        string businessAudit, string readback)
+    {
+        var scoped = Source("GmcSmeta.Core/Db/SqlTagUpdateCommand.cs");
+        var executor = Source("GmcSmeta.Core/Db/SqlWriteExecutor.cs");
+        var dispatch = executor.IndexOf("tag.ApplyAndRecord(conn, tx, intent)", StringComparison.Ordinal);
+        Assert.True(dispatch >= 0 && dispatch < executor.IndexOf("var receipt = adapter.Apply(conn, tx, intent)",
+            StringComparison.Ordinal), "The admitted tag adapter must own its terminal proof before the fallback.");
+        Assert.Contains("ApplyCore(conn, tx, intent, record: true)", scoped);
+        var audit = scoped.IndexOf(businessAudit, StringComparison.Ordinal);
+        Assert.True(audit >= 0);
+        var journal = scoped.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent,", audit, StringComparison.Ordinal);
+        var terminal = scoped.IndexOf(readback, audit, StringComparison.Ordinal);
+        Assert.True(journal > audit && terminal > journal, $"{operation} must check SQL after its provisional journal row.");
+        Assert.Equal(terminal, scoped.LastIndexOf(readback, StringComparison.Ordinal));
+        if (operation.StartsWith("update", StringComparison.Ordinal))
+        {
+            var update = scoped[audit..terminal];
+            Assert.Contains("if (record || actual != original)", update);
+            Assert.DoesNotContain("if(actual!=original)\n        {", scoped);
+        }
+    }
+
     [Fact]
     public void ScopedTagUpdateKeepsExactOriginalAndSeparateTagScopes()
     {
