@@ -167,6 +167,21 @@ public sealed class SharedGridSortMenuSourceTests
     }
 
     [Fact]
+    public void NativeSortResetRechecksOwnershipAfterEachColumnNotification()
+    {
+        var source = Read("GridSortInteraction.cs");
+        var snapshot = source.IndexOf("var columns = grid.Columns.ToArray();", StringComparison.Ordinal);
+        var reset = source.IndexOf("view.SortDescriptions.Clear();", StringComparison.Ordinal);
+        var loop = source.IndexOf("for (var index = 0; index < columns.Length; index++)", StringComparison.Ordinal);
+        var arrows = source.IndexOf("column.SortDirection = null;", StringComparison.Ordinal);
+        Assert.True(snapshot >= 0 && reset > snapshot && loop > reset && arrows > loop);
+        var guard = source[loop..arrows];
+        Assert.Contains("!CanClearIndicators()", guard);
+        Assert.Contains("grid.Columns.Count != columns.Length", guard);
+        Assert.Contains("!ReferenceEquals(grid.Columns[index], column)", guard);
+    }
+
+    [Fact]
     public void EstimateHeaderSortKeepsHierarchyAndGuardsDraftView()
     {
         var source = Read("EstimateView.Sorting.cs");

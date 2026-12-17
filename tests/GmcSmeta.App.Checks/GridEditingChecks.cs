@@ -389,7 +389,34 @@ internal static class GridEditingChecks
             Pump();
             Require(first.SortDirection is null && view.SortDescriptions.Count == 0 &&
                 grid.Items.Cast<Row>().SequenceEqual(rows), "Third header click restores source order");
-            Console.WriteLine("PASS WPF header sort: ascending, descending, deferred reset and late edit.");
+            SortClick();
+            Pump();
+            SortClick();
+            Pump();
+            var direction = DependencyPropertyDescriptor.FromProperty(DataGridColumn.SortDirectionProperty, typeof(DataGridColumn))!;
+            var restored = false;
+            EventHandler restoreDuringIndicator = (_, _) =>
+            {
+                if (first.SortDirection is not null || restored) return;
+                restored = true;
+                view.SortDescriptions.Add(new SortDescription(nameof(Row.Value), ListSortDirection.Ascending));
+                second.SortDirection = ListSortDirection.Ascending;
+            };
+            direction.AddValueChanged(first, restoreDuringIndicator);
+            try
+            {
+                SortClick();
+                Pump();
+                Require(restored && second.SortDirection == ListSortDirection.Ascending &&
+                    view.SortDescriptions.Count == 1 && view.SortDescriptions[0].Direction == ListSortDirection.Ascending &&
+                    ReferenceEquals(grid.Items[0], rows[1]),
+                    "Resetting the first indicator must preserve a new order and its indicator.");
+            }
+            finally { direction.RemoveValueChanged(first, restoreDuringIndicator); }
+            view.SortDescriptions.Clear();
+            second.SortDirection = null;
+            Pump();
+            Console.WriteLine("PASS WPF header sort: deferred reset, late edit and restored order.");
 
             // WPF column paste path: OnPastingCellClipboardContent routes through the internal
             // automation-value holder (BeginEdit -> deferred push -> CommitEdit). Verified on

@@ -20,6 +20,11 @@
 | GRID-UNIFY-01.12 | P1 | Точечные обновления и предварительные итоги, no-op/identity, SQL receipt/readback, замеры | PARTIAL |
 
 
+## 17.12, 12:15 — третий клик сортировки сохраняет новый порядок (.06)
+
+- Общий GridSortInteraction не стирает следующие стрелки, если сброс предыдущей стрелки синхронно восстановил сортировку или заменил источник/колонку. Снимок точных колонок берётся до Clear; перед каждым setter вновь проверяются источник, view, поколение, отсутствие новой сортировки/группы и та же колонка. Обычный третий клик восстанавливает исходный порядок; Excel-подобная сортировка КП, доменные адаптеры и Shift-мультисортировка не менялись. SQL/FIFO/Undo без изменений. См. [WPF SortDirection dependency property](https://source.dot.net/PresentationFramework/System/Windows/Controls/DataGridColumn.cs.html#1080).
+- RED: одно новое source-ожидание, модель на точном production helper 2/6; GREEN: 15/15 адресных xUnit и 6/6 моделей. App.Checks cross-target без ошибок; сценарий с WPF DependencyPropertyDescriptor добавлен и скомпилирован, не запускался. Живой WPF/DPI, SQL и рабочая вставка диапазона не проверялись. 12 PARTIAL / 0 DONE.
+
 ## 17.12, 08:15 — общий commit ячейки и строки при смене контекста (.01/.07)
 
 - [b1a74193](https://github.com/xBonkx/CsharpGMC/commit/b1a7419325b48abc843a0d82c817c6a15f920df2): общий GridEditInteraction.TryCommitEditor, уже используемый командами КП, Материалов и Сводной, по-прежнему завершает ячейку, затем строку. Между шагами и перед возвратом проверяет тот же ItemsSource, текущую строку/столбец и владельца текущей операции IEditableCollectionView. Синхронный [CellEditEnding](https://learn.microsoft.com/en-us/dotnet/api/system.windows.controls.datagrid.celleditending?view=windowsdesktop-10.0) может заменить контекст; новый редактор не завершается чужой командой. Уже подтверждённая запись не повторяется и не откатывается. Разрешены обычное завершение прежнего владельца и переход Add→Edit того же объекта. SQL, FIFO, Undo, правила команд и размеры пакетов не менялись.

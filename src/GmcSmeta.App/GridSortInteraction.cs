@@ -72,15 +72,29 @@ internal static class GridSortInteraction
                 current.PropertyName != sortMemberPath)
                 return;
 
+            var columns = grid.Columns.ToArray();
             view.SortDescriptions.Clear();
-            // Refresh can synchronously replace the view or restore an order
-            // on the same source, without raising another header Sorting event.
-            if (generation.Value != requested || !grid.IsLoaded || !grid.IsVisible || !grid.IsEnabled ||
-                !ReferenceEquals(grid.ItemsSource, itemsSource) ||
-                !ReferenceEquals(CollectionViewSource.GetDefaultView(itemsSource), view) ||
-                view.SortDescriptions.Count != 0 || view.CustomSort is not null || view.GroupDescriptions.Count != 0)
-                return;
-            foreach (var column in grid.Columns) column.SortDirection = null;
+            // Both refresh and each indicator setter can synchronously hand
+            // control to a newer order, view or column set.
+            bool CanClearIndicators()
+            {
+                if (generation.Value != requested || !grid.IsLoaded || !grid.IsVisible || !grid.IsEnabled ||
+                    !ReferenceEquals(grid.ItemsSource, itemsSource) ||
+                    !ReferenceEquals(CollectionViewSource.GetDefaultView(itemsSource), view) ||
+                    !view.CanSort || view.IsEditingItem || view.IsAddingNew ||
+                    view.SortDescriptions.Count != 0 || view.CustomSort is not null || view.GroupDescriptions.Count != 0)
+                    return false;
+                return true;
+            }
+
+            for (var index = 0; index < columns.Length; index++)
+            {
+                var column = columns[index];
+                if (!CanClearIndicators() || grid.Columns.Count != columns.Length ||
+                    !ReferenceEquals(grid.Columns[index], column))
+                    return;
+                column.SortDirection = null;
+            }
         }));
     }
 }
