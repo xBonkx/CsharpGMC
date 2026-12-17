@@ -64,6 +64,24 @@ internal static class GridSearchShortcutChecks
                     "disabled search accepted the shortcut");
                 target.Search.IsEnabled = true;
 
+                target.Grid.Visibility = Visibility.Collapsed;
+                Require(trigger.Focus() && !GridSearchShortcut.TryFocus(target.Search, target.Grid, trigger),
+                    "search accepted a shortcut for its hidden table");
+                target.Grid.Visibility = Visibility.Visible;
+                System.Windows.Input.KeyboardFocusChangedEventHandler hideTable = (_, _) =>
+                    target.Grid.Visibility = Visibility.Collapsed;
+                target.Search.GotKeyboardFocus += hideTable;
+                try
+                {
+                    Require(trigger.Focus() && !GridSearchShortcut.TryFocus(target.Search, target.Grid, trigger),
+                        "shortcut accepted a table hidden during the focus event");
+                }
+                finally
+                {
+                    target.Search.GotKeyboardFocus -= hideTable;
+                    target.Grid.Visibility = Visibility.Visible;
+                }
+
                 target.Search.Text = "Обычная очистка";
                 Require(trigger.Focus(), "could not focus clear trigger");
                 GridSearchDebounce.ClearAndFocus(target.Search);
