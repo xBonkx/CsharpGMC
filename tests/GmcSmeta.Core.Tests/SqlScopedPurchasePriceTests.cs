@@ -59,6 +59,27 @@ public sealed class SqlScopedPurchasePriceTests
     }
 
     [Fact]
+    public void TypedMaterialsSaleGroupUsesPostJournalMembershipEvenForNoOps()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
+        var command = Read("SqlPurchasePriceKeyCommand.cs");
+        Assert.Contains("IsOwnedMaterialsSaleGroup;", command);
+        Assert.Contains("FixtureNonce is not null && Field == SqlPositionNumericField.SalePrice && displayGroup?.IsOwnedMaterials == true", command);
+        Assert.Contains("displayGroup?.RequireCurrent(connection, transaction);", command);
+        Assert.Contains("RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null", command);
+        var writer = Read("SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("verifyUnchangedEstimatePrice || materialsSaleClear || materialsSaleGroup", writer);
+        var journal = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
+        Assert.True(journal >= 0);
+        Assert.Contains("finalRead + terminalGroup!.BindCurrent(cmd)", writer[journal..]);
+        Assert.Contains("terminalGroup!.ReadCurrentResult(reader)", writer[journal..]);
+    }
+
+    [Fact]
     public void EstimatePurchaseAndSalePriceTransferAndInverseUseTerminalJournalProof()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

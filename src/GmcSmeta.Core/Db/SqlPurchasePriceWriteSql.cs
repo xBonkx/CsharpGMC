@@ -55,12 +55,16 @@ internal static class SqlPurchasePriceWriteSql
             throw new ArgumentException("Exact homogeneous markup cost evidence required.");
         var estimatePriceLike = (field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
             terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
+        var materialsSaleGroup = field == SqlPositionNumericField.SalePrice &&
+            terminalGroup?.IsOwnedMaterials == true && edits[0].Original.Identity.Schema32Fixture;
+        if (materialsSaleGroup && (!recordTerminalGroup || !logicalKey || componentNumeric || markup))
+            throw new ArgumentException("Exact owned Materials sale-price group requires terminal journal proof.");
         if (materialsSaleClear && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.SalePrice ||
             markup || componentNumeric || !edits[0].Original.Identity.Schema32Fixture ||
             terminalGroup is { IsOwnedMaterials: false }))
             throw new ArgumentException("Exact owned Materials sale-price clear required.");
         if (terminalGroup is not null && (!logicalKey ||
-            !markup && !estimatePriceLike && !materialsSaleClear && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
+            !markup && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup.IsOwnedMaterials) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup.IsOwnedSummarySupplierWorkCost)))
             throw new ArgumentException("Exact grouped numeric membership evidence required.");
         if (directFormulaJournalProof && (!recordTerminalGroup || !logicalKey || !hasFormula ||
@@ -77,7 +81,7 @@ internal static class SqlPurchasePriceWriteSql
             materialPlan.Target.Id != edits[0].Original.PositionId ||
             materialPlan.Expected.Value is not double planned || !double.IsFinite(planned)))
             throw new SqlWriteDependencyException("Exact standalone Materials planned markup requires terminal journal proof.");
-        if (recordTerminalGroup && materialPlan is null && !directFormulaJournalProof && !estimatePriceLike && !materialsSaleClear && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        if (recordTerminalGroup && materialPlan is null && !directFormulaJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
@@ -174,7 +178,7 @@ internal static class SqlPurchasePriceWriteSql
         // parameters in a later batch; the original OUTPUT proof stays in place.
         var verifyUnchangedSummary = recordTerminalGroup && terminalGroup?.IsOwnedSummarySupplierWorkCost == true;
         var verifyUnchangedEstimatePrice = recordTerminalGroup && estimatePriceLike;
-        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleClear || materialPlan is not null || directFormulaJournalProof)
+        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleClear || materialsSaleGroup || materialPlan is not null || directFormulaJournalProof)
             ? sql.ToString() : null;
         if (changedCount > 0)
         {
@@ -245,7 +249,7 @@ internal static class SqlPurchasePriceWriteSql
         // Reuse the existing membership decoder after the last write. For
         // journal-owning routes, this query belongs in the post-journal batch.
         var verifyTerminalGroup = terminalGroup is not null && changedCount > 0 ||
-            verifyUnchangedSummary || verifyUnchangedEstimatePrice;
+            verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleGroup;
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));

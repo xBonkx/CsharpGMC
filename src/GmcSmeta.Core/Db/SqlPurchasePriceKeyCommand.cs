@@ -597,7 +597,11 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         e.Target.Field == "out_of_kp" && Equals(e.Expected.Value, false));
 
     internal bool RequiresOwnedMaterialsJournalProof =>
-        materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true || MaterialPlan is not null;
+        materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true || MaterialPlan is not null ||
+        IsOwnedMaterialsSaleGroup;
+
+    private bool IsOwnedMaterialsSaleGroup =>
+        FixtureNonce is not null && Field == SqlPositionNumericField.SalePrice && displayGroup?.IsOwnedMaterials == true;
 
     internal bool RequiresOwnedEstimatePriceLikeJournalProof =>
         FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
@@ -612,7 +616,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
                 : RequiresOwnedFormulaCreationJournalProof
                     ? throw new InvalidOperationException("Exact scoped formula creation requires terminal journal proof.")
-                    : materialsSaleClear || MaterialPlan is not null
+                    : materialsSaleClear || MaterialPlan is not null || IsOwnedMaterialsSaleGroup
                         ? throw new InvalidOperationException("Exact Materials sale price requires terminal journal proof.")
                         : ApplyCore(connection, transaction, intent, record: false);
 
