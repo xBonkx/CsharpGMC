@@ -290,11 +290,23 @@ internal static class GridEditInteraction
     // retain a row transaction even after its cell editor has closed.
     internal static bool FinishIdleRowEdit(DataGrid grid)
     {
-        if (grid.Items is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true })
-            return true;
+        if (grid.Items is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true } editView)
+            return !HasPendingEdit(grid);
+        var itemsSource = grid.ItemsSource;
+        var cell = grid.CurrentCell;
+        var owner = editView.CurrentEditItem;
+        bool SameContext() => ReferenceEquals(grid.ItemsSource, itemsSource) &&
+            ReferenceEquals(grid.Items, editView) &&
+            ReferenceEquals(grid.CurrentCell.Item, cell.Item) &&
+            ReferenceEquals(grid.CurrentCell.Column, cell.Column);
+
         if (EditingCellContent(grid) is not null) return false;
-        return grid.CommitEdit(DataGridEditingUnit.Row, true) &&
-            grid.Items is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true };
+        // Realization and RowEditEnding can change the projection or begin
+        // another edit. Never finish that other row on behalf of this refresh.
+        if (!SameContext() || !editView.IsEditingItem || editView.IsAddingNew ||
+            owner is null || !ReferenceEquals(editView.CurrentEditItem, owner)) return false;
+        return grid.CommitEdit(DataGridEditingUnit.Row, true) && SameContext() &&
+            !HasLayoutBlockingEdit(grid) && SameContext() && !HasPendingEdit(grid);
     }
 
     // Focus can be on an inner toggle, presenter or text element of an editor.

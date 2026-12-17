@@ -156,6 +156,26 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
+    public void IdleRowCleanupRefusesReplacementProjectionAndNewAddTransaction()
+    {
+        var shared = Source("GridEditInteraction.cs");
+        var start = shared.IndexOf("internal static bool FinishIdleRowEdit", StringComparison.Ordinal);
+        var end = shared.IndexOf("internal static bool IsEditorInput", start, StringComparison.Ordinal);
+        var route = shared[start..end];
+        var probe = route.IndexOf("EditingCellContent(grid)", StringComparison.Ordinal);
+        var commit = route.IndexOf("grid.CommitEdit(DataGridEditingUnit.Row, true)", StringComparison.Ordinal);
+        Assert.True(probe > 0 && commit > probe);
+        Assert.Contains("!HasPendingEdit(grid)", route[..probe]);
+        Assert.Contains("ReferenceEquals(grid.ItemsSource, itemsSource)", route[..probe]);
+        Assert.Contains("ReferenceEquals(grid.Items, editView)", route[..probe]);
+        Assert.Contains("ReferenceEquals(grid.CurrentCell.Item, cell.Item)", route[..probe]);
+        Assert.Contains("!SameContext()", route[probe..commit]);
+        Assert.Contains("ReferenceEquals(editView.CurrentEditItem, owner)", route[probe..commit]);
+        Assert.Contains("SameContext()", route[commit..]);
+        Assert.Contains("!HasLayoutBlockingEdit(grid)", route[commit..]);
+    }
+
+    [Fact]
     public void ClearingAnOrdinaryAreaRechecksThePinnedEditorBeforeFifoAndDoesNotClearItsReplacement()
     {
         var cells = Source("EstimateView.Cells.cs");
