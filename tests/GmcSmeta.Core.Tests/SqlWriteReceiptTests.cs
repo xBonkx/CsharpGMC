@@ -500,7 +500,6 @@ public sealed class SqlWriteReceiptTests
 
     [Theory]
     [InlineData("SqlNoteWriteSql.cs", "command", "!estimateScalarOnly", 1)]
-    [InlineData("SqlProcurementFieldSql.cs", "cmd", "true", 2)]
     [InlineData("SqlPurchasePriceWriteSql.cs", "cmd", "true", 1)]
     public void NativeWitnessBufferedCallsitesUseDefaultReader(string file, string command, string optIn, int count)
     {
@@ -512,6 +511,64 @@ public sealed class SqlWriteReceiptTests
         Assert.Equal(count, source.Split(".ExecuteReader(").Length - 1);
         Assert.Equal(count, source.Split($"{command}.ExecuteReader()").Length - 1);
         Assert.DoesNotContain("SequentialAccess", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SequentialNativeWitnessUsesExactCodeUnitsShortChunksAndEof()
+    {
+        // The provider model returns at most 67 code units per call, splitting
+        // the valid surrogate pair here. A lone surrogate and NUL are data.
+        var text = new string('Ж', 67 * 50 + 66) + "\ud83d\ude00\0\ud800 ";
+        var cases = new (string? Actual, string? Expected, bool Matches)[]
+        {
+            (text, text, true),
+            (text + "\0", text, false),
+            (text[..^1], text, false),
+            (text[..^2] + "\udc00 ", text, false),
+            ("\ud800", "\ud800", true),
+            ("\0", "", false),
+            ("", "", true),
+            ("", null, false),
+            (null, "", false),
+            (null, null, true)
+        };
+        using var reader = new ChunkedTextReader(false, cases.Select(c => c.Actual).ToArray()) { ForwardOnly = true };
+        var witness = new SqlNativeValueWitness(sequentialSqlText: true);
+        foreach (var (_, expected, matches) in cases)
+        {
+            Assert.True(reader.Read());
+            Assert.Equal(matches, witness.Matches(reader, 0, SqlWriteValue.From(expected)));
+        }
+        Assert.False(reader.Read());
+    }
+
+    [Fact]
+    public void OnlyTheOwnedProcurementNoteReceiptUsesAForwardNativeTextReader()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var db = Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db");
+        var source = File.ReadAllText(Path.Combine(db, "SqlProcurementFieldSql.cs"));
+        Assert.Equal((System.Data.SqlDbType.NVarChar, -1, "nvarchar(max)"),
+            SqlProcurementFieldPolicy.Storage(SqlProcurementField.Note));
+        Assert.Contains("(\"procurement\",\"note\",-1,false)", File.ReadAllText(Path.Combine(db, "SqlWriteSchemaReview.cs")));
+        var split = source.IndexOf("internal static void RequireOrderReadback", StringComparison.Ordinal);
+        Assert.True(split >= 0);
+        var apply = source[..split];
+        var order = source[split..];
+        Assert.Contains("originals[0].Identity.Schema32Fixture && field == SqlProcurementField.Note", apply);
+        Assert.Contains("ExecuteReader(streamNote ? CommandBehavior.SequentialAccess : CommandBehavior.Default)", apply);
+        Assert.Contains("new SqlNativeValueWitness(bufferedSqlText: !streamNote, sequentialSqlText: streamNote)", apply);
+        Assert.Contains("SELECT a.id,a.b,p.[", apply);
+        var before = apply.IndexOf("!witness.Matches(reader, 1, change.Expected)", StringComparison.Ordinal);
+        var after = apply.IndexOf("!witness.Matches(reader, 2, change.Desired)", StringComparison.Ordinal);
+        Assert.True(before >= 0 && after > before);
+        Assert.Contains("if (reader.NextResult()) throw", apply[after..]);
+        Assert.Contains("return new SqlWriteReceipt(intent, Actual())", apply);
+        Assert.Contains("cmd.ExecuteReader()", order);
+        Assert.Contains("new SqlNativeValueWitness(bufferedSqlText: true)", order);
+        Assert.DoesNotContain("SequentialAccess", order);
     }
 
     [Fact]
@@ -563,18 +620,30 @@ public sealed class SqlWriteReceiptTests
     private sealed class ChunkedTextReader(bool bufferedSqlText, params string?[] values) : System.Data.Common.DbDataReader
     {
         private int row = -1;
-        public override bool Read() => ++row < values.Length;
+        private long nextOffset;
+        internal bool ForwardOnly { get; init; }
+        public override bool Read()
+        {
+            nextOffset = 0;
+            return ++row < values.Length;
+        }
         public override bool IsDBNull(int ordinal) => values[row] is null;
         public override Type GetFieldType(int ordinal) => typeof(string);
         public override long GetChars(int ordinal, long offset, char[]? buffer, int start, int count)
         {
             Assert.False(bufferedSqlText, "Buffered SQL text must not call GetChars (the provider copies the entire value).");
             var value = values[row] ?? throw new InvalidOperationException();
+            if (ForwardOnly)
+            {
+                Assert.NotNull(buffer);
+                Assert.Equal(nextOffset, offset);
+            }
             if (buffer is null) return value.Length;
             Assert.InRange(count, 1, SqlNativeValueWitness.TextChunkChars);
             // Readers may return fewer characters than requested.
             var length = Math.Min(67, Math.Min(count, value.Length - (int)offset));
             value.AsSpan((int)offset, length).CopyTo(buffer.AsSpan(start));
+            nextOffset = offset + length;
             return length;
         }
         public override int FieldCount => 1;

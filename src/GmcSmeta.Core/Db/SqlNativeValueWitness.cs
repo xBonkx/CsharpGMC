@@ -7,9 +7,9 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>Compare actual SQL evidence with the immutable expected scalar.
 /// Opt in to buffered SQL text only for a normal (non-SequentialAccess)
-/// SqlClient reader and native string columns. The default uses exact UTF-16
-/// chunks. Neither mode changes the reader's SQL or provider buffering.</summary>
-internal sealed class SqlNativeValueWitness(bool bufferedSqlText = false)
+/// SqlClient reader and native string columns. Use the sequential option
+/// only on forward-read native NVARCHAR(MAX) columns; it does not probe PLP length.</summary>
+internal sealed class SqlNativeValueWitness(bool bufferedSqlText = false, bool sequentialSqlText = false)
 {
     // Native preservation evidence is a digest, not a submitted mutable scalar.
     // Long peer notes must not inherit the command text/payload length limit.
@@ -78,9 +78,9 @@ internal sealed class SqlNativeValueWitness(bool bufferedSqlText = false)
         if (bufferedSqlText)
             return string.Equals(text, reader.GetString(ordinal), StringComparison.Ordinal);
 
-        if (reader.GetChars(ordinal, 0, null, 0, 0) != text.Length)
+        if (!sequentialSqlText && reader.GetChars(ordinal, 0, null, 0, 0) != text.Length)
             return false;
-        if (text.Length == 0) return true;
+        if (text.Length == 0 && !sequentialSqlText) return true;
         buffer ??= new char[TextChunkChars];
         for (var offset = 0; offset < text.Length;)
         {
@@ -91,6 +91,9 @@ internal sealed class SqlNativeValueWitness(bool bufferedSqlText = false)
                 return false;
             offset += (int)read;
         }
-        return true;
+        // Sequential PLP can have unknown length. GetChars reads raw UTF-16
+        // code units, including unpaired surrogates, and this one-character
+        // probe proves EOF without revisiting the column or decoding it.
+        return !sequentialSqlText || reader.GetChars(ordinal, text.Length, buffer, 0, 1) == 0;
     }
 }

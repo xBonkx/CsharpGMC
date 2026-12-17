@@ -45,6 +45,7 @@ public partial class EstimateView
         var snapshot = _estimate;
         var owner = _scopedSession;
         var connection = _sqlConnectionString;
+        var window = Window.GetWindow(this);
         var selected = EstimateGrid.SelectedItem as EditableEstimateRow;
         var anchorRow = selected ?? (subsection ? ScopedSubsectionFallback() : null);
         var selectedSource = anchorRow?.Source;
@@ -54,17 +55,30 @@ public partial class EstimateView
         bool SameOwner() => ReferenceEquals(snapshot, _estimate) && _scopedSession == owner &&
             _scopedReadNonce == nonce && _sqlConnectionString == connection &&
             _scopedCursor?.IsCompletedContinuationOf(cursor) == true;
-        bool Current() => SameOwner() && ReferenceEquals(original, _scopedSystemCreateOriginal) &&
+        // Submit updates UI state before it takes its FIFO ticket. Check
+        // the frozen context there without reapplying the idle-writer gate
+        // (by then this submission is already counted as a pending write).
+        bool OwnerBeforeAdmission() => SameOwner() && !_detached && IsLoaded && IsVisible && IsEnabled &&
+            ReferenceEquals(window, Window.GetWindow(this)) && !_serverConflict &&
+            ReferenceEquals(original, _scopedSystemCreateOriginal) && original.Identity == _scopedStructureIdentity &&
+            _publishedEstimateRevision == _serverRevision && _visibleEstimateMode == "estimate" &&
+            !_inlineStagesOn && EstimateWriteStateCurrent() && ScopedOrderViewReady &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            _scopedFeedKinds?.Contains(SqlSectionCreateCommand.FixtureKind) == true &&
             ReferenceEquals(selected, EstimateGrid.SelectedItem) &&
             ReferenceEquals(anchorRow, selected ?? (subsection ? ScopedSubsectionFallback() : null)) &&
-            ReferenceEquals(selectedSource, anchorRow?.Source) && CanStartScopedSectionCreate(subsection);
+            ReferenceEquals(selectedSource, anchorRow?.Source) &&
+            (selected is null ? EstimateGrid.SelectedItems.Count == 0 :
+                EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.CurrentItem, selected) &&
+                CommandSelectionCurrent([selected]));
+        bool Current() => OwnerBeforeAdmission() && CanStartScopedSectionCreate(subsection);
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !Current()) return;
 
         try
         {
             var prompt = new PromptDialog(subsection ? "Новый подраздел" : "Новая система",
                 subsection ? "Наименование подраздела" : "Наименование системы", "")
-                { Owner = Window.GetWindow(this) };
+                { Owner = window };
             _scopedSystemCreatePrompt = true;
             try
             {
@@ -75,7 +89,7 @@ public partial class EstimateView
             if (!Current()) throw new SqlWriteDependencyException("Смета или выделение изменились.");
             var command = new SqlSectionCreateCommand(nonce, original, Guid.NewGuid(), owner, submittedName, anchor, subsection);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                action, SqlSectionCreateCommand.CreationField, submittedName);
+                action, SqlSectionCreateCommand.CreationField, submittedName, ownerBeforeAdmission: OwnerBeforeAdmission);
         }
         catch (Exception ex)
         {

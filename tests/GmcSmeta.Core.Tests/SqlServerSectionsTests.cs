@@ -165,6 +165,31 @@ public sealed class SqlServerSectionsTests
         Assert.Contains("255", result.Error!);
     }
 
+    [Fact]
+    public void ScopedSectionCreationRechecksTheFrozenAnchorAtFifoAdmission()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        string App(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        var caller = App("EstimateView.ScopedSectionCreate.cs");
+        Assert.Contains("ownerBeforeAdmission: OwnerBeforeAdmission", caller);
+        var guard = caller.Split("bool OwnerBeforeAdmission()", StringSplitOptions.None)[1]
+            .Split("bool Current()", StringSplitOptions.None)[0];
+        Assert.Contains("SameOwner()", guard);
+        Assert.Contains("ReferenceEquals(window, Window.GetWindow(this))", guard);
+        Assert.Contains("ReferenceEquals(original, _scopedSystemCreateOriginal)", guard);
+        Assert.Contains("ReferenceEquals(selectedSource, anchorRow?.Source)", guard);
+        Assert.Contains("EstimateGrid.SelectedItems.Count == 0", guard);
+        Assert.Contains("CommandSelectionCurrent([selected])", guard);
+        Assert.DoesNotContain("CanStartScopedSectionCreate", guard);
+        Assert.DoesNotContain("ScopedEstimateReady", guard);
+        var dispatcher = App("EstimateView.ScopedDiscount.cs");
+        var handoff = dispatcher.Split("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringSplitOptions.None)[1];
+        Assert.True(handoff.IndexOf("ownerBeforeAdmission?.Invoke()", StringComparison.Ordinal) <
+                    handoff.IndexOf("GetOrCreateScopedQueue", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(0L, 1L, "П1")]
     [InlineData(1L, 0L, "П1")]
@@ -374,9 +399,9 @@ public sealed class SqlServerSectionsTests
         Assert.Contains("sh.id=t.shipment_id AND sh.fixed=1", deletion);
         Assert.Contains("r.system_id=p.system_id AND r.parent_id=p.parent_id", deletion);
         Assert.Contains("Section deletion dependencies changed after positions", deletion);
-        var log = deletion.IndexOf("LogSectionChange(conn, tx, sectionId", StringComparison.Ordinal);
+        var log = deletion.IndexOf("InsertSectionLifecycleAudit(conn, tx, contractId", StringComparison.Ordinal);
         var bump = deletion.IndexOf("var newRev = BumpPositionRevision(conn, tx);", log, StringComparison.Ordinal);
-        var terminal = deletion.IndexOf("VerifySectionDeletion(conn, tx, contractId, contract.Value.ObjectId, remaining);", bump, StringComparison.Ordinal);
+        var terminal = deletion.IndexOf("VerifySectionDeletion(conn, tx, contractId, contract.Value.ObjectId, remaining, sectionId, audit, details);", bump, StringComparison.Ordinal);
         var receipt = deletion.IndexOf("var receipt = DocumentWriteReceipt", terminal, StringComparison.Ordinal);
         var commit = deletion.IndexOf("tx.Commit();", receipt, StringComparison.Ordinal);
         Assert.True(log >= 0 && bump > log && terminal > bump && receipt > terminal && commit > receipt);
@@ -388,11 +413,32 @@ public sealed class SqlServerSectionsTests
         Assert.Contains("JOIN #doomed_aux a ON a.kind=2 AND a.id=t.id", proof);
         Assert.Contains("JOIN #doomed_aux a ON a.kind=3 AND a.id=t.id", proof);
         Assert.Contains("actual.Order != order || actual.Native != expected.Native", proof);
-        Assert.Contains("reader.Read() || reader.NextResult()", proof);
+        Assert.Contains("if (reader.Read())", proof);
+        Assert.Contains("RequireSectionAuditId(reader, audit.Id", proof);
+        Assert.Contains("if (reader.NextResult())", proof);
         var ui = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Sections.cs"));
         Assert.Contains("_sqlConnectionString, _contractId, revision, baseline));", ui);
         Assert.Contains("sectionId, revision, baseline)", ui);
         Assert.Contains("if (sqlAttempted && !receiptReceived) MainWindow.Undo?.Forget(_contractId);", ui);
+    }
+
+    [Fact]
+    public void DeleteSectionRequiresItsOwnNativeAuditAfterTheRevisionTrigger()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        string Db(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", name));
+        var deletion = Db("SqlServerSectionActions.cs");
+        Assert.Contains("var audit = InsertSectionLifecycleAudit(conn, tx, contractId", deletion);
+        var readback = deletion.Split("private static void VerifySectionDeletion(", StringSplitOptions.None)[1];
+        Assert.Contains("SectionLifecycleAuditReadSql(", readback);
+        Assert.Contains("RequireSectionAuditId(reader, audit.Id", readback);
+        var audit = Db("SqlServerSections.cs");
+        Assert.Contains("OUTPUT INSERTED.id,INSERTED.ts INTO @audit", audit);
+        Assert.Contains("log.ts=@audit_ts", audit);
+        Assert.Contains("DATALENGTH(log.[user])=DATALENGTH(@audit_user)", audit);
+        Assert.Contains("WHERE log.id=@audit AND log.entity_id=@id", audit);
     }
 
     [Fact]

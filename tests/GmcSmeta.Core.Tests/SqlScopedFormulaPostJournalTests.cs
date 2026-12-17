@@ -42,9 +42,9 @@ public sealed class SqlScopedFormulaPostJournalTests
     [Theory]
     [InlineData(true, "9", true, false)]
     [InlineData(true, "1*6", true, true)]
-    [InlineData(false, "9", false, false)]
-    [InlineData(false, "1*6", false, true)]
-    public void DirectEstimateComponentQuantityUsesExistingJournalThroughOwnHistory(
+    [InlineData(false, "9", true, false)]
+    [InlineData(false, "1*6", true, true)]
+    public void DirectOwnedComponentQuantityFromEstimateOrMaterialsUsesJournalThroughItsOwnHistory(
         bool fromEstimateEditor, string text, bool journalProof, bool unchanged)
     {
         var owner = Guid.NewGuid();

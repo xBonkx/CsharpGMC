@@ -738,8 +738,35 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
     // Whole-stage clear removes only the linked allocations. Independent
     // positions and even empty/unmapped sections must survive the transaction.
     // Keep a narrow identity projection, not a second full estimate snapshot.
+    internal readonly record struct ClearAmounts(long? Price, long? PurchasePrice, long? WorkPrice,
+        long? WorkSell, long? WorkCost, long? AreaManual);
+
     internal readonly record struct ClearPosition(long Id, long System, long? Parent, long? Source, bool? OutOfKp,
-        long? ProcurementId = null, int Order = 0, long? QuantityBits = null);
+        long? ProcurementId = null, int Order = 0, long? QuantityBits = null)
+    {
+        internal ClearAmounts Amounts { get; init; }
+        internal string? ProcurementBasis { get; init; }
+    }
+
+    internal static ClearPosition ReadClearPosition(IDataRecord reader)
+    {
+        long? OptionalId(int ordinal) => reader.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(reader, ordinal);
+        long? Bits(int ordinal) => reader.IsDBNull(ordinal) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(ordinal));
+        var procurement = OptionalId(5);
+        var basis = procurement is null ? null : SqlWriteFingerprint.ComputeEvidence(writer =>
+        {
+            // Fixed schema32 scalar fields, no MAX transfer or retained user text.
+            // Use exact type/null markers, UTF-16 and FLOAT bits rather than displayed values.
+            for (var ordinal = 14; ordinal < 24; ordinal++)
+                SqlWriteBinaryCodec.Scalar(writer, SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal)));
+        });
+        return new(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1), OptionalId(2), OptionalId(3),
+            reader.IsDBNull(4) ? null : SqlFlag.Read(reader, 4), procurement, SqlInteger.ReadInt32(reader, 6), Bits(7))
+        {
+            Amounts = new(Bits(8), Bits(9), Bits(10), Bits(11), Bits(12), Bits(13)),
+            ProcurementBasis = basis
+        };
+    }
     internal readonly record struct ClearSection(long Id, long? Parent, long? Source, int Order = 0);
     // Kind 5 targets a section, not a position. Their physical IDs can overlap.
     internal readonly record struct ClearAuxLink(int Kind, long Id, long Position, long? Owner)
@@ -784,7 +811,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         // The owned schema gate requires an unfiltered unique procurement
         // position_id key. This lookup cannot expand the stage position set.
         using var cmd = new SqlCommand("""
-            SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,pr.id AS procurement_id,p.[order],p.qty
+            SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,pr.id AS procurement_id,p.[order],p.qty,
+                p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,p.area_manual,
+                pr.supplier_id,pr.cost_price,pr.stage,pr.source,pr.order_ref,pr.invoice_ref,
+                pr.paid_date,pr.due_date,pr.updated_at,pr.updated_by
             FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
             LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
             WHERE sy.contract_id=@stage ORDER BY p.id;
@@ -820,17 +850,17 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         var positions = new List<ClearPosition>();
         var sections = new List<ClearSection>();
         long previous = 0;
-        if (reader.FieldCount != 8 || reader.GetName(0) != "id" || reader.GetName(4) != "out_of_kp" ||
-            reader.GetName(5) != "procurement_id" || reader.GetName(6) != "order" || reader.GetName(7) != "qty")
+        if (reader.FieldCount != 24 || reader.GetName(0) != "id" || reader.GetName(4) != "out_of_kp" ||
+            reader.GetName(5) != "procurement_id" || reader.GetName(6) != "order" || reader.GetName(7) != "qty" ||
+            reader.GetName(8) != "price" || reader.GetName(13) != "area_manual" ||
+            reader.GetName(14) != "supplier_id" || reader.GetName(23) != "updated_by")
             throw new InvalidDataException("Unexpected stage clear position result.");
         while (reader.Read())
         {
             var id = SqlInteger.ReadInt64(reader, 0);
             if (id <= previous || positions.Count >= SqlWriteBinaryCodec.MaxItems)
                 throw new SqlWriteDependencyException("Некорректный или слишком большой состав этапа.");
-            positions.Add(new(id, SqlInteger.ReadInt64(reader, 1), OptionalId(2), OptionalId(3),
-                reader.IsDBNull(4) ? null : SqlFlag.Read(reader, 4), OptionalId(5), SqlInteger.ReadInt32(reader, 6),
-                reader.IsDBNull(7) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(7))));
+            positions.Add(ReadClearPosition(reader));
             previous = id;
         }
         if (!reader.NextResult() || reader.FieldCount != 4 || reader.GetName(0) != "id" ||

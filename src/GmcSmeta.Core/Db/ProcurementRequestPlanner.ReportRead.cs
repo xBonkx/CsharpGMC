@@ -46,11 +46,16 @@ public static partial class ProcurementRequestPlanner
         });
 
     // Existing report result sets; raw scalars and physical identities ride
-    // in the same data command, only for the two staged print routes.
-    private static string OwnedExportQuery(ReportKind kind) =>
+    // in the same data command for staged scoped exports.
+    private static string OwnedExportQuery(ReportKind kind, bool readSupplierNumber = true) =>
         DocumentInfoSelect + ",c.object_id,c.company_id" + DocumentInfoFrom + ";\n" +
         SqlServerProcurement.BuyRowsQuery(0, includeProcurementIdentity: true, includeRequestEvidence: true) +
-        (kind == ReportKind.Control ? ";\n" + IssueDatesSelect + ",m.id" + IssueDatesFrom : "");
+        (kind switch
+        {
+            ReportKind.Control => ";\n" + IssueDatesSelect + ",m.id" + IssueDatesFrom,
+            ReportKind.Supplier when readSupplierNumber => ";\n" + RequestNumberQuery,
+            _ => ""
+        });
 
     public static IReadOnlySet<long> ChildPositionIds(IEnumerable<SqlServerProcurement.BuyRow> rows) =>
         rows.Where(row => row.ParentPositionId.HasValue).Select(row => row.PositionId).ToHashSet();
@@ -107,19 +112,14 @@ public static partial class ProcurementRequestPlanner
             throw new ArgumentException("Only a supplier request has markable originals.");
         token.ThrowIfCancellationRequested();
         var day = DateTime.Today;
-        var query = kind == ReportKind.Supplier
-            ? DocumentInfoQuery + ";\n" + SqlServerProcurement.BuyRowsQuery(0,
-                includeProcurementIdentity:true,includeRequestEvidence:true) + ";\n" + RequestNumberQuery
-            : OwnedExportQuery(kind);
+        var query = OwnedExportQuery(kind);
         var report = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connectionString, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
-            // The supplier request keeps its existing query, independent
-            // write witness, and marking admission.
-            if (kind is ReportKind.Control or ReportKind.Shop)
-                return ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "", captureExport: true) with
-                { ReadCursor = cursor, ReadKinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct) };
-            var snapshot = ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "");
+            var snapshot = ReadReportProjection(conn, tx, contractId, kind, query, day, ct, "", captureExport: true) with
+            { ReadCursor = cursor, ReadKinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct) };
+            // File publication and the optional write keep separate evidence.
+            // Preserve the existing supplier mark basis unchanged.
             return !captureRequestOriginals ? snapshot :
                 snapshot with { RequestBasis = CaptureRequestBasis(conn, tx, contractId, cursor, snapshot, ct) };
         }, token);
@@ -202,6 +202,71 @@ public static partial class ProcurementRequestPlanner
         return !right.MoveNext();
     }
 
+    internal sealed record SupplierWorkbookOptions(string Supplier, bool OnlyNew, bool Merge, bool WithPrices,
+        bool UseSuggestedNumber);
+
+    internal static bool SupplierWorkbookOwnerCurrent(ReportSnapshot report, long objectId, SqlWriteFeedCursor? floor) =>
+        report.ExportOwner is { Kind: ReportKind.Supplier } owner && owner.ObjectId == objectId &&
+        owner.Day == DateTime.Today && report.ReadKinds is not null &&
+        report.ReadCursor?.IsCompletedContinuationOf(floor) == true;
+
+    internal static Task<SqlWriteFeedCursor> VerifyOwnedSupplierWorkbookAsync(string connection, string nonce,
+        ReportSnapshot report, SupplierWorkbookOptions options, CancellationToken token)
+    {
+        if (report.ExportOwner is not { Kind: ReportKind.Supplier } owner || owner.Day != DateTime.Today ||
+            string.IsNullOrWhiteSpace(options.Supplier))
+            throw new SqlWriteDependencyException("Нет полного снимка заявки поставщику.");
+        // A manually entered number does not depend on the global suggestion.
+        // Do not read that result for an explicit value, nor reserve a number here.
+        return SqlKpExportProjection.VerifyAsync(connection, nonce, report.ReadCursor, report.ReadKinds,
+            (conn, tx, ct) => ReadReportProjection(conn, tx, owner.ContractId, ReportKind.Supplier,
+                OwnedExportQuery(ReportKind.Supplier, options.UseSuggestedNumber), owner.Day, ct, "",
+                captureExport: true, readSupplierNumber: options.UseSuggestedNumber),
+            fresh => SameSupplierWorkbookInputs(report, fresh, options, token), token);
+    }
+
+    internal static bool SameSupplierWorkbookInputs(ReportSnapshot expected, ReportSnapshot fresh,
+        SupplierWorkbookOptions options, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (expected.ExportOwner is not { Kind: ReportKind.Supplier } owner || owner != fresh.ExportOwner ||
+            expected.Document != fresh.Document || options.UseSuggestedNumber && expected.Number != fresh.Number) return false;
+
+        var original = CreateRows(expected.Rows, expected.Children, options.Supplier, options.OnlyNew, options.Merge);
+        var current = CreateRows(fresh.Rows, fresh.Children, options.Supplier, options.OnlyNew, options.Merge);
+        if (original.Count == 0 || current.Count != original.Count) return false;
+        var ids = new HashSet<long>();
+        for (var i = 0; i < original.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var a = original[i];
+            var b = current[i];
+            if (a.Name != b.Name || a.Unit != b.Unit || a.Quantity != b.Quantity || a.Note != b.Note ||
+                options.WithPrices && a.UnitPrice != b.UnitPrice ||
+                !a.PositionIds.SequenceEqual(b.PositionIds) || !a.Systems.SequenceEqual(b.Systems, StringComparer.Ordinal) ||
+                a.PositionIds.Any(id => !ids.Add(id))) return false;
+        }
+
+        // The editable paper copy is frozen separately by the dialog. Even
+        // identical merged numbers cannot disguise replacement native rows.
+        using var left = expected.Rows.Where(row => ids.Contains(row.PositionId)).GetEnumerator();
+        using var right = fresh.Rows.Where(row => ids.Contains(row.PositionId)).GetEnumerator();
+        while (left.MoveNext())
+        {
+            token.ThrowIfCancellationRequested();
+            if (!right.MoveNext()) return false;
+            var a = left.Current;
+            var b = right.Current;
+            if (a.Structure != b.Structure || a.ProcurementId != b.ProcurementId || a.Name != b.Name ||
+                a.Unit != b.Unit || a.Note != b.Note || a.SystemName != b.SystemName ||
+                a.RequestValues is not { } native || b.RequestValues is not { } other ||
+                native.SupplierId != other.SupplierId || !native.Qty.Equals(other.Qty) ||
+                options.WithPrices && !native.Cost.Equals(other.Cost) ||
+                options.OnlyNew && (!native.Received.Equals(other.Received) || !native.Issued.Equals(other.Issued))) return false;
+        }
+        return !right.MoveNext();
+    }
+
     // Materials has no procurement editor originals. Capture only the two
     // relevant fields before showing the Excel dialog, in the same Snapshot.
     // Large/unsupported groups remain printable without a markable baseline.
@@ -242,7 +307,7 @@ public static partial class ProcurementRequestPlanner
 
     private static ReportSnapshot ReadReportProjection(SqlConnection conn, SqlTransaction? transaction,
         int contractId, ReportKind kind, string query, DateTime day, CancellationToken token, string revision,
-        bool captureExport = false)
+        bool captureExport = false, bool readSupplierNumber = true)
     {
         DocumentInfo document;
         ExportReportOwner? owner = null;
@@ -262,7 +327,7 @@ public static partial class ProcurementRequestPlanner
             if (reader.Read()) throw new InvalidOperationException("Получено несколько карточек договора.");
             NextResult(reader, token);
             rows = SqlServerProcurement.ReadBuyRows(reader, day, token);
-            if (kind == ReportKind.Supplier)
+            if (kind == ReportKind.Supplier && readSupplierNumber)
             {
                 NextResult(reader, token);
                 number = ReadNextNumber(reader, token);

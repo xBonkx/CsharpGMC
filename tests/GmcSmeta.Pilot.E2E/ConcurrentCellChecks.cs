@@ -373,6 +373,38 @@ internal static class ConcurrentCellChecks
                     "S1 section deletion audit drift rolls back closure and revision");
             }
             finally { Execute("DROP TRIGGER dbo.qa_f61_section_delete_audit"); }
+            // Late drift in the audit itself must not be masked by a
+            // correct surviving tree or by another audit for the same document.
+            var auditTarget = $"WHERE contract_id={structuralDoc} AND entity=N'system' AND action=N'delete' AND entity_id={deletionRoot}";
+            foreach (var drift in new[]
+            {
+                $"UPDATE dbo.change_log SET ts=DATEADD(second,1,ts) {auditTarget}",
+                $"UPDATE dbo.change_log SET [user]=N'QA other audit user' {auditTarget}",
+                $"DELETE dbo.change_log {auditTarget}"
+            })
+            {
+                Execute($"""
+                    CREATE TRIGGER dbo.qa_f61_section_delete_terminal_audit ON dbo.meta AFTER UPDATE AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        IF EXISTS(SELECT 1 FROM inserted WHERE [key]=N'rev') {drift};
+                    END
+                    """);
+                try
+                {
+                    var rejected = false;
+                    try { SqlServerDatabase.DeleteSection(cs, structuralDoc, deletionRoot, closureRevision, closureBaseline); }
+                    catch (DBConcurrencyException ex) when (ex.Message.Contains("точный аудит удаления раздела", StringComparison.Ordinal))
+                    { rejected = true; }
+                    Require(rejected && Rev() == closureRevision &&
+                        Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE id IN({deletionRoot},{deletionChild},{retainedSection})") == 3 &&
+                        Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions WHERE id IN({deletionPosition},{childPosition},{retainedPosition})") == 3 &&
+                        Scalar($"SELECT COUNT_BIG(*) FROM dbo.procurement WHERE position_id={childPosition}") == 1 &&
+                        Scalar($"SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id={structuralDoc}") == closureAuditCount,
+                        "Late drift of the section deletion audit did not roll back its own write.");
+                }
+                finally { Execute("DROP TRIGGER dbo.qa_f61_section_delete_terminal_audit"); }
+            }
             // Subsection deletion must preserve the parent and unrelated root.
             Saved(SqlServerDatabase.DeleteSection(cs, structuralDoc, deletionChild, Rev(), Baseline(structuralDoc)));
             Require(Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE id={deletionChild}") == 0 &&

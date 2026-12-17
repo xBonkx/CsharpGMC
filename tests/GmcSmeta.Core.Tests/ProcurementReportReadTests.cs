@@ -176,10 +176,11 @@ public sealed class ProcurementReportReadTests
         var scoped = source[source.IndexOf("internal static ReportSnapshot ReadOwnedReportOnWorker", StringComparison.Ordinal)..
             source.IndexOf("private static ReportSnapshot ReadReportProjection", StringComparison.Ordinal)];
         Assert.Contains("kind is not (ReportKind.Control or ReportKind.Shop or ReportKind.Supplier) || displayed.IsPartial", scoped);
-        Assert.Contains("includeProcurementIdentity:true,includeRequestEvidence:true", scoped);
+        Assert.Contains("var query = OwnedExportQuery(kind);", scoped);
+        Assert.Contains("includeProcurementIdentity: true, includeRequestEvidence: true", source);
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
-        Assert.Contains("ReadReportProjection(conn, tx, contractId, kind, query, day, ct, \"\")", scoped);
+        Assert.Contains("ReadReportProjection(conn, tx, contractId, kind, query, day, ct, \"\", captureExport: true)", scoped);
         Assert.Contains("RequestBasis = CaptureRequestBasis(conn, tx, contractId, cursor, snapshot, ct)", scoped);
         Assert.Contains("SqlPositionFeedFields.OrderRef | SqlPositionFeedFields.Supplier", scoped);
         Assert.Contains("SqlProcurementFeedProjection.CaptureEligibleOwned", scoped);

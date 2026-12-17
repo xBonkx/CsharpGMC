@@ -1,4 +1,6 @@
+using System.Data;
 using System.Runtime.CompilerServices;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -14,7 +16,7 @@ public sealed class StageClearAuxiliarySourceTests
         Assert.Contains("pr.id AS procurement_id", membership);
         Assert.Contains("LEFT JOIN dbo.procurement pr ON pr.position_id=p.id", membership);
         Assert.Contains("WHERE sy.contract_id=@stage ORDER BY p.id", membership);
-        Assert.Contains("OptionalId(5)", membership);
+        Assert.Contains("var procurement = OptionalId(5);", source);
         Assert.Contains("FROM dbo.movements", membership);
         Assert.Contains("FROM dbo.shipment_lines", membership);
         Assert.Contains("FROM dbo.act_lines", membership);
@@ -22,6 +24,67 @@ public sealed class StageClearAuxiliarySourceTests
         Assert.Contains("p.[order],p.qty", membership);
         Assert.Contains("preserveClearMembership: preserveClearMembership", source);
 
+    }
+
+    [Fact]
+    public void WholeClearChecksNativeSurvivorOperandsBeforeAndAfterTheSameWrite()
+    {
+        var source = File.ReadAllText(Source());
+        var start = source.IndexOf("private static ClearMembership ReadClearMembership", StringComparison.Ordinal);
+        var end = source.IndexOf("private void RequireIntent", start, StringComparison.Ordinal);
+        var membership = source[start..end];
+        Assert.Contains("p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,p.area_manual", membership);
+        Assert.Contains("pr.supplier_id,pr.cost_price,pr.stage,pr.source,pr.order_ref,pr.invoice_ref", membership);
+        Assert.Contains("pr.paid_date,pr.due_date,pr.updated_at,pr.updated_by", membership);
+        Assert.Contains("ReadClearPosition(reader)", membership);
+        Assert.Equal(1, membership.Split("cmd.ExecuteReader(").Length - 1);
+    }
+
+    [Fact]
+    public void ExactSurvivorReaderRejectsSameIdsWithDifferentPositionOrProcurementValues()
+    {
+        using var rows = new DataTable();
+        Type[] types = [
+            typeof(long), typeof(long), typeof(long), typeof(long), typeof(bool), typeof(long), typeof(int), typeof(double),
+            typeof(double), typeof(double), typeof(double), typeof(double), typeof(double), typeof(double),
+            typeof(long), typeof(double), typeof(string), typeof(string), typeof(string), typeof(string),
+            typeof(DateTime), typeof(DateTime), typeof(DateTime), typeof(string)];
+        for (var i = 0; i < types.Length; i++) rows.Columns.Add("col" + i, types[i]);
+        var at = new DateTime(2026, 12, 17);
+        object[] original = [1L, 10L, DBNull.Value, DBNull.Value, true, 100L, 2, 1d,
+            1.5d, DBNull.Value, 3d, 4d, 5d, DBNull.Value, 70L, DBNull.Value,
+            "none", "buy", "", "счёт ", DBNull.Value, at, at.AddTicks(3), "инженер"];
+        SqlStageAllocationCommand.ClearPosition Decode(object[] values)
+        {
+            rows.Clear();
+            rows.Rows.Add(values);
+            using var reader = rows.CreateDataReader();
+            Assert.True(reader.Read());
+            return SqlStageAllocationCommand.ReadClearPosition(reader);
+        }
+        var survivor = Decode(original);
+        var removed = new SqlStageAllocationCommand.ClearPosition(2, 10, null, 3, false);
+        var section = new SqlStageAllocationCommand.ClearSection(10, null, null);
+        var before = new SqlStageAllocationCommand.ClearMembership([survivor, removed], [section]);
+        var after = new SqlStageAllocationCommand.ClearMembership([Decode(original)], [section]);
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(before, after, [2]));
+        Assert.True(SqlStageAllocationCommand.MatchesClearMembership(after, before, [], [2]));
+        (int Ordinal, object Changed)[] drift = [
+            (8, Math.BitIncrement(1.5d)), (9, 0d), (10, 0d), (11, 0d), (12, 0d), (13, 0d),
+            (14, 71L), (15, 0d), (16, "paid"), (17, "own"), (18, "1"), (19, "счёт"),
+            (20, at), (21, at.AddDays(1)), (22, at.AddTicks(4)), (23, "Инженер")];
+        foreach (var (ordinal, changed) in drift)
+        {
+            object[] values = [.. original];
+            values[ordinal] = changed;
+            var peer = Decode(values);
+            Assert.Equal(survivor.Id, peer.Id);
+            Assert.Equal(survivor.ProcurementId, peer.ProcurementId);
+            Assert.False(SqlStageAllocationCommand.MatchesClearMembership(before,
+                after with { Positions = [peer] }, [2]));
+            Assert.False(SqlStageAllocationCommand.MatchesClearMembership(after,
+                before with { Positions = [peer, removed] }, [], [2]));
+        }
     }
 
     [Fact]

@@ -210,7 +210,13 @@ internal static class SqlPurchasePriceWriteSql
         // parameters in a later batch; the original OUTPUT proof stays in place.
         var verifyUnchangedSummary = recordTerminalGroup && terminalGroup?.IsOwnedSummarySupplierWorkCost == true;
         var verifyUnchangedEstimatePrice = recordTerminalGroup && estimatePriceLike;
-        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleClear || materialsSaleGroup || materialPlan is not null || materialFact is not null || directFormulaJournalProof)
+        // A wholly unchanged Materials plan-price group still writes its
+        // journal. Bind every hidden member and native value after that write.
+        var verifyUnchangedMaterialsPurchase = recordTerminalGroup &&
+            field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true;
+        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice
+            || verifyUnchangedMaterialsPurchase || materialsSaleClear || materialsSaleGroup || materialPlan is not null ||
+            materialFact is not null || directFormulaJournalProof)
             ? sql.ToString() : null;
         if (changedCount > 0)
         {
@@ -287,7 +293,7 @@ internal static class SqlPurchasePriceWriteSql
         // Reuse the existing membership decoder after the last write. For
         // journal-owning routes, this query belongs in the post-journal batch.
         var verifyTerminalGroup = terminalGroup is not null && changedCount > 0 ||
-            verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleGroup;
+            verifyUnchangedSummary || verifyUnchangedEstimatePrice || verifyUnchangedMaterialsPurchase || materialsSaleGroup;
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));

@@ -428,4 +428,45 @@ public sealed class ReferenceWriteSafetyTests
         if (vat is double value)
             Assert.Equal(BitConverter.DoubleToInt64Bits(value), BitConverter.DoubleToInt64Bits(nativeVat.Value));
     }
+
+    [Fact]
+    public void ScopedTagFifoKeepsItsOwnOutcomeUntilAnExactCurrentListIsBound()
+    {
+        var all = Source("GmcSmeta.App/WorkspaceReferenceWindows.cs");
+        var ui = all[all.IndexOf("public sealed class TagsWindow", StringComparison.Ordinal)..];
+        var submitStart = ui.IndexOf("private async Task SaveScopedTagAsync", StringComparison.Ordinal);
+        var resolveStart = ui.IndexOf("private async Task ResolveScopedTagAsync", StringComparison.Ordinal);
+        var submit = ui[submitStart..resolveStart];
+        var guard = submit.IndexOf("RequireTagAttemptCurrent(submitted);", StringComparison.Ordinal);
+        var check = submit.IndexOf("RequireTagGeneration(cursor);", StringComparison.Ordinal);
+        var reserve = submit.IndexOf("reservation = _tagOrder.Reserve();", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < check && check < reserve);
+        Assert.Contains("ReferenceEquals(_scopedBasis, displayed)", submit[..reserve]);
+        Assert.Contains("ReferenceEquals(_list.ItemsSource, displayed.Rows)", submit[..reserve]);
+        Assert.Contains("cursor.IsCompletedContinuationOf(displayed.Cursor)", submit[..reserve]);
+        Assert.Contains("_pendingTag = submitted with { Confirmed = result };", submit);
+        Assert.Contains("!cursor.IsCompletedContinuationOf(floor) && !floor.IsCompletedContinuationOf(cursor)", ui);
+        Assert.Contains("_closed || !IsLoaded || !ReferenceEquals(_pendingTag, pending)", ui);
+
+        var resolve = ui[resolveStart..ui.IndexOf("private bool RequireRevision()", resolveStart, StringComparison.Ordinal)];
+        var recovery = resolve.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
+        var rejected = resolve.IndexOf("IsConfirmedNonApplication", recovery, StringComparison.Ordinal);
+        var remember = resolve.IndexOf("_pendingTag = accepted;", rejected, StringComparison.Ordinal);
+        var readback = resolve.IndexOf("CaptureReadbackAsync", remember, StringComparison.Ordinal);
+        var compare = resolve.IndexOf("!fresh.Cursor.IsCompletedContinuationOf(RequireTagReadFloor())", readback, StringComparison.Ordinal);
+        var publish = resolve.IndexOf("PublishTagRows(fresh.Rows", compare, StringComparison.Ordinal);
+        var checkFinal = resolve.IndexOf("RequireReadbackCurrent();", publish, StringComparison.Ordinal);
+        var bound = resolve.IndexOf("ReferenceEquals(_list.ItemsSource, fresh.Rows)", checkFinal, StringComparison.Ordinal);
+        var advance = resolve.IndexOf("_scopedObservedCursor = fresh.Cursor;", bound, StringComparison.Ordinal);
+        var retire = resolve.IndexOf("_pendingTag = null;", advance, StringComparison.Ordinal);
+        Assert.True(recovery > 0 && rejected > recovery && remember > rejected && readback > remember &&
+            compare > readback && publish > compare && checkFinal > publish && bound > checkFinal &&
+            advance > bound && retire > advance);
+        Assert.Contains("!fresh.Cursor.IsCompletedContinuationOf(accepted.Cursor)", resolve);
+        Assert.Contains("RequireTagAttemptCurrent(accepted);", resolve);
+        Assert.Contains("if (pending.Confirmed is null) RequireTagGeneration(pending.Cursor);", resolve);
+        Assert.Contains("readback.SelectedId, RequireReadbackCurrent);", resolve);
+        Assert.Contains("_list.ItemsSource = null;", resolve[publish..advance]);
+        Assert.DoesNotContain("EnqueueScoped", resolve);
+    }
 }

@@ -33,6 +33,11 @@ public partial class EstimateView
         var visit = _materialsFeedVisit;
         var version = _materialsLoadVersion;
         var data = _materialsData;
+        var window = Window.GetWindow(this);
+        SqlWriteFeedCursor? CurrentFloor() => ProcurementRequestPlanner.CompleteReportFloor(
+            ProcurementRequestPlanner.CompleteReportFloor(displayed, _materialsFeedObserved ?? _scopedMaterialsCursor),
+            _scopedFeedCursor ?? _scopedCursor);
+        if (window is not { IsLoaded: true } || CurrentFloor() is not { } floor) return;
         var supplier = ((GridSelectionScope.ContainsCell(grid, grid.CurrentCell)
             ? grid.CurrentCell.Item : null) as MaterialsRow)?.Supplier ?? "";
 
@@ -47,6 +52,8 @@ public partial class EstimateView
             visit == _materialsFeedVisit && version == _materialsLoadVersion &&
             ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(displayed, _scopedMaterialsCursor) &&
             ReferenceEquals(data, _materialsData);
+        bool CanExport() => Current() && ReferenceEquals(window, Window.GetWindow(this)) &&
+            window.IsLoaded && CurrentFloor()?.IsCompletedContinuationOf(floor) == true;
 
         _materialsBusy = true;
         var fileSaved = false;
@@ -54,13 +61,15 @@ public partial class EstimateView
         {
             SetStatus("Готовится заявка поставщику…", false);
             var snapshot = await Task.Run(() => ProcurementRequestPlanner.ReadOwnedReportOnWorker(
-                connection, nonce, contract, ProcurementRequestPlanner.ReportKind.Supplier, displayed,
+                connection, nonce, contract, ProcurementRequestPlanner.ReportKind.Supplier, floor,
                 captureRequestOriginals: true));
-            if (!Current()) return;
+            if (!CanExport() ||
+                !ProcurementRequestPlanner.SupplierWorkbookOwnerCurrent(snapshot, _objectId, CurrentFloor())) return;
             var dialog = new ProcurementRequestDialog(snapshot.Document, snapshot.Rows, snapshot.Children,
                 snapshot.Number, supplier)
             {
-                Owner = Window.GetWindow(this),
+                Owner = window,
+                ScopedPublication = new(connection, nonce, snapshot, CanExport, CurrentFloor),
                 PrepareMarking = (selectedSupplier, onlyNew, marked, number) =>
                 {
                     if (!Current() || estimate.Locked || snapshot.RequestBasis is not { } basis ||
@@ -72,7 +81,7 @@ public partial class EstimateView
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 }
             };
-            if (dialog.ShowDialog() != true || !dialog.FileSaved) return;
+            if (!CanExport() || dialog.ShowDialog() != true || !dialog.FileSaved) return;
             fileSaved = true;
             if (dialog.MarkedIds.Count == 0)
             {

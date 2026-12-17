@@ -246,10 +246,10 @@ public static partial class SqlServerDatabase
         var removedIds = removed.Select(s => s.Id).ToHashSet();
         var remaining = FlattenSectionGroups(sections.Where(s => !removedIds.Contains(s.Id)).ToList());
         RenumberContractSections(conn, tx, contractId, remaining);
-        LogSectionChange(conn, tx, sectionId, contractId, contract.Value.ObjectId, "delete",
-            $"{contract.Value.DocumentName}: {chosen.Name} (включая подразделы: {removed.Count - 1})");
+        var details = $"{contract.Value.DocumentName}: {chosen.Name} (включая подразделы: {removed.Count - 1})";
+        var audit = InsertSectionLifecycleAudit(conn, tx, contractId, contract.Value.ObjectId, sectionId, details, deleting: true);
         var newRev = BumpPositionRevision(conn, tx);
-        VerifySectionDeletion(conn, tx, contractId, contract.Value.ObjectId, remaining);
+        VerifySectionDeletion(conn, tx, contractId, contract.Value.ObjectId, remaining, sectionId, audit, details);
         var receipt = DocumentWriteReceipt(conn, tx, (int)contractId, expectedRevision, rev, newRev, before);
         tx.Commit();
         return receipt;
@@ -260,7 +260,8 @@ public static partial class SqlServerDatabase
     // valid empty-document case. The global physical IDs must be absent,
     // not merely absent from their former parent/contract.
     private static void VerifySectionDeletion(SqlConnection conn, SqlTransaction tx,
-        long contractId, long objectId, IReadOnlyList<SectionEntry> remaining)
+        long contractId, long objectId, IReadOnlyList<SectionEntry> remaining,
+        long sectionId, SectionLifecycleAudit audit, string details)
     {
         using var cmd = new SqlCommand("""
             IF NOT EXISTS (
@@ -289,9 +290,16 @@ public static partial class SqlServerDatabase
             SELECT sy.id,sy.parent_id,sy.[order],sy.name,sy.smr_amount,sy.heading,sy.source_num,sy.stage_sys_src
             FROM dbo.systems sy WITH (HOLDLOCK)
             WHERE sy.contract_id=@contract ORDER BY sy.[order],sy.id;
-            """, conn, tx);
+            """ + "\n" + SectionLifecycleAuditReadSql(deleting: true, lockRows: true), conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = sectionId;
+        cmd.Parameters.Add("@audit", SqlDbType.BigInt).Value = audit.Id;
+        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
+        cmd.Parameters.Add("@audit_user", SqlDbType.NVarChar, 64).Value = audit.User;
+        var timestamp = cmd.Parameters.Add("@audit_ts", SqlDbType.DateTime2);
+        timestamp.Scale = 7;
+        timestamp.Value = audit.Timestamp ?? throw new InvalidDataException("Missing section deletion audit timestamp.");
         using var reader = cmd.ExecuteReader();
         for (var order = 0; order < remaining.Count; order++)
         {
@@ -303,8 +311,11 @@ public static partial class SqlServerDatabase
                 actual.Order != order || actual.Native != expected.Native)
                 throw new DBConcurrencyException("SQL не подтвердил точный результат удаления раздела.");
         }
-        if (reader.Read() || reader.NextResult())
-            throw new DBConcurrencyException("SQL вернул лишние разделы или результаты при подтверждении удаления.");
+        if (reader.Read())
+            throw new DBConcurrencyException("SQL вернул лишние разделы при подтверждении удаления.");
+        RequireSectionAuditId(reader, audit.Id, "SQL не подтвердил точный аудит удаления раздела.");
+        if (reader.NextResult())
+            throw new DBConcurrencyException("SQL вернул лишние результаты при подтверждении удаления.");
     }
 
     private static void LogSectionChange(SqlConnection conn, SqlTransaction tx, long sectionId,

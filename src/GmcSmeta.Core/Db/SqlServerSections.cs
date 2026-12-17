@@ -193,33 +193,73 @@ public static partial class SqlServerDatabase
     internal sealed record SectionInsertionEvidence(long Id, IReadOnlyList<SectionOrderRow> OrderedRows);
 
     internal static long InsertSectionAudit(SqlConnection conn, SqlTransaction tx,
-        long contractId, long objectId, long id, string details)
-    {
-        long auditId;
-        using (var log = new SqlCommand("""
-            DECLARE @audit table (id bigint NOT NULL);
-            INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id)
-            OUTPUT INSERTED.id INTO @audit
-            VALUES (@time,@user,N'system',@id,N'create',@details,@contract,@object);
-            SELECT id FROM @audit;
-            """, conn, tx))
-        {
-            log.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
-            log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-            log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
-            log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-            using var auditReader = log.ExecuteReader();
-            if (auditReader.FieldCount != 1 || auditReader.GetName(0) != "id" ||
-                auditReader.GetFieldType(0) != typeof(long) || !auditReader.Read() || auditReader.IsDBNull(0))
-                throw new DBConcurrencyException("Не подтверждён ID аудита создания раздела.");
-            auditId = SqlInteger.ReadInt64(auditReader, 0);
-            if (auditId <= 0 || auditReader.Read() || auditReader.NextResult())
-                throw new DBConcurrencyException("Неоднозначный ID аудита создания раздела.");
-        }
+        long contractId, long objectId, long id, string details) =>
+        InsertSectionLifecycleAudit(conn, tx, contractId, objectId, id, details, deleting: false).Id;
 
-        return auditId;
+    private sealed record SectionLifecycleAudit(long Id, DateTime? Timestamp, string User);
+
+    private static SectionLifecycleAudit InsertSectionLifecycleAudit(SqlConnection conn, SqlTransaction tx,
+        long contractId, long objectId, long id, string details, bool deleting)
+    {
+        var user = Environment.UserName;
+        var mode = deleting
+            ? (Columns: "id bigint NOT NULL,ts datetime2 NOT NULL", Output: "OUTPUT INSERTED.id,INSERTED.ts INTO @audit",
+                Action: "N'delete'", Readback: "id,ts", Failure: "удаления")
+            : (Columns: "id bigint NOT NULL", Output: "OUTPUT INSERTED.id INTO @audit",
+                Action: "N'create'", Readback: "id", Failure: "создания");
+        using var log = new SqlCommand($"""
+            DECLARE @audit table ({mode.Columns});
+            INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id)
+            {mode.Output}
+            VALUES (@time,@user,N'system',@id,{mode.Action},@details,@contract,@object);
+            SELECT {mode.Readback} FROM @audit;
+            """, conn, tx);
+        log.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
+        log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = user;
+        log.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
+        log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        log.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        using var auditReader = log.ExecuteReader();
+        if (auditReader.FieldCount != (deleting ? 2 : 1) || auditReader.GetName(0) != "id" ||
+            auditReader.GetFieldType(0) != typeof(long) || !auditReader.Read() || auditReader.IsDBNull(0) ||
+            (deleting && (auditReader.GetName(1) != "ts" || auditReader.GetFieldType(1) != typeof(DateTime) || auditReader.IsDBNull(1))))
+            throw new DBConcurrencyException($"Не подтверждён ID аудита {mode.Failure} раздела.");
+        var auditId = SqlInteger.ReadInt64(auditReader, 0);
+        // OUTPUT is pre-trigger evidence: terminal SELECT still checks the exact row.
+        DateTime? timestamp = deleting ? auditReader.GetDateTime(1) : null;
+        if (auditId <= 0 || auditReader.Read() || auditReader.NextResult())
+            throw new DBConcurrencyException($"Неоднозначный ID аудита {mode.Failure} раздела.");
+        return new(auditId, timestamp, user);
+    }
+
+    private static string SectionLifecycleAuditReadSql(bool deleting, bool lockRows)
+    {
+        var action = deleting ? "N'delete'" : "N'create'";
+        var lockHint = lockRows ? "WITH (HOLDLOCK)" : "";
+        return $"""
+            SELECT log.id FROM dbo.change_log log {lockHint}
+            WHERE log.id=@audit AND log.entity_id=@id
+              AND log.contract_id=@contract AND log.object_id=@object
+              AND DATALENGTH(log.entity)=DATALENGTH(N'system')
+              AND CONVERT(varbinary(max),log.entity)=CONVERT(varbinary(max),N'system')
+              AND DATALENGTH(log.action)=DATALENGTH({action})
+              AND CONVERT(varbinary(max),log.action)=CONVERT(varbinary(max),{action})
+              AND DATALENGTH(log.details)=DATALENGTH(@details)
+              AND CONVERT(varbinary(max),log.details)=CONVERT(varbinary(max),@details)
+            """ + (deleting ? """
+              AND log.ts=@audit_ts
+              AND DATALENGTH(log.[user])=DATALENGTH(@audit_user)
+              AND CONVERT(varbinary(max),log.[user])=CONVERT(varbinary(max),@audit_user)
+            """ : "") + ";";
+    }
+
+    private static void RequireSectionAuditId(SqlDataReader reader, long auditId, string error)
+    {
+        if (!reader.NextResult() || reader.FieldCount != 1 || reader.GetName(0) != "id" ||
+            !reader.Read() || reader.IsDBNull(0) || SqlInteger.ReadInt64(reader, 0) != auditId ||
+            reader.Read())
+            throw new DBConcurrencyException(error);
     }
 
     internal static SectionEntry ReadNativeSectionEntry(SqlDataReader reader)
@@ -260,16 +300,8 @@ public static partial class SqlServerDatabase
               AND NOT EXISTS (SELECT 1 FROM dbo.systems linked {lockHint} WHERE linked.parent_id=@id)
               AND NOT EXISTS (SELECT 1 FROM dbo.systems linked {lockHint} WHERE linked.stage_sys_src=@id)
             ORDER BY sy.[order],sy.id;
-            SELECT log.id FROM dbo.change_log log {lockHint}
-            WHERE log.id=@audit AND log.entity_id=@id
-              AND log.contract_id=@contract AND log.object_id=@object
-              AND DATALENGTH(log.entity)=DATALENGTH(N'system')
-              AND CONVERT(varbinary(max),log.entity)=CONVERT(varbinary(max),N'system')
-              AND DATALENGTH(log.action)=DATALENGTH(N'create')
-              AND CONVERT(varbinary(max),log.action)=CONVERT(varbinary(max),N'create')
-              AND DATALENGTH(log.details)=DATALENGTH(@details)
-              AND CONVERT(varbinary(max),log.details)=CONVERT(varbinary(max),@details);
-            """ + (titleBasis is null ? "" : $"""
+            """ + "\n" + SectionLifecycleAuditReadSql(deleting: false, lockRows: lockHint.Length != 0) +
+            (titleBasis is null ? "" : $"""
             SELECT c.kind,c.number,c.[date],c.name FROM dbo.contracts c {lockHint}
             WHERE c.id=@contract AND c.object_id=@object;
             """), conn, tx);
@@ -295,10 +327,7 @@ public static partial class SqlServerDatabase
         }
         if (reader.Read())
             throw new DBConcurrencyException("SQL вернул лишние разделы при подтверждении создания.");
-        if (!reader.NextResult() || reader.FieldCount != 1 || reader.GetName(0) != "id" ||
-            !reader.Read() || reader.IsDBNull(0) || SqlInteger.ReadInt64(reader, 0) != auditId ||
-            reader.Read())
-            throw new DBConcurrencyException("SQL не подтвердил точный аудит создания раздела.");
+        RequireSectionAuditId(reader, auditId, "SQL не подтвердил точный аудит создания раздела.");
         if (titleBasis is not null && (!reader.NextResult() || !reader.Read() ||
             SectionAuditTitleBasis.Read(reader) != titleBasis || reader.Read()))
             throw new DBConcurrencyException("SQL не подтвердил нативные реквизиты заголовка создания системы.");

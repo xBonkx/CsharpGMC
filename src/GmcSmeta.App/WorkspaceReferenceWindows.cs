@@ -398,7 +398,8 @@ public sealed class TagsWindow : Window
     private SqlTagUpdateCommand.Snapshot? _scopedBasis;
     private readonly Guid _tagSession = Guid.NewGuid();
     private readonly OrderedWriteGate _tagOrder = new();
-    private sealed record PendingTag(SqlTagUpdateCommand Command, SqlWriteExecutionResult? Confirmed = null);
+    private sealed record PendingTag(SqlTagUpdateCommand Command, SqlWriteFeedCursor Cursor,
+        SqlWriteExecutionResult? Confirmed = null);
     private PendingTag? _pendingTag;
     private readonly Button _saveButton;
     private readonly Button _refreshButton;
@@ -541,7 +542,7 @@ public sealed class TagsWindow : Window
         if (_pendingTag is { } pending)
         {
             try { await ResolveScopedTagAsync(pending); }
-            catch (Exception ex) { WorkspaceWindowUi.Error(this, ex, "Сверка записи тега"); }
+            catch (Exception ex) { if (!_closed) WorkspaceWindowUi.Error(this, ex, "Сверка записи тега"); }
             finally { UpdateScopedControls(); }
             return;
         }
@@ -620,17 +621,25 @@ public sealed class TagsWindow : Window
         finally { UpdateScopedControls(); }
     }
 
-    private void PublishTagRows(IReadOnlyList<SqlServerWorkspaceNavigation.TagEntry> rows, string revision, long? selectId)
+    private void PublishTagRows(IReadOnlyList<SqlServerWorkspaceNavigation.TagEntry> rows, string revision, long? selectId,
+        Action? requireCurrent = null)
     {
+        requireCurrent?.Invoke();
         _loading = true;
-        _dirty = false;
-        _tags = rows; _revision = revision;
-        _list.ItemsSource = _tags;
-        _list.SelectedItem = _tags.FirstOrDefault(t => t.Id == (selectId ?? _editingId)) ??
-            _tags.FirstOrDefault();
-        _loading = false;
+        try
+        {
+            _dirty = false;
+            _tags = rows; _revision = revision;
+            _list.ItemsSource = _tags;
+            requireCurrent?.Invoke();
+            _list.SelectedItem = _tags.FirstOrDefault(t => t.Id == (selectId ?? _editingId)) ??
+                _tags.FirstOrDefault();
+            requireCurrent?.Invoke();
+        }
+        finally { _loading = false; }
         if (_list.SelectedItem is SqlServerWorkspaceNavigation.TagEntry selected) Show(selected);
         else ResetTagDraft();
+        requireCurrent?.Invoke();
         UpdateScopedControls();
     }
 
@@ -706,7 +715,7 @@ public sealed class TagsWindow : Window
                     ? SqlTagUpdateCommand.CreateNew(nonce,basis.Cursor,entry,Guid.NewGuid(),_tagSession)
                     : SqlTagUpdateCommand.Create(nonce, basis.Cursor,
                         old ?? throw new InvalidOperationException("Нет исходного тега S-01."), entry, Guid.NewGuid(), _tagSession);
-                await SaveScopedTagAsync(command, basis.Cursor);
+                await SaveScopedTagAsync(command, basis.Cursor, basis);
                 return;
             }
             if (!LegacyAdmissionCurrent) return;
@@ -721,24 +730,47 @@ public sealed class TagsWindow : Window
         {
             _revision = "";
             if (_pendingTag is null) _scopedBasis = null;
-            WorkspaceWindowUi.Error(this, new InvalidOperationException(ex.Message +
+            if (!_closed) WorkspaceWindowUi.Error(this, new InvalidOperationException(ex.Message +
                 (_pendingTag is not null ? "\nИспользуйте «Сверить запись…»; введённые данные сохранены на экране." :
                 "\nЗапись не подтверждена. Перед повтором обновите список и проверьте данные."), ex), "Сохранение тега");
         }
         finally { UpdateScopedControls(); }
     }
 
-    private async Task SaveScopedTagAsync(SqlTagUpdateCommand command, SqlWriteFeedCursor cursor)
+    private void RequireTagAttemptCurrent(PendingTag pending)
     {
+        if (_closed || !IsLoaded || !ReferenceEquals(_pendingTag, pending))
+            throw new SqlWriteDependencyException("Изменился владелец операции тега.");
+    }
+
+    private void RequireTagGeneration(SqlWriteFeedCursor cursor)
+    {
+        var floor = RequireTagReadFloor();
+        // Another tag or document can advance the watermark. The writer's
+        // existing native CAS protects its own fields; do not make that global.
+        if (!cursor.IsCompletedContinuationOf(floor) && !floor.IsCompletedContinuationOf(cursor))
+            throw new SqlWriteDependencyException("Изменилось поколение операции тега.");
+    }
+
+    private async Task SaveScopedTagAsync(SqlTagUpdateCommand command, SqlWriteFeedCursor cursor,
+        SqlTagUpdateCommand.Snapshot displayed)
+    {
+        if (!cursor.IsCompletedContinuationOf(displayed.Cursor))
+            throw new SqlWriteDependencyException("Снимок выбора тега устарел.");
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_tagSession, cursor.ProtocolEpoch,
             c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,c))));
-        _pendingTag = new(command);
+        var submitted = new PendingTag(command, cursor);
+        _pendingTag = submitted;
         ContractCellSaveQueue.Receipt ack;
         OrderedWriteGate.Ticket? reservation = null;
         try
         {
             UpdateScopedControls();
+            RequireTagAttemptCurrent(submitted);
+            if (!ReferenceEquals(_scopedBasis, displayed) || !ReferenceEquals(_list.ItemsSource, displayed.Rows))
+                throw new SqlWriteDependencyException("Изменился показанный список тегов.");
+            RequireTagGeneration(cursor);
             reservation = _tagOrder.Reserve();
             ack = await queue.EnqueueScoped(prepared, reservation);
         }
@@ -749,6 +781,7 @@ public sealed class TagsWindow : Window
             throw;
         }
         finally { await queue.SealScopedAndDrainAsync(); }
+        if (!ReferenceEquals(_pendingTag, submitted)) return;
         var result = ack.ScopedResult;
         var unknown = ack.RequiresScopedReconciliation(_tagSession, command.Intent);
         if (!unknown && !ack.Saved)
@@ -757,15 +790,18 @@ public sealed class TagsWindow : Window
             throw new InvalidOperationException(ack.Error ?? (result is null ? "Запись не отправлена." : "Запись отклонена."));
         }
         if (!unknown && result is not null && SqlWriteReceipt.IsConfirmed(_tagSession, command.Intent, result))
-            _pendingTag = new(command,result);
+            _pendingTag = submitted with { Confirmed = result };
         await ResolveScopedTagAsync(_pendingTag!);
     }
 
     private async Task ResolveScopedTagAsync(PendingTag pending)
     {
+        RequireTagAttemptCurrent(pending);
         var nonce = _scopedNonce ?? throw new InvalidOperationException("Нет допуска S-01.");
+        if (pending.Confirmed is null) RequireTagGeneration(pending.Cursor);
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
+        if (!ReferenceEquals(_pendingTag, pending)) return;
         if (SqlWriteReceipt.IsConfirmedNonApplication(_tagSession, pending.Command.Intent, result, journalOnly: true))
         {
             _pendingTag = null;
@@ -775,15 +811,39 @@ public sealed class TagsWindow : Window
         SqlWriteReceipt.RequireConfirmed(_tagSession,pending.Command.Intent,result);
         // Keep the confirmed receipt until readback succeeds. Refresh retries
         // only the read, never submits the command again.
-        _pendingTag = pending with { Confirmed = result };
-        var fresh = await pending.Command.CaptureReadbackAsync(_connectionString,result);
-        var readback = pending.Command.AssessReadback(fresh, result);
-        // Keep the confirmed intent until the current list is actually
-        // published. A read or UI failure must retry only this readback.
+        var accepted = pending with { Confirmed = result };
+        _pendingTag = accepted;
         _scopedBasis = null;
+        RequireTagAttemptCurrent(accepted);
+        RequireTagGeneration(accepted.Cursor);
+        var fresh = await pending.Command.CaptureReadbackAsync(_connectionString,result);
+        void RequireReadbackCurrent()
+        {
+            RequireTagAttemptCurrent(accepted);
+            if (!fresh.Cursor.IsCompletedContinuationOf(accepted.Cursor) ||
+                !fresh.Cursor.IsCompletedContinuationOf(RequireTagReadFloor()))
+                throw new SqlWriteDependencyException("Запись подтверждена SQL; список устарел. Повторите только сверку.");
+        }
+        RequireReadbackCurrent();
+        var readback = pending.Command.AssessReadback(fresh, result);
         _editingId = readback.SelectedId ?? 0;
-        try { PublishTagRows(fresh.Rows, "", readback.SelectedId); }
-        catch { _loading = false; throw; }
+        try
+        {
+            PublishTagRows(fresh.Rows, "", readback.SelectedId, RequireReadbackCurrent);
+            RequireReadbackCurrent();
+            if (!ReferenceEquals(_list.ItemsSource, fresh.Rows))
+                throw new SqlWriteDependencyException("Не подтверждён показанный список тегов.");
+        }
+        catch
+        {
+            if (!_closed && ReferenceEquals(_pendingTag, accepted) && ReferenceEquals(_tags, fresh.Rows))
+            {
+                _loading = true;
+                try { _tags = []; _list.ItemsSource = null; }
+                finally { _loading = false; }
+            }
+            throw;
+        }
         _scopedBasis = fresh;
         _scopedObservedCursor = fresh.Cursor;
         _pendingTag = null;
@@ -833,14 +893,14 @@ public sealed class TagsWindow : Window
                     $"Удалить тег «{item.Name}»? У {confirmed.Objects.Count} объектов будет снято наследование тега.",
                     "Удаление тега", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)!=MessageBoxResult.Yes) return;
                 var command=SqlTagUpdateCommand.CreateDelete(nonce,confirmed,Guid.NewGuid(),_tagSession);
-                await SaveScopedTagAsync(command,confirmed.Cursor);
+                await SaveScopedTagAsync(command, confirmed.Cursor, basis);
                 return;
             }
         }
         catch(Exception ex)
         {
             if(_pendingTag is null) _scopedBasis=null;
-            WorkspaceWindowUi.Error(this,ex,"Удаление тега");
+            if (!_closed) WorkspaceWindowUi.Error(this,ex,"Удаление тега");
             return;
         }
         finally { UpdateScopedControls(); }

@@ -794,7 +794,7 @@ public partial class EstimateView
             // synchronous callbacks. Refuse stale owners before taking a FIFO
             // ticket; after admission only the receipt/journal decides the outcome.
             if (ownerBeforeAdmission?.Invoke() == false)
-                return new(null, false, "Перенос не отправлен: смета или выделение изменились.", OwnerRefused: true);
+                return new(null, false, "Команда не отправлена: смета или выделение изменились.", OwnerRefused: true);
             if (!ScopedQueueIntentCurrent(prepared, connectionString, nonce, epoch))
                 return new(null, false, "Правка не отправлена: контекст очереди S-01 изменился.");
             // Keep the local reference: tab unload may drop the field while

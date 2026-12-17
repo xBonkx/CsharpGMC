@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
+using ClosedXML.Excel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
@@ -41,6 +44,12 @@ public sealed class ProcurementRequestDialog : Window
     private readonly TextBlock _count;
     private readonly Button _make;
     private readonly ObservableCollection<PreviewLine> _display = new();
+    private CancellationTokenSource? _ownedSave;
+    private int _previewVersion;
+
+    internal sealed record OwnedPublication(string Connection, string Nonce,
+        ProcurementRequestPlanner.ReportSnapshot Report, Func<bool> OwnerCurrent, Func<SqlWriteFeedCursor?> ReadFloor);
+    internal OwnedPublication? ScopedPublication { get; init; }
 
     public bool FileSaved { get; private set; }
     public IReadOnlyList<long> MarkedIds { get; private set; } = Array.Empty<long>();
@@ -236,6 +245,7 @@ public sealed class ProcurementRequestDialog : Window
         if (_display is null || _onlyNew is null || _merge is null ||
             _count is null || _make is null)
             return;
+        ++_previewVersion;
         _display.Clear();
         var supplier = Supplier;
         if (supplier.Length > 0)
@@ -254,8 +264,15 @@ public sealed class ProcurementRequestDialog : Window
         _make.IsEnabled = _display.Count != 0;
     }
 
-    private void Make(object sender, RoutedEventArgs args)
+    protected override void OnClosed(EventArgs e)
     {
+        _ownedSave?.Cancel();
+        base.OnClosed(e);
+    }
+
+    private async void Make(object sender, RoutedEventArgs args)
+    {
+        if (_ownedSave is not null) return;
         if (!GridEditInteraction.TryCommitEditor(_grid))
         {
             MessageBox.Show(this, "Исправьте ошибки в таблице.", "Заявка");
@@ -277,7 +294,8 @@ public sealed class ProcurementRequestDialog : Window
                 "чтобы не отметить заказанной полную позицию по ошибке.", "Частичная заявка");
             return;
         }
-        var number = string.IsNullOrWhiteSpace(_number.Text) ? "б/н" : _number.Text.Trim();
+        string CurrentNumber() => string.IsNullOrWhiteSpace(_number.Text) ? "б/н" : _number.Text.Trim();
+        var number = CurrentNumber();
         var rows = _display.Select(x =>
         {
             var line = new ProcurementRequestPlanner.RequestRow
@@ -293,7 +311,8 @@ public sealed class ProcurementRequestDialog : Window
         var due = _due.Text.Trim();
         var note = _note.Text.Trim();
         var withPrices = _withPrices.IsChecked == true;
-        var marked = _mark.IsChecked == true
+        var mark = _mark.IsChecked == true;
+        var marked = mark
             ? rows.SelectMany(r => r.PositionIds).Distinct().ToArray()
             : Array.Empty<long>();
         SqlWritePreparedCommand? prepared = null;
@@ -308,10 +327,82 @@ public sealed class ProcurementRequestDialog : Window
             }
         }
         var filename = $"Заявка №{number} {supplier} {_document.ObjectName} {day:dd.MM.yyyy}.xlsx";
-        var success = XlsxExport.SaveCreatedWorkbook(this, filename,
-            () => ProcurementRequestExcel.Create(_document, supplier, number, day,
-                due, note, Environment.UserName, rows, withPrices));
+        var author = Environment.UserName;
+        XLWorkbook Render() => ProcurementRequestExcel.Create(_document, supplier, number, day,
+            due, note, author, rows, withPrices);
+        if (ScopedPublication is { } owned)
+        {
+            var options = new ProcurementRequestPlanner.SupplierWorkbookOptions(supplier, OnlyNew,
+                _merge.IsChecked == true, withPrices, number == owned.Report.Number);
+            var preview = _previewVersion;
+            bool SameCopy() => preview == _previewVersion && Supplier == options.Supplier && OnlyNew == options.OnlyNew &&
+                (_merge.IsChecked == true) == options.Merge && (_withPrices.IsChecked == true) == withPrices &&
+                (_mark.IsChecked == true) == mark && CurrentNumber() == number && _due.Text.Trim() == due &&
+                _note.Text.Trim() == note && DateTime.Today == day;
+            await SaveOwnedWorkbookAsync(owned, options, filename, Render, SameCopy, marked, prepared);
+            return;
+        }
+        var success = XlsxExport.SaveCreatedWorkbook(this, filename, Render);
         if (!success) return;
+        CompleteSave(marked, prepared);
+    }
+
+    private async Task SaveOwnedWorkbookAsync(OwnedPublication owned, ProcurementRequestPlanner.SupplierWorkbookOptions options,
+        string filename, Func<XLWorkbook> render, Func<bool> sameCopy, IReadOnlyList<long> marked,
+        SqlWritePreparedCommand? prepared)
+    {
+        using var cancellation = new CancellationTokenSource();
+        _ownedSave = cancellation;
+        var token = cancellation.Token;
+        var owner = Owner;
+        Control[] inputs = [_supplier, _number, _due, _note, _onlyNew, _merge, _withPrices, _mark, _grid, _make];
+        var enabled = inputs.Select(control => control.IsEnabled).ToArray();
+        bool IsCurrent() => !token.IsCancellationRequested && ReferenceEquals(cancellation, _ownedSave) &&
+            IsLoaded && IsVisible && ReferenceEquals(owner, Owner) && owned.OwnerCurrent() && sameCopy();
+        try
+        {
+            foreach (var input in inputs) input.IsEnabled = false;
+            if (!IsCurrent()) return;
+            var path = ContractDocumentSave.Destination(this, "Сохранить в Excel", "Excel (*.xlsx)|*.xlsx",
+                ".xlsx", XlsxExport.SanitizeFileName(filename));
+            if (path is null || !IsCurrent()) return;
+            using var staged = await Task.Run(() => ExportFilePublication.Stage(path, stream =>
+            {
+                token.ThrowIfCancellationRequested();
+                using var workbook = render();
+                if (workbook.Worksheets.Count == 0) throw new InvalidOperationException("В книге нет листов.");
+                workbook.SaveAs(stream);
+            }), token);
+            if (!IsCurrent()) return;
+            var verified = await ProcurementRequestPlanner.VerifyOwnedSupplierWorkbookAsync(
+                owned.Connection, owned.Nonce, owned.Report, options, token);
+            if (!IsCurrent() || !verified.IsCompletedContinuationOf(owned.ReadFloor())) return;
+            // No Dispatcher yield between file replacement and handing the
+            // already prepared optional mark back to its original owner.
+            staged.Publish();
+            CompleteSave(marked, prepared);
+            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+            catch { /* Excel viewer is optional. */ }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (IsLoaded && IsVisible && !token.IsCancellationRequested)
+                MessageBox.Show(this, ex.Message, "Экспорт", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _ownedSave = null;
+            if (IsLoaded && IsVisible)
+            {
+                for (var i = 0; i < inputs.Length; i++) inputs[i].IsEnabled = enabled[i];
+                _make.IsEnabled = _display.Count != 0;
+            }
+        }
+    }
+
+    private void CompleteSave(IReadOnlyList<long> marked, SqlWritePreparedCommand? prepared)
+    {
         FileSaved = true;
         MarkedIds = marked;
         PreparedMarking = prepared;

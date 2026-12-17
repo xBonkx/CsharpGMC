@@ -188,13 +188,13 @@ internal static class SqlSchema32NumericChecks
         var logicalCommand=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,logical,Guid.NewGuid(),session,"2*3",requireInEstimate:true,
             formulaCreationFromEstimateEditor:true);
         Check(logicalCommand.RequiresOwnedFormulaCreationJournalProof,"New direct estimate formula skipped journal proof.");
-        void RejectFormulaJournal(SqlPurchasePriceKeyCommand edit, string setClause)
+        void RejectFormulaJournal(SqlPurchasePriceKeyCommand edit, string setClause, long? exactPosition = null)
         {
             RejectPostTrigger(edit.Intent,edit,FormattableString.Invariant($"""
                 CREATE TRIGGER dbo.s1_fixture_direct_formula_journal_fault ON dbo.gmc_write_operations AFTER INSERT AS
                 BEGIN
                     SET NOCOUNT ON;
-                    UPDATE dbo.positions SET {setClause} WHERE id={logicalId}
+                    UPDATE dbo.positions SET {setClause} WHERE id={exactPosition ?? logicalId}
                         AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{edit.Intent.OperationId:D}');
                 END;
                 """),ex=>ex is InvalidDataException && ex.Message=="Physical numeric evidence mismatch.", formulaJournalFault:true);
@@ -286,6 +286,25 @@ internal static class SqlSchema32NumericChecks
         Check(Equals(childParentAfter,componentTarget.Quantity) &&
             EstimateComponentQty().Value.Equals(originalChildQty.Value),"Child Qty changed its parent or left fixture drift.");
         Pass("s1_schema32_team_estimate_child_qty_undo_redo_noop_and_stale_refusal");
+
+        SqlScopedNumericCell MaterialsComponentQuantity() =>
+            SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+                SqlScopedNumericCell.From(SqlPlainPositionRead.ReadSchema32ComponentValues(conn,tx,
+                    [(componentTarget.Contract,componentTarget.Position)],ct,new SqlFeedProjectionBudget(),includeQuantity:true)
+                    .Single().Numbers.Single(o=>o.Field==SqlPositionNumericField.Quantity)),
+                default).GetAwaiter().GetResult();
+        var materialChildBefore=MaterialsComponentQuantity();
+        var materialChild=SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,materialChildBefore,
+            Guid.NewGuid(),session,"3*11",requireInEstimate:true); // Same entry as Materials; no Estimate flag.
+        RejectFormulaJournal(materialChild,"qty=999",componentTarget.Position);
+        var materialChildRolledBack=MaterialsComponentQuantity();
+        Check(materialChildRolledBack.Value.Equals(materialChildBefore.Value) &&
+            materialChildRolledBack.FormulaEvidence.Equals(materialChildBefore.FormulaEvidence),
+            "Materials component quantity journal fault retained edited values.");
+        var materialChildAck=Applied(materialChild);
+        Check(!materialChildAck.AlreadyRecorded,"Materials component fault left a durable receipt.");
+        Applied(materialChild.CreateInverse(session,materialChildAck,Guid.NewGuid()));
+        Pass("s1_schema32_material_component_qty_terminal_journal_fault_and_inverse");
         var next=redoLogical.AdvanceOwnedLogical(session,redoLogicalAck);
         Check(Equals(next.Value.Value,6d) && next.InputText=="2*3","Logical ACK did not preserve formula.");
         Applied(Make(Read(logicalId,SqlPositionNumericField.SalePrice),"7*8",peer));
@@ -559,7 +578,7 @@ internal static class SqlSchema32NumericChecks
             Value(kpIds[1],SqlPositionNumericField.PurchasePrice,86d,"40+46");
             Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
         }
-        void RejectPriceLikeJournalMembership(SqlPurchasePriceKeyCommand edit)
+        void RejectPriceLikeJournalMembership(SqlPurchasePriceKeyCommand edit, bool requireProvisionalJournal = false)
         {
             // Join a fourth pre-existing ordinary root without changing any
             // target row. Only the complete post-journal membership can see it.
@@ -572,7 +591,8 @@ internal static class SqlSchema32NumericChecks
                     WHERE p.id={id} AND s.id={kpIds[0]}
                         AND EXISTS(SELECT 1 FROM inserted WHERE operation_id='{edit.Intent.OperationId:D}');
                 END;
-                """), ex=>ex is SqlWriteDependencyException && ex.Message=="Displayed cost group membership changed.");
+                """), ex=>ex is SqlWriteDependencyException && ex.Message=="Displayed cost group membership changed.",
+                formulaJournalFault:requireProvisionalJournal);
         }
         RejectPriceLikeJournalMembership(priceLike);
         Value(kpIds[2],SqlPositionNumericField.PurchasePrice,11d,"10+1");
@@ -607,6 +627,18 @@ internal static class SqlSchema32NumericChecks
         var materialCommand=MakeMaterial("73");
         var materialAck=Applied(materialCommand);
         foreach(var position in logicalGroupRows) Value(position,SqlPositionNumericField.PurchasePrice,73d);
+        var materialNoopOriginals=logicalGroupRows.Select(position=>SqlScopedNumericCell.From(
+            Read(position,SqlPositionNumericField.PurchasePrice))).ToArray();
+        var materialNoop=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,materialNoopOriginals,
+            Guid.NewGuid(),session,logicalGroupRows.ToDictionary(position=>position,_=>"73"),Guid.NewGuid(),
+            SqlCostGroupOriginal.FromOwnedMaterials(materialNoopOriginals,tag+" Ё","шт"),requireInEstimate:true);
+        Check(materialNoop.Intent.Changes.All(c=>c.Expected.Equals(c.Desired)),
+            "Materials group fault probe requires a wholly unchanged purchase price and formula map.");
+        RejectPriceLikeJournalMembership(materialNoop,requireProvisionalJournal:true);
+        var materialNoopAck=Applied(materialNoop);
+        Check(!materialNoopAck.AlreadyRecorded && materialNoopAck.Receipt!.Changes.All(c=>c.Before.Equals(c.After)),
+            "Faulted no-op Materials group left a durable receipt or changed a member.");
+        Pass("s1_schema32_material_noop_purchase_hidden_members_terminal_journal_fault");
         Applied(materialCommand.CreateInverse(session,materialAck,Guid.NewGuid()));
         var materialStale=MakeMaterial("81");
         SetIdentity(kpIds[2],tag+" Ё","шт");

@@ -73,8 +73,11 @@ internal static class SqlProcurementFieldSql
             ? mutation.Replace("@requested", SqlProcurementFieldBatch.TableName, StringComparison.Ordinal) +
                 " DROP TABLE " + SqlProcurementFieldBatch.TableName + ";"
             : mutation;
-        using var reader = cmd.ExecuteReader();
-        var witness = new SqlNativeValueWitness(bufferedSqlText: true);
+        // The owned schema proves note is NVARCHAR(MAX). The receipt reads
+        // the ID, preimage and post-audit text in ascending column order.
+        var streamNote = originals[0].Identity.Schema32Fixture && field == SqlProcurementField.Note;
+        using var reader = cmd.ExecuteReader(streamNote ? CommandBehavior.SequentialAccess : CommandBehavior.Default);
+        var witness = new SqlNativeValueWitness(bufferedSqlText: !streamNote, sequentialSqlText: streamNote);
         return new SqlWriteReceipt(intent, Actual());
 
         IEnumerable<SqlWriteAppliedChange> Actual()
