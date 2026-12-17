@@ -1,5 +1,5 @@
 using System.Data;
-using System.Globalization;
+using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -11,18 +11,32 @@ public static partial class SqlServerWorkspace
         internal long? BaseContractId { get; init; }
         internal int? Order { get; init; }
         internal long? LegalId { get; init; }
+        internal TransferNativeHeader? NativeHeader { get; init; }
     }
+
+    internal sealed record TransferNativeHeader(SqlWriteValue Number, SqlWriteValue Date, SqlWriteValue Company,
+        SqlWriteValue Vat, SqlWriteValue Form, SqlWriteValue Locked, SqlWriteValue LockedBy, SqlWriteValue LockedAt);
+
+    internal static TransferNativeHeader ReadTransferNativeHeader(DbDataReader row, int start)
+    {
+        SqlWriteValue At(int offset) => SqlWriteValue.From(row.IsDBNull(start + offset) ? null : row.GetValue(start + offset));
+        return new(At(0), At(1), At(2), At(3), At(4), At(5), At(6), At(7));
+    }
+
     public sealed record ContractTransferSnapshot(long SourceId,string SourceName,string Revision,IReadOnlyList<long> DocumentIds)
     {
         public string LegalCaption { get; init; } = "";
     }
 
     private static List<TransferDocument> ReadTransferGroup(SqlConnection conn,SqlTransaction tx,long contractId,
-        bool readLegal = false, bool validate = true)
+        bool readLegal = false, bool validate = true, bool captureNativeHeader = false)
     {
+        // Only the writer and its terminal read need these unmodified scalars.
+        // Leave the preview and pre-legal projection independent of agreement columns.
+        var header = captureNativeHeader ? ",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at" : "";
         using var cmd=new SqlCommand(
             "SELECT id,object_id,kind,stage_of,base_contract_id,[order]" +
-            (readLegal ? ",agreement_id" : "") + " FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) "+
+            (readLegal ? ",agreement_id" : "") + header + " FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) "+
             "WHERE id=@id OR base_contract_id=@id ORDER BY CASE WHEN id=@id THEN 0 ELSE 1 END,[order],id",conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
         using var r=cmd.ExecuteReader();
@@ -32,7 +46,8 @@ public static partial class SqlServerWorkspace
         {
             BaseContractId = r.IsDBNull(4) ? null : SqlInteger.ReadInt64(r, 4),
             Order = r.IsDBNull(5) ? null : SqlInteger.ReadInt32(r, 5),
-            LegalId = !readLegal || r.IsDBNull(6) ? null : SqlInteger.ReadInt64(r, 6)
+            LegalId = !readLegal || r.IsDBNull(6) ? null : SqlInteger.ReadInt64(r, 6),
+            NativeHeader = captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6) : null
         });
         if (validate) ValidateTransferGroup(contractId,result);
         return result;
@@ -128,7 +143,7 @@ public static partial class SqlServerWorkspace
         long sourceId, long targetId, long? sourceLegal, long? targetLegal, IReadOnlyList<TransferDocument> expected)
     {
         RequireTransferDocumentPostimage(expected, ReadTransferGroup(conn, tx, contractId,
-            readLegal: sourceLegal.HasValue, validate: false));
+            readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true));
 
         const string endpoints = """
             (SELECT COUNT_BIG(*) FROM dbo.objects o WHERE o.id IN (@source,@target) AND o.archived=0)=2
@@ -164,7 +179,7 @@ public static partial class SqlServerWorkspace
         using var conn=SqlServerDatabase.Open(cs);
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn,tx,expectedRevision);
-        var group=ReadTransferGroup(conn,tx,contractId);
+        var group=ReadTransferGroup(conn,tx,contractId, captureNativeHeader: true);
         var ids=group.Select(d=>d.Id).ToHashSet();
         if(group[0].ObjectId!=sourceId||ids.Count!=expectedIds.Count||!ids.SetEquals(expectedIds))
             throw new DBConcurrencyException("Объект или состав документов изменился. Откройте перенос заново.");

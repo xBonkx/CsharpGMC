@@ -35,7 +35,7 @@ internal static class SqlPurchasePriceWriteSql
     internal static SqlWriteReceipt ApplyPhysical(SqlConnection connection, SqlTransaction transaction,
         SqlWriteIntent intent, IReadOnlyList<SqlPurchasePricePhysicalEdit> edits, bool logicalKey,
         SqlCostGroupOriginal? terminalGroup = null, bool recordTerminalGroup = false, bool materialsSaleClear = false,
-        bool directFormulaJournalProof = false, bool directAreaClearJournalProof = false)
+        bool directFormulaJournalProof = false, bool directAreaClearJournalProof = false, bool directMaterialsPrice = false)
     {
         if (edits.Count < 1 || edits.Count > (edits[0].Original.Identity.Schema32Fixture
                 ? SqlPurchasePriceKeyCommand.MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions))
@@ -104,7 +104,7 @@ internal static class SqlPurchasePriceWriteSql
             throw new SqlWriteDependencyException("Exact standalone Materials planned markup requires terminal journal proof.");
         var materialFact = intent.Expectations.SingleOrDefault(e =>
             e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
-        if (recordTerminalGroup && materialPlan is null && materialFact is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !summarySameSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        if (recordTerminalGroup && !directMaterialsPrice && materialPlan is null && materialFact is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !summarySameSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
@@ -136,6 +136,13 @@ internal static class SqlPurchasePriceWriteSql
             Equals(e.Expected.Value, false));
         if (summarySameSaleGroup && !requireInEstimate)
             throw new ArgumentException("Exact owned Summary membership required.");
+        if (directMaterialsPrice && (!recordTerminalGroup || !logicalKey || !requireInEstimate ||
+            !hasFormula || componentNumeric || markup || materialsSaleClear || directFormulaJournalProof ||
+            directAreaClearJournalProof || terminalGroup is not null || materialPlan is not null || materialFact is not null ||
+            intent.AtomicGroupId is not null || edits.Count != 1 ||
+            field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
+            edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))
+            throw new ArgumentException("Exact owned ordinary Materials root price requires terminal journal proof.");
         using var cmd = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         if (materialFact is not null)
         {
@@ -222,7 +229,7 @@ internal static class SqlPurchasePriceWriteSql
         // journal. Bind every hidden member and native value after that write.
         var verifyUnchangedMaterialsPurchase = recordTerminalGroup &&
             field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true;
-        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice
+        var terminalInput = recordTerminalGroup && (directMaterialsPrice || changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice
             || verifyUnchangedMaterialsPurchase || materialsSaleClear || materialsSaleGroup || summarySameSaleGroup || materialPlan is not null ||
             materialFact is not null || directFormulaJournalProof)
             ? sql.ToString() : null;
@@ -292,6 +299,8 @@ internal static class SqlPurchasePriceWriteSql
                 : SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
         else if (summarySameSaleGroup)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
+        else if (directMaterialsPrice)
+            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootMarkerReceiptEligibility);
         else if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
         else if (groupedOwnedWorkFormula)
@@ -307,8 +316,8 @@ internal static class SqlPurchasePriceWriteSql
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
-        var preimageOnly = directAreaClearJournalProof || materialFact is not null || componentQuantityJournalProof || summarySameSaleGroup;
-        var exactPreimageFormula = materialFact is not null || componentQuantityJournalProof || summarySameSaleGroup;
+        var preimageOnly = directMaterialsPrice || directAreaClearJournalProof || materialFact is not null || componentQuantityJournalProof || summarySameSaleGroup;
+        var exactPreimageFormula = directMaterialsPrice || materialFact is not null || componentQuantityJournalProof || summarySameSaleGroup;
         if (preimageOnly)
         {
             // Prove exact OUTPUT (including no-op inputs) without a redundant
@@ -324,7 +333,8 @@ internal static class SqlPurchasePriceWriteSql
         {
             if (preimageOnly)
             {
-                InvalidDataException WrongPreimage() => new(summarySameSaleGroup ? "Unexpected Summary price preimage." :
+                InvalidDataException WrongPreimage() => new(directMaterialsPrice ? "Unexpected Materials root price preimage." :
+                    summarySameSaleGroup ? "Unexpected Summary price preimage." :
                     componentQuantityJournalProof ? "Unexpected component quantity preimage." :
                     exactPreimageFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");
                 var witness = new SqlNativeValueWitness(bufferedSqlText: exactPreimageFormula);

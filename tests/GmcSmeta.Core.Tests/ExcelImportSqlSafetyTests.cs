@@ -297,6 +297,25 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void UncertainSpecificationCommitOnlyUsesItsOwnAuditPairInsideTheExistingGate()
+    {
+        const string relative = "src/GmcSmeta.App/EstimateView.SpecificationUpdate.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var entry = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var gate = entry.IndexOf("await RunEstimateMutationAsync(", StringComparison.Ordinal);
+        var apply = entry.IndexOf("SqlServerExcelExistingUpdate.Apply(connection, path, plan", gate, StringComparison.Ordinal);
+        var ambiguous = entry.IndexOf("catch (ExcelExistingCommitUncertainException", apply, StringComparison.Ordinal);
+        Assert.True(ambiguous > apply, "Mounted route must reconcile an ambiguous COMMIT rather than retrying Apply.");
+        var proof = entry.IndexOf("SqlServerExcelExistingUpdate.TryReconcileCommit(", ambiguous, StringComparison.Ordinal);
+        Assert.True(proof > ambiguous);
+        Assert.DoesNotContain("WasCommitted(", entry);
+        Assert.Single(entry.Split("SqlServerExcelExistingUpdate.Apply(", StringSplitOptions.None).Skip(1));
+    }
+
+    [Fact]
     public void ExistingUpdatePinsPreviewScopeAndPreservesDedicatedUndo()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

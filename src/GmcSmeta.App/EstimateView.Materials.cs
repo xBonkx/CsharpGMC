@@ -398,8 +398,11 @@ public partial class EstimateView
                     ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
                     groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys),
                     requireInEstimate: true, clearMaterialsSalePrice: clearSalePrice)
-                : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value,
-                    requireInEstimate: true, clearMaterialsSalePrice: clearSalePrice);
+                : !clearSalePrice && rows[0].Identity is { ParentId: null, ComponentNumeric: false } &&
+                    rows[0].Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)
+                    ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, rows[0], operation, _scopedSession, value)
+                    : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value,
+                        requireInEstimate: true, clearMaterialsSalePrice: clearSalePrice);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
     }

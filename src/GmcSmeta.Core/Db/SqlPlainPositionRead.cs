@@ -105,6 +105,8 @@ internal static class SqlPlainPositionRead
     internal const string PlainOwnedRootReceiptEligibility = PlainPositionEligibility + " " +
         ActiveKpArchive + " " + NoAgreementMapping;
     internal const string ManualAreaReceiptEligibility = PlainOwnedRootReceiptEligibility;
+    // Only the two exact owner metadata PKs, without repeating a graph scan.
+    internal const string PlainOwnedRootMarkerReceiptEligibility = ActiveKpArchive + " " + NoAgreementMapping;
 
 
     // Customer notes and the ordinary estimate color are scalar fields even

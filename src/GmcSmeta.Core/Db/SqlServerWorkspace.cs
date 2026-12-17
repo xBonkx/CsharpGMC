@@ -229,17 +229,17 @@ public static partial class SqlServerWorkspace
         }
 
         using var insert = new SqlCommand(
-            @"DECLARE @created table(id bigint NOT NULL);
+            @"DECLARE @created table(id bigint NOT NULL,created_order bigint NOT NULL,created_bytes varbinary(max) NOT NULL);
               INSERT dbo.contracts
               (object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,
                transport_amount,source_file,source_sheet,[order],created_at,
                company_id,base_contract_id,smr_mode,smr_percent,note,kp_phase,
                stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by)
-              OUTPUT INSERTED.id INTO @created
+              OUTPUT INSERTED.id,INSERTED.[order],CONVERT(varbinary(max),INSERTED.created_at) INTO @created
               VALUES (@obj,@kind,@name,N'',@number,@date,@vat,0,
                       0,N'',N'',(SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=@obj),
                       SYSDATETIME(),@company,@base,N'sum',0,N'',@phase,0,@form,N'',0,N'',0,N'');
-              SELECT CONVERT(int,0) AS idx,id FROM @created;",
+              SELECT id,created_order,created_bytes FROM @created;",
             conn, tx);
         insert.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
         insert.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = v.Kind;
@@ -251,20 +251,33 @@ public static partial class SqlServerWorkspace
         insert.Parameters.Add("@base", SqlDbType.BigInt).Value = v.BaseContractId is null ? DBNull.Value : v.BaseContractId.Value;
         insert.Parameters.Add("@phase", SqlDbType.NVarChar, 24).Value = v.Kind == "kp" ? "volumes" : "";
         insert.Parameters.Add("@form", SqlDbType.NVarChar, 32).Value = form;
-        long id;
+        CreatedContractEvidence created;
         using (var reader = insert.ExecuteReader())
-            id = SqlServerDatabase.DecodeBatchInsertedIds(reader, 1)[0];
-        var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, id, v.AgreementId, validateNewAnnex: true);
-        SqlServerAgreements.SetAnnexNumber(conn, tx, id, v.AnnexNumber);
-        Log(conn, tx, "contract", id, "create",
-            objName + ": " + Documents.ContractTitleText(v.Kind, v.Number, v.Date, v.Name), id, objectId);
+            created = ReadCreatedContractEvidence(reader);
+        var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, created.Id, v.AgreementId, validateNewAnnex: true);
+        SqlServerAgreements.SetAnnexNumber(conn, tx, created.Id, v.AnnexNumber);
+        Log(conn, tx, "contract", created.Id, "create",
+            objName + ": " + Documents.ContractTitleText(v.Kind, v.Number, v.Date, v.Name), created.Id, objectId);
         BumpRevision(conn, tx);
-        VerifyCreatedContract(conn, tx, id, objectId, v, (double)vat, form, agreementId);
+        VerifyCreatedContract(conn, tx, created, objectId, v, (double)vat, form, agreementId);
         tx.Commit();
-        return id;
+        return created.Id;
     }
 
-    private static void VerifyCreatedContract(SqlConnection conn, SqlTransaction tx, long id, long objectId,
+    internal sealed record CreatedContractEvidence(long Id, long Order, byte[] CreatedAt);
+
+    internal static CreatedContractEvidence ReadCreatedContractEvidence(DbDataReader row)
+    {
+        if (row.FieldCount != 3 || !row.Read() || row.GetValue(2) is not byte[] createdAt || createdAt.Length == 0)
+            throw new DBConcurrencyException("Не получены исходные порядок и время создания договора.");
+        var id = SqlInteger.ReadInt64(row, 0);
+        var order = SqlInteger.ReadInt64(row, 1);
+        if (id <= 0 || row.Read() || row.NextResult())
+            throw new DBConcurrencyException("Неоднозначный результат создания договора.");
+        return new(id, order, createdAt);
+    }
+
+    private static void VerifyCreatedContract(SqlConnection conn, SqlTransaction tx, CreatedContractEvidence created, long objectId,
         NewContractData value, double vat, string form, long? agreementId)
     {
         var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
@@ -291,22 +304,23 @@ public static partial class SqlServerWorkspace
               c.kp_phase,c.form,c.stage_of,c.stage_rest,c.locked,c.smr_mode,c.smr_percent,c.smr_amount,
               c.transport_amount,c.pnr_amount
             """ + legal + """
+              ,c.[order],CONVERT(varbinary(max),c.created_at)
              FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id AND o.archived=0
             """ + legalJoin + " WHERE c.id=@id;", conn, tx);
-        proof.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        proof.Parameters.Add("@id", SqlDbType.BigInt).Value = created.Id;
         using var reader = proof.ExecuteReader();
-        RequireCreatedContract(reader, id, objectId, value, vat, form, agreementId, legalEnabled);
+        RequireCreatedContract(reader, created, objectId, value, vat, form, agreementId, legalEnabled);
     }
 
-    internal static void RequireCreatedContract(DbDataReader row, long id, long objectId,
+    internal static void RequireCreatedContract(DbDataReader row, CreatedContractEvidence created, long objectId,
         NewContractData expected, double vat, string form, long? agreementId, bool legalEnabled)
     {
         string? Text(int i) => row.IsDBNull(i) ? null : row.GetString(i);
         long? OptionalId(int i) => row.IsDBNull(i) ? null : SqlInteger.ReadInt64(row, i);
         double Number(int i) => Convert.ToDouble(row.GetValue(i), CultureInfo.InvariantCulture);
         string phase = expected.Kind == "kp" ? "volumes" : "";
-        if (row.FieldCount != 25 || !row.Read() || id <= 0 ||
-            SqlInteger.ReadInt64(row, 0) != id || SqlInteger.ReadInt64(row, 1) != objectId ||
+        if (row.FieldCount != 27 || !row.Read() || created.Id <= 0 ||
+            SqlInteger.ReadInt64(row, 0) != created.Id || SqlInteger.ReadInt64(row, 1) != objectId ||
             Text(2) != expected.Kind || Text(3) != expected.Name || Text(4) != expected.Number ||
             Text(5) != expected.Date || Number(6) != vat || OptionalId(7) != expected.CompanyId ||
             OptionalId(8) != expected.BaseContractId || Text(9) != phase || Text(10) != form ||
@@ -319,7 +333,8 @@ public static partial class SqlServerWorkspace
                 (agreementId is null || (Text(22) ?? "") != expected.Number ||
                  (row.IsDBNull(23) ? (DateTime?)null : row.GetDateTime(23)) != SqlServerAgreements.Date(expected.Date) ||
                  OptionalId(24) != expected.CompanyId)) ||
-            row.Read() || row.NextResult())
+            SqlInteger.ReadInt64(row, 25) != created.Order || row.GetValue(26) is not byte[] createdAt ||
+            !created.CreatedAt.AsSpan().SequenceEqual(createdAt) || row.Read() || row.NextResult())
             throw new DBConcurrencyException("Созданный документ или его юридическая привязка не подтверждены.");
     }
 

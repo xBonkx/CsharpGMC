@@ -1,4 +1,6 @@
+using System.Data;
 using System.Text.Json;
+using Microsoft.Data.SqlClient;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
@@ -67,6 +69,73 @@ public sealed class ExcelExistingUndoSnapshotTests
         var proof=undo.IndexOf("ExcelAuditProofSql(undo: true)",StringComparison.Ordinal);
         var commit=undo.IndexOf("try { tx.Commit(); }",StringComparison.Ordinal);
         Assert.True(bump>=0 && proof>bump && commit>proof);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReconciliationBindsOnlyRetainedAuditKeysAndExactPayloads(bool undo)
+    {
+        var time = new DateTime(2026, 12, 17, 1, 2, 3).AddTicks(1234567);
+        var first = new SqlServerExcelExistingUpdate.ExcelAuditAnchor(19, time, "свой маркер ");
+        var second = new SqlServerExcelExistingUpdate.ExcelAuditAnchor(23, time.AddTicks(1), "{\"v\":1}");
+        var result = new SqlServerDatabase.SaveResult(true, null, "original-revision");
+        var proof = new SqlServerExcelExistingUpdate.ExcelAuditRecovery(("server", "GmcSmetaPilot_Exact"),
+            123, 44, "client ", result, first, undo ? null : second);
+        using var conn = new SqlConnection();
+        using var command = SqlServerExcelExistingUpdate.BuildExcelAuditRecoveryCommand(conn, proof);
+        Assert.Equal(19L, command.Parameters["@auditId1"].Value);
+        Assert.Equal(time, command.Parameters["@auditTs1"].Value);
+        Assert.Equal(SqlDbType.DateTime2, command.Parameters["@auditTs1"].SqlDbType);
+        Assert.Equal((byte)7, command.Parameters["@auditTs1"].Scale);
+        Assert.Equal("свой маркер ", command.Parameters["@auditDetails1"].Value);
+        Assert.Equal("client ", command.Parameters["@user"].Value);
+        Assert.Equal(123L, command.Parameters["@contract"].Value);
+        Assert.Equal(44L, command.Parameters["@obj"].Value);
+        var sql = command.CommandText;
+        Assert.Contains("l.id=own.id AND l.ts=own.ts", sql);
+        Assert.Contains("WITH (READCOMMITTEDLOCK,FORCESEEK)", sql);
+        Assert.Contains("DATALENGTH(l.details)=DATALENGTH(wanted.details)", sql);
+        Assert.Contains("CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),wanted.details)", sql);
+        Assert.DoesNotContain("meta", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(" LIKE ", sql, StringComparison.OrdinalIgnoreCase);
+        if (undo)
+        {
+            Assert.Contains("N'excel_undo_v1'", sql);
+            Assert.False(command.Parameters.Contains("@auditId2"));
+        }
+        else
+        {
+            Assert.Contains("N'excel_safe_update'", sql);
+            Assert.Contains("N'excel_snapshot_v1'", sql);
+            Assert.Equal(23L, command.Parameters["@auditId2"].Value);
+            Assert.Equal(time.AddTicks(1), command.Parameters["@auditTs2"].Value);
+            Assert.Equal("{\"v\":1}", command.Parameters["@auditDetails2"].Value);
+        }
+    }
+
+    [Fact]
+    public void ReconciliationDoesNotFindHistoryForUnwitnessedOrForeignAttempts()
+    {
+        const string unreachable = "Server=tcp:invalid.invalid,1;Database=GmcSmetaPilot_Exact;Integrated Security=true;Connect Timeout=1";
+        var cause = new TimeoutException();
+        var apply = new ExcelExistingCommitUncertainException(Hash, cause);
+        var undo = new ExcelExistingUndoCommitUncertainException(Hash, cause);
+        Assert.Null(SqlServerExcelExistingUpdate.TryReconcileCommit(unreachable, 123, apply));
+        Assert.Null(SqlServerExcelExistingUpdate.TryReconcileUndoCommit(unreachable, 123, undo));
+
+        var first = new SqlServerExcelExistingUpdate.ExcelAuditAnchor(1, DateTime.UnixEpoch, "first");
+        var second = first with { Id = 2, Details = "second" };
+        var proof = new SqlServerExcelExistingUpdate.ExcelAuditRecovery(("server", "GmcSmetaPilot_Exact"),
+            123, 44, "user", new(true, null, "original"), first, second);
+        Assert.Null(SqlServerExcelExistingUpdate.TryReconcileCommit(unreachable, 124,
+            new(Hash, cause) { Audit = proof }));
+        Assert.Null(SqlServerExcelExistingUpdate.TryReconcileCommit(unreachable, 123,
+            new(Hash, cause) { Audit = proof with { Second = null } }));
+        Assert.Null(SqlServerExcelExistingUpdate.TryReconcileCommit(unreachable, 123,
+            new(Hash, cause) { Audit = proof with { Second = first } }));
+        Assert.Null(SqlServerExcelExistingUpdate.TryReconcileUndoCommit(unreachable, 123,
+            new(Hash, cause) { Audit = proof }));
     }
 
     [Fact]

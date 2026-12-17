@@ -88,10 +88,28 @@ public partial class EstimateView
             // Apply revalidates the file, revision, row locks and plan inside SQL.
             await RunEstimateMutationAsync("Актуализация объёмов…",
                 expected => expected == revision
-                    ? SqlServerExcelExistingUpdate.Apply(connection, path, plan, CancellationToken.None)
+                    ? ApplyAndReconcile()
                     : throw new InvalidOperationException("Ревизия КП изменилась."),
                 "Актуализация подтверждена. Выполняется сверка…", TargetCurrent,
                 invalidateLocalHistory: true);
+
+            SqlServerDatabase.SaveResult ApplyAndReconcile()
+            {
+                try { return SqlServerExcelExistingUpdate.Apply(connection, path, plan, CancellationToken.None); }
+                catch (ExcelExistingCommitUncertainException uncertain)
+                {
+                    try
+                    {
+                        if (SqlServerExcelExistingUpdate.TryReconcileCommit(connection, contract, uncertain) is { } confirmed)
+                            return confirmed;
+                    }
+                    catch (Exception error)
+                    {
+                        throw new InvalidOperationException(uncertain.Message + " Сверка журнала не выполнена.", error);
+                    }
+                    throw; // Missing proof is still uncertain, never an attempted retry or known rollback.
+                }
+            }
         }
         catch (Exception ex)
         {

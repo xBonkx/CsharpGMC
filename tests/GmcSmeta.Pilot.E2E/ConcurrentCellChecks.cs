@@ -358,6 +358,25 @@ internal static class ConcurrentCellChecks
                     "S1 purchase-only root and child excluded");
             }
 
+            // Base Pilot has no contracts.agreement_id. Ordinary transfer must keep
+            // exactly the moved application, its supplement and their unchanged header.
+            {
+                var moveFrom = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("S1 transfer source"), Rev());
+                var moveTo = SqlServerWorkspace.CreateObject(cs, new ObjectProperties("S1 transfer destination"), Rev());
+                var app = SqlServerWorkspace.CreateEmptyContract(cs, moveFrom,
+                    new("main", "S1-42", "08.12.2026", "Transfer main", null, null), Rev());
+                var movedSupplement = SqlServerWorkspace.CreateEmptyContract(cs, moveFrom,
+                    new("dop", "S1-42A", "09.12.2026", "Transfer supplement", null, app), Rev());
+                Execute($"UPDATE dbo.contracts SET [date]=N'09.12.2026 ',vat_rate=19.375,locked_by=N'QA  ' WHERE id={movedSupplement}");
+                var preview = SqlServerWorkspace.DescribeContractTransfer(cs, app);
+                Require(preview.SourceId == moveFrom && preview.DocumentIds.SequenceEqual(new[] { app, movedSupplement }) &&
+                    preview.LegalCaption.Length == 0, "S1 transfer preview must retain the pre-legal member graph");
+                SqlServerWorkspace.TransferContract(cs, app, moveFrom, moveTo, preview.DocumentIds, preview.Revision);
+                Require(Scalar($"SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id IN({app},{movedSupplement}) AND object_id={moveTo}") == 2 &&
+                    Scalar($"SELECT COUNT_BIG(*) FROM dbo.contracts WHERE id={movedSupplement} AND base_contract_id={app} AND company_id IS NULL AND vat_rate=19.375 AND locked=0 AND locked_at IS NULL AND CONVERT(varbinary(max),[date])=CONVERT(varbinary(max),N'09.12.2026 ') AND CONVERT(varbinary(max),locked_by)=CONVERT(varbinary(max),N'QA  ')") == 1,
+                    "S1 pre-legal move preserves native header, exact supplement link and original IDs");
+            }
+
             // First insertion and section deletion compare their own original document.
             var structuralDoc = Create("F61 structural receipts");
             var firstInsertBase = Baseline(structuralDoc); var firstInsertRev = Rev();

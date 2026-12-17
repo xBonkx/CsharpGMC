@@ -701,6 +701,39 @@ internal static class SqlSchema32NumericChecks
             .Zip(materialOriginals).All(pair=>pair.First.Value.Equals(pair.Second.Value) &&
                 pair.First.FormulaEvidence.Equals(pair.Second.FormulaEvidence)),
             "Customer price history or rejection changed a material value, formula or purchase plan.");
+        foreach (var directMaterialsField in new[] { SqlPositionNumericField.SalePrice, SqlPositionNumericField.PurchasePrice })
+        {
+            var directMaterialsId = kpIds[2];
+            var shownPrice = SqlScopedNumericCell.From(Read(directMaterialsId, directMaterialsField));
+            SqlPurchasePriceKeyCommand DirectMaterials(SqlScopedNumericCell basis, Guid actor, string input) =>
+                SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,basis,Guid.NewGuid(),actor,input);
+            var directWrite = DirectMaterials(shownPrice,session,"97.25");
+            var directAck = Applied(directWrite);
+            Value(directMaterialsId,directMaterialsField,97.25d);
+            Check(Execute(DirectMaterials(shownPrice,peer,"97.5")).State==SqlWriteExecutionState.Rejected,
+                "A stale ordinary Materials editor replaced the confirmed price.");
+            var directNoop = DirectMaterials(SqlScopedNumericCell.From(Read(directMaterialsId,directMaterialsField)),
+                session,"97.25");
+            var directNoopAck = Applied(directNoop);
+            Check(directNoopAck.Receipt!.Changes.All(c=>c.Before.Equals(c.After)),
+                "Ordinary same-value Materials input changed its native price or formula.");
+            var directUndo = directWrite.CreateInverse(session,directAck,Guid.NewGuid());
+            var directUndoAck = Applied(directUndo);
+            void CheckDirectRestored()
+            {
+                var restored = SqlScopedNumericCell.From(Read(directMaterialsId,directMaterialsField));
+                Check(restored.Value.Equals(shownPrice.Value) && restored.FormulaEvidence.Equals(shownPrice.FormulaEvidence),
+                    "Ordinary Materials inverse lost the original native price or formula.");
+            }
+            CheckDirectRestored();
+            var directRedo = directUndo.CreateInverse(session,directUndoAck,Guid.NewGuid());
+            var directRedoAck = Applied(directRedo);
+            Value(directMaterialsId,directMaterialsField,97.25d);
+            Applied(directRedo.CreateInverse(session,directRedoAck,Guid.NewGuid()));
+            CheckDirectRestored();
+        }
+        Pass("s1_schema32_direct_material_prices_exact_noop_conflict_own_undo_redo");
+
         // Summary planning values are native scalars, including NULL, and
         // use the same normalized full selector rather than a partial ID list.
         var summaryPlanning = logicalGroupRows.Select(position => SqlScopedNumericCell.From(

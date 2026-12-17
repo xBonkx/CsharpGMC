@@ -109,6 +109,38 @@ public sealed class ProcurementWriteIntegrityTests
     }
 
     [Fact]
+    public void IndependentMovementAddUsesTheSameStagedProofAfterTheRevisionAndReceipt()
+    {
+        var source = Source("SqlServerProcurement.Movements.cs");
+        var add = source.IndexOf("public static SqlServerDatabase.SaveResult AddMovements(", StringComparison.Ordinal);
+        var body = source.IndexOf("private static string? ApplyIndependentMovementBatch(", add, StringComparison.Ordinal);
+        Assert.True(add >= 0 && body > add);
+        var wrapper = source[add..body];
+        var apply = wrapper.IndexOf("ApplyIndependentMovementBatch(conn, tx", StringComparison.Ordinal);
+        var revision = wrapper.IndexOf("BumpPositionRevision(conn, tx)", StringComparison.Ordinal);
+        var receipt = wrapper.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal);
+        var terminal = wrapper.IndexOf("VerifyIndependentMovementBatch(conn, tx", StringComparison.Ordinal);
+        var commit = wrapper.IndexOf("tx.Commit();", StringComparison.Ordinal);
+        Assert.True(apply >= 0 && revision > apply && receipt > revision && terminal > receipt && commit > terminal);
+        Assert.True(wrapper.IndexOf("return receipt;", StringComparison.Ordinal) > commit);
+        Assert.Single(wrapper.Split("ChangeLog.CurrentUser", StringSplitOptions.None).Skip(1));
+        Assert.Contains("ApplyIndependentMovementBatch(conn, tx, contractId, rows, kind, when, doc, note, user)", wrapper);
+        Assert.Contains("VerifyIndependentMovementBatch(conn, tx, contractId, count, kind, when, doc, note, user)", wrapper);
+
+        var verifierStart = source.IndexOf("private static void VerifyIndependentMovementBatch(", body, StringComparison.Ordinal);
+        var verifierEnd = source.IndexOf("// Same exact contract/lock/archive/work-name guards", body, StringComparison.Ordinal);
+        Assert.True(verifierStart > body && verifierEnd > verifierStart);
+        var applyBody = source[body..verifierStart];
+        var verifier = source[verifierStart..verifierEnd];
+        Assert.Contains("INTO #gmc_independent_movements", applyBody);
+        Assert.DoesNotContain("DROP TABLE #gmc_independent_movements", applyBody);
+        Assert.Contains("LEFT JOIN dbo.movements m ON m.id=e.id", verifier);
+        Assert.Contains("THROW 51007,'Independent movement batch readback mismatch'", verifier);
+        Assert.Contains("DROP TABLE #gmc_independent_movements", verifier);
+        Assert.Single(verifier.Split("verify.ExecuteNonQuery()", StringSplitOptions.None).Skip(1));
+    }
+
+    [Fact]
     public void MovementBatchReadsAllTargetsBeforeBoundedOrderedWrites()
     {
         var source = Source("SqlServerProcurement.Movements.cs");

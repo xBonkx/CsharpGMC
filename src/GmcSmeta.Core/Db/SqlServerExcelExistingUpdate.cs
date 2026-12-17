@@ -20,6 +20,7 @@ public sealed record ExcelExistingSnapshot(
 public sealed class ExcelExistingCommitUncertainException : Exception
 {
     public string OperationId { get; }
+    internal SqlServerExcelExistingUpdate.ExcelAuditRecovery? Audit { get; init; }
     public ExcelExistingCommitUncertainException(string operationId, Exception inner)
         : base("Исход COMMIT неизвестен. Не повторяй импорт; проверь operationId=" + operationId, inner)
     {
@@ -145,7 +146,8 @@ public static partial class SqlServerExcelExistingUpdate
     // Verify the SQL Server-selected database, not merely the caller-supplied
     // connection string. SQL Server aliases may differ from @@SERVERNAME, so
     // enforce the actual database and report the server for audit.
-    private static void VerifyConnectedWritableTarget(SqlConnection conn, string connectionString,
+    private static (string? Server, string Database) VerifyConnectedWritableTarget(
+        SqlConnection conn, string connectionString,
         CancellationToken token = default)
     {
         var builder = new SqlConnectionStringBuilder(connectionString);
@@ -157,13 +159,14 @@ public static partial class SqlServerExcelExistingUpdate
         if (!reader.Read() || reader.IsDBNull(0))
             throw new InvalidOperationException("SQL Server не подтвердил выбранную базу данных.");
         var actual = reader.GetString(0);
-        var server = reader.IsDBNull(1) ? "неизвестный сервер" : reader.GetString(1);
+        var server = reader.IsDBNull(1) ? null : reader.GetString(1);
         if (!SqlSchemaCompatibility.IsWritablePilot(actual, builder.DataSource) ||
             !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase) ||
             reader.IsDBNull(2) || !string.Equals(reader.GetString(2), "READ_WRITE", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(
-                "Небезопасная SQL-цель: сервер=" + server + "; база=" + actual +
+                "Небезопасная SQL-цель: сервер=" + (server ?? "неизвестный сервер") + "; база=" + actual +
                 "; ожидалась " + expected + ". Запись запрещена.");
+        return (server, actual);
     }
 
     public static ExcelExistingSnapshot Read(string connectionString, long contractId,
@@ -268,7 +271,7 @@ public static partial class SqlServerExcelExistingUpdate
         var prefix = "ExcelSafe|" + plan.FileSha256 + "|" + plan.ScopeKey + "|";
         var detail = prefix + operationId + "|" + plan.PlanId;
         using var conn = SqlServerDatabase.Open(connectionString);
-        VerifyConnectedWritableTarget(conn, connectionString);
+        var target = VerifyConnectedWritableTarget(conn, connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         // Resolve replay, undo and the current revision under ONE lock. A
         // read-only check on separate connections races a concurrent Undo.
@@ -555,6 +558,9 @@ public static partial class SqlServerExcelExistingUpdate
             snapshot = snapshot with { AfterDocumentFingerprintV1 = after.DocumentFingerprintV1() };
         }
         snapshot.Validate(operationId, plan.ContractId);
+        var result = new SqlServerDatabase.SaveResult(true, null, appliedRevision)
+        { MergedConcurrentChanges = lockedRevision != plan.Revision };
+        ExcelAuditRecovery recovery;
         using (var evidence = new SqlCommand(
             @"INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
               OUTPUT 2,INSERTED.id,INSERTED.ts INTO #excel_audit
@@ -568,8 +574,10 @@ public static partial class SqlServerExcelExistingUpdate
             var terminalProof = hasAreaMoves ? VerifyAreaAdditionsSql :
                 areaMode.Length == 0 && adds.Length > 0 ? VerifyOrdinaryAdditionsSql : "";
             evidence.Parameters.Add("@commitDetails", SqlDbType.NVarChar, -1).Value = detail;
+            AddExcelAuditOutputs(evidence, undo: false);
             if (SqlDmlCount.Execute(evidence, terminalProof + ExcelAuditProofSql(undo: false)) != 1)
                 throw new DBConcurrencyException("Снимок отката Excel не записан.");
+            recovery = CaptureExcelAuditRecovery(evidence, target, result, undo: false);
         }
         if (hasExistingPreservedTargets)
             VerifyExistingPreserved(conn, tx, verifyMatched: true, hasAreaMoves: hasAreaMoves);
@@ -579,14 +587,13 @@ public static partial class SqlServerExcelExistingUpdate
         try { tx.Commit(); }
         catch (Exception ex)
         {
-            throw new ExcelExistingCommitUncertainException(operationId, ex);
+            throw new ExcelExistingCommitUncertainException(operationId, ex) { Audit = recovery };
         }
         // Use the revision observed in the committed transaction. A second
         // network read after COMMIT could fail and falsely look like a failed write.
         // Excel has its own persistent, dependency-checked quantity Undo.
         // Do not publish a generic full-document Undo receipt for this operation.
-        return new SqlServerDatabase.SaveResult(true, null, appliedRevision)
-        { MergedConcurrentChanges = lockedRevision != plan.Revision };
+        return result;
     }
 
     // Caller owns admission, scope, area placement, receipt, commit and inverse.

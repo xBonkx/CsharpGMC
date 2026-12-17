@@ -3,6 +3,7 @@ using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 using System.Data;
 using System.Globalization;
+using System.Text.Json;
 
 internal static class PilotSpecificationSupplierAcceptance
 {
@@ -98,10 +99,52 @@ internal static class PilotSpecificationSupplierAcceptance
 
             var journal = SqlServerExcelExistingUpdate.ReadUndoSnapshot(cs, contract, plan.OperationId());
             PilotRunner.Check(journal.AfterDocumentFingerprintV1?.Length == 64, "F61 scoped Excel Undo evidence");
+            var attempt = new TimeoutException("Simulated acknowledgement exception; business DML is not replayed");
+            SqlServerExcelExistingUpdate.ExcelAuditRecovery RetainedProof(SqlServerDatabase.SaveResult result,
+                string action, string details, string? snapshotDetails = null)
+            {
+                using var c = p.Conn();
+                var target = (PilotRunner.Text(c, "SELECT CONVERT(nvarchar(256),SERVERPROPERTY('ServerName'))"),
+                    PilotRunner.Text(c, "SELECT DB_NAME()"));
+                var user = Environment.UserName;
+                SqlServerExcelExistingUpdate.ExcelAuditAnchor Anchor(string kind, string expected)
+                {
+                    using var cmd = new SqlCommand("""
+                        SELECT id,ts FROM dbo.change_log
+                        WHERE contract_id=@contract AND entity_id=@contract AND action=@action;
+                        """, c);
+                    cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
+                    cmd.Parameters.Add("@action", SqlDbType.NVarChar, 32).Value = kind;
+                    using var reader = cmd.ExecuteReader();
+                    PilotRunner.Check(reader.Read(), "Own fixture audit exists");
+                    var anchor = new SqlServerExcelExistingUpdate.ExcelAuditAnchor(
+                        reader.GetInt64(0), reader.GetDateTime(1), expected);
+                    PilotRunner.Check(!reader.Read(), "Exactly one own fixture audit");
+                    return anchor;
+                }
+                // Independent fixture-side construction: exercise the read-only reconcile SQL,
+                // not a transport fault or the production output-parameter capture.
+                return new(target, contract, p.ObjectId, user[..Math.Min(user.Length, 64)], result,
+                    Anchor(action, details), snapshotDetails is null ? null : Anchor("excel_snapshot_v1", snapshotDetails));
+            }
+
+            var applyProof = RetainedProof(saved, "excel_safe_update",
+                "ExcelSafe|" + plan.FileSha256 + "|" + plan.ScopeKey + "|" + plan.OperationId() + "|" + plan.PlanId,
+                JsonSerializer.Serialize(journal));
             // Another KP can save before Undo without changing the imported KP.
             var independentRow = SqlServerDatabase.AddPosition(cs, independent,
                 independentSection.SystemId!.Value, null, null, p.Revision());
             PilotRunner.Check(independentRow.Saved, "F61 unrelated write before Undo");
+            SqlServerDatabase.SaveResult? RecoverApply(SqlServerExcelExistingUpdate.ExcelAuditRecovery proof) =>
+                SqlServerExcelExistingUpdate.TryReconcileCommit(cs, contract,
+                    new(plan.OperationId(), attempt) { Audit = proof });
+            PilotRunner.Check(p.Revision() != saved.Revision && RecoverApply(applyProof) == saved,
+                "Exact paired audit confirms only the original revision after an unrelated write");
+            PilotRunner.Check(RecoverApply(applyProof with { Second = applyProof.Second! with { Id = long.MaxValue } }) is null,
+                "A genuine main marker without its paired native snapshot proves nothing");
+            PilotRunner.Check(RecoverApply(applyProof with { First = applyProof.First with { Details = applyProof.First.Details + " " } }) is null,
+                "SQL trailing-space alias cannot confirm the exact raw payload");
+            Verify(3, "plan");
             // Even a direct own-document edit without a global bump invalidates the digest.
             using (var c = p.Conn())
                 PilotRunner.Execute(c, "UPDATE dbo.positions SET note=N'Коллега' WHERE id=@id", ("@id", id));
@@ -131,6 +174,10 @@ internal static class PilotSpecificationSupplierAcceptance
             // No replay of an already committed Undo is allowed.
             var undone = SqlServerExcelExistingUpdate.UndoQuantities(cs, contract, plan.OperationId(), saved.Revision);
             PilotRunner.Check(undone.Saved && undone.MergedConcurrentChanges, "Quantity undo with supplier and unrelated revision: " + undone.Error);
+            var undoProof = RetainedProof(undone, "excel_undo_v1", "ExcelUndo|" + plan.OperationId() + "|v1");
+            PilotRunner.Check(SqlServerExcelExistingUpdate.TryReconcileUndoCommit(cs, contract,
+                    new(plan.OperationId(), attempt) { Audit = undoProof }) == undone,
+                "Exact own Undo audit confirms the original reversal without a second write");
             Verify(2, "plan");
 
             // A real change in this KP must still invalidate the original plan.

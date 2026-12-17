@@ -55,18 +55,23 @@ public static partial class SqlServerProcurement
         CellWriteBaseline? documentBefore;
         try { documentBefore = SqlServerDatabase.RequireDocumentBaseline(conn, tx, contractId, expectedRevision, rev, documentBaseline); }
         catch (DBConcurrencyException ex) { return SqlServerDatabase.SaveResult.Fail(ex.Message, rev); }
-        var problem = ApplyIndependentMovementBatch(conn, tx, contractId, rows, kind, when, doc, note);
+        var count = rows.Count;
+        var user = ChangeLog.CurrentUser;
+        var problem = ApplyIndependentMovementBatch(conn, tx, contractId, rows, kind, when, doc, note, user);
         if (problem is not null) return SqlServerDatabase.SaveResult.Fail(problem, rev);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        // A revision trigger can still alter a created row. Never return the
+        // provisional receipt unless the staged rows survive the last write.
+        VerifyIndependentMovementBatch(conn, tx, contractId, count, kind, when, doc, note, user);
         tx.Commit();
         return receipt;
     }
 
     // Caller owns the transaction, admission, original values and final receipt.
-    // The existing legacy wrapper and future scoped adapter share this DML.
+    // Keep staging in this transaction for its terminal verification.
     private static string? ApplyIndependentMovementBatch(SqlConnection conn, SqlTransaction tx,
-        int contractId, IReadOnlyList<MovementInput> rows, string kind, DateTime? when, string doc, string note)
+        int contractId, IReadOnlyList<MovementInput> rows, string kind, DateTime? when, string doc, string note, string user)
     {
         var names = ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: false);
         if (names is null)
@@ -82,7 +87,6 @@ public static partial class SqlServerProcurement
                 parent_id bigint NULL, stage_src bigint NULL, out_of_kp bigint NULL, position_qty_bytes binary(8) NULL);
             """, conn, tx))
             create.ExecuteNonQuery();
-        var user = ChangeLog.CurrentUser;
         // Preserve the per-row INSERT and audit statement order/trigger semantics,
         // but send at most 64 movement/audit pairs per provider batch.
         var pending = new List<SqlBatchCommand>(128);
@@ -134,9 +138,14 @@ public static partial class SqlServerProcurement
             if (pending.Count >= 128) FlushWrites();
         }
         FlushWrites();
-        // OUTPUT is pre-trigger evidence of identity only. Re-read all created
-        // rows after the entire movement/audit batch; reject missing, moved,
-        // linked or altered rows before a caller is allowed to commit.
+        return null;
+    }
+
+    private static void VerifyIndependentMovementBatch(SqlConnection conn, SqlTransaction tx,
+        int contractId, int count, string kind, DateTime? when, string doc, string note, string user)
+    {
+        // OUTPUT identifies the created rows before triggers run. Prove the
+        // same rows and owner at the caller's final transactional boundary.
         using (var verify = new SqlCommand("""
             IF (SELECT COUNT_BIG(*) FROM #gmc_independent_movements)<>@count
                OR EXISTS(
@@ -173,7 +182,7 @@ public static partial class SqlServerProcurement
             DROP TABLE #gmc_independent_movements;
             """, conn, tx))
         {
-            verify.Parameters.Add("@count", SqlDbType.Int).Value = rows.Count;
+            verify.Parameters.Add("@count", SqlDbType.Int).Value = count;
             verify.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             verify.Parameters.Add("@kind", SqlDbType.NVarChar, 30).Value = kind;
             verify.Parameters.Add("@date", SqlDbType.Date).Value = (object?)when?.Date ?? DBNull.Value;
@@ -182,7 +191,6 @@ public static partial class SqlServerProcurement
             verify.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = user;
             verify.ExecuteNonQuery();
         }
-        return null;
     }
 
     // Same exact contract/lock/archive/work-name guards as the original single

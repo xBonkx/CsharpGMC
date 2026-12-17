@@ -1,7 +1,44 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class MaterialPurchasePriceTerminalMembershipSourceTests
 {
+    [Fact]
+    public void DirectOrdinaryMaterialsPricesVerifyNativePostimageAfterTheProvisionalReceipt()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string path) => File.ReadAllText(Path.Combine(root.FullName, "src", path));
+        var app = Read("GmcSmeta.App/EstimateView.Materials.cs");
+        var planner = app[app.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit", StringComparison.Ordinal)..
+            app.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection", StringComparison.Ordinal)];
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice", planner);
+        Assert.Contains("!clearSalePrice && rows[0].Identity is { ParentId: null, ComponentNumeric: false }", planner);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", planner);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogical(", planner);
+
+        var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
+        var terminalInput = writer.IndexOf("var terminalInput = recordTerminalGroup", StringComparison.Ordinal);
+        var businessRead = writer.IndexOf("var preimageOnly", StringComparison.Ordinal);
+        var provider = writer.IndexOf("cmd.CommandText = bulk ?", StringComparison.Ordinal);
+        var record = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
+        var terminal = writer.IndexOf("Actual(reader, verifyGroup: false)", record, StringComparison.Ordinal);
+        Assert.True(terminalInput >= 0 && businessRead > terminalInput && provider > businessRead && record > provider && terminal > record);
+        Assert.Contains("directMaterialsPrice", writer[terminalInput..businessRead]);
+        Assert.Contains("directMaterialsPrice", writer[businessRead..provider]);
+        Assert.Contains("var exactPreimageFormula = directMaterialsPrice ||", writer[businessRead..provider]);
+        Assert.Contains("SqlPlainPositionRead.PlainOwnedRootMarkerReceiptEligibility", writer[terminalInput..businessRead]);
+        var markers = SqlPlainPositionRead.PlainOwnedRootMarkerReceiptEligibility;
+        Assert.Contains("km.[key]=N'gmc_kp_archived:'", markers);
+        Assert.Contains("ml.document_id=c.id", markers);
+        Assert.DoesNotContain("dbo.positions", markers);
+        Assert.DoesNotContain("dbo.contracts", markers);
+        Assert.DoesNotContain("HOLDLOCK", markers);
+    }
+
     [Fact]
     public void UnchangedOwnedMaterialsPurchaseStillChecksExactNativePricesAndHiddenMembershipAfterJournal()
     {

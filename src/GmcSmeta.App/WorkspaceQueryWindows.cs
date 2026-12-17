@@ -143,6 +143,12 @@ public sealed class GlobalSearchWindow : Window
     private readonly SemaphoreSlim _searchGate = new(1, 1);
     private bool _closed;
     private readonly string? _scopedNonce;
+    private SqlWriteFeedCursor? _observedSearchCursor;
+    private long _searchVisit;
+    private sealed record SearchPresentation(long Visit, string Query,
+        IReadOnlyList<SqlServerWorkspaceNavigation.SearchHit> Hits, SqlWriteFeedCursor? Cursor);
+    private SearchPresentation? _presentedSearch;
+    // Hand the shell only the cursor of the actual chosen presentation, not an acquired read.
     internal SqlWriteFeedCursor? SearchCursor { get; private set; }
     private bool _contextLost;
     private readonly Func<bool>? _contextCurrent;
@@ -160,7 +166,7 @@ public sealed class GlobalSearchWindow : Window
         if (nonce is not null && liveSearchCursor is null)
             throw new ArgumentNullException(nameof(liveSearchCursor));
         _scopedNonce = nonce;
-        SearchCursor = displayed;
+        _observedSearchCursor = displayed;
         _contextCurrent = contextCurrent;
         _liveSearchCursor = liveSearchCursor;
         _connectionString = connectionString;
@@ -196,10 +202,14 @@ public sealed class GlobalSearchWindow : Window
         _delay = GridSearchDebounce.Create(() => _ = SearchAsync(), () => !_closed);
         _input.TextChanged += (_, _) =>
         {
-            _searchRequest.Cancel();
+            if (_closed || _contextLost) return;
+            var query = _input.Text;
+            var visit = InvalidateSearch();
+            if (!OwnsSearch(visit, query)) return;
             _results.ItemsSource = null;
+            if (!OwnsSearch(visit, query)) return;
             _status.Text = "Поиск…";
-            _delay.Restart();
+            if (OwnsSearch(visit, query)) _delay.Restart();
         };
         _input.PreviewKeyDown += (_, e) =>
         {
@@ -208,8 +218,10 @@ public sealed class GlobalSearchWindow : Window
                 if (_results.Items.Count > 0)
                 {
                     var step = e.Key == Key.Down ? 1 : -1;
+                    var source = _results.ItemsSource;
                     _results.SelectedIndex = Math.Clamp(_results.SelectedIndex + step, 0, _results.Items.Count - 1);
-                    _results.ScrollIntoView(_results.SelectedItem);
+                    if (ReferenceEquals(source, _results.ItemsSource) && _results.SelectedItem is { } selected)
+                        _results.ScrollIntoView(selected);
                 }
                 e.Handled = true;
             }
@@ -232,48 +244,76 @@ public sealed class GlobalSearchWindow : Window
         };
         Loaded += async (_, _) => { _input.Focus(); await SearchAsync(); };
         Activated += (_, _) => CheckContext();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (_closed || IsVisible || SelectedResult is not null) return;
+            var query = _input.Text;
+            var visit = InvalidateSearch();
+            if (OwnsSearch(visit, query)) _results.ItemsSource = null;
+        };
         Closed += (_, _) =>
         {
             _closed = true;
-            _delay.Stop();
-            _searchRequest.Cancel();
+            InvalidateSearch();
         };
+    }
+
+    private bool OwnsSearch(long visit, string query) =>
+        !_closed && !_contextLost && visit == _searchVisit && _input.Text == query;
+
+    private long InvalidateSearch()
+    {
+        var visit = ++_searchVisit;
+        _presentedSearch = null;
+        _delay.Stop();
+        _searchRequest.Cancel();
+        return visit;
     }
 
     private bool CheckContext()
     {
         if (_closed || _contextLost) return false;
-        if (_contextCurrent?.Invoke() != false) return true;
+        if (_contextCurrent?.Invoke() != false) return !_closed && !_contextLost;
+        if (_closed || _contextLost) return false;
         _contextLost = true;
-        _delay.Stop();
-        _searchRequest.Cancel();
+        InvalidateSearch();
+        if (_closed) return false;
         _results.ItemsSource = null;
+        if (_closed) return false;
         _input.IsEnabled = false;
-        _status.Text = "Исходное окно изменилось. Откройте поиск заново.";
+        if (!_closed) _status.Text = "Исходное окно изменилось. Откройте поиск заново.";
         return false;
     }
 
     private async Task SearchAsync()
     {
-        if (!CheckContext()) return;
+        var query = _input.Text;
+        var visit = ++_searchVisit;
+        _presentedSearch = null;
+        if (!CheckContext() || !OwnsSearch(visit, query)) return;
         _delay.Stop();
         using var request = _searchRequest.Begin();
         var ct = request.Token;
-        var query = _input.Text;
-        _status.Text = "Поиск в SQL Server…";
+        bool Current() => OwnsSearch(visit, query) && request.IsCurrent;
+        IReadOnlyList<SqlServerWorkspaceNavigation.SearchHit>? hits = null;
         try
         {
-            IReadOnlyList<SqlServerWorkspaceNavigation.SearchHit> hits;
-            var cursor = SearchCursor;
+            if (!Current()) return;
+            _results.ItemsSource = null;
+            if (!Current()) return;
+            _status.Text = "Поиск в SQL Server…";
+            if (!Current()) return;
+            var cursor = _observedSearchCursor;
             await _searchGate.WaitAsync(ct);
             try
             {
                 ct.ThrowIfCancellationRequested();
-                if (!CheckContext()) return;
+                if (!Current() || !CheckContext() || !Current()) return;
                 if (_scopedNonce is { } nonce)
                 {
-                    cursor = SearchCursor;
+                    cursor = _observedSearchCursor;
                     var live = _liveSearchCursor?.Invoke();
+                    if (!Current()) return;
                     if (live is not { IsPartial: false } || cursor is not { IsPartial: false })
                         throw new System.Data.DBConcurrencyException("Снимок поиска недоступен.");
                     if (live.IsCompletedContinuationOf(cursor)) cursor = live;
@@ -285,51 +325,80 @@ public sealed class GlobalSearchWindow : Window
                     hits = await SqlServerWorkspaceNavigation.SearchAsync(_connectionString, query, ct);
             }
             finally { _searchGate.Release(); }
-            if (_closed || !request.IsCurrent) return;
-            if (!CheckContext()) return;
-            if (_scopedNonce is not null &&
-                (cursor is not { IsPartial: false } ||
-                 SearchCursor is not { IsPartial: false } previous ||
-                 _liveSearchCursor?.Invoke() is not { IsPartial: false } latest ||
-                 !cursor.IsCompletedContinuationOf(previous) ||
-                 !cursor.IsCompletedContinuationOf(latest)))
-                throw new System.Data.DBConcurrencyException("Снимок поиска устарел. Повторите поиск.");
-            SearchCursor = cursor;
+
+            bool CanPublish()
+            {
+                if (!Current() || !CheckContext() || !Current()) return false;
+                if (_scopedNonce is not null &&
+                    (cursor is not { IsPartial: false } ||
+                     _observedSearchCursor is not { IsPartial: false } previous ||
+                     _liveSearchCursor?.Invoke() is not { IsPartial: false } latest ||
+                     !cursor.IsCompletedContinuationOf(previous) ||
+                     !cursor.IsCompletedContinuationOf(latest)))
+                    throw new System.Data.DBConcurrencyException("Снимок поиска устарел. Повторите поиск.");
+                return Current();
+            }
+
+            if (!CanPublish()) return;
+            _observedSearchCursor = cursor;
+            var view = CollectionViewSource.GetDefaultView(hits);
+            if (!CanPublish()) return;
+            if (!view.GroupDescriptions.OfType<PropertyGroupDescription>().Any(g => g.PropertyName == "KindTitle"))
+                view.GroupDescriptions.Add(new PropertyGroupDescription("KindTitle"));
+            if (!CanPublish()) return;
             _results.ItemsSource = hits;
-            var view = CollectionViewSource.GetDefaultView(_results.ItemsSource);
-            view.GroupDescriptions.Add(new PropertyGroupDescription("KindTitle"));
-            if (hits.Count > 0) _results.SelectedIndex = 0;
+            bool BoundCurrent() => CanPublish() && ReferenceEquals(_results.ItemsSource, hits);
+            if (!BoundCurrent()) return;
+            if (hits.Count > 0 && !hits.Any(item => ReferenceEquals(item, _results.SelectedItem)))
+                _results.SelectedIndex = 0;
+            if (!BoundCurrent()) return;
             _status.Text = string.IsNullOrWhiteSpace(query)
                 ? "Начните печатать — показаны активные объекты"
                 : hits.Count == 0 ? "Ничего не найдено"
                 : $"Найдено: {hits.Count}" + (hits.Count >= 60 ? " · возможны ещё результаты" : "");
+            if (!BoundCurrent()) return;
+            _presentedSearch = new(visit, query, hits, cursor);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!_closed && request.IsCurrent && CheckContext())
+            if (Current() && CheckContext() && Current() &&
+                (_results.ItemsSource is null || ReferenceEquals(_results.ItemsSource, hits)))
             {
                 _results.ItemsSource = null;
-                _status.Text = "Ошибка поиска: " + ex.Message;
+                if (Current() && _results.ItemsSource is null) _status.Text = "Ошибка поиска: " + ex.Message;
+            }
+        }
+        finally
+        {
+            if (Current() && _presentedSearch is null && hits is not null && ReferenceEquals(_results.ItemsSource, hits))
+            {
+                _results.ItemsSource = null;
+                if (Current() && _results.ItemsSource is null) _status.Text = "Результаты изменились. Повторите поиск.";
             }
         }
     }
 
     private void OpenSelected()
     {
-        if (!CheckContext() || _searchRequest.IsPending || _delay.IsEnabled ||
-            _results.SelectedItem is not SqlServerWorkspaceNavigation.SearchHit hit) return;
-        // The shell can observe a newer commit while the user is choosing a hit.
-        // Refresh through the existing request slot instead of opening a stale result.
+        if (_presentedSearch is not { } presented ||
+            _results.SelectedItem is not SqlServerWorkspaceNavigation.SearchHit hit ||
+            !presented.Hits.Any(item => ReferenceEquals(item, hit))) return;
+        bool CurrentHit() => OwnsSearch(presented.Visit, presented.Query) && IsVisible &&
+            !(_searchRequest.IsPending || _delay.IsEnabled) && ReferenceEquals(_presentedSearch, presented) &&
+            ReferenceEquals(_results.ItemsSource, presented.Hits) && ReferenceEquals(_results.SelectedItem, hit);
+        if (!CurrentHit() || !CheckContext() || !CurrentHit()) return;
+        // Refresh a still-selected stale hit through the existing request, never a newer query or selection.
         if (_scopedNonce is not null &&
-            (SearchCursor is not { IsPartial: false } shown ||
+            (presented.Cursor is not { IsPartial: false } shown ||
              _liveSearchCursor?.Invoke() is not { IsPartial: false } latest ||
              !shown.IsCompletedContinuationOf(latest)))
         {
-            _results.ItemsSource = null;
-            _ = SearchAsync();
+            if (CurrentHit()) _ = SearchAsync();
             return;
         }
+        if (!CurrentHit()) return;
+        SearchCursor = presented.Cursor;
         SelectedResult = hit;
         DialogResult = true;
     }

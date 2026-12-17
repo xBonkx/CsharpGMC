@@ -7,6 +7,7 @@ namespace GmcSmeta.Core.Db;
 public sealed class ExcelExistingUndoCommitUncertainException : Exception
 {
     public string OperationId { get; }
+    internal SqlServerExcelExistingUpdate.ExcelAuditRecovery? Audit { get; init; }
     public ExcelExistingUndoCommitUncertainException(string operationId, Exception inner)
         : base("Исход COMMIT отмены Excel неизвестен. Проверь WasUndone; повтор запрещён. ID=" + operationId, inner)
     {
@@ -56,7 +57,7 @@ public static partial class SqlServerExcelExistingUpdate
         cancellationToken.ThrowIfCancellationRequested();
 
         using var conn = SqlServerDatabase.Open(connectionString);
-        VerifyConnectedWritableTarget(conn, connectionString);
+        var target = VerifyConnectedWritableTarget(conn, connectionString);
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         // Lock global rev first, then read the journal and validate contract/positions.
         var revision = SqlServerDatabase.LockRevision(conn, tx)
@@ -200,7 +201,7 @@ public static partial class SqlServerExcelExistingUpdate
                 throw new DBConcurrencyException("Undo-журнал не записан.");
         }
         SqlServerWorkspace.BumpRevision(conn, tx);
-        string undoneRevision;
+        ExcelAuditRecovery recovery;
         // The collateral witness below excludes the two values Undo owns.
         // Prove those values as stored after the business, audit and revision
         // writes, in the existing revision readback batch.
@@ -218,17 +219,27 @@ public static partial class SqlServerExcelExistingUpdate
         {
             CommonParams(rev, contractId, objectId, snapshot.PlanId);
             rev.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = undoDetail;
-            undoneRevision = Convert.ToString(rev.ExecuteScalar(), CultureInfo.InvariantCulture) ??
-                throw new DBConcurrencyException("Не найдена ревизия после Undo.");
+            AddExcelAuditOutputs(rev, undo: true);
+            string undoneRevision;
+            using (var reader = rev.ExecuteReader())
+            {
+                if (reader.FieldCount != 1 || !reader.Read() || reader.IsDBNull(0))
+                    throw new DBConcurrencyException("Не найдена ревизия после Undo.");
+                undoneRevision = reader.GetString(0);
+                if (reader.Read() || reader.NextResult())
+                    throw new DBConcurrencyException("Неоднозначная ревизия после Undo.");
+            }
+            var result = new SqlServerDatabase.SaveResult(true, null, undoneRevision)
+            { MergedConcurrentChanges = revision != expectedRevision };
+            recovery = CaptureExcelAuditRecovery(rev, target, result, undo: true);
         }
         VerifyExistingPreserved(conn, tx);
         cancellationToken.ThrowIfCancellationRequested();
         // After this point never assume a failed acknowledgement means rollback.
         try { tx.Commit(); }
-        catch (Exception ex) { throw new ExcelExistingUndoCommitUncertainException(operationId, ex); }
+        catch (Exception ex) { throw new ExcelExistingUndoCommitUncertainException(operationId, ex) { Audit = recovery }; }
         // Dedicated persistent Undo is not a generic full-document Undo step.
-        return new SqlServerDatabase.SaveResult(true, null, undoneRevision)
-        { MergedConcurrentChanges = revision != expectedRevision };
+        return recovery.Result;
     }
 
     private static ExcelExistingUndoSnapshot LoadUndoSnapshot(

@@ -2040,8 +2040,43 @@ internal static partial class SqlSchema32StructuralChecks
             .Rows.Single().StageFormulas.Single()=="=1+2", "Exact formula-only inverse lost original text.");
         Pass("s1_schema32_stage_single_native_unit_commitment_and_formula_only_inverse");
 
+        // The visible allocation is still 3, but its exact native quantity,
+        // JSON spelling and child's historical quantity cannot be re-parsed.
+        const string historyFormula=" { \"qty\":\"=1+2\" } ";
+        var historyRootQuantity=Math.BitIncrement(3d);
+        if(tinyChild.Quantity.Value is not double childQuantity)
+            throw new InvalidDataException("Missing native history child quantity.");
+        var historyChildQuantity=Math.BitIncrement(childQuantity);
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+            using var seed=new SqlCommand("""
+                UPDATE dbo.positions SET qty=@rootQty,formulas=@formula WHERE id=@root;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing exact history root',1;
+                UPDATE dbo.positions SET qty=@childQty WHERE id=@child AND parent_id=@root;
+                IF @@ROWCOUNT<>1 THROW 51007,'Missing exact history child',1;
+                """,conn,tx);
+            seed.Parameters.Add("@root",SqlDbType.BigInt).Value=tinyRoot.Id;
+            seed.Parameters.Add("@child",SqlDbType.BigInt).Value=tinyChild.Id;
+            seed.Parameters.Add("@rootQty",SqlDbType.Float).Value=historyRootQuantity;
+            seed.Parameters.Add("@childQty",SqlDbType.Float).Value=historyChildQuantity;
+            seed.Parameters.Add("@formula",SqlDbType.NVarChar,-1).Value=historyFormula;
+            seed.ExecuteNonQuery();
+            tx.Commit();
+        }
+        var historyBefore=CaptureHistoryCells();
+        Check(historyBefore.Length==2 && historyBefore[0].Quantity.Equals(SqlWriteValue.From(historyRootQuantity)) &&
+            historyBefore[0].Formulas.Equals(SqlWriteValue.From(historyFormula)) &&
+            historyBefore[1].Quantity.Equals(SqlWriteValue.From(historyChildQuantity)),
+            "Exact inline history fixture did not persist.");
         var editAllocation=Allocation(5m,"=2+3",session);
         var editAck=Applied(editAllocation.Intent,editAllocation);
+        var historyAfter=CaptureHistoryCells();
+
+        (long Id,SqlWriteValue Quantity,SqlWriteValue Formulas)[] CaptureHistoryCells() =>
+            Await(SqlStageAllocationCommand.CaptureOwnedSchema32Async(cs,nonce,creationParent,createdId,[allocationSource]))
+                .Rows.Single().Destination(createdId).Select(n=>(n.Id,n.Quantity,n.Formulas)).ToArray();
         var staleInverse=editAllocation.CreateInverse(session,editAck,Guid.NewGuid());
         var foreignAllocation=Allocation(4m,"=2+2",peer);
         var foreignAllocationAck=Applied(foreignAllocation.Intent,foreignAllocation);
@@ -2065,6 +2100,7 @@ internal static partial class SqlSchema32StructuralChecks
         Check(ownUndone.Rows.Single().PerStage.Single()==3m &&
             ownUndone.Rows.Single().StageFormulas.Single()=="=1+2" &&
             ownUndone.Rows.Single().Rest==7m &&
+            historyBefore.SequenceEqual(CaptureHistoryCells()) &&
             Equals(DirectStageNote().OriginalNote.Value,"S1 peer note during allocation history"),
             "Own stage inverse lost its original formula or overwrote an independent peer note.");
         var redoAllocation=inverseAllocation.CreateInverse(session,inverseAck,Guid.NewGuid());
@@ -2073,6 +2109,7 @@ internal static partial class SqlSchema32StructuralChecks
         Check(ownRedone.Rows.Single().PerStage.Single()==5m &&
             ownRedone.Rows.Single().StageFormulas.Single()=="=2+3" &&
             ownRedone.Rows.Single().Rest==5m &&
+            historyAfter.SequenceEqual(CaptureHistoryCells()) &&
             Equals(DirectStageNote().OriginalNote.Value,"S1 peer note during allocation history"),
             "Own stage redo overwrote the peer note or failed to restore exact allocation.");
         var peerHistoryNoteUndo=peerHistoryNote.CreateInverse(peer,peerHistoryNoteAck,Guid.NewGuid());

@@ -441,15 +441,18 @@ public sealed class SqlStageAllocationBatchBudgetTests
     }
 
     [Theory]
-    [InlineData(0d, "", true, false)]
-    [InlineData(null, "", true, false)]
-    [InlineData(null, null, true, false)]
-    [InlineData(0.000000073d, " { } ", true, false)]
-    [InlineData(0d, "", false, false)]
-    [InlineData(0.000000073d, " { } ", false, false)]
-    [InlineData(0d, "", true, true)]
-    [InlineData(0.000000073d, " { } ", false, true)]
-    public void ConfirmedHistoryRestoresPhysicalNativeQuantityAndFormula(double? quantity, string? formulas, bool clear, bool withChild)
+    [InlineData(0d, "", true, false, false)]
+    [InlineData(null, "", true, false, false)]
+    [InlineData(null, null, true, false, false)]
+    [InlineData(0.000000073d, " { } ", true, false, false)]
+    [InlineData(0d, "", false, false, false)]
+    [InlineData(0.000000073d, " { } ", false, false, false)]
+    [InlineData(0d, "", true, true, false)]
+    [InlineData(0.000000073d, " { } ", false, true, false)]
+    [InlineData(7.000000000000001d, " { \"qty\":\"=3+4\", \"price\":\"=2*3\" } ", false, true, true)]
+    [InlineData(5d, " { \"qty\":\"=1+4\" } ", false, false, true)]
+    [InlineData(null, null, false, true, true)]
+    public void ConfirmedHistoryRestoresPhysicalNativeQuantityAndFormula(double? quantity, string? formulas, bool clear, bool withChild, bool inline)
     {
         const string nonce = "abcdef0123456789abcdef0123456789";
         const long full = 1, stage = 2, source = 3, sourceSystem = 4, targetSystem = 5, physical = 6;
@@ -488,8 +491,11 @@ public sealed class SqlStageAllocationBatchBudgetTests
         var original = Image(destination, whole: clear, child: withChild ? destinationChild : null);
         var command = clear
             ? SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage, Guid.NewGuid(), session)!
-            : SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, StageBatchPlanner.Action.PutRemaining,
-                stage, Guid.NewGuid(), session)!;
+            : inline
+                ? SqlStageAllocationCommand.CreateOwnedSchema32(nonce, original, [new(stage, source, 5m, "=2+3")],
+                    Guid.NewGuid(), session)
+                : SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, StageBatchPlanner.Action.PutRemaining,
+                    stage, Guid.NewGuid(), session)!;
         SqlStageAllocationCommand.Node ApplyIntent(SqlStageAllocationCommand.Node node) => node with
         {
             Quantity = command.Intent.Changes.Single(c => c.Target.Id == node.SourceId && c.Target.Field == "stage_2_qty").Desired,
@@ -504,7 +510,7 @@ public sealed class SqlStageAllocationBatchBudgetTests
         var inverse = undo.Intent.Changes.Where(c => c.Target.Id == source).ToDictionary(c => c.Target.Field);
         Assert.Equal(destination.Quantity, inverse["stage_2_qty"].Desired);
         Assert.Equal(destination.Formulas, inverse["stage_2_formulas"].Desired);
-        if (quantity is null && formulas is null)
+        if (clear && quantity is null && formulas is null)
         {
             Assert.Equal(SqlWriteValue.From(true), inverse["stage_2_present"].Desired);
             Assert.Equal(SqlWriteValue.From(false), inverse["stage_2_present"].Expected);

@@ -1348,7 +1348,10 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             }
             else if (!before.Select(n => n.Id).SequenceEqual(saved.Select(n => n.Id)))
                 throw new InvalidOperationException("Изменение состава комплектующих нельзя отменять как ячейку.");
-            if (!input.Inline && original.Group.AgreementId is null)
+            // An in-place inline inverse restores the confirmed native image
+            // just like a batch inverse. Display precision, formula parsing
+            // and child scaling cannot reproduce historical SQL values.
+            if (original.Group.AgreementId is null && (!input.Inline || before.Count != 0 && saved.Count != 0))
             {
                 var native = before.ToDictionary(n => n.SourceId!.Value, n => new NativeCell(n.Quantity, n.Formulas));
                 request.Add(new(input.StageId, input.SourceId, before[0].DisplayQuantity, Inline: false)

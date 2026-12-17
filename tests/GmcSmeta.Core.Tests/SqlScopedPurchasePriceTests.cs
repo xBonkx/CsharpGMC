@@ -6,6 +6,95 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlScopedPurchasePriceTests
 {
     [Theory]
+    [InlineData(SqlPositionNumericField.SalePrice, "null-with-formula")]
+    [InlineData(SqlPositionNumericField.PurchasePrice, "null-with-formula")]
+    [InlineData(SqlPositionNumericField.SalePrice, "native-float")]
+    [InlineData(SqlPositionNumericField.PurchasePrice, "native-float")]
+    [InlineData(SqlPositionNumericField.SalePrice, "all-no-op")]
+    [InlineData(SqlPositionNumericField.PurchasePrice, "all-no-op")]
+    public void DirectOrdinaryMaterialsPricesKeepTheSameExactIntentAndRequireTerminalProofThroughHistory(
+        SqlPositionNumericField field, string originalForm)
+    {
+        var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
+            .GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string property, object value) => typeof(SqlNoteWriteBaseline)
+            .GetField($"<{property}>k__BackingField", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.SetValue(identity, value);
+        Set(nameof(identity.Schema32Fixture), true);
+        Set(nameof(identity.ProtocolEpoch), Guid.NewGuid());
+        Set(nameof(identity.ContractId), 12L);
+        Set(nameof(identity.ObjectId), 13L);
+        Set(nameof(identity.SystemId), 14L);
+        Set(nameof(identity.PositionId), 15L);
+        Set(nameof(identity.Field), "note");
+        Set(nameof(identity.Name), SqlWriteValue.From("Фланец"));
+        Set(nameof(identity.Unit), SqlWriteValue.From("шт"));
+        Set(nameof(identity.CatalogId), SqlWriteValue.From(null));
+        Set(nameof(identity.Form), SqlWriteValue.From(""));
+        var noop = originalForm == "all-no-op";
+        var column = SqlPositionNumericPolicy.Column(field);
+        var value = SqlWriteValue.From(originalForm switch
+        {
+            "null-with-formula" => (double?)null,
+            "native-float" => Math.BitIncrement(100d),
+            _ => 44.25d
+        });
+        var formula = SqlWriteValue.From(noop ? null : "\"=50*2\"");
+        var original = new SqlScopedNumericCell(identity, field, value, formula);
+        var session = Guid.NewGuid();
+        var op = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        var previous = SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, original, op, session, "44.25", requireInEstimate: true);
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, original, op, session, "44.25");
+        Assert.False(previous.RequiresOwnedMaterialsJournalProof);
+        Assert.Equal(previous.Intent.RequestFingerprint, command.Intent.RequestFingerprint);
+        Assert.Equal(previous.PrepareScope(previous.Intent).Requests.ToArray(),
+            SqlWriteExecutor.Prepare(command.Intent, command).DomainScope.Requests.ToArray());
+        Assert.Equal(new[] { "formula_" + column, column }, command.Intent.Changes.Select(c => c.Target.Field));
+        Assert.Equal(noop, command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)));
+        void RequiresProof(SqlPurchasePriceKeyCommand candidate)
+        {
+            Assert.True(candidate.RequiresOwnedMaterialsJournalProof);
+            Assert.False(candidate.RequiresOwnedFormulaCreationJournalProof);
+            Assert.Throws<InvalidOperationException>(() => candidate.Apply(null!, null!, candidate.Intent));
+        }
+        RequiresProof(command);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand candidate) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(candidate.Intent, candidate.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var confirmed = Confirm(command);
+        var next = command.CreateNextConfirmed(session, confirmed, Guid.NewGuid(), "46");
+        RequiresProof(next);
+        Assert.Equal(44.25d, next.Intent.Changes.Single(c => c.Target.Field == column).Expected.Value);
+        Assert.Throws<InvalidOperationException>(() => command.CreateNextConfirmed(Guid.NewGuid(), confirmed, Guid.NewGuid(), "46"));
+        var exact = new Dictionary<(long Id, string Field), SqlScopedNumericCell>
+        { [(15, column)] = new(identity, field, SqlWriteValue.From(44.25d), SqlWriteValue.From(null)) };
+        Assert.True(command.MatchesOwnedReadback(confirmed.Receipt!, exact));
+        exact[(15,column)] = new(identity, field, SqlWriteValue.From(Math.BitIncrement(44.25d)), SqlWriteValue.From(null));
+        Assert.False(command.MatchesOwnedReadback(confirmed.Receipt!, exact));
+        if (noop)
+        {
+            Assert.Throws<InvalidOperationException>(() => command.CreateInverse(session, confirmed, Guid.NewGuid()));
+            return;
+        }
+        var undo = command.CreateInverse(session, confirmed, Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        RequiresProof(undo);
+        RequiresProof(redo);
+        Assert.Equal(value, undo.Intent.Changes.Single(c => c.Target.Field == column).Desired);
+        Assert.Equal(formula, undo.Intent.Changes.Single(c => c.Target.Field == "formula_" + column).Desired);
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        var quantity = new SqlScopedNumericCell(identity, SqlPositionNumericField.Quantity, value, formula);
+        Assert.Throws<ArgumentException>(() => SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(
+            nonce, quantity, Guid.NewGuid(), session, "2"));
+        Set(nameof(identity.ParentId), 29L);
+        Set(nameof(identity.ComponentNumeric), true);
+        var component = new SqlScopedNumericCell(identity, SqlPositionNumericField.PurchasePrice, value, formula);
+        Assert.Throws<ArgumentException>(() => SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(
+            nonce, component, Guid.NewGuid(), session, "2"));
+    }
+
+    [Theory]
     [InlineData("null-with-formula")]
     [InlineData("native-float")]
     [InlineData("all-no-op")]

@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using static GmcSmeta.Core.Db.SqlServerWorkspace;
 
@@ -68,6 +69,26 @@ public sealed class ContractTransferPolicyTests
     }
 
     [Fact]
+    public void MoveCarriesTheSameUnchangedNativeHeaderThroughItsBeforeAndTerminalGroupReadsOnly()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerWorkspace.ContractTransfer.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId, captureNativeHeader: true);", source);
+        Assert.Contains("readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true", source);
+        Assert.Contains("captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6) : null", source);
+        Assert.Contains(",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at", source);
+        var preview = source.Split("public static ContractTransferSnapshot DescribeContractTransfer(", StringSplitOptions.None)[1]
+            .Split("internal static void RequireTransferDocumentPostimage(", StringSplitOptions.None)[0];
+        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId);", preview);
+        Assert.DoesNotContain("captureNativeHeader", preview);
+        Assert.Contains("expectedPostimage.Add(doc with { ObjectId = targetId, Order = order, LegalId = targetLegal });", source);
+    }
+
+    [Fact]
     public void MovePostimageRejectsChangedOwnersLinksOrderAndMembership()
     {
         TransferDocument[] expected = [
@@ -87,6 +108,53 @@ public sealed class ContractTransferPolicyTests
             RequireTransferDocumentPostimage(expected, [expected[0]]));
         Assert.Throws<System.Data.DBConcurrencyException>(() =>
             RequireTransferDocumentPostimage(expected, [.. expected, dop with { Id = 3 }]));
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(7)]
+    public void MoveRejectsNativeHeaderDriftOnACapturedMemberInEitherSchemaProjection(int start)
+    {
+        const double nativeVat = 19.375;
+        var lockedAt = new DateTime(2026, 12, 17, 1, 2, 3).AddTicks(17);
+        object?[] values = ["01 ", "17.12.2026 ", null, nativeVat, "КП", false, "", lockedAt];
+        var header = Read(values);
+        Assert.Equal(SqlWriteValue.From("01 "), header.Number);
+        Assert.Equal(SqlWriteValue.From("17.12.2026 "), header.Date);
+        Assert.Equal(SqlWriteValue.From(null), header.Company);
+        Assert.Equal(SqlWriteValue.From(nativeVat), header.Vat);
+        Assert.Equal(SqlWriteValue.From("КП"), header.Form);
+        Assert.Equal(SqlWriteValue.From(false), header.Locked);
+        Assert.Equal(SqlWriteValue.From(""), header.LockedBy);
+        Assert.Equal(SqlWriteValue.From(lockedAt), header.LockedAt);
+        var main = new TransferDocument(10, 4, "main", null) { Order = 20 };
+        var child = new TransferDocument(11, 4, "dop", null)
+            { Order = 21, BaseContractId = 10, LegalId = start == 7 ? 78L : null, NativeHeader = header };
+        RequireTransferDocumentPostimage([main, child], [main, child with { NativeHeader = Read(values) }]);
+        foreach (var (ordinal, change) in new (int, object?)[]
+        {
+            (0, "01"), (1, "17.12.2026"), (2, 0L), (3, double.BitIncrement(nativeVat)), (3, null),
+            (4, "КП "), (5, true), (6, null), (7, null), (7, lockedAt.AddTicks(1))
+        })
+        {
+            var changed = (object?[])values.Clone();
+            changed[ordinal] = change;
+            Assert.Throws<DBConcurrencyException>(() =>
+                RequireTransferDocumentPostimage([main, child], [main, child with { NativeHeader = Read(changed) }]));
+        }
+
+        TransferNativeHeader Read(object?[] row)
+        {
+            using var table = new DataTable();
+            for (var i = 0; i < start; i++) table.Columns.Add($"prefix{i}", typeof(long));
+            foreach (var type in new[] { typeof(string), typeof(string), typeof(long), typeof(double), typeof(string),
+                         typeof(bool), typeof(string), typeof(DateTime) })
+                table.Columns.Add($"field{table.Columns.Count}", type);
+            table.Rows.Add(Enumerable.Repeat<object>(-1L, start).Concat(row.Select(v => v ?? DBNull.Value)).ToArray());
+            using var reader = table.CreateDataReader();
+            Assert.True(reader.Read());
+            return ReadTransferNativeHeader(reader, start);
+        }
     }
 
     [Fact]
