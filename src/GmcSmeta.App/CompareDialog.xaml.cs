@@ -73,7 +73,7 @@ public partial class CompareDialog : Window
         InfoText.Text = "Загрузка сравнения…";
         _initializing = false;
         Loaded += async (_, _) => { ComboA.Focus(); await RefreshAsync(); };
-        Activated += (_, _) => { if (_result is not null) RequireCurrentDisplayedScope(); };
+        Activated += (_, _) => { if (_result is not null) RequireCurrentPresentation(); };
         Closing += (_, e) => { if (_publishingExport) e.Cancel = true; };
         Closed += (_, _) =>
         {
@@ -238,6 +238,21 @@ public partial class CompareDialog : Window
         return false;
     }
 
+    private bool RequireCurrentPresentation()
+    {
+        if (!RequireCurrentDisplayedScope()) return false;
+        // An initial bind already checks its Snapshot. A later filter or
+        // activation must not reuse it once the shell has seen a newer commit.
+        if (_scopedNonce is null || !_displayReady) return true;
+        var displayed = _displayedCursor;
+        var live = _scopedCursor?.Invoke();
+        if (displayed?.IsCompletedContinuationOf(live) == true) return true;
+        if (!_publishingExport && live?.IsCompletedContinuationOf(displayed) == true)
+            _ = RefreshAsync(); // clears the display synchronously before its first await
+        else InvalidateDisplayedScope(_requestGeneration);
+        return false;
+    }
+
     private void InvalidateDisplayedScope(long generation)
     {
         bool Current() => !_closed && generation == _requestGeneration;
@@ -268,7 +283,7 @@ public partial class CompareDialog : Window
         if (!RequireCurrentDisplayedScope() || _display is not { } display) return;
         var initial = _initialPublicationCurrent;
         bool Current() => request == _requestGeneration && render == _renderGeneration &&
-            ReferenceEquals(_display, display) && RequireCurrentDisplayedScope() && (initial?.Invoke() ?? true);
+            ReferenceEquals(_display, display) && RequireCurrentPresentation() && (initial?.Invoke() ?? true);
         if (!Current()) return;
         TileMatValue.Text = display.Materials;
         if (!Current()) return;
@@ -279,7 +294,9 @@ public partial class CompareDialog : Window
         TileCountValue.Text = display.Count;
         if (!Current()) return;
         CompareGrid.ItemsSource = ShowSameCheck.IsChecked == true ? display.AllRows : display.ChangedRows;
-        if (Current()) InfoText.Text = display.Info;
+        if (!Current()) return;
+        InfoText.Text = display.Info;
+        _ = Current();
     }
 
     /// <summary>Export the captured comparison snapshot, not a later combo selection.</summary>

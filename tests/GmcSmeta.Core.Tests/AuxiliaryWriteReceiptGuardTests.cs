@@ -41,10 +41,10 @@ public sealed class AuxiliaryWriteReceiptGuardTests
     {
         var source = Source("SqlServerLetters.cs");
         var save = source[source.IndexOf("private void SaveCore(", StringComparison.Ordinal)..
-            source.IndexOf("private static void VerifySendingAfterImage(", StringComparison.Ordinal)];
+            source.IndexOf("internal static bool HasExactSendingAfterImage(", StringComparison.Ordinal)];
         var legacy = save.IndexOf("SqlWriteClientAdmission.RequireLegacyWriteAdmission(conn, tx)", StringComparison.Ordinal);
         var witness = save.IndexOf("OUTPUT INSERTED.id INTO @written", StringComparison.Ordinal);
-        var sending = save.IndexOf("VerifySendingAfterImage(conn, tx", StringComparison.Ordinal);
+        var sending = save.IndexOf("INSERT INTO dbo.gmc_letter_sending", StringComparison.Ordinal);
         var verification = save.IndexOf("VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner,", StringComparison.Ordinal);
         var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);
         var accept = save.IndexOf("original.AcceptSaved(document);", commit, StringComparison.Ordinal);

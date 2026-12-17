@@ -80,7 +80,7 @@ public static partial class SqlServerProcurement
             {
                 var latest=CaptureOwnedSheetPlan(conn,tx,contractId,preview.Cursor,preview.Rows,default,
                     expectedInvoiceTargets:reviewedIds,
-                    requiredLegacyFillParity:Field==SqlProcurementField.Note ? ids : null);
+                    requiredLegacyFillParity:ids);
                 RequireSameInvoiceSheet(preview,latest);
             }
             writer.Validate(conn,tx,writer.Intent);
@@ -99,8 +99,7 @@ public static partial class SqlServerProcurement
             CancellationToken token=default;
             var protectedBefore=ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token,
                 preserveOthersOnly:true,invoiceWrites:ids,field:Field,
-                requiredLegacyFillParity:displayed is not null && Field is (SqlProcurementField.DueDate or SqlProcurementField.Note)
-                    ? ids : null);
+                requiredLegacyFillParity:displayed is not null ? ids : null);
             var applied=writer.Apply(conn,tx,writer.Intent);
             var receipt=new SqlWriteReceipt(Intent,applied.Changes);
             if(recordReceipt) SqlWriteReceiptStore.Record(conn,tx,Intent,receipt);
@@ -187,7 +186,7 @@ public static partial class SqlServerProcurement
             var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
             var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
                 expectedInvoiceTargets:displayed.Targets.Select(row=>row.Id).ToHashSet(),
-                requiredLegacyFillParity:field is SqlProcurementField.DueDate or SqlProcurementField.Note ? inputs.Keys.ToHashSet() : null);
+                requiredLegacyFillParity:inputs.Keys.ToHashSet());
             RequireSameInvoiceSheet(displayed,latest);
             return prepared;
         },token);
@@ -262,25 +261,18 @@ public static partial class SqlServerProcurement
                     plan.Targets,contractLocked:false);
                 if(otherFieldReview[i].State!="UNCHANGED" || otherFieldReview[i].PositionId!=id)
                     throw new SqlWriteDependencyException("Строка содержит новые или конфликтующие реквизиты кроме счёта.");
-                // Legacy ApplySheet also derives source from the retained
-                // stage and supplied supplier name. Do not silently drop a
-                // real shop transition when admitting this fuller row.
-                // UNCHANGED rows perform no legacy DML at all.
-                if(ready)
-                {
-                    var stage=SheetStage(target.Stage,row.Stage);
-                    // The legacy planner counts an empty stage, but not a
-                    // whitespace-only stage, as a change. ApplySheet can still
-                    // fill that stage when another field makes the row READY.
-                    if(!string.IsNullOrWhiteSpace(row.Stage) &&
-                        !string.Equals(stage,target.Stage,StringComparison.Ordinal))
-                        throw new SqlWriteDependencyException("Строка требует изменения статуса закупки; доступен только предпросмотр.");
-                    if(SheetSource(stage,row.Supplier)=="shop" &&
-                        !string.Equals(target.NativeSource,"shop",StringComparison.Ordinal))
-                        throw new SqlWriteDependencyException("Строка требует изменения источника закупки; доступен только предпросмотр.");
-                }
             }
-            if(ready) inputs.Add(id,FillSheetText(target.InvoiceRef,row.InvoiceRef));
+            // UNCHANGED rows perform no legacy UPDATE. For all READY rows,
+            // even an invoice-only workbook, compare what its UPDATE would
+            // write to collateral fields (not just what PlanSheet calls new).
+            if(!ready) continue;
+            var stage=SheetStage(target.Stage,row.Stage);
+            if(stage!=target.Stage || FillSheetText(target.OrderRef,row.OrderRef)!=target.OrderRef ||
+                FillSheetText(target.Replacement,row.Replacement)!=target.Replacement ||
+                FillSheetText(target.Note,row.Note)!=target.Note || target.DueDate?.Date!=target.DueDate ||
+                SheetSource(stage,row.Supplier)=="shop" && target.NativeSource!="shop")
+                throw new SqlWriteDependencyException("Прежний импорт изменил бы соседние поля; доступен только предпросмотр.");
+            inputs.Add(id,FillSheetText(target.InvoiceRef,row.InvoiceRef));
         }
         if(inputs.Count==0)
             throw new SqlWriteDependencyException("Данных для изменения нет.");

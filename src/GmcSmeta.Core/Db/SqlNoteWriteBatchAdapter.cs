@@ -268,6 +268,18 @@ public sealed class SqlNoteWriteBatchAdapter : ISqlWriteAdapter
         return true;
     }
 
+    internal void VerifyTerminalEstimateText(Microsoft.Data.SqlClient.SqlConnection connection,
+        Microsoft.Data.SqlClient.SqlTransaction transaction, SqlWriteIntent intent, SqlWriteReceipt receipt)
+    {
+        // Read the same captured row and legal route, now AFTER any journal trigger.
+        // No cache refresh or retry: a missing/changed owner must roll back this receipt.
+        var original = originals.Single();
+        var current = SqlPlainPositionRead.ReadSchema32Notes(connection, transaction,
+            [(original.ContractId, original.PositionId)], field: field, estimateScalarOnly: original.EstimateScalarOnly);
+        if (!MatchesEstimateTextReadback(intent, receipt, current.Single()))
+            throw new SqlWriteDependencyException("Изменились строка или текст сметы после записи журнала.");
+    }
+
     internal void VerifyTerminalMaterialNote(Microsoft.Data.SqlClient.SqlConnection connection,
         Microsoft.Data.SqlClient.SqlTransaction transaction, SqlWriteIntent intent, SqlWriteReceipt receipt)
     {

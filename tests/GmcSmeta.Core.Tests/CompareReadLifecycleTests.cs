@@ -35,6 +35,29 @@ public sealed class CompareReadLifecycleTests
     }
 
     [Fact]
+    public void AcceptedComparisonRechecksLiveFloorOnActivationAndDuringLocalFiltering()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs"));
+        Assert.Contains("Activated += (_, _) => { if (_result is not null) RequireCurrentPresentation(); };", ui);
+        var check = ui[ui.IndexOf("private bool RequireCurrentPresentation()", StringComparison.Ordinal)..
+            ui.IndexOf("private void InvalidateDisplayedScope", StringComparison.Ordinal)];
+        Assert.Contains("if (!RequireCurrentDisplayedScope()) return false;", check);
+        Assert.Contains("if (_scopedNonce is null || !_displayReady) return true;", check);
+        Assert.Contains("var live = _scopedCursor?.Invoke();", check);
+        Assert.Contains("if (displayed?.IsCompletedContinuationOf(live) == true) return true;", check);
+        Assert.Contains("if (!_publishingExport && live?.IsCompletedContinuationOf(displayed) == true)", check);
+        Assert.Contains("_ = RefreshAsync();", check);
+        Assert.Contains("else InvalidateDisplayedScope(_requestGeneration);", check);
+        Assert.Contains("return false;", check[check.IndexOf("_ = RefreshAsync();", StringComparison.Ordinal)..]);
+        Assert.Contains("void ShowResult()", ui);
+        Assert.Contains("ReferenceEquals(_display, display) && RequireCurrentPresentation()", ui);
+    }
+
+    [Fact]
     public void ComparisonRejectsStaleResultsAndFiltersLocally()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -56,7 +79,7 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("!ReferenceEquals(_loadCancellation, cancellation)", source);
         Assert.Contains("var generation = ++_requestGeneration;", source);
         Assert.Contains("request == _requestGeneration && render == _renderGeneration", source);
-        Assert.Contains("ReferenceEquals(_display, display) && RequireCurrentDisplayedScope() && (initial?.Invoke() ?? true)", source);
+        Assert.Contains("ReferenceEquals(_display, display) && RequireCurrentPresentation() && (initial?.Invoke() ?? true)", source);
         Assert.Contains("_initialPublicationCurrent = PublicationCurrent;", source);
         Assert.Contains("if (!PublicationCurrent() || !ReferenceEquals(_result, snapshot.Result))", source);
         Assert.Contains("_result = null;", source);

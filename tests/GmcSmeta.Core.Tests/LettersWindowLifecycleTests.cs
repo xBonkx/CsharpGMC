@@ -39,7 +39,10 @@ public sealed class LettersWindowLifecycleTests
     {
         var source = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
         var insert = source.IndexOf("INSERT INTO dbo.gmc_letter_sending", StringComparison.Ordinal);
-        var verify = source.IndexOf("VerifySendingAfterImage(conn, tx, document.Id, sent, sentDay)", StringComparison.Ordinal);
+        var verify = source.IndexOf("validatedObjectId, validatedContractId, existing?.Sent ?? document.Sent)", StringComparison.Ordinal);
+        Assert.Contains("FROM dbo.gmc_letter_sending WHERE letter_id=@id;", source);
+        Assert.Contains("sending is null ? \"\" : readSending", source);
+        Assert.Contains("!HasExactSendingAfterImage(reader, sending) || !reader.NextResult()", source);
         var commit = source.IndexOf("CommitPreservingArchive(tx)", insert, StringComparison.Ordinal);
         Assert.True(insert >= 0 && insert < verify && verify < commit);
 

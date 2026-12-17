@@ -13,6 +13,36 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         return new(1,null!,[row],[new SheetDecision(2,11,"READY","")],[target],[],new string('A',64));
     }
 
+    [Theory]
+    [InlineData("shop")]
+    [InlineData("stage")]
+    [InlineData("order")]
+    [InlineData("replacement")]
+    [InlineData("note")]
+    [InlineData("time")]
+    [InlineData("unchanged")]
+    public void InvoiceOnlyReadyCannotSilentlySkipLegacyCollateral(string shape)
+    {
+        var plan=Plan();
+        var target=plan.Targets[0];
+        target=shape switch
+        {
+            "shop" => target with { Stage="shop_work", NativeSource="buy" },
+            "stage" => target with { Stage="  " },
+            "order" => target with { OrderRef="  " },
+            "replacement" => target with { Replacement="  " },
+            "note" => target with { Note="  " },
+            "time" => target with { DueDate=new DateTime(2026,12,17,8,45,0) },
+            _ => target with { Stage="shop_work", NativeSource="shop", DueDate=new DateTime(2026,12,17) }
+        };
+        var rows=plan.Rows;
+        var targets=new[]{target};
+        var reviewed=plan with { Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        Assert.Equal("READY",Assert.Single(reviewed.Decisions).State);
+        if(shape=="unchanged") Assert.Equal("IN-11",Assert.Single(RequireOwnedInvoiceInputs(reviewed)).Value);
+        else Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedInvoiceInputs(reviewed));
+    }
+
     [Fact]
     public void SheetRecognizesARealMissingNoteRatherThanAnInvoice()
     {

@@ -143,6 +143,9 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
         return true;
     }
 
+    internal void VerifyTerminalEstimateText(SqlConnection conn, SqlTransaction tx, SqlWriteReceipt receipt) =>
+        _implementation.VerifyTerminalEstimateText(conn, tx, Intent, receipt);
+
     internal void VerifyTerminalMaterialNote(SqlConnection conn, SqlTransaction tx, SqlWriteReceipt receipt) =>
         _implementation.VerifyTerminalMaterialNote(conn, tx, Intent, receipt);
 

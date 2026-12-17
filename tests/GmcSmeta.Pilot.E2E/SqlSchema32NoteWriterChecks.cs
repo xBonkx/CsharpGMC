@@ -1903,6 +1903,41 @@ internal static class SqlSchema32NoteWriterChecks
         Check(SqlServerDatabase.Revision(conn) == rev,"Fault probe touched global revision.");
         Pass("s1_schema32_note_post_trigger_changed_and_noop_identity_rollback");
 
+        // Emulate late journal-side drift inside a rollback-only owned transaction.
+        // Test a changed note AND a no-op; SQL collation can ignore the added space.
+        foreach (var estimateInput in new[] { "S01 direct terminal", "schema32 left" })
+        {
+            var estimateOriginal = Capture(row);
+            var estimateFault = Make(estimateOriginal, session, estimateInput);
+            var preparedEstimate = SqlWriteExecutor.Prepare(estimateFault.Intent, estimateFault);
+            using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce))
+            using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn, faultTx, nonce);
+                var priorEstimate = SqlWritePreparation.Read(faultConn, faultTx, preparedEstimate.ExecutionScope,
+                    estimateFault.Intent, admitMissing: true, schema32FixtureNonce: nonce);
+                Check(priorEstimate.State == SqlWriteJournalState.NotRecorded, "Expected a new estimate operation.");
+                estimateFault.Validate(faultConn, faultTx, estimateFault.Intent);
+                var actual = estimateFault.Apply(faultConn, faultTx, estimateFault.Intent);
+                SqlWriteReceiptStore.Record(faultConn, faultTx, estimateFault.Intent, actual);
+                estimateFault.VerifyTerminalEstimateText(faultConn, faultTx, actual);
+                using var perturb = new SqlCommand("UPDATE dbo.positions SET note=note+N' ' WHERE id=@row;", faultConn, faultTx);
+                perturb.Parameters.Add("@row", SqlDbType.BigInt).Value = row;
+                perturb.ExecuteNonQuery();
+                try
+                {
+                    estimateFault.VerifyTerminalEstimateText(faultConn, faultTx, actual);
+                    throw new InvalidOperationException("Post-journal native text drift escaped the estimate proof.");
+                }
+                catch (SqlWriteDependencyException) { faultTx.Rollback(); }
+            }
+            using var evidence = new SqlCommand("SELECT COUNT(*) FROM dbo.gmc_write_operations WHERE operation_id=@op;", conn);
+            evidence.Parameters.Add("@op", SqlDbType.UniqueIdentifier).Value = estimateFault.Intent.OperationId;
+            Check(Equals(evidence.ExecuteScalar(), 0) && Capture(row).OriginalNote.Equals(estimateOriginal.OriginalNote),
+                "Rejected estimate text operation left changes or a receipt.");
+        }
+        Pass("s1_schema32_estimate_text_post_journal_changed_and_noop_native_rollback");
+
         // A same-length substitution in the final text chunk must fail,
         // not just an oversized value or a changed first character.
         var textOriginals = new[] { Capture(row), Capture(row+1) };

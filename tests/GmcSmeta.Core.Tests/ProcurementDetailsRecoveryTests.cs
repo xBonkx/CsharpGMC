@@ -80,6 +80,53 @@ public sealed class ProcurementDetailsRecoveryTests
         Assert.False(SqlWriteReceipt.IsConfirmedNonApplication(Guid.NewGuid(),scalar.Intent,result,journalOnly));
     }
 
+    [Theory]
+    [InlineData("  А-007  ", "А-007")]
+    [InlineData("  ", "")]
+    public void ModalInvoiceKeepsTheScalarPayloadAndRestoresExactPriorNumber(string input, string stored)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789", prior = "  СТАРЫЙ  ";
+        var session = Guid.NewGuid();
+        var original = Original(Guid.NewGuid(),SqlProcurementField.InvoiceRef,prior);
+        var command = SqlProcurementFieldCommand.CreateOwnedSchema32(nonce,original,
+            Guid.NewGuid(),session,input.Trim(),new DateTime(2026,12,17));
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("invoice_ref",change.Target.Field);
+        Assert.Equal(92L,change.Target.Id);
+        Assert.Equal(prior,change.Expected.Value);
+        Assert.Equal(stored,change.Desired.Value);
+        var ack = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,[new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired)]));
+        var inverse = Assert.Single(command.CreateInverse(session,ack,Guid.NewGuid()).Intent.Changes);
+        Assert.Equal(change.Target,inverse.Target);
+        Assert.Equal(change.Expected,inverse.Desired);
+    }
+
+    [Fact]
+    public void ChangedInvoiceCarriesOriginalModalTextThroughTheSameReceiptWithoutRetry()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string file = "src/GmcSmeta.App/ProcurementPane.ScopedCells.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName,file))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName,file));
+        var invoice = source[source.IndexOf("private void EditScopedBuyInvoice()",StringComparison.Ordinal)..
+            source.IndexOf("private static bool HasScopedBuyInverse",StringComparison.Ordinal)];
+        var accepted = invoice.IndexOf("if (dialog.ShowDialog() != true) return;",StringComparison.Ordinal);
+        var unchanged = invoice.IndexOf("if (dialog.Value == exact.InputText.Trim())",StringComparison.Ordinal);
+        var copy = invoice.IndexOf("dialog.RawValue",StringComparison.Ordinal);
+        var submit = invoice.IndexOf("TryPrepareScopedBuyCell(exact, dialog.Value",StringComparison.Ordinal);
+        Assert.True(accepted >= 0 && unchanged > accepted && copy > unchanged && submit > copy);
+        Assert.Contains("new ScopedBuyDetailDraft(basis.ContractId, exact.PositionId,",invoice);
+        Assert.Contains("detailDraft: draft",invoice);
+        Assert.Contains("ShowScopedBuyDetailDraft(owner, draft,",invoice);
+        Assert.Contains("ReferenceEquals(owner, Window.GetWindow(this))",invoice);
+        Assert.Contains("if (_pendingScopedBuy is null)",invoice[submit..]);
+        Assert.Contains("inline: inline, reviewedEdit: true, detailDraft: detailDraft",source);
+        Assert.Contains("inline: inline, reviewedEdit: reviewedEdit, detailDraft: detailDraft",source);
+        Assert.Contains("ShowScopedBuyDetailDraft(pending.Owner, pending.DetailDraft, reason)",source);
+        Assert.DoesNotContain("ExecutePrepared",invoice);
+    }
+
     [Fact]
     public void OnlyOneExactVisibleDetailDraftIsFrozenAndOfferedAfterDefiniteFailure()
     {

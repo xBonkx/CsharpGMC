@@ -82,6 +82,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [Theory]
     [InlineData("note","прежний текст  ","",true)]
     [InlineData("note",null,"",false)]
+    [InlineData("note","одинаково","одинаково",true)] // no-op still journals
     [InlineData("basis","до","после",true)]
     [InlineData("name","Воздуховод","Клапан",false)]
     [InlineData("unit","м","шт",false)]
@@ -135,7 +136,8 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.True(command.MatchesEstimateTextReadback(receipt,command.AdvanceConfirmed(Confirm(command)).Single()));
         foreach (var other in new[] { Image(value,system:46),Image(value,parent:55),Image(value,position:46),
             Image(value,contract:47),Image(value,obj:48),Image(value,generation:Guid.NewGuid()),
-            Image(value,currentField:"cost_note"),Image(value,catalog:99),Image(value is null ? "" : null) })
+            Image(value,currentField:"cost_note"),Image(value,catalog:99),Image(value is null ? "" : null),
+            Image(value + " "),Image(value + "\u0301") })
             Assert.False(command.MatchesEstimateTextReadback(receipt,other));
         if(owner is not null)
         {
@@ -151,6 +153,22 @@ public sealed class SqlSchema32NoteAdmissionTests
         Assert.False(undo.MatchesEstimateTextReadback(Receipt(undo),Image(oldText,system:46)));
         var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
         Assert.True(redo.MatchesEstimateTextReadback(Receipt(redo),Image(value)));
+    }
+
+    [Fact]
+    public void DirectEstimateTextChecksNativePostimageBetweenJournalAndTransactionCommit()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var apply = source.IndexOf("var receipt = adapter.Apply(conn, tx, intent);", StringComparison.Ordinal);
+        var recorded = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt);", apply, StringComparison.Ordinal);
+        var done = source.IndexOf("return (SqlWriteJournalResult.Recorded(receipt), false);", recorded, StringComparison.Ordinal);
+        var proof = source[recorded..done];
+        Assert.Contains("SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true }", proof);
+        Assert.Contains("estimateText.VerifyTerminalEstimateText(conn, tx, receipt);", proof);
+        Assert.DoesNotContain("AlreadyRecorded", proof);
     }
 
     [Fact]

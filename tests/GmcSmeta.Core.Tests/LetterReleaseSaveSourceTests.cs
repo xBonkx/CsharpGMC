@@ -86,7 +86,7 @@ public sealed class LetterReleaseSaveSourceTests
         var result = source.IndexOf("internal static bool HasExactLetterAfterImage(", StringComparison.Ordinal);
         Assert.True(start >= 0 && binding > start && terminal > binding && result > terminal);
         var save = source[start..binding];
-        var sent = save.IndexOf("VerifySendingAfterImage(conn, tx", StringComparison.Ordinal);
+        var sent = save.IndexOf("INSERT INTO dbo.gmc_letter_sending", StringComparison.Ordinal);
         var release = save.IndexOf("VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner,",
             StringComparison.Ordinal);
         var commit = save.IndexOf("CommitPreservingArchive(tx);", StringComparison.Ordinal);

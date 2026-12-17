@@ -3,6 +3,22 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
 {
     [Fact]
+    public void EveryForwardFillChecksReadyNativeCollateralWithoutImposingForwardParityOnUndo()
+    {
+        const string relativePath="src/GmcSmeta.Core/Db/SqlServerProcurement.SheetInvoiceWrite.cs";
+        DirectoryInfo? root=new(AppContext.BaseDirectory);
+        while(root is not null && !File.Exists(Path.Combine(root.FullName,relativePath))) root=root.Parent;
+        Assert.NotNull(root);
+        var source=File.ReadAllText(Path.Combine(root!.FullName,relativePath));
+        // Preparation, transaction replan, and pre-DML native proof only.
+        // On inverse the target may now legitimately hold a different value.
+        Assert.Contains("requiredLegacyFillParity:inputs.Keys.ToHashSet()",source);
+        Assert.Contains("requiredLegacyFillParity:ids)",source);
+        Assert.Contains("requiredLegacyFillParity:displayed is not null ? ids : null",source);
+        Assert.Contains("return new(FixtureNonce,null,inverse,Intent.RequestFingerprint)",source);
+    }
+
+    [Fact]
     public void InvoiceApplyReusesPostJournalReadForNativeDependenciesBeforeCommit()
     {
         const string relativePath = "src/GmcSmeta.Core/Db/SqlServerProcurement.SheetInvoiceWrite.cs";

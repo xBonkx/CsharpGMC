@@ -496,12 +496,11 @@ END;
             cmd.Parameters.AddWithValue("@destination", sent.Destination);
             cmd.Parameters.AddWithValue("@release", sent.Release);
             cmd.ExecuteNonQuery();
-            VerifySendingAfterImage(conn, tx, document.Id, sent, sentDay);
         }
         // Release and first sending status are mutually exclusive above.
         // On the release route, its former final INSERT is now in the verifier batch.
         VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner,
-            validatedObjectId, validatedContractId);
+            validatedObjectId, validatedContractId, existing?.Sent ?? document.Sent);
         CommitPreservingArchive(tx);
         document.Revision = rev;
         original.AcceptSaved(document);
@@ -530,7 +529,7 @@ END;
     private static void VerifySavedLetterAfterImage(SqlConnection conn, SqlTransaction tx,
         LetterDocument document, DateTime day, long rev, long historyId, string json, LetterRelease? release = null,
         CopySourceEvidence? copyBefore = null, AgreementOwner? agreementOwner = null,
-        long? validatedObjectId = null, long? validatedContractId = null)
+        long? validatedObjectId = null, long? validatedContractId = null, LetterSending? sending = null)
     {
         // OUTPUT establishes identity, not proof: triggers can still modify
         // the release, letter or history before the final native checks.
@@ -567,7 +566,12 @@ END;
         const string verifyValidatedOwner = " AND EXISTS (SELECT 1 " + ValidatedLetterOwner + ")";
         const string verifyAgreementOwner = " AND EXISTS (SELECT 1 " + ActiveAgreementOwner +
             " AND a.id=@agreement_id)";
-        using var cmd = new SqlCommand((release is null ? "" : insertRelease + "\n") + """
+        // The sending row is keyed by letter_id. Verify it even when a later
+        // save only adds a receipt attachment, after all mutation triggers.
+        const string readSending = "SELECT date_sent,channel,destination,release_path " +
+            "FROM dbo.gmc_letter_sending WHERE letter_id=@id;";
+        using var cmd = new SqlCommand((release is null ? "" : insertRelease + "\n") +
+            (sending is null ? "" : readSending) + """
             SELECT CONVERT(bit, CASE WHEN EXISTS (
                 SELECT 1 FROM dbo.gmc_letters WHERE id=@id AND revision=@rev AND letter_date=@date
                   AND DATALENGTH(outgoing_number)=DATALENGTH(@number)
@@ -615,6 +619,8 @@ END;
             cmd.Parameters.Add("@combined", SqlDbType.Bit).Value = release.Combined;
         }
         using var reader = cmd.ExecuteReader();
+        if (sending is not null && (!HasExactSendingAfterImage(reader, sending) || !reader.NextResult()))
+            throw new DBConcurrencyException("Учёт отправки не совпал с внесёнными данными. Запись отменена.");
         if (!HasExactLetterAfterImage(reader))
             throw new DBConcurrencyException(validatedObjectId is not null
                 ? "Письмо, его журнал или юридическая привязка не подтверждены. Запись отменена."
@@ -630,22 +636,17 @@ END;
         reader.GetFieldType(0) == typeof(bool) && reader.Read() && !reader.IsDBNull(0) &&
         SqlFlag.Read(reader, 0) && !reader.Read() && !reader.NextResult();
 
-    private static void VerifySendingAfterImage(SqlConnection conn, SqlTransaction tx, Guid id,
-        LetterSending sent, DateTime sentDay)
-    {
-        // Read the physical row after trigger execution on the same connection/transaction.
-        using var cmd = new SqlCommand(
-            "SELECT date_sent,channel,destination,release_path FROM dbo.gmc_letter_sending WHERE letter_id=@id",
-            conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = id;
-        using var reader = cmd.ExecuteReader();
-        if (!reader.Read() || reader.GetDateTime(0) != sentDay ||
-            !string.Equals(reader.GetString(1), sent.Channel, StringComparison.Ordinal) ||
-            !string.Equals(reader.GetString(2), sent.Destination, StringComparison.Ordinal) ||
-            !string.Equals(reader.GetString(3), sent.Release, StringComparison.Ordinal) ||
-            reader.Read())
-            throw new DBConcurrencyException("Учёт отправки не совпал с внесёнными данными. Запись отменена.");
-    }
+    internal static bool HasExactSendingAfterImage(DbDataReader reader, LetterSending sent) =>
+        reader.FieldCount == 4 &&
+        reader.GetName(0) == "date_sent" && reader.GetFieldType(0) == typeof(DateTime) &&
+        reader.GetName(1) == "channel" && reader.GetFieldType(1) == typeof(string) &&
+        reader.GetName(2) == "destination" && reader.GetFieldType(2) == typeof(string) &&
+        reader.GetName(3) == "release_path" && reader.GetFieldType(3) == typeof(string) &&
+        reader.Read() && !reader.IsDBNull(0) && reader.GetDateTime(0) == LettersRules.ParseDate(sent.Date) &&
+        !reader.IsDBNull(1) && string.Equals(reader.GetString(1), sent.Channel, StringComparison.Ordinal) &&
+        !reader.IsDBNull(2) && string.Equals(reader.GetString(2), sent.Destination, StringComparison.Ordinal) &&
+        !reader.IsDBNull(3) && string.Equals(reader.GetString(3), sent.Release, StringComparison.Ordinal) &&
+        !reader.Read();
 
     public void MarkSent(LetterDocument document, string date, string channel, string destination, string releasePath)
     {

@@ -142,7 +142,7 @@ public partial class ProcurementPane
     }
 
     private bool TryPrepareScopedBuyCell(SqlProcurementFieldOriginal original, string input, bool inline,
-        SqlWritePreparedCommand? predecessor)
+        SqlWritePreparedCommand? predecessor, ScopedBuyDetailDraft? detailDraft = null)
     {
         if (!(predecessor is null ? CanStartScopedBuyCell :
                 CanCaptureDeferredScopedBuyInline(original.PositionId) &&
@@ -165,7 +165,7 @@ public partial class ProcurementPane
             }
             else command = SqlProcurementFieldCommand.CreateOwnedSchema32(_scopedBuyNonce!, original,
                 Guid.NewGuid(), _scopedBuySession, input, _snapshotDay);
-            if (predecessor is null) return SubmitScopedBuyCommand(command, basis, inline: inline, reviewedEdit: true);
+            if (predecessor is null) return SubmitScopedBuyCommand(command, basis, inline: inline, reviewedEdit: true, detailDraft: detailDraft);
             if (command.Intent.Changes.All(c => c.Expected.Equals(c.Desired))) return true;
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             if (prepared.DomainScope.ConflictsWith(predecessor.DomainScope))
@@ -181,8 +181,8 @@ public partial class ProcurementPane
     }
 
     private bool SubmitScopedBuyCommand(SqlProcurementFieldCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
-        int direction = 0, bool inline = false, bool reviewedEdit = false) =>
-        SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, direction, inline: inline, reviewedEdit: reviewedEdit);
+        int direction = 0, bool inline = false, bool reviewedEdit = false, ScopedBuyDetailDraft? detailDraft = null) =>
+        SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, direction, inline: inline, reviewedEdit: reviewedEdit, detailDraft: detailDraft);
 
     private static HashSet<long> ScopedBuyEditIds(ISqlWriteAdapter adapter) => adapter switch
     {
@@ -508,10 +508,13 @@ public partial class ProcurementPane
         catch (Exception ex) { SetStatus(ex.Message); }
     }
 
-    private static void ShowRejectedScopedBuyDetails(ScopedBuyPending pending, string reason)
+    private static void ShowRejectedScopedBuyDetails(ScopedBuyPending pending, string reason) =>
+        ShowScopedBuyDetailDraft(pending.Owner, pending.DetailDraft, reason);
+
+    private static void ShowScopedBuyDetailDraft(Window owner, ScopedBuyDetailDraft? draft, string reason)
     {
-        if (pending.DetailDraft is not { } draft || !pending.Owner.IsLoaded) return;
-        ShowBuyRecoveryText(pending.Owner, $"Договор ID {draft.ContractId} · Позиция ID {draft.PositionId}\n" +
+        if (draft is null || !owner.IsLoaded) return;
+        ShowBuyRecoveryText(owner, $"Договор ID {draft.ContractId} · Позиция ID {draft.PositionId}\n" +
             reason + "\nСкопируйте нужные поля и сверьте их с текущими данными перед новым вводом.\n\n" + draft.Text);
     }
 
@@ -522,25 +525,31 @@ public partial class ProcurementPane
     {
         if (!CanEditScopedBuyInvoice() || _scopedBuySnapshot is not { } basis ||
             SelectedHistoryRow() is not { } row ||
-            !TryGetScopedBuyOriginal(row, "invoice_ref", out var exact) || exact is null) return;
+            !TryGetScopedBuyOriginal(row, "invoice_ref", out var exact) || exact is null ||
+            Window.GetWindow(this) is not { IsLoaded: true } owner) return;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
         var dialog = new PromptDialog("Номер счёта", "Номер счёта (пусто — очистить):", exact.InputText)
-        { Owner = Window.GetWindow(this) };
+        { Owner = owner };
         if (dialog.ShowDialog() != true) return;
-        if (!ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(row, SelectedHistoryRow()) ||
+        // An unchanged trimmed value must not overwrite native text or create a recovery draft.
+        if (dialog.Value == exact.InputText.Trim()) { SetStatus("Нет изменений."); return; }
+        var draft = new ScopedBuyDetailDraft(basis.ContractId, exact.PositionId, "Номер счёта (пусто — очистить):\n" + dialog.RawValue);
+        if (!ReferenceEquals(owner, Window.GetWindow(this)) || !ReferenceEquals(basis, _scopedBuySnapshot) || !ReferenceEquals(row, SelectedHistoryRow()) ||
             attachment != _attachmentGeneration || generation != _reloadGeneration ||
             selectionVersion != _scopedBuySelectionVersion || !CanEditScopedBuyInvoice() ||
             !TryGetScopedBuyOriginal(row, "invoice_ref", out var current) || !ReferenceEquals(exact, current))
         {
-            SetStatus("Выбор или данные изменились. Повторите ввод счёта.");
+            ShowScopedBuyDetailDraft(owner, draft, "Выбор или данные изменились. Номер счёта не отправлен.");
             return;
         }
-        // PromptDialog.Value is trimmed, including when the user simply accepts.
-        if (dialog.Value == exact.InputText.Trim()) { SetStatus("Нет изменений."); return; }
-        if (!TryPrepareScopedBuyCell(exact, dialog.Value, inline: false, predecessor: null))
-            SetStatus("Выбор или данные изменились. Повторите ввод счёта.");
+        if (!TryPrepareScopedBuyCell(exact, dialog.Value, inline: false, predecessor: null, detailDraft: draft))
+        {
+            // Once admitted, the pending receipt owns recovery; an unknown ACK is not a refusal.
+            if (_pendingScopedBuy is null)
+                ShowScopedBuyDetailDraft(owner, draft, "Номер счёта не отправлен.");
+        }
     }
 
     // Only adapters with the existing explicit inverse route may enter local

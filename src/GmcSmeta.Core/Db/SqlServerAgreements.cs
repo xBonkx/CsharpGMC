@@ -286,13 +286,22 @@ public static class SqlServerAgreements
         return selected.Id;
     }
 
+    // A row count alone cannot show what an AFTER trigger left in the document.
+    internal const string DocumentAgreementPostimage =
+        "SELECT 1 FROM dbo.contracts c WHERE c.id=@id AND c.object_id=@object AND " +
+        "((@agreement IS NULL AND c.agreement_id IS NULL) OR " +
+        "(c.agreement_id=@agreement AND EXISTS (SELECT 1 FROM dbo.agreements a " +
+        "WHERE a.id=@agreement AND a.object_id=@object AND a.archived=0)))";
+
     private static void WriteDocumentAgreement(SqlConnection conn, SqlTransaction tx, long documentId, long objectId, long? legalId)
     {
         using var update = new SqlCommand("UPDATE dbo.contracts SET agreement_id=@agreement WHERE id=@id AND object_id=@object", conn, tx);
         update.Parameters.Add("@agreement", SqlDbType.BigInt).Value = legalId is long id ? id : DBNull.Value;
         update.Parameters.Add("@id", SqlDbType.BigInt).Value = documentId;
         update.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
-        if (update.ExecuteNonQuery() != 1) throw new DBConcurrencyException("Документ изменился.");
+        const string verify = " IF NOT EXISTS (" + DocumentAgreementPostimage +
+            ") THROW 51005,'Document agreement changed after update',1;";
+        if (SqlDmlCount.Execute(update, verify) != 1) throw new DBConcurrencyException("Документ изменился.");
     }
 
     internal static Values? ForDocument(SqlConnection conn, long documentId, CancellationToken token = default,
