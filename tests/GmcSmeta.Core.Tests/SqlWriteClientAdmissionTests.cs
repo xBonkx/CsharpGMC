@@ -99,9 +99,21 @@ public sealed class SqlWriteClientAdmissionTests
         Assert.NotNull(root);
         string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, db, name));
         var people = Read("SqlServerPeopleAccess.cs");
-        Assert.Contains("SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers", people);
-        Assert.Contains("Bulk(conn, tx, \"dbo.people\", addPeople);", people);
-        Assert.Contains("Bulk(conn, tx, \"dbo.cars\", addCars);", people);
+        var importCall = people.IndexOf("InsertImportedPeople(conn, tx, addPeople);", StringComparison.Ordinal);
+        var carsBulk = people.IndexOf("Bulk(conn, tx, \"dbo.cars\", addCars);", StringComparison.Ordinal);
+        var peopleHelper = people.IndexOf("private static void InsertImportedPeople(", StringComparison.Ordinal);
+        var bulkHelper = people.IndexOf("private static void Bulk(", StringComparison.Ordinal);
+        Assert.True(importCall >= 0 && carsBulk > importCall && peopleHelper > carsBulk && bulkHelper > peopleHelper);
+        var peopleInsert = people[peopleHelper..bulkHelper];
+        var stage = peopleInsert.IndexOf("Bulk(conn, tx, \"#people_import_stage\", data);", StringComparison.Ordinal);
+        var insert = peopleInsert.IndexOf("using var insert = Command(conn, tx,", StringComparison.Ordinal);
+        Assert.True(stage >= 0 && insert > stage);
+        Assert.Contains("INSERT dbo.people(", peopleInsert[insert..]);
+        Assert.Contains("FROM #people_import_stage WHERE ordinal", peopleInsert[insert..]);
+        Assert.Contains("insert.ExecuteNonQuery();", peopleInsert[insert..]);
+        Assert.DoesNotContain("Bulk(conn, tx, \"dbo.people\"", people);
+        Assert.Contains("new SqlBulkCopy(conn, SqlBulkCopyOptions.CheckConstraints | SqlBulkCopyOptions.FireTriggers, tx)",
+            people[bulkHelper..]);
         var excel = Read("SqlServerExcelExistingUpdate.cs");
         Assert.Contains("BulkCopy(conn, tx, \"#excel_area_preserve\", ids);", excel);
         var gate = excel.IndexOf("destination is not (\"#excel_changes\" or \"#excel_new\" or \"#excel_undo_qty\" or \"#excel_area_moves\" or \"#excel_area_preserve\")", StringComparison.Ordinal);
