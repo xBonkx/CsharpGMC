@@ -100,7 +100,8 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("ScopedMaterialsSupplierActionSelection(supplierIds)", view);
         Assert.Contains("ScopedMaterialsSupplierActionSelection(ids) is not { } current", owned);
         Assert.Contains("rows.Length != 1 && rows.Any(row => row.IsSub)", owned);
-        Assert.DoesNotContain("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup)", owned);
+        Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup) &&", owned);
+        Assert.Contains("ScopedMaterialsIndependentComponent(basis, row.PositionId)", owned);
         Assert.Contains("ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds)", view);
         Assert.Contains("MaterialsSupplier_Click, \"Building\", supplierCurrent", view);
         Assert.Contains("await ClearMaterialsAsync(\"supplier\", \"поставщика\", ids, _materialsRevision, null)", owned);
@@ -606,6 +607,40 @@ public sealed class MaterialsSupplierActionSourceTests
         Assert.Contains("var rootTargets = targets.Where(id => _materialsById[id].ParentId is null).ToHashSet()", supplier);
         Assert.Contains("_scopedMaterialsSupplier?.Locked != true", supplier);
         Assert.Contains("\"purchase_price\" or \"cost_note\" or \"cost_color\" or \"supplier\"", view);
+    }
+
+    [Fact]
+    public void SupplierMixedRootGroupAndIndependentComponentClearUsesRootTransitionOnly()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Materials.Supplier.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine(root!.FullName, Path.Combine(parts)));
+        var owned = Read("src", "GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
+        var group = Read("src", "GmcSmeta.Core", "Db", "SqlCostGroupOriginal.cs");
+        var command = Read("src", "GmcSmeta.Core", "Db", "SqlProcurementFieldCommand.cs");
+
+        // The ordinary unsigned surface admits one root supplier group plus
+        // independent components as clear only; assignment stays refused.
+        Assert.Contains("ScopedMaterialsIndependentComponent(ScopedMaterialsSupplierBasis basis, long id)", owned);
+        Assert.Contains("original is { NativeParentId: not null, LegalOwner: null, LegalOutOfKp: not true }", owned);
+        Assert.Contains("var mixedClear = _scopedMaterialsSupplier is { Locked: false } basis", owned);
+        Assert.Contains("_materialsMode == \"sup_same\" && rows.Any(row => row.IsGroup)", owned);
+        Assert.Contains("source.ParentId is not null", owned);
+        Assert.Contains("basis.Originals[row.PositionId].NativeParentId == source.ParentId", owned);
+        Assert.Contains("var mixedComponentClear = componentIds.Length != 0 && choice is null && _materialsMode == \"sup_same\" && groups.Count != 0", owned);
+        Assert.Contains("Назначение поставщика смешанной выборке с комплектующей недоступно.", owned);
+        Assert.Contains("Смешанная очистка требует полную группу поставщика.", owned);
+        Assert.Contains("!(mixedComponentClear && ScopedMaterialsIndependentComponent(basis, id))", owned);
+        Assert.Contains("selectedRows.Where(row => row.ParentId is null)", owned);
+        Assert.Contains("component.NativeParentId is not null", owned);
+        Assert.Contains("SqlCostGroupOriginal.SupplierTransition.CreateMultiple(peers, rootTargets, choice, absentPeers)", owned);
+        Assert.DoesNotContain("SetSupplierBatch", owned);
+        // The existing SQL transition keeps proving roots only.
+        Assert.Contains("var rootRows = rows.Where(r => r.NativeParentId is null).ToArray()", group);
+        Assert.Contains("rootRows.Length != targets.Count", group);
+        Assert.Contains("desired is not null && rows.Any(o => o.NativeParentId is not null)", command);
     }
 
     [Fact]

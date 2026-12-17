@@ -170,6 +170,15 @@ public partial class EstimateView
                 : "Недоступны исходные значения поставщика.");
         if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice))
             throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
+        var selectedRows = ids.Select(id => _materialsById[id]).ToArray();
+        var componentIds = selectedRows.Where(row => row.ParentId is not null).Select(row => row.Id).ToArray();
+        var mixedComponentClear = componentIds.Length != 0 && choice is null && _materialsMode == "sup_same" && groups.Count != 0 &&
+            componentIds.All(id => ScopedMaterialsIndependentComponent(basis, id) &&
+                basis.Originals[id].NativeParentId == _materialsById[id].ParentId);
+        if (ids.Length > 1 && componentIds.Length != 0 && _materialsMode == "sup_same" && !mixedComponentClear)
+            throw new SqlWriteDependencyException(choice is not null
+                ? "Назначение поставщика смешанной выборке с комплектующей недоступно."
+                : "Смешанная очистка требует полную группу поставщика.");
         SqlCostGroupOriginal.SupplierTransition? transition = null;
         // In both supplier views an explicit root moves to a different
         // supplier parent. The existing transition proves the affected native
@@ -193,9 +202,9 @@ public partial class EstimateView
                 groupIds.UnionWith(selected);
             }
             if (ids.Any(id => !groupIds.Contains(id) &&
-                basis.Originals[id] is not { NativeParentId: null, LegalOwner: null }))
+                basis.Originals[id] is not { NativeParentId: null, LegalOwner: null } &&
+                !(mixedComponentClear && ScopedMaterialsIndependentComponent(basis, id))))
                 throw new SqlWriteDependencyException("Не подтверждён владелец выбранных отдельных строк.");
-            var selectedRows = ids.Select(id => _materialsById[id]).ToArray();
             var rootTargets = targets.Where(id => _materialsById[id].ParentId is null).ToHashSet();
             foreach (var sourceGroup in selectedRows.GroupBy(row => row.Supplier, StringComparer.Ordinal))
             {
@@ -206,7 +215,10 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Не подтверждён исходный поставщик группы.");
             }
             var target = choice?.Name ?? "";
-            var affected = selectedRows.GroupBy(row => MaterialsMerge.IdentityKey(row.Name, row.Unit))
+            // Components stay outside the root supplier-group proof. Only root
+            // rows define the affected source and destination groups.
+            var affected = selectedRows.Where(row => row.ParentId is null)
+                .GroupBy(row => MaterialsMerge.IdentityKey(row.Name, row.Unit))
                 .ToDictionary(g => g.Key, g => g.Select(row => row.Supplier).Append(target).ToHashSet(StringComparer.Ordinal));
             // One pass over the unfiltered snapshot, including untouched peers
             // in every affected source and destination group.
@@ -272,13 +284,28 @@ public partial class EstimateView
     // existing components. System/supplier headers remain inadmissible.
     private long[] ScopedMaterialsSupplierSelectedIds() => MaterialsClearIds("supplier", null);
 
+    private static bool ScopedMaterialsIndependentComponent(ScopedMaterialsSupplierBasis basis, long id) =>
+        basis.Originals.TryGetValue(id, out var original) &&
+        original is { NativeParentId: not null, LegalOwner: null, LegalOutOfKp: not true };
+
     private MaterialsRow[]? ScopedMaterialsSupplierActionSelection(long[] ids)
     {
         if (ScopedMaterialsSelection("supplier", ids) is not { } rows) return null;
-        // Keep batches containing components on the existing column clear.
-        // Independent root groups share one exact transition proof.
-        if (rows.Length != 1 && rows.Any(row => row.IsSub) && _scopedMaterialsSupplier?.Locked != true)
-            return null;
+        // Locked documents keep the legacy mixed clear. In the ordinary
+        // unsigned supplier-group screen, one complete root supplier group can
+        // be cleared together with independent components. The existing root
+        // transition still proves only the roots.
+        if (rows.Length != 1 && rows.Any(row => row.IsSub))
+        {
+            var mixedClear = _scopedMaterialsSupplier is { Locked: false } basis &&
+                _materialsMode == "sup_same" && rows.Any(row => row.IsGroup) &&
+                rows.Where(row => row.IsSub).All(row =>
+                    _materialsById.TryGetValue(row.PositionId, out var source) &&
+                    source.ParentId is not null &&
+                    ScopedMaterialsIndependentComponent(basis, row.PositionId) &&
+                    basis.Originals[row.PositionId].NativeParentId == source.ParentId);
+            if (_scopedMaterialsSupplier?.Locked != true && !mixedClear) return null;
+        }
         return rows;
     }
 
@@ -296,7 +323,9 @@ public partial class EstimateView
     private static bool ScopedMaterialsSupplierClearOnly(ScopedMaterialsSupplierBasis basis, long[] ids) =>
         basis.Locked || ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) && ScopedMaterialsSupplierFirstAssignment(basis, ids) is null ||
             basis.Originals.TryGetValue(ids[0], out var original) &&
-            original is { NativeParentId: not null, LegalOwner: not null });
+            original is { NativeParentId: not null, LegalOwner: not null }) ||
+        ids.Length > 1 && ids.Any(id => basis.Originals.TryGetValue(id, out var component) &&
+            component.NativeParentId is not null);
 
     private bool ScopedMaterialsSupplierAlreadyAbsent(ScopedMaterialsSupplierBasis basis, long id)
     {

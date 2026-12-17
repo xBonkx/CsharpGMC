@@ -262,6 +262,10 @@ internal static class SqlSchema32AbsentSupplierChecks
         Save(mixedClear.CreateInverse(session, mixedAck, Guid.NewGuid()));
         Check(materialBefore.All(o => o.SameEvidence(MaterialSuppliers(fixture.MaterialDocument, [o.PositionId]).Single())),
             "Mixed group/component clear inverse lost exact native evidence.");
+        Refuse<SqlWriteDependencyException>(() => SqlProcurementFieldCommand.AssignOwnedMaterialSupplier(nonce,
+            materialBefore, Guid.NewGuid(), session, choice, Guid.NewGuid(), [], mixedTransition));
+        Check(materialBefore.All(o => o.SameEvidence(MaterialSuppliers(fixture.MaterialDocument, [o.PositionId]).Single())),
+            "Mixed group/component assignment changed native evidence.");
         Pass("s1_schema32_material_supplier_mixed_group_component_clear");
 
         // Signed/locked documents keep the legacy supplier-clear capability.
