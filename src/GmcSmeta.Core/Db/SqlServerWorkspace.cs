@@ -386,6 +386,7 @@ public static partial class SqlServerWorkspace
             ? rate : src.VatRate;
 
         string phase = v.Kind == "kp" ? "volumes" : "";
+        long? createdAgreementId;
         using (var insert = new SqlCommand(
             @"DECLARE @created table(id bigint NOT NULL,created_order bigint NOT NULL,created_bytes varbinary(max) NOT NULL);
               INSERT dbo.contracts
@@ -428,7 +429,8 @@ public static partial class SqlServerWorkspace
             if (id == sourceId)
                 throw new DBConcurrencyException("Неоднозначный ID скопированного договора.");
 
-            var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, id, v.AgreementId, sourceId, validateNewAnnex: true);
+            var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, id,
+                out createdAgreementId, v.AgreementId, sourceId, validateNewAnnex: true);
             SqlServerAgreements.SetAnnexNumber(conn, tx, id, v.AnnexNumber);
             Log(conn, tx, "contract", id, "create",
                 objName + ": " + Documents.ContractTitleText(v.Kind, v.Number, v.Date, v.Name), id, src.ObjectId);
@@ -459,12 +461,23 @@ public static partial class SqlServerWorkspace
         {
             int initialStart = src.DiscountPercent is null ? 22 : 24;
             var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
+            if (createdAgreementId is not null && (!legalEnabled || agreementId != createdAgreementId))
+                throw new DBConcurrencyException("Не подтверждена юридическая карточка, созданная при копировании.");
             var legalColumns = legalEnabled
                 ? ",d.agreement_id,d.annex_number"
                 : ",CONVERT(bigint,NULL),N''";
+            // Only a card inserted by this copy belongs to its generated graph. Reuse the
+            // existing legal PK probe; a selected or inherited card is not a copied postimage.
+            var generatedLegalFence = createdAgreementId is null ? "" : """
+                        AND a.id=@createdAgreement AND NOT EXISTS(
+                            SELECT DATALENGTH(d.number),CONVERT(varbinary(max),d.number),@legalDate,d.company_id
+                            EXCEPT SELECT DATALENGTH(a.number),CONVERT(varbinary(max),a.number),a.agreement_date,a.company_id)
+                """;
             var legalFence = legalEnabled ? """
                 AND (d.agreement_id IS NULL OR EXISTS(
-                    SELECT 1 FROM dbo.agreements a WHERE a.id=d.agreement_id AND a.object_id=d.object_id AND a.archived=0))
+                    SELECT 1 FROM dbo.agreements a WHERE a.id=d.agreement_id AND a.object_id=d.object_id AND a.archived=0
+                """ + "\n" + generatedLegalFence + """
+                    ))
                 AND (d.base_contract_id IS NULL OR EXISTS(
                     SELECT 1 FROM dbo.contracts p WHERE p.id=d.base_contract_id
                         AND (p.agreement_id=d.agreement_id OR (p.agreement_id IS NULL AND d.agreement_id IS NULL))))
@@ -484,6 +497,12 @@ public static partial class SqlServerWorkspace
                 """ + "\n" + legalFence, conn, tx);
             proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceId;
             proof.Parameters.Add("@id", SqlDbType.BigInt).Value = created.Id;
+            if (createdAgreementId is long legalId)
+            {
+                proof.Parameters.Add("@createdAgreement", SqlDbType.BigInt).Value = legalId;
+                proof.Parameters.Add("@legalDate", SqlDbType.Date).Value =
+                    (object?)SqlServerAgreements.Date(v.Date) ?? DBNull.Value;
+            }
             using var actual = proof.ExecuteReader();
             string? Text(int i) => actual.IsDBNull(i) ? null : actual.GetString(i);
             long? OptionalId(int i) => actual.IsDBNull(i) ? null : SqlInteger.ReadInt64(actual, i);

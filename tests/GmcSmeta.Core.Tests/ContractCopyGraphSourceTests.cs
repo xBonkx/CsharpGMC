@@ -43,6 +43,33 @@ public sealed class ContractCopyGraphSourceTests
     }
 
     [Fact]
+    public void CopyProvesOnlyItsNewLegalAgreementAfterRevisionUsingExistingPkProbe()
+    {
+        var bind = Read("SqlServerAgreements.cs").Split("internal static long? AttachNewDocument(")[1..];
+        Assert.Equal(2, bind.Length);
+        Assert.Contains("out _, preferred, sourceId, validateNewAnnex", bind[0]);
+        Assert.Contains("createdAgreementId = null;", bind[1]);
+        var creation = bind[1].Split("if (id is null && cards.Count == 0)")[1];
+        var save = creation.IndexOf("id=Save(conn,tx,draft);", StringComparison.Ordinal);
+        var owned = creation.IndexOf("createdAgreementId = id;", StringComparison.Ordinal);
+        var selected = creation.IndexOf("cards=new[]", StringComparison.Ordinal);
+        Assert.True(save >= 0 && save < owned && owned < selected);
+
+        var route = Read("SqlServerWorkspace.cs").Split("internal static long CopyContractInTransaction(")[1]
+            .Split("// ---------------------------------------------------------------- внутреннее копирование")[0];
+        var capture = route.IndexOf("out createdAgreementId", StringComparison.Ordinal);
+        var revision = route.IndexOf("afterCopy(id);", StringComparison.Ordinal);
+        var verify = route.IndexOf("VerifyCopiedTarget(createdEvidence, agreementId);", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && capture < revision && revision < verify);
+        Assert.Contains("(!legalEnabled || agreementId != createdAgreementId)", route);
+        Assert.Contains("createdAgreementId is null ? \"\" :", route);
+        Assert.Contains("a.id=d.agreement_id AND a.object_id=d.object_id AND a.archived=0", route);
+        Assert.Contains("a.id=@createdAgreement AND NOT EXISTS(", route);
+        Assert.Contains("SELECT DATALENGTH(d.number),CONVERT(varbinary(max),d.number),@legalDate,d.company_id", route);
+        Assert.Contains("EXCEPT SELECT DATALENGTH(a.number),CONVERT(varbinary(max),a.number),a.agreement_date,a.company_id", route);
+    }
+
+    [Fact]
     public void WholeContractGraphIsProvedAfterRevisionBeforeCommit()
     {
         var code = Read("SqlServerWorkspace.cs").Split("public static long CopyContract(")[1];

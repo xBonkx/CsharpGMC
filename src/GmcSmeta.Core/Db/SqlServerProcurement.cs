@@ -377,6 +377,8 @@ public static partial class SqlServerProcurement
             return scope.rows.Count == 0 ? null : scope;
         }
         internal IEnumerable<long> Ids => rows.Keys;
+        internal IEnumerable<(long PositionId, long ProcurementId)> NativePairs =>
+            rows.Select(item => (item.Key, item.Value.Id));
         internal bool Includes(long id,long procurement) => rows.TryGetValue(id,out var row) && row.Id == procurement;
         internal BuyEditScope? Retain(Func<long,long,bool> accept)
         {
@@ -398,6 +400,31 @@ public static partial class SqlServerProcurement
                 }
             return Retain((id,_) => matching.Contains(id));
         }
+    }
+
+    // Existing-row originals are requested only for native pairs seen in the
+    // authoritative projection. Positions without procurement still go through
+    // the separate linked-note admission below.
+    internal sealed class BuyOriginalTargets
+    {
+        private readonly Dictionary<long, long> pairs = new();
+
+        private BuyOriginalTargets(IEnumerable<(long PositionId, long ProcurementId)> requested)
+        {
+            var nativeIds = new HashSet<long>();
+            foreach (var (position, procurement) in requested)
+                if (position <= 0 || !nativeIds.Add(procurement) || !pairs.TryAdd(position, procurement))
+                    throw new SqlWriteDependencyException("Некорректный состав существующих строк закупок.");
+        }
+
+        internal static BuyOriginalTargets FromScreen(IReadOnlyList<BuyRow> displayed, BuyEditScope? reviewedOnScreen = null) =>
+            new(reviewedOnScreen is not null ? reviewedOnScreen.NativePairs :
+                displayed.Count > SqlFeedSnapshot.MaxLargeRows ? [] :
+                displayed.Where(row => !row.Work && row.ProcurementId is > 0)
+                    .Select(row => (row.PositionId, row.ProcurementId!.Value)));
+        internal IEnumerable<long> PositionIds => pairs.Keys;
+        internal bool Includes(long position, long procurement) =>
+            pairs.TryGetValue(position, out var expected) && expected == procurement;
     }
 
     internal sealed record ScopedBuySnapshot(BuySnapshot Snapshot, SqlWriteFeedCursor Cursor,
@@ -469,25 +496,23 @@ public static partial class SqlServerProcurement
         // linked/locked/extra rows. A large view never gets guessed originals.
         var overflow = snapshot.Rows.Count > SqlFeedSnapshot.MaxLargeRows;
         reviewedRows = snapshot.CanWrite && overflow ? reviewedRows?.OnScreen(snapshot.Rows) : null;
-        var selected = reviewedRows?.Ids.ToArray() ?? [];
-        var nativeAdmitted = snapshot.CanWrite && (!overflow || selected.Length > 0) &&
+        var nativeAdmitted = snapshot.CanWrite && (!overflow || reviewedRows is not null) &&
             SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct);
         var projectionAdmitted = nativeAdmitted && !overflow; // not structural/bulk admission
         if (nativeAdmitted)
         {
-            var ids = overflow ? selected : snapshot.Rows.Where(row => !row.Work)
-                .Select(row => row.PositionId).ToArray();
+            var targets = BuyOriginalTargets.FromScreen(snapshot.Rows, reviewedRows);
             var budget = new SqlFeedProjectionBudget();
             // This query projects all fields of each physical row once. Its
             // bound is rows, not individual narrow-feed field keys.
-            foreach (var batch in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            foreach (var batch in targets.PositionIds.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
             {
                 ct.ThrowIfCancellationRequested();
                 var eligible = SqlProcurementFeedProjection.CaptureEligibleOwned(conn, tx, contractId, batch, ct, budget);
                 foreach (var original in eligible)
                 {
                     if (original.ContractId != contractId || original.ProtocolEpoch != cursor.ProtocolEpoch ||
-                        reviewedRows is not null && !reviewedRows.Includes(original.PositionId,original.ProcurementId) ||
+                        !targets.Includes(original.PositionId, original.ProcurementId) ||
                         !originals.TryAdd((original.PositionId, original.Field), original))
                         throw new SqlWriteDependencyException("Некорректный исходный снимок закупок.");
                 }
@@ -998,6 +1023,18 @@ public static partial class SqlServerProcurement
             return SqlServerDatabase.SaveResult.Fail(
                 "Часть позиций не принадлежит текущему договору. Изменения отменены.", rev);
 
+        // A singleton Materials invoice edit already carries a document
+        // baseline. Reuse it for an exact terminal receipt, not a new read.
+        var invoiceFactOnly = positionIds.Count == 1 && (costPrice is not null || clearCostPrice) &&
+            supplier is null && stage is null && orderRef is null && invoiceRef is null &&
+            dueDate is null && !clearDueDate && replacement is null && note is null &&
+            directToSite is null && paidDate is null && !clearPaidDate && explicitSource is null &&
+            responsible is null;
+        var expectedComponentFact = invoiceFactOnly && targets[positionIds[0]].Existing is { } existingFact
+            ? ExpectedExistingComponentFact(documentBefore, positionIds[0], existingFact.Id,
+                clearCostPrice ? null : (double?)costPrice)
+            : null;
+
         long? supplierId = null;
         if (supplier is not null && supplier.Trim().Length > 0)
         {
@@ -1165,10 +1202,53 @@ public static partial class SqlServerProcurement
         FlushWrites();
         var updated = changedAny ? SqlServerDatabase.BumpPositionRevision(conn, tx) : rev;
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
+        if (expectedComponentFact is not null &&
+            !expectedComponentFact.Matches(receipt.CommittedDocumentBaseline))
+            return SqlServerDatabase.SaveResult.Fail("Не подтверждён факт по счёту комплектующей. Изменения отменены.", rev);
         tx.Commit();
         revisionTrace?.CommitConfirmed();
         return receipt;
     }
+
+    internal static CellWriteBaseline.ProcurementFactReceipt? ExpectedExistingComponentFact(CellWriteBaseline? before,
+        long position, long procurement, double? requested)
+    {
+        if (before is null || !before.Snapshot.IsSqlReadback ||
+            !before.CanCompareProcurementInline(position, "cost_price") ||
+            before.Snapshot.Rows("contract")[0] is not { } owner ||
+            owner.GetValueOrDefault("kind") is not "kp" ||
+            owner.GetValueOrDefault("base_contract_id") is not null ||
+            owner.GetValueOrDefault("agreement_id") is not null ||
+            owner.GetValueOrDefault("company_id") is not null)
+            return null;
+
+        var positions = before.Snapshot.Rows("positions");
+        var child = positions.FirstOrDefault(row => ComponentFactId(row, "id") == position);
+        if (child is null || child.GetValueOrDefault("stage_src") is not null ||
+            ComponentFactId(child, "parent_id") is not long parent || parent == position ||
+            ComponentFactId(child, "system_id") is not long system ||
+            !positions.Any(row => ComponentFactId(row, "id") == parent &&
+                ComponentFactId(row, "system_id") == system &&
+                row.GetValueOrDefault("parent_id") is null && row.GetValueOrDefault("stage_src") is null))
+            return null;
+        var row = ExistingComponentFactRow(before, position, procurement);
+        if (row is null || !row.TryGetValue("cost_price", out var raw) || raw is not (null or double))
+            return null;
+
+        // Preserve the existing DML's numerical no-op, including the native
+        // representation of a stored zero rather than writing it again.
+        var expected = (double?)raw == requested ? raw : requested;
+        return new(before, row, SqlWriteValue.From(expected));
+    }
+
+    private static Dictionary<string, object?>? ExistingComponentFactRow(CellWriteBaseline snapshot,
+        long position, long procurement) =>
+        snapshot.Snapshot.Rows("procurement").FirstOrDefault(row =>
+            ComponentFactId(row, "id") == procurement && ComponentFactId(row, "position_id") == position);
+
+    private static long? ComponentFactId(Dictionary<string, object?> row, string key) =>
+        row.GetValueOrDefault(key) is (byte or short or int or long) and { } value && SqlInteger.RequireInt64(value) is > 0 and var id
+            ? id : null;
 
     /// <summary>Движение по строке: пришло на склад / выдано / возвраты (procurement.add_movement).</summary>
     [Obsolete("Use AddMovements for receipts/returns or IssueViaListBatch for outgoing issues.")]

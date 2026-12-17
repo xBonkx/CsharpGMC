@@ -22,6 +22,7 @@ public partial class LetterEditorWindow : Window
     private bool _loading;
     private bool _commitUncertain, _busy, _closed, _closeApproved, _revisionConflict;
     private long _numberRequest;
+    private LetterSaveAttempt? _pendingSaveAttempt;
     private bool LegacyAdmissionCurrent => !_closed && MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString);
     private void RequireLegacyAdmission()
     {
@@ -32,8 +33,12 @@ public partial class LetterEditorWindow : Window
     private void MarkCommitUncertain(LetterCommitUncertainException ex, string? recovery = null)
     {
         _commitUncertain = true;
-        MessageBox.Show(this, ex.Message + "\n" +
-            (recovery ?? "Закройте письмо и проверьте историю перед повторным открытием."),
+        _pendingSaveAttempt ??= ex.SaveAttempt;
+        var historyHint = _pendingSaveAttempt is null
+            ? "Закройте письмо и проверьте историю перед повторным открытием."
+            : "Откройте «История…», чтобы сверить именно эту запись, не повторяя её.";
+        MessageBox.Show(this, ex.Message + "\n" + historyHint +
+            (recovery is null ? "" : "\n" + recovery),
             "Запись не подтверждена", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
@@ -477,7 +482,10 @@ public partial class LetterEditorWindow : Window
     {
         try
         {
-            var history = await Task.Run(() => _archive.Sql.ReadHistory(_letter.Id));
+            var attempt = _pendingSaveAttempt;
+            if (attempt is not null) RequireLegacyAdmission();
+            var (history, matchedAttempt) = await Task.Run(() => _archive.Sql.ReadHistory(_letter.Id, attempt));
+            if (attempt is not null) RequireLegacyAdmission();
             var dialog = new Window
             {
                 Owner = this, Title = "История изменений — " + _letter.Number,
@@ -488,7 +496,10 @@ public partial class LetterEditorWindow : Window
             var dock = new DockPanel { Margin = LayoutSpacing.Get("LayoutCompactDialogInset") };
             var heading = new TextBlock
             {
-                Text = "Сохранённые версии · только для просмотра · время UTC",
+                Text = attempt is null ? "Сохранённые версии · только для просмотра · время UTC" :
+                    matchedAttempt ? "Эта запись найдена в журнале. Закройте и заново откройте письмо, чтобы увидеть актуальные данные." :
+                    "Эта запись не подтверждена журналом. Не повторяйте запись.",
+                TextWrapping = TextWrapping.Wrap,
                 Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap")
             };
             DockPanel.SetDock(heading, Dock.Top);

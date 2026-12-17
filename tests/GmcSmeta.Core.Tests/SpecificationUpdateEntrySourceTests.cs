@@ -213,18 +213,35 @@ public sealed class SpecificationUpdateEntrySourceTests
         var shared = sql[core..prepare];
         int Find(string text) => shared.IndexOf(text, StringComparison.Ordinal);
         var active = Find("!ReferenceEquals(tx.Connection, conn)");
-        var isolate = Find("tx.IsolationLevel != IsolationLevel.Serializable");
-        var owner = Find("FROM dbo.contracts c WITH (HOLDLOCK)");
-        var archived = Find("SqlServerWorkspace.IsKpArchived(conn, tx, contractId)");
+        var isolate = Find("var isolation = tx.IsolationLevel;");
+        var owner = Find("new SqlCommand(PreviewHeaderSql(isolation), conn, tx)");
+        var archived = Find("if (!versionedSnapshot) protection |= SqlServerWorkspace.IsKpArchived(conn, tx, contractId)");
         var rows = Find("ReadSpecificationRows(conn, tx, contractId, areaMode, token)");
         var baseline = Find("SqlServerDatabase.ReadCellWriteBaseline(conn, tx, (int)contractId, token)");
         Assert.True(active >= 0 && isolate > active && owner > isolate && archived > owner &&
             rows > archived && baseline > rows);
+        Assert.Contains("versionedSnapshot && SqlFlag.Read(r, 5)", shared[owner..archived]);
         Assert.Contains("var baseline = captureBaseline", shared[rows..baseline]);
         Assert.DoesNotContain("ReadLegacyRevision", shared);
         Assert.DoesNotContain("SqlReadCancellation.Open(", shared);
         Assert.DoesNotContain("BeginTransaction(", shared);
         Assert.DoesNotContain("Commit(", shared);
+    }
+
+    [Fact]
+    public void VersionedPreviewReadsArchiveMarkerInTheHeaderWithoutLockHints()
+    {
+        var legacy = GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.PreviewHeaderSql(System.Data.IsolationLevel.Serializable);
+        var snapshot = GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.PreviewHeaderSql(System.Data.IsolationLevel.Snapshot);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.PreviewHeaderSql(System.Data.IsolationLevel.ReadCommitted));
+        const string archive = ",CASE WHEN EXISTS (SELECT 1 FROM dbo.meta AS km " +
+            "WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL) THEN 1 ELSE 0 END";
+        Assert.Contains("FROM dbo.contracts c WITH (HOLDLOCK)", legacy);
+        Assert.DoesNotContain("HOLDLOCK", snapshot);
+        Assert.Contains(archive, snapshot);
+        Assert.Equal(legacy.Replace(" WITH (HOLDLOCK)", "", StringComparison.Ordinal),
+            snapshot.Replace(archive, "", StringComparison.Ordinal));
     }
 
     [Fact]

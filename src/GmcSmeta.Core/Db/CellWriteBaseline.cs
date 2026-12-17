@@ -124,20 +124,47 @@ public sealed class CellWriteBaseline
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
+    // This witness retains the original row, not a document-sized copy. It can
+    // replace only the raw cost value during the ordinary exact traversal.
+    internal sealed record ProcurementFactReceipt(CellWriteBaseline Original,
+        Dictionary<string, object?> OriginalRow, SqlWriteValue ExpectedCost)
+    {
+        internal bool Matches(CellWriteBaseline? after) => after is not null &&
+            Original.Context == after.Context && SameFullSnapshot(Original.Snapshot, after.Snapshot, this);
+    }
+
     // Keep strict canonical JSON semantics (table/row/column order, exact
     // scalar representation and nulls), but do not allocate two document-sized
     // JSON strings under the shared revision lock.
-    internal static bool SameFullSnapshot(UndoSnapshot before, UndoSnapshot now)
+    internal static bool SameFullSnapshot(UndoSnapshot before, UndoSnapshot now) =>
+        SameFullSnapshot(before, now, null);
+
+    private static bool SameFullSnapshot(UndoSnapshot before, UndoSnapshot now, ProcurementFactReceipt? factReceipt)
     {
-        if (ReferenceEquals(before, now)) return true;
+        if (factReceipt is null && ReferenceEquals(before, now)) return true;
         if (before.ContractId != now.ContractId ||
             !before.TableNames.SequenceEqual(now.TableNames, StringComparer.Ordinal)) return false;
+        var factVerified = false;
         foreach (var table in before.TableNames)
         {
             var left = before.Rows(table);
             var right = now.Rows(table);
-            if (ReferenceEquals(left, right)) continue;
             if (left.Count != right.Count) return false;
+            if (factReceipt is not null && table == "procurement")
+            {
+                for (var i = 0; i < left.Count; i++)
+                {
+                    if (!ReferenceEquals(left[i], factReceipt.OriginalRow))
+                    {
+                        if (!SameCanonicalRow(left[i], right[i])) return false;
+                        continue;
+                    }
+                    if (factVerified || !SameFactReceiptRow(left[i], right[i], factReceipt)) return false;
+                    factVerified = true;
+                }
+                continue;
+            }
+            if (ReferenceEquals(left, right)) continue;
             if (left is GridSnapshotBuffer<Dictionary<string, object?>> leftPaged &&
                 right is GridSnapshotBuffer<Dictionary<string, object?>> rightPaged)
             {
@@ -147,6 +174,17 @@ public sealed class CellWriteBaseline
             for (var i = 0; i < left.Count; i++)
                 if (!SameCanonicalRow(left[i], right[i])) return false;
         }
+        return factReceipt is null || factVerified;
+    }
+
+    private static bool SameFactReceiptRow(Dictionary<string, object?> left, Dictionary<string, object?> right,
+        ProcurementFactReceipt factReceipt)
+    {
+        if (!left.Keys.SequenceEqual(right.Keys, StringComparer.Ordinal) ||
+            !right.TryGetValue("cost_price", out var raw) || !factReceipt.ExpectedCost.MatchesNative(raw))
+            return false;
+        foreach (var pair in left)
+            if (pair.Key != "cost_price" && !SameDependencyValue(pair.Value, right[pair.Key])) return false;
         return true;
     }
 

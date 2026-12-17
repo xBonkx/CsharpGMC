@@ -15,8 +15,14 @@ public static partial class SqlServerWorkspace
     // check into the existing locked read. Preserve the NULL semantics of
     // IsKpArchived, and take the same range lock on the marker key.
     internal const string KpArchiveExistsForContractSql =
-        "EXISTS (SELECT 1 FROM dbo.meta AS km WITH (HOLDLOCK) " +
-        "WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)";
+        "EXISTS (SELECT 1 FROM dbo.meta AS km WITH (HOLDLOCK)" + KpArchiveMarkerFilterSql;
+
+    // Use this form only in an already-admitted versioned read.
+    internal const string KpArchiveExistsInSnapshotSql =
+        "EXISTS (SELECT 1 FROM dbo.meta AS km" + KpArchiveMarkerFilterSql;
+
+    private const string KpArchiveMarkerFilterSql =
+        " WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)";
 
     internal static bool IsKpArchived(SqlConnection conn, SqlTransaction tx, long id)
     {

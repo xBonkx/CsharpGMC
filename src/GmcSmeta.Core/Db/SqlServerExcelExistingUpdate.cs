@@ -202,28 +202,20 @@ public static partial class SqlServerExcelExistingUpdate
     // Caller has already admitted the target and owns the read transaction.
     // Keep the matcher projection and its native baseline in one image; no
     // protocol selection, connection, revision or commit belongs here.
-    // Header and archive reads intentionally retain the legacy HOLDLOCKs;
-    // do not mix these reads with a versioned Snapshot.
     internal static PreviewPayload ReadPreviewInTransaction(SqlConnection conn, SqlTransaction tx,
         long contractId, bool captureBaseline, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (contractId is <= 0 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(contractId));
-        if (conn.State != ConnectionState.Open || !ReferenceEquals(tx.Connection, conn) ||
-            tx.IsolationLevel != IsolationLevel.Serializable)
+        if (conn.State != ConnectionState.Open || !ReferenceEquals(tx.Connection, conn))
             throw new InvalidOperationException("Для предпросмотра нужна активная транзакция чтения КП.");
+        var isolation = tx.IsolationLevel;
+        var versionedSnapshot = isolation == IsolationLevel.Snapshot;
 
         long objectId;
         bool protection;
         string areaMode;
-        using (var cmd = new SqlCommand(
-            @"SELECT c.object_id,c.locked,o.archived,
-               CASE WHEN c.base_contract_id IS NOT NULL OR c.stage_of IS NOT NULL
-                   OR c.stage_rest=1 OR EXISTS(SELECT 1 FROM dbo.contracts d
-                   WHERE d.base_contract_id=c.id OR d.stage_of=c.id)
-                   THEN 1 ELSE 0 END,c.m2_mode
-              FROM dbo.contracts c WITH (HOLDLOCK)
-              JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, tx))
+        using (var cmd = new SqlCommand(PreviewHeaderSql(isolation), conn, tx))
         {
             cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
             using var registration = SqlReadCancellation.Register(cmd, token);
@@ -233,10 +225,13 @@ public static partial class SqlServerExcelExistingUpdate
             areaMode = ReadSpecificationAreaMode(r, 4);
             protection = SqlFlag.Read(r, 1) ||
                 SqlFlag.Read(r, 2) ||
-                SqlFlag.Read(r, 3);
+                SqlFlag.Read(r, 3) ||
+                (versionedSnapshot && SqlFlag.Read(r, 5));
         }
 
-        protection |= SqlServerWorkspace.IsKpArchived(conn, tx, contractId);
+        // The Serializable path retains the original separate locked lookup.
+        // Snapshot already read the same marker in its versioned header.
+        if (!versionedSnapshot) protection |= SqlServerWorkspace.IsKpArchived(conn, tx, contractId);
         var projection = ReadSpecificationRows(conn, tx, contractId, areaMode, token);
         var baseline = captureBaseline
             ? SqlServerDatabase.ReadCellWriteBaseline(conn, tx, (int)contractId, token)
@@ -244,6 +239,23 @@ public static partial class SqlServerExcelExistingUpdate
             : null;
         return new PreviewPayload(objectId, protection, areaMode, projection, baseline);
     }
+
+    internal static string PreviewHeaderSql(IsolationLevel isolation) =>
+        @"SELECT c.object_id,c.locked,o.archived,
+               CASE WHEN c.base_contract_id IS NOT NULL OR c.stage_of IS NOT NULL
+                   OR c.stage_rest=1 OR EXISTS(SELECT 1 FROM dbo.contracts d
+                   WHERE d.base_contract_id=c.id OR d.stage_of=c.id)
+                   THEN 1 ELSE 0 END,c.m2_mode" +
+        (isolation switch
+        {
+            IsolationLevel.Serializable => @"
+              FROM dbo.contracts c WITH (HOLDLOCK)",
+            IsolationLevel.Snapshot => ",CASE WHEN " + SqlServerWorkspace.KpArchiveExistsInSnapshotSql +
+                @" THEN 1 ELSE 0 END
+              FROM dbo.contracts c",
+            _ => throw new ArgumentOutOfRangeException(nameof(isolation))
+        }) + @"
+              JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id";
 
     public static ExcelExistingUpdatePlan Prepare(string connectionString, long contractId,
         string filePath, IReadOnlyList<ExcelImportBlock> blocks, CancellationToken token = default)

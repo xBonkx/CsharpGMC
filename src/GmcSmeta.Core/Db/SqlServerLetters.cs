@@ -8,7 +8,18 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.Core.Db;
 
 public sealed class LetterCommitUncertainException(string message, Exception inner)
-    : InvalidOperationException(message, inner) { }
+    : InvalidOperationException(message, inner)
+{
+    internal LetterSaveAttempt? SaveAttempt { get; init; }
+}
+
+/// <summary>Original write evidence from the verified transaction, not a reconstruction from the editor.</summary>
+internal sealed class LetterSaveAttempt(object owner, Guid letterId, long historyId, long revision, string payload)
+{
+    internal bool IsExactHistory(object readerOwner, Guid id, long rowId, long rowRevision, string rawPayload) =>
+        ReferenceEquals(owner, readerOwner) && letterId == id && historyId == rowId && revision == rowRevision &&
+        string.Equals(payload, rawPayload, StringComparison.Ordinal);
+}
 
 /// <summary>
 /// Independent SQL Server letter archive. No SQLite connection, provider or migration.
@@ -17,6 +28,7 @@ public sealed class LetterCommitUncertainException(string message, Exception inn
 public sealed partial class SqlServerLetters
 {
     private readonly string _connectionString;
+    private readonly object _attemptOwner = new();
 
     public SqlServerLetters(string connectionString)
     {
@@ -326,13 +338,24 @@ END;
     /// A release and/or sending record is committed in the same transaction as the letter revision.
     /// </summary>
     private void SaveCore(LetterDocument original, LetterRelease? release, bool validateContext,
-        bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource = null) =>
-        RunWithCommitBoundary(markCommitStarted =>
-            SaveOnce(original, release, validateContext, useAgreementRecipient, preserveHistoricalContext, copySource, markCommitStarted),
-            UncertainSaveMessage);
+        bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource = null)
+    {
+        LetterSaveAttempt? attempt = null;
+        try
+        {
+            RunWithCommitBoundary(markCommitStarted =>
+                SaveOnce(original, release, validateContext, useAgreementRecipient, preserveHistoricalContext, copySource, markCommitStarted,
+                    (id, history, rev, payload) => attempt = new(_attemptOwner, id, history, rev, payload)), UncertainSaveMessage);
+        }
+        catch (LetterCommitUncertainException ex) when (attempt is not null)
+        {
+            throw new LetterCommitUncertainException(ex.Message, ex) { SaveAttempt = attempt };
+        }
+    }
 
     private void SaveOnce(LetterDocument original, LetterRelease? release, bool validateContext,
-        bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource, Action markCommitStarted)
+        bool useAgreementRecipient, bool preserveHistoricalContext, LetterDocument? copySource,
+        Action markCommitStarted, Action<Guid, long, long, string> retainAttempt)
     {
         LettersRules.Validate(original);
         var document = original.PrepareSave(release is not null);
@@ -521,6 +544,7 @@ END;
         // On the release route, its former final INSERT is now in the verifier batch.
         VerifySavedLetterAfterImage(conn, tx, document, day, rev, historyId, json, release, copyBefore, agreementOwner,
             validatedObjectId, validatedContractId, existing?.Sent ?? document.Sent);
+        retainAttempt(document.Id, historyId, rev, json);
         markCommitStarted();
         CommitPreservingArchive(tx);
         document.Revision = rev;
@@ -692,23 +716,33 @@ END;
     public sealed record HistoricalVersion(long Revision, DateTime SavedUtc, LetterDocument Snapshot);
 
     /// <summary>Read-only history browser: every saved snapshot remains available.</summary>
-    public IReadOnlyList<HistoricalVersion> ReadHistory(Guid id)
+    public IReadOnlyList<HistoricalVersion> ReadHistory(Guid id) => ReadHistory(id, null).Versions;
+
+    internal (IReadOnlyList<HistoricalVersion> Versions, bool MatchedAttempt) ReadHistory(Guid id, LetterSaveAttempt? attempt)
     {
         using var conn = Open();
+        // An unknown-outcome read may confirm only committed history. Missing
+        // evidence is never proof of rollback, even when the query succeeds.
+        var committedOnly = attempt is null ? "" : " WITH (READCOMMITTEDLOCK)";
         using var cmd = new SqlCommand(
-            "SELECT revision,saved_utc,payload_json FROM dbo.gmc_letter_history " +
-            "WHERE letter_id=@id ORDER BY revision DESC,id DESC", conn);
+            "SELECT revision,saved_utc,payload_json,id FROM dbo.gmc_letter_history" + committedOnly +
+            " WHERE letter_id=@id ORDER BY revision DESC,id DESC", conn);
         cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = id;
         var list = new List<HistoricalVersion>();
+        var matched = false;
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
-            var snapshot = JsonSerializer.Deserialize<LetterDocument>(reader.GetString(2), LettersRules.Json)
+            var revision = SqlInteger.ReadInt64(reader, 0);
+            var payload = reader.GetString(2);
+            var snapshot = JsonSerializer.Deserialize<LetterDocument>(payload, LettersRules.Json)
                 ?? throw new InvalidDataException("Повреждён снимок в истории письма.");
-            snapshot.Revision = SqlInteger.ReadInt64(reader, 0);
-            list.Add(new HistoricalVersion(SqlInteger.ReadInt64(reader, 0), reader.GetDateTime(1), snapshot));
+            snapshot.Revision = revision;
+            list.Add(new HistoricalVersion(revision, reader.GetDateTime(1), snapshot));
+            if (attempt?.IsExactHistory(_attemptOwner, id, SqlInteger.ReadInt64(reader, 3), revision, payload) == true)
+                matched = true;
         }
-        return list;
+        return (list, matched);
     }
 
     public IReadOnlyList<(long Revision, DateTime SavedUtc)> History(Guid id)

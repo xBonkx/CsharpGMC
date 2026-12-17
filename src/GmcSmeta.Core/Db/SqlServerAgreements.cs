@@ -194,8 +194,13 @@ public static class SqlServerAgreements
         cmd.ExecuteNonQuery();
     }
 
-    internal static long? AttachNewDocument(SqlConnection conn, SqlTransaction tx, long documentId, long? preferred = null, long? sourceId = null, bool validateNewAnnex = false)
+    internal static long? AttachNewDocument(SqlConnection conn, SqlTransaction tx, long documentId, long? preferred = null, long? sourceId = null, bool validateNewAnnex = false) =>
+        AttachNewDocument(conn, tx, documentId, out _, preferred, sourceId, validateNewAnnex);
+
+    internal static long? AttachNewDocument(SqlConnection conn, SqlTransaction tx, long documentId,
+        out long? createdAgreementId, long? preferred = null, long? sourceId = null, bool validateNewAnnex = false)
     {
+        createdAgreementId = null;
         if (!Enabled(conn, tx))
         {
             if (preferred.HasValue) throw new InvalidOperationException("Схема базы не поддерживает юридические договоры.");
@@ -265,6 +270,7 @@ public static class SqlServerAgreements
             var print=SqlServerKsRequisites.ReadShared(conn,objectId,tx);
             var draft=new Values(0,objectId,number,date,companyId,"","","",company?.FullName??"",company?.Position??"",company?.Signer??"",print);
             id=Save(conn,tx,draft);
+            createdAgreementId = id;
             cards=new[]{draft with{Id=id.Value}};
         }
         var selected = cards.SingleOrDefault(a => a.Id == id)

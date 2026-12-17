@@ -120,7 +120,7 @@ public sealed class LettersArchive
         }
         catch (LetterCommitUncertainException ex)
         {
-            throw new LetterCommitUncertainException(ex.Message + "\nФайл сохранён: " + dest, ex);
+            throw new LetterCommitUncertainException(ex.Message + "\nФайл сохранён: " + dest, ex) { SaveAttempt = ex.SaveAttempt };
         }
         catch
         {
@@ -235,7 +235,7 @@ public sealed class LettersArchive
         }
         catch (LetterCommitUncertainException ex)
         {
-            throw new LetterCommitUncertainException(ex.Message + "\nПапка выпуска сохранена: " + destination, ex);
+            throw new LetterCommitUncertainException(ex.Message + "\nПапка выпуска сохранена: " + destination, ex) { SaveAttempt = ex.SaveAttempt };
         }
         catch
         {

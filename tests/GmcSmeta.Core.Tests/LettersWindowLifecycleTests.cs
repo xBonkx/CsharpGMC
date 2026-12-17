@@ -169,7 +169,7 @@ public sealed class LettersWindowLifecycleTests
     {
         var sql = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
         AssertBefore(sql, "private void SaveCore(", "RunWithCommitBoundary(markCommitStarted =>",
-            "SaveOnce(original, release, validateContext, useAgreementRecipient, preserveHistoricalContext, copySource, markCommitStarted)");
+            "SaveOnce(original, release, validateContext, useAgreementRecipient, preserveHistoricalContext, copySource, markCommitStarted,");
         AssertBefore(sql, "private void SaveOnce(", "using var conn = Open();", "using var tx = conn.BeginTransaction");
         AssertBefore(sql, "private void SaveOnce(", "VerifySavedLetterAfterImage(conn, tx, document,", "markCommitStarted();");
         AssertBefore(sql, "private void SaveOnce(", "markCommitStarted();", "CommitPreservingArchive(tx);");
@@ -184,6 +184,54 @@ public sealed class LettersWindowLifecycleTests
         AssertBefore(archive, "public string Build(", "using (var ms = File.OpenRead(Path.Combine(destination,", "Sql.Save(letter, new LetterRelease(");
         AssertBefore(archive, "public string Build(", "catch (LetterCommitUncertainException ex)",
             "DeleteProfileTree(destination);");
+    }
+
+    [Fact]
+    public void UnknownLetterSaveUsesItsExactHistoryAttemptWithoutUnlockingWrites()
+    {
+        var sql = Source(Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerLetters.cs"));
+        AssertBefore(sql, "private void SaveOnce(", "VerifySavedLetterAfterImage(conn, tx, document,", "retainAttempt(document.Id, historyId, rev, json);");
+        AssertBefore(sql, "private void SaveOnce(", "retainAttempt(document.Id, historyId, rev, json);", "CommitPreservingArchive(tx);");
+        Assert.Contains("SELECT revision,saved_utc,payload_json,id FROM dbo.gmc_letter_history", sql);
+        var windows = Source("LetterEditorWindow.xaml.cs");
+        Assert.Contains("_pendingSaveAttempt ??= ex.SaveAttempt;", windows);
+        var start = windows.IndexOf("private async void History_Click", StringComparison.Ordinal);
+        var end = windows.IndexOf("}, allowReadOnly: true);", start, StringComparison.Ordinal);
+        var history = windows[start..end];
+        AssertBefore(history, "var attempt", "RequireLegacyAdmission();", "ReadHistory(_letter.Id, attempt)");
+        AssertBefore(history, "var attempt", "ReadHistory(_letter.Id, attempt)", "RequireLegacyAdmission();\n            var dialog");
+        Assert.Contains("WITH (READCOMMITTEDLOCK)", sql);
+        Assert.Contains("ReadHistory(id, null).Versions", sql);
+        Assert.Contains("return (list, matched);", sql);
+        Assert.Equal(2, Source("LettersArchive.cs").Split("SaveAttempt = ex.SaveAttempt").Length - 1);
+        Assert.DoesNotContain("Sql.Save(", history);
+        Assert.DoesNotContain("TrySaveAsync()", history);
+        Assert.DoesNotContain("_commitUncertain = false", history);
+    }
+
+    [Theory]
+    [InlineData("exact", true)]
+    [InlineData("another-archive", false)]
+    [InlineData("another-guid", false)]
+    [InlineData("another-history-id", false)]
+    [InlineData("another-revision", false)]
+    [InlineData("different-payload-case", false)]
+    [InlineData("trailing-payload-space", false)]
+    public void OnlyTheNativeOriginalAttemptConfirmsUnknownLetterSave(string variant, bool expected)
+    {
+        var owner = new object();
+        var id = Guid.NewGuid();
+        const long historyId = 4_294_967_296;
+        const long revision = 17;
+        const string payload = "{\"Text\":\"A 𐐷\"}";
+        var attempt = new LetterSaveAttempt(owner, id, historyId, revision, payload);
+        Assert.Equal(expected, attempt.IsExactHistory(
+            variant == "another-archive" ? new object() : owner,
+            variant == "another-guid" ? Guid.NewGuid() : id,
+            variant == "another-history-id" ? historyId + 1 : historyId,
+            variant == "another-revision" ? revision + 1 : revision,
+            variant == "different-payload-case" ? payload.ToLowerInvariant() :
+                variant == "trailing-payload-space" ? payload + " " : payload));
     }
 
     [Fact]
@@ -336,7 +384,7 @@ public sealed class LettersWindowLifecycleTests
         Assert.Contains("if (_busy) { e.Cancel = true; return; }", code);
         Assert.Contains("Dispatcher.BeginInvoke(new Action(Close))", code);
         Assert.Contains("request != _numberRequest", code);
-        Assert.Contains("await Task.Run(() => _archive.Sql.ReadHistory(_letter.Id))", code);
+        Assert.Contains("await Task.Run(() => _archive.Sql.ReadHistory(_letter.Id, attempt))", code);
         Assert.Contains("MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString)", code);
         AssertBefore(code, "private async Task<bool> TrySaveAsync", "RequireLegacyAdmission();", "await Task.Run(() => _archive.Sql.Save(_letter))");
         AssertBefore(code, "private async void FileAdd_Click", "RequireLegacyAdmission();", "await RunStaAsync(() => _archive.AddFile");
