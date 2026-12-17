@@ -71,6 +71,87 @@ public sealed class SqlMaterialSupplierCreateCommandTests
     }
 
     [Fact]
+    public void SingletonComponentFirstAssignmentBindsParentInSnapshotIntentAndTerminalRead()
+    {
+        var supplier = Source("GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
+        Assert.Contains("projectFirstComponentAssignment: projectFirstAssignment", supplier);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponentByName", supplier);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateComponent(", supplier);
+        Assert.Contains("selection is [{ IsGroup: false }]", supplier);
+        Assert.Contains("item is { ParentId: null, OrdinaryRootForm: not null }", supplier);
+        var writer = Source("GmcSmeta.Core/Db", "SqlMaterialSupplierCreateCommand.cs");
+        Assert.Contains("AND p.parent_id=@componentParent", writer);
+        Assert.Contains("ApplyAndRecord", writer);
+        Assert.Contains("ReadNative(conn, tx, delete ? null : proof", writer);
+        Assert.Contains("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", writer);
+        Assert.Contains("AND position_id=@position", writer);
+        Assert.DoesNotContain("DELETE dbo.suppliers", writer);
+    }
+
+    [Fact]
+    public void InlineComponentFirstAssignmentKeepsOriginalEditorAndRowAtAdmission()
+    {
+        var supplier = Source("GmcSmeta.App", "EstimateView.Materials.Supplier.cs");
+        Assert.Contains("ScopedMaterialsSupplierFirstAssignment(basis, ids) is { ParentId: not null } component", supplier);
+        Assert.Contains("PrepareScopedFirstComponentSupplier(nonce, basis, component, input, Guid.NewGuid())", supplier);
+        var cells = Source("GmcSmeta.App", "EstimateView.Materials.cs");
+        Assert.Contains("field == \"supplier\" && row.IsSub && prepared.Adapter is SqlMaterialSupplierCreateCommand", cells);
+        Assert.Contains("ReferenceEquals(editor, _scopedMaterialsEditor)", cells);
+        Assert.Contains("MaterialsGrid is { } currentGrid", cells);
+        Assert.Contains("ReferenceEquals(currentGrid.CurrentCell.Item, row)", cells);
+        Assert.Contains("ReferenceEquals(currentGrid.CurrentCell.Column, column)", cells);
+        Assert.Contains("ownerBeforeAdmission: ComponentOwnerCurrent", cells);
+        Assert.Contains("return admitted;", cells);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ComponentAssignmentAndOwnInverseKeepExactParentAndGeneratedReceipt(bool known)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var parent = 15L;
+        var basis = new SqlMaterialSupplierAbsence(1, 2, epoch, 3, 4,
+            parent, "Фильтр", "шт.", false, null, null) { OrdinaryRootForm = "kp" };
+        var choice = new SqlSupplierChoice(124, "Ёлка 🔧 ", epoch);
+        var operation = Guid.NewGuid();
+        SqlMaterialSupplierCreateCommand Make(SqlMaterialSupplierAbsence original) => known
+            ? SqlMaterialSupplierCreateCommand.CreateComponent(nonce, original, choice, operation, session)
+            : SqlMaterialSupplierCreateCommand.CreateComponentByName(nonce, original, "  ёлка  ", operation, session);
+        var command = Make(basis);
+        var otherParent = Make(basis with { ParentId = 16 });
+        Assert.NotEqual(command.Intent.RequestFingerprint, otherParent.Intent.RequestFingerprint);
+        var proof = new SqlMaterialSupplierCreateCommand.CreatedProof(101, new DateTime(123456), "operator",
+            new SqlServerSuppliers.Identity(choice.Id, choice.Name));
+        var payload = command.EncodeProof(command.Intent, proof);
+        Assert.Throws<InvalidDataException>(() => otherParent.DecodeProof(payload, new(otherParent.Intent)));
+        SqlWriteExecutionResult Confirm(SqlMaterialSupplierCreateCommand step) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        Assert.Equal(known ? (object)choice.Id : "ёлка", Assert.Single(command.Intent.Changes).Desired.Value);
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), Confirm(command), Guid.NewGuid()));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Null(Assert.Single(undo.Intent.Changes).Desired.Value);
+        Assert.Equal(Assert.Single(command.Intent.Changes), Assert.Single(redo.Intent.Changes));
+        Assert.Equal(proof, undo.DecodeProof(payload, new(command.Intent)));
+        foreach (var step in new[] { command, undo, redo })
+        {
+            Assert.Equal(parent, step.Intent.Expectations.Single(e => e.Target.Field == "parent_id").Expected.Value);
+            var requests = step.PrepareScope(step.Intent).Requests;
+            foreach (var role in new[] { SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership })
+                Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, parent, role), SqlWriteLockMode.Shared), requests);
+        }
+        foreach (var invalid in new[] { basis with { ParentId = null }, basis with { ParentId = 2 },
+            basis with { Locked = true }, basis with { OrdinaryRootForm = null } })
+            Assert.Throws<SqlWriteDependencyException>(() => Make(invalid));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.Create(nonce, basis, choice, operation, session));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateBatch(nonce,
+            [basis, basis with { PositionId = 5, ParentId = null }], choice, operation, session));
+    }
+
+    [Fact]
     public void FirstAssignmentOfExplicitRootsUsesOneExactGeneratedVector()
     {
         var ui = Source("GmcSmeta.App", "EstimateView.Materials.Supplier.cs");

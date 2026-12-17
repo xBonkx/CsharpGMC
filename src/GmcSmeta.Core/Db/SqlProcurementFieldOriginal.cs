@@ -9,6 +9,8 @@ internal sealed record SqlMaterialSupplierAbsence(long ContractId, long Position
     long SystemId, long ObjectId, long? ParentId, string Name, string Unit,
     bool Locked, string? LockedBy, DateTime? LockedAt)
 {
+    // Also captures a reviewed direct child's ordinary KP form when the
+    // Materials-only first-assignment projection explicitly includes it.
     internal string? OrdinaryRootForm { get; init; }
 }
 
@@ -192,8 +194,9 @@ public sealed class SqlProcurementFieldOriginal
 
     internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positions, CancellationToken token = default,
-        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false) =>
-        SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, contractId, positions, token, budget, projectFirstAssignment);
+        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false, bool projectFirstComponentAssignment = false) =>
+        SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, contractId, positions, token, budget,
+            projectFirstAssignment, projectFirstComponentAssignment);
 
     internal bool MatchesUnchangedAbsentMaterialSupplier(SqlProcurementFieldOriginal current) =>
         SameOwnership(current) && Value.Value is null && current.Value.Value is null &&

@@ -66,7 +66,6 @@ public partial class MainWindow
                     throw new InvalidOperationException("Контекст корзины изменился.");
                 var operation = Guid.NewGuid();
                 SqlWritePreparedCommand prepared;
-                var restoreObject = false;
                 if (dialog.ScopedForgetSelection is { } discard)
                 {
                     var command = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, operation, _shellTrashSession);
@@ -74,7 +73,6 @@ public partial class MainWindow
                 }
                 else if (dialog.ScopedStandaloneSelection is { } standalone)
                 {
-                    restoreObject = standalone.Entry.Kind == "object";
                     var command = SqlStandaloneTrashRestoreCommand.CreateOwnedSchema32(nonce, standalone, operation, _shellTrashSession);
                     prepared = SqlWriteExecutor.Prepare(command.Intent, command);
                 }
@@ -95,13 +93,13 @@ public partial class MainWindow
                 RootLayout.IsEnabled = false;
                 blocked = true;
                 StatusText.Text = "Корзина: сохранение…";
+                // Layout and status changes can re-enter UI handlers. Recheck
+                // the originating selection and affected editors for every trash command.
+                if (!SelectionCurrent() || !TargetEditorsIdle())
+                    throw new SqlWriteDependencyException("Контекст корзины изменился или затронутый документ сохраняется. Откройте корзину заново.");
                 var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_shellTrashSession, cursor.ProtocolEpoch,
                     command => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, command))));
                 var submitted = new ShellTrashPending(connection, nonce, cursor, prepared);
-                // Disabling the layout and publishing status can re-enter UI handlers.
-                // Never reserve an object restore against a now-stale confirmed target.
-                if (restoreObject && (!SelectionCurrent() || !TargetEditorsIdle()))
-                    throw new SqlWriteDependencyException("Контекст восстановления объекта изменился. Откройте корзину заново.");
                 _shellTrashPending = submitted;
                 ContractCellSaveQueue.Receipt ack;
                 OrderedWriteGate.Ticket? reservation = null;

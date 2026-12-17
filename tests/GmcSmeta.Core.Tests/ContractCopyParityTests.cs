@@ -24,15 +24,22 @@ public class ContractCopyParityTests
         var writer = File.ReadAllText(path!)
             .Split("public static long CopyContract(", StringSplitOptions.None)[1]
             .Split("private sealed record SourceContract(", StringSplitOptions.None)[0];
-        Assert.Contains("OUTPUT INSERTED.id,INSERTED.[order] INTO @created", writer);
+        Assert.Contains("OUTPUT INSERTED.id,INSERTED.[order],CONVERT(varbinary(max),INSERTED.created_at) INTO @created", writer);
+        Assert.Contains("createdEvidence = ReadCreatedContractEvidence(created)", writer);
+        var audit = writer.IndexOf("Log(conn, tx, \"contract\", id, \"copy\"", StringComparison.Ordinal);
         var bump = writer.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal);
-        var proof = writer.IndexOf("VerifyCopiedTarget(", StringComparison.Ordinal);
+        var proof = writer.IndexOf("VerifyCopiedTarget(createdEvidence, agreementId);", StringComparison.Ordinal);
+        var map = writer.IndexOf("SqlPositionCopy.VerifyContractMap(conn, tx, sourceId, id, withPositions);", StringComparison.Ordinal);
         var commit = writer.IndexOf("tx.Commit();", StringComparison.Ordinal);
-        Assert.True(bump >= 0 && bump < proof && proof < commit);
+        Assert.True(audit >= 0 && audit < bump && bump < proof && proof < map && map < commit);
         Assert.Contains("JOIN dbo.contracts s ON s.id=@source AND s.object_id=d.object_id", writer);
         Assert.Contains("a.id=d.agreement_id AND a.object_id=d.object_id AND a.archived=0", writer);
         Assert.Contains("p.agreement_id IS NULL AND d.agreement_id IS NULL", writer);
-        Assert.Contains("SqlInteger.ReadInt64(actual, 2) != order", writer);
+        Assert.Contains("SqlInteger.ReadInt64(actual, 0) != created.Id", writer);
+        Assert.Contains("SqlInteger.ReadInt64(actual, 2) != created.Order", writer);
+        Assert.Contains("OptionalId(20) != agreementId || (legalEnabled && v.Kind == \"main\" && Text(21) != v.AnnexNumber)", writer);
+        Assert.Contains("src.DiscountPercent is { } discount && !MatchesCopiedContractDiscount(actual, 22, discount)", writer);
+        Assert.Contains("MatchesCopiedContractInitialValues(actual, initialStart, created.CreatedAt, phase)", writer);
         Assert.Contains("actual.Read() || actual.NextResult()", writer);
     }
 

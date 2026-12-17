@@ -23,10 +23,7 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("OUTPUT INSERTED.id,INSERTED.[order] INTO #excel_area_move_orders", area);
         Assert.Contains("OUTPUT INSERTED.id,@system,@qty INTO #excel_area_summary_after", area);
 
-        var finalAudit = apply.IndexOf("N'excel_snapshot_v1',@details", StringComparison.Ordinal);
-        var terminal = apply.IndexOf("SqlDmlCount.Execute(evidence, hasAreaMoves ? VerifyAreaAdditionsSql", StringComparison.Ordinal);
-        var commit = apply.IndexOf("try { tx.Commit(); }", StringComparison.Ordinal);
-        Assert.True(finalAudit>=0 && terminal>finalAudit && commit>terminal);
+        AssertTerminalProofBeforeCommit(apply);
         var verify = area[area.IndexOf("private const string VerifyAreaAdditionsSql", StringComparison.Ordinal)..];
         Assert.Contains("p.system_id,p.parent_id,p.[order],p.catalog_item_id,p.source_row", verify);
         Assert.Contains("m.destination,m.parent,o.row_order,n.catalog_id,s.source_row", verify);
@@ -35,6 +32,17 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("p.parent_id IS NOT NULL", verify);
         Assert.Contains("CONVERT(binary(8),a.qty)", verify);
         Assert.Contains("THROW 51007", verify);
+    }
+
+    private static (int Terminal, int Commit) AssertTerminalProofBeforeCommit(string sql)
+    {
+        var finalAudit = sql.IndexOf("N'excel_snapshot_v1',@details", StringComparison.Ordinal);
+        var choose = sql.IndexOf("var terminalProof = hasAreaMoves ? VerifyAreaAdditionsSql", StringComparison.Ordinal);
+        var terminal = sql.IndexOf("SqlDmlCount.Execute(evidence, terminalProof + ExcelAuditProofSql(undo: false)) != 1", StringComparison.Ordinal);
+        var commit = sql.IndexOf("try { tx.Commit(); }", StringComparison.Ordinal);
+        Assert.True(finalAudit >= 0 && choose > finalAudit && terminal > choose && commit > terminal);
+        Assert.Contains("areaMode.Length == 0 && adds.Length > 0 ? VerifyOrdinaryAdditionsSql : \"\"", sql[choose..terminal]);
+        return (terminal, commit);
     }
 
     [Fact]
@@ -203,15 +211,23 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("CONVERT(varbinary(max),ISNULL(p.extra_json,N''))<>CONVERT(varbinary(max),", sql);
         Assert.Contains("ExistingMetadataDiffers(\"e.old_extra\")", sql);
         Assert.Contains("ExistingMetadataDiffers(\"e.new_extra\")", sql);
-        Assert.Contains("p.qty IS NULL OR p.qty<>e.new_qty", sql);
-        Assert.Contains("allowSummaryChanges ? \"e.area_role<>2 AND \"", sql);
+        var preserved = sql[sql.IndexOf("private static void VerifyExistingPreserved(", StringComparison.Ordinal)..
+            sql.IndexOf("private const string ProtectedProcurement", StringComparison.Ordinal)];
+        Assert.Contains("LEFT JOIN dbo.positions p ON p.id=e.id", preserved);
+        Assert.Contains("WHERE p.id IS NULL OR p.extra_json IS NULL", preserved);
+        Assert.Contains("OR p.qty IS NULL", preserved);
+        Assert.Contains("CONVERT(binary(8),p.qty)<>CONVERT(binary(8),\" + expectedQuantity", preserved);
+        Assert.Contains("var expectedQuantity = hasAreaMoves", preserved);
+        Assert.Contains("ISNULL((SELECT a.qty FROM #excel_area_summary_after a WHERE a.id=e.id AND e.area_role=2),e.new_qty)", preserved);
+        Assert.Contains(": \"e.new_qty\";", preserved);
+        Assert.Contains("SELECT * FROM #excel_preserved EXCEPT SELECT * FROM actual", preserved);
+        Assert.Contains("SELECT * FROM actual EXCEPT SELECT * FROM #excel_preserved", preserved);
         Assert.Contains("SqlDmlCount.Execute(update) != quantitySnapshot.Length", sql);
         Assert.Contains("SqlDmlCount.Execute(log) != quantitySnapshot.Length", sql);
         Assert.Contains("SqlDmlCount.Execute(journal) != 1", sql);
-        Assert.Contains("SqlDmlCount.Execute(evidence, hasAreaMoves ? VerifyAreaAdditionsSql", sql);
-        var verify = sql.IndexOf("VerifyExistingPreserved(conn, tx, verifyMatched: true", StringComparison.Ordinal);
-        Assert.True(verify > sql.IndexOf("SqlDmlCount.Execute(evidence, hasAreaMoves ? VerifyAreaAdditionsSql", StringComparison.Ordinal));
-        Assert.True(sql.IndexOf("try { tx.Commit(); }", verify, StringComparison.Ordinal) > verify);
+        var (terminal, commit) = AssertTerminalProofBeforeCommit(sql);
+        var verify = sql.IndexOf("VerifyExistingPreserved(conn, tx, verifyMatched: true, hasAreaMoves: hasAreaMoves)", StringComparison.Ordinal);
+        Assert.True(verify > terminal && commit > verify);
         Assert.Contains("ExistingMetadataDiffers(\"e.applied_extra\")", undo);
         Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.old_extra", sql);
         Assert.DoesNotContain("ISNULL(p.extra_json,N'')<>e.applied_extra", undo);

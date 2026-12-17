@@ -86,8 +86,11 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("return (List(conn, ct, tx, fullId, includeStandalone), cursor);", scopedList);
     }
 
-    [Fact]
-    public void ShellObjectRestoreRechecksOwnerAfterUiCallbacksBeforeFifo()
+    [Theory]
+    [InlineData("SqlTrashForgetCommand", "dialog.ScopedForgetSelection")]
+    [InlineData("SqlStandaloneTrashRestoreCommand", "dialog.ScopedStandaloneSelection")]
+    [InlineData("SqlStageRestoreCommand", "dialog.ScopedSelection")]
+    public void ShellTrashRechecksOwnerForEveryCommandAfterUiCallbacksBeforeFifo(string command, string selection)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.Trash.cs")))
@@ -101,15 +104,18 @@ public sealed class TrashReadLifecycleTests
             return index;
         }
 
-        var choose = At("restoreObject = standalone.Entry.Kind == \"object\";");
+        var choose = At(selection);
+        var prepare = At(command + ".CreateOwnedSchema32(nonce,");
         var disable = At("RootLayout.IsEnabled = false;");
         var saving = At("StatusText.Text = \"Корзина: сохранение…\";");
-        var gate = At("if (restoreObject && (!SelectionCurrent() || !TargetEditorsIdle()))");
+        var gate = At("if (!SelectionCurrent() || !TargetEditorsIdle())");
+        var queue = At("new ContractCellSaveQueue(");
         var pending = At("_shellTrashPending = submitted;");
         var reserve = At("reservation = _shellTrashOrder.Reserve();");
         var enqueue = At("ack = await queue.EnqueueScoped(prepared, reservation)");
-        Assert.True(choose < disable && disable < saving && saving < gate);
-        Assert.True(gate < pending && pending < reserve && reserve < enqueue);
+        Assert.True(choose < prepare && prepare < disable && disable < saving && saving < gate);
+        Assert.True(gate < queue && queue < pending && pending < reserve && reserve < enqueue);
+        Assert.DoesNotContain("restoreObject &&", shell[saving..pending]);
         Assert.Contains("throw new SqlWriteDependencyException", shell[gate..pending]);
         Assert.Contains("TrashAffectsContract(prepared.Adapter, pair.Key)", shell);
         Assert.DoesNotContain("await ", shell[gate..enqueue]);

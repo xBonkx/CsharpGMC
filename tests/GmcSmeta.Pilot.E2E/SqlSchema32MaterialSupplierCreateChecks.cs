@@ -129,6 +129,56 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         var staleUndo = redo.CreateInverse(owner, redone, Guid.NewGuid());
         Check(!SqlWriteReceipt.IsConfirmed(owner, staleUndo.Intent, Execute(staleUndo)) && CurrentId() == secondId,
             "Undo removed a procurement row used by a peer.");
+        // Reuse the ordinary direct component already seeded by the suite.
+        var component = Snapshot((c, tx, ct) =>
+        {
+            using var select = new SqlCommand("""
+                SELECT sy.contract_id,p.id,p.parent_id FROM dbo.positions p
+                JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.name=N'Position child A';
+                """, c, tx);
+            using var reader = SqlReadCancellation.ExecuteReader(select, ct);
+            Check(reader.Read(), "Missing ordinary supplier component.");
+            var target = (Contract: SqlInteger.ReadInt64(reader, 0), Position: SqlInteger.ReadInt64(reader, 1),
+                Parent: SqlInteger.ReadInt64(reader, 2));
+            Check(!reader.Read(), "Ambiguous supplier component.");
+            return target;
+        });
+        var componentBasis = Snapshot((c, tx, ct) =>
+            SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(c, tx, component.Contract, [component.Position], ct,
+                projectFirstAssignment: true, projectFirstComponentAssignment: true).Single());
+        Check(componentBasis.ParentId == component.Parent && componentBasis.OrdinaryRootForm is not null,
+            "Missing exact component first-assignment proof.");
+        bool ComponentConfirmed(SqlMaterialSupplierCreateCommand cmd) => Snapshot((c, tx, ct) =>
+            cmd.ReadReceiptValues(c, tx, component.Contract, ct)?.Count == 1);
+        var childChoice = SqlMaterialSupplierCreateCommand.CreateComponent(nonce, componentBasis, basis.Item2, Guid.NewGuid(), owner);
+        var childChoiceAck = Execute(childChoice);
+        Check(SqlWriteReceipt.IsConfirmed(owner, childChoice.Intent, childChoiceAck) && ComponentConfirmed(childChoice),
+            "Existing supplier was not assigned to the exact component.");
+        var childNewName = "Поставщик компонента " + Guid.NewGuid().ToString("N");
+        SqlMaterialSupplierCreateCommand TypedComponent() =>
+            SqlMaterialSupplierCreateCommand.CreateComponentByName(nonce, componentBasis, childNewName, Guid.NewGuid(), owner);
+        var staleComponent = TypedComponent();
+        Check(Execute(staleComponent).State == SqlWriteExecutionState.Rejected && DirectoryId(childNewName) is null,
+            "Stale component created an unrelated supplier.");
+        var childChoiceUndo = childChoice.CreateInverse(owner, childChoiceAck, Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(owner, childChoiceUndo.Intent, Execute(childChoiceUndo)) &&
+            ComponentConfirmed(childChoiceUndo), "Existing-supplier Undo did not restore child absence.");
+        var childTyped = TypedComponent();
+        var childTypedAck = Execute(childTyped);
+        var nativeChildSupplier = DirectoryId(childNewName);
+        Check(nativeChildSupplier is > 0 && SqlWriteReceipt.IsConfirmed(owner, childTyped.Intent, childTypedAck) &&
+            ComponentConfirmed(childTyped), "Typed component supplier was not confirmed.");
+        var childUndo = childTyped.CreateInverse(owner, childTypedAck, Guid.NewGuid());
+        var childUndoAck = Execute(childUndo);
+        Check(SqlWriteReceipt.IsConfirmed(owner, childUndo.Intent, childUndoAck) && ComponentConfirmed(childUndo) &&
+            DirectoryId(childNewName) == nativeChildSupplier, "Component Undo removed the supplier directory entry.");
+        var childRedo = childUndo.CreateInverse(owner, childUndoAck, Guid.NewGuid());
+        var childRedoAck = Execute(childRedo);
+        Check(SqlWriteReceipt.IsConfirmed(owner, childRedo.Intent, childRedoAck) && ComponentConfirmed(childRedo) &&
+            DirectoryId(childNewName) == nativeChildSupplier, "Component Redo did not reuse the supplier identity.");
+        var childCleanup = childRedo.CreateInverse(owner, childRedoAck, Guid.NewGuid());
+        Check(SqlWriteReceipt.IsConfirmed(owner, childCleanup.Intent, Execute(childCleanup)) && ComponentConfirmed(childCleanup),
+            "Component fixture did not restore absence.");
         return "s1_material_supplier_create_exact_absence_owner_undo_redo";
     }
 

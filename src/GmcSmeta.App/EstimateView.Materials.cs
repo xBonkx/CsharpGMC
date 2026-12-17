@@ -326,6 +326,23 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
+            if (field == "supplier" && row.IsSub && prepared.Adapter is SqlMaterialSupplierCreateCommand)
+            {
+                // Don't call ScopedMaterialsTargets here: dispatch already
+                // owns one pending write. Recheck the same view and editor
+                // immediately before it is allowed to reserve a FIFO ticket.
+                var contextCurrent = CaptureScopedMaterialsSupplierContext();
+                var admitted = false;
+                bool ComponentOwnerCurrent() => admitted = !_detached && _visibleEstimateMode == "materials" &&
+                    contextCurrent() && ReferenceEquals(editor, _scopedMaterialsEditor) &&
+                    ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) &&
+                    MaterialsGrid is { } currentGrid &&
+                    ReferenceEquals(currentGrid.CurrentCell.Item, row) &&
+                    ReferenceEquals(currentGrid.CurrentCell.Column, column);
+                _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
+                    ownerBeforeAdmission: ComponentOwnerCurrent);
+                return admitted;
+            }
             _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
             return true;
         }

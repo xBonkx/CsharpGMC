@@ -38,6 +38,22 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         return new(nonce, original, new SqlServerSuppliers.Identity(choice.Id, choice.Name), null, operation, session, null, false);
     }
 
+    internal static SqlMaterialSupplierCreateCommand CreateComponent(string nonce, SqlMaterialSupplierAbsence original,
+        SqlSupplierChoice choice, Guid operation, Guid session)
+    {
+        RequireOriginal(nonce, original, component: true);
+        if (choice.ProtocolEpoch != original.ProtocolEpoch)
+            throw new SqlWriteDependencyException("Изменился справочник поставщиков.");
+        return new(nonce, original, new SqlServerSuppliers.Identity(choice.Id, choice.Name), null, operation, session, null, false);
+    }
+
+    internal static SqlMaterialSupplierCreateCommand CreateComponentByName(string nonce, SqlMaterialSupplierAbsence original,
+        string name, Guid operation, Guid session)
+    {
+        RequireOriginal(nonce, original, component: true);
+        return new(nonce, original, null, RequireName(name), operation, session, null, false);
+    }
+
     internal static SqlMaterialSupplierCreateCommand CreateBatch(string nonce, SqlMaterialSupplierAbsence[] selection,
         SqlSupplierChoice choice, Guid operation, Guid session) =>
         CreateBatchCore(nonce, selection, choice, null, operation, session);
@@ -131,10 +147,13 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         return new(nonce, owner, null, RequireName(name), operation, session, null, false, rows, summarySingleton: summarySingleton);
     }
 
-    private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original)
+    private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false)
     {
+        var shapeMatches = component
+            ? original.ParentId is > 0 && original.ParentId != original.PositionId && !original.Locked
+            : original.ParentId is null;
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
-            original.OrdinaryRootForm is not ("" or "kp") || original.ParentId is not null ||
+            original.OrdinaryRootForm is not ("" or "kp") || !shapeMatches ||
             original.ContractId <= 0 || original.ObjectId <= 0 || original.SystemId <= 0 || original.PositionId <= 0 ||
             EstimateStatistics.IsWorkName(original.Name))
             throw new SqlWriteDependencyException("Нет подтверждённого снимка позиции и поставщика.");
@@ -166,6 +185,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.Contract, original.ContractId, "object_id"), SqlWriteValue.From(original.ObjectId)),
             new(new(SqlWriteEntity.Contract, original.ContractId, "form"), SqlWriteValue.From(original.OrdinaryRootForm)),
         };
+        if (original.ParentId is long parent)
+            evidence.Add(new(Position("parent_id"), SqlWriteValue.From(parent)));
         if (selected is { } supplier)
             evidence.Add(new(new(SqlWriteEntity.Supplier, supplier.Id, "name"), SqlWriteValue.From(supplier.Name)));
         if (summaryFirstName is not null)
@@ -256,6 +277,11 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Identity),
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Membership, SqlWriteLockMode.Exclusive),
         };
+        if (original.ParentId is long parent)
+        {
+            scopes.Add(Scope(SqlWriteEntity.Position, parent, SqlWriteScopeRole.Structure));
+            scopes.Add(Scope(SqlWriteEntity.Position, parent, SqlWriteScopeRole.Membership));
+        }
         // Free text has no ID at prepare time. SQL protects the exact name
         // range and subsequent native supplier row in the same transaction.
         if (selected is { } supplier) scopes.Add(Scope(SqlWriteEntity.Supplier, supplier.Id, SqlWriteScopeRole.Identity));
@@ -734,8 +760,10 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     {
         using var cmd = new SqlCommand((requireKeyShape ? UniquePositionKeySql : "") +
             NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
-                summaryFirstName is not null), conn, tx);
+                summaryFirstName is not null, component: original.ParentId.HasValue), conn, tx);
         BindIdentity(cmd, supplier);
+        if (original.ParentId is long parent)
+            cmd.Parameters.Add("@componentParent", SqlDbType.BigInt).Value = parent;
         if (summaryFirstName is not null)
             cmd.Parameters.Add("@catalog", SqlDbType.BigInt).Value = (object?)summaryCatalogId ?? DBNull.Value;
         cmd.Parameters.Add("@bytes", SqlDbType.BigInt).Value = 2L * original.Name.Length;
@@ -767,17 +795,23 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         return true;
     }
 
-    private static string NativeSql(bool writing, bool supplierKnown, bool summaryFirst = false)
+    private static string NativeSql(bool writing, bool supplierKnown, bool summaryFirst = false, bool component = false)
     {
         var ownerLock = writing ? " WITH (HOLDLOCK)" : "";
         var rowLock = writing ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
+        var eligibility = component
+            ? "AND p.parent_id=@componentParent " + (writing
+                ? SqlPlainPositionRead.MaterialSupplierCreateOwnerWithComponents.Replace("dbo.positions cp",
+                    "dbo.positions cp WITH (HOLDLOCK,FORCESEEK)", StringComparison.Ordinal)
+                : SqlPlainPositionRead.MaterialSupplierCreateOwnerWithComponents)
+            : SqlPlainPositionRead.MaterialSupplierCreateOwner;
         return
             " SELECT p.system_id,c.object_id,p.name,p.unit,c.form,s.name,DATALENGTH(p.extra_json)," +
             "CASE WHEN DATALENGTH(p.extra_json)<=@metaBytes THEN p.extra_json END FROM dbo.positions p" + ownerLock +
             " JOIN dbo.systems sy" + ownerLock + " ON sy.id=p.system_id JOIN dbo.contracts c" + ownerLock +
             " ON c.id=sy.contract_id JOIN dbo.objects o" + ownerLock + " ON o.id=c.object_id" +
             (!supplierKnown ? " LEFT JOIN dbo.suppliers s" : " JOIN dbo.suppliers s") + ownerLock + " ON s.id=@supplier" +
-            " WHERE p.id=@position AND c.id=@cid " + SqlPlainPositionRead.MaterialSupplierCreateOwner +
+            " WHERE p.id=@position AND c.id=@cid " + eligibility +
             (summaryFirst ? " AND (p.catalog_item_id=@catalog OR (p.catalog_item_id IS NULL AND @catalog IS NULL))" : "") + ";" +
             // Only read bounded text for this exact native row. Any changed
             // value (including NULL vs empty) makes the inverse ineligible.

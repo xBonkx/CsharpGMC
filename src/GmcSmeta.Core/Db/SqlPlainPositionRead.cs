@@ -792,9 +792,12 @@ internal static class SqlPlainPositionRead
         + " AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " + NoAgreementMapping +
         " " + PlainPositionEligibility.Replace(NoProcurement, "", StringComparison.Ordinal);
 
+    internal static readonly string MaterialSupplierCreateOwnerWithComponents = MaterialSupplierCreateOwner
+        .Replace("p.parent_id IS NULL", PlainComponentOwner, StringComparison.Ordinal);
+
     internal static IReadOnlyList<SqlMaterialSupplierAbsence> ReadMaterialSupplierAbsence(SqlConnection conn, SqlTransaction tx,
         long contractId, IReadOnlyList<long> positions, CancellationToken token = default,
-        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false)
+        SqlFeedProjectionBudget? budget = null, bool projectFirstAssignment = false, bool projectFirstComponentAssignment = false)
     {
         if (contractId <= 0 || positions.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions ||
             positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
@@ -802,10 +805,12 @@ internal static class SqlPlainPositionRead
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Snapshot)
             throw new InvalidOperationException("Material supplier absence requires active Snapshot.");
         SqlWriteClientAdmission.RequireScopedPilot(conn);
+        var createOwner = projectFirstComponentAssignment
+            ? MaterialSupplierCreateOwnerWithComponents : MaterialSupplierCreateOwner;
         var template = OwnedMaterialSupplierAbsenceTemplate
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))", StringComparison.Ordinal)
             .Replace("{{extra}}", ",p.parent_id," + (projectFirstAssignment
-                ? "CASE WHEN 1=1 " + MaterialSupplierCreateOwner + " THEN c.form ELSE NULL END"
+                ? "CASE WHEN 1=1 " + createOwner + " THEN c.form ELSE NULL END"
                 : "CAST(NULL AS nvarchar(32))") + ",c.locked,c.locked_by,c.locked_at", StringComparison.Ordinal)
             .Replace("{{lockPredicate}}", "AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);
         return ReadCore(conn, tx, positions.Select(id => (contractId, id)).ToArray(), template,

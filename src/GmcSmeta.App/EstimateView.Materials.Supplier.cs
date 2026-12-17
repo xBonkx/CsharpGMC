@@ -78,7 +78,8 @@ public partial class EstimateView
                 enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind);
             foreach (var batch in absentCandidates.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
                 foreach (var item in SqlProcurementFieldOriginal.ReadMaterialSupplierAbsence(
-                    conn, tx, contract, batch, token, budget, projectFirstAssignment))
+                    conn, tx, contract, batch, token, budget, projectFirstAssignment,
+                    projectFirstComponentAssignment: projectFirstAssignment))
                 {
                     if (item.ProtocolEpoch != cursor.ProtocolEpoch || item.ContractId != contract ||
                         !absent.TryAdd(item.PositionId, item))
@@ -157,6 +158,12 @@ public partial class EstimateView
             throw new SqlWriteDependencyException("Недоступны исходные значения поставщика.");
         if (basis.Locked && input.Trim().Length != 0)
             throw new InvalidOperationException("Подписанный документ: назначение поставщика недоступно, только очистка.");
+        if (groups.Count == 0 && !string.IsNullOrWhiteSpace(input) &&
+            ScopedMaterialsSupplierFirstAssignment(basis, ids) is { ParentId: not null } component)
+        {
+            var componentCommand = PrepareScopedFirstComponentSupplier(nonce, basis, component, input, Guid.NewGuid());
+            return SqlWriteExecutor.Prepare(componentCommand.Intent, componentCommand);
+        }
         if (ids.Any(id => !basis.Originals.ContainsKey(id)))
             throw new SqlWriteDependencyException(ids.Any(basis.Absent.ContainsKey)
                 ? "Назначение поставщика строке без закупки недоступно. Используйте очистку."
@@ -277,8 +284,14 @@ public partial class EstimateView
 
     private static SqlMaterialSupplierAbsence? ScopedMaterialsSupplierFirstAssignment(ScopedMaterialsSupplierBasis basis, long[] ids) =>
         basis.CanCreateSupplierRow && basis.Directory is not null && ids.Length == 1 &&
-        basis.Absent.TryGetValue(ids[0], out var absent) && absent is { ParentId: null, OrdinaryRootForm: not null }
+        basis.Absent.TryGetValue(ids[0], out var absent) && absent is { Locked: false, OrdinaryRootForm: not null }
             ? absent : null;
+
+    private SqlMaterialSupplierCreateCommand PrepareScopedFirstComponentSupplier(string nonce,
+        ScopedMaterialsSupplierBasis basis, SqlMaterialSupplierAbsence original, string input, Guid operation) =>
+        SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice) && choice is not null
+            ? SqlMaterialSupplierCreateCommand.CreateComponent(nonce, original, choice, operation, _scopedSession)
+            : SqlMaterialSupplierCreateCommand.CreateComponentByName(nonce, original, input, operation, _scopedSession);
 
     private static bool ScopedMaterialsSupplierClearOnly(ScopedMaterialsSupplierBasis basis, long[] ids) =>
         basis.Locked || ids.Length == 1 && (basis.Absent.ContainsKey(ids[0]) && ScopedMaterialsSupplierFirstAssignment(basis, ids) is null ||
@@ -353,9 +366,9 @@ public partial class EstimateView
             SetStatus("Выбор или исходные значения поставщика S-01 недоступны.", true);
             return;
         }
-        // Only explicitly selected independent roots can own first assignment.
-        // Missing and existing rows do not share an inverse.
-        var first = selection is [{ IsGroup: false, IsSub: false }]
+        // An explicitly selected ordinary component uses the singleton path,
+        // never the root batch or an aggregate's selection.
+        var first = selection is [{ IsGroup: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
         var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&
             _materialsMode == "kp" && ids.Length is > 1 and <= SqlProcurementFieldCommand.MaxPositions &&
@@ -397,9 +410,11 @@ public partial class EstimateView
                 if (_scopedReadNonce is not { } nonce)
                     throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
                 var operation = Guid.NewGuid();
-                var command = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
-                    ? SqlMaterialSupplierCreateCommand.Create(nonce, first, choice, operation, _scopedSession)
-                    : SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, dialog.Value, operation, _scopedSession);
+                var command = first.ParentId.HasValue
+                    ? PrepareScopedFirstComponentSupplier(nonce, basis, first, dialog.Value, operation)
+                    : SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
+                        ? SqlMaterialSupplierCreateCommand.Create(nonce, first, choice, operation, _scopedSession)
+                        : SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, dialog.Value, operation, _scopedSession);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                     "Поставщик материалов", "supplier", dialog.Value, recoveryPosition: first.PositionId,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
