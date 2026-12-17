@@ -93,6 +93,10 @@ internal sealed class SqlAttachmentRegisterCommand : ISqlWriteAdapter
         foreach (var row in rows)
         {
             if (!offsets.Remove(row.Id, out var ordinal)) continue;
+            // Apply reads these fields as non-null. Display defaults are not SQL proof.
+            const SqlServerAttachments.NullMetadata proven = SqlServerAttachments.NullMetadata.Note |
+                SqlServerAttachments.NullMetadata.Role | SqlServerAttachments.NullMetadata.IsPrimary;
+            if ((row.Nulls & proven) != 0) return false;
             if (new FileProof(row.Name, row.Path, row.Size, row.Role, row.IsPrimary, row.Note) != expected[ordinal])
                 return false;
         }

@@ -95,7 +95,15 @@ public sealed class SqlServerSectionsTests
     [InlineData("missing", false)]
     [InlineData("contract", false)]
     [InlineData("existing", false)]
-    public void ScopedCreatedSubsectionRequiresExactPublishedTree(string drift, bool expected)
+    [InlineData("name", false)]
+    [InlineData("occupied", false)]
+    [InlineData("peer-position", true)]
+    [InlineData("placeholder", true)]
+    [InlineData("exact", true, false)]
+    [InlineData("name", false, false)]
+    [InlineData("occupied", false, false)]
+    [InlineData("peer-position", true, false)]
+    public void ScopedCreatedSubsectionRequiresExactPublishedTree(string drift, bool expected, bool subsection = true)
     {
         const int contract = 18, root = 5, sibling = 7, created = 9;
         var identity = new SqlSectionIdentity(contract, 12, Guid.NewGuid(), "", "kp", null,
@@ -104,11 +112,15 @@ public sealed class SqlServerSectionsTests
             [new(root, null, 0, "П1") { Native = new("П1", null, "", "", null) },
              new(sibling, null, 1, "В1") { Native = new("В1", null, "", "", null) }]);
         var command = new SqlSectionCreateCommand(Guid.NewGuid().ToString("N"), original,
-            Guid.NewGuid(), Guid.NewGuid(), "Этаж", root, subsection: true);
+            Guid.NewGuid(), Guid.NewGuid(), "Этаж", root, subsection);
         EstimateRow Row(int id, int? parent) =>
             new(RowKind.System, parent.HasValue ? 1 : 0, 0, id, false, "", "Section", "", 0, 0, 0, null, false, "")
             { SystemId = id, ParentSystemId = parent };
-        var rows = new List<EstimateRow> { Row(root, null), Row(created, drift == "parent" ? sibling : root), Row(sibling, null) };
+        var rows = new List<EstimateRow> { Row(root, null), Row(created, !subsection ? null : drift == "parent" ? sibling : root), Row(sibling, null) };
+        rows[1] = rows[1] with { Name = drift == "name" ? "Этаж " : "Этаж" };
+        if (drift is "occupied" or "peer-position" or "placeholder")
+            rows.Add(rows[1] with { Kind = RowKind.Position, Id = drift == "placeholder" ? 0 : 17,
+                SystemId = drift == "peer-position" ? sibling : created });
         if (drift == "display-order") (rows[1], rows[2]) = (rows[2], rows[1]);
         if (drift == "extra") rows.Add(Row(99, null));
         if (drift == "missing") rows.RemoveAt(2);

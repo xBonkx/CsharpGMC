@@ -121,6 +121,20 @@ public sealed class AttachmentGeneratedIdentityTests
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    [Theory]
+    [InlineData((byte)SqlServerAttachments.NullMetadata.Note, false)]
+    [InlineData((byte)SqlServerAttachments.NullMetadata.Role, false)]
+    [InlineData((byte)SqlServerAttachments.NullMetadata.IsPrimary, false)]
+    [InlineData((byte)SqlServerAttachments.NullMetadata.AddedBy, true)]
+    [InlineData((byte)SqlServerAttachments.NullMetadata.AddedAt, true)]
+    public void RegistrationProofDistinguishesSqlNullFromDisplayedDefaults(byte mask, bool matches)
+    {
+        SqlServerAttachments.Entry row = new(7, "a.pdf", "a-path", 10, "", default, "", "", false)
+            { Nulls = (SqlServerAttachments.NullMetadata)mask };
+        Assert.Equal(matches, SqlAttachmentRegisterCommand.RowsMatchGeneratedIds(
+            [row], [7], [new(row.Name, row.Path, row.Size, "", false, "")]));
+    }
+
     [Fact]
     public void OriginalOrdinalAndExactPhysicalIdAreRequiredEvenWhenMetadataMatches()
     {

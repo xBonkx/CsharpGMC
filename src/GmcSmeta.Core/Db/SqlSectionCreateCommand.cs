@@ -139,9 +139,15 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
             id is <= 0 or > int.MaxValue || original.Sections.Any(row => row.Id == id) ||
             document.NativeSectionOrders is not { } native || native.Count != plan.ExistingRows.Count + 1)
             return false;
-        using var displayed = document.Rows.Where(row => row.IsSystem).GetEnumerator();
-        for (var order = 0; order <= plan.ExistingRows.Count; order++)
+        var order = 0;
+        foreach (var row in document.Rows)
         {
+            if (!row.IsSystem)
+            {
+                if (row.SystemId == id && row.Id > 0) return false;
+                continue;
+            }
+            if (order > plan.ExistingRows.Count) return false;
             var created = order == plan.InsertionIndex;
             var expected = created ? new SqlServerDatabase.SectionOrderRow(id, plan.ParentId) :
                 plan.ExistingRows[order - (order > plan.InsertionIndex ? 1 : 0)];
@@ -149,11 +155,12 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
             var expectedParent = expected.ParentId;
             if (expectedId is <= 0 or > int.MaxValue ||
                 !native.TryGetValue((int)expectedId, out var rank) || rank != order ||
-                !displayed.MoveNext() || displayed.Current.SystemId != expectedId ||
-                displayed.Current.ParentSystemId != expectedParent)
+                row.SystemId != expectedId || row.ParentSystemId != expectedParent ||
+                (created && row.Name != name))
                 return false;
+            order++;
         }
-        return !displayed.MoveNext();
+        return order == plan.ExistingRows.Count + 1;
     }
 
     SqlWriteReceipt ISqlWriteAdapter.Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
