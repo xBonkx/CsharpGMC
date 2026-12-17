@@ -77,3 +77,6 @@
 Остальная архитектура описана в существующих профильных документах; это карта нового блока, не полный каталог программы.
 
 08.12.2026 — SummaryReleaseChecks: WPF direct markup→SQL→confirmed systems transfer→visible Totals, вызывается только GMC_F61_RELEASE_SUMMARY=1 на nonce-базе. ConcurrentCellChecks/Program допускают приватный LocalDB; расширенный override ограничен GmcRelease+master. ErrorJournalWindow использует общие LayoutMetrics. [v1.35.2](RELEASE_V1_35_2_20261208.md).
+
+
+17.12.2026 — S-01 R08/№535: SqlActLifecycleCommand/SqlActSignatureCommand/SqlActPropertiesCommand/SqlKsGroupCommand используют общий native graph в SqlActChargeCommand и потоковое сохранение native text в SqlNativeValueWitness; ReadCancellation сохраняет Default и допускает SequentialAccess. Новый модуль только проверочный: tests/GmcSmeta.Pilot.E2E/SqlSchema32ActLifecycleCoverageChecks.cs, hook существующего Pilot, rollback-only, только компиляция. [Маршруты и проверки](S1_KS_WORKSPACE_LIFECYCLE_20261217.md).

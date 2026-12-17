@@ -266,3 +266,6 @@ python -m unittest discover -s tools/source-size -p "test_*.py" -v
 | 668 | `src/GmcSmeta.App/CostSummaryPane.xaml.cs` |
 | 664 | `src/GmcSmeta.App/MetalRegisterWindow.cs` |
 | 655 | `src/GmcSmeta.App/EstimateView.xaml` |
+
+
+17.12.2026 — R08/№535, локальная граница размера: старый SqlSchema32ActChargeChecks 4894→4897, только hook новой matrix и замена прежних assertions; новый код сценариев вынесен в SqlSchema32ActLifecycleCoverageChecks (136 строк). Не добавлять независимые блоки в большой Run; его дальнейший перенос по функциональным сценариям остаётся отдельной архитектурной работой с прежней fixture admission/rollback семантикой и паритетом результатов, не блокером №005. SqlActChargeCommand 1266→1321: один reused native graph, без дублирующего core; следующий перенос только при доказанной новой ответственности. [Результат](S1_KS_WORKSPACE_LIFECYCLE_20261217.md).

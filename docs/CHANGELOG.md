@@ -1,3 +1,16 @@
+
+## 17.12.2026 — S-01 №005/R08: полный lifecycle КС через общего owner — CODE READY, не выпуск
+
+**Проблема и прежнее поведение:** создание/удаление, подпись adjusted special linked КС, реквизиты ДС и группы всё ещё имели narrow initial-only/двухдокументные допуски, отдельный отказ Р4 и неполное native доказательство соседей. Скалярный кодек не подходил для длинных чужих примечаний.
+
+**Новое поведение и причина:** прежние ApplyCreate/ApplyDelete/ApplySignature/ApplyDraftFields/ApplyPlan и бизнес-политики работают через общий legal/native original, FIFO и одну caller-owned транзакцию. Native owners/tags/строки/исторические цены/DS проверяются до DML и после provisional journal; Р4 ledger меняется прежним core и входит в точный результат/readback. Raw SQL NULL, отсутствие и регистр ключа сохраняются. Обычный DS не привязан к чужой независимой сумме; собственная отмена сохраняет прежний смысл. Длинный native text хешируется потоком с NULL/empty/UTF-16 proof; journal mutation codec не изменён. Узкая параллельная правка tagged ДС 0a9473426 интегрирована общим owner вместо нового частного пути.
+
+**Файлы:** ActsEditorView.ScopedWrites.cs; SqlActLifecycleCommand.cs; SqlActSignatureCommand.cs; SqlActPropertiesCommand.cs; SqlKsGroupCommand.cs; SqlActChargeCommand.cs; SqlActAdjustmentCommand.cs; SqlActReceiptReadback.cs; SqlServerKsExplicitGroups.cs; SqlNativeValueWitness.cs; SqlReadCancellation.cs; профильные typed/source tests и новая отдельная SqlSchema32ActLifecycleCoverageChecks.cs. Продукт 11 файлов +358/−406, тесты 10 +344/−165. Полная карта, риски, размеры и история: [S1_KS_WORKSPACE_LIFECYCLE_20261217.md](S1_KS_WORKSPACE_LIFECYCLE_20261217.md).
+
+**Документация и постоянное правило (указание владельца 17.12.2026):** повторно используемые APIs, ограничения и способы проверки записаны в существующую памятку S-01. В AGENTS.md закреплена проверка наличия полезных наработок перед завершением работы и запись найденного в подходящий существующий документ; для S-01 — docs/DEVELOPMENT_PATTERNS.md. Эта часть меняет только правила/документацию и не требует дополнительной сборки.
+
+**Проверки и статус:** 149/149 адресных xUnit, 0 пропусков; финальные Release App.Checks 99 предупреждений/0 ошибок, Pilot 1/0; diff-check PASS. Rollback-only матрица только скомпилирована. Live SQL/WPF/COMMIT, два клиента, нагрузка и cutover не проверены; два прежних source FAIL дерева перечислены в профильном отчёте. Полный комплект отложен до отдельно разрешённого релиза. Код [26cdc84a7](https://github.com/xBonkx/CsharpGMC/commit/26cdc84a70abb50effde24f412980ca3df3b745c) в main; №005 физически передан в приёмку №535, галочка открыта, claim снят. v1.35.31 / RELEASE_VERSION без изменений; рабочая БД, установка, релиз и теги не затронуты.
+
 ## 17.12.2026 — S-01 №004/R07: код завершён, приёмка №534 (не опубликовано)
 
 **Раньше/причина:** полный graph КС юридического документа с дочерним этапом требовал существующую extra, UI не пробовал его для обычных строк. Ordinary linked KS-3 initial/opening/deductions оставались в узком PNR admission, несмотря на готовый общий financial witness. Adjustment header требовал отсутствие child stage.

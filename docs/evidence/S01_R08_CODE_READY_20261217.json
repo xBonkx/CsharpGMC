@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-17",
+  "task": "R08 / old 005 / acceptance 535",
+  "status": "CODE READY; runtime acceptance pending",
+  "source_commit": "26cdc84a70abb50effde24f412980ca3df3b745c",
+  "claim_commit": "c1cd6e025",
+  "initial_main": "d511c7a6e6bc5afbcfe64976357bd7eba75a79bc",
+  "integrated_main": "ae1b1f1ec4ced9b351ea0bb7b128b0223ab967f2",
+  "xunit": {
+    "passed": 149,
+    "failed": 0,
+    "skipped": 0,
+    "source_candidate": "464cfdd19",
+    "filter": [
+      "SqlActAdjustedSignatureAdmissionTests",
+      "AdjustedActPropertiesSourceTests",
+      "SqlActInitialCostsDeletionTests",
+      "KsActReadLifecycleSourceTests",
+      "SqlActWholeDeleteNativeProofTests",
+      "SqlLinkedInitialChargeTests",
+      "KsSignatureFinancialSettingsSourceTests",
+      "KsMutationAccessSourceTests",
+      "SqlActAdjustedDraftAdmissionTests",
+      "ActMutationLineScopeTests",
+      "SqlActExtraTerminalEditMoveTests",
+      "Ks3InitialCostsTests",
+      "SqlWriteFingerprintTests",
+      "NavigationReadCancellationTests",
+      "SqlActTaggedDopPropertiesTests"
+    ],
+    "subsequent_r08_blob_changes": false
+  },
+  "builds": {
+    "App.Checks.Release": {
+      "warnings": 99,
+      "errors": 0,
+      "execution": false
+    },
+    "Pilot.E2E.Release": {
+      "warnings": 1,
+      "errors": 0,
+      "execution": false
+    }
+  },
+  "runtime": {
+    "live_sql": false,
+    "wpf": false,
+    "two_clients": false,
+    "commit_recovery": false,
+    "load": false,
+    "full_suite": false
+  },
+  "unchanged_previous_source_failures": [
+    "KsPersistentTreeSourceTests.TreeSplitterAndLocalWidthPreferenceUseExistingWorkspace",
+    "KsPersistentTreeSourceTests.MarkedActsAndNavigationHaveIndependentState"
+  ],
+  "production_diff": {
+    "files": 11,
+    "added": 358,
+    "deleted": 406
+  },
+  "tests_diff": {
+    "files": 10,
+    "added": 344,
+    "deleted": 165
+  },
+  "implementation_micro_ids": [
+    "R08.20",
+    "R08.21",
+    "R08.22",
+    "R08.23",
+    "R08.24"
+  ],
+  "acceptance": {
+    "number": 535,
+    "checkbox": "open",
+    "related": "R65-R76, R60/R73; existing 300+ campaign"
+  },
+  "application_version": "v1.35.31",
+  "source_pushed": true,
+  "release": false,
+  "installed": false,
+  "production_db_opened": false,
+  "profile": "S1_KS_WORKSPACE_LIFECYCLE_20261217.md",
+  "todo_counts": {
+    "implementation": 39,
+    "ready": 36
+  },
+  "documentation_diff_before_evidence_count": {
+    "files": 10,
+    "added": 247,
+    "deleted": 37
+  }
+}
