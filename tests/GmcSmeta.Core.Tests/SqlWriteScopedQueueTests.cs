@@ -23,6 +23,46 @@ public sealed class SqlWriteScopedQueueTests
         new(SqlWriteExecutionState.ConfirmedApplied, new(command.Intent,
             command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
+    [Theory]
+    [InlineData(SqlWriteExecutionState.Rejected, 1205, false, "взаимоблокировки")]
+    [InlineData(SqlWriteExecutionState.Unconfirmed, 1205, true, "COMMIT требует сверки")]
+    [InlineData(SqlWriteExecutionState.Rejected, 1222, false, "SQL Server отклонил операцию")]
+    public async Task DeadlockMessageRequiresProvenRejectionAndNeverRetriesOrLosesQueuedInput(
+        SqlWriteExecutionState state, int sqlError, bool unknown, string message)
+    {
+        var session = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var gate = new OrderedWriteGate();
+        using var hold = gate.Reserve();
+        var attempts = 0;
+        var execution = new SqlWriteExecutionResult(state, sqlErrorNumber: sqlError);
+        var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(session, epoch, _ =>
+        {
+            attempts++;
+            return Task.FromResult(execution);
+        }));
+        var first = Command(session, epoch, 1);
+        var second = Command(session, epoch, 2);
+        var a = queue.EnqueueScoped(first, gate.Reserve());
+        var b = queue.EnqueueScoped(second, gate.Reserve());
+        hold.Dispose();
+        var results = await Task.WhenAll(a, b).WaitAsync(TimeSpan.FromSeconds(5));
+        await queue.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, attempts);
+        Assert.False(results[0].Saved);
+        Assert.Equal(unknown, results[0].UnknownCommit);
+        Assert.Contains(message, results[0].Error);
+        Assert.Same(first.Intent, results[0].ScopedIntent);
+        Assert.Same(execution, results[0].ScopedResult);
+        Assert.False(results[0].IsolatedConflict);
+        Assert.False(results[1].Saved);
+        Assert.False(results[1].UnknownCommit);
+        Assert.Same(second.Intent, results[1].ScopedIntent);
+        Assert.Null(results[1].ScopedResult);
+        Assert.True(queue.Blocked);
+    }
+
     [Fact]
     public async Task ScopedModeUsesExistingFifoAndPreservesExactReceipts()
     {

@@ -471,8 +471,10 @@ public sealed class ContractCellSaveQueue
 }
 
 /// <summary>
-/// One in-process writer for the same SQL Server/database/contract, including
-/// other EstimateView instances. Other clients are guarded by SQL meta.rev.
+/// One legacy in-process writer for the same SQL Server/database/contract,
+/// including other EstimateView instances. Legacy writers use SQL meta.rev
+/// across clients. Scoped writers use their own address-level SQL locks and
+/// expected-value checks instead of this contract-wide semaphore.
 /// </summary>
 public static class ContractSqlWriteLock
 {

@@ -2,7 +2,9 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>Reserve local write order at the user action, not after worker
 /// debounce. A discarded ticket cannot open the next slot before its
-/// predecessor has finished. SQL revision checks remain the cross-client fence.</summary>
+/// predecessor has finished. This gate orders only local writes; cross-client
+/// protection belongs to the SQL writer: scoped locks and expected-value checks
+/// for scoped writes, revision checks for legacy writes.</summary>
 public sealed class OrderedWriteGate
 {
     private readonly object _sync = new();
