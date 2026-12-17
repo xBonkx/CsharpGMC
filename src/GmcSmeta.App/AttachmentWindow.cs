@@ -380,7 +380,8 @@ public sealed class AttachmentWindow : Window
     };
 
     internal static async Task OpenSignedAsync(Window owner, string connectionString, long contractId,
-        string title, Func<bool> validTarget, string? ownedSchema32Nonce = null, SqlWriteFeedCursor? displayed = null)
+        string title, Func<bool> validTarget, string? ownedSchema32Nonce = null, SqlWriteFeedCursor? displayed = null,
+        long? expectedObjectId = null, Func<SqlWriteFeedCursor?>? scopedReadFloor = null)
     {
         if (!owner.IsLoaded || !validTarget() || !DirectOpenOwners.Add(owner)) return;
         using var cancellation = new CancellationTokenSource();
@@ -390,17 +391,30 @@ public sealed class AttachmentWindow : Window
         bool CanPublish() => !token.IsCancellationRequested && owner.IsLoaded && validTarget();
         try
         {
+            var readFloor = displayed;
+            if (ownedSchema32Nonce is not null)
+            {
+                // Capture the current shell evidence on its Dispatcher, never in the worker.
+                var live = scopedReadFloor?.Invoke();
+                if (expectedObjectId is not > 0 || displayed is not { IsPartial: false } ||
+                    live?.IsCompletedContinuationOf(displayed) != true)
+                    throw new SqlWriteDependencyException("Контекст вложений изменился. Откройте список заново.");
+                readFloor = live;
+            }
             var selection = await Task.Run(async () =>
             {
                 var original = ownedSchema32Nonce is { } nonce
                     ? await SqlServerAttachments.CaptureOpenSelectionOwnedSchema32Async(connectionString, nonce,
-                        contractId, null, null, true, token, displayed)
+                        contractId, null, null, true, token, readFloor)
                     : null;
+                if (original is not null && original.ObjectId != expectedObjectId)
+                    throw new SqlWriteDependencyException("Владелец документа изменился. Откройте список заново.");
                 var entries = original?.Entries ?? SqlServerAttachments.Read(connectionString, contractId, token).Entries;
                 var id = SignedPdfSelection.DirectId(entries.Select(entry =>
                     new SignedPdfSelection.Entry(entry.Id, entry.Role, entry.IsPrimary)));
                 if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId, Cursor: original?.Cursor);
                 var expected = entries.Single(entry => entry.Id == id);
+                var acceptedCursor = original?.Cursor;
                 var selected = ToRow(expected);
                 ValidateOpenFile(selected, signedOnly: true);
                 token.ThrowIfCancellationRequested();
@@ -413,15 +427,26 @@ public sealed class AttachmentWindow : Window
                     if (freshId != id)
                         throw new SqlWriteDependencyException("Основной PDF изменился. Откройте список заново.");
                     RequireSameOpenEntry(expected, fresh.Entries);
+                    acceptedCursor = fresh.Cursor;
                 }
-                return (Row: (AttachmentRow?)selected, ObjectId: original?.ObjectId, Cursor: original?.Cursor);
+                return (Row: (AttachmentRow?)selected, ObjectId: original?.ObjectId, Cursor: acceptedCursor);
             }, token);
             if (!CanPublish()) return;
+            bool CoversLiveFloor() => ownedSchema32Nonce is null ||
+                selection.Cursor?.IsCompletedContinuationOf(scopedReadFloor?.Invoke()) == true;
+            if (!CoversLiveFloor())
+                throw new SqlWriteDependencyException("Снимок вложений устарел. Откройте список заново.");
             if (selection.Row is not { } row)
             {
-                new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce,
+                var chooser = new AttachmentWindow(connectionString, contractId, title, signedOnly: true, ownedSchema32Nonce: ownedSchema32Nonce,
                     expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed, legacyAdmission: validTarget)
-                    { Owner = owner }.ShowDialog();
+                    { Owner = owner };
+                if (ownedSchema32Nonce is not null && (!CanPublish() || !CoversLiveFloor()))
+                {
+                    chooser.Close();
+                    return;
+                }
+                chooser.ShowDialog();
                 return;
             }
             LaunchFile(row);

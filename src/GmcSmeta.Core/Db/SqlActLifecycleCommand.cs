@@ -325,34 +325,10 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
     // an irreversible removal. Stream through the shared bounded codec.
     internal static string ReadNativeDeletionLines(SqlConnection conn,SqlTransaction tx,long actId,int expectedCount,
         CancellationToken token=default,long? agreementId=null,int? expectedPeerActs=null,
-        bool signedPeersOnly=false)
+        bool signedPeersOnly=false,bool boundByCapturedCount=false)
     {
-        if((expectedPeerActs.HasValue || signedPeersOnly) && !agreementId.HasValue)
-            throw new ArgumentException("Native peer headers require an agreement scope.");
-        using var cmd=new SqlCommand(agreementId.HasValue ? """
-            SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
-            FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
-            JOIN dbo.contracts c ON c.id=a.contract_id
-            WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act
-            """+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY l.id" : """
-            SELECT id,position_id,qty,qty_formula,price,work_price
-            FROM dbo.act_lines WHERE act_id=@act ORDER BY id
-            """,conn,tx);
-        // Membership writes must also preserve native peer headers: rounded overview
-        // money and normalized strings cannot prove their exact persistence.
-        // Add a result set to the existing structural read, not another round trip.
-        if(expectedPeerActs.HasValue)
-            cmd.CommandText+="""
-                ;
-                SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to,a.signed,
-                    a.ds_no,a.ds_date,a.ds_extra,a.smr_amount,a.transport_amount,a.pnr_amount,
-                    a.rows_exact,a.gross_adjustment_cents,a.note,a.smr_by_system,a.created_at,
-                    a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json
-                FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
-                WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act
-                """+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY a.id";
-        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
-        if(agreementId.HasValue) cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId.Value;
+        using var cmd=BuildNativeDeletionRead(conn,tx,actId,expectedCount,agreementId,expectedPeerActs,
+            signedPeersOnly,boundByCapturedCount);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token,CommandBehavior.SequentialAccess);
         var count=0;
@@ -406,6 +382,53 @@ internal sealed class SqlActLifecycleCommand : ISqlWriteAdapter
         {
             throw new SqlWriteDependencyException("Точный исходный состав строк КС-2 превышает допустимый формат операции.");
         }
+    }
+
+    internal static SqlCommand BuildNativeDeletionRead(SqlConnection conn,SqlTransaction? tx,long actId,int expectedCount,
+        long? agreementId=null,int? expectedPeerActs=null,bool signedPeersOnly=false,bool boundByCapturedCount=false)
+    {
+        if((expectedPeerActs.HasValue || signedPeersOnly) && !agreementId.HasValue)
+            throw new ArgumentException("Native peer headers require an agreement scope.");
+        if(boundByCapturedCount && (expectedCount is <0 or >SqlActChargeOriginal.MaxNativeActLines ||
+            expectedPeerActs is <0 or >SqlActChargeOriginal.MaxNativePeerActs))
+            throw new SqlWriteDependencyException("Состав КС приложения превышает допустимый объём.");
+        var lines=agreementId.HasValue ? """
+            SELECT l.id,l.position_id,l.qty,l.qty_formula,l.price,l.work_price,l.act_id
+            FROM dbo.act_lines l JOIN dbo.acts a ON a.id=l.act_id
+            JOIN dbo.contracts c ON c.id=a.contract_id
+            WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act
+            """+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY l.id" : """
+            SELECT id,position_id,qty,qty_formula,price,work_price
+            FROM dbo.act_lines WHERE act_id=@act ORDER BY id
+            """;
+        var cmd=new SqlCommand(BoundSelect(lines,"@nativeLineLimit"),conn,tx);
+        if(boundByCapturedCount)
+            cmd.Parameters.Add("@nativeLineLimit",SqlDbType.Int).Value=expectedCount+1;
+        // Membership writes must also preserve native peer headers: rounded overview
+        // money and normalized strings cannot prove their exact persistence.
+        // Add a result set to the existing structural read, not another round trip.
+        if(expectedPeerActs is int headers)
+        {
+            var peers="""
+                SELECT a.id,a.contract_id,a.number,a.[date],a.period_from,a.period_to,a.signed,
+                    a.ds_no,a.ds_date,a.ds_extra,a.smr_amount,a.transport_amount,a.pnr_amount,
+                    a.rows_exact,a.gross_adjustment_cents,a.note,a.smr_by_system,a.created_at,
+                    a.discount_percent,a.discount_override,a.manual_total_cents,a.section_amounts_json
+                FROM dbo.acts a JOIN dbo.contracts c ON c.id=a.contract_id
+                WHERE c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act
+                """+(signedPeersOnly ? " AND a.signed=1" : "")+" ORDER BY a.id";
+            cmd.CommandText+=";\n"+BoundSelect(peers,"@nativeHeaderLimit");
+            if(boundByCapturedCount)
+                cmd.Parameters.Add("@nativeHeaderLimit",SqlDbType.Int).Value=headers+1;
+        }
+        cmd.Parameters.Add("@act",SqlDbType.BigInt).Value=actId;
+        if(agreementId.HasValue) cmd.Parameters.Add("@agreement",SqlDbType.BigInt).Value=agreementId.Value;
+        return cmd;
+
+        // Both existing statement literals start with SELECT. Keep the same
+        // projection and ORDER BY, and retain one sentinel even for count zero.
+        string BoundSelect(string sql,string limit) => boundByCapturedCount
+            ? "SELECT TOP ("+limit+")"+sql["SELECT".Length..] : sql;
     }
 
     internal static string? ReadOrdinaryInitialSignedPeer(SqlConnection conn,SqlTransaction tx,

@@ -538,25 +538,30 @@ public partial class MainWindow
 
     private async void ReloadAndSelect(int objectId)
     {
-        if (_sqlConnectionString is not { } connection) return;
+        if (_sqlConnectionString is not { } connection || !CanLeaveScopedEstimate()) return;
         var navigation = _estimateOpenGeneration;
         var nonce = ScopedShellNonce;
         bool Current() => nonce == ScopedShellNonce && WorkspaceNavigationPolicy.CanContinueCommand(navigation, _estimateOpenGeneration,
             connection, _sqlConnectionString, _startupClosed, _ready);
+        // A write can be accepted while navigation loads. Keep its original
+        // editor and navigation basis available for the existing reconciliation.
+        bool CanPublishSelection() => Current() && CanLeaveScopedEstimate();
         try
         {
-            await ReloadNavigationDataAsync(Current);
+            await ReloadNavigationDataAsync(CanPublishSelection);
         }
         catch (Exception ex)
         {
             LogError(ex);
-            if (Current()) StatusText.Text = "Не удалось обновить список: " + ex.Message + " · Повторите F5.";
+            if (CanPublishSelection()) StatusText.Text = "Не удалось обновить список: " + ex.Message + " · Повторите F5.";
             return;
         }
         if (!Current()) return;
+        if (!CanLeaveScopedEstimate()) return;
         if (_objects.FirstOrDefault(o => o.Id == objectId) is not { } obj)
         {
             RefreshNavigation();
+            if (nonce is not null && !CanPublishSelection()) return;
             ShowEmptyPage();
             StatusText.Text = "Объект больше недоступен";
             return;

@@ -166,7 +166,9 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("if (freshId != id)", source);
         Assert.Contains("RequireSameOpenEntry(expected, fresh.Entries)", source);
         var main = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
-        Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce, route.Cursor)", main);
+        Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget,", main);
+        Assert.Equal(2, main.Split("route.Nonce, route.Cursor, expectedObjectId: doc.ObjectId, scopedReadFloor: () => ScopedShellCursor",
+            StringSplitOptions.None).Length - 1);
         Assert.Contains("await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>", main);
         Assert.Contains("route.Nonce is null && SqlWritesEnabled && DocumentFileRouteCurrent(route)", main);
         Assert.Equal(4, main.Split("legacyAdmission: () => LegacyAttachmentCurrent(route, doc)", StringSplitOptions.None).Length - 1);
@@ -185,9 +187,25 @@ public sealed class AttachmentReadLifecycleTests
         var end = source.IndexOf("private static void RequireSameOpenEntry", StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var open = source[start..end];
+        var launchFloor = open.IndexOf("var live = scopedReadFloor?.Invoke();", StringComparison.Ordinal);
+        var worker = open.IndexOf("var selection = await Task.Run", StringComparison.Ordinal);
+        var actualOwner = open.IndexOf("original.ObjectId != expectedObjectId", StringComparison.Ordinal);
+        var choose = open.IndexOf("SignedPdfSelection.DirectId(entries.Select", StringComparison.Ordinal);
+        var checkFile = open.IndexOf("ValidateOpenFile(selected, signedOnly: true);", StringComparison.Ordinal);
+        var freshCursor = open.IndexOf("acceptedCursor = fresh.Cursor;", StringComparison.Ordinal);
+        var reopen = open.IndexOf("new AttachmentWindow(", StringComparison.Ordinal);
+        var finalFloor = open.IndexOf("selection.Cursor?.IsCompletedContinuationOf(scopedReadFloor?.Invoke()) == true", StringComparison.Ordinal);
+        Assert.True(launchFloor >= 0 && worker > launchFloor && actualOwner > worker &&
+            choose > actualOwner && checkFile > choose && freshCursor > checkFile && finalFloor > freshCursor && reopen > finalFloor);
+        Assert.Contains("live?.IsCompletedContinuationOf(displayed) != true", open[launchFloor..worker]);
+        Assert.Contains("if (!CanPublish()) return;", open[freshCursor..finalFloor]);
         Assert.Contains("if (id is null) return (Row: (AttachmentRow?)null, ObjectId: original?.ObjectId, Cursor: original?.Cursor);", open);
         Assert.Contains("expectedObjectId: selection.ObjectId, displayed: selection.Cursor ?? displayed", open);
-        Assert.Contains("contractId, null, null, true, token, displayed)", open);
+        Assert.Contains("contractId, null, null, true, token, readFloor)", open);
+        var show = open.IndexOf("chooser.ShowDialog();", reopen, StringComparison.Ordinal);
+        Assert.True(show > reopen);
+        Assert.Contains("ownedSchema32Nonce is not null && (!CanPublish() || !CoversLiveFloor())", open[reopen..show]);
+        Assert.Contains("chooser.Close();", open[reopen..show]);
         Assert.Contains("CaptureOwnedSchema32Async(_connectionString, nonce, _contractId, token, readFloor)", source);
         Assert.Contains("_openedObjectId = expectedObjectId;", source);
         Assert.Contains("expected != scopedOwner.ObjectId", source);

@@ -87,17 +87,19 @@ internal static class SqlPurchasePriceWriteSql
             materialPlan.Target.Id != edits[0].Original.PositionId ||
             materialPlan.Expected.Value is not double planned || !double.IsFinite(planned)))
             throw new SqlWriteDependencyException("Exact standalone Materials planned markup requires terminal journal proof.");
-        if (recordTerminalGroup && materialPlan is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        var materialFact = intent.Expectations.SingleOrDefault(e =>
+            e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
+        if (recordTerminalGroup && materialPlan is null && materialFact is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
         if (markup) exactBefore += " AND (p.work_cost=r.bc OR (p.work_cost IS NULL AND r.bc IS NULL))";
-        var materialFact = intent.Expectations.SingleOrDefault(e =>
-            e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
         if (materialFact is not null)
         {
-            if (!logicalKey || markup || componentNumeric || edits.Count != 1 || field != SqlPositionNumericField.SalePrice ||
+            if (!recordTerminalGroup || !logicalKey || markup || componentNumeric || edits.Count != 1 ||
+                field != SqlPositionNumericField.SalePrice || terminalGroup is not null || intent.AtomicGroupId is not null ||
+                edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null } ||
                 materialFact.Expected.Value is not double raw || !double.IsFinite(raw))
                 throw new SqlWriteDependencyException("Invalid standalone material actual-cost dependency.");
             exactBefore += " AND EXISTS (SELECT 1 FROM dbo.procurement mf WITH (HOLDLOCK) " +
@@ -184,7 +186,7 @@ internal static class SqlPurchasePriceWriteSql
         // parameters in a later batch; the original OUTPUT proof stays in place.
         var verifyUnchangedSummary = recordTerminalGroup && terminalGroup?.IsOwnedSummarySupplierWorkCost == true;
         var verifyUnchangedEstimatePrice = recordTerminalGroup && estimatePriceLike;
-        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleClear || materialsSaleGroup || materialPlan is not null || directFormulaJournalProof)
+        var terminalInput = recordTerminalGroup && (changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice || materialsSaleClear || materialsSaleGroup || materialPlan is not null || materialFact is not null || directFormulaJournalProof)
             ? sql.ToString() : null;
         if (changedCount > 0)
         {
@@ -259,25 +261,28 @@ internal static class SqlPurchasePriceWriteSql
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
-        if (directAreaClearJournalProof)
+        if (directAreaClearJournalProof || materialFact is not null)
         {
             // Prove the exact OUTPUT preimage without an early persisted-row
             // read. The existing finalRead validates the postimage after Record.
             sql.Length = finalReadStart;
-            sql.AppendLine("SELECT id,bp FROM @actual;");
+            if (materialFact is not null) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
+            else sql.AppendLine("SELECT id,bp FROM @actual;");
         }
         cmd.CommandText = sql.ToString();
         SqlWriteReceipt receipt;
         using (var reader = cmd.ExecuteReader())
         {
-            if (directAreaClearJournalProof)
+            if (directAreaClearJournalProof || materialFact is not null)
             {
                 var change = edits[0].Price;
-                var witness = new SqlNativeValueWitness();
-                if (reader.FieldCount != 2 || !reader.Read() || reader.GetInt64(0) != change.Target.Id ||
-                    !witness.Matches(reader, 1, change.Expected) || reader.Read() || reader.NextResult())
-                    throw new InvalidDataException("Unexpected manual-area preimage.");
-                receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
+                var exactFormula = materialFact is not null;
+                var witness = new SqlNativeValueWitness(bufferedSqlText: exactFormula);
+                if (reader.FieldCount != (exactFormula ? 3 : 2) || !reader.Read() || reader.GetInt64(0) != change.Target.Id ||
+                    !witness.Matches(reader, 1, change.Expected) ||
+                    exactFormula && !witness.Matches(reader, 2, edits[0].Formulas.Expected) || reader.Read() || reader.NextResult())
+                    throw new InvalidDataException(exactFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");
+                receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
             }
             else
                 receipt = new SqlWriteReceipt(intent, Actual(reader, groupInBusinessBatch));

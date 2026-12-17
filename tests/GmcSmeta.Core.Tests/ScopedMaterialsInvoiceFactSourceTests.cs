@@ -110,13 +110,20 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         var readback = Source("App/EstimateView.ScopedDiscount.cs");
         Assert.Contains("markup.MatchesMaterialFactMarkupReadback(conn, tx, confirmedMarkup.Receipt, ct)", readback);
         Assert.Contains("loaded.MaterialFactMarkupReadbackOperation == pending.Receipt.OperationId", readback);
-        Assert.Contains("HasMaterialFactMarkupDependency || Intent.AtomicGroupId", adapter);
+        Assert.Contains("HasMaterialFactMarkupDependency || MaterialPlan is not null || Intent.AtomicGroupId", adapter);
         var physical = Source("Core/Db/SqlPurchasePriceWriteSql.cs");
         Assert.Contains("mf.id=@mf_id AND mf.position_id=p.id", physical);
         Assert.Contains("CONVERT(binary(8),mf.cost_price)=CONVERT(binary(8),@mf_cost)", physical);
         Assert.Contains("!witness.Matches(reader, 5, materialFact.Expected)", physical);
         Assert.Contains("SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility", physical);
         Assert.Contains("IsPlainManualArea(reader, 6, areaBudget!)", physical);
+        var preimage = physical.IndexOf("SELECT id,bp,bf FROM @actual;", StringComparison.Ordinal);
+        var exactFormula = physical.IndexOf("!witness.Matches(reader, 2, edits[0].Formulas.Expected)", StringComparison.Ordinal);
+        var journal = physical.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        var after = physical.IndexOf("replay + finalRead", StringComparison.Ordinal);
+        Assert.True(preimage > 0 && exactFormula > preimage && journal > exactFormula && after > journal);
+        Assert.Contains("materialPlan is not null || materialFact is not null || directFormulaJournalProof", physical);
+        Assert.Contains("!witness.Matches(reader, 5, materialFact.Expected)", physical[after..]);
         Assert.DoesNotContain("UPDATE mf", physical);
     }
 

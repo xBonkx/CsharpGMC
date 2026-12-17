@@ -73,6 +73,45 @@ public sealed class SqlScopedFormulaPostJournalTests
         }
     }
 
+    [Theory]
+    [InlineData(80d, "\"40*2\"", false)]
+    [InlineData(120d, null, true)]
+    public void ActualMaterialMarkupAndOwnHistoryRequireTheSameTerminalProof(
+        double retail, string? formula, bool unchanged)
+    {
+        var original = Original(formula, SqlPositionNumericField.SalePrice, retail);
+        var fact = new SqlProcurementFieldOriginal(original.Identity, 57, SqlProcurementField.FactCost,
+            SqlWriteValue.From(Math.BitIncrement(100d)), null);
+        var owner = Guid.NewGuid();
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialFactMarkup(Guid.NewGuid().ToString("N"),
+            original, fact, Guid.NewGuid(), owner, 20m);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        void Verify(SqlPurchasePriceKeyCommand action)
+        {
+            Assert.True(action.RequiresOwnedMaterialsJournalProof);
+            Assert.True(action.HasMaterialFactMarkupDependency);
+            Assert.All(action.Intent.Changes, change => Assert.Equal(SqlWriteEntity.Position, change.Target.Entity));
+            Assert.Equal(fact.Value, action.Intent.Expectations.Single(e => e.Target == fact.Target("cost_price")).Expected);
+            Assert.Throws<InvalidOperationException>(() => action.Apply(null!, null!, action.Intent));
+        }
+        Verify(command);
+        Assert.Equal(unchanged, command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)));
+        if (unchanged)
+        {
+            Assert.Throws<InvalidOperationException>(() => command.CreateInverse(owner, Confirm(command), Guid.NewGuid()));
+            return;
+        }
+        var undo = command.CreateInverse(owner, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid());
+        Verify(undo);
+        Verify(redo);
+        Assert.Equal(original.FormulaEvidence, undo.Intent.Changes.Single(c => c.Target.Field == "formula_price").Desired);
+        Assert.Equal(original.Value, undo.Intent.Changes.Single(c => c.Target.Field == "price").Desired);
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
     private static SqlScopedNumericCell Original(string? nativeFormula,
         SqlPositionNumericField field = SqlPositionNumericField.Quantity, double? value = 6d, bool component = false)
     {

@@ -920,7 +920,8 @@ public partial class MainWindow : Window
             signed.Click += async (_, _) =>
             {
                 if (route is not null && ValidTarget())
-                    await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget, route.Nonce, route.Cursor);
+                    await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, ValidTarget,
+                        route.Nonce, route.Cursor, expectedObjectId: doc.ObjectId, scopedReadFloor: () => ScopedShellCursor);
             };
             menu.Items.Add(signed);
             var select = new MenuItem { Header = "Добавить / выбрать PDF документа…", IsEnabled = route is not null };
@@ -1014,7 +1015,8 @@ public partial class MainWindow : Window
         {
             var mode = CurrentMode;
             await AttachmentWindow.OpenSignedAsync(this, route.Connection, doc.Id, doc.Title, () =>
-                DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc), route.Nonce, route.Cursor);
+                DocumentFileRouteCurrent(route) && mode == CurrentMode && CardDocumentCurrent(doc),
+                route.Nonce, route.Cursor, expectedObjectId: doc.ObjectId, scopedReadFloor: () => ScopedShellCursor);
         }
     }
 

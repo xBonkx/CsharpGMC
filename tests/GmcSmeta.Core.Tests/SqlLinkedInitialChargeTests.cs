@@ -164,6 +164,91 @@ public sealed class SqlLinkedInitialChargeTests
     }
 
     [Fact]
+    public void OrdinaryLinkedPnrUsesBoundedNativeWitnessBeforeAndAfterJournal()
+    {
+        var db=Path.Combine(Directory.GetParent(AppResourceSource.AppDirectory())!.FullName,"GmcSmeta.Core","Db");
+        var charge=File.ReadAllText(Path.Combine(db,"SqlActChargeCommand.cs"));
+        var apply=charge[(charge.IndexOf("private static IReadOnlyList<SqlWriteAppliedChange> ApplySelectedCore",StringComparison.Ordinal))..
+            charge.IndexOf("internal sealed record LinkedInitialNativeGraph",StringComparison.Ordinal)];
+        var before=apply.IndexOf("var initialGraph=",StringComparison.Ordinal);
+        var journal=apply.LastIndexOf("record?.Invoke(actual);",StringComparison.Ordinal);
+        var after=apply.LastIndexOf("initialGraph!=ReadLinkedInitialNativeGraph",StringComparison.Ordinal);
+        Assert.True(before>=0 && journal>before && after>journal);
+        var editable=charge[charge.IndexOf("internal static SqlActChargeOriginal[] ReadEditable(",StringComparison.Ordinal)..
+            charge.IndexOf("internal static SqlActChargeOriginal[] ReadGroup(",StringComparison.Ordinal)];
+        Assert.Contains("independentEditors:true",editable);
+        Assert.Contains("allowSpecialFinancialCharges:true",editable);
+        var ui=File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(),"ActsEditorView.ScopedWrites.cs"));
+        Assert.Contains("SqlActChargeOriginal.ReadEditable(conn,tx,contractId,actId,fields,token",ui);
+        Assert.Contains("SqlActChargeCommand.CreateOwnedSchema32(_scopedReadNonce!,basis,",ui);
+        Assert.Contains("main.HasValue &&",charge);
+        Assert.Contains("BoundsOrdinaryLinkedPnrRead(identity,field,financial,peerOnly,completeLifecycle)",charge);
+        Assert.Equal(2,charge.Split("boundByCapturedCount:boundOrdinaryLinkedPnr",StringSplitOptions.None).Length-1);
+        var reader=File.ReadAllText(Path.Combine(db,"SqlActLifecycleCommand.cs"));
+        Assert.Contains("if(++count>expectedCount)",reader);
+        Assert.Contains("if(++headers>expectedHeaders)",reader);
+        Assert.Contains("if(count!=expectedCount || reader.NextResult())",reader);
+        Assert.Contains("if(headers!=expectedHeaders)",reader);
+    }
+
+    [Theory]
+    [InlineData("Pnr",true,false,false,false,false,true)]
+    [InlineData("Pnr",false,false,false,false,false,false)]
+    [InlineData("Pnr",true,true,false,false,false,false)]
+    [InlineData("Pnr",true,false,true,false,false,false)]
+    [InlineData("Pnr",true,false,false,true,false,false)]
+    [InlineData("Pnr",true,false,false,false,true,false)]
+    [InlineData("Transport",true,false,false,false,false,false)]
+    public void OnlyTheOrdinaryAnnexPnrEditorOnTheFinancialGraphUsesTheBound(
+        string column,bool financial,bool peerOnly,bool lifecycle,bool main,bool special,bool expected)
+    {
+        var field=Enum.Parse<SqlActChargeField>(column);
+        var original=FinancialOriginal("sum",field,new("headers","own","peers","storage"),main,special);
+        Assert.True(original.SpecialFinancialCharge);
+        Assert.Null(original.Identity.LinkedInitialNet); // ReadEditable's actual metadata path.
+        Assert.Equal(expected,SqlActChargeCommand.BoundsOrdinaryLinkedPnrRead(original.Identity,field,
+            financial,peerOnly,lifecycle));
+    }
+
+    [Theory]
+    [InlineData(0,0)]
+    [InlineData(7,3)]
+    [InlineData(SqlActChargeOriginal.MaxNativeActLines,SqlActChargeOriginal.MaxNativePeerActs)]
+    public void BoundedLinkedPnrReadsAtMostCapturedLinesAndHeadersPlusOne(int lines,int headers)
+    {
+        using var connection=new Microsoft.Data.SqlClient.SqlConnection();
+        using var own=SqlActLifecycleCommand.BuildNativeDeletionRead(connection,null,11L,lines,boundByCapturedCount:true);
+        using var peers=SqlActLifecycleCommand.BuildNativeDeletionRead(connection,null,11L,lines,
+            agreementId:7L,expectedPeerActs:headers,boundByCapturedCount:true);
+        using var lifecycle=SqlActLifecycleCommand.BuildNativeDeletionRead(connection,null,11L,lines,
+            agreementId:7L,expectedPeerActs:headers);
+        Assert.Equal(lines+1,own.Parameters["@nativeLineLimit"].Value);
+        Assert.Equal(lines+1,peers.Parameters["@nativeLineLimit"].Value);
+        Assert.Equal(headers+1,peers.Parameters["@nativeHeaderLimit"].Value);
+        Assert.StartsWith("SELECT TOP (@nativeLineLimit) id,position_id,qty,qty_formula,price,work_price",own.CommandText);
+        Assert.EndsWith("ORDER BY id",own.CommandText);
+        Assert.Contains("ORDER BY l.id;\nSELECT TOP (@nativeHeaderLimit) a.id,a.contract_id",peers.CommandText);
+        Assert.EndsWith("ORDER BY a.id",peers.CommandText);
+        Assert.Contains("c.agreement_id=@agreement AND c.kind IN (N'main',N'dop') AND a.id<>@act",peers.CommandText);
+        Assert.Equal(lifecycle.CommandText,peers.CommandText.Replace(" TOP (@nativeLineLimit)","",StringComparison.Ordinal)
+            .Replace(" TOP (@nativeHeaderLimit)","",StringComparison.Ordinal));
+        Assert.False(lifecycle.Parameters.Contains("@nativeLineLimit"));
+        Assert.False(lifecycle.Parameters.Contains("@nativeHeaderLimit"));
+    }
+
+    [Theory]
+    [InlineData(-1,0)]
+    [InlineData(SqlActChargeOriginal.MaxNativeActLines+1,0)]
+    [InlineData(0,-1)]
+    [InlineData(0,SqlActChargeOriginal.MaxNativePeerActs+1)]
+    public void OversizedOrNegativeNativeWitnessCountIsNotSentToSql(int lines,int headers)
+    {
+        using var connection=new Microsoft.Data.SqlClient.SqlConnection();
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActLifecycleCommand.BuildNativeDeletionRead(
+            connection,null,11L,lines,agreementId:7L,expectedPeerActs:headers,boundByCapturedCount:true));
+    }
+
+    [Fact]
     public void OnlyReviewedOwnedChargesUseNarrowOpeningWitnessBeforeAndAfterJournal()
     {
         var app=AppResourceSource.AppDirectory();

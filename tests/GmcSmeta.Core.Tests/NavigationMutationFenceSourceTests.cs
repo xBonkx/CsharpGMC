@@ -81,7 +81,32 @@ public sealed class NavigationMutationFenceSourceTests
         var nav = Source("MainWindow.Navigation.cs");
         var reload = nav[nav.IndexOf("private async void ReloadAndSelect(", StringComparison.Ordinal)..];
         Assert.Contains("bool Current() => nonce == ScopedShellNonce", reload);
-        Assert.Contains("await ReloadNavigationDataAsync(Current);", reload);
+        Assert.Contains("await ReloadNavigationDataAsync(CanPublishSelection);", reload);
+    }
+
+    [Fact]
+    public void ReloadAndSelectKeepsUnsettledScopedEditorBeforePublishingOrDetaching()
+    {
+        var nav = Source("MainWindow.Navigation.cs").ReplaceLineEndings("\n");
+        var reload = nav.IndexOf("private async void ReloadAndSelect(", StringComparison.Ordinal);
+        var end = nav.IndexOf("private bool ApplyNavigationData(", reload, StringComparison.Ordinal);
+        var route = nav[reload..end];
+        var read = route.IndexOf("await ReloadNavigationDataAsync(CanPublishSelection);", StringComparison.Ordinal);
+        var detach = route.IndexOf("ShowEmptyPage();", StringComparison.Ordinal);
+        Assert.True(read >= 0 && detach > read);
+        Assert.Contains("if (_sqlConnectionString is not { } connection || !CanLeaveScopedEstimate()) return;", route[..read]);
+        Assert.Contains("bool CanPublishSelection() => Current() && CanLeaveScopedEstimate();", route[..read]);
+        Assert.Contains("if (CanPublishSelection()) StatusText.Text", route[read..detach]);
+        Assert.Contains("if (!Current()) return;\n        if (!CanLeaveScopedEstimate()) return;", route[read..detach]);
+        Assert.Contains("RefreshNavigation();\n            if (nonce is not null && !CanPublishSelection()) return;", route[read..detach]);
+
+        var readerStart = nav.IndexOf("private async Task ReloadNavigationDataAsync(", StringComparison.Ordinal);
+        var reader = nav[readerStart..reload];
+        var recheck = reader.IndexOf("contextCurrent?.Invoke() == false", StringComparison.Ordinal);
+        var forbidden = reader.IndexOf("throw new OperationCanceledException", recheck, StringComparison.Ordinal);
+        var cursor = reader.IndexOf("RetainScopedNavigationCursor(loaded.Cursor)", StringComparison.Ordinal);
+        var publish = reader.IndexOf("ApplyNavigationData(loaded.Objects, loaded.Documents)", StringComparison.Ordinal);
+        Assert.True(recheck >= 0 && forbidden > recheck && cursor > forbidden && publish > cursor);
     }
 
     [Fact]

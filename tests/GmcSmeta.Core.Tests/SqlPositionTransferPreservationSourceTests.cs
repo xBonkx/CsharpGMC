@@ -243,6 +243,43 @@ public sealed class SqlPositionTransferPreservationSourceTests
     }
 
     [Fact]
+    public void TransferProvesNativeCostArticlesWithoutWritingThem()
+    {
+        var source = DbSource("SqlPositionTransferCommand.cs");
+        var totals = DbSource("SqlServerCostTotals.cs");
+        var table = source.IndexOf("CREATE TABLE #scoped_transfer_contract", StringComparison.Ordinal);
+        var capture = source.IndexOf("INSERT #scoped_transfer_contract", StringComparison.Ordinal);
+        var update = source.IndexOf("UPDATE p SET system_id=", StringComparison.Ordinal);
+        var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var terminal = source.IndexOf("terminalTransfer: true", journal, StringComparison.Ordinal);
+        var compare = source.IndexOf("FROM #scoped_transfer_contract original", StringComparison.Ordinal);
+        var difference = source.IndexOf("EXCEPT", compare, StringComparison.Ordinal);
+        var required = source.IndexOf("THROW 51007, 'Position transfer changed contract financial inputs'", difference,
+            StringComparison.Ordinal);
+        Assert.True(table >= 0 && capture > table && update > capture && journal > update &&
+            terminal > journal && compare > terminal && difference > compare && required > difference);
+        var select = source.IndexOf("SELECT c.id,", capture, StringComparison.Ordinal);
+        Assert.True(select > capture && select < update);
+        string[] fields = ["pnr_cost", "transport_cost", "consumables_cost", "other_cost", "reserve_cost"];
+        static string Compact(string sql) => System.Text.RegularExpressions.Regex.Replace(sql, @"\s+", "");
+        static string Fields(string[] fields, string prefix = "", string suffix = "") =>
+            string.Join(",", fields.Select(field => prefix + field + suffix));
+        Assert.Contains(Fields(fields, suffix: "floatNULL"), Compact(source[table..capture]));
+        Assert.Contains(Fields(fields), Compact(source[capture..select]));
+        Assert.Contains(Fields(fields, "c."), Compact(source[select..update]));
+        Assert.Contains(Fields(fields, "original."), Compact(source[compare..difference]));
+        Assert.Contains(Fields(fields, "c."), Compact(source[difference..required]));
+        foreach (var column in fields)
+        {
+            Assert.Contains($"c.{column}", totals);
+            Assert.DoesNotContain(column, source[update..journal]);
+        }
+        // The inverse dispatches the same command, freezes current collateral,
+        // and never restores the earlier values of these five peer fields.
+        Assert.Contains("return new(FixtureNonce, original.Advance(receipt)", source);
+    }
+
+    [Fact]
     public void TransferReusesExistingFinalNativeReadForGuardAfterProvisionalJournal()
     {
         var source = DbSource("SqlPositionTransferCommand.cs");

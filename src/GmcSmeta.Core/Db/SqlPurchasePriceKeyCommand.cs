@@ -604,6 +604,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     internal bool RequiresOwnedMaterialsJournalProof =>
         materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true || MaterialPlan is not null ||
+        HasMaterialFactMarkupDependency ||
         IsOwnedMaterialsSaleGroup;
 
     private bool IsOwnedMaterialsSaleGroup =>
@@ -623,7 +624,7 @@ public sealed class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 ? throw new InvalidOperationException("Exact scoped estimate price transfer requires terminal journal proof.")
                 : RequiresOwnedFormulaCreationJournalProof || RequiresOwnedAreaClearJournalProof
                     ? throw new InvalidOperationException("Exact scoped formula or manual area write requires terminal journal proof.")
-                    : materialsSaleClear || MaterialPlan is not null || IsOwnedMaterialsSaleGroup
+                    : materialsSaleClear || MaterialPlan is not null || IsOwnedMaterialsSaleGroup || HasMaterialFactMarkupDependency
                         ? throw new InvalidOperationException("Exact Materials sale price requires terminal journal proof.")
                         : ApplyCore(connection, transaction, intent, record: false);
 

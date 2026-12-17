@@ -1204,6 +1204,13 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             doc.BaseContractId,excludedAct,SqlActChargeField.Pnr,true,token,true,"",completeLifecycle:true,preserveSelectedHeader:signature);
     }
 
+    // Decide from the admitted owner, never the freshly observed peer count:
+    // drift after the journal must not switch this route to unbounded reads.
+    internal static bool BoundsOrdinaryLinkedPnrRead(SqlActChargeOriginal.Scope? identity,SqlActChargeField field,
+        bool financial,bool peerOnly,bool completeLifecycle) =>
+        !completeLifecycle && financial && !peerOnly && field==SqlActChargeField.Pnr &&
+        identity is {DocumentKind:"dop",BaseContractId:>0,Form:"",SpecialForm:null};
+
     private static LinkedInitialNativeGraph ReadLinkedInitialNativeGraph(SqlConnection conn,SqlTransaction tx,
         long contract,long agreement,long? main,long act,SqlActChargeField field,bool financial,
         CancellationToken token,bool peerOnly,string? capturedFinancialStorage,SqlActChargeOriginal.Scope? identity=null,bool completeLifecycle=false,bool preserveSelectedHeader=false)
@@ -1313,9 +1320,15 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
             });
             if(reader.NextResult()) throw new SqlWriteDependencyException("Лишний ответ для финансовых реквизитов КС.");
         }
-        return new(localHeaders,peerOnly ? "" : SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,own,token),
+        // A bounded ordinary PNR graph already has exact counts. Also bound
+        // their row transport so drift cannot turn a rejected witness into
+        // an unbounded reader drain. Lifecycle and special-form reads retain their scope.
+        var boundOrdinaryLinkedPnr=main.HasValue &&
+            BoundsOrdinaryLinkedPnrRead(identity,field,financial,peerOnly,completeLifecycle);
+        return new(localHeaders,peerOnly ? "" : SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,own,token,
+                boundByCapturedCount:boundOrdinaryLinkedPnr),
             SqlActLifecycleCommand.ReadNativeDeletionLines(conn,tx,act,peer,token,
-                agreementId:agreement,expectedPeerActs:acts),
+                agreementId:agreement,expectedPeerActs:acts,boundByCapturedCount:boundOrdinaryLinkedPnr),
             financial ? capturedFinancialStorage??SqlActChargeOriginal.ReadChargeFinancialStorage(conn,tx,identity!,token) : null,selectedHeader);
     }
 }

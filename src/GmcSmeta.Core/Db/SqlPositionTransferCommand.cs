@@ -103,7 +103,9 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 work_sell float NULL, work_cost float NULL, area_manual_bytes varbinary(8) NULL);
             CREATE TABLE #scoped_transfer_contract(id bigint PRIMARY KEY, mode_bytes varbinary(16) NULL,
                 vat_rate float NULL, smr_amount float NULL, smr_percent float NULL, transport_amount float NULL,
-                pnr_amount float NULL, discount_percent float NULL, tag_id bigint NULL,
+                pnr_amount float NULL, discount_percent float NULL,
+                pnr_cost float NULL, transport_cost float NULL, consumables_cost float NULL, other_cost float NULL, reserve_cost float NULL,
+                tag_id bigint NULL,
                 tag_length bigint NULL, tag_rules varbinary(max) NULL);
             CREATE TABLE #scoped_transfer_system(id bigint PRIMARY KEY, smr_amount float NULL);
             """, conn, tx)) create.ExecuteNonQuery();
@@ -124,11 +126,13 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
             """ + SqlPositionTransferGuard.ScopedFailureSql + """
             -- Canonical Totals uses this contract's exact financial header and tag
             -- rules, all section SMR amounts, and qty/price/work_price on included
-            -- roots. No rounded aggregate or copy of the financial calculation.
+            -- roots. Also preserve the independently edited contract cost articles
+            -- used by Cost Totals; they are collateral, not inverse targets.
             INSERT #scoped_transfer_contract(id,mode_bytes,vat_rate,smr_amount,smr_percent,transport_amount,pnr_amount,
-                discount_percent,tag_id,tag_length,tag_rules)
+                discount_percent,pnr_cost,transport_cost,consumables_cost,other_cost,reserve_cost,tag_id,tag_length,tag_rules)
             SELECT c.id,CONVERT(varbinary(16),c.smr_mode),c.vat_rate,c.smr_amount,c.smr_percent,
-                c.transport_amount,c.pnr_amount,c.discount_percent,t.id,DATALENGTH(t.rules),
+                c.transport_amount,c.pnr_amount,c.discount_percent,
+                c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,t.id,DATALENGTH(t.rules),
                 CASE WHEN DATALENGTH(t.rules)<=@max_tag_rule_bytes THEN CONVERT(varbinary(max),t.rules) END
             FROM dbo.contracts c
             """ + "\n" + TotalsTagJoin + "\n" + """
@@ -215,10 +219,12 @@ internal sealed class SqlPositionTransferCommand : ISqlWriteAdapter
                 WHERE c.id IS NULL OR EXISTS (
                     SELECT DATALENGTH(original.mode_bytes),original.mode_bytes,original.vat_rate,original.smr_amount,
                         original.smr_percent,original.transport_amount,original.pnr_amount,original.discount_percent,
+                        original.pnr_cost,original.transport_cost,original.consumables_cost,original.other_cost,original.reserve_cost,
                         original.tag_id,original.tag_length,original.tag_rules
                     EXCEPT
                     SELECT DATALENGTH(c.smr_mode),CONVERT(varbinary(16),c.smr_mode),c.vat_rate,c.smr_amount,
                         c.smr_percent,c.transport_amount,c.pnr_amount,c.discount_percent,
+                        c.pnr_cost,c.transport_cost,c.consumables_cost,c.other_cost,c.reserve_cost,
                         t.id,DATALENGTH(t.rules),
                         CASE WHEN DATALENGTH(t.rules)<=@max_tag_rule_bytes THEN CONVERT(varbinary(max),t.rules) END
                 )
