@@ -40,6 +40,19 @@ internal static class GridSelectionScope
     internal static bool MatchesRows<T>(DataGrid grid, IReadOnlyList<T> expected) where T : class
     {
         if (expected.Count == 0) return !HasSelection(grid);
+        // FullRow already exposes the ordered models. For small selections
+        // keep the same exact live-row checks without making a second array.
+        if (grid.SelectionUnit == DataGridSelectionUnit.FullRow && expected.Count <= 32)
+        {
+            var selected = grid.SelectedItems;
+            if (selected.Count != expected.Count) return false;
+            for (var i = 0; i < expected.Count; i++)
+            {
+                var row = expected[i];
+                if (!ReferenceEquals(selected[i], row) || !IsCurrentRow(grid, row)) return false;
+            }
+            return true;
+        }
         var current = Rows(grid);
         return current.Length == expected.Count &&
             current.SequenceEqual(expected, ReferenceEqualityComparer.Instance);

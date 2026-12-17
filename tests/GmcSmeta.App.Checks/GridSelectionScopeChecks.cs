@@ -205,6 +205,11 @@ internal static class GridSelectionScopeChecks
         Require(GridSelectionScope.MatchesRows(grid, new[] { c }) &&
             !GridSelectionScope.MatchesRows(grid, new[] { new Row("C") }),
             "FullRow commands must use the exact same instance guard.");
+        grid.SelectedItems.Add(a);
+        var orderedRows = grid.SelectedItems.Cast<Row>().ToArray();
+        Require(orderedRows.Length == 2 && GridSelectionScope.MatchesRows(grid, orderedRows) &&
+            !GridSelectionScope.MatchesRows(grid, orderedRows.Reverse().ToArray()),
+            "FullRow recheck must preserve the order of exact selected instances.");
         // Summary restores the anchor first; Materials restores it last.
         // Move rows in the same list from CurrentCellChanged, not a new source.
         foreach (var currentFirst in new[] { true, false })

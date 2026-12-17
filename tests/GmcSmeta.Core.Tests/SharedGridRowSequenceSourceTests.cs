@@ -17,6 +17,24 @@ public sealed class SharedGridRowSequenceSourceTests
     }
 
     [Fact]
+    public void ExactSmallFullRowCommandScopeDoesNotBuildAnotherSelection()
+    {
+        var source = AppResourceSource.ReadSource("GridSelectionScope.cs");
+        var method = source.IndexOf("internal static bool MatchesRows<T>", StringComparison.Ordinal);
+        Assert.True(method >= 0);
+        var fallback = source.IndexOf("var current = Rows(grid);", method, StringComparison.Ordinal);
+        Assert.True(fallback > method);
+        var guarded = source[method..fallback];
+        Assert.Contains("if (expected.Count == 0) return !HasSelection(grid);", guarded);
+        Assert.Contains("grid.SelectionUnit == DataGridSelectionUnit.FullRow && expected.Count <= 32", guarded);
+        Assert.Contains("var selected = grid.SelectedItems;", guarded);
+        Assert.Contains("selected.Count != expected.Count", guarded);
+        Assert.Contains("!ReferenceEquals(selected[i], row) || !IsCurrentRow(grid, row)", guarded);
+        Assert.DoesNotContain("ToArray", guarded);
+        Assert.Contains("current.SequenceEqual(expected, ReferenceEqualityComparer.Instance)", source[fallback..]);
+    }
+
+    [Fact]
     public void FullEstimateFallbackRejectsLiveEditorBeforeAnyRebind()
     {
         var source = AppResourceSource.ReadSource("EstimateGridRowUpdates.cs");
