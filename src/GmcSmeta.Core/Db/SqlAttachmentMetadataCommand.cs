@@ -161,13 +161,10 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
         if (!actualBefore.SequenceEqual(before))
             throw new SqlWriteDependencyException("Выбранные вложения или основной PDF изменились.");
         if (delete)
-        {
             SqlServerAttachments.ApplyDelete(conn, tx, contractId, selected);
-            RequireExactAfter(conn, tx);
-        }
         else
             SqlServerAttachments.ApplyRole(conn, tx, contractId, selected[0], signed, primary);
-        // Role receipt is provisional until the executor checks the native
+        // The receipt is provisional until the executor checks the native
         // selected rows and any primary peers after recording the journal.
         return new(intent, [new(intent.Changes.Single().Target, Proof(actualBefore), Proof(after))]);
     }
@@ -177,7 +174,8 @@ internal sealed class SqlAttachmentMetadataCommand : ISqlWriteAdapter
         var finalContext = SqlServerAttachments.ReadContext(conn, tx, contractId, ownedMutation: true);
         if (finalContext.Archived || finalContext.ObjectId != objectId)
             throw new SqlWriteDependencyException("Владелец вложений изменился после записи.");
-        if (delete) return;
+        // The journal can reintroduce a deleted physical ID, including under another
+        // owner. Use the same global PK-based proof as before, but after that DML.
         RequireExactAfter(conn, tx);
     }
 

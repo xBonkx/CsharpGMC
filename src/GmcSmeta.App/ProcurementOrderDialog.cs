@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -28,10 +29,18 @@ public sealed class ProcurementOrderDialog : Window
     public string? InvoiceRef => _single || !string.IsNullOrWhiteSpace(_invoice.Text) ? _invoice.Text.Trim() : null;
     public DateTime? PaidDate => _setPayment.IsChecked == true ? _payment.SelectedDate : null;
     public bool ClearPaidDate => _clearPayment.IsChecked == true;
+    internal bool ChangesOwnedSupplier { get; private set; }
+    internal SqlSupplierChoice? SelectedOwnedSupplier { get; private set; }
 
     public ProcurementOrderDialog(IReadOnlyList<ProcurementPreviewRow> rows,
-        IEnumerable<string> supplierNames)
+        IEnumerable<string> supplierNames) : this(rows, supplierNames, null, null) { }
+
+    internal ProcurementOrderDialog(IReadOnlyList<ProcurementPreviewRow> rows, IEnumerable<string> supplierNames,
+        Func<string, long, CancellationToken, Task<SqlSupplierChoice.DirectoryPage>>? readSupplierPage,
+        Func<bool>? supplierContextCurrent)
     {
+        if ((readSupplierPage is null) != (supplierContextCurrent is null))
+            throw new ArgumentException("Для выбора поставщика нужен исходный контекст.");
         if (rows.Count == 0) throw new ArgumentException("Нет строк для заказа.");
         _single = rows.Count == 1;
         var current = _single ? rows[0] : null;
@@ -78,12 +87,55 @@ public sealed class ProcurementOrderDialog : Window
         Place(form, "Источник", _source, 0);
 
         _supplier = new ComboBox { IsEditable = true, IsTextSearchEnabled = true };
-        foreach (var name in supplierNames.Where(x => !string.IsNullOrWhiteSpace(x))
-                     .Distinct(StringComparer.OrdinalIgnoreCase)
-                     .Order(StringComparer.CurrentCultureIgnoreCase))
-            _supplier.Items.Add(name);
-        _supplier.Text = current?.Supplier ?? "";
-        Place(form, "Поставщик", _supplier, 1);
+        if (readSupplierPage is null)
+        {
+            foreach (var name in supplierNames.Where(x => !string.IsNullOrWhiteSpace(x))
+                         .Distinct(StringComparer.OrdinalIgnoreCase)
+                         .Order(StringComparer.CurrentCultureIgnoreCase))
+                _supplier.Items.Add(name);
+            _supplier.Text = current?.Supplier ?? "";
+            Place(form, "Поставщик", _supplier, 1);
+        }
+        else
+        {
+            var supplierPanel = new StackPanel();
+            var shown = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+            var buttonsPanel = new WrapPanel();
+            var chooseSupplier = new Button { Content = "Выбрать…", TabIndex = 1 };
+            var keepSupplier = new Button { Content = "Не менять", IsEnabled = false, TabIndex = 1 };
+            chooseSupplier.SetResourceReference(StyleProperty, "PythonToolbarButton");
+            keepSupplier.SetResourceReference(StyleProperty, "PythonToolbarButton");
+            keepSupplier.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
+            var originalName = current?.Supplier ?? "";
+            string KeepLabel() => string.IsNullOrWhiteSpace(originalName)
+                ? "Без изменений" : "Без изменений: " + originalName;
+            shown.Text = KeepLabel();
+            chooseSupplier.Click += (_, _) =>
+            {
+                bool Current() => IsLoaded && IsVisible && supplierContextCurrent!();
+                if (!Current()) return;
+                var picker = new ProcurementSupplierPickerDialog(
+                    ChangesOwnedSupplier ? SelectedOwnedSupplier?.Name ?? "" : originalName,
+                    readSupplierPage, Current) { Owner = this };
+                if (picker.ShowDialog() != true || !Current()) return;
+                SelectedOwnedSupplier = picker.Choice;
+                ChangesOwnedSupplier = true;
+                shown.Text = SelectedOwnedSupplier is { } selected ? $"#{selected.Id} · {selected.Name}" : "Очистить поставщика";
+                keepSupplier.IsEnabled = true;
+            };
+            keepSupplier.Click += (_, _) =>
+            {
+                SelectedOwnedSupplier = null;
+                ChangesOwnedSupplier = false;
+                shown.Text = KeepLabel();
+                keepSupplier.IsEnabled = false;
+            };
+            buttonsPanel.Children.Add(chooseSupplier);
+            buttonsPanel.Children.Add(keepSupplier);
+            supplierPanel.Children.Add(shown);
+            supplierPanel.Children.Add(buttonsPanel);
+            Place(form, "Поставщик", supplierPanel, 1);
+        }
 
         _stage = new ComboBox();
         void FillStage()
@@ -114,11 +166,16 @@ public sealed class ProcurementOrderDialog : Window
                 .FirstOrDefault(x => x.Code == previous) ?? _stage.Items[0];
         }
         Place(form, "Статус", _stage, 2);
+        bool ownedShopNeedsExplicitSupplier = false;
         _source.SelectionChanged += (_, _) =>
         {
             FillStage();
-            if (Source == "shop" && string.IsNullOrWhiteSpace(_supplier.Text))
+            if (readSupplierPage is null && Source == "shop" && string.IsNullOrWhiteSpace(_supplier.Text))
                 _supplier.Text = "Цех";
+            // Legacy suggests the shop supplier when changing to shop with an
+            // empty field. A partial directory cannot infer the physical ID.
+            ownedShopNeedsExplicitSupplier = readSupplierPage is not null && Source == "shop" &&
+                string.IsNullOrWhiteSpace(current?.Supplier);
         };
         FillStage();
         _order = new TextBox { Text = current?.OrderRef ?? "", ToolTip = "заявка 146 / заказ № 191 / ЗВК 219" };
@@ -175,6 +232,11 @@ public sealed class ProcurementOrderDialog : Window
         save.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         save.Click += (_, _) =>
         {
+            if (ownedShopNeedsExplicitSupplier && !ChangesOwnedSupplier)
+            {
+                MessageBox.Show(this, "Выберите поставщика для цеха или явно очистите его.", "Заказ / оплата");
+                return;
+            }
             if (_setPayment.IsChecked == true && _payment.SelectedDate is null)
             {
                 MessageBox.Show(this, "Укажите дату оплаты.", "Заказ / оплата");

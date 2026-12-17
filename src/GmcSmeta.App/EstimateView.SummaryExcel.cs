@@ -26,6 +26,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var contract = _contractId;
         var document = _estimate;
+        var displayedDocument = _doc;
         var cursor = _scopedSummaryCursor;
         var owner = _scopedCursor;
         var observed = _summaryFeedObserved;
@@ -45,7 +46,7 @@ public partial class EstimateView
             contract == _contractId && connection == _sqlConnectionString &&
             visit == _summaryFeedVisit && load == _summaryLoadVersion &&
             viewGeneration == _summaryViewRestoreGeneration &&
-            ReferenceEquals(document, _estimate) && ReferenceEquals(data, _costSummaryData) &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(displayedDocument, _doc) && ReferenceEquals(data, _costSummaryData) &&
             data is not null && ReferenceEquals(amounts?.Data, data) &&
             ReferenceEquals(amounts, _summaryPublishedAmounts) &&
             ReferenceEquals(rows, SummaryGrid?.ItemsSource) &&
@@ -69,18 +70,25 @@ public partial class EstimateView
         var token = cancellation.Token;
         // The retained observation has already proved the displayed basis
         // unchanged. Probe from that exact observation, not a newer owner.
+        SqlWriteFeedCursor? validatedCursor = null;
         async Task RequireFresh(CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            if (nonce is null || observed is not { IsPartial: false } || kinds is null)
+            if (nonce is null || observed is not { IsPartial: false } || kinds is null || data is null)
                 throw new SqlWriteDependencyException("Нет полного снимка экспорта сводной.");
-            var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, inner) =>
-                SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, inner,
-                    probeCursor: observed, probeKinds: kinds), ct);
-            if (!checkpoint.Unchanged || checkpoint.HistoryLost)
-                throw new SqlWriteDependencyException("Сводная изменилась. Обновите её и повторите выгрузку.");
+            validatedCursor = await SqlKpExportProjection.VerifyAsync(connection, nonce, observed, kinds,
+                (conn, tx, inner) =>
+                {
+                    var fresh = SqlServerCostSummary.Summary(conn, contract, out var totals, out _, inner,
+                        transaction: tx, rehearsalSchema: 32);
+                    if (totals is null || totals.Id != contract)
+                        throw new SqlWriteDependencyException("Документ сводной больше недоступен.");
+                    return fresh;
+                }, fresh => SqlKpExportProjection.SameSummary(data, fresh), ct);
         }
-        bool CurrentExport() => !token.IsCancellationRequested && CurrentOwnedBasis();
+        bool CurrentExport() => !token.IsCancellationRequested && CurrentOwnedBasis() &&
+            (validatedCursor is null || validatedCursor.IsCompletedContinuationOf(_summaryFeedObserved) &&
+                validatedCursor.IsCompletedContinuationOf(_scopedCursor));
         if (nonce is not null && ReferenceEquals(_scopedEstimatePollOwner, SummaryPanel))
             _scopedEstimatePollCancellation?.Cancel();
         if (SummaryExcelButton is { } button) button.IsEnabled = false;

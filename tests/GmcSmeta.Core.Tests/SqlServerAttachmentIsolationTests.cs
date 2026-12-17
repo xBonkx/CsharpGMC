@@ -241,12 +241,12 @@ public sealed class SqlServerAttachmentIsolationTests
         var roleProof = role[verifyRole..];
         Assert.Contains("SqlServerAttachments.ApplyRole(conn", roleApply);
         var deleteDml = roleApply.IndexOf("SqlServerAttachments.ApplyDelete(conn", StringComparison.Ordinal);
-        var deleteProof = roleApply.IndexOf("RequireExactAfter(conn, tx);", StringComparison.Ordinal);
         var roleDml = roleApply.IndexOf("SqlServerAttachments.ApplyRole(conn", StringComparison.Ordinal);
-        Assert.True(0 <= deleteDml && deleteDml < deleteProof && deleteProof < roleDml);
+        Assert.True(0 <= deleteDml && deleteDml < roleDml);
+        Assert.DoesNotContain("RequireExactAfter(conn, tx);", roleApply);
         Assert.Equal(1, roleApply.Split("SqlServerAttachments.ReadMutationEntries(conn, tx, contractId, affected, includePrimary)").Length - 1);
         Assert.Contains("Proof(actualBefore), Proof(after)", roleApply);
-        Assert.Contains("if (delete) return;", roleProof);
+        Assert.DoesNotContain("if (delete) return;", roleProof);
         Assert.Contains("RequireExactAfter(conn, tx);", roleProof);
         Assert.Contains("if (!actualAfter.SequenceEqual(after))", roleProof);
         Assert.DoesNotContain("ApplyRole(", roleProof);

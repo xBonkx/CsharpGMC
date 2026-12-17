@@ -20,12 +20,14 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         long? CompanyId, string? VatNative, IReadOnlyList<Member> Members, SqlWriteFeedCursor Cursor)
     {
         internal IReadOnlyList<LegalChoice> Legal { get; init; } = [];
+        internal IReadOnlyList<LegalBase> Bases { get; init; } = [];
     }
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     private readonly Basis original;
     private readonly LegalChoice? legal;
+    private readonly LegalBase? dsBase;
     private readonly string fileName;
     private readonly ExcelImportChoice[] choices;
     private static readonly JsonSerializerOptions FrozenJson = new()
@@ -109,7 +111,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
             choices.Sum(c => (long)c.Block.PositionCount) > SqlWriteGeneratedIds.MaxCount ||
             choices.Sum(c => (long)c.Block.Sections.Count) > 10_000)
             throw new SqlWriteDependencyException("Требуется обычная смета КП в существующем объекте.");
-        RequireCreateShape(choices, SelectLegal(original, choices));
+        RequireCreateShape(choices, SelectLegal(original, choices, out _));
         SqlServerExcelImport.ValidateInput(original.ObjectId, "", fileName, choices, default);
         FixtureNonce = nonce;
         this.original = original with { Members = Array.AsReadOnly(original.Members.ToArray()) };
@@ -118,7 +120,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         // consume the same frozen values, not the live preview controls.
         (this.choices, var payload) = Freeze(choices);
         SqlServerExcelImport.ValidateInput(original.ObjectId, "", this.fileName, this.choices, default);
-        legal = SelectLegal(original, this.choices);
+        legal = SelectLegal(original, this.choices, out dsBase);
         RequireCreateShape(this.choices, legal);
         // Staged metadata and amounts are independent across sheets. Do not
         // widen owned admission until cross-sheet external act/shipment links
@@ -139,6 +141,9 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         if (legal is not null)
             dependencies.Add(new(new(SqlWriteEntity.Agreement, legal.Target.Id, "excel_create_legal"),
                 SqlWriteValue.From(legal.Native)));
+        if (dsBase is not null)
+            dependencies.Add(new(new(SqlWriteEntity.Contract, dsBase.Document.Id, "excel_create_ds_base"),
+                SqlWriteValue.From(dsBase.Native)));
         Intent = new(operation, owner, FixtureKind,
             [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
             dependencies, protocolEpoch: original.Cursor.ProtocolEpoch);
@@ -166,6 +171,12 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
             requests.Add(new(new(SqlWriteEntity.Agreement, legal.Target.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Shared));
             requests.Add(new(new(SqlWriteEntity.Agreement, legal.Target.Id, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
         }
+        if (dsBase is not null)
+        {
+            requests.Add(new(new(SqlWriteEntity.Contract, dsBase.Document.Id, SqlWriteScopeRole.State), SqlWriteLockMode.Shared));
+            requests.Add(new(new(SqlWriteEntity.Contract, dsBase.Document.Id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared));
+            requests.Add(new(new(SqlWriteEntity.Contract, dsBase.Document.Id, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+        }
         return new(requests);
     }
 
@@ -177,8 +188,9 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
                 !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
                 throw new SqlWriteDependencyException("Создание сметы Excel не допущено в этой тестовой сессии.");
             var basis = Read(conn, tx, objectId, cursor, locked: false, token);
-            return ReviewedLegalShape(conn, tx, token)
-                ? basis with { Legal = ReadLegal(conn, tx, objectId, null, locked: false, token) } : basis;
+            if (!ReviewedLegalShape(conn, tx, token)) return basis;
+            var legal = ReadLegal(conn, tx, objectId, null, locked: false, token);
+            return basis with { Legal = legal, Bases = CaptureDsBases(conn, tx, objectId, legal, token) };
         }, default);
 
     private static Basis Read(SqlConnection conn, SqlTransaction tx, long id, SqlWriteFeedCursor cursor,
@@ -239,8 +251,9 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         long[]? legalMembers = null;
         if (legal is not null)
         {
-            if (!ReviewedLegalShape(conn, tx, default) || !LegalCurrent(conn, tx, locked: true, default))
-                throw new SqlWriteDependencyException("Выбранные реквизиты или организация изменились после предпросмотра Excel.");
+            if (!ReviewedLegalShape(conn, tx, default, ds: dsBase is not null) ||
+                !LegalCurrent(conn, tx, locked: true, default) || !DsBaseCurrent(conn, tx, null))
+                throw new SqlWriteDependencyException("Реквизиты, организация или основание изменились после предпросмотра Excel.");
             legalMembers = ReadLegalMembers(conn, tx);
         }
         var applied = SqlServerExcelImport.ApplyInTransaction(conn, tx, original.ObjectId, "", fileName, choices, default);
@@ -252,6 +265,7 @@ internal sealed partial class SqlExcelCreateCommand : ISqlWriteAdapter
         SqlServerExcelPositionBatch.Verify(conn, tx, default, completeContracts: true);
         SqlServerExcelImport.VerifyApplied(conn, tx, applied, default);
         if (legal is not null && (!LegalCurrent(conn, tx, locked: true, default) ||
+                !DsBaseCurrent(conn, tx, applied.ContractIds.Single()) ||
                 !legalMembers!.SequenceEqual(ReadLegalMembers(conn, tx, applied.ContractIds.Single()))))
             throw new SqlWriteDependencyException("Реквизиты или состав юридического договора изменились при импорте Excel.");
         if (!Matches(original, Read(conn, tx, original.ObjectId, original.Cursor, locked: true, default),

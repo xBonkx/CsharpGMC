@@ -183,6 +183,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(inlineAllocation.ApplyAndRecordInline(conn, tx, intent)), false);
             if (adapter is SqlStageAllocationCommand { RequiresSelectedReturnTerminalProof: true } selectedReturn)
                 return (SqlWriteJournalResult.Recorded(selectedReturn.ApplyAndRecordSelectedReturn(conn, tx, intent)), false);
+            if (adapter is SqlSectionRenameCommand { RequiresOwnedJournalProof: true } sectionRename)
+                return (SqlWriteJournalResult.Recorded(sectionRename.ApplyAndRecordOwned(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlStageRenameCommand stageRename)

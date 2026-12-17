@@ -89,6 +89,7 @@ internal static class PilotExcelScheduleParity
             "Explicit Excel prices were altered");
         CheckCrossSheetArea(conn, pricedSaved.ObjectId);
         CheckExplicitAnnexSeam(conn, pricedSaved.ObjectId, company);
+        CheckFirstDsSeam(conn, pricedSaved.ObjectId, company);
         CheckMappedBatch(p, conn, pricedSaved.ContractIds.Single());
         CheckRecreatedEmptySection(p, conn, pricedSaved.ContractIds.Single());
         var count = PilotRunner.Long(conn, "SELECT COUNT(*) FROM dbo.contracts");
@@ -248,6 +249,62 @@ internal static class PilotExcelScheduleParity
             PilotRunner.Check(SqlInteger.RequireInt64(check.ExecuteScalar()) == 1, "Explicit existing card was not preserved.");
         }
         finally { tx.Rollback(); }
+    }
+
+    // Existing disposable schema32 fixture, no provision changes. This proves
+    // the shared caller-owned import/rollback seam, not an owned ACK or live WPF.
+    private static void CheckFirstDsSeam(SqlConnection conn, long objectId, long company)
+    {
+        using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        try
+        {
+            using var seed = new SqlCommand("""
+                INSERT dbo.agreements(object_id,number,agreement_date,company_id)
+                VALUES(@owner,N'QA-FIRST-DS','2026-03-01',@company);
+                DECLARE @agreement bigint=CONVERT(bigint,SCOPE_IDENTITY());
+                INSERT dbo.contracts(object_id,kind,name,ks_site_part,number,[date],vat_rate,smr_amount,transport_amount,
+                    source_file,source_sheet,[order],created_at,company_id,smr_mode,smr_percent,note,kp_phase,stage_rest,
+                    form,m2_mode,pnr_amount,transport_note,locked,locked_by,agreement_id,annex_number)
+                VALUES(@owner,N'main',N'QA ДС основание',N'',N'QA-FIRST-DS',N'01.03.2026',22,0,0,
+                    N'',N'',2,SYSUTCDATETIME(),@company,N'sum',0,N'',N'',0,N'',N'',0,N'',1,N'QA',@agreement,N'');
+                SELECT CONVERT(bigint,SCOPE_IDENTITY());
+                """, conn, tx);
+            seed.Parameters.Add("@owner", System.Data.SqlDbType.BigInt).Value = objectId;
+            seed.Parameters.Add("@company", System.Data.SqlDbType.BigInt).Value = company;
+            var parent = SqlInteger.RequireInt64(seed.ExecuteScalar());
+            var block = new ExcelImportBlock { Sheet = "Допсоглашение" };
+            var system = new ExcelImportSection { Name = "QA раздел ДС" };
+            system.Positions.Add(new ExcelImportPosition { Name = "QA first supplemental work", Unit = "шт", Quantity = 2m, Price = 3m });
+            block.Sections.Add(system);
+            ExcelImportChoice[] choices = [new(block, "dop", "QA-DS-1", "02.03.2026", "QA ДС")
+                { BaseContractId = parent, CompanyId = company }];
+            const string file = "qa-first-ds.xlsx";
+            SqlServerExcelImport.ValidateInput(objectId, "", file, choices, default);
+            var result = SqlServerExcelImport.ApplyInTransaction(conn, tx, objectId, "", file, choices, default);
+            SqlServerExcelPositionBatch.Verify(conn, tx, default, completeContracts: true);
+            SqlServerExcelImport.VerifyApplied(conn, tx, result, default);
+            using var check = new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.contracts c JOIN dbo.contracts p ON p.id=c.base_contract_id
+                WHERE c.id=@doc AND p.id=@parent AND p.agreement_id=c.agreement_id
+                  AND p.company_id=c.company_id AND p.object_id=c.object_id AND c.kind=N'dop' AND p.locked=1;
+                """, conn, tx);
+            check.Parameters.Add("@doc", System.Data.SqlDbType.BigInt).Value = result.ContractIds.Single();
+            check.Parameters.Add("@parent", System.Data.SqlDbType.BigInt).Value = parent;
+            PilotRunner.Check(SqlInteger.RequireInt64(check.ExecuteScalar()) == 1, "First DS did not inherit exact legal base.");
+            using var fault = new SqlCommand("UPDATE dbo.contracts SET company_id=NULL WHERE id=@parent;", conn, tx);
+            fault.Parameters.Add("@parent", System.Data.SqlDbType.BigInt).Value = parent;
+            fault.ExecuteNonQuery();
+            try
+            {
+                SqlServerExcelImport.VerifyApplied(conn, tx, result, default);
+                throw new InvalidOperationException("Parent company drift was accepted.");
+            }
+            catch (SqlException ex) when (ex.Number == 51007) { }
+        }
+        finally { tx.Rollback(); }
+        PilotRunner.Check(PilotRunner.Long(conn,
+            "SELECT COUNT_BIG(*) FROM dbo.contracts WHERE object_id=@id AND source_file=N'qa-first-ds.xlsx';",
+            ("@id", objectId)) == 0, "First DS fixture leaked rows after rollback.");
     }
 
     private static void CheckRecreatedEmptySection(PilotRunner p, SqlConnection conn, long contract)

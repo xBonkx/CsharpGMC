@@ -76,6 +76,55 @@ public sealed class SqlKpExportProjectionTests
     }
 
     [Fact]
+    public void ComparisonUnrelatedThirdDocumentRetainsExactPairAndPublishedCursor()
+    {
+        var row = new CompareRow("changed", ["qty"], "S", "", "N", "m", 1, 2, null, null, 1, 2, 1, 0);
+        var report = new CompareResult([row], 0, 0, 1, 0, 3m, 4m, 5m, 6m, 8m, 10m, "A", "B");
+        var other = Page(SqlWriteEntity.Contract, 3, "smr_percent");
+        Assert.Same(other.Cursor, SqlKpExportProjection.Confirm(Cursor(), Kinds, other, 19, Kinds, () =>
+            SqlKpExportProjection.SameComparison(report, report with { Rows = [row with { Changed = ["qty"] }] })));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlKpExportProjection.Confirm(Cursor(), Kinds,
+            Page(SqlWriteEntity.Position, 21, "qty"), 19, Kinds, () =>
+                SqlKpExportProjection.SameComparison(report, report with { Rows = [row with { Changed = ["price"] }] })));
+        Assert.False(SqlKpExportProjection.SameComparison(report, report with { TitleB = "C" }));
+        Assert.False(SqlKpExportProjection.SameComparison(report, report with { TotalB = 11m }));
+    }
+
+    [Fact]
+    public void SummaryUnrelatedDocumentKeepsProjectionButNativeFinancialOrGroupingChangeDoesNot()
+    {
+        var row = new CostSummaryRow(21, 15, "Unit", "m", 2m, "Supplier", 2m, 3m, 4m, 5m,
+            false, false, false, false, 1m, 1.5m, 2m, 2.5m, false, null, true, false)
+            { ComponentCost = 0.000001m };
+        var baseline = new CostSummaryData([(15L, "S", true)], [row],
+            [("PNR", 11m, 12m, "works")], ["Exact"], 3m)
+        {
+            SystemParents = new Dictionary<long, long> { [15] = 9 },
+            Origin = new CostSummaryOrigin(1, "server", "pilot", "guest", false),
+            DocumentTotals = new(1, "kp", "r4", 20m, 4m, 6m, 10m, 12m, 2m, 1)
+        };
+        var fresh = baseline with
+        {
+            Systems = [(15L, "S", true)], Rows = [row with { }], Extra = [("PNR", 11m, 12m, "works")],
+            Notes = ["Exact"], SystemParents = new Dictionary<long, long> { [15] = 9 }
+        };
+        var other = Page(SqlWriteEntity.Position, 9, "qty");
+        Assert.Same(other.Cursor, SqlKpExportProjection.Confirm(Cursor(), Kinds, other, 19, Kinds, () =>
+            SqlKpExportProjection.SameSummary(baseline, fresh)));
+        Assert.False(SqlKpExportProjection.SameSummary(baseline,
+            fresh with { Rows = [row with { ComponentCost = 0.000002m }] }));
+        Assert.False(SqlKpExportProjection.SameSummary(baseline,
+            fresh with { Rows = [row with { Supplier = "Other" }] }));
+        Assert.False(SqlKpExportProjection.SameSummary(baseline,
+            fresh with { SystemParents = new Dictionary<long, long> { [15] = 7 } }));
+        Assert.False(SqlKpExportProjection.SameSummary(baseline,
+            fresh with { DocumentTotals = fresh.DocumentTotals! with { Total = 13m } }));
+        Assert.False(SqlKpExportProjection.SameSummary(baseline, fresh with { Notes = ["Edited"] }));
+        Assert.False(SqlKpExportProjection.SameSummary(baseline,
+            fresh with { Origin = fresh.Origin! with { ContractId = 2 } }));
+    }
+
+    [Fact]
     public void ExpiredPartialForeignOrIncompleteJournalAndKindDriftNeverRereadOrPublish()
     {
         void Reject(SqlWriteFeedPage page, long minimum = 19, IReadOnlySet<string>? kinds = null) =>

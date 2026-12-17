@@ -203,8 +203,16 @@ public partial class ProcurementPane
         SqlSupplierChoice? supplier = null;
         if (supplierInput is not null && !SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, supplierInput, out supplier))
             throw new InvalidOperationException("Выберите существующего однозначного поставщика.");
+        SubmitScopedOrder(basis, originals, supplierInput is not null, supplier, stage, orderRef, invoice, paid, clearPaid, source);
+    }
+
+    private void SubmitScopedOrder(SqlServerProcurement.ScopedBuySnapshot basis,
+        Dictionary<SqlProcurementField, SqlProcurementFieldOriginal[]> originals,
+        bool setSupplier, SqlSupplierChoice? supplier, string? stage, string? orderRef, string? invoice,
+        DateTime? paid, bool clearPaid, string? source)
+    {
         var command = SqlMixedCellWriteCommand.CreateOwnedOrder(_scopedBuyNonce!, Guid.NewGuid(),
-            _scopedBuySession, Guid.NewGuid(), originals, supplierInput is not null, supplier,
+            _scopedBuySession, Guid.NewGuid(), originals, setSupplier, supplier,
             stage, orderRef, invoice, paid, clearPaid, source, _snapshotDay);
         if (command is null || command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)))
         { SetStatus("Нет изменений."); return; }
@@ -240,14 +248,31 @@ public partial class ProcurementPane
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
-        var dialog = new ProcurementOrderDialog(selected, ScopedSupplierNames(basis)) { Owner = Window.GetWindow(this) };
+        var visit = _controlExportVisibilityGeneration;
+        var owner = Window.GetWindow(this);
+        var observed = _scopedBuyHistoryCursor;
+        bool Current() => owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
+            visit == _controlExportVisibilityGeneration && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
+            IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion);
+        if (!Current() || observed is not { IsPartial: false } ||
+            !observed.IsCompletedContinuationOf(basis.Cursor) || _scopedBuyNonce is not { } nonce) return;
+        var physicalSupplier = basis.Suppliers is null;
+        var dialog = physicalSupplier
+            ? new ProcurementOrderDialog(selected, [], (search, after, token) =>
+                SqlSupplierChoice.ReadDirectoryPageOwnedSchema32Async(_connectionString, nonce, observed, search, after, token), Current)
+            : new ProcurementOrderDialog(selected, ScopedSupplierNames(basis));
+        dialog.Owner = owner;
         if (dialog.ShowDialog() != true) return;
-        if (!IsScopedOrderCurrent(basis, selected, originals, attachment, generation, selectionVersion))
+        if (!Current())
         { SetStatus("Выбор или данные изменились. Повторите заказ / оплату."); return; }
         try
         {
-            SubmitScopedOrder(basis, originals, dialog.Supplier, dialog.Stage, dialog.OrderRef,
-                dialog.InvoiceRef, dialog.PaidDate, dialog.ClearPaidDate, dialog.Source);
+            if (physicalSupplier)
+                SubmitScopedOrder(basis, originals, dialog.ChangesOwnedSupplier, dialog.SelectedOwnedSupplier,
+                    dialog.Stage, dialog.OrderRef, dialog.InvoiceRef, dialog.PaidDate, dialog.ClearPaidDate, dialog.Source);
+            else
+                SubmitScopedOrder(basis, originals, dialog.Supplier, dialog.Stage, dialog.OrderRef,
+                    dialog.InvoiceRef, dialog.PaidDate, dialog.ClearPaidDate, dialog.Source);
         }
         catch (Exception ex) { SetStatus("Заказ / оплата не отправлены: " + ex.Message); }
     }

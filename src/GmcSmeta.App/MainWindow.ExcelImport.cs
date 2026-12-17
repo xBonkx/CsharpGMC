@@ -120,7 +120,8 @@ public partial class MainWindow
                 var loaded = basis.Members.Where(m => !string.IsNullOrEmpty(m.File))
                     .Select(m => Path.GetFileName(m.File!.Replace('\\', '/')) + "|" + (m.Sheet ?? ""))
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var ownedPreview = new ExcelImportPreviewWindow(this, result, [preferred], [], preferred.Id,
+                var ownedPreview = new ExcelImportPreviewWindow(this, result, [preferred],
+                    basis.Bases.Select(x => x.Document).ToArray(), preferred.Id,
                     new Dictionary<long, IReadOnlySet<string>> { [preferred.Id] = loaded },
                     basis.Legal.Select(x => x.Company).DistinctBy(x => x.Id).ToArray(),
                     basis.Legal.Select(x => x.Target).ToArray());

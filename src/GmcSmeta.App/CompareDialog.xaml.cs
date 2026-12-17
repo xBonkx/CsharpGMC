@@ -336,12 +336,9 @@ public partial class CompareDialog : Window
                 // Snapshot. A modal window need not observe peer commits
                 // while the workbook is rendering; prove the staged bytes
                 // from that exact basis before authorizing publication.
-                var checkpoint = await SqlFeedSnapshot.RunOwnedSchema32Async(_connectionString, nonce, (conn, tx, ct) =>
-                    SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                        probeCursor: cursor, probeKinds: kinds), token);
-                if (!checkpoint.Unchanged || checkpoint.HistoryLost)
-                    throw new SqlWriteDependencyException("Документы изменились. Обновите сравнение и повторите экспорт.");
-                proved = checkpoint.Cursor;
+                if (pair is not { } selectedPair) return;
+                proved = await SqlServerCompare.ProveOwnedExportAsync(_connectionString, nonce, _objectId,
+                    selectedPair.A, selectedPair.B, res, cursor, kinds, token);
                 if (!CurrentOwnedBasis() || token.IsCancellationRequested ||
                     !_displayReady || !proved.IsCompletedContinuationOf(_scopedCursor?.Invoke())) return;
             }

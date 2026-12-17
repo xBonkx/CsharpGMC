@@ -7,6 +7,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlExcelCreateCommand
 {
     internal sealed record LegalChoice(ExcelImportLegalTarget Target, CompanyInfo Company, string Native);
+    internal sealed record LegalBase(DocRow Document, string Native);
 
     // Reuse the leading indexes installed for the reviewed owned legal
     // fixture. No schema creation/hints on the existing ordinary path.
@@ -15,9 +16,13 @@ internal sealed partial class SqlExcelCreateCommand
             SELECT 1 FROM (VALUES
                 (N'agreements',N'IX_s1_subject_agreement_owner',N'object_id'),
                 (N'contracts',N'IX_s1_subject_member',N'agreement_id'),
-                (N'contracts',N'IX_s1_subject_object_docs',N'object_id')
+                (N'contracts',N'IX_s1_subject_object_docs',N'object_id'),
+                (N'contracts',N'IX_s1_subject_base',N'base_contract_id'),
+                (N'contracts',N'IX_s1_subject_stage',N'stage_of'),
+                (N'acts',N'IX_s1_subject_acts',N'contract_id')
             ) AS needed(tbl,idx,col)
-            WHERE NOT EXISTS (
+            WHERE (@ds=1 OR needed.idx NOT IN (N'IX_s1_subject_base',N'IX_s1_subject_stage',N'IX_s1_subject_acts'))
+              AND NOT EXISTS (
                 SELECT 1 FROM sys.indexes i JOIN sys.index_columns k
                    ON i.object_id=k.object_id AND i.index_id=k.index_id AND k.key_ordinal=1
                 JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
@@ -29,10 +34,11 @@ internal sealed partial class SqlExcelCreateCommand
         ) THEN 1 ELSE 0 END;
         """;
 
-    private static bool ReviewedLegalShape(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    private static bool ReviewedLegalShape(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool ds = false)
     {
         if (!SqlServerAgreements.Enabled(conn, tx, token)) return false;
         using var cmd = new SqlCommand(LegalIndexes, conn, tx);
+        cmd.Parameters.Add("@ds", SqlDbType.Bit).Value = ds;
         using var cancel = SqlReadCancellation.Register(cmd, token);
         return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
     }
@@ -69,13 +75,7 @@ internal sealed partial class SqlExcelCreateCommand
                     throw new SqlWriteDependencyException("Реквизиты превышают проверенный предел импорта Excel.");
                 values[i] = reader.GetValue(i);
             }
-            var native = SqlActSignatureCommand.Digest(values.Select(v => v switch
-            {
-                DBNull => null,
-                string text => NativeText(text),
-                double amount => BitConverter.DoubleToInt64Bits(amount),
-                _ => v
-            }).ToArray());
+            var native = LegalNativeDigest(values);
             long id = SqlInteger.ReadInt64(reader, 0);
             long companyId = SqlInteger.ReadInt64(reader, 3);
             var target = new ExcelImportLegalTarget(id, objectId, reader.GetString(1),
@@ -88,18 +88,108 @@ internal sealed partial class SqlExcelCreateCommand
         return rows.ToArray();
     }
 
+    private static string LegalNativeDigest(IEnumerable<object> values) =>
+        SqlActSignatureCommand.Digest(values.Select(v => v switch
+        {
+            DBNull => null,
+            string text => NativeText(text),
+            double amount => BitConverter.DoubleToInt64Bits(amount),
+            _ => v
+        }).ToArray());
+
+    // Only the first ordinary child is admitted. Prove the same isolated
+    // parent before and after the journal from bounded, leading-key probes.
+    private static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
+        long objectId, long? parent, long? generated, CancellationToken token)
+    {
+        bool locked = parent.HasValue;
+        var hold = locked ? ",HOLDLOCK" : "";
+        var root = locked ? " WITH (HOLDLOCK) " : " WITH (FORCESEEK(IX_s1_subject_object_docs(object_id))) ";
+        using var cmd = new SqlCommand($$"""
+            SELECT TOP(101) c.id,c.object_id,c.agreement_id,c.company_id,c.kind,c.name,c.number,c.[date],
+                c.locked,c.stage_of,c.stage_no,c.stage_rest,c.base_contract_id,c.[order],c.annex_number
+            FROM dbo.contracts c{{root}}
+            WHERE c.object_id=@owner AND c.kind=N'main'
+              AND CONVERT(varbinary(32),c.kind)=0x6D00610069006E00 AND DATALENGTH(c.kind)=8
+              AND c.agreement_id IS NOT NULL AND c.company_id IS NOT NULL
+              AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL
+              {{(locked ? "AND c.id=@parent" : "")}}
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
+                    WHERE base_contract_id=c.id AND (@added IS NULL OR id<>@added))
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_stage(stage_of)){{hold}})
+                    WHERE stage_of=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.acts WITH(FORCESEEK(IX_s1_subject_acts(contract_id)){{hold}})
+                    WHERE contract_id=c.id)
+            ORDER BY c.id;
+            """, conn, tx);
+        cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = objectId;
+        if (parent is long id) cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = id;
+        cmd.Parameters.Add("@added", SqlDbType.BigInt).Value = (object?)generated ?? DBNull.Value;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        var rows = new Dictionary<long, string>();
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (rows.Count == 100) return []; // never expose a partial list
+            var values = new object[reader.FieldCount];
+            for (var i = 0; i < values.Length; i++)
+            {
+                if (reader.GetFieldType(i) == typeof(string) && !reader.IsDBNull(i) &&
+                    reader.GetChars(i, 0, null, 0, 0) > 4000)
+                    throw new SqlWriteDependencyException("Реквизиты основания превышают проверенный предел импорта Excel.");
+                values[i] = reader.GetValue(i);
+            }
+            rows.Add(SqlInteger.ReadInt64(reader, 0), LegalNativeDigest(values));
+        }
+        if (reader.NextResult()) throw new DBConcurrencyException("Неоднозначное основание ДС Excel.");
+        return rows;
+    }
+
+    private static IReadOnlyList<LegalBase> CaptureDsBases(SqlConnection conn, SqlTransaction tx, long objectId,
+        IReadOnlyList<LegalChoice> cards, CancellationToken token)
+    {
+        if (objectId > int.MaxValue || cards.Count == 0 || !ReviewedLegalShape(conn, tx, token, ds: true))
+            return [];
+        var native = ReadDsBases(conn, tx, objectId, null, null, token);
+        if (native.Count == 0) return [];
+        return Workspace.ReadObjectDocumentMetadata(conn, (int)objectId, tx, token)
+            .Where(d => d.LegalIdentity is { ActiveCard: true, AgreementId: long agreement } &&
+                cards.Any(card => card.Target.Id == agreement && card.Company.Id == d.CompanyId) &&
+                native.ContainsKey(d.Id)).Select(d => new LegalBase(d, native[d.Id])).ToArray();
+    }
+
+    private bool DsBaseCurrent(SqlConnection conn, SqlTransaction tx, long? generated) =>
+        dsBase is null || ReadDsBases(conn, tx, original.ObjectId, dsBase.Document.Id, generated, default)
+            .TryGetValue(dsBase.Document.Id, out var native) && native == dsBase.Native;
+
     private static void RequireCreateShape(IReadOnlyList<ExcelImportChoice> choices, LegalChoice? legal)
     {
         if (legal is null && choices.Any(c => c.Kind != "kp" || c.BaseContractId.HasValue ||
                 c.AgreementId.HasValue || c.CompanyId.HasValue))
-            throw new SqlWriteDependencyException("В S-01 выберите обычное КП либо одно приложение к действующему договору.");
+            throw new SqlWriteDependencyException("В S-01 выберите обычное КП, одно приложение или первое ДС к основанию без этапов и актов.");
     }
 
-    private static LegalChoice? SelectLegal(Basis basis, IReadOnlyList<ExcelImportChoice> choices)
+    private static LegalChoice? SelectLegal(Basis basis, IReadOnlyList<ExcelImportChoice> choices, out LegalBase? parent)
     {
-        if (choices.Count != 1 || choices[0] is not
-            { Kind: "main", AgreementId: > 0, BaseContractId: null, CompanyId: > 0, M2Mode: "" } choice)
+        parent = null;
+        if (choices.Count != 1 || choices[0] is not { CompanyId: > 0, M2Mode: "" } choice)
             return null;
+        if (choice is { Kind: "dop", AgreementId: null, BaseContractId: > 0 })
+        {
+            var selected = basis.Bases.SingleOrDefault(x => x.Document.Id == choice.BaseContractId);
+            if (selected?.Document is not { Kind: "main", StageOf: null, StageNo: 0, StageRest: false,
+                    BaseContractId: null, LegalIdentity: { ActiveCard: true, AgreementId: long attached } } d ||
+                d.ObjectId != basis.ObjectId || d.CompanyId != choice.CompanyId)
+                return null;
+            var linked = basis.Legal.SingleOrDefault(x => x.Target.Id == attached &&
+                x.Target.ObjectId == basis.ObjectId && x.Company.Id == choice.CompanyId && !x.Target.Archived);
+            if (linked is null) return null;
+            ExcelImportAgreementPolicy.ValidateBaseCompany(choice, d.CompanyId);
+            parent = selected;
+            return linked;
+        }
+        if (choice is not { Kind: "main", AgreementId: > 0, BaseContractId: null }) return null;
         var legal = basis.Legal.SingleOrDefault(x => x.Target.Id == choice.AgreementId &&
             x.Target.ObjectId == basis.ObjectId && x.Company.Id == choice.CompanyId && !x.Target.Archived);
         if (legal is null) return null;
@@ -147,14 +237,24 @@ internal sealed partial class SqlExcelCreateCommand
             SELECT c.id,c.source_file,c.source_sheet
             FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
             WHERE c.id=@id AND c.object_id=@owner AND o.archived=0
-              AND CONVERT(varbinary(32),c.kind)=0x6D00610069006E00 AND DATALENGTH(c.kind)=8
               AND c.agreement_id=@agreement AND c.company_id=@company
-              AND c.base_contract_id IS NULL AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0;
-            """, conn, tx);
+              AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0
+            """ + (dsBase is null ? """
+              AND CONVERT(varbinary(32),c.kind)=0x6D00610069006E00 AND DATALENGTH(c.kind)=8
+              AND c.base_contract_id IS NULL;
+            """ : """
+              AND CONVERT(varbinary(32),c.kind)=0x64006F007000 AND DATALENGTH(c.kind)=6
+              AND c.base_contract_id=@base
+              AND EXISTS(SELECT 1 FROM dbo.contracts p WHERE p.id=@base
+                  AND p.object_id=c.object_id AND p.agreement_id=c.agreement_id AND p.company_id=c.company_id
+                  AND CONVERT(varbinary(32),p.kind)=0x6D00610069006E00 AND DATALENGTH(p.kind)=8
+                  AND p.stage_of IS NULL AND p.stage_no IS NULL AND p.stage_rest=0 AND p.base_contract_id IS NULL);
+            """), conn, tx);
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = ids.Single();
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = original.ObjectId;
         cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = legal!.Target.Id;
         cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = legal.Company.Id;
+        if (dsBase is not null) cmd.Parameters.Add("@base", SqlDbType.BigInt).Value = dsBase.Document.Id;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!reader.Read()) return [];

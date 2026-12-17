@@ -80,17 +80,34 @@ public static partial class SqlServerCostOperations
         return new BatchResult(changed, 0, rev) { WriteReceipt = receipt };
     }
 
-    internal static string MaterialSupplierUpdateSql(string positions, string exactRow) =>
-        "UPDATE pr SET supplier_id=@supplier,updated_at=SYSDATETIME(),updated_by=@user " +
-        "FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id " +
-        "JOIN dbo.systems sy ON sy.id=p.system_id " +
-        "WHERE sy.contract_id=@cid AND pr.position_id IN (" + positions + ") " +
-        "AND (ISNULL(pr.supplier_id,-1)<>ISNULL(@supplier,-1)) " + exactRow + "; ";
+    internal static string MaterialSupplierUpdateSql(string positions, string exactRow,
+        int exactAssignmentRows = 0)
+    {
+        if (exactAssignmentRows is < 0 or > SqlProcurementFieldCommand.MaxPositions)
+            throw new ArgumentOutOfRangeException(nameof(exactAssignmentRows));
+        var after = exactAssignmentRows == 0 ? "@supplier" : "assignment.supplier_after";
+        var join = exactAssignmentRows == 0 ? "" : "JOIN (VALUES " + string.Join(",",
+            Enumerable.Range(0, exactAssignmentRows).Select(i => $"(@procurement{i},@position{i},@before{i},@after{i})")) +
+            ") assignment(procurement_id,position_id,supplier_before,supplier_after) " +
+            "ON assignment.procurement_id=pr.id AND assignment.position_id=pr.position_id " +
+            "AND (pr.supplier_id=assignment.supplier_before OR " +
+            "(pr.supplier_id IS NULL AND assignment.supplier_before IS NULL)) ";
+        return $"UPDATE pr SET supplier_id={after},updated_at=SYSDATETIME(),updated_by=@user " +
+            "FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id " +
+            "JOIN dbo.systems sy ON sy.id=p.system_id " + join +
+            "WHERE sy.contract_id=@cid AND pr.position_id IN (" + positions + ") " +
+            $"AND (ISNULL(pr.supplier_id,-1)<>ISNULL({after},-1)) " + exactRow + "; ";
+    }
 
     internal static void LogMaterialSupplierAssignment(SqlConnection conn, SqlTransaction tx,
         long contractId, string name, int count) =>
         Log(conn, tx, contractId, "contract", contractId, "update",
             "Поставщик «" + name + "» → " + count + " поз.");
+
+    internal static void LogMaterialSupplierMixedUndo(SqlConnection conn, SqlTransaction tx,
+        long contractId, int count) =>
+        Log(conn, tx, contractId, "contract", contractId, "update",
+            "Восстановлены исходные назначения поставщиков → " + count + " поз.");
 
     // Both protocols insert the same legacy defaults. The owned caller
     // supplies only a fixed parameter name and its exact OUTPUT INTO clause.

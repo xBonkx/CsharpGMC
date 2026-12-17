@@ -6,6 +6,17 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedExportSourceTests
 {
     [Fact]
+    public void SummaryExportChecksExactSourceProjectionWhenNonTrashJournalMoves()
+    {
+        var source = Source("EstimateView.SummaryExcel.cs");
+        Assert.Contains("validatedCursor = await SqlKpExportProjection.VerifyAsync", source);
+        Assert.Contains("SqlServerCostSummary.Summary(conn, contract, out var totals, out _, inner,", source);
+        Assert.Contains("SqlKpExportProjection.SameSummary(data, fresh)", source);
+        Assert.Contains("validatedCursor.IsCompletedContinuationOf(_summaryFeedObserved)", source);
+        Assert.Contains("validatedCursor.IsCompletedContinuationOf(_scopedCursor)", source);
+    }
+
+    [Fact]
     public void ContractExportChecksActualProjectionInTheSameFinalBoundedSnapshot()
     {
         var route = Source("MainWindow.ContractExport.cs");
@@ -235,15 +246,15 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("visit == _summaryFeedVisit && load == _summaryLoadVersion", export);
         Assert.Contains("SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)", export);
         Assert.Contains("_summaryDeferredRows is null && !HasGridEdit(SummaryGrid)", export);
-        Assert.Contains("probeCursor: observed, probeKinds: kinds", export);
-        Assert.Contains("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", export);
+        Assert.Contains("SqlKpExportProjection.VerifyAsync(connection, nonce, observed, kinds,", export);
         Assert.Contains("isCurrent: nonce is null ? null : CurrentExport", export);
         Assert.Contains("requireFresh: nonce is null ? null : RequireFresh", export);
         Assert.Contains("_scopedEstimatePollCancellation?.Cancel();", export);
         Assert.Contains("_summaryExcelCancellation is null && !_summarySearchProjection.IsPending",
             Source("EstimateView.ScopedSummaryFeed.cs"));
         Assert.DoesNotContain("SqlServerDatabase.Revision", export);
-        Assert.DoesNotContain("SqlServerCostSummary.Summary(", export);
+        Assert.Contains("transaction: tx, rehearsalSchema: 32", export);
+        Assert.DoesNotContain("supplierWitnesses:", export);
     }
 
     [Fact]

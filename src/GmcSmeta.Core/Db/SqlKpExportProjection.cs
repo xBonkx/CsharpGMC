@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
@@ -18,6 +19,54 @@ internal static class SqlKpExportProjection
         HasCompleteHistory(cursor, page, minimum) && expectedKinds.SetEquals(enabledKinds) &&
         (SqlWriteNotificationFeed.CanReuseUnchangedProjection(cursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget) || matches())
             ? page.Cursor : throw new SqlWriteDependencyException("Данные сметы изменились. Обновите документ и повторите экспорт.");
+
+    // Keep SQL Snapshot work confined to readback. Compute an exact comparison
+    // of the returned inputs after the read transaction is disposed.
+    internal static async Task<SqlWriteFeedCursor> VerifyAsync<T>(string connection, string nonce,
+        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds,
+        Func<SqlConnection, SqlTransaction, CancellationToken, T> read,
+        Func<T, bool> matches, CancellationToken token) where T : class
+    {
+        if (cursor is not { IsPartial: false } || kinds is null)
+            throw new SqlWriteDependencyException("Нет полного снимка экспорта.");
+        var proof = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var page = SqlWriteNotificationFeed.ReadCompleteWindow(conn, tx, cursor, out var minimum, token: ct);
+            if (!SqlFeedSnapshot.IsSchema32ReadAdmitted(conn, tx, ct))
+                throw new SqlWriteDependencyException("Снимок экспорта больше недоступен. Повторите экспорт.");
+            var enabled = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
+            T? fresh = null;
+            var validated = Confirm(cursor, kinds, page, minimum, enabled, () =>
+            {
+                fresh = read(conn, tx, ct) ?? throw new SqlWriteDependencyException("Не получены данные экспорта.");
+                return true; // exact equality is still required below before returning this cursor
+            });
+            return (Cursor: validated, Fresh: fresh);
+        }, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (proof.Fresh is { } changed && !matches(changed))
+            throw new SqlWriteDependencyException("Данные отчёта изменились. Обновите его и повторите экспорт.");
+        token.ThrowIfCancellationRequested();
+        return proof.Cursor;
+    }
+
+    internal static bool SameComparison(CompareResult expected, CompareResult fresh) =>
+        expected.Rows.Count == fresh.Rows.Count &&
+        expected.Rows.Zip(fresh.Rows).All(pair =>
+            pair.First.Changed.SequenceEqual(pair.Second.Changed, StringComparer.Ordinal) &&
+            pair.First == pair.Second with { Changed = pair.First.Changed }) &&
+        expected == fresh with { Rows = expected.Rows };
+
+    internal static bool SameSummary(CostSummaryData expected, CostSummaryData fresh) =>
+        expected.Systems.SequenceEqual(fresh.Systems) && expected.Rows.SequenceEqual(fresh.Rows) &&
+        expected.Extra.SequenceEqual(fresh.Extra) && expected.Notes.SequenceEqual(fresh.Notes, StringComparer.Ordinal) &&
+        expected.SystemParents.Count == fresh.SystemParents.Count &&
+        expected.SystemParents.All(pair => fresh.SystemParents.TryGetValue(pair.Key, out var parent) && parent == pair.Value) &&
+        expected == fresh with
+        {
+            Systems = expected.Systems, Rows = expected.Rows, Extra = expected.Extra, Notes = expected.Notes,
+            SystemParents = expected.SystemParents
+        };
 
     internal static bool SameEstimate(EstimateDocument expected, EstimateDocument fresh) =>
         expected.Rows.SequenceEqual(fresh.Rows) && expected.PositionsInOrder.SequenceEqual(fresh.PositionsInOrder) &&

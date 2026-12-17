@@ -115,6 +115,49 @@ public sealed class ExcelCreateGeneratedResultTests
     }
 
     [Fact]
+    public void FirstDsBindsExactScopedParentAndRejectsOtherDocumentTypesOrOwnership()
+    {
+        const int ownerId = 15, main = 27;
+        const long agreement = 27, company = 11;
+        var block = new ExcelImportBlock { Sheet = "ДС" };
+        var section = new ExcelImportSection { Name = "Раздел" };
+        section.Positions.Add(new ExcelImportPosition { Name = "Работа" });
+        block.Sections.Add(section);
+        var target = new ExcelImportLegalTarget(agreement, ownerId, "Договор", "01.03.2026", company, false);
+        var legal = new SqlExcelCreateCommand.LegalChoice(target, new(company, "Компания", 22m), "raw-card");
+        var doc = new DocRow(main, ownerId, "main", "Приложение", "Приложение", "Основание", "1",
+            "01.03.2026", true, 0, 0, 0, 0) { CompanyId = company,
+            LegalIdentity = new(agreement, true, target.Number, target.Date, company, "") };
+        var baseline = new SqlExcelCreateCommand.LegalBase(doc, "raw-parent");
+        var basis = new SqlExcelCreateCommand.Basis(ownerId, "Object", "hex", null, null, [],
+            new SqlWriteFeedCursor(Guid.NewGuid(), 1, 1, 2)) { Legal = [legal], Bases = [baseline] };
+        var choice = new ExcelImportChoice(block, "dop", "ДС-1", "02.03.2026", "Допработы")
+            { BaseContractId = main, CompanyId = company };
+        var nonce = Guid.NewGuid().ToString("N"); var op = Guid.NewGuid(); var session = Guid.NewGuid();
+        SqlExcelCreateCommand Submit(SqlExcelCreateCommand.Basis b, params ExcelImportChoice[] input) =>
+            new(nonce, b, "book.xlsx", input, op, session);
+        var command = Submit(basis, choice);
+        Assert.Contains(command.Intent.Expectations,
+            e => e.Target == new SqlWriteTarget(SqlWriteEntity.Contract, main, "excel_create_ds_base"));
+        Assert.Contains(command.Intent.Expectations,
+            e => e.Target == new SqlWriteTarget(SqlWriteEntity.Agreement, agreement, "excel_create_legal"));
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,
+            d => d == new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, main, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive));
+        Assert.NotEqual(command.Intent.RequestFingerprint,
+            Submit(basis with { Bases = [baseline with { Native = "changed-parent" }] }, choice).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Submit(basis with { Bases = [] }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Submit(basis, choice with { BaseContractId = 88 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Submit(basis, choice with { M2Mode = "sys" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Submit(basis, choice, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Submit(basis with { Bases = [baseline with
+            { Document = doc with { StageOf = 32 } }] }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Submit(basis with { Bases = [baseline with
+            { Document = doc with { ObjectId = 32 } }] }, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Submit(basis with { Bases = [baseline with
+            { Document = doc with { LegalIdentity = doc.LegalIdentity! with { AgreementId = 89 } } }] }, choice));
+    }
+
+    [Fact]
     public void LastWpfSetterIsFollowedByStableOwnerAndCursorFenceBeforeFifo()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

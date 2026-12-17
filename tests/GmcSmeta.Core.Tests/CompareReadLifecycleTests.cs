@@ -5,6 +5,21 @@ namespace GmcSmeta.Core.Tests;
 public sealed class CompareReadLifecycleTests
 {
     [Fact]
+    public void CompareExportChecksExactPairProjectionWhenNonTrashJournalMoves()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs"));
+        var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCompare.cs"));
+        Assert.Contains("proved = await SqlServerCompare.ProveOwnedExportAsync", ui);
+        Assert.Contains("selectedPair.A, selectedPair.B, res, cursor, kinds, token", ui);
+        Assert.Contains("ReadOwnedPair(conn, tx, objectId, idA, idB, ct)", core);
+        Assert.Contains("SqlKpExportProjection.SameComparison(rendered,", core);
+    }
+
+    [Fact]
     public void CancelledComparisonDoesNotOpenSql()
     {
         using var cancellation = new CancellationTokenSource();
@@ -73,7 +88,7 @@ public sealed class CompareReadLifecycleTests
         var scoped = sql[sql.IndexOf("CompareOwnedSchema32(string connectionString", StringComparison.Ordinal)..];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSchema32ReadCursor(conn, tx, ct, displayed)", scoped);
-        Assert.Contains("return (A: a, B: b, Cursor: cursor, Kinds: kinds);", scoped);
+        Assert.Contains("return (Pair: pair, Cursor: cursor, Kinds: kinds);", scoped);
         Assert.Contains("SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct)", scoped);
         Assert.Contains("return (result, documents.Cursor, documents.Kinds);", scoped);
         Assert.Contains("WHERE object_id=@object AND id IN (@a,@b)", scoped);
@@ -117,10 +132,10 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("Closing += (_, e) => { if (_publishingExport) e.Cancel = true; };", ui);
         Assert.Contains("if (_closed || _publishingExport) return;", ui);
         Assert.Contains("await Task.Run(prepared.Dispose)", ui);
-        var probe = ui.IndexOf("await SqlFeedSnapshot.RunOwnedSchema32Async(_connectionString, nonce", stage, StringComparison.Ordinal);
-        var proof = ui.IndexOf("if (!checkpoint.Unchanged || checkpoint.HistoryLost)", stage, StringComparison.Ordinal);
+        var probe = ui.IndexOf("await SqlServerCompare.ProveOwnedExportAsync(_connectionString, nonce, _objectId,", stage, StringComparison.Ordinal);
+        var proof = ui.IndexOf("!proved.IsCompletedContinuationOf(_scopedCursor?.Invoke())", probe, StringComparison.Ordinal);
         Assert.True(probe > stage && proof > probe && proof < fence);
-        Assert.Contains("probeCursor: cursor, probeKinds: kinds", ui);
+        Assert.Contains("selectedPair.A, selectedPair.B, res, cursor, kinds, token", ui);
         Assert.Contains("ReferenceEquals(cursor, _displayedCursor)", ui);
         Assert.Contains("ReferenceEquals(kinds, _displayedKinds)", ui);
         Assert.Contains("_displayedKinds = snapshot.Kinds;", ui);

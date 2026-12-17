@@ -30,8 +30,8 @@ public sealed class OwnedMaterialSupplierReassignmentTests
             writer.IndexOf("private static SqlServerSuppliers.Identity? OldSupplier", StringComparison.Ordinal)];
         Assert.Contains("SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!)", route);
         Assert.Contains("ReassignmentSql(rows.Length)", route);
-        Assert.Contains("var from = delete ? prior!.Supplier : old", route);
-        Assert.Contains("to = delete ? old : supplier", route);
+        Assert.Contains("var from = delete ? AssignedToAll(prior!.Supplier) : old", route);
+        Assert.Contains("to = delete ? old : AssignedToAll(supplier)", route);
         Assert.Contains("prior?.Supplier ??", route);
         Assert.DoesNotContain("DELETE dbo", route, StringComparison.OrdinalIgnoreCase);
         var journal = route.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
@@ -58,6 +58,10 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.Single(body.Split("SqlWriteReceiptStore.Record").Skip(1));
         Assert.Contains("intent.Changes.Select(", body);
         Assert.Contains("BindPairs(cmd)", body);
+        Assert.Contains("from.Zip(to).Count(pair => pair.First != pair.Second)", body);
+        Assert.Contains("LogMaterialSupplierMixedUndo(conn, tx, row.ContractId, changed)", body);
+        Assert.Contains("return current.Count == rows.Length", writer);
+        Assert.Contains("pair.First.SameOwnership(pair.Second)", writer);
     }
 
     [Theory]
@@ -68,9 +72,13 @@ public sealed class OwnedMaterialSupplierReassignmentTests
     {
         var sql = SqlMaterialSupplierCreateCommand.ReassignmentSql(count);
         for (var i = 0; i < count; i++)
-            Assert.Contains($"(pr.id=@procurement{i} AND pr.position_id=@position{i})", sql);
+            Assert.Contains($"(@procurement{i},@position{i},@before{i},@after{i})", sql);
+        Assert.Contains("assignment.procurement_id=pr.id AND assignment.position_id=pr.position_id", sql);
+        Assert.Contains("SET supplier_id=assignment.supplier_after,updated_at", sql);
+        Assert.DoesNotContain("SET source", sql);
+        Assert.Contains("ISNULL(pr.supplier_id,-1)<>ISNULL(assignment.supplier_after,-1)", sql);
         Assert.Contains("IF @@ROWCOUNT<>@count", sql);
-        Assert.Contains("pr.supplier_id IS NULL AND @before IS NULL", sql);
+        Assert.Contains("pr.supplier_id IS NULL AND assignment.supplier_before IS NULL", sql);
         Assert.Throws<ArgumentOutOfRangeException>(() => SqlMaterialSupplierCreateCommand.ReassignmentSql(33));
     }
 
@@ -81,7 +89,7 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         var epoch = Guid.NewGuid();
         var session = Guid.NewGuid();
         var request = Guid.NewGuid();
-        SqlProcurementFieldOriginal Root(long position, long procurement)
+        SqlProcurementFieldOriginal Root(long position, long procurement, long? supplier = 7, string? name = "Старый")
         {
             // In-memory projection of the native baseline; no provider or live fixture.
             var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
@@ -100,8 +108,8 @@ public sealed class OwnedMaterialSupplierReassignmentTests
             Set("Unit", SqlWriteValue.From("шт"));
             Set("CatalogId", SqlWriteValue.From(null));
             Set("Form", SqlWriteValue.From("kp"));
-            return new(identity, procurement, SqlProcurementField.Supplier, SqlWriteValue.From(7L), SqlWriteValue.From("buy"),
-                supplierName: "Старый", materialSupplier: true);
+            return new(identity, procurement, SqlProcurementField.Supplier, SqlWriteValue.From(supplier), SqlWriteValue.From("buy"),
+                supplierName: name, materialSupplier: true);
         }
         SqlMaterialSupplierCreateCommand Prepare(params SqlProcurementFieldOriginal[] rows) =>
             SqlMaterialSupplierCreateCommand.ReassignByName(nonce, rows, "Новый", request, session);
@@ -124,5 +132,23 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         var inverse = command.CreateInverse(session, result, Guid.NewGuid());
         Assert.Equal(2, inverse.Intent.Changes.Count);
         Assert.All(inverse.Intent.Changes, c => Assert.Equal("Старый", c.Desired.Value));
+
+        var mixed = Prepare(Root(2, 20, 7, "Старый"), Root(3, 10, null, null), Root(4, 30, 8, "Запасной"));
+        var reverseOrder = Prepare(Root(4, 30, 8, "Запасной"), Root(2, 20, 7, "Старый"), Root(3, 10, null, null));
+        Assert.Equal(mixed.Intent.RequestFingerprint, reverseOrder.Intent.RequestFingerprint);
+        Assert.NotEqual(mixed.Intent.RequestFingerprint,
+            Prepare(Root(2, 20, 7, "Старый"), Root(3, 10, 8, "Запасной"), Root(4, 30, null, null)).Intent.RequestFingerprint);
+        foreach (var id in new long[] { 7, 8 })
+            Assert.Contains(mixed.PrepareScope(mixed.Intent).Requests,
+                r => r.Key == new SqlWriteScopeKey(SqlWriteEntity.Supplier, id, SqlWriteScopeRole.Identity));
+        Assert.Contains(mixed.Intent.Expectations, e => e.Target == new SqlWriteTarget(SqlWriteEntity.Procurement, 10, "supplier_id")
+            && e.Expected.Value is null);
+        Assert.Contains(mixed.Intent.Expectations, e => e.Target == new SqlWriteTarget(SqlWriteEntity.Procurement, 30, "supplier_id")
+            && Equals(e.Expected.Value, 8L));
+        var mixedReceipt = new SqlWriteReceipt(mixed.Intent, mixed.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var mixedInverse = mixed.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, mixedReceipt), Guid.NewGuid());
+        Assert.Equal(new object?[] { "Старый", null, "Запасной" }, mixedInverse.Intent.Changes.Select(c => c.Desired.Value));
+        Assert.Throws<InvalidOperationException>(() => mixed.CreateInverse(session, result, Guid.NewGuid()));
     }
 }

@@ -188,7 +188,17 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scope; }
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireIntent(intent);
 
-    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    internal bool RequiresOwnedJournalProof => FixtureNonce is not null;
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        ApplyCore(conn, tx, intent, recordBeforeTerminalProof: false);
+
+    internal SqlWriteReceipt ApplyAndRecordOwned(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        RequiresOwnedJournalProof ? ApplyCore(conn, tx, intent, recordBeforeTerminalProof: true)
+            : throw new InvalidOperationException("Exact owned section rename required.");
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        bool recordBeforeTerminalProof)
     {
         RequireIntent(intent);
         var current = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId,
@@ -199,7 +209,24 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         var observed = SqlWriteValue.From(current.Name);
         if (!change.Expected.Equals(observed))
             throw new SqlWriteConflictException(new(change.Target, change.Expected, observed, change.Desired, false));
-        if (change.Expected.Equals(change.Desired)) return new(intent, [new(change.Target, observed, observed)]);
+        var changed = !observed.Equals(change.Desired);
+        var before = changed ? WriteSectionName(conn, tx, intent, change, current) : observed;
+        var receipt = new SqlWriteReceipt(intent, [new(change.Target, before, change.Desired)]);
+        if (!changed && !recordBeforeTerminalProof) return receipt;
+        // OUTPUT inserted precedes both audit and journal AFTER triggers. Use
+        // the existing terminal native reader once, after the last write.
+        // An owned no-op has no business DML, but its journal still has triggers.
+        if (recordBeforeTerminalProof) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+        var confirmed = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId,
+            schema32Fixture: FixtureNonce is not null);
+        if (!original.SameScope(confirmed) || !change.Desired.Equals(SqlWriteValue.From(confirmed.Name)))
+            throw new SqlWriteDependencyException("Exact section rename readback failed.");
+        return receipt;
+    }
+
+    private SqlWriteValue WriteSectionName(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        SqlWriteChange change, SqlSectionRenameOriginal current)
+    {
         // Binary CAS avoids collation-dependent equality (case, trailing blanks).
         using var cmd = new SqlCommand("""
             SET NOCOUNT ON;
@@ -235,12 +262,6 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
             before = SqlWriteValue.From(reader.GetString(0));
             if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous section rename receipt.");
         }
-        // OUTPUT inserted precedes AFTER triggers, including the audit's.
-        // Reuse the exact original reader while still in the transaction.
-        var confirmed = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId,
-            schema32Fixture: FixtureNonce is not null);
-        if (!original.SameScope(confirmed) || !change.Desired.Equals(SqlWriteValue.From(confirmed.Name)))
-            throw new SqlWriteDependencyException("Exact section rename readback failed.");
-        return new(intent, [new(change.Target, before, SqlWriteValue.From(confirmed.Name))]);
+        return before;
     }
 }

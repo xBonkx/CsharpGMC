@@ -527,6 +527,48 @@ internal static partial class SqlSchema32StructuralChecks
         try { _=Section(signedContract,signedRow); throw new Exception("Signed section rename admitted."); }
         catch(SqlWriteDependencyException) { }
         Pass("s1_schema32_section_rename_exact_history_peer_conflict_signed_guard");
+
+        var healthyRenameNoop = Rename(RenameOriginal(), "peer name");
+        Check(Applied(healthyRenameNoop.Intent, healthyRenameNoop).Receipt!.Changes.All(c => c.Before.Equals(c.After)),
+            "Owned section rename no-op changed the native name.");
+        foreach (var nextName in new[] { "candidate section name", "peer name" })
+        {
+            var faultBasis = RenameOriginal();
+            var journalFault = Rename(faultBasis, nextName);
+            var renamePlan = SqlWriteExecutor.Prepare(journalFault.Intent, journalFault);
+            using (var faultConn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce))
+            using (var faultTx = faultConn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(faultConn, faultTx, nonce);
+                var prior = SqlWritePreparation.Read(faultConn, faultTx, renamePlan.ExecutionScope, renamePlan.Intent,
+                    admitMissing: true, schema32FixtureNonce: nonce);
+                Check(prior.State == SqlWriteJournalState.NotRecorded, "Section fault requires a fresh intent.");
+                using var fault = new SqlCommand($"""
+                    CREATE TRIGGER dbo.s1_fixture_section_rename_after_journal ON dbo.gmc_write_operations AFTER INSERT AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        UPDATE dbo.systems SET name=N'journal peer drift'
+                        WHERE id={faultBasis.SystemId.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                        IF @@ROWCOUNT<>1 THROW 51007,'Missing exact section fault row',1;
+                    END;
+                    """, faultConn, faultTx);
+                fault.ExecuteNonQuery();
+                var refused = false;
+                try { _ = journalFault.ApplyAndRecordOwned(faultConn, faultTx, journalFault.Intent); }
+                catch (SqlWriteDependencyException ex) when (ex.Message == "Exact section rename readback failed.")
+                {
+                    refused = SqlWriteReceiptStore.Lookup(faultConn, faultTx, journalFault.Intent).State ==
+                        SqlWriteJournalState.Recorded;
+                }
+                finally { faultTx.Rollback(); }
+                Check(refused, "Owned section rename accepted native drift after the provisional journal INSERT.");
+            }
+            var rolledBack = RenameOriginal();
+            Check(faultBasis.SameScope(rolledBack) && rolledBack.Name == faultBasis.Name &&
+                SqlWriteExecutor.ReconcileOwnedSchema32(cs, nonce, journalFault.Intent).State == SqlWriteExecutionState.ConfirmedFenced,
+                "Faulted rename or provisional receipt survived rollback.");
+        }
+        Pass("s1_schema32_section_rename_changed_and_noop_reject_post_journal_name_drift");
         // Stage rename uses the existing stage DML, not a document snapshot.
         var stages=Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {

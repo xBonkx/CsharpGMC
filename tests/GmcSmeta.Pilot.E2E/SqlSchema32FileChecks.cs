@@ -307,6 +307,73 @@ internal static class SqlSchema32FileChecks
         var promoted=Attach(fixture.FirstContract);
         Check(promote.MatchesReadback(promoted,promotionAck),"Promotion readback not exact.");
         Check(promoted.Entries.Single(x=>x.IsPrimary).Id==b.Id,"Primary PDF not promoted.");
+        var peerBeforeDelete=Attach(fixture.SecondContract);
+        foreach (var destination in new[] { fixture.FirstContract, fixture.SecondContract })
+        {
+            var fault=SqlAttachmentMetadataCommand.CreateDelete(cs,nonce,promoted,[b.Id],Guid.NewGuid(),session);
+            using (var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+            using (var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+            {
+                try
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                    var prepared=SqlWriteExecutor.Prepare(fault.Intent,fault);
+                    var prior=SqlWritePreparation.Read(conn,tx,prepared.ExecutionScope,fault.Intent,
+                        admitMissing:true,schema32FixtureNonce:nonce);
+                    Check(prior.State==SqlWriteJournalState.NotRecorded,"Delete fault requires a fresh intent.");
+                    fault.Validate(conn,tx,fault.Intent);
+                    var provisional=fault.Apply(conn,tx,fault.Intent);
+                    // Fault only after the actual metadata delete, in a rollback-only owned fixture.
+                    // Temporarily disarm the attachment guard so it does not mask terminal detection.
+                    using var disarm=new SqlCommand("""
+                        DECLARE @id int=OBJECT_ID(N'dbo.attachments',N'U');
+                        IF @id IS NULL THROW 51007,'Missing attachment fault target',1;
+                        DECLARE @ddl nvarchar(max)=N'DISABLE TRIGGER dbo.'+
+                          QUOTENAME(N'gmc_v2_guard_'+CONVERT(nvarchar(16),@id))+N' ON dbo.attachments';
+                        EXEC sys.sp_executesql @ddl;
+                        """,conn,tx);
+                    disarm.ExecuteNonQuery();
+                    using var trigger=new SqlCommand(FormattableString.Invariant($"""
+                        CREATE TRIGGER dbo.pilot_r5604_attachment_delete_fault ON dbo.gmc_write_operations AFTER INSERT AS
+                        BEGIN
+                            SET NOCOUNT ON;
+                            IF NOT EXISTS(SELECT 1 FROM inserted WHERE operation_id='{fault.Intent.OperationId:D}') RETURN;
+                            SET IDENTITY_INSERT dbo.attachments ON;
+                            BEGIN TRY
+                                INSERT dbo.attachments(id,contract_id,name) VALUES({b.Id},{destination},N'Delete fault');
+                            END TRY
+                            BEGIN CATCH
+                                SET IDENTITY_INSERT dbo.attachments OFF;
+                                THROW;
+                            END CATCH;
+                            SET IDENTITY_INSERT dbo.attachments OFF;
+                        END;
+                        """),conn,tx);
+                    trigger.ExecuteNonQuery();
+                    SqlWriteReceiptStore.Record(conn,tx,fault.Intent,provisional);
+                    Check(SqlWriteReceiptStore.Lookup(conn,tx,fault.Intent).State==SqlWriteJournalState.Recorded,
+                        "Delete fault did not reach the post-journal boundary.");
+                    var rejected=false;
+                    try { fault.RequireActiveOwnerAfterWrite(conn,tx); }
+                    catch (InvalidDataException ex) when (destination==fixture.FirstContract &&
+                        ex.Message=="SQL не подтвердил точные изменения вложений.") { rejected=true; }
+                    catch (SqlWriteDependencyException ex) when (destination==fixture.SecondContract &&
+                        ex.Message=="Вложение перемещено в другой документ.") { rejected=true; }
+                    Check(rejected,"A reintroduced or relocated deleted ID passed terminal proof.");
+                }
+                finally
+                {
+                    tx.Rollback();
+                    SqlWriteProtocolAdmission.Clear(conn);
+                }
+            }
+            Check(Attach(fixture.FirstContract).Entries.SequenceEqual(promoted.Entries) &&
+                Attach(fixture.SecondContract).Entries.SequenceEqual(peerBeforeDelete.Entries),
+                "Attachment delete fault rollback changed either list.");
+            Check(SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,fault.Intent).State==
+                SqlWriteExecutionState.ConfirmedFenced,"Faulted attachment delete left a durable receipt.");
+        }
+        Pass("s1_schema32_attachment_delete_rejects_recreated_or_relocated_id_after_journal");
         var delete=SqlAttachmentMetadataCommand.CreateDelete(cs,nonce,promoted,[b.Id],Guid.NewGuid(),session);
         var deletionAck=Applied(delete.Intent,delete);
         SqlServerAttachments.ScopedSnapshot DeletionReadback(SqlWriteExecutionResult result) =>
