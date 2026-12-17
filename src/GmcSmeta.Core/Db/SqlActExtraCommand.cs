@@ -77,6 +77,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private readonly FormulaDeletionPlan? formulaDeletion;
     private readonly SqlWriteScopePlan scope;
     private Original? confirmedReadback;
+    private sealed record ConfirmedClone(long Id,byte[]? Identity);
+    private ConfirmedClone? confirmedClone;
     private readonly SqlActExtraCommand? cloneSource;
     private readonly long cloneId;
     private readonly byte[]? cloneReceiptIdentity;
@@ -975,7 +977,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
 
     internal long CreatedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
     {
-        if(clone) return ReadExactCloneId(conn,tx,token);
+        if(clone) return ReadConfirmedCloneId(conn,tx,token,acknowledged:null);
         var h=original.Header;
         using var cmd=new SqlCommand("""
             SELECT TOP(2) p.id FROM dbo.change_log l JOIN dbo.positions p ON p.id=l.entity_id
@@ -997,7 +999,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     }
 
     private long ReadExactCloneId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default,
-        byte[]? emitted=null)
+        byte[]? emitted=null,long? expectedId=null)
     {
         var h=original.Header;
         var sourceLine=original.Lines.Single(l=>l.PositionId==positionId);
@@ -1042,17 +1044,35 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         var payload=SqlWriteGeneratedIds.DecodePayloadRow(r,size);
         if(r.NextResult() || original.Positions.Any(p=>p.Id==id))
             throw new InvalidDataException("ID копии совпал с исходной позицией.");
-        RequireCloneJournalIdentity(Intent,FixtureNonce,id,protectedIdentity,payload,emitted);
+        RequireCloneJournalIdentity(Intent,FixtureNonce,id,protectedIdentity,payload,emitted,expectedId);
         return id;
     }
 
     internal static void RequireCloneJournalIdentity(SqlWriteIntent intent,string nonce,long id,bool protectedIdentity,
-        byte[]? persisted,byte[]? emitted)
+        byte[]? persisted,byte[]? emitted,long? expectedId=null)
     {
-        if(id<=0 || (!protectedIdentity && (persisted is not null || emitted is not null)) ||
+        if(id<=0 || (expectedId is long exactId && id!=exactId) ||
+            (!protectedIdentity && (persisted is not null || emitted is not null)) ||
             protectedIdentity && (persisted is null || emitted is not null && !emitted.AsSpan().SequenceEqual(persisted) ||
                 SqlWriteGeneratedIds.Decode(persisted,intent,nonce,1)[0]!=id))
             throw new InvalidDataException("ID копии не совпадает с защищённым журналом операции.");
+    }
+
+    internal static byte[]? BindConfirmedCloneIdentity(byte[]? pinned,byte[]? acknowledged)
+    {
+        if(pinned is not null && acknowledged is not null && !pinned.AsSpan().SequenceEqual(acknowledged))
+            throw new InvalidDataException("Квитанция копии не совпадает с подтверждённым оригиналом.");
+        return pinned??acknowledged;
+    }
+
+    private long ReadConfirmedCloneId(SqlConnection conn,SqlTransaction tx,CancellationToken token,byte[]? acknowledged)
+    {
+        // The v1 receipt codec intentionally omits the separate generated-ID
+        // slot. Retain the checked forward witness on the same command after
+        // journal reconciliation; a missing slot must not downgrade its proof.
+        var proof=confirmedClone;
+        var identity=BindConfirmedCloneIdentity(proof?.Identity,acknowledged);
+        return ReadExactCloneId(conn,tx,token,identity,proof?.Id);
     }
 
     internal Task<long> ReadConfirmedCreatedIdAsync(string cs,Guid owner,SqlWriteExecutionResult result)
@@ -1063,7 +1083,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         {
             if(SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение протокола.");
-            return clone ? ReadExactCloneId(conn,tx,ct,receipt.GeneratedIdentity) : CreatedId(conn,tx,ct);
+            return clone ? ReadConfirmedCloneId(conn,tx,ct,receipt.GeneratedIdentity) : CreatedId(conn,tx,ct);
         },default);
     }
 
@@ -1271,6 +1291,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
                 "smr_amount"=>SqlWriteValue.From(after.Smr),
                 _=>throw new InvalidDataException("Unexpected extra receipt target.")
             }))) { GeneratedIdentity=cloneIdentity };
+        if(clone) confirmedClone=new(id,cloneIdentity?.ToArray());
         confirmedReadback=after;
         return receipt;
     }
@@ -1292,7 +1313,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             if(operation==Intent.OperationId) throw new ArgumentException("Нужен новый ID операции.");
             if(clone)
                 return new(FixtureNonce,after,Action.UndoClone,positionId,"","",0m,0m,operation,owner,
-                    reverseClone:this,reverseCloneIdentity:confirmed.GeneratedIdentity);
+                    reverseClone:this,reverseCloneIdentity:
+                        BindConfirmedCloneIdentity(confirmedClone?.Identity,confirmed.GeneratedIdentity));
             var forward=cloneSource!;
             var redo=new SqlActExtraCommand(FixtureNonce,after,Action.Edit,positionId,forward.name,forward.unit,
                 0m,forward.requestedPrice,operation,owner,preservePrice:forward.preservePrice);

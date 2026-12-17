@@ -75,8 +75,8 @@ public partial class ProcurementPane
         menu.Items.Add(item);
     }
 
-    // The existing scalar group adapter owns the exact stage/source or due-date
-    // CAS, journal, readback and local inverse. Do not split a selection or
+    // The existing scalar group adapter owns the exact stage/source, due-date
+    // or supplier/source CAS, journal, readback and local inverse. Do not split a selection or
     // fall through to SetProc when even one displayed original is unavailable.
     private bool TryGetScopedBulkField(ProcurementPreviewRow[] selected, SqlProcurementField field,
         out SqlProcurementFieldOriginal[] originals)
@@ -87,19 +87,20 @@ public partial class ProcurementPane
             selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
             !CurrentBuyingSelection(selected)) return false;
         var reviewed = basis.ReviewedRows;
-        // A prepared sparse screen can support this homogeneous scalar
-        // change, but cannot open the combined order/payment or shop routes.
+        // Reviewed rows can use one homogeneous command, not combined
+        // order/payment or shop routes.
         if (reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails() ||
-            field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate))) return false;
+            field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate or SqlProcurementField.Supplier))) return false;
         var found = new SqlProcurementFieldOriginal[selected.Length];
         for (var i = 0; i < selected.Length; i++)
         {
             if (!basis.Originals.TryGetValue((selected[i].PositionId, field), out var original) ||
                 original.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
-                reviewed is not null && (original.PositionId != selected[i].PositionId ||
-                    original.ContractId != basis.ContractId || original.Field != field ||
-                    selected[i].SnapshotRow?.ProcurementId != original.ProcurementId ||
-                    !reviewed.Includes(original.PositionId, original.ProcurementId))) return false;
+                (reviewed is not null || field == SqlProcurementField.Supplier) &&
+                    (original.PositionId != selected[i].PositionId || original.ContractId != basis.ContractId ||
+                     original.Field != field || selected[i].SnapshotRow is not { Work: false } ||
+                     selected[i].SnapshotRow?.ProcurementId != original.ProcurementId) ||
+                reviewed is not null && !reviewed.Includes(original.PositionId, original.ProcurementId)) return false;
             found[i] = original;
         }
         originals = found;
@@ -135,8 +136,7 @@ public partial class ProcurementPane
         {
             MenuAction(menu, "Поставщик для выделенных…", (_, _) =>
             {
-                if (IsCurrentContext() && TryGetScopedSupplierSelection(selection, out var current) &&
-                    suppliers.SequenceEqual(current))
+                if (IsCurrent(SqlProcurementField.Supplier, suppliers))
                     AssignScopedBuySupplier(selection);
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, "Building", enabled: hasSupplier);

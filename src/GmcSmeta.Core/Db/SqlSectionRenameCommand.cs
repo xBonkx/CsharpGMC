@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -16,6 +17,12 @@ public sealed class SqlSectionRenameOriginal
     public int Order { get; }
     public string Name { get; }
     internal long? StageSource { get; }
+    internal sealed record NativeCollateral(long? SmrBits, string? Heading, string? SourceNumber);
+    internal NativeCollateral? Collateral { get; private init; }
+
+    internal static NativeCollateral ReadCollateral(DbDataReader reader) =>
+        new(reader.IsDBNull(4) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(4)),
+            reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6));
 
     private SqlSectionRenameOriginal(SqlSectionIdentity identity, long systemId, long? parentId, int order, string name,long? stageSource=null)
     { Identity = identity; SystemId = systemId; ParentId = parentId; Order = order; Name = name; StageSource=stageSource; }
@@ -37,7 +44,8 @@ public sealed class SqlSectionRenameOriginal
     }
 
     internal static SqlSectionRenameOriginal Read(SqlConnection conn, SqlTransaction tx, long contractId,
-        long systemId, CancellationToken token = default, bool schema32Fixture = false)
+        long systemId, CancellationToken token = default, bool schema32Fixture = false,
+        bool readCollateral = false, SqlServerWorkspace.WorkspaceAuditEvidence? audit = null)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn, tx, contractId, token);
         if (systemId <= 0) throw new ArgumentOutOfRangeException(nameof(systemId));
@@ -45,8 +53,13 @@ public sealed class SqlSectionRenameOriginal
         // identity and one structural row; do not capture position/Undo tables.
         var identitySql = schema32Fixture ? SqlSectionOrderOriginal.OwnedIdentitySql
             : SqlTotalsArticleOriginal.OriginalSql;
-        using var cmd = new SqlCommand(identitySql + "\n" + """
-            SELECT sy.parent_id,sy.[order],sy.name,sy.stage_sys_src FROM dbo.systems sy
+        var collateralColumns = readCollateral ? ",sy.smr_amount,sy.heading,sy.source_num" : "";
+        var auditSql = audit is null ? "" : """
+            SELECT id,[user],entity,entity_id,action,details,contract_id,object_id
+            FROM dbo.change_log WHERE id=@auditId AND ts=@auditTime;
+            """;
+        using var cmd = new SqlCommand(identitySql + "\n" + $$"""
+            SELECT sy.parent_id,sy.[order],sy.name,sy.stage_sys_src{{collateralColumns}} FROM dbo.systems sy
             WHERE sy.id=@system AND sy.contract_id=@id AND (@owned=1 OR sy.stage_sys_src IS NULL)
               AND (sy.parent_id IS NULL OR EXISTS(
                   SELECT 1 FROM dbo.systems root WHERE root.id=sy.parent_id
@@ -60,7 +73,12 @@ public sealed class SqlSectionRenameOriginal
                         WHERE p.system_id=sy.id)
                   AND NOT EXISTS(SELECT 1 FROM dbo.positions p JOIN dbo.positions linked ON linked.stage_src=p.id
                         WHERE p.system_id=sy.id)));
-            """, conn, tx);
+            """ + auditSql, conn, tx);
+        if (audit is not null)
+        {
+            cmd.Parameters.Add("@auditId", SqlDbType.BigInt).Value = audit.AuditId;
+            cmd.Parameters.Add("@auditTime", SqlDbType.DateTime2).Value = audit.Timestamp;
+        }
         cmd.Parameters.Add("@owned", SqlDbType.Bit).Value = schema32Fixture;
         cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
@@ -76,10 +94,19 @@ public sealed class SqlSectionRenameOriginal
         var order = SqlInteger.ReadInt32(reader, 1);
         var name = reader.GetString(2);
         var stageSource=reader.IsDBNull(3)?(long?)null:SqlInteger.ReadInt64(reader,3);
-        if (name.Length > 255 || reader.Read() || reader.NextResult())
+        var collateral = readCollateral ? ReadCollateral(reader) : null;
+        if (name.Length > 255 || reader.Read())
+            throw new SqlWriteDependencyException("Exact reversible section name unavailable.");
+        if (audit is not null)
+        {
+            if (!reader.NextResult())
+                throw new DBConcurrencyException("No section rename audit proof.");
+            SqlServerWorkspace.RequireExactWorkspaceAudit(reader, audit);
+        }
+        else if (reader.NextResult())
             throw new SqlWriteDependencyException("Exact reversible section name unavailable.");
         token.ThrowIfCancellationRequested();
-        return new(identity, systemId, parent, order, name,stageSource);
+        return new(identity, systemId, parent, order, name,stageSource) { Collateral = collateral };
     }
 
     public static SqlSectionRenameOriginal Capture(SqlConnection conn, SqlTransaction tx, long contractId,
@@ -191,7 +218,8 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
     internal bool RequiresOwnedJournalProof => FixtureNonce is not null;
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
-        ApplyCore(conn, tx, intent, recordBeforeTerminalProof: false);
+        RequiresOwnedJournalProof ? throw new InvalidOperationException("Owned section rename requires terminal proof after the journal.")
+            : ApplyCore(conn, tx, intent, recordBeforeTerminalProof: false);
 
     internal SqlWriteReceipt ApplyAndRecordOwned(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
         RequiresOwnedJournalProof ? ApplyCore(conn, tx, intent, recordBeforeTerminalProof: true)
@@ -201,8 +229,10 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         bool recordBeforeTerminalProof)
     {
         RequireIntent(intent);
+        // Observe collateral after taking the existing system-structure fence.
+        // Do not compare it to dialog-time values or include it in Undo.
         var current = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId,
-            schema32Fixture: FixtureNonce is not null);
+            schema32Fixture: FixtureNonce is not null, readCollateral: recordBeforeTerminalProof);
         if (!original.SameScope(current))
             throw new SqlWriteDependencyException("Section structure or document changed.");
         var change = intent.Changes.Single();
@@ -210,7 +240,7 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         if (!change.Expected.Equals(observed))
             throw new SqlWriteConflictException(new(change.Target, change.Expected, observed, change.Desired, false));
         var changed = !observed.Equals(change.Desired);
-        var before = changed ? WriteSectionName(conn, tx, intent, change, current) : observed;
+        var (before, audit) = changed ? WriteSectionName(conn, tx, intent, change, current) : (observed, null);
         var receipt = new SqlWriteReceipt(intent, [new(change.Target, before, change.Desired)]);
         if (!changed && !recordBeforeTerminalProof) return receipt;
         // OUTPUT inserted precedes both audit and journal AFTER triggers. Use
@@ -218,19 +248,26 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         // An owned no-op has no business DML, but its journal still has triggers.
         if (recordBeforeTerminalProof) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         var confirmed = SqlSectionRenameOriginal.Read(conn, tx, original.ContractId, original.SystemId,
-            schema32Fixture: FixtureNonce is not null);
-        if (!original.SameScope(confirmed) || !change.Desired.Equals(SqlWriteValue.From(confirmed.Name)))
+            schema32Fixture: FixtureNonce is not null, readCollateral: recordBeforeTerminalProof, audit: audit);
+        if (!original.SameScope(confirmed) || !change.Desired.Equals(SqlWriteValue.From(confirmed.Name)) ||
+            current.Collateral != confirmed.Collateral)
             throw new SqlWriteDependencyException("Exact section rename readback failed.");
         return receipt;
     }
 
-    private SqlWriteValue WriteSectionName(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
-        SqlWriteChange change, SqlSectionRenameOriginal current)
+    private (SqlWriteValue Before, SqlServerWorkspace.WorkspaceAuditEvidence? Audit) WriteSectionName(
+        SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, SqlWriteChange change, SqlSectionRenameOriginal current)
     {
         // Binary CAS avoids collation-dependent equality (case, trailing blanks).
-        using var cmd = new SqlCommand("""
+        var captureAudit = RequiresOwnedJournalProof;
+        var auditDeclaration = captureAudit ? "DECLARE @audit TABLE(id bigint NOT NULL, ts datetime2 NOT NULL);" : "";
+        var auditOutput = captureAudit ? "OUTPUT INSERTED.id,INSERTED.ts INTO @audit" : "";
+        var result = captureAudit ? "SELECT before_name,after_name,id,ts FROM @actual CROSS JOIN @audit;"
+            : "SELECT before_name,after_name FROM @actual;";
+        using var cmd = new SqlCommand($$"""
             SET NOCOUNT ON;
             DECLARE @actual TABLE(before_name nvarchar(255),after_name nvarchar(255));
+            {{auditDeclaration}}
             UPDATE dbo.systems SET name=@next
                 OUTPUT deleted.name,inserted.name INTO @actual
                 WHERE id=@system AND contract_id=@contract
@@ -240,9 +277,9 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
                   AND (stage_sys_src=@source OR (stage_sys_src IS NULL AND @source IS NULL));
             IF @@ROWCOUNT<>1 THROW 51007,'Section rename original changed',1;
             INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id)
-                VALUES(@time,@user,N'system',@system,N'rename',@details,@contract,@object);
+                {{auditOutput}} VALUES(@time,@user,N'system',@system,N'rename',@details,@contract,@object);
             IF @@ROWCOUNT<>1 THROW 51007,'Section rename audit incomplete',1;
-            SELECT before_name,after_name FROM @actual;
+            {{result}}
             """, conn, tx);
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = original.SystemId;
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.ContractId;
@@ -253,15 +290,26 @@ public sealed class SqlSectionRenameCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)original.ParentId ?? DBNull.Value;
         cmd.Parameters.Add("@source", SqlDbType.BigInt).Value = (object?)original.StageSource ?? DBNull.Value;
         cmd.Parameters.Add("@time", SqlDbType.DateTime2).Value = DateTime.Now;
-        cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"«{current.Name}» → «{change.Desired.Value}»; op={intent.OperationId:N}";
-        SqlWriteValue before;
-        using (var reader = cmd.ExecuteReader())
+        var user = Environment.UserName;
+        if (captureAudit) user = user[..Math.Min(user.Length, 64)];
+        var details = $"«{current.Name}» → «{change.Desired.Value}»; op={intent.OperationId:N}";
+        cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = user;
+        cmd.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = details;
+        using var reader = cmd.ExecuteReader();
+        if (reader.FieldCount != (captureAudit ? 4 : 2) || !reader.Read())
+            throw new InvalidDataException("Missing section rename receipt.");
+        var before = SqlWriteValue.From(reader.GetString(0));
+        if (!change.Expected.Equals(before) || !change.Desired.Equals(SqlWriteValue.From(reader.GetString(1))))
+            throw new InvalidDataException("Unexpected section rename receipt values.");
+        SqlServerWorkspace.WorkspaceAuditEvidence? audit = null;
+        if (captureAudit)
         {
-            if (!reader.Read()) throw new InvalidDataException("Missing section rename receipt.");
-            before = SqlWriteValue.From(reader.GetString(0));
-            if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous section rename receipt.");
+            var id = reader.GetInt64(2);
+            if (id <= 0) throw new InvalidDataException("Missing section rename audit ID.");
+            audit = new(id, reader.GetDateTime(3), user, "system", original.SystemId,
+                "rename", details, original.ContractId, original.Identity.ObjectId);
         }
-        return before;
+        if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Ambiguous section rename receipt.");
+        return (before, audit);
     }
 }

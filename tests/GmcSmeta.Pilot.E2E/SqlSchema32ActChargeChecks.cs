@@ -4397,6 +4397,10 @@ internal static class SqlSchema32ActChargeChecks
         var staleClone=SqlActExtraCommand.Edit(nonce,cloneBasis,sharedId,"Stale clone","шт",14m,Guid.NewGuid(),peer);
         var sharedCloneAck=ExtraApplied(sharedClone);
         var privateId=Await(sharedClone.ReadConfirmedCreatedIdAsync(cs,session,sharedCloneAck));
+        var sharedCloneRecovered=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,sharedClone.Intent);
+        Check(sharedCloneRecovered is {State:SqlWriteExecutionState.ConfirmedApplied,Receipt:{GeneratedIdentity:null}} &&
+            Await(sharedClone.ReadConfirmedCreatedIdAsync(cs,session,sharedCloneRecovered))==privateId,
+            "Shared clone journal recovery resolved a different ID than direct ACK.");
         Check(MatchesActReceipt(sharedClone,sharedClone.Intent,sharedCloneAck,linked[1],extraActId,createdPosition:privateId) &&
             !MatchesActReceipt(sharedClone,sharedClone.Intent,sharedCloneAck,linked[1],extraActId,createdPosition:sharedId),
             "Extra clone receipt lost its exact created identity.");
@@ -4431,7 +4435,7 @@ internal static class SqlSchema32ActChargeChecks
         Check(ProtectedEditBasis(sharedId).Digest==privateAfter.Digest,"Clone fixture did not restore the postimage.");
         // A rejected operation is fenced; construct a new own inverse from
         // the unchanged confirmed original, not from a new external snapshot.
-        undoClone=sharedClone.CreateInverse(session,sharedCloneAck,Guid.NewGuid());
+        undoClone=sharedClone.CreateInverse(session,sharedCloneRecovered,Guid.NewGuid());
         var undoCloneAck=ExtraApplied(undoClone);
         Check(ProtectedEditBasis(sharedId).Digest==cloneBasis.Digest &&
             MatchesActReceipt(undoClone,undoClone.Intent,undoCloneAck,linked[1],extraActId) &&

@@ -431,11 +431,11 @@ public sealed class ProcurementReadLifecycleTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         string Read(string name) => File.ReadAllText(Path.Combine(app, name));
         Assert.Contains("new ProcurementPane(_sqlConnectionString, _contractId, _estimate.Title, _scopedReadNonce, _scopedCursor,", Read("EstimateView.xaml.cs"));
-        Assert.Contains("new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor)", Read("MainWindow.SqlServer.cs"));
+        Assert.Contains("new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor, reportObjectId: doc.ObjectId", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("OpenOwnedTreeWorkspace(doc, \"procurement\")", Read("MainWindow.SqlServer.cs"));
         Assert.Contains("RunDocumentCommand(() => OpenProcurement(doc))", Read("MainWindow.xaml.cs"));
         Assert.Contains("DocumentFileRouteCurrent(route)", Read("MainWindow.SqlServer.cs"));
-        Assert.Contains("new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed, legacyAdmission)", Read("ProcurementWindow.xaml.cs"));
+        Assert.Contains("new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed, legacyAdmission,", Read("ProcurementWindow.xaml.cs"));
         Assert.Contains("_contractProcurementPane?.HasCacheActivity == true", Read("EstimateView.xaml.cs"));
         var pane = Read("ProcurementPane.xaml.cs");
         var loader = Read("ProcurementPane.Loading.cs");
@@ -480,7 +480,7 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("HasPublishedBuySnapshot", Read("ProcurementPane.Filtering.cs"));
         var exports = Read("ProcurementPane.Exports.cs");
         Assert.Contains("ScopedBuyReportReady", exports);
-        Assert.Contains("ProcurementControlExport.ReadOwned(_connectionString, nonce, _contractId, observed!)", exports);
+        Assert.Contains("ProcurementControlExport.ReadOwned(_connectionString, nonce, _contractId, launchFloor!)", exports);
         Assert.Contains("ProcurementRequestPlanner.ReadOwnedReportOnWorker", exports);
         Assert.Contains("observed.IsCompletedContinuationOf(basis.Cursor)", exports);
         Assert.Contains("ReferenceEquals(observed, _scopedBuyHistoryCursor)", exports);
@@ -489,9 +489,8 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("private void InvalidateBuyReportVisit() => ++_controlExportVisibilityGeneration;", exports);
         Assert.Contains("var previewAccepted = preview.ShowDialog() == true;", exports);
         Assert.Contains("var fileAccepted = file.ShowDialog(Window.GetWindow(this)) == true;", exports);
-        Assert.Contains("if (nonce is not null && selectedIds.Count != 0)", exports);
-        Assert.Contains("SelectShopRows(basis!.Snapshot.Rows, selectedIds)", exports);
-        Assert.Contains("displayedSelection.Count == 0 || !displayedSelection.SetEquals(positions.Select(row => row.PositionId))", exports);
+        Assert.Contains("RequireShownReportRows(report, _buyReportObjectId, basis!.Snapshot.Rows, selectedIds)", exports);
+        Assert.Contains("SelectShopRows(report.Rows, selectedIds)", exports);
         Assert.Contains("var selectionVersion = _scopedBuySelectionVersion;", exports);
         Assert.Contains("selectionVersion == _scopedBuySelectionVersion && selectedIds.SetEquals(SelectedBuyingIds())", exports);
         Assert.Contains("!HasUnsubmittedBuyDetails()", exports);

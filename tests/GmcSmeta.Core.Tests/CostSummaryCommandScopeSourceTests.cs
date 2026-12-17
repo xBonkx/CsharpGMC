@@ -86,17 +86,19 @@ public sealed class CostSummaryCommandScopeSourceTests
     {
         var feed = Source("EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))", feed);
-        Assert.Contains("group.All(row => !row.Fact && !row.Kids && suppliers.ContainsKey(row.Id))", feed);
-        Assert.Contains("ReadSummarySupplierWork(conn, tx, keys, token", feed);
+        Assert.Contains("group.All(row => !row.Kids && suppliers.TryGetValue(row.Id, out var witness)", feed);
+        Assert.Contains("witness.NativeInvoiceFact.HasValue == row.Fact", feed);
+        Assert.Contains("ReadSummarySupplierWork(conn, tx,", feed);
         var ui = Source("EstimateView.CostSummary.cs");
         Assert.Contains("FromOwnedSummarySupplierWorkCost(rows, row.SupplierGroupKey!, supplierMembers)", ui);
         Assert.Contains("row.MemberIds.All(full.ContainsKey)", ui);
         var proof = Source("Db/SqlCostGroupOriginal.cs", "GmcSmeta.Core");
         Assert.Contains("summary_supplier_work_cost_v1:", proof);
+        Assert.Contains("summary_supplier_work_sell_fact_v2:", proof);
         Assert.Contains("reader.IsDBNull(6) || SqlInteger.ReadInt64(reader, 6) != member.ProcurementId", proof);
         Assert.Contains("reader.IsDBNull(7) || SqlInteger.ReadInt64(reader, 7) != member.SupplierId", proof);
         Assert.Contains("string.Equals(Text(8), member.Source, StringComparison.Ordinal)", proof);
-        Assert.Contains("!reader.IsDBNull(9)", proof);
+        Assert.Contains("member.MatchesInvoiceFact(reader.IsDBNull(9) ? null : reader.GetDouble(9))", proof);
         var writer = Source("Db/SqlPurchasePriceKeyCommand.cs", "GmcSmeta.Core");
         Assert.Contains("displayGroup?.SummarySupplierScopes()", writer);
         Assert.Contains("IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWork", writer);

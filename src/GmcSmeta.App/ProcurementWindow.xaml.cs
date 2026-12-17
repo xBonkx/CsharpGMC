@@ -10,10 +10,11 @@ public partial class ProcurementWindow : Window
         : this(connectionString, contractId, title, null) { }
 
     internal ProcurementWindow(string connectionString, int contractId, string title, string? scopedNonce, SqlWriteFeedCursor? displayed = null,
-        Func<bool>? legacyAdmission = null)
+        Func<bool>? legacyAdmission = null, int reportObjectId = 0, Func<SqlWriteFeedCursor?>? scopedReportOwner = null)
     {
         InitializeComponent();
-        var pane = new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed, legacyAdmission);
+        var pane = new ProcurementPane(connectionString, contractId, title, scopedNonce, displayed, legacyAdmission,
+            reportObjectId, scopedReportOwner);
         InlinePaneHost.Content = pane;
         // Both the standalone host and its owner chain must retain the
         // live editor until its input and any write/readback are settled.

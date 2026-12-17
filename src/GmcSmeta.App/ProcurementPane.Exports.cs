@@ -13,6 +13,11 @@ public partial class ProcurementPane
 {
     private bool _controlExportBusy;
     private int _controlExportVisibilityGeneration;
+    private readonly int _buyReportObjectId;
+    private readonly Func<SqlWriteFeedCursor?>? _scopedBuyReportOwner;
+
+    private SqlWriteFeedCursor? ScopedBuyReportFloor(SqlWriteFeedCursor? observed) =>
+        ProcurementRequestPlanner.CompleteReportFloor(observed, _scopedBuyReportOwner?.Invoke());
 
     // A hidden pane can become visible again without unloading or changing
     // its data generation. Do not revive a report from the previous visit.
@@ -41,25 +46,39 @@ public partial class ProcurementPane
             SetStatus("Сначала завершите ввод и обновите закупки.");
             return;
         }
-        _controlExportBusy = true;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var basis = _scopedBuySnapshot;
         var observed = _scopedBuyHistoryCursor;
         var visit = _controlExportVisibilityGeneration;
+        var window = Window.GetWindow(this);
+        var launchFloor = nonce is null ? null : ScopedBuyReportFloor(observed);
+        if (nonce is not null && launchFloor is null)
+        {
+            SetStatus("Нет актуального снимка закупок. Обновите таблицу.");
+            return;
+        }
+        _controlExportBusy = true;
         bool IsCurrent() => IsLoaded && IsVisible && visit == _controlExportVisibilityGeneration &&
             attachment == _attachmentGeneration &&
             (nonce is null ? LegacyBuyAdmissionCurrent : ScopedBuyReportReady && generation == _reloadGeneration &&
                 ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
                 // Keep the published view, not just its values: A → B → A invalidates A's pending export.
-                ReferenceEquals(filter, _publishedBuyFilter) && filter == CurrentBuyFilter());
+                ReferenceEquals(filter, _publishedBuyFilter) && filter == CurrentBuyFilter() &&
+                ReferenceEquals(window, Window.GetWindow(this)) && ScopedBuyReportFloor(observed) is not null);
         SetStatus("Подготовка выгрузки контроля…");
         try
         {
-            var snapshot = await Task.Run(() => nonce is null
-                ? ProcurementControlExport.Read(_connectionString, _contractId)
-                : ProcurementControlExport.ReadOwned(_connectionString, nonce, _contractId, observed!));
-            if (!IsCurrent()) return;
+            if (nonce is not null && !IsCurrent()) return;
+            var snapshot = await Task.Run(() =>
+            {
+                if (nonce is null) return ProcurementControlExport.Read(_connectionString, _contractId);
+                var report = ProcurementControlExport.ReadOwned(_connectionString, nonce, _contractId, launchFloor!);
+                ProcurementRequestPlanner.RequireShownReportRows(report.OwnedReport!, _buyReportObjectId, basis!.Snapshot.Rows, null);
+                return report;
+            });
+            if (!IsCurrent() || nonce is not null && snapshot.OwnedReport?.ReadCursor
+                ?.IsCompletedContinuationOf(ScopedBuyReportFloor(observed)) != true) return;
             var dialog = new SaveFileDialog
             {
                 Title = "Выгрузка контроля оборудования",
@@ -67,6 +86,7 @@ public partial class ProcurementPane
                 FileName = $"Контроль оборудования — {snapshot.Document.ObjectName} — {DateTime.Today:dd.MM.yyyy}.xlsx",
                 AddExtension = true, OverwritePrompt = true
             };
+            if (nonce is not null && !IsCurrent()) return;
             if (dialog.ShowDialog(Window.GetWindow(this)) != true || !IsCurrent()) return;
             var path = dialog.FileName;
             var pdf = dialog.FilterIndex == 2;
@@ -80,7 +100,7 @@ public partial class ProcurementPane
                     workbook.SaveAs(stream);
                 }
             }, nonce is null ? null : IsCurrent, _connectionString, nonce,
-                snapshot.ReadCursor, snapshot.ReadKinds)) return;
+                snapshot.OwnedReport, null, () => ScopedBuyReportFloor(observed))) return;
             if (IsCurrent())
             {
                 SetStatus("Контроль оборудования сохранён: " + path);
@@ -100,6 +120,8 @@ public partial class ProcurementPane
         var nonce = _scopedBuyNonce;
         using var operation = nonce is null ? TryBeginOperation(readOnly: true) : null;
         if (nonce is null ? operation is null : !ScopedBuyReportReady) return;
+        var filter = _publishedBuyFilter;
+        if (nonce is not null && (filter is null || filter != CurrentBuyFilter())) return;
         var selectedIds = SelectedBuyingIds().ToHashSet();
         var selectionVersion = _scopedBuySelectionVersion;
         if (nonce is not null && GridSelectionScope.HasSelection(BuyGrid) && selectedIds.Count == 0) return;
@@ -108,16 +130,26 @@ public partial class ProcurementPane
         var basis = _scopedBuySnapshot;
         var observed = _scopedBuyHistoryCursor;
         var visit = _controlExportVisibilityGeneration;
+        var window = Window.GetWindow(this);
+        var launchFloor = nonce is null ? null : ScopedBuyReportFloor(observed);
+        if (nonce is not null && launchFloor is null)
+        {
+            SetStatus("Нет актуального снимка закупок. Обновите таблицу.");
+            return;
+        }
         bool IsCurrent() => IsLoaded && IsVisible && visit == _controlExportVisibilityGeneration &&
             (nonce is null ? operation!.IsCurrent() :
                 ScopedBuyReportReady && attachment == _attachmentGeneration && generation == _reloadGeneration &&
                 ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
-                selectionVersion == _scopedBuySelectionVersion && selectedIds.SetEquals(SelectedBuyingIds()));
+                selectionVersion == _scopedBuySelectionVersion && selectedIds.SetEquals(SelectedBuyingIds()) &&
+                ReferenceEquals(filter, _publishedBuyFilter) && filter == CurrentBuyFilter() &&
+                ReferenceEquals(window, Window.GetWindow(this)) && ScopedBuyReportFloor(observed) is not null);
 
         _controlExportBusy = true;
         SetStatus("Подготовка заявки в цех…");
         try
         {
+            if (nonce is not null && !IsCurrent()) return;
             var snapshot = await Task.Run(() =>
             {
                 var report = nonce is null
@@ -125,30 +157,24 @@ public partial class ProcurementPane
                         ProcurementRequestPlanner.ReportKind.Shop, operation!.Revision,
                         documentBaseline: operation.WriteBaseline)
                     : ProcurementRequestPlanner.ReadOwnedReportOnWorker(_connectionString, nonce, _contractId,
-                        ProcurementRequestPlanner.ReportKind.Shop, observed!);
+                        ProcurementRequestPlanner.ReportKind.Shop, launchFloor!);
+                if (nonce is not null)
+                    ProcurementRequestPlanner.RequireShownReportRows(report, _buyReportObjectId, basis!.Snapshot.Rows, selectedIds);
                 var positions = ProcurementRequestPlanner.SelectShopRows(report.Rows, selectedIds);
-                if (nonce is not null && selectedIds.Count != 0)
-                {
-                    // Ignore rows already ineligible on screen, but do not let
-                    // a changed selection become a smaller or expanded request.
-                    var displayedSelection = ProcurementRequestPlanner.SelectShopRows(basis!.Snapshot.Rows, selectedIds)
-                        .Where(row => selectedIds.Contains(row.PositionId)).Select(row => row.PositionId).ToHashSet();
-                    if (displayedSelection.Count == 0 || !displayedSelection.SetEquals(positions.Select(row => row.PositionId)))
-                        throw new InvalidOperationException("Состав выбранных позиций изменился. Обновите закупки.");
-                }
                 var selectedOnly = positions.Any(p => selectedIds.Contains(p.PositionId));
-                return (info: report.Document, positions, selectedOnly,
-                    cursor: report.ReadCursor, kinds: report.ReadKinds);
+                return (report, positions, selectedOnly);
             });
-            if (!IsCurrent()) return;
+            if (!IsCurrent() || nonce is not null && snapshot.report.ReadCursor
+                ?.IsCompletedContinuationOf(ScopedBuyReportFloor(observed)) != true) return;
             if (snapshot.positions.Count == 0)
             {
                 SetStatus("Нет позиций для цеха: назначьте статус «Заявка в цех».");
                 return;
             }
-            var preview = new ProcurementShopOrderPreview(snapshot.info,
+            var preview = new ProcurementShopOrderPreview(snapshot.report.Document,
                 ProcurementRequestPlanner.ShopPrintRows(snapshot.positions), snapshot.selectedOnly)
             { Owner = Window.GetWindow(this) };
+            if (nonce is not null && !IsCurrent()) return;
             var previewAccepted = preview.ShowDialog() == true;
             if (!IsCurrent()) return;
             if (!previewAccepted) { SetStatus("Печать заявки отменена."); return; }
@@ -157,10 +183,11 @@ public partial class ProcurementPane
                 Title = "Заявка в цех",
                 Filter = "PDF (*.pdf)|*.pdf",
                 DefaultExt = ".pdf",
-                FileName = $"Заявка в цех — {snapshot.info.ObjectName} — {DateTime.Today:dd.MM.yyyy}.pdf",
+                FileName = $"Заявка в цех — {snapshot.report.Document.ObjectName} — {DateTime.Today:dd.MM.yyyy}.pdf",
                 AddExtension = true,
                 OverwritePrompt = true
             };
+            if (nonce is not null && !IsCurrent()) return;
             var fileAccepted = file.ShowDialog(Window.GetWindow(this)) == true;
             if (!IsCurrent()) return;
             if (!fileAccepted) { SetStatus("Печать заявки отменена."); return; }
@@ -169,9 +196,9 @@ public partial class ProcurementPane
             var due = preview.Due;
             var destination = file.FileName;
             if (!await PublishBuyReportAsync(destination, stream =>
-                stream.Write(ProcurementPdfExport.CreateShopOrder(snapshot.info, lines, number, due)),
+                stream.Write(ProcurementPdfExport.CreateShopOrder(snapshot.report.Document, lines, number, due)),
                 nonce is null ? null : IsCurrent, _connectionString, nonce,
-                snapshot.cursor, snapshot.kinds)) return;
+                snapshot.report, selectedIds, () => ScopedBuyReportFloor(observed))) return;
             if (IsCurrent())
             {
                 SetStatus($"Заявка в цех сохранена: {file.FileName}");
@@ -187,7 +214,8 @@ public partial class ProcurementPane
 
     private static async Task<bool> PublishBuyReportAsync(string destination, Action<Stream> render,
         Func<bool>? isCurrent, string connectionString, string? nonce,
-        SqlWriteFeedCursor? cursor, IReadOnlySet<string>? kinds)
+        ProcurementRequestPlanner.ReportSnapshot? report, IReadOnlySet<long>? selected,
+        Func<SqlWriteFeedCursor?> currentFloor)
     {
         if (nonce is null)
         {
@@ -201,8 +229,8 @@ public partial class ProcurementPane
         // owner guard reads WPF state only on the captured Dispatcher.
         using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));
         if (!isCurrent()) return false;
-        await ProcurementRequestPlanner.RequireOwnedReportCurrentAsync(connectionString, nonce, cursor, kinds);
-        if (!isCurrent()) return false;
+        var finalCursor = await ProcurementRequestPlanner.VerifyOwnedReportAsync(connectionString, nonce, report, selected);
+        if (!isCurrent() || !finalCursor.IsCompletedContinuationOf(currentFloor())) return false;
         // The small final rename and guard share a Dispatcher turn: do not
         // queue a second worker that can publish after a new visit begins.
         prepared.Publish();

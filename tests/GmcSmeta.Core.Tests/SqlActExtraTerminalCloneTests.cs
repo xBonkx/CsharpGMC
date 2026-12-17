@@ -35,7 +35,11 @@ public sealed class SqlActExtraTerminalCloneTests
         var recovery=command[command.IndexOf("internal Task<long> ReadConfirmedCreatedIdAsync",StringComparison.Ordinal)..
             command.IndexOf("private void RequireIntent",StringComparison.Ordinal)];
         Assert.Contains("SqlWriteReceipt.RequireConfirmed",recovery);
-        Assert.Contains("ReadExactCloneId(conn,tx,ct,receipt.GeneratedIdentity)",recovery);
+        Assert.Contains("ReadConfirmedCloneId(conn,tx,ct,receipt.GeneratedIdentity)",recovery);
+        Assert.Contains("if(clone) return ReadConfirmedCloneId(conn,tx,token,acknowledged:null);",command);
+        Assert.Contains("BindConfirmedCloneIdentity(proof?.Identity,acknowledged)",command);
+        Assert.Contains("ReadExactCloneId(conn,tx,token,identity,proof?.Id)",command);
+        Assert.Contains("if(clone) confirmedClone=new(id,cloneIdentity?.ToArray());",apply);
         Assert.DoesNotContain("Apply",recovery);
     }
 
@@ -59,6 +63,8 @@ public sealed class SqlActExtraTerminalCloneTests
         Assert.Contains("after.Digest!=cloneSource!.original.Digest",apply);
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(owner,Intent,result)",apply);
         Assert.Contains("reverseClone:this",apply);
+        Assert.Contains("BindConfirmedCloneIdentity(confirmedClone?.Identity,confirmed.GeneratedIdentity)",apply);
+        Assert.Contains("cloneSource.ReadExactCloneId(conn,tx,emitted:cloneReceiptIdentity)!=cloneId",apply);
         Assert.Contains("if(!redo.clone)",apply);
         var sql=Read("GmcSmeta.Core/Db/SqlServerActs.Extras.cs");
         var reverse=sql[sql.IndexOf("internal static void UndoExtraCloneCore",StringComparison.Ordinal)..
@@ -90,5 +96,45 @@ public sealed class SqlActExtraTerminalCloneTests
         Assert.Throws<InvalidDataException>(()=>SqlActExtraCommand.RequireCloneJournalIdentity(intent,Guid.NewGuid().ToString("N"),21,true,exact,null));
         Assert.Throws<InvalidDataException>(()=>SqlActExtraCommand.RequireCloneJournalIdentity(intent,nonce,21,false,null,exact));
         SqlActExtraCommand.RequireCloneJournalIdentity(intent,nonce,21,false,null,null);
+    }
+
+    [Fact]
+    public void OwnCloneRecoveryDoesNotWeakenProtectedEvidenceWhenReceiptCodecOmitsAuxiliaryBytes()
+    {
+        var change=new SqlWriteChange(new(SqlWriteEntity.ActLine,9,"extra_clone"),SqlWriteValue.From(null),SqlWriteValue.From("copy"));
+        var intent=new SqlWriteIntent(Guid.NewGuid(),Guid.NewGuid(),SqlActExtraCommand.FixtureKind,[change],
+            protocolEpoch:Guid.NewGuid());
+        var nonce=Guid.NewGuid().ToString("N");
+        var pinned=SqlWriteGeneratedIds.Encode(intent,nonce,[21]);
+        var receipt=new SqlWriteReceipt(intent,[new(change.Target,change.Expected,change.Desired)])
+            {GeneratedIdentity=pinned.ToArray()};
+        var recovered=SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(receipt),intent);
+        Assert.Null(recovered.GeneratedIdentity);
+        Assert.Equal(receipt.Changes,recovered.Changes);
+        Assert.Equal(receipt.RequestFingerprint,recovered.RequestFingerprint);
+        var direct=SqlActExtraCommand.BindConfirmedCloneIdentity(pinned,receipt.GeneratedIdentity);
+        var journal=SqlActExtraCommand.BindConfirmedCloneIdentity(pinned,recovered.GeneratedIdentity);
+        Assert.Equal(direct,journal);
+        SqlActExtraCommand.RequireCloneJournalIdentity(intent,nonce,21,true,pinned,journal,expectedId:21);
+        Assert.Throws<InvalidDataException>(()=>SqlActExtraCommand.RequireCloneJournalIdentity(
+            intent,nonce,21,false,null,journal,expectedId:21));
+        Assert.Throws<InvalidDataException>(()=>SqlActExtraCommand.RequireCloneJournalIdentity(
+            intent,nonce,21,true,null,journal,expectedId:21));
+        Assert.Throws<InvalidDataException>(()=>SqlActExtraCommand.BindConfirmedCloneIdentity(
+            pinned,SqlWriteGeneratedIds.Encode(intent,nonce,[22])));
+    }
+
+    [Fact]
+    public void ConfirmedSlotlessCloneCanOnlyResolveTheSamePhysicalId()
+    {
+        var intent=new SqlWriteIntent(Guid.NewGuid(),Guid.NewGuid(),SqlActExtraCommand.FixtureKind,
+            [new(new(SqlWriteEntity.ActLine,9,"extra_clone"),SqlWriteValue.From(null),SqlWriteValue.From("copy"))],
+            protocolEpoch:Guid.NewGuid());
+        var nonce=Guid.NewGuid().ToString("N");
+        var identity=SqlActExtraCommand.BindConfirmedCloneIdentity(null,null);
+        Assert.Null(identity);
+        SqlActExtraCommand.RequireCloneJournalIdentity(intent,nonce,21,false,null,identity,expectedId:21);
+        Assert.Throws<InvalidDataException>(()=>SqlActExtraCommand.RequireCloneJournalIdentity(
+            intent,nonce,22,false,null,identity,expectedId:21));
     }
 }

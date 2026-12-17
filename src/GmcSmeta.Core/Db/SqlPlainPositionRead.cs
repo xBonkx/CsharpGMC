@@ -516,6 +516,13 @@ internal static class SqlPlainPositionRead
         NoProcurement, "AND EXISTS(SELECT 1 FROM dbo.procurement sg WHERE sg.position_id=p.id AND sg.cost_price IS NULL AND sg.supplier_id IS NOT NULL)",
         StringComparison.Ordinal);
 
+    private static readonly string SummarySupplierWorkSellWithFactEligibility = PlainPositionEligibility.Replace(
+        NoProcurement, "AND EXISTS(SELECT 1 FROM dbo.procurement sg WHERE sg.position_id=p.id AND sg.supplier_id IS NOT NULL)",
+        StringComparison.Ordinal);
+
+    internal static readonly string SummarySupplierWorkSellWithFactReceiptEligibility =
+        SummarySupplierWorkSellWithFactEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
+
     internal static readonly string SummarySupplierWorkCostReceiptEligibility =
         SummarySupplierWorkCostEligibility + " " + ActiveKpArchive + " " + NoAgreementMapping;
 
@@ -524,8 +531,10 @@ internal static class SqlPlainPositionRead
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadSummarySupplierWork(
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
         CancellationToken token, SqlFeedProjectionBudget budget, SqlPositionNumericField? field = null,
-        bool allowIneligible = false, bool includeMarkupCost = false)
+        bool allowIneligible = false, bool includeMarkupCost = false, bool allowProcurementFact = false)
     {
+        if (allowProcurementFact && field == SqlPositionNumericField.WorkCost)
+            throw new ArgumentException("Existing invoice fact is allowed only for a supplier work-sell write or its read operands.");
         if (includeMarkupCost && field != SqlPositionNumericField.WorkSell)
             throw new ArgumentException("Exact markup cost requires a supplier work-sell original.");
         if (field is not (null or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell))
@@ -537,7 +546,8 @@ internal static class SqlPlainPositionRead
         SqlWriteClientAdmission.RequireScopedPilot(conn);
         var primary = field ?? SqlPositionNumericField.WorkCost;
         var sql = WithSchema32Eligibility(CandidateSql)
-            .Replace(PlainPositionEligibility, SummarySupplierWorkCostEligibility, StringComparison.Ordinal)
+            .Replace(PlainPositionEligibility, allowProcurementFact ? SummarySupplierWorkSellWithFactEligibility :
+                SummarySupplierWorkCostEligibility, StringComparison.Ordinal)
             .Replace("{{value}}", "p." + SqlPositionNumericPolicy.Column(primary), StringComparison.Ordinal)
             .Replace("{{extra}}", field is null ? ",p.work_sell" : includeMarkupCost ? ",p.work_cost" : "", StringComparison.Ordinal)
             .Replace("{{lockPredicate}}", "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0", StringComparison.Ordinal);

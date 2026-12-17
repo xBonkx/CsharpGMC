@@ -63,6 +63,73 @@ public sealed class ProcurementReviewedBulkScalarTests
                 Assert.Single(undo.Intent.Changes,c=>c.Target.Id==original.ProcurementId&&c.Target.Field==column).Desired);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReviewedSupplierSelectionKeepsOneExactAssignmentAndInverse(bool clear)
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var first = Original(epoch, 1, SqlProcurementField.DueDate).Identity;
+        var last = Original(epoch, 2501, SqlProcurementField.DueDate).Identity;
+        SqlProcurementFieldOriginal[] originals = [
+            new(first, 10001, SqlProcurementField.Supplier, SqlWriteValue.From(null), SqlWriteValue.From("buy")),
+            new(last, 12501, SqlProcurementField.Supplier, SqlWriteValue.From(41L), SqlWriteValue.From("shop"), "Цех старый  ")
+        ];
+        SqlServerProcurement.BuyRow ScreenRow(long id) =>
+            new(id,"Раздел","Материал","шт",1,1,"","","","",null,"","","",
+                null,null,"","",false,0,0,false,false,[]) { ProcurementId=10000+id };
+        var screen = Enumerable.Range(1, 2501).Select(i => ScreenRow(i)).ToArray();
+        Assert.Null(SqlServerProcurement.BuyEditScope.For(screen));
+        var reviewed = SqlServerProcurement.BuyEditScope.For([screen[0], screen[^1]])!;
+        Assert.All(originals, o => Assert.True(reviewed.Includes(o.PositionId, o.ProcurementId)));
+        Assert.False(reviewed.Includes(2, 10002));
+        Assert.False(reviewed.Includes(2501, 12502));
+        var choice = clear ? null : new SqlSupplierChoice(42, "Поставщик  ", epoch);
+        var command = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce, originals, Guid.NewGuid(),
+            session, choice, Guid.NewGuid());
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.NotNull(prepared.Intent.AtomicGroupId);
+        Assert.Equal(4, prepared.Intent.Changes.Count);
+        foreach (var original in originals)
+        {
+            var id = original.ProcurementId;
+            var supplier = Assert.Single(prepared.Intent.Changes, c => c.Target.Id == id && c.Target.Field == "supplier_id");
+            var source = Assert.Single(prepared.Intent.Changes, c => c.Target.Id == id && c.Target.Field == "source");
+            Assert.Equal(original.Value, supplier.Expected);
+            Assert.Equal(SqlWriteValue.From(choice?.Id), supplier.Desired);
+            Assert.Equal(original.Companion, source.Expected);
+            Assert.Equal(clear ? original.Companion : SqlWriteValue.From("buy"), source.Desired);
+        }
+        SqlWriteExecutionResult Confirm(SqlProcurementFieldCommand wrote) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(wrote.Intent, wrote.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.All(undo.AdvanceConfirmed(session, Confirm(undo)), row =>
+            Assert.True(row.SameEvidence(originals.Single(o => o.PositionId == row.PositionId))));
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
+    [Fact]
+    public void ReviewedSupplierButtonAndContextMenuReuseTheGuardedWholeSelection()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App","ProcurementPane.Navigation.cs"))) root = root.Parent;
+        var app = Path.Combine(root!.FullName,"src","GmcSmeta.App");
+        var nav = File.ReadAllText(Path.Combine(app,"ProcurementPane.Navigation.cs"));
+        var scoped = File.ReadAllText(Path.Combine(app,"ProcurementPane.ScopedCells.cs"));
+        Assert.Contains("TryGetScopedBulkField(selected, SqlProcurementField.Supplier, out originals)", scoped);
+        Assert.DoesNotContain("basis.ReviewedRows is not null && selected.Length != 1", scoped);
+        Assert.Contains("IsCurrent(SqlProcurementField.Supplier, suppliers)", nav);
+        Assert.Contains("reviewed is not null && !reviewed.Includes(original.PositionId, original.ProcurementId)", nav);
+        Assert.Contains("selected[i].SnapshotRow?.ProcurementId != original.ProcurementId", nav);
+        Assert.Contains("owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this))", nav);
+        Assert.Contains("originals.SequenceEqual(current)", scoped);
+        Assert.Contains("SubmitScopedBuyCommand(command, basis, reviewedEdit: true)", scoped);
+        Assert.Contains("SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce, originals", scoped);
+    }
+
     [Fact]
     public void ReviewedTransportDoesNotGrantExtraDomains()
     {
@@ -80,7 +147,9 @@ public sealed class ProcurementReviewedBulkScalarTests
         while (root != null && !File.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App","ProcurementPane.Navigation.cs"))) root = root.Parent;
         var app = Path.Combine(root!.FullName,"src","GmcSmeta.App");
         var nav = File.ReadAllText(Path.Combine(app,"ProcurementPane.Navigation.cs"));
-        Assert.Contains("field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate)",nav);
+        Assert.Contains("if (reviewed is not null && (!basis.WriteScope || HasUnsubmittedBuyDetails() ||\n" +
+            "            field is not (SqlProcurementField.Stage or SqlProcurementField.DueDate or SqlProcurementField.Supplier)))",
+            nav.ReplaceLineEndings("\n"));
         Assert.Contains("reviewed.Includes(original.PositionId, original.ProcurementId)",nav);
         Assert.Contains("selected[i].SnapshotRow?.ProcurementId != original.ProcurementId",nav);
         Assert.Contains("visit == _controlExportVisibilityGeneration",nav);

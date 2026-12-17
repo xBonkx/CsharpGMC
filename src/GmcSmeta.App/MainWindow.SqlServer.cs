@@ -520,7 +520,9 @@ public partial class MainWindow
                     !Equals(DocumentMetadata(actualFull), DocumentMetadata(full)))))
                 throw new SqlWriteDependencyException("Документ или принадлежность этапа изменились. Обновите список.");
             if (workspace == "procurement")
-                new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor) { Owner = this }.ShowDialog();
+                new ProcurementWindow(connection, doc.Id, doc.Title, nonce, snapshot.Cursor, reportObjectId: doc.ObjectId,
+                    scopedReportOwner: () => nonce == ScopedShellNonce && connection == _sqlConnectionString && !_startupClosed
+                        ? ScopedShellCursor : null) { Owner = this }.ShowDialog();
             else if (workspace == "shipments")
                 new ShipmentsWindow(connection, doc.ObjectId, doc.Title,
                     () => false, nonce, () => nonce == ScopedShellNonce &&

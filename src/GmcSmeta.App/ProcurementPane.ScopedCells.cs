@@ -282,22 +282,8 @@ public partial class ProcurementPane
         basis.Suppliers?.Select(s => s.Name) ?? Enumerable.Empty<string>();
 
     private bool TryGetScopedSupplierSelection(ProcurementPreviewRow[] selected,
-        out SqlProcurementFieldOriginal[] originals)
-    {
-        originals = [];
-        if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid) ||
-            _scopedBuySnapshot is not { } basis || basis.ReviewedRows is not null && selected.Length != 1 ||
-            selected.Length is < 1 or > SqlProcurementFieldCommand.MaxOwnedPositions ||
-            !CurrentBuyingSelection(selected)) return false;
-        var found = new List<SqlProcurementFieldOriginal>(selected.Length);
-        foreach (var row in selected)
-        {
-            if (!basis.Originals.TryGetValue((row.PositionId, SqlProcurementField.Supplier), out var original)) return false;
-            found.Add(original);
-        }
-        originals = found.ToArray();
-        return true;
-    }
+        out SqlProcurementFieldOriginal[] originals) =>
+        TryGetScopedBulkField(selected, SqlProcurementField.Supplier, out originals);
 
     private async void PrepareScopedBuyRows_Click(object sender, RoutedEventArgs e)
     {

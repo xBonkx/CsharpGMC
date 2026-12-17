@@ -42,23 +42,50 @@ public partial class EstimateView
         // standalone supplier groups, and only from this owned display Snapshot.
         if (!locked && suppliers is { Count: > 0 } && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind))
         {
-            var keys = summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))
+            var groups = summary.Rows.Where(row => !string.IsNullOrEmpty(row.Supplier))
                 .GroupBy(row => row.Supplier, StringComparer.Ordinal)
                 .Where(group => group.Count() <= SqlPurchasePriceWriteCommand.MaxPositions &&
-                    group.All(row => !row.Fact && !row.Kids && suppliers.ContainsKey(row.Id)))
+                    group.All(row => !row.Kids && suppliers.TryGetValue(row.Id, out var witness) &&
+                        !witness.IsProcurementAbsent && witness.SupplierId is > 0 &&
+                        witness.NativeInvoiceFact.HasValue == row.Fact))
+                .ToArray();
+            const int limit = SqlNoteWriteBaseline.MaxRefreshPositions;
+            var keys = groups.Where(group => group.All(row => !row.Fact))
                 .SelectMany(group => group.Select(row => (ContractId: (long)contract, PositionId: row.Id)))
-                .Take(SqlNoteWriteBaseline.MaxRefreshPositions + 1).ToArray();
-            if (keys.Length > 0 && keys.Length <= SqlNoteWriteBaseline.MaxRefreshPositions)
+                .Take(limit + 1).ToArray();
+            if (keys.Length <= limit)
             {
-                var native = SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx, keys, token,
-                    new SqlFeedProjectionBudget(), allowIneligible: true);
-                if (native.Any(row => row.ProtocolEpoch != cursor.ProtocolEpoch))
-                    throw new SqlWriteDependencyException("Summary supplier numeric epoch changed.");
-                numbers ??= new(new Dictionary<long, SqlNoteWriteBaseline>(),
-                    new Dictionary<(long, string), SqlScopedNumericCell>(), new Dictionary<(long, string), SqlNoteWriteBaseline>());
-                numbers = numbers with { Numbers = numbers.Numbers.Concat(native.Select(row =>
-                    KeyValuePair.Create((row.PositionId, SqlPositionNumericPolicy.Column(row.Field)), SqlScopedNumericCell.From(row))))
-                    .ToDictionary(pair => pair.Key, pair => pair.Value) };
+                // Optional fact-bearing groups cannot consume the old supplier
+                // capture budget. Either their full set fits or omit that route.
+                var remaining = SqlNoteWriteBaseline.MaxRefreshPositions - keys.Length;
+                var factKeys = groups.Where(group => group.Any(row => row.Fact))
+                    .SelectMany(group => group.Select(row => (ContractId: (long)contract, PositionId: row.Id)))
+                    .Take(remaining + 1).ToArray();
+                if (factKeys.Length > remaining) factKeys = [];
+                if (keys.Length != 0 || factKeys.Length != 0)
+                {
+                    IReadOnlyList<SqlPurchasePriceOriginal> native;
+                    try
+                    {
+                        native = SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
+                            factKeys.Length == 0 ? keys : keys.Concat(factKeys).ToArray(), token,
+                            new SqlFeedProjectionBudget(), allowIneligible: true, allowProcurementFact: factKeys.Length != 0);
+                    }
+                    catch (SqlWriteDependencyException) when (factKeys.Length != 0)
+                    {
+                        // This remains the same Snapshot and the original
+                        // no-fact read. Never publish partial optional evidence.
+                        native = keys.Length == 0 ? [] : SqlPlainPositionRead.ReadSummarySupplierWork(
+                            conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);
+                    }
+                    if (native.Any(row => row.ProtocolEpoch != cursor.ProtocolEpoch))
+                        throw new SqlWriteDependencyException("Summary supplier numeric epoch changed.");
+                    numbers ??= new(new Dictionary<long, SqlNoteWriteBaseline>(),
+                        new Dictionary<(long, string), SqlScopedNumericCell>(), new Dictionary<(long, string), SqlNoteWriteBaseline>());
+                    numbers = numbers with { Numbers = numbers.Numbers.Concat(native.Select(row =>
+                        KeyValuePair.Create((row.PositionId, SqlPositionNumericPolicy.Column(row.Field)), SqlScopedNumericCell.From(row))))
+                        .ToDictionary(pair => pair.Key, pair => pair.Value) };
+                }
             }
         }
         var articlesAdmitted = enabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind);

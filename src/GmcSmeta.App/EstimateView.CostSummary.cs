@@ -971,15 +971,17 @@ public partial class EstimateView
         var full = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>(entries.Length);
         foreach (var entry in entries)
         {
-            if (entry.Fact || entry.Kids || !originals.Numbers.TryGetValue((entry.Id, ScopedSummaryNumericField(column)!), out var number) ||
-                !native.TryGetValue(entry.Id, out var witness) || witness.SupplierId is not long supplierId ||
+            if (entry.Kids || !originals.Numbers.TryGetValue((entry.Id, ScopedSummaryNumericField(column)!), out var number) ||
+                !native.TryGetValue(entry.Id, out var witness) || witness.ProcurementId <= 0 ||
+                witness.SupplierId is not long supplierId || witness.NativeInvoiceFact.HasValue != entry.Fact ||
+                (column == "w_ucost" && witness.NativeInvoiceFact.HasValue) ||
                 !string.Equals(witness.SupplierName, supplier, StringComparison.Ordinal) ||
                 witness.SystemId != number.Identity.SystemId || witness.ObjectId != number.Identity.ObjectId ||
                 !number.Identity.Name.Equals(SqlWriteValue.From(witness.PositionName)) ||
                 !number.Identity.Unit.Equals(SqlWriteValue.From(witness.Unit)) ||
                 !number.Identity.Form.Equals(SqlWriteValue.From(witness.Form)) ||
                 !number.Identity.CatalogId.Equals(SqlWriteValue.From(witness.CatalogId)) ||
-                !full.TryAdd(entry.Id, new(witness.ProcurementId, supplierId, witness.Source))) return null;
+                !full.TryAdd(entry.Id, new(witness.ProcurementId, supplierId, witness.Source, witness.NativeInvoiceFact))) return null;
         }
         return full.Values.Select(member => member.SupplierId).Distinct().Count() == 1 &&
             row.MemberIds.All(full.ContainsKey) ? full : null;

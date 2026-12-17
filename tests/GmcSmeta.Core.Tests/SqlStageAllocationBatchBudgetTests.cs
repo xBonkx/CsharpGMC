@@ -440,6 +440,92 @@ public sealed class SqlStageAllocationBatchBudgetTests
             SqlStageAllocationCommand.RequireCreatedIdentity(created, 2, 11, 102));
     }
 
+    [Theory]
+    [InlineData(0d, "", true, false)]
+    [InlineData(null, "", true, false)]
+    [InlineData(null, null, true, false)]
+    [InlineData(0.000000073d, " { } ", true, false)]
+    [InlineData(0d, "", false, false)]
+    [InlineData(0.000000073d, " { } ", false, false)]
+    [InlineData(0d, "", true, true)]
+    [InlineData(0.000000073d, " { } ", false, true)]
+    public void ConfirmedHistoryRestoresPhysicalNativeQuantityAndFormula(double? quantity, string? formulas, bool clear, bool withChild)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        const long full = 1, stage = 2, source = 3, sourceSystem = 4, targetSystem = 5, physical = 6;
+        var session = Guid.NewGuid();
+        var group = new SqlStageCreationCommand.Original(Guid.NewGuid(), full, 1, null, "КП", "header",
+            [new(stage, 1, false, false, "Этап", false)], false, null);
+        var sourceNode = new SqlStageAllocationCommand.Node(source, null, null, sourceSystem, null,
+            SqlWriteValue.From(10d), SqlWriteValue.From("{}"), "copy", null);
+        var destination = sourceNode with { Id = physical, SourceId = source, SystemId = targetSystem, SourceSystem = sourceSystem,
+            Quantity = SqlWriteValue.From(quantity), Formulas = SqlWriteValue.From(formulas) };
+        var sourceChild = sourceNode with { Id = 13, ParentId = source, Quantity = SqlWriteValue.From(4d) };
+        var destinationChild = destination with { Id = 16, SourceId = sourceChild.Id, ParentId = physical,
+            Quantity = SqlWriteValue.From(0.000000031d), Formulas = SqlWriteValue.From("  {} ") };
+        SqlStageAllocationCommand.Original Image(SqlStageAllocationCommand.Node? node, bool whole = false,
+            SqlStageAllocationCommand.Node? child = null) =>
+            new(group, [stage], [new(source, withChild ? [sourceNode, sourceChild] : [sourceNode],
+                node is null ? new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>>() :
+                    new Dictionary<long, IReadOnlyList<SqlStageAllocationCommand.Node>> { [stage] = child is null ? [node] : [node, child] },
+                node is null ? [] : [new(stage, node.Id, node.Quantity)])], whole,
+                new Dictionary<(long,long), SqlStageAllocationCommand.Section>
+                {
+                    [(full, sourceSystem)] = new(sourceSystem, null, "source"),
+                    [(stage, sourceSystem)] = new(targetSystem, null, "target")
+                });
+        static SqlWriteExecutionResult Confirm(SqlStageAllocationCommand command, SqlStageAllocationCommand.Original image)
+        {
+            // Use the real codec, construction, receipt/owner checks and history
+            // machinery; the test supplies the already-verified database image.
+            typeof(SqlStageAllocationCommand).GetField("confirmedReadback",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(command, image);
+            var expected = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+            return new(SqlWriteExecutionState.ConfirmedApplied,
+                SqlWriteReceiptCodec.Decode(SqlWriteReceiptCodec.Encode(expected), command.Intent));
+        }
+        var original = Image(destination, whole: clear, child: withChild ? destinationChild : null);
+        var command = clear
+            ? SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce, original, stage, Guid.NewGuid(), session)!
+            : SqlStageAllocationCommand.CreateBatchOwnedSchema32(nonce, original, StageBatchPlanner.Action.PutRemaining,
+                stage, Guid.NewGuid(), session)!;
+        SqlStageAllocationCommand.Node ApplyIntent(SqlStageAllocationCommand.Node node) => node with
+        {
+            Quantity = command.Intent.Changes.Single(c => c.Target.Id == node.SourceId && c.Target.Field == "stage_2_qty").Desired,
+            Formulas = command.Intent.Changes.Single(c => c.Target.Id == node.SourceId && c.Target.Field == "stage_2_formulas").Desired
+        };
+        var saved = clear ? null : ApplyIntent(destination);
+        var savedChild = clear || !withChild ? null : ApplyIntent(destinationChild);
+        var ack = Confirm(command, Image(saved, whole: clear, child: savedChild));
+        Assert.Contains(ack.Receipt!.Changes, c => !c.Before.Equals(c.After));
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), ack, Guid.NewGuid()));
+        var undo = command.CreateInverse(session, ack, Guid.NewGuid());
+        var inverse = undo.Intent.Changes.Where(c => c.Target.Id == source).ToDictionary(c => c.Target.Field);
+        Assert.Equal(destination.Quantity, inverse["stage_2_qty"].Desired);
+        Assert.Equal(destination.Formulas, inverse["stage_2_formulas"].Desired);
+        if (quantity is null && formulas is null)
+        {
+            Assert.Equal(SqlWriteValue.From(true), inverse["stage_2_present"].Desired);
+            Assert.Equal(SqlWriteValue.From(false), inverse["stage_2_present"].Expected);
+        }
+        var restored = clear ? destination with { Id = 99 } : destination;
+        var restoredChild = !withChild ? null : clear ? destinationChild with { Id = 109, ParentId = restored.Id } : destinationChild;
+        if (withChild)
+        {
+            Assert.Equal(destinationChild.Quantity, undo.Intent.Changes.Single(c =>
+                c.Target.Id == sourceChild.Id && c.Target.Field == "stage_2_qty").Desired);
+            Assert.Equal(destinationChild.Formulas, undo.Intent.Changes.Single(c =>
+                c.Target.Id == sourceChild.Id && c.Target.Field == "stage_2_formulas").Desired);
+        }
+        var ownAck = Confirm(undo, Image(restored, child: restoredChild));
+        Assert.True(undo.DescribeSingleCellReadback(ownAck.Receipt!).Matches(Image(restored, child: restoredChild), requireNativeIdentity: true));
+        Assert.False(undo.DescribeSingleCellReadback(ownAck.Receipt!).Matches(Image(null)));
+        Assert.False(undo.DescribeSingleCellReadback(ownAck.Receipt!).Matches(Image(restored with { Id = 100 }, child: restoredChild)));
+        var redo = undo.CreateInverse(session, ownAck, Guid.NewGuid());
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
     [Fact]
     public void FullPlannerBoundWithComponentsProducesOneExactIntent()
     {

@@ -267,7 +267,9 @@ internal static class SqlPurchasePriceWriteSql
         else if (materialPlan is not null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialPlanMarkupReceiptEligibility);
         else if (terminalGroup?.IsOwnedSummarySupplierWorkCost == true)
-            sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
+            sql.Append(" WHERE 1=1 ").Append(terminalGroup.SummarySupplierHasInvoiceFact
+                ? SqlPlainPositionRead.SummarySupplierWorkSellWithFactReceiptEligibility
+                : SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
         else if (field == SqlPositionNumericField.ManualArea && !componentNumeric)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.ManualAreaReceiptEligibility);
         else if (componentNumeric)

@@ -47,6 +47,8 @@ public static partial class SqlServerStages
                         DropScopedEmptySystem(conn, tx, fullId, stageId, prior.SystemId);
                 }
             }
+            else if (input.NativeHistory is { } history)
+                RestoreScopedNativeAllocation(conn, tx, fullId, edit, history, onCreated, onCreatedSection);
             else
             {
                 // A native FLOAT change must pass the commitment guard even
@@ -80,6 +82,50 @@ public static partial class SqlServerStages
         RefreshAllocationMoneyAndRest(conn, tx, fullId, stages, verify: true, allocationPlans: moneyPlans,
             afterFinalWrite: afterFinalWrite);
         return moneyPlans;
+    }
+
+    // An inverse has the exact previously confirmed root and direct children.
+    // Reuse the same copy/update DML, not the user parser or the child scaler.
+    private static void RestoreScopedNativeAllocation(SqlConnection conn, SqlTransaction tx, long fullId,
+        SqlStageAllocationCommand.Edit edit, IReadOnlyDictionary<long, SqlStageAllocationCommand.NativeCell> history,
+        Action<long, long, long>? onCreated, Action<long, long, long>? onCreatedSection)
+    {
+        var stage = edit.Input.StageId;
+        var source = edit.Current.Source;
+        var root = source[0];
+        var saved = edit.Current.Destination(stage);
+        var wantedRoot = history[root.Id];
+        if (saved.Count == 0)
+        {
+            var system = StageSystemFor(conn, tx, stage, fullId, root.SystemId, onCreated: onCreatedSection);
+            var parent = CopyStageRow(conn, tx, stage, system, root.Id, wantedRoot.NativeQuantity, null, wantedRoot);
+            onCreated?.Invoke(stage, root.Id, parent);
+            foreach (var child in source.Skip(1))
+            {
+                var value = history[child.Id];
+                var id = CopyStageRow(conn, tx, stage, system, child.Id, value.NativeQuantity, parent, value);
+                onCreated?.Invoke(stage, child.Id, id);
+            }
+            return;
+        }
+        if (saved.Count != source.Count)
+            throw new SqlWriteDependencyException("Изменился исходный состав комплектующих этапа.");
+        var savedRoot = saved[0];
+        var children = new List<(long Id, long Source, double? Qty, string? Formulas)>();
+        foreach (var child in saved.Skip(1))
+        {
+            var sourceId = child.SourceId!.Value;
+            var value = history[sourceId];
+            if (!child.Quantity.Equals(value.Quantity) || !child.Formulas.Equals(value.Formulas))
+                children.Add((child.Id, sourceId, value.NativeQuantity, value.NativeFormulas));
+        }
+        var quantityChanged = !savedRoot.Quantity.Equals(wantedRoot.Quantity);
+        if (quantityChanged || children.Count != 0)
+            RequireStageUncommitted(conn, tx, savedRoot.Id);
+        if (quantityChanged || !savedRoot.Formulas.Equals(wantedRoot.Formulas))
+            WriteStageRootQuantity(conn, tx, savedRoot.Id, wantedRoot.NativeQuantity, wantedRoot.NativeFormulas);
+        foreach (var batch in children.Chunk(128))
+            WriteStageChildQuantities(conn, tx, savedRoot.Id, batch);
     }
 
     internal static bool ScopedRootQuantityChanges(SqlWriteValue before, decimal requested) =>

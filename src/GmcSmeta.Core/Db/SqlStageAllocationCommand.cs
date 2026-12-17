@@ -64,12 +64,22 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         internal Section? SectionFor(long stage, long sourceSystem) =>
             Sections.GetValueOrDefault((stage, sourceSystem));
     }
-    internal sealed record Input(long StageId, long SourceId, decimal Quantity, string? Formula = null, bool Inline = true);
+    internal sealed record NativeCell(SqlWriteValue Quantity, SqlWriteValue Formulas)
+    {
+        internal double? NativeQuantity => (double?)Quantity.Value;
+        internal string? NativeFormulas => (string?)Formulas.Value;
+    }
+    internal sealed record Input(long StageId, long SourceId, decimal Quantity, string? Formula = null, bool Inline = true)
+    {
+        // Only a private confirmed bulk-history command can supply these values.
+        internal IReadOnlyDictionary<long, NativeCell>? NativeHistory { get; init; }
+    }
     internal sealed record Edit(Row Current, Input Input);
     private readonly Original original;
     private readonly Input[] inputs;
     private readonly SqlWriteScopePlan scope;
     private readonly long[] removedPhysicalIds;
+    private readonly HashSet<SqlWriteTarget> presenceTargets = [];
     private readonly OwnedSectionRemoval[] pruneSections;
     private readonly bool preserveClearMembership;
     private Original? confirmedReadback;
@@ -77,7 +87,7 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
 
     private SqlStageAllocationCommand(string nonce, Original original, IEnumerable<Input> requested,
         Guid operation, Guid session, IReadOnlyList<OwnedSectionRemoval>? prune = null,
-        bool preserveClearMembership = false)
+        bool preserveClearMembership = false, bool confirmedHistory = false)
     {
         if (!Guid.TryParseExact(nonce, "N", out _))
             throw new ArgumentException("Exact owned fixture nonce required.", nameof(nonce));
@@ -119,27 +129,60 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             var member = g.Members.Single(m => m.Id == input.StageId);
             if (member.Rest || member.Locked || member.HasTarget)
                 throw new SqlWriteDependencyException("Подписанный этап или остаток нельзя редактировать.");
-            var prepared = StageAllocationCommandPolicy.PrepareQuantity(input.StageId, input.SourceId,
-                input.Quantity, input.Formula);
-            if (prepared.Error is { } problem) throw new ArgumentException(problem);
-            input = inputs[i] = input with { Quantity = prepared.Quantity };
-            if (!input.Inline && !string.IsNullOrEmpty(input.Formula))
-                throw new ArgumentException("Bulk allocation cannot assign a quantity formula.");
+            var native = input.NativeHistory;
+            if (native is null)
+            {
+                var prepared = StageAllocationCommandPolicy.PrepareQuantity(input.StageId, input.SourceId,
+                    input.Quantity, input.Formula);
+                if (prepared.Error is { } problem) throw new ArgumentException(problem);
+                input = inputs[i] = input with { Quantity = prepared.Quantity };
+                if (!input.Inline && !string.IsNullOrEmpty(input.Formula))
+                    throw new ArgumentException("Bulk allocation cannot assign a quantity formula.");
+            }
+            else if (!confirmedHistory || g.AgreementId is not null || input.Inline || input.Formula is not null ||
+                native.Count != row.Source.Count || row.Source.Any(n => !native.TryGetValue(n.Id, out var cell) ||
+                    cell.Quantity.Value is not (null or double) || cell.NativeQuantity is < 0 ||
+                    cell.Formulas.Value is not (null or string)))
+                throw new SqlWriteDependencyException("Требуется полное собственное исходное распределение для отмены.");
             var remove = Removes(input);
             var oldBySource = row.Destination(input.StageId).ToDictionary(n => n.SourceId!.Value);
             foreach (var node in row.Source)
             {
                 oldBySource.TryGetValue(node.Id, out var old);
-                var root = node.Id == row.Id;
-                var qty = root ? (double)input.Quantity : StageAllocationCommandPolicy.ScaleChild(
-                    node.Quantity.Value is double q ? q : 0d, row.Source[0].DisplayQuantity, input.Quantity);
-                if (!root && old is null)
-                    qty = (double)Convert.ToDecimal(qty, CultureInfo.InvariantCulture);
-                var wantedQty = SqlWriteValue.From(remove ? null : (object)qty);
-                var wantedFormula = SqlWriteValue.From(remove ? null : SqlServerStages.StageQtyFormulas(
-                    old is null ? node.RawFormulas : old.RawFormulas, root ? input.Formula : null));
-                changes.Add(new(Target(input.StageId, node.Id, "qty"), old?.Quantity ?? SqlWriteValue.From(null), wantedQty));
-                changes.Add(new(Target(input.StageId, node.Id, "formulas"), old?.Formulas ?? SqlWriteValue.From(null), wantedFormula));
+                var oldQty = old?.Quantity ?? SqlWriteValue.From(null);
+                var oldFormula = old?.Formulas ?? SqlWriteValue.From(null);
+                SqlWriteValue wantedQty, wantedFormula;
+                if (native is not null)
+                {
+                    wantedQty = native[node.Id].Quantity;
+                    wantedFormula = native[node.Id].Formulas;
+                }
+                else
+                {
+                    var root = node.Id == row.Id;
+                    var qty = root ? (double)input.Quantity : StageAllocationCommandPolicy.ScaleChild(
+                        node.Quantity.Value is double q ? q : 0d, row.Source[0].DisplayQuantity, input.Quantity);
+                    if (!root && old is null)
+                        qty = (double)Convert.ToDecimal(qty, CultureInfo.InvariantCulture);
+                    wantedQty = SqlWriteValue.From(remove ? null : (object)qty);
+                    wantedFormula = SqlWriteValue.From(remove ? null : SqlServerStages.StageQtyFormulas(
+                        old is null ? node.RawFormulas : old.RawFormulas, root ? input.Formula : null));
+                }
+                changes.Add(new(Target(input.StageId, node.Id, "qty"), oldQty, wantedQty));
+                changes.Add(new(Target(input.StageId, node.Id, "formulas"), oldFormula, wantedFormula));
+                // Nullable native values alone cannot distinguish an existing
+                // all-NULL row from no row. Retain the presence bit in the own
+                // receipt only for that ambiguous structural transition.
+                if (g.AgreementId is null && !input.Inline && (old is not null) != !remove &&
+                    oldQty.Value is null && oldFormula.Value is null &&
+                    wantedQty.Value is null && wantedFormula.Value is null)
+                {
+                    if (presenceTargets.Count >= SqlWriteBinaryCodec.MaxItems - dependenciesCount - targets)
+                        throw new SqlWriteDependencyException("Complete stage allocation exceeds the exact receipt target budget.");
+                    var presence = Target(input.StageId, node.Id, "present");
+                    presenceTargets.Add(presence);
+                    changes.Add(new(presence, SqlWriteValue.From(old is not null), SqlWriteValue.From(!remove)));
+                }
             }
         }
         // Bind the physical identity of every deleted allocation/component
@@ -195,7 +238,8 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
         return already+2*nativeNodes;
     }
 
-    internal static bool Removes(Input x) => x.Quantity <= (x.Inline ? 0.000001m : 0m);
+    internal static bool Removes(Input x) => x.NativeHistory is null &&
+        x.Quantity <= (x.Inline ? 0.000001m : 0m);
     private static SqlWriteTarget Target(long stage, long source, string field) =>
         new(SqlWriteEntity.Position, source, "stage_" + stage.ToString(CultureInfo.InvariantCulture) + "_" + field);
 
@@ -947,6 +991,12 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                         next?.Quantity ?? SqlWriteValue.From(null)));
                     applied.Add(new(Target(input.StageId, node.Id, "formulas"), previous?.Formulas ?? SqlWriteValue.From(null),
                         next?.Formulas ?? SqlWriteValue.From(null)));
+                    if (presenceTargets.Count != 0)
+                    {
+                        var presence = Target(input.StageId, node.Id, "present");
+                        if (presenceTargets.Contains(presence))
+                            applied.Add(new(presence, SqlWriteValue.From(previous is not null), SqlWriteValue.From(next is not null)));
+                    }
                 }
             }
         }
@@ -1098,6 +1148,11 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 saved.TryGetValue(node.Id, out var actual);
                 values.Add(Target(input.StageId, node.Id, "qty"), actual?.Quantity ?? missing);
                 values.Add(Target(input.StageId, node.Id, "formulas"), actual?.Formulas ?? missing);
+                if (presenceTargets.Count != 0)
+                {
+                    var presence = Target(input.StageId, node.Id, "present");
+                    if (presenceTargets.Contains(presence)) values.Add(presence, SqlWriteValue.From(actual is not null));
+                }
             }
         }
         return values;
@@ -1144,11 +1199,14 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
                 (HasCompleteDestinationIdentity && DestinationIds.Count != saved.Count) ||
                 DestinationIds.Any(p => !saved.TryGetValue(p.Key, out var node) || node.Id != p.Value)) return false;
             var missing = SqlWriteValue.From(null);
+            var hasPresence = Expected.Count > 2 * NativeSourceIds.Count;
             foreach (var id in NativeSourceIds)
             {
                 saved.TryGetValue(id, out var actual);
                 if (!Expected[Target(StageId, id, "qty")].Equals(actual?.Quantity ?? missing) ||
-                    !Expected[Target(StageId, id, "formulas")].Equals(actual?.Formulas ?? missing)) return false;
+                    !Expected[Target(StageId, id, "formulas")].Equals(actual?.Formulas ?? missing) ||
+                    (hasPresence && Expected.TryGetValue(Target(StageId, id, "present"), out var present) &&
+                        !present.MatchesNative(actual is not null))) return false;
             }
             return true;
         }
@@ -1260,14 +1318,25 @@ internal sealed class SqlStageAllocationCommand : ISqlWriteAdapter
             }
             else if (!before.Select(n => n.Id).SequenceEqual(saved.Select(n => n.Id)))
                 throw new InvalidOperationException("Изменение состава комплектующих нельзя отменять как ячейку.");
-            var formula = EstimateCellFormula.Read(before[0].RawFormulas ?? "", "qty");
-            request.Add(new(input.StageId, input.SourceId, before[0].DisplayQuantity,
-                formula, Inline: before[0].DisplayQuantity > 0.000001m || formula.Length != 0));
+            if (!input.Inline && original.Group.AgreementId is null)
+            {
+                var native = before.ToDictionary(n => n.SourceId!.Value, n => new NativeCell(n.Quantity, n.Formulas));
+                request.Add(new(input.StageId, input.SourceId, before[0].DisplayQuantity, Inline: false)
+                {
+                    NativeHistory = new System.Collections.ObjectModel.ReadOnlyDictionary<long, NativeCell>(native)
+                });
+            }
+            else
+            {
+                var formula = EstimateCellFormula.Read(before[0].RawFormulas ?? "", "qty");
+                request.Add(new(input.StageId, input.SourceId, before[0].DisplayQuantity,
+                    formula, Inline: before[0].DisplayQuantity > 0.000001m || formula.Length != 0));
+            }
         }
         var touchedRows = request.Select(x => x.SourceId).ToHashSet();
         var command = new SqlStageAllocationCommand(FixtureNonce,
             after with { Rows = after.Rows.Where(r => touchedRows.Contains(r.Id)).ToArray(), WholeDocument = false },
-            request, operation, owner, prune, preserveClearMembership: preserveClearMembership);
+            request, operation, owner, prune, preserveClearMembership: preserveClearMembership, confirmedHistory: true);
         if (!command.Intent.Changes.SequenceEqual(inverse.Changes))
             throw new InvalidOperationException("Точное обратное распределение не подтверждено.");
         return command;

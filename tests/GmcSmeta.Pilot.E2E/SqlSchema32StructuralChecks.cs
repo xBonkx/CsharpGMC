@@ -2296,6 +2296,63 @@ internal static partial class SqlSchema32StructuralChecks
             Await(SqlServerStages.CaptureOwnedStageDistributionAsync(cs,nonce,creationParent))
                 .Rows.Single().PerStage.SequenceEqual(new[]{0m,0m}),
             "Whole-stage clear did not preserve the linked-allocation boundary.");
+        // Provider proof with stock non-null columns, only inside this
+        // rolled-back synthetic transaction. Own history/nullable forms
+        // are exercised without inventing a COMMIT ACK in Core.Tests.
+        using(var conn=SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs,nonce))
+        using(var tx=conn.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                SqlWriteClientAdmission.RequireOwnedFixture(conn,tx,nonce);
+                SqlWriteReceipt RunAllocation(SqlStageAllocationCommand command)
+                {
+                    var plan=SqlWriteExecutor.Prepare(command.Intent,command);
+                    Check(SqlWritePreparation.Read(conn,tx,plan.ExecutionScope,command.Intent,
+                        admitMissing:true,schema32FixtureNonce:nonce).State==SqlWriteJournalState.NotRecorded,
+                        "Native quantity fixture requires fresh stage intents.");
+                    return command.ApplyAndRecord(conn,tx,command.Intent);
+                }
+                var blank=SqlStageAllocationCommand.Read(conn,tx,creationParent,[createdId],[allocationSource]);
+                var seed=SqlStageAllocationCommand.CreateOwnedSchema32(nonce,blank,
+                    [new(createdId,allocationSource,2m)],Guid.NewGuid(),session);
+                _=RunAllocation(seed);
+                var planted=SqlStageAllocationCommand.Read(conn,tx,creationParent,[createdId],[allocationSource])
+                    .Rows.Single().Destination(createdId);
+                Check(planted.Count==2,"Native quantity fixture must have one root and direct child.");
+                AdmitFixtureDrift(conn,tx,SqlStageAllocationCommand.FixtureKind,creationParent);
+                const double tiny=0.000000073d;
+                const string rawFormulas=" { } ";
+                using(var drift=new SqlCommand("""
+                    UPDATE dbo.positions SET qty=CASE WHEN id=@root THEN @zero ELSE @tiny END,formulas=@formulas
+                    WHERE id IN (@root,@child);
+                    """,conn,tx))
+                {
+                    drift.Parameters.Add("@root",SqlDbType.BigInt).Value=planted[0].Id;
+                    drift.Parameters.Add("@child",SqlDbType.BigInt).Value=planted[1].Id;
+                    drift.Parameters.Add("@zero",SqlDbType.Float).Value=0d;
+                    drift.Parameters.Add("@tiny",SqlDbType.Float).Value=tiny;
+                    drift.Parameters.Add("@formulas",SqlDbType.NVarChar,-1).Value=rawFormulas;
+                    Check(SqlDmlCount.Execute(drift)==2,"Native quantity fixture did not seed both exact values.");
+                }
+                var nativeBasis=SqlStageAllocationCommand.Read(conn,tx,creationParent,[createdId],null);
+                var nativeClear=SqlStageAllocationCommand.CreateClearOwnedSchema32(nonce,nativeBasis,
+                    createdId,Guid.NewGuid(),session) ?? throw new InvalidOperationException("Physical zero is not absence.");
+                var receipt=RunAllocation(nativeClear);
+                Check(receipt.Changes.Count==4 && receipt.Changes.Any(c=>c.Target.Id==allocationSource &&
+                    c.Before.Equals(SqlWriteValue.From(0d))) &&
+                    receipt.Changes.Any(c=>c.Target.Id==planted[1].SourceId && c.Before.Equals(SqlWriteValue.From(tiny))) &&
+                    receipt.Changes.Count(c=>c.Before.Equals(SqlWriteValue.From(rawFormulas)))==2 &&
+                    receipt.Changes.All(c=>c.After.Value is null),
+                    "Whole clear did not preserve the exact native before-image in its receipt.");
+                var resolved=nativeClear.ReadReceiptValues(conn,tx,default);
+                Check(receipt.Changes.All(c=>resolved.TryGetValue(c.Target,out var value) && value.Equals(c.After)) &&
+                    SqlWriteReceiptStore.Lookup(conn,tx,nativeClear.Intent).State==SqlWriteJournalState.Recorded,
+                    "Native zero/tiny clear did not witness exact absence before rollback.");
+            }
+            finally { tx.Rollback(); }
+        }
+        Pass("s1_schema32_stage_clear_native_zero_tiny_exact_receipt_before_rollback");
         // Real SQL bulk fixture, without a calculated remainder document:
         // isolate the large delete/receipt from the separate rest-clone cost.
         // Everything, including seed, DML and audit, rolls back in this tx.

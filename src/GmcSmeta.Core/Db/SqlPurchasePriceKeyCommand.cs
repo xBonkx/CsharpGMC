@@ -297,7 +297,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         SqlPlainPositionRead.ReadSummarySupplierWork(conn, tx,
             originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray(),
             token, new SqlFeedProjectionBudget(), readback && markup ? null : Field,
-            includeMarkupCost: markup && !readback);
+            includeMarkupCost: markup && !readback,
+            allowProcurementFact: displayGroup?.SummarySupplierHasInvoiceFact == true);
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialPlanMarkup(string nonce,
         SqlScopedNumericCell sale, SqlScopedNumericCell plan, Guid operation, Guid session, decimal percent)

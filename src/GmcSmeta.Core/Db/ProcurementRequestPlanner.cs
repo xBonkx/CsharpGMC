@@ -186,11 +186,13 @@ public static partial class ProcurementRequestPlanner
 
     public sealed record DocumentInfo(string ObjectName, string Address, string Title, string CompanyHeader);
 
-    private const string DocumentInfoQuery =
+    private const string DocumentInfoSelect =
         "SELECT o.name,ISNULL(o.address,N''),ISNULL(c.name,N'')," +
-        "ISNULL(co.name,N''),ISNULL(co.legal_full,N'') " +
-        "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
+        "ISNULL(co.name,N''),ISNULL(co.legal_full,N'')";
+    private const string DocumentInfoFrom =
+        " FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
         "LEFT JOIN dbo.companies co ON co.id=c.company_id WHERE c.id=@id";
+    private const string DocumentInfoQuery = DocumentInfoSelect + DocumentInfoFrom;
 
     /// <summary>Contract-scoped requisites for the Excel header, read-only.</summary>
     public static DocumentInfo ReadDocumentInfo(string connectionString, int contractId)

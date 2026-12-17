@@ -195,9 +195,12 @@ public partial class ProcurementPane : UserControl
     private bool BuyReadAdmissionCurrent => _scopedBuyNonce is not null || LegacyBuyAdmissionCurrent;
 
     internal ProcurementPane(string connectionString, int contractId, string title, string? scopedNonce,
-        SqlWriteFeedCursor? displayed = null, Func<bool>? legacyAdmission = null)
+        SqlWriteFeedCursor? displayed = null, Func<bool>? legacyAdmission = null,
+        int reportObjectId = 0, Func<SqlWriteFeedCursor?>? scopedReportOwner = null)
     {
         _legacyBuyAdmission = legacyAdmission;
+        _buyReportObjectId = reportObjectId;
+        _scopedBuyReportOwner = scopedReportOwner;
         if (scopedNonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, scopedNonce);
         _scopedBuyNonce = scopedNonce;

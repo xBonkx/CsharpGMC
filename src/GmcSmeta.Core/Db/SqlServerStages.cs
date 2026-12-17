@@ -399,23 +399,28 @@ public static partial class SqlServerStages
     }
 
     private static long CopyStageRow(SqlConnection conn, SqlTransaction tx, long stageId,
-        long stageSystemId, long srcPositionId, double qty, long? parentId)
+        long stageSystemId, long srcPositionId, double? qty, long? parentId,
+        SqlStageAllocationCommand.NativeCell? native = null)
     {
+        var formulas = native is null ? "p.formulas" : "@nativeFormulas";
         using var insert = new SqlCommand(
-            @"DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.positions
+            $@"DECLARE @created TABLE(id bigint NOT NULL); INSERT dbo.positions
               (system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,purchase_price,
                note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual,
                work_price,cost_note,cost_color,work_sell,work_cost)
               OUTPUT INSERTED.id INTO @created
               SELECT @system,@parent,p.catalog_item_id,p.num,p.basis,p.name,p.unit,@qty,p.price,
-                     p.purchase_price,p.note,p.extra_json,NULL,p.[order],0,p.formulas,p.id,
+                     p.purchase_price,p.note,p.extra_json,NULL,p.[order],0,{formulas},p.id,
                      p.area_manual,p.work_price,p.cost_note,p.cost_color,p.work_sell,p.work_cost
               FROM dbo.positions p WHERE p.id=@src; SELECT id FROM @created;", conn, tx);
         insert.Parameters.Add("@system", SqlDbType.BigInt).Value = stageSystemId;
         insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
             parentId is null ? DBNull.Value : parentId.Value;
-        insert.Parameters.Add("@qty", SqlDbType.Float).Value = qty;
+        insert.Parameters.Add("@qty", SqlDbType.Float).Value = (object?)qty ?? DBNull.Value;
         insert.Parameters.Add("@src", SqlDbType.BigInt).Value = srcPositionId;
+        if (native is not null)
+            insert.Parameters.Add("@nativeFormulas", SqlDbType.NVarChar, -1).Value =
+                (object?)native.NativeFormulas ?? DBNull.Value;
         long id;
         using (var reader = insert.ExecuteReader())
         {
@@ -426,6 +431,7 @@ public static partial class SqlServerStages
             if (id <= 0 || reader.Read() || reader.NextResult())
                 throw new DBConcurrencyException("Неоднозначный ID скопированной позиции этапа.");
         }
+        if (native is not null) return id; // exact own history already supplied its formula bytes
         // The source KP may use qty="=2*3". A stage's assigned quantity is
         // independent and must never retain the source qty formula.
         using (var clear = new SqlCommand(
@@ -477,7 +483,7 @@ public static partial class SqlServerStages
                     throw new InvalidOperationException("Повторяющееся комплектующее этапа.");
             if (reader.NextResult()) throw new InvalidDataException("Неоднозначный состав комплектующих этапа.");
         }
-        var changes = new List<(long Id, long Source, double Qty, string Formulas)>(128);
+        var changes = new List<(long Id, long Source, double? Qty, string? Formulas)>(128);
         foreach (var child in sourceChildren)
         {
             var value = StageAllocationCommandPolicy.ScaleChild(child.Qty, sourceQty, assignedQty);
@@ -519,7 +525,7 @@ public static partial class SqlServerStages
         BitConverter.DoubleToInt64Bits(value) == BitConverter.DoubleToInt64Bits(desired);
 
     private static void WriteStageChildQuantities(SqlConnection conn, SqlTransaction tx, long parent,
-        IReadOnlyList<(long Id, long Source, double Qty, string Formulas)> changes)
+        IReadOnlyList<(long Id, long Source, double? Qty, string? Formulas)> changes)
     {
         using var update = new SqlCommand { Connection = conn, Transaction = tx };
         update.Parameters.Add("@parent", SqlDbType.BigInt).Value = parent;
@@ -530,8 +536,8 @@ public static partial class SqlServerStages
             values[index] = $"(@id{index},@src{index},@qty{index},@f{index})";
             update.Parameters.Add($"@id{index}", SqlDbType.BigInt).Value = change.Id;
             update.Parameters.Add($"@src{index}", SqlDbType.BigInt).Value = change.Source;
-            update.Parameters.Add($"@qty{index}", SqlDbType.Float).Value = change.Qty;
-            update.Parameters.Add($"@f{index}", SqlDbType.NVarChar, -1).Value = change.Formulas;
+            update.Parameters.Add($"@qty{index}", SqlDbType.Float).Value = (object?)change.Qty ?? DBNull.Value;
+            update.Parameters.Add($"@f{index}", SqlDbType.NVarChar, -1).Value = (object?)change.Formulas ?? DBNull.Value;
         }
         update.CommandText = "SET NOCOUNT ON; UPDATE p SET qty=v.qty,formulas=v.formulas FROM dbo.positions p " +
             "JOIN (VALUES " + string.Join(",", values) + ") v(id,src,qty,formulas) ON v.id=p.id " +
@@ -1395,17 +1401,23 @@ public static partial class SqlServerStages
         }
         else
         {
-            using var update = new SqlCommand(
-                "UPDATE dbo.positions SET qty=@q, formulas=@formulas WHERE id=@id", conn, tx);
-            update.Parameters.Add("@q", SqlDbType.Float).Value = (double)qty;
-            update.Parameters.AddWithValue("@formulas", StageQtyFormulas(conn, tx, currentId.Value, qtyFormula));
-            update.Parameters.Add("@id", SqlDbType.BigInt).Value = currentId.Value;
-            if (SqlDmlCount.Execute(update) != 1)
-                throw new DBConcurrencyException("Позиция этапа изменилась.");
+            WriteStageRootQuantity(conn, tx, currentId.Value, (double)qty,
+                StageQtyFormulas(conn, tx, currentId.Value, qtyFormula));
             var parentSystem = StageSystemFor(conn, tx, stageId, fullId, sourceSystemId, onCreated: onCreatedSection);
             SyncStageChildren(conn, tx, stageId, sourceId, currentId.Value,
                 parentSystem, sourceQty, qty, commitmentChecked, exactNativeQuantity, onCreatedComponent);
         }
+    }
+
+    private static void WriteStageRootQuantity(SqlConnection conn, SqlTransaction tx, long id, double? quantity, string? formulas)
+    {
+        using var update = new SqlCommand("UPDATE dbo.positions SET qty=@q, formulas=@formulas WHERE id=@id", conn, tx);
+        update.Parameters.Add("@q", SqlDbType.Float).Value = (object?)quantity ?? DBNull.Value;
+        if (formulas is null) update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = DBNull.Value;
+        else update.Parameters.AddWithValue("@formulas", formulas);
+        update.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        if (SqlDmlCount.Execute(update) != 1)
+            throw new DBConcurrencyException("Позиция этапа изменилась.");
     }
 
     private static decimal CurrentQty(SqlConnection conn, SqlTransaction tx, long positionId)

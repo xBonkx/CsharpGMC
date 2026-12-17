@@ -68,6 +68,8 @@ public static partial class SqlServerCostSummary
     internal sealed record SummarySupplierWitness(long ProcurementId, long? SupplierId, string Source,
         string? SupplierName, long SystemId, long ObjectId, string? PositionName, string? Unit, string? Form, long? CatalogId)
     {
+        internal double? NativeInvoiceFact { get; init; }
+
         internal bool IsProcurementAbsent => ProcurementId == 0;
 
         internal bool MatchesAbsence(SqlMaterialSupplierAbsence current, Guid epoch, long contract, long position) =>
@@ -224,7 +226,8 @@ public static partial class SqlServerCostSummary
                         }
                         else supplierWitnesses.Add(row.Id, new(procurement, supplier, r.GetString(18), supplierName,
                             row.SystemId, SqlInteger.ReadInt64(r, 19), Exact(2), Exact(3), Exact(20),
-                            r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21)));
+                            r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21))
+                            { NativeInvoiceFact = r.IsDBNull(11) ? null : r.GetDouble(11) });
                     }
                 }
                 if (supplierAbsences is not null && !row.Work && r.GetInt32(22) == 1 &&

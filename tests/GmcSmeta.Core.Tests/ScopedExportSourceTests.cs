@@ -164,7 +164,30 @@ public sealed class ScopedExportSourceTests
         var worker = control.IndexOf("await Task.Run", StringComparison.Ordinal);
         Assert.True(capture >= 0 && guard > capture && worker > guard);
         Assert.Contains("filter is null || filter != CurrentBuyFilter()", control);
-        Assert.Contains("ProcurementControlExport.ReadOwned(_connectionString, nonce, _contractId, observed!)", control);
+        Assert.Contains("ProcurementControlExport.ReadOwned(_connectionString, nonce, _contractId, launchFloor!)", control);
+    }
+
+    [Fact]
+    public void BothProcurementFormatsDemandShownRowsAndLiveOwnerFloor()
+    {
+        var pane = Source("ProcurementPane.Exports.cs");
+        var control = pane[pane.IndexOf("private async void ProcurementExport_Click", StringComparison.Ordinal)..
+            pane.IndexOf("private async void ProcurementShopOrder_Click", StringComparison.Ordinal)];
+        var shop = pane[pane.IndexOf("private async void ProcurementShopOrder_Click", StringComparison.Ordinal)..
+            pane.IndexOf("private static async Task<bool> PublishBuyReportAsync", StringComparison.Ordinal)];
+        foreach (var route in new[] { control, shop })
+        {
+            Assert.Contains("RequireShownReportRows", route);
+            Assert.Contains("ScopedBuyReportFloor", route);
+            Assert.Contains("ReferenceEquals(window, Window.GetWindow(this))", route);
+        }
+        var helper = pane[pane.IndexOf("private static async Task<bool> PublishBuyReportAsync", StringComparison.Ordinal)..
+            pane.IndexOf("private static void TryOpenExport", StringComparison.Ordinal)];
+        var verify = helper.IndexOf("VerifyOwnedReportAsync", StringComparison.Ordinal);
+        var floor = helper.IndexOf("IsCompletedContinuationOf", StringComparison.Ordinal);
+        var publish = helper.IndexOf("prepared.Publish();", StringComparison.Ordinal);
+        Assert.True(verify >= 0 && floor > verify && publish > floor);
+        Assert.DoesNotContain("await ", helper[floor..publish]);
     }
 
     [Fact]
@@ -194,23 +217,24 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("await Task.Run(() => ExportFilePublication.Write(destination, render));", helper);
         var stage = helper.IndexOf("using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));", StringComparison.Ordinal);
         var check = helper.IndexOf("if (!isCurrent()) return false;", StringComparison.Ordinal);
-        var freshness = helper.IndexOf("await ProcurementRequestPlanner.RequireOwnedReportCurrentAsync(connectionString, nonce, cursor, kinds);", StringComparison.Ordinal);
-        var finalCheck = helper.IndexOf("if (!isCurrent()) return false;", check + 1, StringComparison.Ordinal);
+        var freshness = helper.IndexOf("await ProcurementRequestPlanner.VerifyOwnedReportAsync(connectionString, nonce, report, selected);", StringComparison.Ordinal);
+        var finalCheck = helper.IndexOf("if (!isCurrent() || !finalCursor.IsCompletedContinuationOf(currentFloor())) return false;", StringComparison.Ordinal);
         var publish = helper.IndexOf("prepared.Publish();", StringComparison.Ordinal);
         Assert.True(stage >= 0 && check > stage && freshness > check && finalCheck > freshness && publish > finalCheck);
         Assert.DoesNotContain("await ", helper[finalCheck..publish]);
         Assert.DoesNotContain("Task.Run", helper[finalCheck..]);
-        Assert.Contains("snapshot.ReadCursor, snapshot.ReadKinds", control);
-        Assert.Contains("cursor: report.ReadCursor, kinds: report.ReadKinds", shop);
-        Assert.Contains("snapshot.cursor, snapshot.kinds", shop);
-        Assert.Contains("ReadCursor = report.ReadCursor, ReadKinds = report.ReadKinds", Source("ProcurementControlExport.cs"));
+        Assert.Contains("snapshot.OwnedReport, null, () => ScopedBuyReportFloor(observed)", control);
+        Assert.Contains("snapshot.report, selectedIds, () => ScopedBuyReportFloor(observed)", shop);
+        Assert.Contains("OwnedReport = report", Source("ProcurementControlExport.cs"));
+        Assert.Contains("scopedReportOwner: () => nonce == ScopedShellNonce", Source("MainWindow.SqlServer.cs"));
+        Assert.Contains("CanOpenOwnedFiles(_sqlConnectionString, nonce)", Source("EstimateView.xaml.cs"));
     }
 
     [Fact]
     public async Task ProcurementFreshnessRequiresCompleteReportBasisBeforeConnecting()
     {
         await Assert.ThrowsAsync<SqlWriteDependencyException>(() =>
-            ProcurementRequestPlanner.RequireOwnedReportCurrentAsync("invalid", "invalid", null, null));
+            ProcurementRequestPlanner.VerifyOwnedReportAsync("invalid", "invalid", null, null));
     }
 
     [Fact]

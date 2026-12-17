@@ -5,6 +5,35 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlScopedPurchasePriceTests
 {
+    [Fact]
+    public void SupplierWorkSellWithInvoiceFactUsesNativeMembersInEveryPhaseWithoutWideningWorkCost()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string path) => File.ReadAllText(Path.Combine(root!.FullName, "src", path));
+        var witness = Read("GmcSmeta.Core/Db/SqlServerCostSummary.Read.cs");
+        Assert.Contains("NativeInvoiceFact = r.IsDBNull(11) ? null : r.GetDouble(11)", witness);
+        var feed = Read("GmcSmeta.App/EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("allowProcurementFact: factKeys.Length != 0", feed);
+        Assert.Contains("SqlNoteWriteBaseline.MaxRefreshPositions - keys.Length", feed);
+        Assert.Contains("catch (SqlWriteDependencyException) when (factKeys.Length != 0)", feed);
+        Assert.Contains("conn, tx, keys, token, new SqlFeedProjectionBudget(), allowIneligible: true);", feed);
+        var ui = Read("GmcSmeta.App/EstimateView.CostSummary.cs");
+        Assert.Contains("""column == "w_ucost" && witness.NativeInvoiceFact.HasValue""", ui);
+        Assert.Contains("supplierId, witness.Source, witness.NativeInvoiceFact", ui);
+        var group = Read("GmcSmeta.Core/Db/SqlCostGroupOriginal.cs");
+        Assert.Contains("summary_supplier_work_sell_fact_v2:", group);
+        Assert.Contains("BitConverter.DoubleToInt64Bits", group);
+        Assert.Contains("member.MatchesInvoiceFact(reader.IsDBNull(9) ? null : reader.GetDouble(9))", group);
+        var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
+        Assert.Contains("allowProcurementFact: displayGroup?.SummarySupplierHasInvoiceFact == true", writer);
+        var terminal = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("terminalGroup.SummarySupplierHasInvoiceFact", terminal);
+        Assert.Contains("finalRead + terminalGroup!.BindCurrent(cmd)", terminal);
+    }
+
     private static (SqlWriteValue Price, SqlWriteValue Formulas) Prepare(object? price, string? map, string input) =>
         SqlServerDatabase.PrepareScopedPurchasePrice(SqlWriteValue.From(price), SqlWriteValue.From(map), input);
 
@@ -188,8 +217,11 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.False(write.MatchesOwnedReadback(receipt.Receipt!, numbers));
     }
 
-    [Fact]
-    public void FilteredSupplierMarkupKeepsExactOwnCostAndOnlySelectedSellInHistory()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0d)]
+    [InlineData(39.123456789d)]
+    public void FilteredSupplierMarkupKeepsExactOwnCostAndOnlySelectedSellInHistory(double? invoiceFact)
     {
         var epoch = Guid.NewGuid();
         SqlNoteWriteBaseline Identity(long position)
@@ -221,15 +253,38 @@ public sealed class SqlScopedPurchasePriceTests
         var cost = Cell(first, SqlPositionNumericField.WorkCost, Math.BitIncrement(100d));
         var skippedSell = Cell(second, SqlPositionNumericField.WorkSell, null);
         var skippedCost = Cell(second, SqlPositionNumericField.WorkCost, null);
-        var membership = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([sell, skippedSell], "Поставщик",
-            new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>
-            { [15] = new(101, 200, "buy"), [16] = new(102, 200, "buy"), [17] = new(103, 200, "buy") });
+        var members = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>
+        { [15] = new(101, 200, "buy"), [16] = new(102, 200, "buy"), [17] = new(103, 200, "buy", invoiceFact) };
+        var membership = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([sell, skippedSell], "Поставщик", members);
+        Assert.Equal(invoiceFact.HasValue, membership.SummarySupplierHasInvoiceFact);
+        Assert.StartsWith(invoiceFact.HasValue ? "summary_supplier_work_sell_fact_v2:" : "summary_supplier_work_cost_v1:",
+            Assert.IsType<string>(membership.Evidence.Expected.Value));
+        Assert.True(members[17].MatchesInvoiceFact(invoiceFact));
+        Assert.False(members[17].MatchesInvoiceFact(invoiceFact is double raw ? Math.BitIncrement(raw) : 0d));
+        if (invoiceFact.HasValue)
+        {
+            Assert.False(members[17].MatchesInvoiceFact(null));
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([cost], "Поставщик", members));
+        }
+        var changedMembers = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>(members)
+        { [17] = members[17] with { InvoiceFact = invoiceFact is double changed ? Math.BitIncrement(changed) : 0d } };
+        Assert.NotEqual(membership.Evidence, SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(
+            [sell, skippedSell], "Поставщик", changedMembers).Evidence);
         var owner = Guid.NewGuid();
         var write = SqlPurchasePriceKeyCommand.CreateOwnedLogicalMarkup(Guid.NewGuid().ToString("N"),
             [(sell, cost), (skippedSell, skippedCost)], Guid.NewGuid(), owner, 20m, Guid.NewGuid(), membership);
         SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand command) => new(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(change =>
                 new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
+        var directGroup = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([sell], "Поставщик", members);
+        var direct = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Guid.NewGuid().ToString("N"),
+            [sell], Guid.NewGuid(), owner, new Dictionary<long, string> { [15] = "121" }, Guid.NewGuid(), directGroup,
+            requireInEstimate: true);
+        var directInverse = direct.CreateInverse(owner, Confirm(direct), Guid.NewGuid());
+        Assert.Equal("work_sell", Assert.Single(direct.Intent.Changes).Target.Field);
+        Assert.Equal(90d, Assert.Single(directInverse.Intent.Changes).Desired.Value);
+        Assert.Contains(directGroup.Evidence, directInverse.Intent.Expectations);
         var confirmed = Confirm(write);
         var inverse = write.CreateInverse(owner, confirmed, Guid.NewGuid());
         var redo = inverse.CreateInverse(owner, Confirm(inverse), Guid.NewGuid());
