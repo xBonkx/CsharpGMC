@@ -64,11 +64,7 @@ public static partial class SqlServerCostOperations
             cmd.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
             var csv = string.Join(",", names);
             cmd.CommandText =
-                "UPDATE pr SET supplier_id=@supplier,updated_at=SYSDATETIME(),updated_by=@user " +
-                "FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id " +
-                "JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@cid AND pr.position_id IN (" + csv + ") " +
-                "AND (ISNULL(pr.supplier_id,-1)<>ISNULL(@supplier,-1)); " +
+                MaterialSupplierUpdateSql(csv, "") +
                 MaterialSupplierInsertSql(csv, "");
             cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
             // SQL row counts of a multi-statement command include both update and insert.
@@ -76,14 +72,25 @@ public static partial class SqlServerCostOperations
         }
         if (changed != 0)
         {
-            Log(conn, tx, contractId, "contract", contractId, "update",
-                "Поставщик «" + supplierName + "» → " + changed + " поз.");
+            LogMaterialSupplierAssignment(conn, tx, contractId, supplierName, changed);
             rev = SqlServerDatabase.BumpPositionRevision(conn, tx);
         }
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, revisionBefore, rev, before);
         tx.Commit();
         return new BatchResult(changed, 0, rev) { WriteReceipt = receipt };
     }
+
+    internal static string MaterialSupplierUpdateSql(string positions, string exactRow) =>
+        "UPDATE pr SET supplier_id=@supplier,updated_at=SYSDATETIME(),updated_by=@user " +
+        "FROM dbo.procurement pr JOIN dbo.positions p ON p.id=pr.position_id " +
+        "JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "WHERE sy.contract_id=@cid AND pr.position_id IN (" + positions + ") " +
+        "AND (ISNULL(pr.supplier_id,-1)<>ISNULL(@supplier,-1)) " + exactRow + "; ";
+
+    internal static void LogMaterialSupplierAssignment(SqlConnection conn, SqlTransaction tx,
+        long contractId, string name, int count) =>
+        Log(conn, tx, contractId, "contract", contractId, "update",
+            "Поставщик «" + name + "» → " + count + " поз.");
 
     // Both protocols insert the same legacy defaults. The owned caller
     // supplies only a fixed parameter name and its exact OUTPUT INTO clause.

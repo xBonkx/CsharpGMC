@@ -15,6 +15,7 @@ public partial class EstimateView
         IReadOnlyList<SqlSupplierChoice>? Directory, ScopedMaterialsInvoiceFactBasis? InvoiceFact, bool Locked)
     {
         internal bool CanCreateSupplierRow { get; init; }
+        internal bool CanReassignByName { get; init; }
     }
 
     private static ScopedMaterialsSupplierBasis? ReadScopedMaterialsSuppliers(
@@ -84,7 +85,7 @@ public partial class EstimateView
             return new(cursor, originals, absent,
                 originals.Count == 0 && !canCreate ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token),
                 invoiceFacts.Count == 0 ? null : new(cursor, invoiceFacts) { MarkupSales = markup?.Sales }, data.Locked)
-                { CanCreateSupplierRow = canCreate };
+                { CanCreateSupplierRow = canCreate, CanReassignByName = projectFirstAssignment };
         }
         catch (SqlWriteDependencyException) { return null; }
     }
@@ -346,6 +347,10 @@ public partial class EstimateView
         // A missing row is writable only in the explicit one-root fixture.
         var first = selection is [{ IsGroup: false, IsSub: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
+        var existing = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
+            _materialsMode == "kp" && selection is [{ IsGroup: false, IsSub: false }] &&
+            ids.Length == 1 && basis.Originals.TryGetValue(ids[0], out var original) &&
+            SqlMaterialSupplierCreateCommand.CanReassign(original) ? original : null;
         // An admitted legal component still only supports clearing.
         if (ScopedMaterialsSupplierClearOnly(basis, ids))
         {
@@ -357,7 +362,7 @@ public partial class EstimateView
             ? ids.Select(id => basis.Originals[id].SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
-            first is not null ? "Поставщик (можно ввести нового):" :
+            first is not null || existing is not null ? "Поставщик (можно ввести нового):" :
                 $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
             initial.Length == 1 ? initial[0] : "") { Owner = Window.GetWindow(this) };
         dialog.EnableSupplierCompletion(basis.Directory?.Select(s => s.Name) ?? Enumerable.Empty<string>());
@@ -380,6 +385,19 @@ public partial class EstimateView
                     : SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, dialog.Value, operation, _scopedSession);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                     "Поставщик материалов", "supplier", dialog.Value, recoveryPosition: first.PositionId,
+                    ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
+                        GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
+                            .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
+            }
+            else if (existing is not null && dialog.Value.Trim().Length != 0 &&
+                !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out _))
+            {
+                if (_scopedReadNonce is not { } nonce)
+                    throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
+                var command = SqlMaterialSupplierCreateCommand.ReassignByName(nonce, existing, dialog.Value,
+                    Guid.NewGuid(), _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Поставщик материалов", "supplier", dialog.Value, recoveryPosition: existing.PositionId,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
                             .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
