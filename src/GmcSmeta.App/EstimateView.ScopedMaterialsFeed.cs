@@ -169,14 +169,19 @@ public partial class EstimateView
     }
 
     private bool IsVisibleMaterialsSaleHistory(SqlWritePreparedCommand command) =>
-        _visibleEstimateMode == "materials" && command.Adapter is SqlPurchasePriceKeyCommand { IsDirectMaterialsSalePrice: true };
+        _visibleEstimateMode == "materials" && command.Adapter is SqlPurchasePriceKeyCommand { IsDirectMaterialsSalePrice: true } or SqlPurchasePriceKeyCommand { IsDirectExistingMaterialsPrice: true };
 
     // The parent ACK is not evidence that these Materials rows were successfully rebound.
     // Check the existing native postimage, including its formula, not the selected row or formatted text.
     private bool MaterialsSaleHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
         step.Command.Adapter is SqlPurchasePriceKeyCommand number && step.Result.Receipt is { } receipt &&
         _estimate is { Locked: false } && MaterialHistoryPublicationCurrent(number.Kind, number.FixtureNonce) &&
-        _scopedMaterialsCells is { } cells && number.MatchesOwnedReadback(receipt, cells.Numbers);
+        (number.IsDirectExistingMaterialsPrice
+            ? _scopedMaterialsInvoiceFact is { } basis && ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) &&
+              number.PositionIds.Single() is var id && basis.DirectRoots?.Contains(id) == true && MatchesScopedMaterialsInvoiceFact(basis, id) &&
+              (number.Field == SqlPositionNumericField.SalePrice ? basis.MarkupSales : basis.MarkupPlans)?.TryGetValue(id, out var cell) == true &&
+              number.MatchesDirectMaterialsPublication(receipt, cell, basis.Originals[id])
+            : _scopedMaterialsCells is { } cells && number.MatchesOwnedReadback(receipt, cells.Numbers));
 
     private bool MaterialHistoryPublicationCurrent(string kind, string? nonce) =>
         _visibleEstimateMode == "materials" && IsLoaded && IsVisible && IsEnabled && !_detached && MaterialsPanel.IsVisible &&

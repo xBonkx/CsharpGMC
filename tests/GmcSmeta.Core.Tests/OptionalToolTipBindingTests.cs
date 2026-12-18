@@ -6,6 +6,20 @@ namespace GmcSmeta.Core.Tests;
 public sealed class OptionalToolTipBindingTests
 {
     [Fact]
+    public void MissingRootPlanWithAnExistingProcurementDoesNotPromiseAnEditor()
+    {
+        var source = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.Materials.cs"));
+        var getter = source.Split("public string CostTooltip => ", StringSplitOptions.None)[1]
+            .Split("public string MarkupTooltip", StringSplitOptions.None)[0];
+        var neutral = getter.IndexOf("CostMissing && Source is { ParentId: null, IsAreaSummary: false, NativeProcurementId: > 0 }", StringComparison.Ordinal);
+        Assert.True(neutral > 0, "A displayed blank is not permission to edit an existing procurement row.");
+        Assert.Contains("HasFact", getter[..neutral]); // includes a real zero invoice
+        Assert.Contains("CostWork", getter[..neutral]);
+        Assert.Contains("? \"Плановая закупочная цена не указана\"", getter[neutral..]);
+        Assert.Contains(": CostMissing ? \"Закупочная цена не указана — двойной щелчок, чтобы вписать\"", getter[neutral..]);
+    }
+
+    [Fact]
     public void OptionalTextHintsUseSharedConverter()
     {
         var app = AppResourceSource.AppDirectory();

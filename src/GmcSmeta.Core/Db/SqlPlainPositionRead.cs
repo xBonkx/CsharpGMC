@@ -897,12 +897,13 @@ internal static class SqlPlainPositionRead
                 ,CASE WHEN (requested.mask & 67108864)<>0 THEN pr.paid_date END
                 """ : "") + (schema32Fixture ? ProcurementBaseColumns : "") +
                 (materialMarkup ? """
-                ,CASE WHEN (admitted.mask & 128)<>0 AND (pr.cost_price<>0{{planClause}}) THEN p.price END
-                ,CASE WHEN (admitted.mask & 128)<>0 AND (pr.cost_price<>0{{planClause}}) THEN p.formulas END
-                """.Replace("{{planClause}}", materialPlanMarkup ? " OR pr.cost_price IS NULL AND p.purchase_price<>0" : "",
-                    StringComparison.Ordinal) : "") + (materialPlanMarkup
-                    ? ",CASE WHEN (admitted.mask & 128)<>0 AND pr.cost_price IS NULL AND p.purchase_price<>0 THEN p.purchase_price END" : "") +
-                (materialSupplier ? ",c.locked,c.locked_by,c.locked_at" : ""))
+                ,CASE WHEN (admitted.mask & 128)<>0 THEN p.price END
+                ,CASE WHEN (admitted.mask & 128)<>0 THEN p.formulas END
+                """ : "") + (materialPlanMarkup
+                    ? ",CASE WHEN (admitted.mask & 128)<>0 AND pr.cost_price IS NULL THEN p.purchase_price END" : "") +
+                (materialSupplier ? ",c.locked,c.locked_by,c.locked_at" : "") +
+                (materialMarkup ? ",CAST(CASE WHEN (admitted.mask & 128)<>0 " + MaterialSupplierCreateOwner +
+                    " THEN 1 ELSE 0 END AS bit)" : ""))
             .Replace("{{lockPredicate}}", materialSupplier ? "AND ISNULL(p.out_of_kp,0)=0" :
                 schema32Fixture ? "AND c.locked=0" : "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);

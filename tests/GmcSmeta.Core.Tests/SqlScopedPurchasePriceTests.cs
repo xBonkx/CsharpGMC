@@ -6,6 +6,73 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlScopedPurchasePriceTests
 {
     [Theory]
+    [InlineData(SqlPositionNumericField.PurchasePrice, null, null)]
+    [InlineData(SqlPositionNumericField.PurchasePrice, 0d, null)]
+    [InlineData(SqlPositionNumericField.PurchasePrice, 23.125d, null)]
+    [InlineData(SqlPositionNumericField.SalePrice, null, null)]
+    [InlineData(SqlPositionNumericField.SalePrice, 0d, 0d)]
+    [InlineData(SqlPositionNumericField.SalePrice, 23.125d, 12.5d)]
+    public void DirectExistingProcurementPriceKeepsTypedWitnessAcrossOwnInverse(SqlPositionNumericField field, double? before, double? actual)
+    {
+        var native = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string key, object x) => typeof(SqlNoteWriteBaseline).GetField($"<{key}>k__BackingField",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(native,x);
+        Set(nameof(native.Schema32Fixture),true); Set(nameof(native.ProtocolEpoch),Guid.NewGuid());
+        Set(nameof(native.ContractId),12L); Set(nameof(native.ObjectId),13L); Set(nameof(native.SystemId),14L);
+        Set(nameof(native.PositionId),15L); Set(nameof(native.Field),"note"); Set(nameof(native.Name),SqlWriteValue.From("Фланец"));
+        Set(nameof(native.Unit),SqlWriteValue.From("шт")); Set(nameof(native.Form),SqlWriteValue.From(""));
+        Set(nameof(native.CatalogId),SqlWriteValue.From(null));
+        var input = new SqlScopedNumericCell(native,field,SqlWriteValue.From(before), SqlWriteValue.From("\"2+2\""));
+        var fact=new SqlProcurementFieldOriginal(native,57,SqlProcurementField.FactCost,SqlWriteValue.From(actual),null);
+        var nonce=Guid.NewGuid().ToString("N"); var session=Guid.NewGuid();
+        var c=SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce,input,Guid.NewGuid(),session,"125,50",fact);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand command) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+        var applied=Confirm(c); var undo=c.CreateInverse(session,applied,Guid.NewGuid());
+        var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
+        var col=SqlPositionNumericPolicy.Column(field);
+        foreach (var command in new[]{c,undo,redo})
+        {
+            Assert.True(command.HasMaterialFactMarkupDependency && command.RequiresOwnedMaterialsJournalProof);
+            Assert.Contains(new SqlWriteExpectation(fact.Target("cost_price"),fact.Value),command.Intent.Expectations);
+            Assert.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract,12,"locked"),SqlWriteValue.From(false)),command.Intent.Expectations);
+            Assert.Equal(new[]{"formula_"+col,col},command.Intent.Changes.Select(x=>x.Target.Field));
+            Assert.DoesNotContain(command.Intent.Expectations,e=>e.Target.Field is "qty" or "formula_qty");
+            Assert.Throws<InvalidOperationException>(()=>command.Apply(null!,null!,command.Intent));
+        }
+        Assert.Equal(125.5d,c.Intent.Changes.Single(x=>x.Target.Field==col).Desired.Value);
+        Assert.Equal(input.Value,undo.Intent.Changes.Single(x=>x.Target.Field==col).Desired);
+        Assert.Equal(input.FormulaEvidence,undo.Intent.Changes.Single(x=>x.Target.Field=="formula_"+col).Desired);
+        Assert.Equal(c.Intent.Changes.ToArray(),redo.Intent.Changes.ToArray());
+        var sale=new SqlPurchasePriceOriginal(native,SqlWriteValue.From(125.5d),SqlWriteValue.From("{}"),SqlPositionNumericField.SalePrice);
+        var current=new SqlPlainPositionRead.MaterialFactMarkupOriginal(sale,57, fact.Value);
+        c.RequireMaterialFactMarkupEvidence(current);
+        Assert.Throws<SqlWriteDependencyException>(()=>c.RequireMaterialFactMarkupEvidence(current with {ProcurementId=58}));
+        Assert.Throws<SqlWriteDependencyException>(()=>c.RequireMaterialFactMarkupEvidence(current with {Actual=SqlWriteValue.From(actual is null ? 0d : (double?)null)}));
+        Assert.Throws<InvalidOperationException>(()=>c.CreateInverse(Guid.NewGuid(),applied,Guid.NewGuid()));
+        var accepted = new SqlScopedNumericCell(native,field,SqlWriteValue.From(125.5d),SqlWriteValue.From(null));
+        Assert.True(c.MatchesDirectMaterialsPublication(applied.Receipt!,accepted,fact));
+        Assert.False(c.MatchesDirectMaterialsPublication(applied.Receipt!,input,fact));
+        Assert.True(undo.MatchesDirectMaterialsPublication(Confirm(undo).Receipt!,input,fact));
+        // A later peer qty formula from the current physical map must survive our inverse.
+        var currentMap = SqlWriteValue.From("""{"qty":"7*3"}""");
+        var inverseKey = undo.Intent.Changes.Single(x => x.Target.Field == "formula_"+col);
+        var inverseMap = SqlFormulaKeyEvidence.Patch(currentMap,col,inverseKey.Expected,inverseKey.Desired);
+        Assert.Equal(SqlFormulaKeyEvidence.Read(currentMap,"qty"),SqlFormulaKeyEvidence.Read(inverseMap,"qty"));
+        Assert.Equal(input.FormulaEvidence,SqlFormulaKeyEvidence.Read(inverseMap,col));
+        Assert.Throws<InvalidOperationException>(()=>c.CreateInverse(session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        var replaced = new SqlProcurementFieldOriginal(native,58,SqlProcurementField.FactCost,fact.Value,null);
+        Assert.False(c.MatchesDirectMaterialsPublication(applied.Receipt!,accepted,replaced));
+        if (field == SqlPositionNumericField.PurchasePrice)
+        {
+            var realZeroFact = new SqlProcurementFieldOriginal(native,57,SqlProcurementField.FactCost,SqlWriteValue.From(0d),null);
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(
+                nonce,input,Guid.NewGuid(),session,"17",realZeroFact));
+        }
+    }
+
+
+    [Theory]
     [InlineData(SqlPositionNumericField.SalePrice, "null-with-formula")]
     [InlineData(SqlPositionNumericField.PurchasePrice, "null-with-formula")]
     [InlineData(SqlPositionNumericField.SalePrice, "native-float")]
@@ -245,7 +312,7 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.Contains("Field, displayGroup, FixtureNonce, materialsSaleClear);", command);
         Assert.Contains("materialsSaleClear: materialsSaleClear);", command);
         var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
-        Assert.Contains("verifyUnchangedEstimatePrice || materialsSaleClear", writer);
+        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleClear", writer);
         var journal = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
         Assert.True(journal >= 0);
         Assert.Contains("terminalGroup is null ? replay + finalRead", writer[journal..]);
@@ -266,7 +333,7 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.Contains("displayGroup?.RequireCurrent(connection, transaction);", command);
         Assert.Contains("RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null", command);
         var writer = Read("SqlPurchasePriceWriteSql.cs");
-        Assert.Contains("verifyUnchangedEstimatePrice || materialsSaleClear || materialsSaleGroup", writer);
+        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleClear || materialsSaleGroup", writer);
         var journal = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
         Assert.True(journal >= 0);
         Assert.Contains("finalRead + terminalGroup!.BindCurrent(cmd)", writer[journal..]);

@@ -31,6 +31,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly bool markup;
     private readonly bool materialsSaleClear;
     private readonly bool directMaterialsPrice;
+    internal bool IsDirectExistingMaterialsPrice => directMaterialsPrice && HasMaterialFactMarkupDependency;
     internal bool IsDirectMaterialsSalePrice => directMaterialsPrice && Field == SqlPositionNumericField.SalePrice;
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
@@ -197,12 +198,17 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialsRootPrice(string nonce, SqlScopedNumericCell original,
-        Guid operation, Guid session, string input)
+        Guid operation, Guid session, string input, SqlProcurementFieldOriginal? fact = null)
     {
         ArgumentNullException.ThrowIfNull(original);
+        if (fact is not null && (!SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(fact) ||
+            fact.DocumentLocked || !SqlPlainPositionRead.SameIdentity(original.Identity, fact.Identity) ||
+            fact.Value.Value is not null && (original.Field != SqlPositionNumericField.SalePrice ||
+                fact.Value.Value is not double raw || !double.IsFinite(raw))))
+            throw new SqlWriteDependencyException("Изменился исходный факт одиночной строки Материалов.");
         return BuildOwnedLogical(nonce, [original], operation, session,
             new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: true,
-            directMaterialsPrice: true);
+            directMaterialsPrice: true, materialFact: fact);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
@@ -364,7 +370,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         var identity = originals[0].Identity;
         var current = SqlPlainPositionRead.ReadMaterialFactMarkupSale(connection, transaction,
-            (identity.ContractId, identity.PositionId), token, nullFactPlan: MaterialPlan is not null);
+            (identity.ContractId, identity.PositionId), token, nullFactPlan: MaterialPlan is not null || IsDirectExistingMaterialsPrice &&
+                Intent.Expectations.Single(e => e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price").Expected.Value is null);
         RequireMaterialFactMarkupEvidence(current);
         return current;
     }
@@ -384,6 +391,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Изменился исходный плановый закуп Материалов.");
     }
 
+    internal bool MatchesDirectMaterialsPublication(SqlWriteReceipt receipt, SqlScopedNumericCell cell, SqlProcurementFieldOriginal fact)
+    {
+        if (!IsDirectExistingMaterialsPrice || !SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(fact) ||
+            fact.DocumentLocked || !SqlPlainPositionRead.SameIdentity(cell.Identity, fact.Identity) ||
+            !Intent.Expectations.Contains(new SqlWriteExpectation(fact.Target("cost_price"), fact.Value))) return false;
+        return MatchesOwnedReadback(receipt, new Dictionary<(long,string), SqlScopedNumericCell>
+            { [(cell.PositionId, SqlPositionNumericPolicy.Column(cell.Field))] = cell });
+    }
+
     internal bool MatchesMaterialFactMarkupReadback(SqlConnection connection,
         SqlTransaction transaction, SqlWriteReceipt receipt, CancellationToken token)
     {
@@ -396,7 +412,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             if (current.Plan is { } plan) numbers[(sale.PositionId, "purchase_price")] = SqlScopedNumericCell.From(plan);
             return MatchesOwnedReadback(receipt, numbers);
         }
-        catch (Exception ex) when (ex is SqlWriteDependencyException || MaterialPlan is not null && ex is InvalidDataException)
+        catch (Exception ex) when (ex is SqlWriteDependencyException || (MaterialPlan is not null || IsDirectExistingMaterialsPrice) && ex is InvalidDataException)
         { return false; }
     }
 
@@ -437,7 +453,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
         Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false,
         SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false, bool requireInEstimate = false,
-        bool clearMaterialsSalePrice = false, bool formulaCreationFromEstimateEditor = false, bool directMaterialsPrice = false)
+        bool clearMaterialsSalePrice = false, bool formulaCreationFromEstimateEditor = false, bool directMaterialsPrice = false,
+        SqlProcurementFieldOriginal? materialFact = null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
             throw new InvalidOperationException("Exact owned logical original and group identity required.");
@@ -467,7 +484,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
         return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified, requireInEstimate,
             clearMaterialsSalePrice: clearMaterialsSalePrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor,
-            directMaterialsPrice: directMaterialsPrice);
+            directMaterialsPrice: directMaterialsPrice, materialFact: materialFact);
     }
 
     internal IEnumerable<long> PositionIds => originals.Select(o => o.Identity.PositionId);
@@ -591,6 +608,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 SqlWriteValue.From(false)));
         if (markupPercent is not null)
             dependencies = dependencies.Concat(originals.Select(o => new SqlWriteExpectation(Target(o, "work_cost"), o.MarkupCost!)));
+        if (directMaterialsPrice && materialFact is not null && !SqlPositionNumericPolicy.RequiresUnsigned(field))
+            dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, originals[0].Identity.ContractId, "locked"), SqlWriteValue.From(false)));
         if (materialFact is not null)
             dependencies = dependencies.Append(new(materialFact.Target("cost_price"), materialFact.Value));
         if (materialPlan is not null)
@@ -758,7 +777,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // the shared scope is already present in IdentityScopes for every target.
         displayGroup?.RequireCurrent(connection, transaction);
         var targets = originals.Select(o => (o.Identity.ContractId, o.Identity.PositionId)).ToArray();
-        IReadOnlyList<SqlPurchasePriceOriginal> current = HasMaterialFactMarkupDependency
+        IReadOnlyList<SqlPurchasePriceOriginal> current = IsDirectExistingMaterialsPrice && Field == SqlPositionNumericField.PurchasePrice
+            ? [ReadCurrentMaterialFactMarkup(connection, transaction).Plan ?? throw new SqlWriteDependencyException("Отсутствует исходный план Материалов.")]
+            : HasMaterialFactMarkupDependency
             ? [ReadCurrentMaterialFactMarkup(connection, transaction).Sale]
             : IsOwnedSummarySupplierWorkCost ? ReadCurrentSummarySupplierWork(connection, transaction)
             : FixtureNonce is not null

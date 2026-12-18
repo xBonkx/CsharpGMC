@@ -98,6 +98,8 @@ public partial class EstimateView
         public string CostTooltip => HasFact
             ? $"Фактическая цена по счёту. План был: {(Plan is decimal plan ? Money.Format(plan) : "—")}"
             : CostWork ? "Строка работ («Монтаж …») — закупать нечего"
+            : CostMissing && Source is { ParentId: null, IsAreaSummary: false, NativeProcurementId: > 0 }
+                ? "Плановая закупочная цена не указана"
             : CostMissing ? "Закупочная цена не указана — двойной щелчок, чтобы вписать"
             : "";
         public string MarkupTooltip => MarkupWarn ? "Необычная наценка — проверьте закупочную цену" : "";
@@ -159,7 +161,7 @@ public partial class EstimateView
 
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
-    private long[]? ScopedMaterialsTargets(MaterialsRow row, string field)
+    private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
@@ -175,6 +177,10 @@ public partial class EstimateView
             row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_note" or "cost_color" or "supplier") ||
             MaterialsGrid?.Items.Contains(row) != true)
             return null;
+        // This extra typed original belongs only to a literal single inline price,
+        // never the name/unit alias, menu clear, percent or grouped operations.
+        if (inline && field is ("price" or "purchase_price") && row.Source?.NativeProcurementId is > 0)
+            return ScopedExistingMaterialsPrice(row, field, cursor) is null ? null : [row.PositionId];
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
         if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
         if (field == "material_fact_markup")
@@ -304,12 +310,13 @@ public partial class EstimateView
             // A reused row, cursor or native basis cannot confer ownership of a different visit or snapshot.
             editor.Visit != _materialsFeedVisit || !ReferenceEquals(editor.Snapshot, _materialsData) ||
             (editor.Field == "supplier" && !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier)) ||
-            ((editor.Field is "cost_price" or "material_fact_markup") &&
+            ((editor.Field is "cost_price" or "material_fact_markup" || editor.Field is ("price" or "purchase_price") &&
+                row.Source?.NativeProcurementId is > 0) &&
                 !ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)) ||
             editor.Cursor != _scopedMaterialsCursor || editor.Nonce != _scopedReadNonce ||
             editor.Contract != _contractId || ScopedMaterialsField(column.Header?.ToString() ?? "") != editor.Field ||
             !string.Equals(editor.Input, ScopedMaterialsInput(row, editor.Field), StringComparison.Ordinal) ||
-            ScopedMaterialsTargets(row, editor.Field) is not { } ids || !ids.SequenceEqual(editor.Ids))
+            ScopedMaterialsTargets(row, editor.Field, inline: true) is not { } ids || !ids.SequenceEqual(editor.Ids))
             return false;
         var field = editor.Field;
         var nonce = editor.Nonce;
@@ -348,6 +355,9 @@ public partial class EstimateView
                     editor.Visit == _materialsFeedVisit && editor.Nonce == _scopedReadNonce &&
                     editor.Contract == _contractId && ReferenceEquals(editor, _scopedMaterialsEditor) &&
                     ReferenceEquals(editor.Snapshot, _materialsData) && ReferenceEquals(editor.Originals, _scopedMaterialsCells) &&
+                    (prepared.Adapter is not SqlPurchasePriceKeyCommand { IsDirectExistingMaterialsPrice: true } ||
+                        ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact) && ReferenceEquals(source,row.Source) &&
+                        GridSelectionScope.IsCurrentRow(grid,row) && row.PositionId == ids[0]) &&
                     ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
                     ReferenceEquals(kinds, _materialsFeedKinds) && order == _materialsOrderVersion &&
                     ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(rows, grid.ItemsSource) &&
@@ -423,6 +433,14 @@ public partial class EstimateView
                 throw new SqlWriteDependencyException("Недоступен исходный факт для наценки Материалов.");
             var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialFactMarkup(nonce,
                 sale, fact, operation, _scopedSession, percent);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }
+        if (field is ("price" or "purchase_price") && markupRow?.Source?.NativeProcurementId is > 0)
+        {
+            if (clearSalePrice || groups.Count != 0 || ids.Length != 1 || ids[0] != markupRow.PositionId ||
+                _scopedMaterialsCursor is not { } cursor || ScopedExistingMaterialsPrice(markupRow, field, cursor) is not { } direct)
+                throw new SqlWriteDependencyException("Изменились исходные данные цены Материалов.");
+            var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, direct.Cell, operation, _scopedSession, value, direct.Fact);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
         ArgumentNullException.ThrowIfNull(originals);
@@ -1280,8 +1298,9 @@ public partial class EstimateView
         {
             if (e.Row.Item is not MaterialsRow scopedRow ||
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
-                ScopedMaterialsTargets(scopedRow, field) is not { } ids ||
-                (field is not ("supplier" or "cost_price" or "material_fact_markup") && _scopedMaterialsCells is null) || _scopedMaterialsCursor is not { } cursor)
+                ScopedMaterialsTargets(scopedRow, field, inline: true) is not { } ids ||
+                (field is not ("supplier" or "cost_price" or "material_fact_markup") && _scopedMaterialsCells is null &&
+                 !(field is ("price" or "purchase_price") && scopedRow.Source?.NativeProcurementId is > 0)) || _scopedMaterialsCursor is not { } cursor)
             {
                 e.Cancel = true;
                 return;

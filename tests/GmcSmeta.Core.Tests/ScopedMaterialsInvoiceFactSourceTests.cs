@@ -94,7 +94,7 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("MarkupSales = markup?.Sales", supplier);
         var procurement = Source("Core/Db/SqlProcurementFeedProjection.cs");
         Assert.Contains("materialMarkup: materialMarkup is not null", procurement);
-        Assert.Contains("markup.Sales.Add(position, SqlScopedNumericCell.From(sale))", procurement);
+        Assert.Contains("markup.Sales.Add(position, saleCell)", procurement);
         Assert.DoesNotContain("ReadScopedMaterialFactMarkupSales", Source("App/EstimateView.ScopedMaterialsFeed.cs"));
         Assert.Contains("CreateOwnedMaterialFactMarkup(nonce,", grid);
         var adapter = Source("Core/Db/SqlPurchasePriceKeyCommand.cs");
@@ -118,11 +118,11 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility", physical);
         Assert.Contains("IsPlainManualArea(reader, 6, areaBudget!)", physical);
         var preimage = physical.IndexOf("SELECT id,bp,bf FROM @actual;", StringComparison.Ordinal);
-        var exactFormula = physical.IndexOf("!witness.Matches(reader, 2, edits[0].Formulas.Expected)", StringComparison.Ordinal);
+        var exactFormula = physical.IndexOf("!witness.Matches(reader, 2, edit.Formulas.Expected)", StringComparison.Ordinal);
         var journal = physical.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
         var after = physical.IndexOf("replay + finalRead", StringComparison.Ordinal);
         Assert.True(preimage > 0 && exactFormula > preimage && journal > exactFormula && after > journal);
-        Assert.Contains("materialPlan is not null || materialFact is not null || directFormulaJournalProof", physical);
+        Assert.Contains("materialFact is not null || directFormulaJournalProof", physical[physical.IndexOf("var terminalInput", StringComparison.Ordinal)..preimage]);
         Assert.Contains("!witness.Matches(reader, 5, materialFact.Expected)", physical[after..]);
         Assert.DoesNotContain("UPDATE mf", physical);
     }
@@ -173,6 +173,29 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("p.purchase_price)=CONVERT(binary(8),@mp_cost)", physical);
         Assert.Contains("mf.cost_price IS NULL", physical);
         Assert.Contains("!witness.Matches(reader, 7, materialPlan.Expected)", physical);
+    }
+
+    [Fact]
+    public void DirectExistingPriceUsesOnlyItsLiteralInlineEditorAndPlainOwnerNotMenuOrMarkup()
+    {
+        var grid = Source("App/EstimateView.Materials.cs");
+        Assert.Equal(2, grid.Split("inline: true").Length - 1);
+        Assert.Contains("ScopedMaterialsTargets(scopedRow, field, inline: true)",grid);
+        Assert.Contains("ScopedMaterialsTargets(row, editor.Field, inline: true)",grid);
+        Assert.Contains("ScopedMaterialsTargets(row, field) is not { } exact",grid);
+        Assert.Contains("ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)",grid);
+        var read = Source("Core/Db/SqlPlainPositionRead.cs");
+        Assert.Contains("CASE WHEN (admitted.mask & 128)<>0 THEN p.price END",read);
+        Assert.Contains("AND pr.cost_price IS NULL THEN p.purchase_price END",read);
+        Assert.Contains("MaterialSupplierCreateOwner +",read);
+        var gate = Source("App/EstimateView.Materials.InvoiceFact.cs");
+        Assert.Contains("DirectRoots?.Contains(row.PositionId) != true",gate);
+        Assert.Contains("field != \"purchase_price\" || row.HasFact || fact.Value.Value is not null",gate);
+        var writer=Source("Core/Db/SqlPurchasePriceWriteSql.cs");
+        Assert.Contains("mf.id=@mf_id AND mf.position_id=p.id",writer);
+        Assert.Contains("SqlPlainPositionRead.MaterialNullFactPlanReceiptEligibility",writer);
+        Assert.Contains("!witness.Matches(reader, 5, materialFact.Expected)",writer);
+        Assert.DoesNotContain("UPDATE mf",writer);
     }
 
     private static string Source(string file)

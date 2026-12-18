@@ -12,6 +12,9 @@ public partial class EstimateView
     {
         internal IReadOnlyDictionary<long, SqlScopedNumericCell>? MarkupSales { get; init; }
         internal IReadOnlyDictionary<long, SqlScopedNumericCell>? MarkupPlans { get; init; }
+        // The supplier/fact projection also admits linked stages. Only these IDs
+        // passed the stricter ordinary, unlinked price-owner predicate.
+        internal IReadOnlySet<long>? DirectRoots { get; init; }
     }
 
     private long[]? ScopedMaterialFactMarkupTarget(MaterialsRow row, SqlWriteFeedCursor cursor)
@@ -44,6 +47,31 @@ public partial class EstimateView
             nativePlan.Value.Value is not double raw || !double.IsFinite(raw) || Money.FromDouble(raw) != plan ||
             basis.MarkupSales is not { } sales || !sales.TryGetValue(row.PositionId, out var sale)) return null;
         return MatchesDisplayedMaterialsMarkupSale(row, displayed, sale) ? (sale, nativePlan, original) : null;
+    }
+
+    private (SqlScopedNumericCell Cell, SqlProcurementFieldOriginal Fact)? ScopedExistingMaterialsPrice(
+        MaterialsRow row, string field, SqlWriteFeedCursor cursor)
+    {
+        if (row.IsSub || row.IsGroup || row.Source is not { } source ||
+            _scopedMaterialsInvoiceFact?.DirectRoots?.Contains(row.PositionId) != true ||
+            ScopedMaterialsInvoiceFactTarget(row, cursor) is not { Length: 1 } ||
+            _scopedMaterialsInvoiceFact is not { } basis || !basis.Originals.TryGetValue(row.PositionId, out var fact) ||
+            fact.DocumentLocked || fact.ProtocolEpoch != cursor.ProtocolEpoch || fact.ContractId != _contractId)
+            return null;
+        if (field == "price" && basis.MarkupSales?.TryGetValue(row.PositionId, out var sale) == true &&
+            MatchesDisplayedMaterialsMarkupSale(row, source, sale)) return (sale, fact);
+        // Here "Закуп за ед." displays the effective cost. Do not edit a hidden plan
+        // behind an actual invoice value, even when that value is a real zero.
+        if (field != "purchase_price" || row.HasFact || fact.Value.Value is not null ||
+            basis.MarkupPlans is not { } plans || !plans.TryGetValue(row.PositionId, out var plan) ||
+            row.Plan != source.Plan || row.UnitCost != source.Plan ||
+            !string.Equals(row.CostRaw, MaterialsPlanInput(source), StringComparison.Ordinal)) return null;
+        return (plan.Value.Value switch
+        {
+            null => source.Plan is null,
+            double raw when double.IsFinite(raw) => Money.FromDouble(raw) == source.Plan,
+            _ => false
+        }) ? (plan, fact) : null;
     }
 
     private static bool MatchesDisplayedMaterialsMarkupSale(MaterialsRow row, CostMaterialsPosition displayed,

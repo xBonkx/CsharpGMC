@@ -116,16 +116,19 @@ internal static class SqlPurchasePriceWriteSql
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
             "((p.[" + column + "]=r.bp) OR (p.[" + column + "] IS NULL AND r.bp IS NULL))";
         if (markup) exactBefore += " AND (p.work_cost=r.bc OR (p.work_cost IS NULL AND r.bc IS NULL))";
+        var directExisting = directMaterialsPrice && materialFact is not null;
+        var nullFact = materialFact is not null && materialFact.Expected.Value is null;
         if (materialFact is not null)
         {
             if (!recordTerminalGroup || !logicalKey || markup || componentNumeric || edits.Count != 1 ||
-                field != SqlPositionNumericField.SalePrice || terminalGroup is not null || intent.AtomicGroupId is not null ||
+                (field != SqlPositionNumericField.SalePrice && !(directExisting && nullFact && field == SqlPositionNumericField.PurchasePrice)) ||
+                terminalGroup is not null || intent.AtomicGroupId is not null ||
                 edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null } ||
-                (materialPlan is not null ? materialFact.Expected.Value is not null :
-                    materialFact.Expected.Value is not double raw || !double.IsFinite(raw)))
+                (nullFact ? materialPlan is null && !directExisting :
+                    materialPlan is not null || materialFact.Expected.Value is not double raw || !double.IsFinite(raw)))
                 throw new SqlWriteDependencyException("Invalid standalone material actual-cost dependency.");
             exactBefore += " AND EXISTS (SELECT 1 FROM dbo.procurement mf WITH (HOLDLOCK) " +
-                "WHERE mf.id=@mf_id AND mf.position_id=p.id AND " + (materialPlan is not null
+                "WHERE mf.id=@mf_id AND mf.position_id=p.id AND " + (nullFact
                     ? "mf.cost_price IS NULL)" : "CONVERT(binary(8),mf.cost_price)=CONVERT(binary(8),@mf_cost))");
         }
         if (materialPlan is not null)
@@ -144,7 +147,8 @@ internal static class SqlPurchasePriceWriteSql
             throw new ArgumentException("Exact owned Summary membership required.");
         if (directMaterialsPrice && (!recordTerminalGroup || !logicalKey || !requireInEstimate ||
             !hasFormula || componentNumeric || markup || materialsSaleClear || directFormulaJournalProof ||
-            directAreaClearJournalProof || terminalGroup is not null || materialPlan is not null || materialFact is not null ||
+            directAreaClearJournalProof || terminalGroup is not null || materialPlan is not null ||
+            directExisting && !intent.Expectations.Contains(new SqlWriteExpectation(new(SqlWriteEntity.Contract, edits[0].Original.ContractId, "locked"), SqlWriteValue.From(false))) ||
             intent.AtomicGroupId is not null || edits.Count != 1 ||
             field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) ||
             edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))
@@ -153,7 +157,7 @@ internal static class SqlPurchasePriceWriteSql
         if (materialFact is not null)
         {
             cmd.Parameters.Add("@mf_id", SqlDbType.BigInt).Value = materialFact.Target.Id;
-            if (materialPlan is null)
+            if (!nullFact)
                 cmd.Parameters.Add("@mf_cost", SqlDbType.Float).Value = materialFact.Expected.Value!;
         }
         if (materialPlan is not null)
@@ -295,7 +299,7 @@ internal static class SqlPurchasePriceWriteSql
         if (materialFact is not null)
             sql.Append(" INNER JOIN dbo.procurement mf WITH (HOLDLOCK) ON mf.id=@mf_id AND mf.position_id=p.id");
         if (materialFact is not null)
-            sql.Append(" WHERE 1=1 ").Append(materialPlan is null ? SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility :
+            sql.Append(" WHERE 1=1 ").Append(!nullFact ? SqlPlainPositionRead.MaterialFactMarkupReceiptEligibility :
                 SqlPlainPositionRead.MaterialNullFactPlanReceiptEligibility);
         else if (materialPlan is not null)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.MaterialPlanMarkupReceiptEligibility);
