@@ -165,14 +165,14 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
-    public void SummarySameGroupClientPriceUsesOwnedJournalBeforeTerminalEvidence()
+    public void SummaryGroupedClientPriceUsesOwnedJournalBeforeTerminalEvidence()
     {
         var executor=Source("Db/SqlWriteExecutor.cs", "GmcSmeta.Core");
-        var arm=executor.IndexOf("SqlPurchasePriceKeyCommand { RequiresOwnedSummarySameSaleJournalProof: true }",StringComparison.Ordinal);
+        var arm=executor.IndexOf("SqlPurchasePriceKeyCommand { RequiresOwnedSummarySaleJournalProof: true }",StringComparison.Ordinal);
         var record=executor.IndexOf(".ApplyAndRecordOwnedPurchaseGroup(conn, tx, intent)",StringComparison.Ordinal);
         Assert.True(arm>=0 && record>arm);
         var command=Source("Db/SqlPurchasePriceKeyCommand.cs", "GmcSmeta.Core");
-        Assert.Contains("displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same }",command);
+        Assert.Contains("displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System }",command);
         Assert.Contains("displayGroup?.RequireCurrent(connection, transaction);",command);
         var sql=Source("Db/SqlPurchasePriceWriteSql.cs", "GmcSmeta.Core");
         var physical=sql.IndexOf("SELECT id,bp,bf FROM @actual ORDER BY id;",StringComparison.Ordinal);
@@ -181,8 +181,9 @@ public sealed class CostSummaryCommandScopeSourceTests
         var terminal=sql.IndexOf("replay + finalRead + terminalGroup!.BindCurrent(cmd)",StringComparison.Ordinal);
         Assert.True(physical>=0 && check>physical && journal>check && terminal>journal);
         Assert.Contains("PlainOwnedRootReceiptEligibility",sql);
-        Assert.Contains("materialsSaleGroup || summarySameSaleGroup || materialPlan",sql);
-        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySameSaleGroup;",sql);
+        Assert.Contains("terminalGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System }",sql);
+        Assert.Contains("materialsSaleGroup || summarySaleGroup || materialPlan",sql);
+        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySaleGroup;",sql);
     }
 
     [Fact]

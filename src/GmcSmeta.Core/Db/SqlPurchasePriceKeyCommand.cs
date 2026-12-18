@@ -735,11 +735,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
         displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog;
 
-    // Summary «Цена клиенту» for an ordinary same-group (including a
-    // filtered singleton) owns displayed prices and the full selector proof.
-    internal bool RequiresOwnedSummarySameSaleJournalProof =>
+    // Summary «Цена клиенту» for an ordinary same or system group owns
+    // displayed prices and the full selector proof, even for a filtered singleton.
+    internal bool RequiresOwnedSummarySaleJournalProof =>
         FixtureNonce is not null && Field == SqlPositionNumericField.SalePrice && RequiresInEstimate &&
-        Intent.AtomicGroupId is not null && displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same };
+        Intent.AtomicGroupId is not null && displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
 
     internal bool RequiresOwnedFormulaCreationJournalProof { get; }
     internal bool RequiresOwnedAreaClearJournalProof { get; }
@@ -747,7 +747,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
             ? throw new InvalidOperationException("Exact scoped supplier work scalar requires terminal journal proof.")
-            : RequiresOwnedEstimatePriceLikeJournalProof || RequiresOwnedSummarySameSaleJournalProof
+            : RequiresOwnedEstimatePriceLikeJournalProof || RequiresOwnedSummarySaleJournalProof
                 ? throw new InvalidOperationException("Exact scoped price group requires terminal journal proof.")
                 : RequiresOwnedFormulaCreationJournalProof || RequiresOwnedAreaClearJournalProof
                     ? throw new InvalidOperationException("Exact scoped formula or manual area write requires terminal journal proof.")
@@ -765,7 +765,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecordOwnedPurchaseGroup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         if (!RequiresOwnedMaterialsJournalProof && !RequiresOwnedEstimatePriceLikeJournalProof &&
-            !RequiresOwnedSummarySameSaleJournalProof && !RequiresOwnedFormulaCreationJournalProof && !RequiresOwnedAreaClearJournalProof)
+            !RequiresOwnedSummarySaleJournalProof && !RequiresOwnedFormulaCreationJournalProof && !RequiresOwnedAreaClearJournalProof)
             throw new InvalidOperationException("Exact owned numeric journal route required.");
         return ApplyCore(connection, transaction, intent, record: true);
     }
@@ -827,7 +827,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new SqlWriteConflictException(firstConflict with { Isolated = conflicts == 1 });
         var estimateGroupFormula = RequiresOwnedFormulaCreationJournalProof && displayGroup?.Mode == SqlCostGroupMode.EstimateSame;
         return SqlPurchasePriceWriteSql.ApplyPhysical(connection, transaction, Intent, edits, logicalKey: true,
-            terminalGroup: markup || RequiresOwnedEstimatePriceLikeJournalProof || estimateGroupFormula || RequiresOwnedSummarySameSaleJournalProof ||
+            terminalGroup: markup || RequiresOwnedEstimatePriceLikeJournalProof || estimateGroupFormula || RequiresOwnedSummarySaleJournalProof ||
                 RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record,
             directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof,
             directAreaClearJournalProof: RequiresOwnedAreaClearJournalProof, directMaterialsPrice: directMaterialsPrice,

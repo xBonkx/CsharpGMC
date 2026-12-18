@@ -3,16 +3,16 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedSummaryFeedSourceTests
 {
     [Fact]
-    public void SameSaleGroupUsesThePublishedReceiptRatherThanTheNewVisibleSelection()
+    public void SummarySaleGroupUsesThePublishedReceiptRatherThanTheNewVisibleSelection()
     {
         var summary = Source("EstimateView.ScopedSummaryFeed.cs");
         var gate = summary[summary.IndexOf("private bool IsVisibleSummaryPriceHistory(", StringComparison.Ordinal)..
             summary.IndexOf("private bool SummaryPriceHistoryPublished", StringComparison.Ordinal)];
-        Assert.Contains("number.RequiresOwnedSummarySameSaleJournalProof ||", gate);
+        Assert.Contains("number.RequiresOwnedSummarySaleJournalProof ||", gate);
         Assert.Contains("command.Intent.AtomicGroupId is null && !number.PositionIds.Skip(1).Any()", gate);
         var owner = summary[summary.IndexOf("private Func<bool> CaptureSummaryPriceHistoryOwner(", StringComparison.Ordinal)..
             summary.IndexOf("private void RevokeScopedSummaryRead()", StringComparison.Ordinal)];
-        Assert.Contains("RequiresOwnedSummarySameSaleJournalProof: true", owner);
+        Assert.Contains("RequiresOwnedSummarySaleJournalProof: true", owner);
         Assert.Contains("number.MatchesOwnedReadback(receipt, numbers.Numbers)", owner);
         Assert.DoesNotContain("SelectedItem", owner);
         Assert.DoesNotContain("SummaryGrid.Items", owner);

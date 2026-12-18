@@ -197,13 +197,13 @@ public sealed class SqlScopedPurchasePriceTests
         var inputs=new Dictionary<long,string>{{15,"44.25"}};
         var command=SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,[cell],Guid.NewGuid(),session,
             inputs,Guid.NewGuid(),full,requireInEstimate:true);
-        Assert.True(command.RequiresOwnedSummarySameSaleJournalProof);
+        Assert.True(command.RequiresOwnedSummarySaleJournalProof);
         Assert.False(command.IsOwnedSummarySupplierWorkCost || command.RequiresOwnedMaterialsJournalProof);
         Assert.False(SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce,cell,Guid.NewGuid(),session,"44.25",
-            requireInEstimate:true).RequiresOwnedSummarySameSaleJournalProof);
+            requireInEstimate:true).RequiresOwnedSummarySaleJournalProof);
         Assert.False(SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce,[cell],Guid.NewGuid(),session,inputs,Guid.NewGuid(),
-            SqlCostGroupOriginal.FromOwnedSummary([cell],SqlCostGroupMode.System,systemId:14,fullGroupIds:[15,16]),
-            requireInEstimate:true).RequiresOwnedSummarySameSaleJournalProof);
+            SqlCostGroupOriginal.FromOwnedSummary([cell],SqlCostGroupMode.Supplier,supplier:"",fullGroupIds:[15,16]),
+            requireInEstimate:true).RequiresOwnedSummarySaleJournalProof);
         Assert.Equal(15L,Assert.Single(command.PositionIds));
         Assert.Contains(full.Evidence,command.Intent.Expectations);
         Assert.All(command.Intent.Changes,change=>Assert.Equal(15L,change.Target.Id));
@@ -229,7 +229,7 @@ public sealed class SqlScopedPurchasePriceTests
         }
         var undo=command.CreateInverse(session,confirmed,Guid.NewGuid());
         var redo=undo.CreateInverse(session,Confirm(undo),Guid.NewGuid());
-        Assert.True(undo.RequiresOwnedSummarySameSaleJournalProof && redo.RequiresOwnedSummarySameSaleJournalProof);
+        Assert.True(undo.RequiresOwnedSummarySaleJournalProof && redo.RequiresOwnedSummarySaleJournalProof);
         Assert.Contains(full.Evidence,undo.Intent.Expectations);
         Assert.All(undo.Intent.Changes,change=>Assert.Equal(15L,change.Target.Id));
         Assert.Equal(value,undo.Intent.Changes.Single(c=>c.Target.Field=="price").Desired);
