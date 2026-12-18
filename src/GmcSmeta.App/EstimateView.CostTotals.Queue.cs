@@ -16,14 +16,23 @@ public partial class EstimateView
         SqlTotalsArticle Article, Func<bool> Current);
     private TotalsTransportInput? _totalsTransportInput;
 
-    private static SqlTotalsArticle? PlainTotalsClientArticle(string key, string column) => column == "sell"
+    private SqlTotalsArticle? PlainTotalsClientArticle(string key, string column) => column == "sell"
         ? key switch
         {
             "trans" => SqlTotalsArticle.TransportAmount,
             "pnr" => SqlTotalsArticle.PnrAmount,
+            "smr" when _scopedTotalsGridOriginal?.SmrMode.Value is "sum" => SqlTotalsArticle.SmrAmount,
             _ => null
         }
         : null;
+
+    private static string? PlainTotalsClientKey(string field) => field switch
+    {
+        "transport_amount" => "trans",
+        "pnr_amount" => "pnr",
+        "smr_amount" => "smr",
+        _ => null
+    };
 
     private bool IsPlainTotalsClientAmount(TotalsRow row, string column) =>
         PlainTotalsClientArticle(row.Key, column) is not null && _scopedReadNonce is not null &&
@@ -101,8 +110,8 @@ public partial class EstimateView
     private bool IsVisibleTotalsTransportHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "totals" && _doc is { Kind: "kp", IsStage: false } &&
         command.Adapter is SqlTotalsArticleCommand && command.Intent.AtomicGroupId is null &&
-        command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract, Field: "transport_amount" or "pnr_amount" } }] &&
-        PlainTotalsClientArticle(command.Intent.Changes[0].Target.Field == "pnr_amount" ? "pnr" : "trans", "sell") is not null;
+        command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract, Field: "transport_amount" or "pnr_amount" or "smr_amount" } change }] &&
+        PlainTotalsClientKey(change.Field) is { } key && PlainTotalsClientArticle(key, "sell") is not null;
 
     // The parent ACK did not publish the Totals grid. Use the native article from the
     // completed bind, not a formatted row, the selection, or the parent's readback.
@@ -118,7 +127,8 @@ public partial class EstimateView
         step.Command.Adapter is SqlTotalsArticleCommand article && article.MatchesReadbackOwner(original) &&
         step.Result.Receipt?.Changes is [var change] && change.Target.Id == original.ContractId &&
         SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var changedArticle) &&
-        changedArticle is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount &&
+        changedArticle is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount or SqlTotalsArticle.SmrAmount &&
+        (changedArticle != SqlTotalsArticle.SmrAmount || original.SmrMode.Value is "sum") &&
         change.After.Equals(original.Value(changedArticle));
 
     private Func<bool> CaptureTotalsTransportHistoryOwner(bool undo,
