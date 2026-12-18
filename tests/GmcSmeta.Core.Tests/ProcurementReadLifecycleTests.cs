@@ -176,7 +176,7 @@ public sealed class ProcurementReadLifecycleTests
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
         var loader = File.ReadAllText(Path.Combine(app, "ProcurementPane.Loading.cs"));
         var pane = File.ReadAllText(Path.Combine(app, "ProcurementPane.xaml.cs"));
-        var incremental = File.ReadAllText(Path.Combine(app, "ProcurementPane.Incremental.cs"));
+        var incremental = File.ReadAllText(Path.Combine(app, "ProcurementPane.Incremental.cs")).ReplaceLineEndings("\n");
         Assert.Contains("bool requiredReadback = true", loader);
         Assert.Contains("requiredReadback ? null : new CancellationTokenSource()", loader);
         Assert.Contains("token.IsCancellationRequested || generation != _reloadGeneration", loader);

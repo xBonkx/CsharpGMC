@@ -32,14 +32,14 @@ public sealed class ShipmentReadLifecycleTests
             root = root.Parent;
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-        var pane = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs"));
+        var pane = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs")).ReplaceLineEndings("\n");
         var apply = pane[pane.IndexOf("private void ApplyShipment", StringComparison.Ordinal)..
             pane.IndexOf("private static ShipmentPreviewRow BuildPreviewRow", StringComparison.Ordinal)];
         Assert.Contains("LinesGrid.ItemsSource = view;\n        if (!CurrentBind()) return;", apply);
         Assert.Contains("RestoreGridState(gridState, view, scopedBindCurrent)", apply);
         Assert.Contains("UpdateShipmentSteps(current, scopedBindCurrent)", apply);
         Assert.Contains("++_shipmentSelectionGeneration;\n        if (!IsLoaded || _building) return;", pane);
-        var loader = File.ReadAllText(Path.Combine(app, "ShipmentsPane.Loading.cs"));
+        var loader = File.ReadAllText(Path.Combine(app, "ShipmentsPane.Loading.cs")).ReplaceLineEndings("\n");
         Assert.Contains("selectionGeneration == _shipmentSelectionGeneration", loader);
         Assert.Contains("if (!CurrentBind()) return false;", loader);
         Assert.Contains("_scopedShipmentPoll = null;\n        cancellation?.Cancel();", loader);
@@ -79,8 +79,8 @@ public sealed class ShipmentReadLifecycleTests
             root = root.Parent;
         Assert.NotNull(root);
         var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
-        var loader = File.ReadAllText(Path.Combine(app, "ShipmentsPane.Loading.cs"));
-        var pane = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs"));
+        var loader = File.ReadAllText(Path.Combine(app, "ShipmentsPane.Loading.cs")).ReplaceLineEndings("\n");
+        var pane = File.ReadAllText(Path.Combine(app, "ShipmentsPane.xaml.cs")).ReplaceLineEndings("\n");
         Assert.Contains("bool requiredReadback = true", loader);
         Assert.Contains("requiredReadback ? null : new CancellationTokenSource()", loader);
         Assert.Contains("if (_quantityBusy || _ordinaryShipmentCancellation is not", loader);

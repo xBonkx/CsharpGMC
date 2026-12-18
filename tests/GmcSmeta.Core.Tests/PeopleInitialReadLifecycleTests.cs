@@ -117,7 +117,7 @@ public sealed class PeopleInitialReadLifecycleTests
             root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "PeopleWindow.xaml.cs"));
-        var apply = source[source.IndexOf("private void ApplyDirectory", StringComparison.Ordinal)..source.IndexOf("private void UpdateCounts", StringComparison.Ordinal)];
+        var apply = source[source.IndexOf("private bool ApplyDirectory", StringComparison.Ordinal)..source.IndexOf("private void UpdateCounts", StringComparison.Ordinal)];
         Assert.Contains("string.IsNullOrWhiteSpace(revision)", apply);
         Assert.Contains("_peopleSearch = _people.ToDictionary", apply);
         Assert.Contains("_carSearch = _cars.ToDictionary", apply);
@@ -138,7 +138,7 @@ public sealed class PeopleInitialReadLifecycleTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "PeopleWindow.xaml.cs"));
         var reload = source[source.IndexOf("private async Task ReloadReadOnlyAsync", StringComparison.Ordinal)..
-            source.IndexOf("private void ApplyDirectory", StringComparison.Ordinal)];
+            source.IndexOf("private bool ApplyDirectory", StringComparison.Ordinal)];
         Assert.Contains("RememberChecks();", reload);
         Assert.Contains("_revision = \"\";", reload);
         Assert.Contains("content.IsEnabled = false;", reload);
@@ -154,6 +154,61 @@ public sealed class PeopleInitialReadLifecycleTests
         Assert.Contains("await ReloadReadOnlyAsync(option.History);", source);
         Assert.Contains("if (string.IsNullOrWhiteSpace(_revision))", source);
         Assert.Contains("private async Task ReloadMutationAsync", source);
+    }
+
+    [Fact]
+    public void OwnedDirectoryReadsKeepLiveFloorAndVisitThroughOrdinaryPublication()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "PeopleWindow.Scoped.cs"))) root = root.Parent;
+        Assert.NotNull(root);
+        var scoped = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "PeopleWindow.Scoped.cs")).ReplaceLineEndings("\n");
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(_displayedScopedCursor, _scopedObservedCursor)", scoped);
+        Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(retained, live)", scoped);
+        Assert.Contains("visit != _scopedDirectoryVisit", scoped);
+        Assert.Contains("!IsLoaded || !base.IsVisible || !ScopedAdmissionCurrent", scoped);
+        Assert.Contains("cursor.IsCompletedContinuationOf(ScopedDirectoryReadFloor())", scoped);
+        foreach (var (begin, end, image) in new[]
+        {
+            ("private async Task InitializeScopedAsync", "private void ApplyScopedMode", "snapshot"),
+            ("private async Task ReloadScopedDirectoryAsync", "private Task ChangeCarActiveScopedAsync", "fresh")
+        })
+        {
+            var read = scoped[scoped.IndexOf(begin, StringComparison.Ordinal)..scoped.IndexOf(end, StringComparison.Ordinal)];
+            var floor = read.IndexOf("var floor = ScopedDirectoryReadFloor();", StringComparison.Ordinal);
+            var query = read.IndexOf("await SqlCarActiveCommand.CaptureOwnedSchema32Async(", StringComparison.Ordinal);
+            var bind = read.IndexOf("if (!ApplyDirectory(", StringComparison.Ordinal);
+            var ready = read.IndexOf("_scopedBasis = " + image + ";", StringComparison.Ordinal);
+            Assert.True(floor >= 0 && query > floor && bind > query && ready > bind);
+            Assert.Contains("showInactive, floor, token)", read);
+            Assert.Contains("() => ScopedDirectoryReadCurrent(visit, token, " + image + ".Cursor)", read);
+            Assert.Contains("if (!ScopedDirectoryReadCurrent(visit, token, " + image + ".Cursor)) return;", read);
+            Assert.Contains("visit != _scopedDirectoryVisit && IsLoaded && base.IsVisible", read);
+        }
+        var owner = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "PeopleWindow.xaml.cs"));
+        Assert.Contains("await ScopedDirectoryVisibilityChangedAsync(content)", owner);
+    }
+
+    [Fact]
+    public void DirectoryRebindChecksOwnershipAfterEverySynchronousGridCallback()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "PeopleWindow.xaml.cs"))) root = root.Parent;
+        Assert.NotNull(root);
+        var owner = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "PeopleWindow.xaml.cs")).ReplaceLineEndings("\n");
+        var start = owner.IndexOf("private bool ApplyDirectory(", StringComparison.Ordinal);
+        Assert.True(start >= 0, "Directory binder must return whether its guarded publication completed.");
+        var bind = owner[start..owner.IndexOf("private void ApplyFilter(", start, StringComparison.Ordinal)];
+        Assert.Contains("Func<bool>? publicationCurrent = null", bind);
+        foreach (var call in new[] { "PeopleGrid.ItemsSource = _people;", "CarsGrid.ItemsSource = _cars;",
+            "PeopleGrid.SelectedItem = _people.FirstOrDefault(x => x.Id == selectedP);",
+            "CarsGrid.SelectedItem = _cars.FirstOrDefault(x => x.Id == selectedC);" })
+        {
+            var after = bind[(bind.IndexOf(call, StringComparison.Ordinal) + call.Length)..].TrimStart();
+            Assert.StartsWith("if (publicationCurrent?.Invoke() == false) return false;", after);
+        }
+        Assert.Contains("ApplyFilter(publicationCurrent);", bind);
+        Assert.Contains("return publicationCurrent?.Invoke() != false;", bind);
     }
 
 }

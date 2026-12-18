@@ -22,7 +22,9 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("_materialsFeedKinds = scoped.EnabledKinds;", route);
         Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint)", route);
         Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", route);
-        Assert.Contains("token), checkpoint.HistoryLost);", route);
+        Assert.Contains("token), checkpoint.HistoryLost)", route);
+        Assert.Contains("Markup = ReadScopedMaterialsMarkup(conn, tx, contract, data, cursor, enabledKinds, token)", route);
+        Assert.Contains("Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token)", route);
         Assert.Contains("var probeKinds = sameBasis ? _materialsFeedKinds : null;", route);
         var revoke=route.IndexOf("_scopedMaterialsCursor = null;",StringComparison.Ordinal);
         Assert.True(revoke>=0);

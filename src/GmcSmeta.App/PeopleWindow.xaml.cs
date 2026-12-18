@@ -98,9 +98,11 @@ public partial class PeopleView : UserControl
         HintText.Text = "Загрузка справочника…";
         Loaded += async (_, _) =>
         {
-            if (IsScoped) await InitializeScopedAsync(content);
+            if (IsScoped) await ScopedDirectoryVisibilityChangedAsync(content);
             else await InitializeAsync(connectionString, content);
         };
+        IsVisibleChanged += async (_, _) => await ScopedDirectoryVisibilityChangedAsync(content);
+        Unloaded += async (_, _) => await ScopedDirectoryVisibilityChangedAsync(content);
     }
 
     internal bool TryLeave()
@@ -296,9 +298,10 @@ public partial class PeopleView : UserControl
         }
     }
 
-    private void ApplyDirectory(IReadOnlyList<PeoplePerson> people, IReadOnlyList<PeopleCar> cars,
-        string revision, long? selectedP, long? selectedC)
+    private bool ApplyDirectory(IReadOnlyList<PeoplePerson> people, IReadOnlyList<PeopleCar> cars,
+        string revision, long? selectedP, long? selectedC, Func<bool>? publicationCurrent = null)
     {
+        if (publicationCurrent?.Invoke() == false) return false;
         if (string.IsNullOrWhiteSpace(revision))
             throw new DBConcurrencyException("Справочник получен без ревизии. Повторите загрузку.");
         _people = people.ToList();
@@ -320,15 +323,24 @@ public partial class PeopleView : UserControl
             foreach (var c in _cars) c.Selected = _checkedCars.Contains(c.Id);
         }
         _loading = true;
-        PeopleGrid.ItemsSource = _people;
-        CarsGrid.ItemsSource = _cars;
-        PeopleGrid.SelectedItem = _people.FirstOrDefault(x => x.Id == selectedP);
-        CarsGrid.SelectedItem = _cars.FirstOrDefault(x => x.Id == selectedC);
-        _loading = false;
-        ApplyFilter();
+        try
+        {
+            PeopleGrid.ItemsSource = _people;
+            if (publicationCurrent?.Invoke() == false) return false;
+            CarsGrid.ItemsSource = _cars;
+            if (publicationCurrent?.Invoke() == false) return false;
+            PeopleGrid.SelectedItem = _people.FirstOrDefault(x => x.Id == selectedP);
+            if (publicationCurrent?.Invoke() == false) return false;
+            CarsGrid.SelectedItem = _cars.FirstOrDefault(x => x.Id == selectedC);
+            if (publicationCurrent?.Invoke() == false) return false;
+        }
+        finally { _loading = false; }
+        ApplyFilter(publicationCurrent);
+        return publicationCurrent?.Invoke() != false;
     }
-    private void ApplyFilter()
+    private void ApplyFilter(Func<bool>? publicationCurrent = null)
     {
+        if (publicationCurrent?.Invoke() == false) return;
         var query = PeopleRules.Clean(SearchBox.Text);
         foreach (var (view, person) in new[] { (CollectionViewSource.GetDefaultView(PeopleGrid.ItemsSource), true),
             (CollectionViewSource.GetDefaultView(CarsGrid.ItemsSource), false) })
@@ -339,6 +351,7 @@ public partial class PeopleView : UserControl
                     personText.Contains(query, StringComparison.CurrentCultureIgnoreCase)
                 : row is PeopleCar c && _carSearch.TryGetValue(c.Id, out var carText) &&
                     carText.Contains(query, StringComparison.CurrentCultureIgnoreCase);
+            if (publicationCurrent?.Invoke() == false) return;
         }
         UpdateCounts();
     }

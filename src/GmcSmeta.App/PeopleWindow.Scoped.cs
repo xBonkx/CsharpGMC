@@ -24,6 +24,7 @@ public partial class PeopleView
     private string _scopedConnectionString = "";
     private SqlWriteFeedCursor? _displayedScopedCursor;
     private SqlWriteFeedCursor? _scopedObservedCursor;
+    private long _scopedDirectoryVisit;
     private SqlCarActiveCommand.Snapshot? _scopedBasis;
     private IReadOnlyList<PeopleCar>? _scopedCarsSource;
     private PendingCarActive? _pendingCarActive;
@@ -38,47 +39,97 @@ public partial class PeopleView
     private static string ScopedRevision(SqlWriteFeedCursor cursor) =>
         "s01:" + cursor.ProtocolEpoch.ToString("N") + ":" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    private async Task InitializeScopedAsync(UIElement content)
+    private SqlWriteFeedCursor ScopedDirectoryReadFloor()
     {
-        if (_closed || !IsScoped || _scopedBasis is not null) return;
-        if (!ScopedAdmissionCurrent)
+        var retained = SqlFeedSnapshot.RequireRecoveryBasis(_displayedScopedCursor, _scopedObservedCursor);
+        var live = _liveScopedCursor is null ? retained : _liveScopedCursor.Invoke();
+        if (live is null) throw new SqlWriteDependencyException("Нет актуального снимка оболочки S-01.");
+        return SqlFeedSnapshot.RequireRecoveryBasis(retained, live)
+            ?? throw new SqlWriteDependencyException("Нет исходного снимка справочника S-01.");
+    }
+
+    private bool ScopedDirectoryReadCurrent(long visit, CancellationToken token, SqlWriteFeedCursor? cursor = null)
+    {
+        if (token.IsCancellationRequested || visit != _scopedDirectoryVisit ||
+            !IsLoaded || !base.IsVisible || !ScopedAdmissionCurrent) return false;
+        if (cursor is null) return true;
+        try { return cursor.IsCompletedContinuationOf(ScopedDirectoryReadFloor()); }
+        catch (SqlWriteDependencyException) { return false; }
+    }
+
+    private async Task ScopedDirectoryVisibilityChangedAsync(UIElement content)
+    {
+        if (!IsScoped) return;
+        ++_scopedDirectoryVisit;
+        if (!IsLoaded || !base.IsVisible)
         {
-            _loading = false;
-            HintText.Text = "Допуск изменился. Откройте справочник заново.";
+            _initialCancellation?.Cancel();
+            _reloadCancellation?.Cancel();
             return;
         }
+        // The retiring ordinary worker owns its slot until finally. It will
+        // restart the current visible visit; never overlap directory reads.
+        if (_initialCancellation is not null || _reloadCancellation is not null || _operationBusy) return;
+        if (_scopedBasis is null) await InitializeScopedAsync(content);
+        else await ReloadScopedDirectoryAsync();
+    }
+
+    private async Task InitializeScopedAsync(UIElement content)
+    {
+        if (_closed || !IsScoped || _scopedBasis is not null || _initialCancellation is not null) return;
         using var cancellation = new CancellationTokenSource();
         _initialCancellation = cancellation;
         var token = cancellation.Token;
+        var visit = _scopedDirectoryVisit;
         var showInactive = ShowInactive.IsChecked == true;
         try
         {
+            if (!ScopedDirectoryReadCurrent(visit, token)) return;
+            var floor = ScopedDirectoryReadFloor();
             var snapshot = await SqlCarActiveCommand.CaptureOwnedSchema32Async(
-                _scopedConnectionString, _scopedNonce!, showInactive, _displayedScopedCursor, token);
-            if (_closed || token.IsCancellationRequested) return;
-            if (!ScopedAdmissionCurrent)
+                _scopedConnectionString, _scopedNonce!, showInactive, floor, token);
+            if (!ScopedDirectoryReadCurrent(visit, token, snapshot.Cursor))
             {
-                _loading = false;
-                HintText.Text = "Допуск изменился. Откройте справочник заново.";
+                if (ScopedDirectoryReadCurrent(visit, token))
+                    throw new SqlWriteDependencyException("Снимок справочника устарел во время чтения. Повторите открытие.");
                 return;
             }
+            if (!ApplyDirectory(snapshot.People, snapshot.Cars, ScopedRevision(snapshot.Cursor), null, null,
+                () => ScopedDirectoryReadCurrent(visit, token, snapshot.Cursor)))
+            {
+                if (ScopedDirectoryReadCurrent(visit, token))
+                    throw new SqlWriteDependencyException("Изменился снимок справочника во время показа.");
+                return;
+            }
+            if (!ScopedDirectoryReadCurrent(visit, token, snapshot.Cursor)) return;
             _scopedBasis = snapshot;
             _scopedObservedCursor = snapshot.Cursor;
-            ApplyDirectory(snapshot.People, snapshot.Cars, ScopedRevision(snapshot.Cursor), null, null);
             _scopedCarsSource = _cars;
             ApplyScopedMode();
+            if (!ScopedDirectoryReadCurrent(visit, token, snapshot.Cursor))
+            {
+                if (ReferenceEquals(_scopedBasis, snapshot)) _scopedBasis = null;
+                if (ScopedDirectoryReadCurrent(visit, token))
+                    throw new SqlWriteDependencyException("Снимок справочника устарел во время показа.");
+                return;
+            }
             content.IsEnabled = true;
         }
         catch (Exception ex)
         {
-            if (_closed || token.IsCancellationRequested) return;
+            if (!ScopedDirectoryReadCurrent(visit, token)) return;
             _revision = "";
             MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
-            CloseRequested?.Invoke();
+            if (ScopedDirectoryReadCurrent(visit, token)) CloseRequested?.Invoke();
         }
         finally
         {
-            _initialCancellation = null;
+            if (ReferenceEquals(_initialCancellation, cancellation)) _initialCancellation = null;
+            if (!_closed && visit != _scopedDirectoryVisit && IsLoaded && base.IsVisible)
+            {
+                if (_scopedBasis is null) await InitializeScopedAsync(content);
+                else await ReloadScopedDirectoryAsync();
+            }
         }
     }
 
@@ -118,7 +169,7 @@ public partial class PeopleView
 
     private async Task ReloadScopedDirectoryAsync()
     {
-        if (_closed || _loading || _operationBusy || _inlinePending) return;
+        if (_closed || _loading || _operationBusy || _inlinePending || _reloadCancellation is not null) return;
         if (_pendingCarActive is not null)
         {
             await RunScopedOperationAsync(ResumePendingScopedAsync);
@@ -129,44 +180,63 @@ public partial class PeopleView
         using var cancellation = new CancellationTokenSource();
         _reloadCancellation = cancellation;
         var token = cancellation.Token;
+        var visit = _scopedDirectoryVisit;
         var showInactive = ShowInactive.IsChecked == true;
         var selectedP = (PeopleGrid.SelectedItem as PeoplePerson)?.Id;
         var selectedC = (CarsGrid.SelectedItem as PeopleCar)?.Id;
         _loading = true;
-        // A failed refresh revokes the writable basis, not the last accepted
-        // cursor: retry may read again but no mutation runs from stale display.
+        // Failure revokes only the writer's basis, never the accepted read floor.
         _scopedBasis = null;
-        content.IsEnabled = false;
-        HintText.Text = "Обновление справочника…";
-        UpdateScopedControls();
         try
         {
+            if (!ScopedDirectoryReadCurrent(visit, token)) return;
+            content.IsEnabled = false;
+            if (!ScopedDirectoryReadCurrent(visit, token)) return;
+            HintText.Text = "Обновление справочника…";
+            UpdateScopedControls();
+            if (!ScopedDirectoryReadCurrent(visit, token)) return;
+            var floor = ScopedDirectoryReadFloor();
             var fresh = await SqlCarActiveCommand.CaptureOwnedSchema32Async(
-                _scopedConnectionString, _scopedNonce!, showInactive, _scopedObservedCursor, token);
-            if (_closed || token.IsCancellationRequested) return;
-            if (!ScopedAdmissionCurrent)
+                _scopedConnectionString, _scopedNonce!, showInactive, floor, token);
+            if (!ScopedDirectoryReadCurrent(visit, token, fresh.Cursor))
             {
-                HintText.Text = "Допуск изменился. Откройте справочник заново.";
+                if (ScopedDirectoryReadCurrent(visit, token))
+                    throw new SqlWriteDependencyException("Снимок справочника устарел во время чтения. Повторите открытие.");
                 return;
             }
+            if (!ApplyDirectory(fresh.People, fresh.Cars, ScopedRevision(fresh.Cursor), selectedP, selectedC,
+                () => ScopedDirectoryReadCurrent(visit, token, fresh.Cursor)))
+            {
+                if (ScopedDirectoryReadCurrent(visit, token))
+                    throw new SqlWriteDependencyException("Изменился снимок справочника во время показа.");
+                return;
+            }
+            if (!ScopedDirectoryReadCurrent(visit, token, fresh.Cursor)) return;
             _scopedBasis = fresh;
             _scopedObservedCursor = fresh.Cursor;
-            ApplyDirectory(fresh.People, fresh.Cars, ScopedRevision(fresh.Cursor), selectedP, selectedC);
             _scopedCarsSource = _cars;
             HintText.Text = ScopedHint;
+            if (!ScopedDirectoryReadCurrent(visit, token, fresh.Cursor) && ReferenceEquals(_scopedBasis, fresh))
+                _scopedBasis = null;
         }
         catch (Exception ex)
         {
-            if (_closed || token.IsCancellationRequested) return;
+            if (!ScopedDirectoryReadCurrent(visit, token)) return;
             HintText.Text = "Не удалось обновить справочник. Сохранение заблокировано; измените фильтр или откройте окно заново.";
-            MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (ScopedDirectoryReadCurrent(visit, token))
+                MessageBox.Show(OwnerWindow, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
-            _reloadCancellation = null;
+            if (ReferenceEquals(_reloadCancellation, cancellation)) _reloadCancellation = null;
             _loading = false;
-            if (!_closed) content.IsEnabled = true;
-            UpdateScopedControls();
+            if (ScopedDirectoryReadCurrent(visit, token))
+            {
+                content.IsEnabled = true;
+                if (ScopedDirectoryReadCurrent(visit, token)) UpdateScopedControls();
+            }
+            if (!_closed && visit != _scopedDirectoryVisit && IsLoaded && base.IsVisible)
+                await ReloadScopedDirectoryAsync();
         }
     }
 
@@ -349,9 +419,13 @@ public partial class PeopleView
         var showInactive = ShowInactive.IsChecked == true;
         var people = showInactive ? fresh.People : fresh.People.Where(p => p.Active).ToArray();
         var cars = showInactive ? fresh.Cars : fresh.Cars.Where(c => c.Active).ToArray();
+        bool ReadbackCurrent() => ScopedAdmissionCurrent && ReferenceEquals(_pendingCarActive, accepted) &&
+            fresh.Cursor.IsCompletedContinuationOf(ScopedDirectoryReadFloor());
+        if (!ApplyDirectory(people, cars, ScopedRevision(fresh.Cursor), selectedP, selectedC, ReadbackCurrent) ||
+            !ReadbackCurrent())
+            throw new SqlWriteDependencyException("Запись подтверждена SQL; повторите сверку текущего списка.");
         _scopedBasis = fresh;
         _scopedObservedCursor = fresh.Cursor;
-        ApplyDirectory(people, cars, ScopedRevision(fresh.Cursor), selectedP, selectedC);
         _scopedCarsSource = _cars;
         _pendingCarActive = null;
         if (matches)

@@ -8,7 +8,7 @@ public sealed class WorkspaceRefreshSourceTests
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
             root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name)).ReplaceLineEndings("\n");
     }
 
     [Fact]
@@ -51,7 +51,7 @@ public sealed class WorkspaceRefreshSourceTests
             SynchronizeNavigation(doc, rebuildTree: true);
             if (!AcceptedHitCurrent(targetMode)) return;
             OpenEstimate(doc.Id, position);
-            """, search.Replace("\r", "").Replace("\n        ", "\n"));
+            """.ReplaceLineEndings("\n"), search.Replace("\n        ", "\n"));
     }
 
     [Fact]
@@ -111,7 +111,7 @@ public sealed class WorkspaceRefreshSourceTests
         var workbook = Source("KsProgressWorkbook.cs");
         Assert.Contains("_summaryExportCancellation?.Cancel();", workspace);
         Assert.Contains("if (_summaryExportCancellation is not null || _summaryCancellation is not null ||", export);
-        Assert.Contains("var acts = _summaryActs.OrderBy", export);
+        Assert.Contains("var acts = SqlKsProgressExportProjection.InWorkbookOrder(_summaryActs);", export);
         Assert.Contains("ContractDocumentSave.Destination(owner,", export);
         Assert.Contains("if (path is null || !IsCurrent()) return;", export);
         Assert.Contains("version == _summaryVersion", export);
@@ -141,11 +141,14 @@ public sealed class WorkspaceRefreshSourceTests
     {
         var code = Source("AllContractActsWindow.xaml.cs");
         Assert.Contains("if (!_initialized || _closed || _loading) return;", code);
-        Assert.Contains("if (token.IsCancellationRequested || _closed || version != _requestVersion) return;", code);
+        Assert.Contains("bool RequestCurrent() => !(token.IsCancellationRequested || _closed || version != _requestVersion)", code);
+        Assert.Contains("if (!RequestCurrent()) return;", code);
+        Assert.Contains("else PublishTreeRows(RequestCurrent);", code);
         Assert.Contains("_visibleGroups = null;", code);
         Assert.Contains("SameVisibleGroups(_visibleGroups, groups)", code);
         Assert.Contains("_visibleRows.ContainsKey(act.Id)", code);
-        Assert.Contains("_markedIds.IntersectWith(rows.Where(r => r.CanMark).Select(r => r.Id))", code);
+        Assert.Contains("var markableIds = rows.Where(r => r.CanMark).Select(r => r.Id);", code);
+        Assert.Contains("_markedIds.IntersectWith(markableIds);", code);
         Assert.Contains("SetSelectedAct(act)", code);
         Assert.Contains("_rowViews.Clear();", code);
     }

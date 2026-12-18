@@ -18,7 +18,7 @@ public sealed class KsReportWindowLifecycleSourceTests
         var markup = ReadApp("KsRequisitesWindow.xaml");
         var code = ReadApp("KsRequisitesWindow.xaml.cs");
         Assert.Contains("x:Name=\"RequisitesFields\" IsEnabled=\"False\"", markup);
-        Assert.Contains("if (_closed || !IsLoaded) return;", code);
+        Assert.Contains("if (_closed || !IsLoaded || !LegacyAdmissionCurrent) return;", code);
         Assert.Contains("_saving = true;\n        RequisitesFields.IsEnabled = false;", code);
         Assert.Contains("if (_closed || _saving || _loaded is null", code);
         Assert.Contains("RequisitesFields.IsEnabled = !string.IsNullOrWhiteSpace(_revision);", code);
@@ -42,7 +42,9 @@ public sealed class KsReportWindowLifecycleSourceTests
         var code = ReadApp("KsGroupReportWindow.xaml.cs");
         Assert.Contains("_connectionString,_contractId,_groupKey, token, _expectedRevision)", code);
         Assert.Contains("_selectedActIds, _expectedRevision, token), token);", code);
-        Assert.Contains("token.ThrowIfCancellationRequested();\n                prepared.Publish();", code);
+        Assert.Contains("if (IsScopedReadOnly)\n                prepared.Publish();", code);
+        Assert.Contains("token.ThrowIfCancellationRequested();\n                    prepared.Publish();", code);
+        Assert.Contains("if (!IsCurrent() || !proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())) return;", code);
         Assert.Contains("await Task.Run(prepared.Dispose);", code);
         Assert.Contains("_lifetime.Cancel();", code);
     }

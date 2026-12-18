@@ -8,7 +8,7 @@ public sealed class GlobalSearchPublicationSourceTests
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
         Assert.NotNull(root);
-        var source = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var source = File.ReadAllText(Path.Combine(root!.FullName, path)).ReplaceLineEndings("\n");
         return source[source.IndexOf("public sealed class GlobalSearchWindow", StringComparison.Ordinal)..
             source.IndexOf("/// <summary>Catalog manage mode", StringComparison.Ordinal)];
     }
