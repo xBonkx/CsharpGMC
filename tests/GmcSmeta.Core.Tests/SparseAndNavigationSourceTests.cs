@@ -108,7 +108,7 @@ public sealed class SparseAndNavigationSourceTests
         var mode = Between("private void Navigation_Checked(", "private void ObjectSearch_TextChanged(");
         Assert.Matches(@"(?s)if \(!_ready\) return;\s*if \(!CanLeaveScopedEstimate\(\)\).*?_shownMode.*?_ready = false;.*?\.IsChecked = true;.*?finally \{ _ready = true; \}\s*return;\s*\}\s*RememberNavigationMode\(\);\s*RefreshNavigation\(\);\s*ShowEmptyPage\(\);", mode);
         var tree = Between("private void NavigationTree_SelectedItemChanged(", "private DirectorView CreateDirectorView(");
-        Assert.Matches(@"(?s)_syncingNavigation.*?ShowObject\(obj\);\s*else if \(CanLeaveScopedEstimate\(\)\) ShowEmptyPage\(\);\s*else.*?_syncingNavigation = true;.*?e.OldValue is TreeViewItem.*?\.IsSelected = true;.*?finally \{ _syncingNavigation = false; \}", tree);
+        Assert.Matches(@"(?s)_syncingNavigation.*?node.Tag is not DocRow selected \|\| selected.Id != _openDocumentId\) && !CanLeaveScopedEstimate\(\).*?if \(!ReferenceEquals\(NavigationTree.SelectedItem, node\)\) return;\s*_syncingNavigation = true;.*?e.OldValue is TreeViewItem previous\) previous.IsSelected = true;\s*else node.IsSelected = false;.*?finally \{ _syncingNavigation = false; \}\s*return;\s*\}\s*if \(node.Tag is DocRow doc\) OpenEstimate\(doc.Id\);\s*else if \(node.Tag is ObjectRow obj\) ShowObject\(obj\);\s*else ShowEmptyPage\(\);", tree);
         var guard = Between("private bool CanLeaveScopedEstimate()", "private void ShowHome(");
         Assert.Contains("ScopedShellNonce is null || PageHost.Content is not EstimateView editing || editing.CanTransferDocument", guard);
         Assert.Contains("return false;", guard);

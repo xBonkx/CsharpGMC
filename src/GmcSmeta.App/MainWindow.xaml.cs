@@ -427,11 +427,10 @@ public partial class MainWindow : Window
     {
         if (!_ready || _syncingNavigation || e.NewValue is not TreeViewItem node ||
             ReferenceEquals(node.Tag, NavigationPlaceholder)) return;
-        if (node.Tag is DocRow doc) OpenEstimate(doc.Id);
-        else if (node.Tag is ObjectRow obj) ShowObject(obj);
-        else if (CanLeaveScopedEstimate()) ShowEmptyPage();
-        else
+        if ((node.Tag is not DocRow selected || selected.Id != _openDocumentId) && !CanLeaveScopedEstimate())
         {
+            // WPF selected the destination before this callback. Keep the tree on the retained editor.
+            if (!ReferenceEquals(NavigationTree.SelectedItem, node)) return;
             _syncingNavigation = true;
             try
             {
@@ -439,7 +438,11 @@ public partial class MainWindow : Window
                 else node.IsSelected = false;
             }
             finally { _syncingNavigation = false; }
+            return;
         }
+        if (node.Tag is DocRow doc) OpenEstimate(doc.Id);
+        else if (node.Tag is ObjectRow obj) ShowObject(obj);
+        else ShowEmptyPage();
     }
 
     private DirectorView CreateDirectorView(string? nonce, SqlWriteFeedCursor? displayed)

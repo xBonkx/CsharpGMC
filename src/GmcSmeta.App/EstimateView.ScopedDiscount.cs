@@ -105,7 +105,8 @@ public partial class EstimateView
                 ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 displayed: mayReuse ? null : recoveryBasis,
-                probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null);
+                probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null,
+                retainedDisplayed: requiredDisplayed);
             var cursor = checkpoint.Cursor;
             // A full read (including a fallback after lost feed history) must
             // not regress the last observed cursor merely because reuse is off.

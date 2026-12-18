@@ -221,6 +221,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null", read[..checkpoint]);
         Assert.Contains("displayed: mayReuse ? null : recoveryBasis", read[checkpoint..reuse]);
         Assert.Contains("probeKinds: mayReuse ? probeKinds : null", read[checkpoint..reuse]);
+        Assert.Contains("retainedDisplayed: requiredDisplayed", read[checkpoint..required]);
         Assert.Contains("!cursor.IsCompletedContinuationOf(requiredDisplayed)", read[checkpoint..reuse]);
         Assert.Contains("!cursor.IsCompletedContinuationOf(_scopedLaunchCursor)", read[checkpoint..reuse]);
         Assert.Contains("cursor.IsPartial", read[checkpoint..reuse]);
