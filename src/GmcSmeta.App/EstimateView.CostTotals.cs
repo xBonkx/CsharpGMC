@@ -57,7 +57,8 @@ public partial class EstimateView
     private CostTotalsData? _costTotalsData;
     private CostSummaryData? _totalsSourceSummary;
     private string _totalsRevision = "";
-    private SqlWriteFeedCursor? _totalsFeedOwner, _totalsFeedObserved;
+    // Parent identity, last full financial snapshot, and latest no-change observation.
+    private SqlWriteFeedCursor? _totalsFeedOwner, _totalsPublishedCursor, _totalsFeedObserved;
     private IReadOnlySet<string>? _totalsFeedKinds;
     private int _totalsFeedVisit;
     private readonly SemaphoreSlim _totalsReadGate = new(1, 1);
@@ -152,6 +153,7 @@ public partial class EstimateView
         var document = _estimate;
         var displayed = _scopedCursor;
         var observedHistory = _totalsFeedObserved;
+        var published = _totalsPublishedCursor;
         var visit = _totalsFeedVisit;
         // A visible scoped read must not enter the legacy snapshot path.
         if (nonce is not null && (_visibleEstimateMode != "totals" || displayed is not { IsPartial: false })) return;
@@ -181,7 +183,7 @@ public partial class EstimateView
                 _scopedTotalsGridOriginal = null;
                 await _totalsReadGate.WaitAsync(token);
                 SqlServerCostTotals.OwnedTotals financial;
-                try { financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token, observedHistory); }
+                try { financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token, observedHistory, published); }
                 finally { _totalsReadGate.Release(); }
                 if (!ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
                 PublishScopedTotals(financial, displayed, expected);
@@ -265,6 +267,7 @@ public partial class EstimateView
             if (!PublicationCurrent()) return;
             if (financial.HistoryLost) ClearScopedEstimateHistory();
             _totalsFeedOwner = owner;
+            _totalsPublishedCursor = financial.Cursor;
             _totalsFeedObserved = observed = financial.Cursor;
             _totalsFeedKinds = financial.EnabledKinds;
             _totalsRevision = revision; // local publication generation, not a SQL CAS
@@ -295,7 +298,8 @@ public partial class EstimateView
     private async Task PollScopedTotalsAsync()
     {
         if (!CanPollScopedTotals() || _scopedCursor is not { IsPartial: false } owner ||
-            _scopedReadNonce is not { } nonce || _costTotalsData is not { } previous) return;
+            _scopedReadNonce is not { } nonce) return;
+        var previous = _costTotalsData;
         using var cancellation = new CancellationTokenSource();
         BeginScopedEstimatePoll(TotalsPanel, cancellation);
         var token = cancellation.Token;
@@ -306,7 +310,9 @@ public partial class EstimateView
         var revision = _serverRevision;
         var original = _scopedTotalsGridOriginal;
         var observed = _totalsFeedObserved;
-        var canReuse = _totalsRevision == revision && ReferenceEquals(owner, _totalsFeedOwner) &&
+        var published = _totalsPublishedCursor;
+        var canReuse = previous is not null && published is not null &&
+            _totalsRevision == revision && ReferenceEquals(owner, _totalsFeedOwner) &&
             observed?.IsCompletedContinuationOf(owner) == true;
         bool Current() => !token.IsCancellationRequested && CanPollScopedTotals() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
@@ -320,7 +326,7 @@ public partial class EstimateView
             try
             {
                 result = await SqlServerCostTotals.PollOwnedTotalsAsync(connection, nonce, contract, owner,
-                    observed, canReuse ? _totalsFeedKinds : null, token);
+                    observed, canReuse ? _totalsFeedKinds : null, token, published);
             }
             finally { _totalsReadGate.Release(); }
             if (!Current()) return;

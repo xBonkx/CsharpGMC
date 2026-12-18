@@ -22,6 +22,50 @@ public sealed class SqlEstimateIdentityTests
     private static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand step) => new(SqlWriteExecutionState.ConfirmedApplied,
         new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
+    [Fact]
+    public void OrdinaryAreaCommandRetainsItsEstimateVisitUntilTheExistingFifoAdmission()
+    {
+        const string relative = "src/GmcSmeta.App/EstimateView.IdentityCells.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var route = source[source.IndexOf("private async Task SubmitIdentityInputAsync", StringComparison.Ordinal)..];
+        var capture = route.IndexOf("var visit = _scopedEstimateVisit;", StringComparison.Ordinal);
+        var guard = route.IndexOf("visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible", StringComparison.Ordinal);
+        var prepare = route.IndexOf("await Task.Run(", StringComparison.Ordinal);
+        var recheck = route.IndexOf("if (!Current())", prepare, StringComparison.Ordinal);
+        var handoff = route.IndexOf("ordinaryArea ? AreaHandoffCurrent : Current);", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && capture < guard && guard < prepare && prepare < recheck && recheck < handoff);
+        Assert.Contains("field is (\"qty\" or \"area_manual\")", route[..prepare]);
+        Assert.Contains("!ordinaryArea ||", route[..prepare]);
+        Assert.Contains("_scopedWritePending && Volatile.Read(ref _pendingWrites) == 1", route[..prepare]);
+        Assert.Contains("_scopedQueue?.Blocked != true && ScopedQueuePending == 0", route[..prepare]);
+        Assert.Contains("SqlEstimateIdentityOriginal.Summary(summary)", route[..prepare]);
+    }
+
+    [Theory]
+    [InlineData("qty", "=2+1", 1.5d)]
+    [InlineData("area_manual", "0.5", 3.25d)]
+    public void TwoChildAreaChangeAndOwnInversePreserveSiblingInputs(string field, string input, double total)
+    {
+        var original = Original(R(1, "Сводная", "м²", quantity: 2, extra: "{\"m2\":true}"),
+            R(2, parent: 1, quantity: 5, manual: 0.25), R(3, parent: 1, quantity: 2, manual: 0.375));
+        var session = Guid.NewGuid();
+        var forward = SqlEstimateIdentityCommand.Create(original, field, [2], input, Guid.NewGuid(), session);
+        var undo = forward.CreateInverse(session, Confirm(forward), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(total, Change(forward, 1, "qty").Desired.Value);
+        Assert.Equal(Change(forward, 1, "qty").Expected, Change(undo, 1, "qty").Desired);
+        Assert.Equal(Change(forward, 2, field).Expected, Change(undo, 2, field).Desired);
+        Assert.Equal(forward.Intent.Changes, redo.Intent.Changes);
+        foreach (var step in new[] { forward, undo, redo })
+        {
+            Assert.Contains(step.Intent.Expectations, e => e.Target.Id == 3 && e.Target.Field == "qty" && e.Expected.MatchesNative(2d));
+            Assert.Contains(step.Intent.Expectations, e => e.Target.Id == 3 && e.Target.Field == "area_manual" && e.Expected.MatchesNative(0.375d));
+            Assert.DoesNotContain(step.Intent.Changes, c => c.Target.Id == 3 || c.Target.Field is "price" or "purchase_price" or "note");
+        }
+    }
+
     [Theory]
     [InlineData("name", "Воздуховод 400x100", 5d)]
     [InlineData("unit", "шт", 0d)]

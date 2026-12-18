@@ -42,10 +42,30 @@ public partial class EstimateView
         var groupKey = row.IsGroup ? row.GroupKey : null;
         var recovery = _cellRecovery.Begin(ids, field, input, row.Source.Name);
         var preparing = false;
-        bool Current() => ReferenceEquals(original, _scopedEstimateIdentity) && ReferenceEquals(document, _estimate) &&
+        var metadata = _doc;
+        var visit = _scopedEstimateVisit;
+        var stageVisit = _inlineStagesVersion;
+        var ordinaryArea = field is ("qty" or "area_manual") && !_inlineStagesOn &&
+            document is { Locked: false, MoneyFromStages: false } &&
+            original?.Owner is { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null } &&
+            row.Source.ParentPositionId is int parent && original.Rows.TryGetValue(parent, out var summary) &&
+            SqlEstimateIdentityOriginal.Summary(summary);
+        bool OwnerCurrent() => ReferenceEquals(original, _scopedEstimateIdentity) && ReferenceEquals(document, _estimate) &&
             ReferenceEquals(cursor, _scopedCursor) && connection == _sqlConnectionString && session == _scopedSession &&
-            original?.Nonce == _scopedReadNonce && !_detached && CanEditIdentityCell(row, field) &&
-            (!row.IsGroup || row.GroupMemberIds.SequenceEqual(ids));
+            original?.Nonce == _scopedReadNonce && !_detached && (!row.IsGroup || row.GroupMemberIds.SequenceEqual(ids)) &&
+            (!ordinaryArea || visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible &&
+                !_inlineStagesOn && stageVisit == _inlineStagesVersion && ReferenceEquals(metadata, _doc) &&
+                metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false });
+        bool Current() => OwnerCurrent() && CanEditIdentityCell(row, field);
+        // The shared handoff already counted this one write. Requiring an idle
+        // editor here would reject every edit, including on an unchanged page.
+        bool AreaHandoffCurrent() => OwnerCurrent() && _scopedWritePending && Volatile.Read(ref _pendingWrites) == 1 &&
+            IsLoaded && IsVisible && IsEnabled && _visibleEstimateMode == "estimate" && _rows.Contains(row) &&
+            ReferenceEquals(cursor, _scopedIdentityCursor) && original!.Owner.ContractId == _contractId &&
+            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
+            (field != "qty" || NeedsIdentityQuantity(row.Id)) && _publishedEstimateRevision == _serverRevision &&
+            !_serverConflict && _saveError is null && !_saveAwaitingReadback && !_refreshing && _reloadCancellation is null &&
+            _scopedUnresolved is null && _scopedCellBurst is null && _scopedQueue?.Blocked != true && ScopedQueuePending == 0;
         try
         {
             if (original is null || !Current() || editorCurrent?.Invoke() == false)
@@ -65,7 +85,7 @@ public partial class EstimateView
             });
             _scopedWritePending = false; preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные КП изменились во время подготовки; ввод сохранён.");
-            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, Current);
+            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ordinaryArea ? AreaHandoffCurrent : Current);
         }
         catch (Exception ex)
         {

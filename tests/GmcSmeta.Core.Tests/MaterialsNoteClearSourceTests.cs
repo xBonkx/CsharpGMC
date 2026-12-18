@@ -3,16 +3,18 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsNoteClearSourceTests
 {
     [Fact]
-    public void ConfirmedNoteClearStillOwnsItsOriginalColumnSelectionAtFifoAdmission()
+    public void ConfirmedNoteAndSaleClearStillOwnTheirOriginalColumnSelectionAtFifoAdmission()
     {
         const string relative = "src/GmcSmeta.App/EstimateView.Materials.cs";
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
         Assert.NotNull(root);
         var app = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var menu = app[app.IndexOf("private void MaterialsGrid_ContextMenuOpening", StringComparison.Ordinal)..];
+        Assert.Contains("clear.Field != \"price\" || priceMenuVisit == _materialsFeedVisit", menu[..menu.IndexOf("await ClearMaterialsAsync", StringComparison.Ordinal)]);
         var clear = app[app.IndexOf("private async Task ClearMaterialsAsync", StringComparison.Ordinal)..];
         var guard = clear[..clear.IndexOf("if (!MaterialsSnapshotReady", StringComparison.Ordinal)];
-        Assert.Contains("ownerBeforeAdmission: field == \"cost_note\" ? NoteClearCurrent : null", guard);
+        Assert.Contains("ownerBeforeAdmission: exactClear ? ExactClearCurrent : null", guard);
         Assert.Contains("!ExactClearOwnerChanged()", guard);
         Assert.Contains("ReferenceEquals(clearRows, clearGrid.ItemsSource)", guard);
         Assert.Contains("GridSelectionScope.Rows(clearGrid, column).SequenceEqual(selection, ReferenceEqualityComparer.Instance)", guard);

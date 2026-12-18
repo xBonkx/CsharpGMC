@@ -327,7 +327,7 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
-            var allowsFocusHandoff = field is "purchase_price" or "cost_note";
+            var allowsFocusHandoff = field is "purchase_price" or "cost_note" or "price";
             if (allowsFocusHandoff || field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
             {
                 if (MaterialsGrid is not { } grid) return false;
@@ -351,7 +351,7 @@ public partial class EstimateView
                     (!allowsFocusHandoff || load == _materialsLoadVersion && _materialsRevision == _serverRevision &&
                         !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
                         !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending) &&
-                    (field != "cost_note" || GridSelectionScope.IsCurrentRow(grid, row) &&
+                    (field is not ("cost_note" or "price") || GridSelectionScope.IsCurrentRow(grid, row) &&
                         (row.IsGroup ? row.MemberIds.Order().SequenceEqual(ids) : row.PositionId == ids[0])) &&
                     ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
@@ -1619,6 +1619,8 @@ public partial class EstimateView
         var revision = _materialsRevision;
         var connection = _sqlConnectionString;
         var originalCells = _scopedMaterialsCells;
+        var priceMenuVisit = _materialsFeedVisit;
+        var priceMenuSnapshot = _materialsData;
         var supplierBasis = _scopedMaterialsSupplier;
         var invoiceClearCurrent = scoped && clearField?.Field == "cost_price"
             ? CaptureScopedMaterialsInvoiceClearContext() : null;
@@ -1646,6 +1648,7 @@ public partial class EstimateView
             item.Click += async (_, _) =>
             {
                 if (CanExecute() && GridSelectionScope.ContainsCell(MaterialsGrid, cell) && MaterialsClearIds(clear.Field, cell.Column).SequenceEqual(clearIds) &&
+                    (!scoped || clear.Field != "price" || priceMenuVisit == _materialsFeedVisit && ReferenceEquals(priceMenuSnapshot, _materialsData)) &&
                     (clear.Field != "supplier" || supplierCurrent?.Invoke() != false) &&
                     invoiceClearCurrent?.Invoke() != false)
                     await ClearMaterialsAsync(clear.Field, clear.Label, clearIds, revision, cell.Column);
@@ -1755,7 +1758,7 @@ public partial class EstimateView
             var clearOrder = _materialsOrderVersion;
             var clearObserved = _materialsFeedObserved;
             // Do not call ScopedMaterialsSelection after SetStatus: our own write is pending.
-            bool NoteClearCurrent() => !_detached && _visibleEstimateMode == "materials" && !ExactClearOwnerChanged() &&
+            bool ExactClearCurrent() => !_detached && _visibleEstimateMode == "materials" && !ExactClearOwnerChanged() &&
                 ReferenceEquals(originals, _scopedMaterialsCells) && ReferenceEquals(clearObserved, _materialsFeedObserved) &&
                 clearLoad == _materialsLoadVersion && clearOrder == _materialsOrderVersion &&
                 revision == _materialsRevision && revision == _serverRevision && !_materialsSearchDirty &&
@@ -1780,7 +1783,7 @@ public partial class EstimateView
                 return;
             }
             await SubmitScopedMaterialsSelectionAsync(field, ids, field == "price" ? "0" : "", current, "Очистка материалов",
-                clearSalePrice: field == "price", ownerBeforeAdmission: field == "cost_note" ? NoteClearCurrent : null);
+                clearSalePrice: field == "price", ownerBeforeAdmission: exactClear ? ExactClearCurrent : null);
             return;
         }
         if (!MaterialsSnapshotReady || revision != _materialsRevision || ids.Length == 0 ||

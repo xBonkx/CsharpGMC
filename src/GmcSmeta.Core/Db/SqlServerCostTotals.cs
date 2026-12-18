@@ -84,13 +84,13 @@ public static class SqlServerCostTotals
 
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
         int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default,
-        SqlWriteFeedCursor? observed = null) =>
+        SqlWriteFeedCursor? observed = null, SqlWriteFeedCursor? published = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             // The newer floor admits the snapshot, but either witness may
             // independently prove that local history must be retired.
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                displayed: displayed, probeCursor: observed);
+                displayed: displayed, probeCursor: observed, retainedDisplayed: published);
             if (observed is not null && !checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
             return ReadOwnedTotals(conn, tx, contractId, checkpoint, ct);
@@ -98,14 +98,15 @@ public static class SqlServerCostTotals
 
     internal static Task<(SqlFeedSnapshot.OwnedProjectionCheckpoint Checkpoint, OwnedTotals? Data)> PollOwnedTotalsAsync(
         string connection, string nonce, int contractId, SqlWriteFeedCursor owner,
-        SqlWriteFeedCursor? observed, IReadOnlySet<string>? kinds, CancellationToken token) =>
+        SqlWriteFeedCursor? observed, IReadOnlySet<string>? kinds, CancellationToken token,
+        SqlWriteFeedCursor? published = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var canProbe = kinds is not null && observed?.IsCompletedContinuationOf(owner) == true;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 displayed: canProbe ? null : owner,
                 probeCursor: observed,
-                probeKinds: canProbe ? kinds : null);
+                probeKinds: canProbe ? kinds : null, retainedDisplayed: published ?? owner);
             var data = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                 (observed is null || checkpoint.Cursor.IsCompletedContinuationOf(observed))
                 ? ReadOwnedTotals(conn, tx, contractId, checkpoint, ct) : null;

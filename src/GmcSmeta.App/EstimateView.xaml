@@ -105,12 +105,14 @@
                     <StackPanel x:Name="KpDocumentTabs" Orientation="Horizontal">
                     <RadioButton x:Name="EstimateModeTab" Tag="estimate"
                                  Content="Смета" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource DocumentMainTab}" IsChecked="True"
+                                 PreviewMouseLeftButtonDown="KpEditorTab_PreviewInput" PreviewGotKeyboardFocus="KpEditorTab_PreviewInput"
                                  Checked="ViewMode_Checked"/>
                     <RadioButton x:Name="MaterialsModeTab" Tag="materials"
                                  Content="Материалы" ContentTemplate="{StaticResource IconLabelMaterials}" Style="{StaticResource DocumentMainTab}"
                                  Checked="ViewMode_Checked"/>
                     <RadioButton x:Name="SummaryModeTab" Tag="summary"
                                  Content="Сводная" Style="{StaticResource DocumentMainTab}" MinWidth="106"
+                                 PreviewMouseLeftButtonDown="KpEditorTab_PreviewInput" PreviewGotKeyboardFocus="KpEditorTab_PreviewInput"
                                  Checked="ViewMode_Checked"/>
                     <RadioButton x:Name="TotalsModeTab" Tag="totals"
                                  Content="Итоги" Style="{StaticResource DocumentMainTab}" MinWidth="106"

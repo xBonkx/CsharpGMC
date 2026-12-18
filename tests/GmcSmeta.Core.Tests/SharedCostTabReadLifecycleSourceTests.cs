@@ -60,14 +60,31 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var capture = source.IndexOf(" CaptureOwnedTotalsAsync(", StringComparison.Ordinal);
         var poll = source.IndexOf(" PollOwnedTotalsAsync(", capture, StringComparison.Ordinal);
         var end = source.IndexOf("private static OwnedTotals ReadOwnedTotals", poll, StringComparison.Ordinal);
-        Assert.Contains("displayed: displayed, probeCursor: observed", source[capture..poll]);
+        Assert.Contains("displayed: displayed, probeCursor: observed, retainedDisplayed: published", source[capture..poll]);
         // A newer complete observation is not permission to reuse when the
         // UI no longer owns a published projection (passed kinds == null).
         var polling = source[poll..end];
         Assert.Contains("kinds is not null && observed?.IsCompletedContinuationOf(owner) == true", polling);
         Assert.Contains("displayed: canProbe ? null : owner,", polling);
         Assert.Contains("probeCursor: observed,", polling);
-        Assert.Contains("probeKinds: canProbe ? kinds : null", polling);
+        Assert.Contains("probeKinds: canProbe ? kinds : null, retainedDisplayed: published", polling);
+    }
+
+    [Fact]
+    public void TotalsOnlyAdvancesPublishedHistoryBasisAfterBindingRealRows()
+    {
+        var source = Read("EstimateView.CostTotals.cs");
+        int bind = source.IndexOf("TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);", StringComparison.Ordinal);
+        int check = source.IndexOf("if (!PublicationCurrent()) return;", bind, StringComparison.Ordinal);
+        int next = source.IndexOf("_totalsPublishedCursor = financial.Cursor;", StringComparison.Ordinal);
+        int poll = source.IndexOf("private async Task PollScopedTotalsAsync()", StringComparison.Ordinal);
+        Assert.True(bind >= 0 && check > bind && next > check && poll > next);
+        Assert.DoesNotContain("_totalsPublishedCursor =", source[poll..]);
+        // A failed first load or invalidated view has no usable rows. It must
+        // take the existing full read next time, not leave the visible tab blank.
+        Assert.Contains("var previous = _costTotalsData;", source[poll..]);
+        Assert.Contains("var canReuse = previous is not null && published is not null", source[poll..]);
+        Assert.DoesNotContain("_costTotalsData is not { } previous) return;", source[poll..]);
     }
 
     [Fact]
@@ -81,10 +98,10 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected);", read, StringComparison.Ordinal);
         Assert.True(guard >= 0 && read > guard && publish > read);
         Assert.Contains("!financial.Cursor.IsCompletedContinuationOf(displayed)", source[read..publish]);
-        Assert.Contains("displayed, token, observedHistory)", source[read..publish]);
+        Assert.Contains("displayed, token, observedHistory, published)", source[read..publish]);
         Assert.Contains("visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved)", source);
         Assert.DoesNotContain("_totalsFeedObserved = null", source);
-        Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token)", source);
+        Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token, published)", source);
         Assert.Contains("!result.Checkpoint.Cursor.IsCompletedContinuationOf(observed)", source);
         Assert.Contains("if (nonce is not null ? ScopedContextCurrent() :", source);
         Assert.Contains("ReferenceEquals(_totalsFeedOwner, _scopedCursor)", source);

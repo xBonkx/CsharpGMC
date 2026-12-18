@@ -623,10 +623,47 @@ public partial class EstimateView : UserControl
         }
     }
 
+    private bool _restoringKpEditorTab;
+
+    private RadioButton? PinnedKpEditorTab(RadioButton target)
+    {
+        if (_scopedReadNonce is null || !_isKp || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived) return null;
+        var grid = _visibleEstimateMode switch
+        {
+            "estimate" when target == SummaryModeTab => EstimateGrid,
+            "summary" when target == EstimateModeTab => SummaryGrid,
+            _ => null
+        };
+        // A cell editor can survive loss of focus. An idle row transaction alone
+        // is not unconfirmed text and must not prevent a later click.
+        if (grid is null || !(HasScopedCloseBarrier || _summarySupplierReadPending ||
+            GridEditInteraction.EditingCellContent(grid) is not null)) return null;
+        return _visibleEstimateMode == "estimate" ? EstimateModeTab : SummaryModeTab;
+    }
+
+    private void KpEditorTab_PreviewInput(object sender, RoutedEventArgs e)
+    {
+        // A mouse click would focus the radio before Checked and can commit a
+        // LostFocus binding. Keep the actual editor, not just its selected row.
+        if (sender is not RadioButton tab || PinnedKpEditorTab(tab) is null) return;
+        e.Handled = true;
+        if (!HasScopedCloseBarrier && !_summarySupplierReadPending)
+            SetStatus("Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите вкладку.", false);
+    }
+
     private void ViewMode_Checked(object sender, RoutedEventArgs e)
     {
         // Radio buttons can fire Checked before all named controls exist.
-        if (_isContract || sender is not RadioButton tab) return;
+        if (_restoringKpEditorTab || _isContract || sender is not RadioButton tab) return;
+        if (PinnedKpEditorTab(tab) is { } source)
+        {
+            // Keyboard/automation/programmatic toggles can bypass mouse preview.
+            // Restoring the check must not reload the visible page.
+            _restoringKpEditorTab = true;
+            try { source.IsChecked = true; }
+            finally { _restoringKpEditorTab = false; }
+            return;
+        }
         ApplyEstimateMode(tab.Tag as string ?? "estimate");
     }
 
