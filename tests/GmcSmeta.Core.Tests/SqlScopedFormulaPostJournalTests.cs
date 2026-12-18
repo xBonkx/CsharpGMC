@@ -7,10 +7,47 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlScopedFormulaPostJournalTests
 {
     [Theory]
+    [InlineData(true, null, "9", false)]
+    [InlineData(true, 6d, "6", true)]
+    [InlineData(false, 0d, "9", false)]
+    [InlineData(false, 6d, "6", true)]
+    public void DirectEstimateQuantityAndCustomerPriceOwnTheirNativeScalarAndFormulaAfterJournal(
+        bool quantity, double? before, string input, bool unchanged)
+    {
+        var field = quantity ? SqlPositionNumericField.Quantity : SqlPositionNumericField.SalePrice;
+        var original = Original(null, field, before);
+        var owner = Guid.NewGuid();
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(Guid.NewGuid().ToString("N"),
+            original, Guid.NewGuid(), owner, input, requireInEstimate: true, formulaCreationFromEstimateEditor: true);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(c =>
+                new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        Assert.True(command.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Throws<InvalidOperationException>(() => command.Apply(null!, null!, command.Intent));
+        Assert.Equal(unchanged, command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)));
+        if (unchanged)
+        {
+            Assert.Throws<InvalidOperationException>(() => command.CreateInverse(owner, Confirm(command), Guid.NewGuid()));
+            return;
+        }
+        var undo = command.CreateInverse(owner, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid());
+        Assert.True(undo.RequiresOwnedFormulaCreationJournalProof && redo.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Equal(original.Value, undo.Intent.Changes[1].Desired);
+        Assert.Equal(original.FormulaEvidence, undo.Intent.Changes[0].Desired);
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        var logical = command.AdvanceOwnedLogical(owner, Confirm(command));
+        var key = (original.PositionId, SqlPositionNumericPolicy.Column(field));
+        var receipt = Confirm(command).Receipt!;
+        Assert.True(command.MatchesOwnedReadback(receipt, new Dictionary<(long, string), SqlScopedNumericCell>() { [key] = logical }));
+        Assert.False(command.MatchesOwnedReadback(receipt, new Dictionary<(long, string), SqlScopedNumericCell>() { [key] = original }));
+    }
+
+    [Theory]
     [InlineData(null, "2*3", true, true, true)]
     [InlineData(null, "2*3", true, false, false)]
     [InlineData("null", "2*3", true, true, true)]
-    [InlineData(null, "6", true, true, false)]
+    [InlineData(null, "7", true, true, true)]
     [InlineData(null, "2*3", false, true, false)]
     [InlineData("\"1*6\"", "2*3", true, true, true)]
     [InlineData("\"2*3\"", "3*4", true, true, true)]
@@ -366,6 +403,10 @@ public sealed class SqlScopedFormulaPostJournalTests
         var journal = physical.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
         var proof = physical.IndexOf("cmd.CommandText = terminalGroup is null ? replay + finalRead", StringComparison.Ordinal);
         Assert.True(journal >= 0 && proof > journal);
+        Assert.Contains("summarySameSaleGroup || directEstimateRoot", physical[..journal]);
+        Assert.Contains("SqlPlainPositionRead.PlainOwnedRootReceiptEligibility", physical[..journal]);
+        Assert.Contains("var exactPreimageFormula = directMaterialsPrice || directEstimateRoot", physical[..journal]);
+        Assert.Contains("var verifyAreaRole = directEstimateRoot ||", physical[..journal]);
         Assert.Contains("|| directFormulaJournalProof)", physical);
     }
 }

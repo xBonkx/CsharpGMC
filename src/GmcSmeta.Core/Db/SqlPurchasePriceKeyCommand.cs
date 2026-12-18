@@ -72,7 +72,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             (formula.Expected.Value is not null || formula.Desired.Value is string and not "null");
         RequiresOwnedFormulaCreationJournalProof = RequiresInEstimate &&
             (directOwnedRoot && SqlPositionNumericPolicy.HasFormula(field) &&
-                (formulaCreationHistory || formulaCreationFromEstimateEditor && EditsFormula(0)) ||
+                (formulaCreationHistory || formulaCreationFromEstimateEditor &&
+                    (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice || EditsFormula(0))) ||
              directOwnedComponentFormula ||
              ownedEstimateFormulaGroup && (formulaCreationHistory || formulaCreationFromEstimateEditor &&
                 Enumerable.Range(0, originals.Length).Any(EditsFormula)));

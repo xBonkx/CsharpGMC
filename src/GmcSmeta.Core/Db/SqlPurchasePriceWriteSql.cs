@@ -87,6 +87,11 @@ internal static class SqlPurchasePriceWriteSql
                 !componentFormulaJournalProof &&
                 (componentNumeric || edits[0].Original.Identity is not { Schema32Fixture: true, ParentId: null }))))
             throw new ArgumentException("Exact owned estimate formula or component quantity/purchase plan required.");
+        // The ordinary KP editor excludes area summaries and linked roots. An audit or
+        // journal trigger can change either role without changing the displayed number.
+        var directEstimateRoot = directFormulaJournalProof && !componentNumeric && terminalGroup is null &&
+            field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice);
+        var verifyAreaRole = directEstimateRoot || componentNumeric || field == SqlPositionNumericField.ManualArea;
         if (directAreaClearJournalProof && (!recordTerminalGroup || !logicalKey || field != SqlPositionNumericField.ManualArea ||
             edits.Count != 1 || terminalGroup is not null || markup || materialsSaleClear ||
             intent.AtomicGroupId is not null ||
@@ -276,7 +281,7 @@ internal static class SqlPurchasePriceWriteSql
         if (materialPlan is not null) sql.Append(materialFact is null ? ",p.purchase_price,p.extra_json" : ",p.purchase_price");
         // Manual area is valid only on a nonsummary row. OUTPUT and the
         // identity join cannot establish that extra_json still has that role.
-        if (field == SqlPositionNumericField.ManualArea || componentNumeric) sql.Append(",p.extra_json");
+        if (verifyAreaRole) sql.Append(",p.extra_json");
         if (componentNumeric && (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea))
             sql.Append(',').Append(SqlPlainPositionRead.ComponentParentExtra);
         // A displayed price-like group requires an unsigned contract even
@@ -298,7 +303,7 @@ internal static class SqlPurchasePriceWriteSql
             sql.Append(" WHERE 1=1 ").Append(terminalGroup.SummarySupplierHasInvoiceFact
                 ? SqlPlainPositionRead.SummarySupplierWorkSellWithFactReceiptEligibility
                 : SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
-        else if (summarySameSaleGroup)
+        else if (summarySameSaleGroup || directEstimateRoot)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
         else if (directMaterialsPrice)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootMarkerReceiptEligibility);
@@ -317,8 +322,8 @@ internal static class SqlPurchasePriceWriteSql
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
-        var preimageOnly = directMaterialsPrice || directAreaClearJournalProof || materialFact is not null || componentFormulaJournalProof || summarySameSaleGroup;
-        var exactPreimageFormula = directMaterialsPrice || materialFact is not null || componentFormulaJournalProof || summarySameSaleGroup;
+        var preimageOnly = directMaterialsPrice || directEstimateRoot || directAreaClearJournalProof || materialFact is not null || componentFormulaJournalProof || summarySameSaleGroup;
+        var exactPreimageFormula = directMaterialsPrice || directEstimateRoot || materialFact is not null || componentFormulaJournalProof || summarySameSaleGroup;
         if (preimageOnly)
         {
             // Prove exact OUTPUT (including no-op inputs) without a redundant
@@ -335,6 +340,7 @@ internal static class SqlPurchasePriceWriteSql
             if (preimageOnly)
             {
                 InvalidDataException WrongPreimage() => new(directMaterialsPrice ? "Unexpected Materials root price preimage." :
+                    directEstimateRoot ? "Unexpected estimate numeric preimage." :
                     summarySameSaleGroup ? "Unexpected Summary price preimage." :
                     componentFormulaJournalProof ? "Unexpected component numeric preimage." :
                     exactPreimageFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");
@@ -377,7 +383,7 @@ internal static class SqlPurchasePriceWriteSql
         IEnumerable<SqlWriteAppliedChange> Actual(SqlDataReader reader, bool verifyGroup)
         {
             var witness = new SqlNativeValueWitness(bufferedSqlText: true);
-            var areaBudget = field == SqlPositionNumericField.ManualArea || componentNumeric || materialFact is not null || materialPlan is not null
+            var areaBudget = verifyAreaRole || materialFact is not null || materialPlan is not null
                 ? new SqlFeedProjectionBudget() : null;
             var index = 0;
             while (reader.Read())
@@ -403,13 +409,13 @@ internal static class SqlPurchasePriceWriteSql
                 if ((materialFact is not null || materialPlan is not null) && !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget!))
                     throw new InvalidDataException("Material markup no longer targets a standalone material.");
                 if (areaBudget is not null &&
-                    (field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
+                    (directEstimateRoot || field == SqlPositionNumericField.ManualArea || edit.Original.Identity.ComponentNumeric) &&
                     (!SqlPurchasePriceOriginal.IsPlainManualArea(reader, 5, areaBudget) ||
                      edit.Original.Identity.ComponentNumeric &&
                      (field is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea) &&
                      !SqlPurchasePriceOriginal.IsPlainManualArea(reader, 6, areaBudget)))
-                    throw new InvalidDataException(field == SqlPositionNumericField.ManualArea && !componentNumeric
-                        ? "Manual area row became a summary." : "Area row or component parent became a summary.");
+                    throw new InvalidDataException(!componentNumeric
+                        ? "Estimate row became an area summary." : "Area row or component parent became a summary.");
                 if (hasFormula)
                 {
                     if (logicalKey)
