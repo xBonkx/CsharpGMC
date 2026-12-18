@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class EstimateReloadSchedulingSourceTests
@@ -11,6 +13,50 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.xaml.cs"))
             .Replace("\r\n", "\n");
+    }
+
+    [Fact]
+    public void ReattachFloorRejectsIntermediateVersionWithoutAdvancingDisplayedHistory()
+    {
+        var epoch = Guid.NewGuid();
+        SqlWriteFeedCursor At(long version) => new(epoch, version, 2, 123);
+        var displayed = At(90);
+        var observed = At(95);
+        var shell = At(130);
+        var floor = SqlFeedSnapshot.RequireRecoveryBasis(At(60), shell);
+        Assert.Same(shell, SqlFeedSnapshot.RequireRecoveryBasis(floor, At(100)));
+        var basis = SqlFeedSnapshot.RequireRecoveryBasis(floor,
+            SqlFeedSnapshot.RequireRecoveryBasis(displayed, observed));
+        Assert.Same(shell, basis);
+        Assert.NotSame(observed, basis);
+        Assert.False(At(100).IsCompletedContinuationOf(basis));
+        Assert.True(At(130).IsCompletedContinuationOf(basis));
+        Assert.True(At(135).IsCompletedContinuationOf(basis));
+        Assert.False(SqlFeedSnapshot.CannotRetainHistory(shell, displayed, 90));
+        Assert.True(SqlFeedSnapshot.CannotRetainHistory(shell, displayed, 91));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFeedSnapshot.RequireRecoveryBasis(floor,
+            new SqlWriteFeedCursor(Guid.NewGuid(), 135, 2, 123)));
+    }
+
+    [Fact]
+    public void CachedEstimateReattachCarriesShellFloorButNeverUsesItAsEvidenceOfDisplayedRows()
+    {
+        var route = ReadApp("MainWindow.SqlServer.cs");
+        var attach = route.IndexOf("page.RequireScopedRefreshOnAttach(cursor);", StringComparison.Ordinal);
+        Assert.True(attach > route.IndexOf("var cursor = RequireScopedShellCursor();", StringComparison.Ordinal));
+        var owned = ReadApp("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("RequireRecoveryBasis(_scopedAttachFloor ?? _scopedLaunchCursor, shellCursor)", owned);
+        Assert.Contains("RequireRecoveryBasis(attachFloor, recoveryBasis)", owned);
+        var probe = owned.IndexOf("ReferenceEquals(probeCursor, recoveryBasis)", StringComparison.Ordinal);
+        Assert.True(probe > owned.IndexOf("RequireRecoveryBasis(attachFloor, recoveryBasis)", StringComparison.Ordinal));
+        Assert.Contains("retainedDisplayed: requiredDisplayed", owned[probe..]);
+        var read = ReadEditor();
+        var verify = read.IndexOf("!ReferenceEquals(attachFloor, _scopedAttachFloor)", StringComparison.Ordinal);
+        Assert.True(verify >= 0 && read.IndexOf("_scopedFeedCursor = loaded.ScopedCursor;", verify, StringComparison.Ordinal) > verify);
+        var idle = ReadApp("EstimateView.ScopedFeed.cs");
+        Assert.Contains("ReferenceEquals(attachFloor, _scopedAttachFloor)", idle);
+        Assert.Contains("attachFloor: attachFloor", idle);
+        Assert.Contains("attachFloor: attachFloor", read);
     }
 
     [Fact]

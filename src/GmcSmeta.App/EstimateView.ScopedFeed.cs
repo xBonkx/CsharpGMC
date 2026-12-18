@@ -127,6 +127,7 @@ public partial class EstimateView
         BeginScopedEstimatePoll(EstimateTablePanel, cancellation);
         var token = cancellation.Token;
         var observed = _scopedFeedCursor;
+        var attachFloor = _scopedAttachFloor;
         var visit = _scopedEstimateVisit;
         var owner = _scopedSession;
         var connection = _sqlConnectionString;
@@ -140,6 +141,7 @@ public partial class EstimateView
             visit == _scopedEstimateVisit &&
             _scopedReadNonce == nonce && _scopedSession == owner && _sqlConnectionString == connection &&
             _contractId == contract && ReferenceEquals(document, _estimate) && ReferenceEquals(displayed, _scopedCursor) &&
+            ReferenceEquals(attachFloor, _scopedAttachFloor) &&
             ReferenceEquals(observed, _scopedFeedCursor) && _publishedEstimateRevision == publishedRevision &&
             stagesOn == _inlineStagesOn && stageVersion == _inlineStagesVersion &&
             ReferenceEquals(stages, _inlineStagesData) && ReferenceEquals(stageObserved, _scopedStageObservedCursor);
@@ -153,7 +155,7 @@ public partial class EstimateView
             // under the same owned Snapshot, while the editor remains usable.
             var loaded = await ReadOwnedEstimateSnapshotAsync(nonce, token,
                 canReuse ? observed ?? displayed : null, canReuse ? _scopedFeedKinds : null, publishedRevision,
-                requiredDisplayed: displayed, requiredObserved: observed);
+                requiredDisplayed: displayed, requiredObserved: observed, attachFloor: attachFloor);
             if (!Current()) return;
             if (loaded.ScopedCursor is not { IsPartial: false } cursor ||
                 !cursor.IsCompletedContinuationOf(displayed) ||

@@ -41,10 +41,15 @@ public partial class EstimateView
 
     // Reattaching an owned estimate must preserve its own Undo history but
     // must not admit writes against the previous displayed snapshot.
-    internal void RequireScopedRefreshOnAttach()
+    private SqlWriteFeedCursor? _scopedAttachFloor;
+
+    internal void RequireScopedRefreshOnAttach(SqlWriteFeedCursor shellCursor)
     {
         if (_scopedReadNonce is null || !CanTransferDocument)
             throw new InvalidOperationException("Редактор не готов к повторному открытию S-01.");
+        // The shell witnessed this version elsewhere. It is not evidence that
+        // the cached rows (or their Undo history) have reached that version.
+        _scopedAttachFloor = SqlFeedSnapshot.RequireRecoveryBasis(_scopedAttachFloor ?? _scopedLaunchCursor, shellCursor);
         _publishedEstimateRevision = "";
         _reloadAfterAttach = true;
     }
@@ -89,7 +94,8 @@ public partial class EstimateView
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
     private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token,
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "",
-        SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null)
+        SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null,
+        SqlWriteFeedCursor? attachFloor = null)
     {
         var pendingReadback = _scopedConfirmedReadback;
         var pending = pendingReadback?.Command;
@@ -100,6 +106,7 @@ public partial class EstimateView
             // Even a confirmed no-op cell has native evidence to reconcile.
             // Never replace that mandatory projection with a cursor-only hit.
             var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;
+            recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(attachFloor, recoveryBasis);
             var mayReuse = pending is null && stageReadbacks.Length == 0 && !hasCellReadbacks &&
                 !string.IsNullOrEmpty(publishedRevision) && probeCursor is not null &&
                 ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null;

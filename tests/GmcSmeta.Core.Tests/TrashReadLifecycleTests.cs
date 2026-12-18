@@ -214,11 +214,11 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("cached.MatchesDocumentIdentity(restored))", route);
         Assert.Contains("cursor.IsCompletedContinuationOf(cachedCursor) || cachedCursor.IsCompletedContinuationOf(cursor)", route);
         Assert.Contains("page = new EstimateView(_serverConn, restored, connection, nonce, cursor);", route);
-        var refreshOnAttach = route.IndexOf("page.RequireScopedRefreshOnAttach();", StringComparison.Ordinal);
+        var refreshOnAttach = route.IndexOf("page.RequireScopedRefreshOnAttach(cursor);", StringComparison.Ordinal);
         var attach = route.IndexOf("ShowPage(page);", StringComparison.Ordinal);
         var refreshCached = route.IndexOf("if (ReferenceEquals(cached, page)) page.RequestRefresh();", StringComparison.Ordinal);
         Assert.True(refreshOnAttach >= 0 && attach > refreshOnAttach && refreshCached > attach);
-        var invalidate = scoped.IndexOf("internal void RequireScopedRefreshOnAttach()", StringComparison.Ordinal);
+        var invalidate = scoped.IndexOf("internal void RequireScopedRefreshOnAttach(SqlWriteFeedCursor shellCursor)", StringComparison.Ordinal);
         var lifecycle = scoped.IndexOf("internal void OnScopedTrashLifecycleConfirmed()", StringComparison.Ordinal);
         Assert.True(invalidate >= 0 && lifecycle > invalidate);
         Assert.Contains("_publishedEstimateRevision = \"\";\n        _reloadAfterAttach = true;", scoped[invalidate..lifecycle]);

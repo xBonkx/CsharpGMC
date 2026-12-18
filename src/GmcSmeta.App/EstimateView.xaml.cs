@@ -1069,6 +1069,7 @@ public partial class EstimateView : UserControl
                 token.ThrowIfCancellationRequested();
                 var scopedDisplayed = _scopedCursor;
                 var scopedObserved = _scopedFeedCursor;
+                var attachFloor = _scopedAttachFloor;
                 var loaded = prefetchedScoped ?? await Task.Run(async () =>
                 {
                     // Explicit owned route: no legacy connection, revision or
@@ -1076,7 +1077,7 @@ public partial class EstimateView : UserControl
                     if (scopedNonce is not null)
                         return await ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor,
                             scopedProbeKinds, reusableRevision, requiredDisplayed: scopedDisplayed,
-                            requiredObserved: scopedObserved).ConfigureAwait(false);
+                            requiredObserved: scopedObserved, attachFloor: attachFloor).ConfigureAwait(false);
                     StartupTrace.Mark("estimate_sql_slot_wait_begin");
                     using (StartupTrace.MeasureElapsed("estimate_sql_slot_wait"))
                         await ReloadSqlSlots.WaitAsync(token).ConfigureAwait(false);
@@ -1235,8 +1236,10 @@ public partial class EstimateView : UserControl
                 if (scopedNonce is not null)
                 {
                     if (!ReferenceEquals(scopedDisplayed, _scopedCursor) ||
-                        !ReferenceEquals(scopedObserved, _scopedFeedCursor)) return;
+                        !ReferenceEquals(scopedObserved, _scopedFeedCursor) ||
+                        !ReferenceEquals(attachFloor, _scopedAttachFloor)) return;
                     if (loaded.ScopedCursor is not { IsPartial: false } candidate ||
+                        (attachFloor is not null && !candidate.IsCompletedContinuationOf(attachFloor)) ||
                         (scopedDisplayed is not null && !candidate.IsCompletedContinuationOf(scopedDisplayed)) ||
                         (scopedObserved is not null && !candidate.IsCompletedContinuationOf(scopedObserved)))
                         throw new SqlWriteDependencyException("Изменилось поколение истории S-01. Повторно откройте документ.");

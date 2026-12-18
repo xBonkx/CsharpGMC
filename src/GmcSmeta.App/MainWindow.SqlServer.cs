@@ -697,7 +697,7 @@ public partial class MainWindow
             cached.MatchesDocumentIdentity(restored))
         {
             page = cached;
-            page.RequireScopedRefreshOnAttach();
+            page.RequireScopedRefreshOnAttach(cursor);
         }
         else
         {
