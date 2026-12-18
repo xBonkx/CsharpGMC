@@ -551,7 +551,7 @@ public partial class EstimateView
         if (editor is null) return;
         var column = e.Column.SortMemberPath ?? "";
         var transport = e.EditingElement.Tag as TotalsTransportInput;
-        if (transport is not null || IsPlainTotalsTransport(row, column))
+        if (transport is not null || IsPlainTotalsClientAmount(row, column))
         {
             if (transport is null || !ReferenceEquals(transport, _totalsTransportInput) ||
                 !ReferenceEquals(transport.Row, row) || !ReferenceEquals(transport.Column, e.Column) || !transport.Current())

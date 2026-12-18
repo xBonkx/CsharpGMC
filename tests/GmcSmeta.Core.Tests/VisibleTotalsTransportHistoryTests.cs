@@ -25,11 +25,19 @@ public sealed class VisibleTotalsTransportHistoryTests
         foreach (var fence in new[] { "!_totalsBindingIncomplete", "!_totalsLoading", "TotalsPanel.IsVisible",
             "_totalsRevision == _serverRevision", "published.IsCompletedContinuationOf(_scopedCursor)",
             "ReferenceEquals(_totalsFeedOwner, _scopedCursor)", "article.MatchesReadbackOwner(original)",
-            "change.After.Equals(original.Value(SqlTotalsArticle.TransportAmount))",
+            "changedArticle is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount",
+            "change.After.Equals(original.Value(changedArticle))",
             "visit == _totalsFeedVisit", "ReferenceEquals(original, _scopedTotalsGridOriginal)",
             "ReferenceEquals(steps[^1].Result, step.Result)" })
             Assert.Contains(fence, helper);
         Assert.Contains("if (nonce is not null) UpdateUndoButtons();", view);
+        // Plain client amounts in ordinary KP Totals share the visit owner and
+        // exact article dictionary entry for both transport and direct PNR.
+        Assert.Contains("\"trans\" => SqlTotalsArticle.TransportAmount", helper);
+        Assert.Contains("\"pnr\" => SqlTotalsArticle.PnrAmount", helper);
+        Assert.Contains("[transport.Article] = value", helper);
+        Assert.Contains("\"transport_amount\" or \"pnr_amount\"", helper);
+        Assert.Contains("IsPlainTotalsClientAmount(row, column)", App("EstimateView.CostTotals.cs"));
     }
 
     [Theory]
@@ -60,6 +68,33 @@ public sealed class VisibleTotalsTransportHistoryTests
         Assert.Equal(SqlWriteValue.From(before), inverse.Desired);
         Assert.Equal(changed, Assert.Single(redo.Intent.Changes));
         Assert.Throws<InvalidOperationException>(() => write.CreateInverse(Guid.NewGuid(), ack, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => write.CreateInverse(owner, new(SqlWriteExecutionState.Unconfirmed), Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void JournalConfirmedManualPnrInvertsOnlyItsNativeValue()
+    {
+        var owner = Guid.NewGuid();
+        var values = Enum.GetValues<SqlTotalsArticle>().Select(_ => SqlWriteValue.From(null)).ToArray();
+        values[(int)SqlTotalsArticle.PnrAmount] = SqlWriteValue.From(7.25d);
+        var original = (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal)
+            .GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single().Invoke(
+                [10L, 20L, Guid.NewGuid(), SqlWriteValue.From(""), values, SqlWriteValue.From(false),
+                 SqlWriteValue.From("sum"), true, null, null, false, false, false, false]);
+        var write = SqlTotalsArticleCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"), original,
+            Guid.NewGuid(), owner, new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.PnrAmount] = 140m });
+        static SqlWriteExecutionResult Confirm(SqlTotalsArticleCommand cmd) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(cmd.Intent,
+                cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))), alreadyRecorded: true);
+        var ack = Confirm(write);
+        var undo = write.CreateInverse(owner, ack, Guid.NewGuid());
+        var redo = undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid());
+        var changed = Assert.Single(write.Intent.Changes);
+        var inverse = Assert.Single(undo.Intent.Changes);
+        Assert.Equal("pnr_amount", changed.Target.Field);
+        Assert.Equal(SqlWriteValue.From(7.25d), inverse.Desired);
+        Assert.Equal(changed.Desired, inverse.Expected);
+        Assert.Equal(changed, Assert.Single(redo.Intent.Changes));
         Assert.Throws<InvalidOperationException>(() => write.CreateInverse(owner, new(SqlWriteExecutionState.Unconfirmed), Guid.NewGuid()));
     }
 }

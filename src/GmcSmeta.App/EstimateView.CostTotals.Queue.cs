@@ -13,16 +13,26 @@ public partial class EstimateView
     private string _totalsCellBaselineRevision = "";
 
     private sealed record TotalsTransportInput(TotalsRow Row, DataGridColumn Column, SqlTotalsArticleOriginal Original,
-        Func<bool> Current);
+        SqlTotalsArticle Article, Func<bool> Current);
     private TotalsTransportInput? _totalsTransportInput;
 
-    private bool IsPlainTotalsTransport(TotalsRow row, string column) =>
-        row.Key == "trans" && column == "sell" && _scopedReadNonce is not null &&
+    private static SqlTotalsArticle? PlainTotalsClientArticle(string key, string column) => column == "sell"
+        ? key switch
+        {
+            "trans" => SqlTotalsArticle.TransportAmount,
+            "pnr" => SqlTotalsArticle.PnrAmount,
+            _ => null
+        }
+        : null;
+
+    private bool IsPlainTotalsClientAmount(TotalsRow row, string column) =>
+        PlainTotalsClientArticle(row.Key, column) is not null && _scopedReadNonce is not null &&
         _doc is { Kind: "kp", IsStage: false } && _scopedTotalsGridOriginal is { LegalOwner: null, StageGroup: false };
 
     private TotalsTransportInput? CaptureTotalsTransportInput(DataGrid grid, TotalsRow row, DataGridColumn column)
     {
-        if (!IsPlainTotalsTransport(row, column.SortMemberPath) || _scopedTotalsGridOriginal is not { } original) return null;
+        if (!IsPlainTotalsClientAmount(row, column.SortMemberPath) || _scopedTotalsGridOriginal is not { } original ||
+            PlainTotalsClientArticle(row.Key, column.SortMemberPath) is not { } article) return null;
         var document = _estimate;
         var cursor = _scopedCursor;
         var nonce = _scopedReadNonce;
@@ -30,7 +40,7 @@ public partial class EstimateView
         var visit = _totalsFeedVisit;
         var load = _totalsLoadVersion;
         // Submit sets its own pending flag before calling the admission guard.
-        return new(row, column, original, () => !_detached && IsLoaded && IsVisible && IsEnabled &&
+        return new(row, column, original, article, () => !_detached && IsLoaded && IsVisible && IsEnabled &&
             TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending &&
             !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
             visit == _totalsFeedVisit && load == _totalsLoadVersion &&
@@ -53,7 +63,7 @@ public partial class EstimateView
             try
             {
                 var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, transport.Original,
-                    Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.TransportAmount] = value });
+                    Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
                 return SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), [], "Итоги", field, input,
                     ownerBeforeAdmission: () => ReferenceEquals(transport, _totalsTransportInput) && transport.Current());
             }
@@ -91,7 +101,8 @@ public partial class EstimateView
     private bool IsVisibleTotalsTransportHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "totals" && _doc is { Kind: "kp", IsStage: false } &&
         command.Adapter is SqlTotalsArticleCommand && command.Intent.AtomicGroupId is null &&
-        command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract, Field: "transport_amount" } }];
+        command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract, Field: "transport_amount" or "pnr_amount" } }] &&
+        PlainTotalsClientArticle(command.Intent.Changes[0].Target.Field == "pnr_amount" ? "pnr" : "trans", "sell") is not null;
 
     // The parent ACK did not publish the Totals grid. Use the native article from the
     // completed bind, not a formatted row, the selection, or the parent's readback.
@@ -106,7 +117,9 @@ public partial class EstimateView
         _totalsFeedKinds?.Contains(step.Command.Adapter.Kind) == true &&
         step.Command.Adapter is SqlTotalsArticleCommand article && article.MatchesReadbackOwner(original) &&
         step.Result.Receipt?.Changes is [var change] && change.Target.Id == original.ContractId &&
-        change.After.Equals(original.Value(SqlTotalsArticle.TransportAmount));
+        SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var changedArticle) &&
+        changedArticle is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount &&
+        change.After.Equals(original.Value(changedArticle));
 
     private Func<bool> CaptureTotalsTransportHistoryOwner(bool undo,
         (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)

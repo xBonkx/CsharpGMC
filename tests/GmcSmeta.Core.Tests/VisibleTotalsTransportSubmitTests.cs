@@ -16,14 +16,14 @@ public sealed class VisibleTotalsTransportSubmitTests
         var submit = App("EstimateView.ScopedDiscount.cs");
         Assert.Contains("_totalsTransportInput = CaptureTotalsTransportInput(grid, row, e.Column)", edit);
         Assert.Contains("e.EditingElement.Tag = _totalsTransportInput", edit);
-        Assert.Contains("transport is not null || IsPlainTotalsTransport(row, column)", edit);
+        Assert.Contains("transport is not null || IsPlainTotalsClientAmount(row, column)", edit);
         Assert.Contains("ReferenceEquals(transport.Column, e.Column)", edit);
         Assert.Contains("ReferenceEquals(transport.Row, row)", edit);
         Assert.Contains("transport.Current()", edit);
         Assert.Contains("transport.Original", helper);
         Assert.Contains("ownerBeforeAdmission:", helper);
         Assert.Contains("ReferenceEquals(transport, _totalsTransportInput) && transport.Current()", helper);
-        Assert.DoesNotContain("TotalsSnapshotReady", helper[helper.IndexOf("return new(row, column, original, () =>", StringComparison.Ordinal)..helper.IndexOf("private Task TotalsCommitAsync", StringComparison.Ordinal)]);
+        Assert.DoesNotContain("TotalsSnapshotReady", helper[helper.IndexOf("return new(row, column, original, article, () =>", StringComparison.Ordinal)..helper.IndexOf("private Task TotalsCommitAsync", StringComparison.Ordinal)]);
         foreach (var fence in new[] { "ReferenceEquals(row, grid.CurrentCell.Item)", "ReferenceEquals(column, grid.CurrentCell.Column)",
             "ReferenceEquals(original, _scopedTotalsGridOriginal)", "visit == _totalsFeedVisit", "load == _totalsLoadVersion" })
             Assert.Contains(fence, helper);
