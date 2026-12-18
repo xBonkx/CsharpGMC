@@ -627,14 +627,7 @@ public partial class EstimateView
                 var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
-                    // A no-op observation advances the forward floor, but does not refresh
-                    // the displayed projection or prove its local Undo history is retained.
-                    var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis);
-                    var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);
-                    var oldestDisplay = materialsBasis is not null && materialsBasis.Version < owner.Version
-                        ? materialsBasis : owner;
-                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                        displayed: oldestDisplay, probeCursor: newest);
+                    var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint);
                 }, token);
                 // Release the SQL Snapshot before CPU-heavy UI projection.

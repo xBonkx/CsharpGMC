@@ -63,15 +63,19 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.True(load>=0 && scoped>load && legacy>scoped);
         var branch=code[scoped..legacy];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async",branch);
-        var displayedFloor=branch.IndexOf("var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis);",StringComparison.Ordinal);
-        var observedFloor=branch.IndexOf("var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);",StringComparison.Ordinal);
-        var earliest=branch.IndexOf("var oldestDisplay = materialsBasis is not null && materialsBasis.Version < owner.Version",StringComparison.Ordinal);
-        var checkpoint=branch.IndexOf("var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,",StringComparison.Ordinal);
+        var capture=branch.IndexOf("CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed)",StringComparison.Ordinal);
         var snapshot=branch.IndexOf("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint)",StringComparison.Ordinal);
-        Assert.True(displayedFloor>=0 && observedFloor>displayedFloor && earliest>observedFloor && checkpoint>earliest && snapshot>checkpoint);
-        Assert.Contains("? materialsBasis : owner;",branch[earliest..checkpoint]);
-        Assert.Contains("displayed: oldestDisplay, probeCursor: newest);",branch[checkpoint..snapshot]);
+        Assert.True(capture>=0 && snapshot>capture);
         var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
+        var helper=feed[feed.IndexOf("private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureMaterialsRecoveryCheckpoint(",StringComparison.Ordinal)..
+            feed.IndexOf("private bool CanPollScopedMaterials()",StringComparison.Ordinal)];
+        var displayedFloor=helper.IndexOf("var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis);",StringComparison.Ordinal);
+        var observedFloor=helper.IndexOf("var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);",StringComparison.Ordinal);
+        var earliest=helper.IndexOf("var oldestDisplay = materialsBasis is not null && materialsBasis.Version < owner.Version",StringComparison.Ordinal);
+        var checkpoint=helper.IndexOf("return SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,",StringComparison.Ordinal);
+        Assert.True(displayedFloor>=0 && observedFloor>displayedFloor && earliest>observedFloor && checkpoint>earliest);
+        Assert.Contains("? materialsBasis : owner;",helper[earliest..checkpoint]);
+        Assert.Contains("displayed: oldestDisplay, probeCursor: newest);",helper[checkpoint..]);
         Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, token,",feed);
         Assert.Contains("captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)",feed);
         Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,",feed);

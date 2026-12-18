@@ -23,7 +23,7 @@ public sealed class SqlEstimateIdentityTests
         new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
     [Fact]
-    public void OrdinaryAreaCommandRetainsItsEstimateVisitUntilTheExistingFifoAdmission()
+    public void OrdinaryIdentityCommandRetainsItsEstimateVisitUntilTheExistingFifoAdmission()
     {
         const string relative = "src/GmcSmeta.App/EstimateView.IdentityCells.cs";
         DirectoryInfo? root = new(AppContext.BaseDirectory);
@@ -34,15 +34,46 @@ public sealed class SqlEstimateIdentityTests
         var guard = route.IndexOf("visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible", StringComparison.Ordinal);
         var prepare = route.IndexOf("await Task.Run(", StringComparison.Ordinal);
         var recheck = route.IndexOf("if (!Current())", prepare, StringComparison.Ordinal);
-        var handoff = route.IndexOf("ordinaryArea ? AreaHandoffCurrent : Current);", StringComparison.Ordinal);
+        var handoff = route.IndexOf("ordinaryHandoff ? HandoffCurrent : Current);", StringComparison.Ordinal);
         Assert.True(capture >= 0 && capture < guard && guard < prepare && prepare < recheck && recheck < handoff);
         Assert.Contains("field is (\"qty\" or \"area_manual\")", route[..prepare]);
         Assert.Contains("rootManualArea ||", route[..prepare]);
+        Assert.Contains("cells?.AdditionalText.ContainsKey((row.Id, field)) == true", route[..prepare]);
+        Assert.Contains("ReferenceEquals(cells, _scopedCells)", route[..prepare]);
+        Assert.Contains("ordinaryText ? SqlSchema32NoteCommand.CommandKind : SqlPurchasePriceKeyCommand.FixtureKind", route[..prepare]);
         Assert.Contains("_scopedAreaEdit?.Visit != visit", route[..prepare]);
-        Assert.Contains("!ordinaryArea ||", route[..prepare]);
-        Assert.Contains("_scopedWritePending && Volatile.Read(ref _pendingWrites) == 1", route[..prepare]);
-        Assert.Contains("_scopedQueue?.Blocked != true && ScopedQueuePending == 0", route[..prepare]);
+        Assert.Contains("!ordinaryHandoff ||", route[..prepare]);
+        Assert.Contains("OwnerCurrent() && ScopedIdentityHandoffReady()", route[..prepare]);
+        Assert.Contains("_scopedWritePending && Volatile.Read(ref _pendingWrites) == 1", source[..source.IndexOf(route, StringComparison.Ordinal)]);
+        Assert.Contains("_scopedQueue?.Blocked != true && ScopedQueuePending == 0", source[..source.IndexOf(route, StringComparison.Ordinal)]);
         Assert.Contains("SqlEstimateIdentityOriginal.Summary(summary)", route[..prepare]);
+    }
+
+    [Theory]
+    [InlineData("name", "Клапан", "  Старое имя ")]
+    [InlineData("unit", "шт", null)]
+    public void IndependentTextUndoOwnsOnlyTheEditedPositionAndBindsItsCatalogReceipt(
+        string field, string input, string? previous)
+    {
+        var original = Original(R(1, name: "  Старое имя ", unit: null), R(2, name: "Клапан", unit: "шт"));
+        var session = Guid.NewGuid();
+        var edit = SqlEstimateIdentityCommand.Create(original, field, [1], input, Guid.NewGuid(), session);
+        var undo = edit.CreateInverse(session, Confirm(edit), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+
+        var forward = Assert.Single(edit.Intent.Changes);
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Position, 1, field), forward.Target);
+        Assert.Equal(previous, forward.Expected.Value);
+        Assert.Equal(input, forward.Desired.Value);
+        Assert.Equal(new SqlWriteChange(forward.Target, forward.Desired, forward.Expected), Assert.Single(undo.Intent.Changes));
+        Assert.Equal(edit.Intent.Changes, redo.Intent.Changes);
+        // The inverse owns the recorded link, not the current spelling in either catalog card.
+        var link = new SqlEstimateIdentityCommand.CatalogDelta(71, 72);
+        var proof = edit.EncodeProof(new Dictionary<long, SqlEstimateIdentityCommand.CatalogDelta> { [1] = link });
+        Assert.Equal(link, Assert.Single(edit.DecodeProof(proof, new(edit.Intent))).Value);
+        Assert.Contains(undo.Intent.Expectations, e => e.Target.Field == "identity_history_operation" &&
+            e.Expected.MatchesNative(edit.Intent.OperationId.ToString("N")));
+        Assert.Throws<InvalidOperationException>(() => edit.CreateInverse(Guid.NewGuid(), Confirm(edit), Guid.NewGuid()));
     }
 
     [Fact]

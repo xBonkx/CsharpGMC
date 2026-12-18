@@ -494,6 +494,33 @@ public partial class EstimateView
                 return;
             }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
+            Func<bool>? identityOwner = null;
+            if (previous.Command.Adapter is SqlEstimateIdentityCommand identityHistory &&
+                previous.Command.Intent.AtomicGroupId is null &&
+                previous.Command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Position, Field: "name" or "unit" } textHistoryTarget }])
+            {
+                var snapshot = _estimate;
+                var cursor = _scopedCursor;
+                var metadata = _doc;
+                var textCells = _scopedCells;
+                var visit = _scopedEstimateVisit;
+                var stageVisit = _inlineStagesVersion;
+                var window = Window.GetWindow(this);
+                var steps = undo ? _scopedUndo : _scopedRedo;
+                // The exact history step owns this inverse, regardless of the selected row.
+                identityOwner = () => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
+                    ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
+                    !_inlineStagesOn && stageVisit == _inlineStagesVersion && _visibleEstimateMode == "estimate" &&
+                    ReferenceEquals(snapshot, _estimate) && snapshot is { Locked: false, MoneyFromStages: false } &&
+                    ReferenceEquals(metadata, _doc) && metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+                    ReferenceEquals(textCells, _scopedCells) &&
+                    textCells?.AdditionalText.ContainsKey((textHistoryTarget.Id, textHistoryTarget.Field)) == true &&
+                    ReferenceEquals(cursor, _scopedCursor) && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+                    _scopedFeedKinds?.Contains(identityHistory.Kind) == true && ScopedIdentityHandoffReady() &&
+                    !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+                    window is not null && ReferenceEquals(window, Window.GetWindow(this)) &&
+                    _publishedEstimateRevision == _serverRevision && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+            }
             Func<bool>? numericOwner = null;
             if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&
                 (historyNumber.Field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice ||
@@ -547,7 +574,7 @@ public partial class EstimateView
             };
             await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
                 prepared.Intent.Changes[0].Target.Field, prepared.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
-                ownerBeforeAdmission: numericOwner);
+                ownerBeforeAdmission: numericOwner ?? identityOwner);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
         finally { UpdateUndoButtons(); }

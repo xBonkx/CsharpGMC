@@ -33,6 +33,13 @@ public partial class EstimateView
             (!row.IsGroup || field is ("name" or "unit") && original.Group(row.GroupKey).SequenceEqual(ids.Order()));
     }
 
+    // The shared handoff already counted this one write. Requiring an idle
+    // editor here would reject every edit, including on an unchanged page.
+    private bool ScopedIdentityHandoffReady() =>
+        _scopedWritePending && Volatile.Read(ref _pendingWrites) == 1 &&
+        !_serverConflict && _saveError is null && !_saveAwaitingReadback && !_refreshing && _reloadCancellation is null &&
+        _scopedUnresolved is null && _scopedCellBurst is null && _scopedQueue?.Blocked != true && ScopedQueuePending == 0;
+
     private async Task SubmitIdentityInputAsync(EditableEstimateRow row, string field, string input,
         Func<bool>? editorCurrent)
     {
@@ -47,31 +54,33 @@ public partial class EstimateView
         var stageVisit = _inlineStagesVersion;
         var rootManualArea = field == "area_manual" && row.Source.ParentPositionId is null &&
             original?.Rows.GetValueOrDefault(row.Id) is { Parent: null, StageSource: null };
-        var ordinaryArea = field is ("qty" or "area_manual") && !_inlineStagesOn &&
+        var cells = _scopedCells;
+        // Name/unit entries in this projection exist only for reviewed, independent roots.
+        var ordinaryText = field is ("name" or "unit") && !row.IsVirtual && !row.IsAreaSummary &&
+            cells?.AdditionalText.ContainsKey((row.Id, field)) == true;
+        var ordinaryHandoff = !_inlineStagesOn &&
             document is { Locked: false, MoneyFromStages: false } &&
             original?.Owner is { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null } &&
-            (rootManualArea || row.Source.ParentPositionId is int parent && original.Rows.TryGetValue(parent, out var summary) &&
-                SqlEstimateIdentityOriginal.Summary(summary));
+            (ordinaryText || field is ("qty" or "area_manual") &&
+                (rootManualArea || row.Source.ParentPositionId is int parent && original.Rows.TryGetValue(parent, out var summary) &&
+                    SqlEstimateIdentityOriginal.Summary(summary)));
         bool OwnerCurrent() => ReferenceEquals(original, _scopedEstimateIdentity) && ReferenceEquals(document, _estimate) &&
             ReferenceEquals(cursor, _scopedCursor) && connection == _sqlConnectionString && session == _scopedSession &&
             original?.Nonce == _scopedReadNonce && !_detached && (!row.IsGroup || row.GroupMemberIds.SequenceEqual(ids)) &&
-            (!ordinaryArea || visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible &&
+            (!ordinaryText || ReferenceEquals(cells, _scopedCells)) &&
+            (!ordinaryHandoff || visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible &&
                 !_inlineStagesOn && stageVisit == _inlineStagesVersion && ReferenceEquals(metadata, _doc) &&
                 metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false });
         bool Current() => OwnerCurrent() && CanEditIdentityCell(row, field);
-        // The shared handoff already counted this one write. Requiring an idle
-        // editor here would reject every edit, including on an unchanged page.
-        bool AreaHandoffCurrent() => OwnerCurrent() && _scopedWritePending && Volatile.Read(ref _pendingWrites) == 1 &&
+        bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
             IsLoaded && IsVisible && IsEnabled && _visibleEstimateMode == "estimate" && _rows.Contains(row) &&
             ReferenceEquals(cursor, _scopedIdentityCursor) && original!.Owner.ContractId == _contractId &&
-            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
-            (field != "qty" || NeedsIdentityQuantity(row.Id)) && _publishedEstimateRevision == _serverRevision &&
-            !_serverConflict && _saveError is null && !_saveAwaitingReadback && !_refreshing && _reloadCancellation is null &&
-            _scopedUnresolved is null && _scopedCellBurst is null && _scopedQueue?.Blocked != true && ScopedQueuePending == 0;
+            _scopedFeedKinds?.Contains(ordinaryText ? SqlSchema32NoteCommand.CommandKind : SqlPurchasePriceKeyCommand.FixtureKind) == true &&
+            (field != "qty" || NeedsIdentityQuantity(row.Id)) && _publishedEstimateRevision == _serverRevision;
         try
         {
             if (original is null || !Current() || editorCurrent?.Invoke() == false ||
-                ordinaryArea && rootManualArea && _scopedAreaEdit?.Visit != visit)
+                ordinaryHandoff && rootManualArea && _scopedAreaEdit?.Visit != visit)
                 throw new SqlWriteDependencyException("Изменился исходный редактор КП.");
             _scopedWritePending = true; preparing = true;
             SetStatus("Подготовка изменения КП…", false);
@@ -88,7 +97,7 @@ public partial class EstimateView
             });
             _scopedWritePending = false; preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные КП изменились во время подготовки; ввод сохранён.");
-            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ordinaryArea ? AreaHandoffCurrent : Current);
+            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ordinaryHandoff ? HandoffCurrent : Current);
         }
         catch (Exception ex)
         {

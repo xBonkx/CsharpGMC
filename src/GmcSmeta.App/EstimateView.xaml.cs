@@ -631,8 +631,10 @@ public partial class EstimateView : UserControl
         var mainCosts = _doc.Kind == "main" && _contractTabs.ShowCostNavigation;
         (DataGrid? grid, RadioButton? source) = _visibleEstimateMode switch
         {
-            "estimate" when _isKp && target == SummaryModeTab => (EstimateGrid, EstimateModeTab),
+            "estimate" when _isKp && (target == MaterialsModeTab || target == SummaryModeTab || target == TotalsModeTab) => (EstimateGrid, EstimateModeTab),
             "summary" when _isKp && target == EstimateModeTab => (SummaryGrid, SummaryModeTab),
+            "materials" when _isKp && target == EstimateModeTab => (MaterialsGrid, MaterialsModeTab),
+            "totals" when _isKp && target == EstimateModeTab => (TotalsGrid, TotalsModeTab),
             "materials" when mainCosts && target == ContractTotalsModeTab => (MaterialsGrid, ContractMaterialsModeTab),
             "totals" when mainCosts && target == ContractMaterialsModeTab => (TotalsGrid, ContractTotalsModeTab),
             _ => (null, null)

@@ -127,8 +127,22 @@ public partial class EstimateView
         _materialsFeedKinds = scoped.EnabledKinds;
     }
 
+    private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureMaterialsRecoveryCheckpoint(
+        SqlConnection conn, SqlTransaction tx, CancellationToken ct, SqlWriteFeedCursor owner,
+        SqlWriteFeedCursor? materialsBasis, SqlWriteFeedCursor? observed)
+    {
+        // A no-op observation advances the forward floor, but does not refresh
+        // the displayed projection or prove its local Undo history is retained.
+        var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis);
+        var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);
+        var oldestDisplay = materialsBasis is not null && materialsBasis.Version < owner.Version
+            ? materialsBasis : owner;
+        return SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+            displayed: oldestDisplay, probeCursor: newest);
+    }
+
     private bool CanPollScopedMaterials() =>
-        _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
+        _estimate is { } estimate && ScopedEstimateReady(estimate) &&
         MaterialsPanel.IsVisible && _visibleEstimateMode == "materials" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && !_serverConflict &&
@@ -136,8 +150,7 @@ public partial class EstimateView
         !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
         !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
         _materialsSupplierPublication is null &&
-        _costTabSavingMode is null && _materialsData is not null && _materialsRevision.Length != 0 &&
-        _materialsRevision == _serverRevision && !HasGridEdit(MaterialsGrid) &&
+        _costTabSavingMode is null && !HasGridEdit(MaterialsGrid) &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
         !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
 
@@ -158,10 +171,16 @@ public partial class EstimateView
                 await LoadMaterialsAsync(force: true, supplierRetry: pending);
             return;
         }
-        if (!CanPollScopedMaterials() || _scopedMaterialsCursor is not { IsPartial: false } displayed ||
-            _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce ||
-            !displayed.IsCompletedContinuationOf(owner) || _materialsData is not { } previous)
-            return;
+        if (!CanPollScopedMaterials() || _scopedCursor is not { IsPartial: false } owner ||
+            _scopedReadNonce is not { } nonce || _estimate is not { } document) return;
+        var displayed = _scopedMaterialsCursor;
+        var basis = _materialsFeedBasis;
+        var previous = _materialsData;
+        var initialRevision = _materialsRevision;
+        var revision = _serverRevision;
+        var canProbe = previous is not null && displayed is { IsPartial: false } &&
+            ReferenceEquals(basis, displayed) && displayed.IsCompletedContinuationOf(owner) &&
+            initialRevision.Length != 0 && initialRevision == revision;
         using var cancellation = new CancellationTokenSource();
         BeginScopedEstimatePoll(MaterialsPanel, cancellation);
         var token = cancellation.Token;
@@ -171,30 +190,32 @@ public partial class EstimateView
         var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: _estimate?.MoneyFromStages == true);
         var version = _materialsLoadVersion;
         var visit = _materialsFeedVisit;
-        var revision = _materialsRevision;
         var options = CaptureMaterialsProjectionOptions();
         // Only a fully published, settled display may skip its rebuild.
-        var published = options.Mode == "kp" && options.Sort == "kp"
+        var published = canProbe && (options.Mode == "kp" && options.Sort == "kp"
             ? _materialsKpContract == contract && ReferenceEquals(_materialsKpPublished, previous)
             : _materialsOrderedPublished is { } ordered && ordered.Contract == contract &&
                 ordered.Mode == options.Mode && ordered.Sort == options.Sort &&
                 ordered.OrderVersion == options.OrderVersion && ReferenceEquals(ordered.Data, previous) &&
-                ReferenceEquals(ordered.Rows, _materialsBuilt);
+                ReferenceEquals(ordered.Rows, _materialsBuilt));
         var observed = _materialsFeedObserved;
-        var sameBasis = ReferenceEquals(displayed, _materialsFeedBasis);
-        var probeCursor = sameBasis ? observed ?? displayed : displayed;
-        var probeKinds = sameBasis ? _materialsFeedKinds : null;
+        var probeCursor = observed ?? displayed ?? owner;
+        var probeKinds = _materialsFeedKinds;
         bool Current() => !token.IsCancellationRequested && CanPollScopedMaterials() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
-            _materialsLoadVersion == version && _materialsFeedVisit == visit && _materialsRevision == revision &&
+            _materialsLoadVersion == version && _materialsFeedVisit == visit &&
+            _serverRevision == revision && _materialsRevision == initialRevision &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(basis, _materialsFeedBasis) &&
             ReferenceEquals(displayed, _scopedMaterialsCursor) && ReferenceEquals(owner, _scopedCursor) &&
             ReferenceEquals(previous, _materialsData) && ReferenceEquals(observed, _materialsFeedObserved);
         try
         {
             var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
             {
-                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                    probeCursor: probeCursor, probeKinds: probeKinds, retainedDisplayed: displayed);
+                var checkpoint = canProbe
+                    ? SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                        probeCursor: probeCursor, probeKinds: probeKinds, retainedDisplayed: displayed)
+                    : CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, basis, observed);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(probeCursor)
                     ? ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint) : null;
@@ -216,8 +237,13 @@ public partial class EstimateView
             if (result.Snapshot is { } snapshot)
             {
                 var prepared = await Task.Run(() =>
-                    published && MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token) is not null
+                    published && previous is not null && MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token) is not null
                         ? null : PrepareMaterialsProjection(snapshot.Data, options, token), token);
+                if (MaterialsView is null)
+                {
+                    if (!Current()) return;
+                    EnsureMaterialsView();
+                }
                 if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;
                 if (prepared is null)
                 {
@@ -242,7 +268,7 @@ public partial class EstimateView
         {
             if (!Current()) return;
             // Do not keep an editable baseline after a failed verification.
-            // F5 or the next explicit tab load performs the admitted full read.
+            // Keep both retained floors for the next settled full read.
             _materialsRevision = "";
             _scopedMaterialsCells = null;
             _scopedMaterialsSupplier = null;

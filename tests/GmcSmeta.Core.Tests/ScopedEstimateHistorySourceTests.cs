@@ -31,6 +31,33 @@ public sealed class ScopedEstimateHistorySourceTests
     }
 
     [Fact]
+    public void OrdinaryNameAndUnitInverseRechecksTheConfirmedStepAndDisplayedOwnerBeforeFifo()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var entry = source.IndexOf("private async Task ScopedUndoRedoAsync", StringComparison.Ordinal);
+        var end = source.IndexOf("static SqlWritePreparedCommand PrepareInverse", entry, StringComparison.Ordinal);
+        var route = source[entry..end];
+        var textTarget = route.IndexOf("Func<bool>? identityOwner = null;", StringComparison.Ordinal);
+        var guard = route.IndexOf("identityOwner = () =>", StringComparison.Ordinal);
+        var inverse = route.IndexOf("SqlEstimateIdentityCommand identity => PrepareInverse(identity.CreateInverse", StringComparison.Ordinal);
+        var handoff = route.IndexOf("ownerBeforeAdmission: numericOwner ?? identityOwner", StringComparison.Ordinal);
+        Assert.True(textTarget >= 0 && textTarget < guard && guard < inverse && inverse < handoff);
+        Assert.Contains("previous.Command.Adapter is SqlEstimateIdentityCommand", route[textTarget..guard]);
+        Assert.Contains("previous.Command.Intent.AtomicGroupId is null", route[textTarget..guard]);
+        Assert.Contains("Field: \"name\" or \"unit\"", route[textTarget..guard]);
+        Assert.Contains("ReferenceEquals(steps[^1].Command, previous.Command)", route[guard..inverse]);
+        Assert.Contains("ReferenceEquals(steps[^1].Result, previous.Result)", route[guard..inverse]);
+        Assert.Contains("visit == _scopedEstimateVisit", route[guard..inverse]);
+        Assert.Contains("stageVisit == _inlineStagesVersion", route[guard..inverse]);
+        Assert.Contains("ReferenceEquals(textCells, _scopedCells)", route[guard..inverse]);
+        Assert.Contains("textCells?.AdditionalText.ContainsKey((textHistoryTarget.Id, textHistoryTarget.Field)) == true", route[guard..inverse]);
+        Assert.Contains("ScopedIdentityHandoffReady()", route[guard..inverse]);
+    }
+
+    [Fact]
     public void DelayedInverseKeepsOriginalStackOwnerAndCannotConsumeAReplacement()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -14,12 +14,12 @@ public sealed class ScopedEstimateTabDraftSourceTests
     [Theory]
     [InlineData("PreviewMouseLeftButtonDown")]
     [InlineData("PreviewGotKeyboardFocus")]
-    public void OnlyTheTwoSpecifiedPairsInterceptInput(string hook)
+    public void OnlyTheOrdinaryKpAndContractCostButtonsInterceptInput(string hook)
     {
         var buttons = XDocument.Parse(Read("EstimateView.xaml")).Descendants()
             .Where(e => e.Name.LocalName == "RadioButton" &&
                 (string?)e.Attribute(hook) == "EditorTab_PreviewInput");
-        Assert.Equal(new[] { "EstimateModeTab", "SummaryModeTab", "ContractMaterialsModeTab", "ContractTotalsModeTab" },
+        Assert.Equal(new[] { "EstimateModeTab", "MaterialsModeTab", "SummaryModeTab", "TotalsModeTab", "ContractMaterialsModeTab", "ContractTotalsModeTab" },
             buttons.Select(e => (string?)e.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml"))));
     }
 
@@ -29,8 +29,10 @@ public sealed class ScopedEstimateTabDraftSourceTests
         var h = Read("EstimateView.xaml.cs").Split("private RadioButton? PinnedEditorTab")[1].Split("private void EditorTab_PreviewInput")[0];
         Assert.Contains("_scopedReadNonce is null || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived", h);
         Assert.Contains("_doc.Kind == \"main\" && _contractTabs.ShowCostNavigation", h);
-        Assert.Contains("\"estimate\" when _isKp && target == SummaryModeTab => (EstimateGrid, EstimateModeTab)", h);
+        Assert.Contains("\"estimate\" when _isKp && (target == MaterialsModeTab || target == SummaryModeTab || target == TotalsModeTab) => (EstimateGrid, EstimateModeTab)", h);
         Assert.Contains("\"summary\" when _isKp && target == EstimateModeTab => (SummaryGrid, SummaryModeTab)", h);
+        Assert.Contains("\"materials\" when _isKp && target == EstimateModeTab => (MaterialsGrid, MaterialsModeTab)", h);
+        Assert.Contains("\"totals\" when _isKp && target == EstimateModeTab => (TotalsGrid, TotalsModeTab)", h);
         Assert.Contains("\"materials\" when mainCosts && target == ContractTotalsModeTab => (MaterialsGrid, ContractMaterialsModeTab)", h);
         Assert.Contains("\"totals\" when mainCosts && target == ContractMaterialsModeTab => (TotalsGrid, ContractTotalsModeTab)", h);
         Assert.Contains("HasScopedCloseBarrier || _isKp && _summarySupplierReadPending", h);
