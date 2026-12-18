@@ -474,6 +474,29 @@ public partial class EstimateView
                 return;
             }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
+            Func<bool>? numericOwner = null;
+            if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand
+                { Field: SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice } historyNumber &&
+                previous.Command.Intent.AtomicGroupId is null && !historyNumber.PositionIds.Skip(1).Any())
+            {
+                var snapshot = _estimate;
+                var cursor = _scopedCursor;
+                var visit = _scopedEstimateVisit;
+                var window = Window.GetWindow(this);
+                var steps = undo ? _scopedUndo : _scopedRedo;
+                // Status updates can change WPF ownership before FIFO admission.
+                // The selected row is not the target; the confirmed step is.
+                numericOwner = () => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
+                    ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
+                    ReferenceEquals(snapshot, _estimate) && snapshot is { Locked: false } &&
+                    ReferenceEquals(cursor, _scopedCursor) && cursor is not null &&
+                    _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+                    _scopedFeedKinds?.Contains(historyNumber.Kind) == true &&
+                    !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+                    window is not null && ReferenceEquals(window, Window.GetWindow(this)) &&
+                    !_serverConflict && _publishedEstimateRevision == _serverRevision &&
+                    !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+            }
             var operation = Guid.NewGuid();
             var prepared = previous.Command.Adapter switch
             {
@@ -499,7 +522,8 @@ public partial class EstimateView
                 _ => throw new InvalidOperationException("Операция необратима.")
             };
             await SubmitScopedEstimateAsync(prepared, undo ? "Отмена" : "Повтор",
-                prepared.Intent.Changes[0].Target.Field, prepared.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1);
+                prepared.Intent.Changes[0].Target.Field, prepared.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
+                ownerBeforeAdmission: numericOwner);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
         finally { UpdateUndoButtons(); }

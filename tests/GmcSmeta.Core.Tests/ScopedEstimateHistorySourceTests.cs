@@ -3,6 +3,30 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedEstimateHistorySourceTests
 {
     [Fact]
+    public void DirectNumericInverseRechecksTheClickedHistoryStepBeforeFifoReservation()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var entry = source.IndexOf("private async Task ScopedUndoRedoAsync", StringComparison.Ordinal);
+        var end = source.IndexOf("static SqlWritePreparedCommand PrepareInverse", entry, StringComparison.Ordinal);
+        var route = source[entry..end];
+        Assert.Contains("SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice", route);
+        Assert.Contains("!historyNumber.PositionIds.Skip(1).Any()", route);
+        Assert.Contains("ReferenceEquals(steps[^1].Command, previous.Command)", route);
+        Assert.Contains("ReferenceEquals(steps[^1].Result, previous.Result)", route);
+        Assert.Contains("visit == _scopedEstimateVisit", route);
+        Assert.Contains("ReferenceEquals(snapshot, _estimate)", route);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", route);
+        Assert.Contains("ownerBeforeAdmission: numericOwner", route);
+        var dispatch = source.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync", end, StringComparison.Ordinal);
+        var check = source.IndexOf("ownerBeforeAdmission?.Invoke()", dispatch, StringComparison.Ordinal);
+        var reserve = source.IndexOf("_scopedOrder.Reserve()", dispatch, StringComparison.Ordinal);
+        Assert.True(check > dispatch && reserve > check);
+    }
+
+    [Fact]
     public void DelayedInverseKeepsOriginalStackOwnerAndCannotConsumeAReplacement()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
