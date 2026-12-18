@@ -44,14 +44,14 @@ public sealed class SqlFixtureAdapterManifestTests
         var sql = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(command);
         var extension = SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind;
         var prior = SqlWriteProtocolAdmission.Fixture32Kinds.Where(k => k != extension).ToArray();
-        Assert.Equal(44, command.Parameters["@manifestKindCount"].Value);
-        Assert.Equal(prior, Enumerable.Range(0, 44)
+        Assert.Equal(45, command.Parameters["@manifestKindCount"].Value);
+        Assert.Equal(prior, Enumerable.Range(0, 45)
             .Select(i => (string)command.Parameters["@manifestKind" + i].Value!));
-        // A same-count rename/replacement must not silently redefine the installed 44-key contract.
+        // A same-count rename/replacement must not silently redefine the installed 45-key contract.
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
-        Assert.Equal("b9a9f12a925b9e6b6aab9aa6627b89e6f3b9efd3d8c6d4734f5442c865889ec8",
+        Assert.Equal("a401aca0502867daec693ffa1d2b4cb066ac7a9d978a34132bdbbdbd2eb386e6",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(54, command.Parameters.Count); // 44 keys, one count, nine named extensions
+        Assert.Equal(55, command.Parameters.Count); // 45 keys, one count, nine named extensions
         var extensionParameter = command.Parameters["@manifestLinkedNoteKind"];
         Assert.Equal(System.Data.SqlDbType.NVarChar, extensionParameter.SqlDbType);
         Assert.Equal(64, extensionParameter.Size);
@@ -79,13 +79,14 @@ public sealed class SqlFixtureAdapterManifestTests
     }
 
     [Fact]
-    public void NewInstallStillRequiresAll45DisabledAndNewWritesRequireExplicitEnabledKind()
+    public void NewInstallStillRequiresAll46DisabledAndNewWritesRequireExplicitEnabledKind()
     {
         using var installer = new SqlCommand();
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
         var installSql = SqlWriteProtocolAdmission.BindAdapterManifest(installer, kinds, requireDisabled: true);
-        Assert.Equal(45, installer.Parameters["@manifestKindCount"].Value);
+        Assert.Equal(46, installer.Parameters["@manifestKindCount"].Value);
         Assert.Contains(SqlCarActiveCommand.FixtureKind, kinds);
+        Assert.Contains(SqlPersonActiveCommand.FixtureKind, kinds);
         Assert.DoesNotContain(SqlSectionCreateCommand.FixtureKind, kinds);
         Assert.DoesNotContain(SqlMaterialSupplierCreateCommand.FixtureKind, kinds);
         Assert.DoesNotContain(SqlExcelCreateCommand.FixtureKind, kinds);

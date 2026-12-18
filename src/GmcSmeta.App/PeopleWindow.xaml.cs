@@ -43,8 +43,8 @@ public partial class PeopleView : UserControl
     internal event Action? CloseRequested;
     private readonly Func<bool>? _legacyAdmission;
     internal bool LegacyAdmissionCurrent => !_closed && _legacyAdmission?.Invoke() == true;
-    internal bool HasPendingMutation => _operationBusy || _inlinePending || _pendingCarActive is not null;
-    internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading && _pendingCarActive is null &&
+    internal bool HasPendingMutation => _operationBusy || _inlinePending || _pendingDirectoryActive is not null;
+    internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading && _pendingDirectoryActive is null &&
         !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
 
     private static bool HasTextEditor(DataGrid grid) =>
@@ -108,7 +108,7 @@ public partial class PeopleView : UserControl
     internal bool TryLeave()
     {
         if (_operationBusy || _inlinePending) return false;
-        if (IsScoped) return _pendingCarActive is null && !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
+        if (IsScoped) return _pendingDirectoryActive is null && !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
         if (!LegacyAdmissionCurrent) return !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
         return _loading || (CommitChecks() && !_inlinePending);
     }
@@ -457,7 +457,7 @@ public partial class PeopleView : UserControl
     private void OpenEntryMenu(bool person, ContextMenuEventArgs e)
     {
         e.Handled = true;
-        if (IsScoped) { if (!person) OpenScopedEntryMenu(e); return; }
+        if (IsScoped) { OpenScopedEntryMenu(person, e); return; }
         if (_closed || _loading || _operationBusy || _inlinePending || string.IsNullOrWhiteSpace(_revision)) return;
         var grid = person ? PeopleGrid : CarsGrid;
         if (person ? ContextMenuTarget.SelectRow<PeoplePerson>(grid, e) is null :
@@ -496,8 +496,7 @@ public partial class PeopleView : UserControl
     {
         if (IsScoped)
         {
-            if (person) return;
-            await ChangeCarActiveScopedAsync(entries, active, revision);
+            await ChangeDirectoryActiveScopedAsync(person, entries, active, revision);
             return;
         }
         await RunAsync(async () =>

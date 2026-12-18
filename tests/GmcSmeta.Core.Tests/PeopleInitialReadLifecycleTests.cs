@@ -171,12 +171,12 @@ public sealed class PeopleInitialReadLifecycleTests
         foreach (var (begin, end, image) in new[]
         {
             ("private async Task InitializeScopedAsync", "private void ApplyScopedMode", "snapshot"),
-            ("private async Task ReloadScopedDirectoryAsync", "private Task ChangeCarActiveScopedAsync", "fresh")
+            ("private async Task ReloadScopedDirectoryAsync", "private Task ChangeDirectoryActiveScopedAsync", "fresh")
         })
         {
             var read = scoped[scoped.IndexOf(begin, StringComparison.Ordinal)..scoped.IndexOf(end, StringComparison.Ordinal)];
             var floor = read.IndexOf("var floor = ScopedDirectoryReadFloor();", StringComparison.Ordinal);
-            var query = read.IndexOf("await SqlCarActiveCommand.CaptureOwnedSchema32Async(", StringComparison.Ordinal);
+            var query = read.IndexOf("await SqlDirectoryActiveCommand.CaptureOwnedSchema32Async(", StringComparison.Ordinal);
             var bind = read.IndexOf("if (!ApplyDirectory(", StringComparison.Ordinal);
             var ready = read.IndexOf("_scopedBasis = " + image + ";", StringComparison.Ordinal);
             Assert.True(floor >= 0 && query > floor && bind > query && ready > bind);

@@ -34,38 +34,50 @@ public sealed partial class SqlServerPeopleAccess
             throw new DBConcurrencyException("Сохранённые данные автомобиля не совпадают с отправленными.");
     }
 
-    // Scoped S-01 verification after the journal receipt: every targeted car
-    // must be present with its exact desired active value. One bounded query
-    // for the whole atomic intent, not one command per car.
-    internal static void VerifyCarActive(SqlConnection conn, SqlTransaction tx,
+    // Scoped S-01 verification after the journal receipt: every targeted
+    // directory row must be present with its exact desired active value. One
+    // bounded query for the whole atomic intent, not one command per row.
+    internal static void VerifyActive(SqlConnection conn, SqlTransaction tx, bool person,
         IReadOnlyList<(long Id, bool Active)> expected)
     {
         if (expected.Count == 0) return;
         var json = JsonSerializer.Serialize(expected.Select(x => new { id = x.Id, active = x.Active }));
-        using var cmd = Command(conn, tx, """
+        var table = person ? "people" : "cars";
+        using var cmd = Command(conn, tx, $"""
             SELECT CASE WHEN EXISTS (
                 SELECT 1 FROM OPENJSON(@expected)
                     WITH (id bigint 'strict $.id', active bit 'strict $.active') expected
-                    LEFT JOIN dbo.cars actual ON actual.id=expected.id
+                    LEFT JOIN dbo.{table} actual ON actual.id=expected.id
                 WHERE actual.id IS NULL OR actual.active IS NULL
                     OR CONVERT(bit,actual.active)<>expected.active
             ) THEN 1 ELSE 0 END
             """);
         cmd.Parameters.Add("@expected", SqlDbType.NVarChar, -1).Value = json;
         if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 0)
-            throw new DBConcurrencyException("Сохранённое состояние автомобиля не совпадает с отправленным.");
+            throw new DBConcurrencyException(person
+                ? "Сохранённое состояние сотрудника не совпадает с отправленным."
+                : "Сохранённое состояние автомобиля не совпадает с отправленным.");
     }
+
+    internal static void VerifyCarActive(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long Id, bool Active)> expected) =>
+        VerifyActive(conn, tx, person: false, expected);
+
+    internal static void VerifyPersonActive(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long Id, bool Active)> expected) =>
+        VerifyActive(conn, tx, person: true, expected);
 
     // Read exact original active flags under row locks before DML. The caller
     // already holds the scoped per-target locks and compares them to the intent.
-    internal static Dictionary<long, bool> ReadCarActiveForUpdate(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyCollection<long> ids)
+    internal static Dictionary<long, bool> ReadActiveForUpdate(SqlConnection conn, SqlTransaction tx,
+        bool person, IReadOnlyCollection<long> ids)
     {
         var result = new Dictionary<long, bool>();
         if (ids.Count == 0) return result;
-        using var cmd = Command(conn, tx, """
+        var table = person ? "people" : "cars";
+        using var cmd = Command(conn, tx, $"""
             SELECT actual.id, actual.active
-            FROM dbo.cars actual WITH (UPDLOCK,HOLDLOCK)
+            FROM dbo.{table} actual WITH (UPDLOCK,HOLDLOCK)
             JOIN OPENJSON(@ids) WITH (id bigint 'strict $') wanted ON wanted.id=actual.id;
             """);
         cmd.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value =
@@ -75,11 +87,23 @@ public sealed partial class SqlServerPeopleAccess
         {
             var id = Convert.ToInt64(reader.GetValue(0));
             if (!result.TryAdd(id, SqlFlag.Read(reader, 1)))
-                throw new InvalidDataException("Повтор ID автомобиля при чтении.");
+                throw new InvalidDataException(person
+                    ? "Повтор ID сотрудника при чтении."
+                    : "Повтор ID автомобиля при чтении.");
         }
-        if (reader.NextResult()) throw new InvalidDataException("Лишний результат чтения автомобилей.");
+        if (reader.NextResult()) throw new InvalidDataException(person
+            ? "Лишний результат чтения сотрудников."
+            : "Лишний результат чтения автомобилей.");
         return result;
     }
+
+    internal static Dictionary<long, bool> ReadCarActiveForUpdate(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyCollection<long> ids) =>
+        ReadActiveForUpdate(conn, tx, person: false, ids);
+
+    internal static Dictionary<long, bool> ReadPersonActiveForUpdate(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyCollection<long> ids) =>
+        ReadActiveForUpdate(conn, tx, person: true, ids);
 
     // Check the whole selected batch once after all DML, including triggers on meta.rev.
     // The deletion/deactivation decision remains the one taken under the existing history locks.

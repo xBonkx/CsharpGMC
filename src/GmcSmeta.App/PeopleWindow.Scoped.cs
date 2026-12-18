@@ -8,9 +8,10 @@ using GmcSmeta.Core.Domain;
 namespace GmcSmeta.App;
 
 /// <summary>
-/// Owned S-01 route of the people/cars directory. Only the car active toggle
-/// is transferred; the other directory mutations stay explicitly unavailable
-/// in owned mode instead of falling back to the legacy meta.rev writer.
+/// Owned S-01 route of the people/cars directory. The person and car active
+/// toggles are transferred; the other directory mutations stay explicitly
+/// unavailable in owned mode instead of falling back to the legacy meta.rev
+/// writer.
 /// </summary>
 public partial class PeopleView
 {
@@ -19,22 +20,23 @@ public partial class PeopleView
     private readonly Func<SqlWriteFeedCursor?>? _liveScopedCursor;
     private readonly Guid _scopedSession = Guid.NewGuid();
     private readonly OrderedWriteGate _scopedOrder = new();
-    private readonly List<(SqlCarActiveCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new();
-    private readonly List<(SqlCarActiveCommand Command, SqlWriteExecutionResult Result)> _scopedRedo = new();
+    private readonly List<(SqlDirectoryActiveCommand Command, SqlWriteExecutionResult Result)> _scopedUndo = new();
+    private readonly List<(SqlDirectoryActiveCommand Command, SqlWriteExecutionResult Result)> _scopedRedo = new();
     private string _scopedConnectionString = "";
     private SqlWriteFeedCursor? _displayedScopedCursor;
     private SqlWriteFeedCursor? _scopedObservedCursor;
     private long _scopedDirectoryVisit;
-    private SqlCarActiveCommand.Snapshot? _scopedBasis;
+    private SqlDirectoryActiveCommand.Snapshot? _scopedBasis;
+    private IReadOnlyList<PeoplePerson>? _scopedPeopleSource;
     private IReadOnlyList<PeopleCar>? _scopedCarsSource;
-    private PendingCarActive? _pendingCarActive;
+    private PendingDirectoryActive? _pendingDirectoryActive;
 
-    private sealed record PendingCarActive(SqlCarActiveCommand Command, SqlWriteFeedCursor Cursor,
+    private sealed record PendingDirectoryActive(SqlDirectoryActiveCommand Command, SqlWriteFeedCursor Cursor,
         SqlWriteExecutionResult? Confirmed = null, bool IsUndo = false, bool IsRedo = false);
 
     private bool IsScoped => _scopedNonce is not null;
     internal bool ScopedAdmissionCurrent => !_closed && IsScoped && _scopedAdmission?.Invoke() == true;
-    internal bool ScopedHasPending => _pendingCarActive is not null;
+    internal bool ScopedHasPending => _pendingDirectoryActive is not null;
 
     private static string ScopedRevision(SqlWriteFeedCursor cursor) =>
         "s01:" + cursor.ProtocolEpoch.ToString("N") + ":" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -86,7 +88,7 @@ public partial class PeopleView
         {
             if (!ScopedDirectoryReadCurrent(visit, token)) return;
             var floor = ScopedDirectoryReadFloor();
-            var snapshot = await SqlCarActiveCommand.CaptureOwnedSchema32Async(
+            var snapshot = await SqlDirectoryActiveCommand.CaptureOwnedSchema32Async(
                 _scopedConnectionString, _scopedNonce!, showInactive, floor, token);
             if (!ScopedDirectoryReadCurrent(visit, token, snapshot.Cursor))
             {
@@ -104,6 +106,7 @@ public partial class PeopleView
             if (!ScopedDirectoryReadCurrent(visit, token, snapshot.Cursor)) return;
             _scopedBasis = snapshot;
             _scopedObservedCursor = snapshot.Cursor;
+            _scopedPeopleSource = _people;
             _scopedCarsSource = _cars;
             ApplyScopedMode();
             if (!ScopedDirectoryReadCurrent(visit, token, snapshot.Cursor))
@@ -142,7 +145,7 @@ public partial class PeopleView
         // instead of silently issuing the legacy meta.rev writer.
         foreach (var control in new Control[]
                  {
-                     ImportButton, PersonUpButton, PersonDownButton, PersonAddButton, PersonActiveButton,
+                     ImportButton, PersonUpButton, PersonDownButton, PersonAddButton,
                      PersonDeleteButton, CarUpButton, CarDownButton, CarAddButton, CarDeleteButton
                  })
             control.IsEnabled = false;
@@ -156,21 +159,23 @@ public partial class PeopleView
     private void UpdateScopedControls()
     {
         if (!IsScoped || _closed) return;
-        CarActiveButton.IsEnabled = ScopedAdmissionCurrent && _scopedBasis is not null &&
-            _pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending;
+        var enabled = ScopedAdmissionCurrent && _scopedBasis is not null &&
+            _pendingDirectoryActive is null && !_loading && !_operationBusy && !_inlinePending;
+        PersonActiveButton.IsEnabled = enabled;
+        CarActiveButton.IsEnabled = enabled;
     }
 
     private bool RequireScopedRevision()
     {
         if (!ScopedAdmissionCurrent || _scopedBasis is null || string.IsNullOrWhiteSpace(_revision))
             return false;
-        return _pendingCarActive is null;
+        return _pendingDirectoryActive is null;
     }
 
     private async Task ReloadScopedDirectoryAsync()
     {
         if (_closed || _loading || _operationBusy || _inlinePending || _reloadCancellation is not null) return;
-        if (_pendingCarActive is not null)
+        if (_pendingDirectoryActive is not null)
         {
             await RunScopedOperationAsync(ResumePendingScopedAsync);
             return;
@@ -196,7 +201,7 @@ public partial class PeopleView
             UpdateScopedControls();
             if (!ScopedDirectoryReadCurrent(visit, token)) return;
             var floor = ScopedDirectoryReadFloor();
-            var fresh = await SqlCarActiveCommand.CaptureOwnedSchema32Async(
+            var fresh = await SqlDirectoryActiveCommand.CaptureOwnedSchema32Async(
                 _scopedConnectionString, _scopedNonce!, showInactive, floor, token);
             if (!ScopedDirectoryReadCurrent(visit, token, fresh.Cursor))
             {
@@ -214,6 +219,7 @@ public partial class PeopleView
             if (!ScopedDirectoryReadCurrent(visit, token, fresh.Cursor)) return;
             _scopedBasis = fresh;
             _scopedObservedCursor = fresh.Cursor;
+            _scopedPeopleSource = _people;
             _scopedCarsSource = _cars;
             HintText.Text = ScopedHint;
             if (!ScopedDirectoryReadCurrent(visit, token, fresh.Cursor) && ReferenceEquals(_scopedBasis, fresh))
@@ -240,30 +246,37 @@ public partial class PeopleView
         }
     }
 
-    private Task ChangeCarActiveScopedAsync((long Id, bool Active, string Name)[] entries,
-        bool active, string revision)
+    private Task ChangeDirectoryActiveScopedAsync(bool person,
+        (long Id, bool Active, string Name)[] entries, bool active, string revision)
     {
-        if (!ScopedAdmissionCurrent || _pendingCarActive is not null) return Task.CompletedTask;
-        if (!IsMenuSnapshot(false, entries, revision)) return Task.CompletedTask;
+        if (!ScopedAdmissionCurrent || _pendingDirectoryActive is not null) return Task.CompletedTask;
+        if (!IsMenuSnapshot(person, entries, revision)) return Task.CompletedTask;
         var ids = PeopleEntrySelection.ChangedIds(entries, active);
         if (ids.Length == 0) return Task.CompletedTask;
         return RunScopedOperationAsync(async () =>
         {
             var basis = _scopedBasis;
-            if (basis is null || !ReferenceEquals(_scopedCarsSource, _cars))
+            if (basis is null ||
+                !ReferenceEquals(person ? _scopedPeopleSource : _scopedCarsSource,
+                    person ? _people : _cars))
                 throw new SqlWriteDependencyException("Нет полного исходного снимка справочника S-01.");
-            var command = SqlCarActiveCommand.Create(_scopedNonce!, basis, ids, active,
-                Guid.NewGuid(), _scopedSession);
-            await SubmitScopedCarActiveAsync(command, basis, isUndo: false, isRedo: false);
+            SqlDirectoryActiveCommand command;
+            if (person)
+                command = SqlPersonActiveCommand.Create(_scopedNonce!, basis, ids, active,
+                    Guid.NewGuid(), _scopedSession);
+            else
+                command = SqlCarActiveCommand.Create(_scopedNonce!, basis, ids, active,
+                    Guid.NewGuid(), _scopedSession);
+            await SubmitScopedDirectoryActiveAsync(command, basis, isUndo: false, isRedo: false);
         });
     }
 
-    private void BeginUndoScopedCarActive() => _ = ChangeHistoryScopedAsync(undo: true);
-    private void BeginRedoScopedCarActive() => _ = ChangeHistoryScopedAsync(undo: false);
+    private void BeginUndoScopedDirectoryActive() => _ = ChangeHistoryScopedAsync(undo: true);
+    private void BeginRedoScopedDirectoryActive() => _ = ChangeHistoryScopedAsync(undo: false);
 
     private Task ChangeHistoryScopedAsync(bool undo)
     {
-        if (!ScopedAdmissionCurrent || _pendingCarActive is not null) return Task.CompletedTask;
+        if (!ScopedAdmissionCurrent || _pendingDirectoryActive is not null) return Task.CompletedTask;
         return RunScopedOperationAsync(async () =>
         {
             var source = undo ? _scopedUndo : _scopedRedo;
@@ -274,7 +287,7 @@ public partial class PeopleView
             var previous = source[^1];
             var command = previous.Command.CreateInverse(_scopedSession, previous.Result,
                 Guid.NewGuid(), basis.Cursor);
-            await SubmitScopedCarActiveAsync(command, basis, isUndo: undo, isRedo: !undo);
+            await SubmitScopedDirectoryActiveAsync(command, basis, isUndo: undo, isRedo: !undo);
         });
     }
 
@@ -310,9 +323,9 @@ public partial class PeopleView
         }
     }
 
-    private void RequireCarAttemptCurrent(PendingCarActive pending)
+    private void RequireDirectoryAttemptCurrent(PendingDirectoryActive pending)
     {
-        if (_closed || !ScopedAdmissionCurrent || !ReferenceEquals(_pendingCarActive, pending))
+        if (_closed || !ScopedAdmissionCurrent || !ReferenceEquals(_pendingDirectoryActive, pending))
             throw new SqlWriteDependencyException("Изменился владелец операции справочника.");
     }
 
@@ -325,29 +338,32 @@ public partial class PeopleView
             throw new SqlWriteDependencyException("Изменилось поколение операции справочника S-01.");
     }
 
-    private async Task SubmitScopedCarActiveAsync(SqlCarActiveCommand command,
-        SqlCarActiveCommand.Snapshot displayed, bool isUndo, bool isRedo)
+    private async Task SubmitScopedDirectoryActiveAsync(SqlDirectoryActiveCommand command,
+        SqlDirectoryActiveCommand.Snapshot displayed, bool isUndo, bool isRedo)
     {
         var cursor = displayed.Cursor;
-        if (_pendingCarActive is not null)
+        if (_pendingDirectoryActive is not null)
         {
             await ResumePendingScopedAsync();
             return;
         }
-        if (!ReferenceEquals(_scopedBasis, displayed) || !ReferenceEquals(_scopedCarsSource, _cars) ||
+        var sourceMatches = command.IsPerson
+            ? ReferenceEquals(_scopedPeopleSource, _people)
+            : ReferenceEquals(_scopedCarsSource, _cars);
+        if (!ReferenceEquals(_scopedBasis, displayed) || !sourceMatches ||
             !cursor.IsCompletedContinuationOf(displayed.Cursor))
             throw new SqlWriteDependencyException("Снимок справочника устарел.");
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_scopedSession, cursor.ProtocolEpoch,
             c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_scopedConnectionString, c))));
-        var submitted = new PendingCarActive(command, cursor, IsUndo: isUndo, IsRedo: isRedo);
-        _pendingCarActive = submitted;
+        var submitted = new PendingDirectoryActive(command, cursor, IsUndo: isUndo, IsRedo: isRedo);
+        _pendingDirectoryActive = submitted;
         ContractCellSaveQueue.Receipt ack;
         OrderedWriteGate.Ticket? reservation = null;
         try
         {
             UpdateScopedControls();
-            RequireCarAttemptCurrent(submitted);
+            RequireDirectoryAttemptCurrent(submitted);
             RequireScopedGeneration(cursor);
             reservation = _scopedOrder.Reserve();
             ack = await queue.EnqueueScoped(prepared, reservation);
@@ -355,46 +371,46 @@ public partial class PeopleView
         catch
         {
             reservation?.DiscardIfUnused();
-            if (reservation is null || !reservation.HasQueueAdmission) _pendingCarActive = null;
+            if (reservation is null || !reservation.HasQueueAdmission) _pendingDirectoryActive = null;
             throw;
         }
         finally
         {
             await queue.SealScopedAndDrainAsync();
         }
-        if (!ReferenceEquals(_pendingCarActive, submitted)) return;
+        if (!ReferenceEquals(_pendingDirectoryActive, submitted)) return;
         var result = ack.ScopedResult;
         var unknown = ack.RequiresScopedReconciliation(_scopedSession, command.Intent);
         if (!unknown && !ack.Saved)
         {
-            _pendingCarActive = null;
+            _pendingDirectoryActive = null;
             throw new InvalidOperationException(ack.Error ??
                 (result is null ? "Запись не отправлена." : "Запись отклонена."));
         }
         if (!unknown && result is not null &&
             SqlWriteReceipt.IsConfirmed(_scopedSession, command.Intent, result))
-            _pendingCarActive = submitted with { Confirmed = result };
-        await ResolveScopedCarActiveAsync(_pendingCarActive!);
+            _pendingDirectoryActive = submitted with { Confirmed = result };
+        await ResolveScopedDirectoryActiveAsync(_pendingDirectoryActive!);
     }
 
     private async Task ResumePendingScopedAsync()
     {
-        if (_pendingCarActive is not { } pending) return;
-        await ResolveScopedCarActiveAsync(pending);
+        if (_pendingDirectoryActive is not { } pending) return;
+        await ResolveScopedDirectoryActiveAsync(pending);
     }
 
-    private async Task ResolveScopedCarActiveAsync(PendingCarActive pending)
+    private async Task ResolveScopedDirectoryActiveAsync(PendingDirectoryActive pending)
     {
-        RequireCarAttemptCurrent(pending);
+        RequireDirectoryAttemptCurrent(pending);
         if (pending.Confirmed is null) RequireScopedGeneration(pending.Cursor);
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(
                 _scopedConnectionString, _scopedNonce!, pending.Command.Intent));
-        if (!ReferenceEquals(_pendingCarActive, pending)) return;
+        if (!ReferenceEquals(_pendingDirectoryActive, pending)) return;
         if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result,
                 journalOnly: true))
         {
-            _pendingCarActive = null;
+            _pendingDirectoryActive = null;
             _scopedBasis = null;
             throw new InvalidOperationException("Запись не выполнена. Справочник не изменён.");
         }
@@ -402,32 +418,33 @@ public partial class PeopleView
             throw new InvalidOperationException("Результат записи не подтверждён. Выполните сверку журнала.");
         var confirmed = result!;
         var accepted = pending with { Confirmed = confirmed };
-        _pendingCarActive = accepted;
+        _pendingDirectoryActive = accepted;
         _scopedBasis = null;
-        RequireCarAttemptCurrent(accepted);
+        RequireDirectoryAttemptCurrent(accepted);
         RequireScopedGeneration(accepted.Cursor);
         var fresh = await pending.Command.CaptureReadbackAsync(_scopedConnectionString, confirmed);
-        RequireCarAttemptCurrent(accepted);
+        RequireDirectoryAttemptCurrent(accepted);
         if (!fresh.Cursor.IsCompletedContinuationOf(accepted.Cursor) ||
             _liveScopedCursor?.Invoke() is { } live && !fresh.Cursor.IsCompletedContinuationOf(live))
             throw new SqlWriteDependencyException("Запись подтверждена SQL; список устарел. Повторите сверку.");
         var matches = pending.Command.AssessReadback(fresh, confirmed);
         var selectedP = (PeopleGrid.SelectedItem as PeoplePerson)?.Id;
         var selectedC = (CarsGrid.SelectedItem as PeopleCar)?.Id;
-        // Readback proves the full native car image; display keeps the current
+        // Readback proves the full native directory image; display keeps the current
         // ShowInactive filter exactly like the legacy directory Load.
         var showInactive = ShowInactive.IsChecked == true;
         var people = showInactive ? fresh.People : fresh.People.Where(p => p.Active).ToArray();
         var cars = showInactive ? fresh.Cars : fresh.Cars.Where(c => c.Active).ToArray();
-        bool ReadbackCurrent() => ScopedAdmissionCurrent && ReferenceEquals(_pendingCarActive, accepted) &&
+        bool ReadbackCurrent() => ScopedAdmissionCurrent && ReferenceEquals(_pendingDirectoryActive, accepted) &&
             fresh.Cursor.IsCompletedContinuationOf(ScopedDirectoryReadFloor());
         if (!ApplyDirectory(people, cars, ScopedRevision(fresh.Cursor), selectedP, selectedC, ReadbackCurrent) ||
             !ReadbackCurrent())
             throw new SqlWriteDependencyException("Запись подтверждена SQL; повторите сверку текущего списка.");
         _scopedBasis = fresh;
         _scopedObservedCursor = fresh.Cursor;
+        _scopedPeopleSource = _people;
         _scopedCarsSource = _cars;
-        _pendingCarActive = null;
+        _pendingDirectoryActive = null;
         if (matches)
         {
             if (pending.IsUndo)
@@ -467,22 +484,25 @@ public partial class PeopleView
         if (!IsScoped || Keyboard.Modifiers != ModifierKeys.Control || e.Key is not (Key.Z or Key.Y) ||
             e.OriginalSource is TextBox) return;
         e.Handled = true;
-        if (e.Key == Key.Z) BeginUndoScopedCarActive();
-        else BeginRedoScopedCarActive();
+        if (e.Key == Key.Z) BeginUndoScopedDirectoryActive();
+        else BeginRedoScopedDirectoryActive();
     }
 
-    private void OpenScopedEntryMenu(ContextMenuEventArgs e)
+    private void OpenScopedEntryMenu(bool person, ContextMenuEventArgs e)
     {
         e.Handled = true;
-        if (_closed || _loading || _operationBusy || _inlinePending || _pendingCarActive is not null ||
+        if (_closed || _loading || _operationBusy || _inlinePending || _pendingDirectoryActive is not null ||
             string.IsNullOrWhiteSpace(_revision)) return;
-        if (_scopedBasis is null || ContextMenuTarget.SelectRow<PeopleCar>(CarsGrid, e) is null) return;
-        var entries = SelectedEntries(false);
+        var grid = person ? PeopleGrid : CarsGrid;
+        if (_scopedBasis is null ||
+            (person ? ContextMenuTarget.SelectRow<PeoplePerson>(PeopleGrid, e) is null
+                    : ContextMenuTarget.SelectRow<PeopleCar>(CarsGrid, e) is null)) return;
+        var entries = SelectedEntries(person);
         if (entries.Length == 0) return;
         var revision = _revision;
         var menu = new ContextMenu
         {
-            PlacementTarget = CarsGrid,
+            PlacementTarget = grid,
             Placement = e.CursorLeft < 0 && e.CursorTop < 0
                 ? System.Windows.Controls.Primitives.PlacementMode.Bottom
                 : System.Windows.Controls.Primitives.PlacementMode.MousePoint
@@ -492,16 +512,16 @@ public partial class PeopleView
             var item = ContextMenuIcons.Create(title, glyph, enabled);
             item.Click += (_, _) =>
             {
-                if (!_operationBusy && IsMenuSnapshot(false, entries, revision)) action();
+                if (!_operationBusy && IsMenuSnapshot(person, entries, revision)) action();
                 else MessageBox.Show(OwnerWindow, "Выбор изменился. Откройте меню снова.", Title);
             };
             menu.Items.Add(item);
         }
         Add("Не работает у нас (скрыть из новых списков)", "X",
-            () => ChangeActive(false, entries, false, revision), entries.Any(p => p.Active));
+            () => ChangeActive(person, entries, false, revision), entries.Any(p => p.Active));
         if (ShowInactive.IsChecked == true)
             Add("Снова работает", "Check",
-                () => ChangeActive(false, entries, true, revision), entries.Any(p => !p.Active));
+                () => ChangeActive(person, entries, true, revision), entries.Any(p => !p.Active));
         menu.IsOpen = true;
     }
 }
