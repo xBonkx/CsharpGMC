@@ -14,6 +14,10 @@ public sealed class ScopedEstimateHistorySourceTests
         var route = source[entry..end];
         Assert.Contains("SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice", route);
         Assert.Contains("!historyNumber.PositionIds.Skip(1).Any()", route);
+        Assert.Contains("_estimate is { Locked: false } && !_inlineStagesOn &&", route);
+        Assert.Contains("historyNumber.Field == SqlPositionNumericField.PurchasePrice && historyNumber.ComponentPositionIds.Length == 1", route);
+        Assert.Contains("previous.Command.Intent.AtomicGroupId is null", route);
+        Assert.Contains("!_inlineStagesOn && stageVisit == _inlineStagesVersion", route);
         Assert.Contains("ReferenceEquals(steps[^1].Command, previous.Command)", route);
         Assert.Contains("ReferenceEquals(steps[^1].Result, previous.Result)", route);
         Assert.Contains("visit == _scopedEstimateVisit", route);

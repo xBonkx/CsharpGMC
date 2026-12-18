@@ -453,6 +453,20 @@ public partial class MainWindow
             {
                 if (!estimate.MatchesDocumentIdentity(doc))
                 {
+                    // Same ID and mode: reopening alone would keep the materialized node under the old object.
+                    if (nonce is not null && estimate.ScopedNonce == nonce && CurrentMode == NavigationMode.Kp &&
+                        doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+                        loaded.Objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
+                        _documentNodes.TryGetValue(doc.Id, out var oldNode) && oldNode.Tag is DocRow shown &&
+                        shown.ObjectId != doc.ObjectId && estimate.MatchesDocumentIdentity(doc with { ObjectId = shown.ObjectId }))
+                    {
+                        bool MoveCurrent() => IsCurrent() && _openDocumentId == doc.Id &&
+                            ReferenceEquals(estimate, PageHost.Content) &&
+                            loaded.Cursor?.IsCompletedContinuationOf(ScopedShellCursor) == true && CanLeaveScopedEstimate();
+                        if (!MoveCurrent()) return;
+                        RefreshNavigation();
+                        if (!MoveCurrent()) return; // A synchronous tree callback may have changed the visit or started an edit.
+                    }
                     _estimateCache.Remove(doc.Id);
                     _estimateCacheOrder.Remove(doc.Id);
                     _openDocumentId = null;

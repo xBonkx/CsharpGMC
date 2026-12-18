@@ -327,18 +327,18 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
-            var ordinaryPlan = field == "purchase_price";
-            if (ordinaryPlan || field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
+            var allowsFocusHandoff = field is "purchase_price" or "cost_note";
+            if (allowsFocusHandoff || field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
             {
                 if (MaterialsGrid is not { } grid) return false;
                 var kinds = _materialsFeedKinds;
                 var order = _materialsOrderVersion;
                 var rows = grid.ItemsSource;
                 var observed = _materialsFeedObserved;
-                // WPF can be committing the old plan cell on its way to a different cell.
+                // WPF can be committing the old cell on its way to a different cell.
                 // Keep that handoff; reject a replacement during synchronous status callbacks.
-                var handoffItem = ordinaryPlan ? grid.CurrentCell.Item : row;
-                var handoffColumn = ordinaryPlan ? grid.CurrentCell.Column : column;
+                var handoffItem = allowsFocusHandoff ? grid.CurrentCell.Item : row;
+                var handoffColumn = allowsFocusHandoff ? grid.CurrentCell.Column : column;
                 var load = _materialsLoadVersion;
                 var admitted = false;
                 bool InlineOwnerCurrent() => admitted = !_detached && _visibleEstimateMode == "materials" &&
@@ -348,9 +348,11 @@ public partial class EstimateView
                     ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
                     ReferenceEquals(kinds, _materialsFeedKinds) && order == _materialsOrderVersion &&
                     ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(rows, grid.ItemsSource) &&
-                    (!ordinaryPlan || load == _materialsLoadVersion && _materialsRevision == _serverRevision &&
+                    (!allowsFocusHandoff || load == _materialsLoadVersion && _materialsRevision == _serverRevision &&
                         !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
                         !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending) &&
+                    (field != "cost_note" || GridSelectionScope.IsCurrentRow(grid, row) &&
+                        (row.IsGroup ? row.MemberIds.Order().SequenceEqual(ids) : row.PositionId == ids[0])) &&
                     ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
                     ownerBeforeAdmission: InlineOwnerCurrent);
@@ -483,7 +485,7 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedMaterialsSelectionAsync(string field, long[] ids, string input,
-        MaterialsRow[] selection, string caption, bool clearSalePrice = false)
+        MaterialsRow[] selection, string caption, bool clearSalePrice = false, Func<bool>? ownerBeforeAdmission = null)
     {
         try
         {
@@ -499,7 +501,7 @@ public partial class EstimateView
             }
             var prepared = PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,
                 selection.Where(row => row.IsGroup).ToArray(), clearSalePrice);
-            await SubmitScopedCellAsync(prepared, ids, caption, field, input);
+            await SubmitScopedCellAsync(prepared, ids, caption, field, input, ownerBeforeAdmission);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }
@@ -1744,15 +1746,30 @@ public partial class EstimateView
             var clearNonce = _scopedReadNonce;
             var clearSession = _scopedSession;
             var clearSnapshot = _materialsData;
+            bool ExactClearOwnerChanged() => clearVisit != _materialsFeedVisit ||
+                !ReferenceEquals(clearCursor, _scopedMaterialsCursor) || clearNonce != _scopedReadNonce ||
+                clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData);
+            var clearGrid = MaterialsGrid;
+            var clearRows = clearGrid?.ItemsSource;
+            var clearLoad = _materialsLoadVersion;
+            var clearOrder = _materialsOrderVersion;
+            var clearObserved = _materialsFeedObserved;
+            // Do not call ScopedMaterialsSelection after SetStatus: our own write is pending.
+            bool NoteClearCurrent() => !_detached && _visibleEstimateMode == "materials" && !ExactClearOwnerChanged() &&
+                ReferenceEquals(originals, _scopedMaterialsCells) && ReferenceEquals(clearObserved, _materialsFeedObserved) &&
+                clearLoad == _materialsLoadVersion && clearOrder == _materialsOrderVersion &&
+                revision == _materialsRevision && revision == _serverRevision && !_materialsSearchDirty &&
+                !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
+                clearGrid is not null && ReferenceEquals(clearGrid, MaterialsGrid) && ReferenceEquals(clearRows, clearGrid.ItemsSource) &&
+                !HasGridEdit(clearGrid) && GridSelectionScope.Rows(clearGrid, column).SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
+                MaterialsEditPolicy.ClearIds(field, selection.Select(SelectionRow)).SequenceEqual(ids);
             if (MessageBox.Show(Window.GetWindow(this), $"Очистить {label} у {ids.Length} позиций?",
                     "Очистка материалов", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (contractId != _contractId || connectionString != _sqlConnectionString ||
                 revision != _materialsRevision || !ReferenceEquals(originals, _scopedMaterialsCells) ||
                 supplierContextCurrent?.Invoke() == false || invoiceContextCurrent?.Invoke() == false ||
-                exactClear && (clearVisit != _materialsFeedVisit ||
-                    !ReferenceEquals(clearCursor, _scopedMaterialsCursor) || clearNonce != _scopedReadNonce ||
-                    clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData)) ||
+                exactClear && ExactClearOwnerChanged() ||
                 !MaterialsClearIds(field, column).SequenceEqual(ids) ||
                 ScopedMaterialsSelection(field, ids, column) is not { } current ||
                 (supplierContextCurrent is not null || invoiceContextCurrent is not null || exactClear
@@ -1763,7 +1780,7 @@ public partial class EstimateView
                 return;
             }
             await SubmitScopedMaterialsSelectionAsync(field, ids, field == "price" ? "0" : "", current, "Очистка материалов",
-                clearSalePrice: field == "price");
+                clearSalePrice: field == "price", ownerBeforeAdmission: field == "cost_note" ? NoteClearCurrent : null);
             return;
         }
         if (!MaterialsSnapshotReady || revision != _materialsRevision || ids.Length == 0 ||

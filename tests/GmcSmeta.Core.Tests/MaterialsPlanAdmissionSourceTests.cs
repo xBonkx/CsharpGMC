@@ -13,19 +13,19 @@ public sealed class MaterialsPlanAdmissionSourceTests
         var start = app.IndexOf("private bool TrySubmitScopedMaterialsCell(", StringComparison.Ordinal);
         var end = app.IndexOf("private SqlWritePreparedCommand PrepareScopedMaterialsEdit(", start, StringComparison.Ordinal);
         var submit = app[start..end];
-        var plan = submit.IndexOf("var ordinaryPlan = field == \"purchase_price\";", StringComparison.Ordinal);
+        var plan = submit.IndexOf("var allowsFocusHandoff = field is \"purchase_price\" or \"cost_note\";", StringComparison.Ordinal);
         var next = submit.IndexOf("if (field == \"supplier\" && row.IsSub", StringComparison.Ordinal);
         Assert.True(plan >= 0 && plan < next, "Root, whole-group and direct component purchase edits must use the final inline owner check.");
         var route = submit[plan..next];
-        Assert.Contains("if (ordinaryPlan ||", route);
+        Assert.Contains("if (allowsFocusHandoff ||", route);
         Assert.Contains("editor.Visit == _materialsFeedVisit", route);
         Assert.Contains("ReferenceEquals(editor, _scopedMaterialsEditor)", route);
         Assert.Contains("ReferenceEquals(editor.Snapshot, _materialsData)", route);
         Assert.Contains("ReferenceEquals(editor.Originals, _scopedMaterialsCells)", route);
         Assert.Contains("order == _materialsOrderVersion", route);
         // CurrentCell may already be the click/Tab destination when WPF raises CellEditEnding.
-        Assert.Contains("ordinaryPlan ? grid.CurrentCell.Item : row", route);
-        Assert.Contains("ordinaryPlan ? grid.CurrentCell.Column : column", route);
+        Assert.Contains("allowsFocusHandoff ? grid.CurrentCell.Item : row", route);
+        Assert.Contains("allowsFocusHandoff ? grid.CurrentCell.Column : column", route);
         Assert.Contains("ReferenceEquals(grid.CurrentCell.Item, handoffItem)", route);
         Assert.Contains("ReferenceEquals(grid.CurrentCell.Column, handoffColumn)", route);
         Assert.Contains("load == _materialsLoadVersion && _materialsRevision == _serverRevision", route);

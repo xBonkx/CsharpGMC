@@ -488,19 +488,23 @@ public partial class EstimateView
             }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             Func<bool>? numericOwner = null;
-            if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand
-                { Field: SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice } historyNumber &&
+            if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&
+                (historyNumber.Field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice ||
+                 _estimate is { Locked: false } && !_inlineStagesOn &&
+                 historyNumber.Field == SqlPositionNumericField.PurchasePrice && historyNumber.ComponentPositionIds.Length == 1) &&
                 previous.Command.Intent.AtomicGroupId is null && !historyNumber.PositionIds.Skip(1).Any())
             {
                 var snapshot = _estimate;
                 var cursor = _scopedCursor;
                 var visit = _scopedEstimateVisit;
+                var stageVisit = _inlineStagesVersion;
                 var window = Window.GetWindow(this);
                 var steps = undo ? _scopedUndo : _scopedRedo;
                 // Status updates can change WPF ownership before FIFO admission.
                 // The selected row is not the target; the confirmed step is.
                 numericOwner = () => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
                     ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
+                    (historyNumber.Field != SqlPositionNumericField.PurchasePrice || !_inlineStagesOn && stageVisit == _inlineStagesVersion) &&
                     ReferenceEquals(snapshot, _estimate) && snapshot is { Locked: false } &&
                     ReferenceEquals(cursor, _scopedCursor) && cursor is not null &&
                     _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&

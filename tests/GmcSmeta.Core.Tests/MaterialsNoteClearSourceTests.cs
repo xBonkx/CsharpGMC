@@ -3,6 +3,25 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsNoteClearSourceTests
 {
     [Fact]
+    public void ConfirmedNoteClearStillOwnsItsOriginalColumnSelectionAtFifoAdmission()
+    {
+        const string relative = "src/GmcSmeta.App/EstimateView.Materials.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var clear = app[app.IndexOf("private async Task ClearMaterialsAsync", StringComparison.Ordinal)..];
+        var guard = clear[..clear.IndexOf("if (!MaterialsSnapshotReady", StringComparison.Ordinal)];
+        Assert.Contains("ownerBeforeAdmission: field == \"cost_note\" ? NoteClearCurrent : null", guard);
+        Assert.Contains("!ExactClearOwnerChanged()", guard);
+        Assert.Contains("ReferenceEquals(clearRows, clearGrid.ItemsSource)", guard);
+        Assert.Contains("GridSelectionScope.Rows(clearGrid, column).SequenceEqual(selection, ReferenceEqualityComparer.Instance)", guard);
+        Assert.Contains("MaterialsEditPolicy.ClearIds(field, selection.Select(SelectionRow)).SequenceEqual(ids)", guard);
+        var submit = app[app.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync", StringComparison.Ordinal)..];
+        Assert.Contains("await SubmitScopedCellAsync(prepared, ids, caption, field, input, ownerBeforeAdmission)", submit[..submit.IndexOf("private static ScopedCells?", StringComparison.Ordinal)]);
+    }
+
+    [Fact]
     public void OrdinaryRootNoteAcceptsShipmentHistoryWithoutAdmittingComponentsOrPalette()
     {
         const string shipment = "NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)";
@@ -59,10 +78,11 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("var clearVisit = _materialsFeedVisit;", capture);
         Assert.Contains("var clearCursor = _scopedMaterialsCursor;", capture);
         Assert.Contains("var clearNonce = _scopedReadNonce;", capture);
-        Assert.Contains("exactClear && (clearVisit != _materialsFeedVisit", guard);
-        Assert.Contains("!ReferenceEquals(clearCursor, _scopedMaterialsCursor)", guard);
-        Assert.Contains("clearNonce != _scopedReadNonce", guard);
-        Assert.Contains("clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData)", guard);
+        Assert.Contains("exactClear && ExactClearOwnerChanged()", guard);
+        Assert.Contains("bool ExactClearOwnerChanged() => clearVisit != _materialsFeedVisit", capture);
+        Assert.Contains("!ReferenceEquals(clearCursor, _scopedMaterialsCursor)", capture);
+        Assert.Contains("clearNonce != _scopedReadNonce", capture);
+        Assert.Contains("clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData)", capture);
         Assert.Contains("|| exactClear", guard);
         Assert.Contains("!current.SequenceEqual(selection, ReferenceEqualityComparer.Instance)", guard);
     }

@@ -1,10 +1,54 @@
 using System.Text.Json;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
 public sealed class WorkspaceNavigationTests
 {
+    [Fact]
+    public void NavigationProjectionMovesExactlyOneOrdinaryKpBetweenExistingObjects()
+    {
+        var a = new ObjectRow(1, "A", "", "", false, "");
+        var b = a with { Id = 2, Name = "B" };
+        var first = new DocRow(7, a.Id, "kp", "КП", "КП", "", "", "", false, 0, 0, 0, 0);
+        var moved = first with { ObjectId = b.Id };
+        var other = first with { Id = 8, ObjectId = b.Id };
+        var before = Navigation.Select([a, b], [first, other], NavigationMode.Kp);
+        var after = Navigation.Select([a, b], [moved, other], NavigationMode.Kp);
+        Assert.Empty(after.Single(g => g.Object.Id == a.Id).Documents);
+        Assert.Equal([7, 8], after.Single(g => g.Object.Id == b.Id).Documents.Select(d => d.Id));
+        Assert.All(before, g => Assert.False(NavigationReusePolicy.SameBranch(g,
+            after.Single(n => n.Object.Id == g.Object.Id))));
+    }
+
+    [Fact]
+    public void F5RebuildsMovedPlainKpTreeBeforeReleasingItsOriginalEditor()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.App/MainWindow.Navigation.cs"));
+        var refresh = source.Split("private async void RefreshWorkspaceNavigation()")[1]
+            .Split("private async Task ReloadNavigationDataAsync(")[0];
+        var replacement = refresh.Split("if (!estimate.MatchesDocumentIdentity(doc))")[1]
+            .Split("var kpFloor =")[0];
+        Assert.Contains("nonce is not null && estimate.ScopedNonce == nonce", replacement);
+        Assert.Contains("doc is { Kind: \"kp\", IsStage: false, StageRest: false, IsKpArchived: false }", replacement);
+        Assert.Contains("_documentNodes.TryGetValue(doc.Id, out var oldNode)", replacement);
+        Assert.Contains("shown.ObjectId != doc.ObjectId", replacement);
+        Assert.Contains("estimate.MatchesDocumentIdentity(doc with { ObjectId = shown.ObjectId })", replacement);
+        Assert.Contains("IsCurrent() && _openDocumentId == doc.Id", replacement);
+        Assert.Contains("ReferenceEquals(estimate, PageHost.Content)", replacement);
+        Assert.Contains("CanLeaveScopedEstimate()", replacement);
+        Assert.Contains("loaded.Cursor?.IsCompletedContinuationOf(ScopedShellCursor) == true", replacement);
+        var before = replacement.IndexOf("if (!MoveCurrent()) return;", StringComparison.Ordinal);
+        var rebuild = replacement.IndexOf("RefreshNavigation();", StringComparison.Ordinal);
+        var after = replacement.LastIndexOf("if (!MoveCurrent()) return;", StringComparison.Ordinal);
+        var release = replacement.IndexOf("_estimateCache.Remove(doc.Id);", StringComparison.Ordinal);
+        var open = replacement.IndexOf("OpenEstimate(doc.Id);", StringComparison.Ordinal);
+        Assert.True(before >= 0 && before < rebuild && rebuild < after && after < release && release < open);
+    }
+
     [Fact]
     public void OrdinaryOwnedObjectCardFencesTreeMembershipBeforeReadAndPublication()
     {
