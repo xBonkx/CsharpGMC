@@ -1,0 +1,52 @@
+{
+  "task": "S-01 queue 2 P0 / R63 / R63.07",
+  "base_main": "48107e9b464a0471d8b35cca39b598bf6f4d968d",
+  "status": "CODE READY; acceptance open",
+  "acceptance_number": 658,
+  "previous_number": 44,
+  "implementation_commit": "d712bc36037d098445fa1dc15359694f19ba7886",
+  "product_code_changed": false,
+  "version": "v1.35.31",
+  "test_counters": {
+    "total": "227",
+    "executed": "227",
+    "passed": "227",
+    "failed": "0",
+    "error": "0",
+    "timeout": "0",
+    "aborted": "0",
+    "inconclusive": "0",
+    "passedButRunAborted": "0",
+    "notRunnable": "0",
+    "notExecuted": "0",
+    "disconnected": "0",
+    "warning": "0",
+    "completed": "0",
+    "inProgress": "0",
+    "pending": "0"
+  },
+  "excluded_known_baseline_tests": [
+    "FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork",
+    "LogicalNumericGroupRequiresExplicitIdentityAndBoundsBeforeSql"
+  ],
+  "trx_sha256": "ac2d07e3522d2f92197cf348282c660bad93b439358853d8d329e25b59472b00",
+  "source_sha256": {
+    "src/GmcSmeta.Core/Db/SqlWriteClientAdmission.cs": "a0fb3352685d4797cc68e9005cfdc311a8ae313446e8dd4f242389bd268ac276",
+    "src/GmcSmeta.Core/Db/SqlRuntimeAdmission.cs": "536073f383c7b7180ede95d342ec95bf9b9eb9c8f64cefbe45781c0822f91aa2",
+    "src/GmcSmeta.Core/Db/SqlRuntimeSecurity.cs": "93de3aafa14915dca17555cdfce273b581f75e687a3d3abffcf1b0bed033b0d6",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolSchema.cs": "308a44c08920fa503be5b1b054310d71a87d9e768042f47a60227692427fd326",
+    "src/GmcSmeta.Core/Db/SqlWriteSchemaReview.cs": "fb20085ef37eeb0732decda7619a028778573d1af32417c324046cec951fd9ba"
+  },
+  "not_run": [
+    "live SQL/ACL/guards/old clients/raw bulk",
+    "WPF",
+    "two clients",
+    "load",
+    "Pilot",
+    "full suite",
+    "deployment/release"
+  ],
+  "evidence": "docs/S1_RUNTIME_STARTUP_20261218.md, R63 section",
+  "integration_main": "bc872eb4bad79746b5e61822a5f1a35fecbf3171",
+  "integration_review": "Unrelated numeric post-journal change; admission/security source hashes unchanged; targeted tests not repeated."
+}

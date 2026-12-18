@@ -63,3 +63,28 @@ Context7 `/microsoftdocs/sql-docs` использован для permissions/own
 `SqlServerWorkspace.cs` 1419→1424: только dispatch существующего общего допуска, без новой ответственности; `App.Checks/Program.cs` 1487→1488: одна ветка на отдельный no-SQL checker. Независимая логика вынесена в `SqlRuntimeAdmission.cs` (153), `SqlRuntimeSecurity.cs` (117), `S01RuntimeAdmissionChecks.cs` (65); unit regression — 215 строк. Новых файлов >1000 и новых исключений >4000 нет. Точные additions/deletions по приложениям/тестам/документации и финальный SHA — в доказательстве передачи.
 
 Повторяемые решения сохранены в [DEVELOPMENT_PATTERNS.md](DEVELOPMENT_PATTERNS.md); модули — [MAP.md](MAP.md). v1.35.31, **не опубликовано и не установлено**, рабочая БД не открывалась/не копировалась и не менялась.
+
+
+## R63 — №2 P0, CODE READY 18.12.2026
+
+Исходный №044 → приёмка №658. Свежий main `48107e9b464a0471d8b35cca39b598bf6f4d968d`. Владелец прямо назначил R63 этому чату; среди текущих локальных чатов других активных исполнителей проекта не найдено, активных чужих claims R63 нет. Изменены только документы; код, версия v1.35.31 и установка прежние.
+
+### Карта соответствия и закрытие остатка
+
+Legacy UI/CLI → `SqlServerDatabase.Open/OpenAsync`, `SqlWriteClientAdmission.ReadLegacyRevision/LockLegacyRevision/RequireLegacyWriteAdmission` → прежние DML/расчёты/Undo. В новом shell `RequireLegacyProcess` отказывает до SQL; старый процесс без shell проверяет отсутствие даже частичного footprint. Writer держит прежний Shared protocol applock в caller transaction до COMMIT; installer требует Exclusive. Independent technical stores используют тот же admission, без добавления meta.rev. Прямые CLI cleanup/restore и первичные чтения защищены коммитами `49e11099`, `ed0e5c9f`, `d857da47`.
+
+Новый штатный маршрут: `StartupEntryPoint` → `OwnedStartupLease.ReadForLaunchAsync` → `SqlRuntimeAdmission` → тот же shell/FIFO/executor/journal/readback/own inverse. Прежний остаток R63.07: DB/server privilege predicates были диагностикой, внешний старый EXE/Python не обязан вызывать C# helper. В `d712bc36037d098445fa1dc15359694f19ba7886` R62 подключил `SqlRuntimeSecurity.IdentityPredicate/PermissionsPredicate` к обязательному `SqlRuntimeAdmission.IdentityPredicate` и полному admission/fence. Проверены exact deployment/SID, effective DB/server/column/module права и неизвестные значения; это устраняет известный кодовый остаток, новый writer не нужен.
+
+`SqlWriteProtocolSchema.GuardDdl` проверяет protocol/epoch/session/operation/kind, enabled adapter, Shared protocol и Exclusive operation ownership; терминальный operation повторно не используется. Restricted principal не может ALTER/CONTROL/TRUNCATE, отключить guards или выполнить bulk без triggers. Для direct people bulk используется FireTriggers; Excel bulk пишет staging. Доверенный SQL administrator технически может отключать защиту: это граница модели, а не поддержанный клиент. Фактическое ограничение всех офисных identities и остановка ранее открытых административных клиентов — отдельное внедрение, не выполнено. Произвольная злонамеренная подделка протокола с разрешёнными credentials не объявляется исключённой.
+
+R63.01/.02/.03/.04/.05/.06/.08 уже реализованы (история №1143–1147/1150/1153 сохранена в каноническом TODO); текущая сверка общего admission и source regressions подтверждает их разделение протоколов. R63 не включает реализацию ещё не подключённых бизнес-writers других R-ID: они остаются закрыты admission, обход к legacy отсутствует. Это не готовность S-01 целиком. Известного отсутствующего кода в критерии R63 не найдено; прежние PARTIAL заявления о незавершённых R62.03/.04 исторические.
+
+### Фактические проверки и остаток приёмки
+
+227/227 адресных xUnit, 0 failed/0 skipped: SqlRuntimeAdmissionTests, SqlWriteClientAdmissionTests, OwnedWorkspaceStartupProbeSourceTests, ReferenceWriteSafetyTests, SqlWriteSchemaReviewTests, ScopedExportSourceTests, PeopleWorkspaceSourceTests. Release Core и Core.Tests собраны как часть dotnet test, без ошибок, с существующими предупреждениями. Две ранее доказанные исходные ошибки FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork и LogicalNumericGroupRequiresExplicitIdentityAndBoundsBeforeSql явно исключены, успешными не считаются (baseline evidence R62). Отдельная App/WPF сборка для изменения документации не выполнялась.
+
+Context7 `/microsoftdocs/sql-docs`: transaction applock освобождается при COMMIT/rollback; bulk в таблицу с triggers без FIRE_TRIGGERS требует ALTER. Индекса SQL2016 нет, выдана текущая документация; это не runtime-проверка SQL2016. Источники: [bulk permissions](https://learn.microsoft.com/en-us/sql/t-sql/statements/bulk-insert-transact-sql#permissions), [applock](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-getapplock-transact-sql).
+
+Приёмка основным агентом: реальные SQL ACL/guards, старые EXE/Python/CLI и raw DML/bulk, два клиента, установка/частичный footprint/reconnect/cutover и сохранение ввода в живом WPF. Связанные общие кампании R50.06/R74.05/R75 остаются в 300+ без дублирования. Живые SQL/WPF, Pilot, рабочая БД, DDL/GRANT/REVOKE и нагрузка не запускались. Полный прогон отложен до отдельно разрешённого релиза; релиз/повышение версии/переключение не разрешены и не выполнялись.
+
+При отправке интегрирован main `bc872eb4bad79746b5e61822a5f1a35fecbf3171`: адресная delta касается numeric post-journal proof R57.01, не меняет пять закреплённых admission/security файлов; их SHA256 сохранены в JSON. Чужие изменения и обе записи сохранены. Повторный запуск тех же тестов не требовался.
