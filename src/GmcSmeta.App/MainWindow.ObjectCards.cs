@@ -263,7 +263,7 @@ public partial class MainWindow
         // The final tile is the real Python "Новое КП" action. Financial
         // totals and document count intentionally use documents.Cards only.
         var items = ObjectCardLayout.AppendNewContract(
-            documents.Cards, SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive,
+            documents.Cards, CanOfferEmptyKp(o, mode) || SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive,
             mode == NavigationMode.Kp ? "Новое КП" : "Добавить документ");
         if (resetScroll) _objectTotalsUserVisible = null;
         PresentObjectCardItems(items, resetScroll ? 0 : _objectCardPage, resetScroll);
@@ -303,7 +303,8 @@ public partial class MainWindow
             ObjectMoreButton.Visibility = ObjectRenameButton.Visibility = ObjectCrumb.Visibility = Visibility.Visible;
         var ownedLegalCard = ScopedShellNonce is not null && mode == NavigationMode.Contracts && !o.Archived;
         if (ownedLegalCard) { ObjectNewKpButton.Content = "Юридический договор"; ObjectNewKpButton.ToolTip = "Открыть реквизиты договора"; }
-        ObjectNewKpButton.IsEnabled = ownedLegalCard || SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
+        if (CanOfferEmptyKp(o, mode)) ObjectNewKpButton.ToolTip = "Создать пустое КП";
+        ObjectNewKpButton.IsEnabled = ownedLegalCard || CanOfferEmptyKp(o, mode) || SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive;
         ObjectPropertiesButton.Content = mode == NavigationMode.Kp ? "Свойства" : "Реквизиты";
         ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive ||
             ScopedShellNonce is not null && (_objectHeaderPending is not null ||

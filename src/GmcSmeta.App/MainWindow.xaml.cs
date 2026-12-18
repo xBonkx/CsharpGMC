@@ -583,9 +583,13 @@ public partial class MainWindow : Window
     private void ObjectNewContract_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedObject is not { } obj) return;
-        if (ScopedShellNonce is not null)
+        if (ScopedShellNonce is { } nonce)
         {
             if (CanOpenOwnedObjectLegalCard(obj)) OpenAgreementCard(obj);
+            else if (CanOfferEmptyKp(obj, CurrentMode) && (ReferenceEquals(sender, ObjectNewKpButton) ||
+                sender is Button { IsLoaded: true, DataContext: NewContractCardItem { CanCreate: true } tile } &&
+                ReferenceEquals(tile, _objectCardItems.LastOrDefault())))
+                _ = RunOwnedEmptyKpAsync(obj, nonce);
             return; // the scoped contract action never creates a legacy estimate
         }
         NewContractFlow(obj.Id);

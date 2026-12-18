@@ -113,6 +113,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(materialSupplier.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelCreateCommand excelCreate)
                 return (SqlWriteJournalResult.Recorded(excelCreate.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlEmptyKpCreateCommand emptyKp)
+                return (SqlWriteJournalResult.Recorded(emptyKp.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)
                 return (SqlWriteJournalResult.Recorded(append.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActLifecycleCommand { IsCreation: true } actCreation)

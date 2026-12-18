@@ -18,15 +18,18 @@ public sealed class SqlServerContractCreateProofTests
         var code = File.ReadAllText(Path.Combine(root!.FullName, relative))
             .Split("public static long CreateEmptyContract(", StringSplitOptions.None)[1]
             .Split("public static long CopyContract(", StringSplitOptions.None)[0];
+        var wrapper = code.Split("internal static CreatedContractEvidence InsertEmptyContract(", StringSplitOptions.None)[0];
+        var insert = wrapper.IndexOf("var created = InsertEmptyContract(", StringComparison.Ordinal);
         var capture = code.IndexOf("OUTPUT INSERTED.id,INSERTED.[order]", StringComparison.Ordinal);
-        var decode = code.IndexOf("created = ReadCreatedContractEvidence(reader)", StringComparison.Ordinal);
-        var link = code.IndexOf("var agreementId = SqlServerAgreements.AttachNewDocument", StringComparison.Ordinal);
-        var audit = code.IndexOf("Log(conn, tx", StringComparison.Ordinal);
-        var revision = code.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal);
-        var proof = code.IndexOf("VerifyCreatedContract(conn, tx", StringComparison.Ordinal);
-        var commit = code.IndexOf("tx.Commit();", StringComparison.Ordinal);
-        Assert.True(capture >= 0 && capture < decode && decode < link && link < audit &&
-            audit < revision && revision < proof && proof < commit);
+        var decode = code.IndexOf("return ReadCreatedContractEvidence(reader)", StringComparison.Ordinal);
+        var link = wrapper.IndexOf("var agreementId = SqlServerAgreements.AttachNewDocument", StringComparison.Ordinal);
+        var audit = wrapper.IndexOf("LogCreatedEmptyContract(conn, tx", StringComparison.Ordinal);
+        var revision = wrapper.IndexOf("BumpRevision(conn, tx);", StringComparison.Ordinal);
+        var proof = wrapper.IndexOf("VerifyCreatedContract(conn, tx", StringComparison.Ordinal);
+        var commit = wrapper.IndexOf("tx.Commit();", StringComparison.Ordinal);
+        Assert.True(insert >= 0 && insert < link && link < audit && audit < revision && revision < proof && proof < commit);
+        Assert.True(capture > wrapper.Length && capture < decode);
+        Assert.Contains("Log(conn, tx, \"contract\", id, \"create\"", code);
         Assert.Contains("WHERE c.id=@id", code);
         Assert.Contains("c.agreement_id,c.annex_number", code);
         Assert.Contains("a.number,a.agreement_date,a.company_id", code);

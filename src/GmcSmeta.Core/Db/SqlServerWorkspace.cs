@@ -87,7 +87,7 @@ public static partial class SqlServerWorkspace
         internal long? VatBits => Vat.HasValue ? BitConverter.DoubleToInt64Bits(Vat.Value) : null;
     }
 
-    private static IReadOnlyList<NativeCompany> ReadNativeCompanies(SqlConnection conn,
+    internal static IReadOnlyList<NativeCompany> ReadNativeCompanies(SqlConnection conn,
         SqlTransaction? transaction, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -233,6 +233,20 @@ public static partial class SqlServerWorkspace
                 throw new ArgumentException("Исходный договор не найден в этом объекте.");
         }
 
+        var created = InsertEmptyContract(conn, tx, objectId, v, vat, form);
+        var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, created.Id, v.AgreementId, validateNewAnnex: true);
+        SqlServerAgreements.SetAnnexNumber(conn, tx, created.Id, v.AnnexNumber);
+        LogCreatedEmptyContract(conn, tx, created.Id, objectId, objName, v);
+        BumpRevision(conn, tx);
+        VerifyCreatedContract(conn, tx, created, objectId, v, (double)vat, form, agreementId);
+        tx.Commit();
+        return created.Id;
+    }
+
+    internal static CreatedContractEvidence InsertEmptyContract(SqlConnection conn, SqlTransaction tx,
+        long objectId, NewContractData v, decimal vat, string form, int? verifiedOrder = null)
+    {
+        const string legacyOrder = "(SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=@obj)";
         using var insert = new SqlCommand(
             @"DECLARE @created table(id bigint NOT NULL,created_order bigint NOT NULL,created_bytes varbinary(max) NOT NULL);
               INSERT dbo.contracts
@@ -242,10 +256,11 @@ public static partial class SqlServerWorkspace
                stage_rest,form,m2_mode,pnr_amount,transport_note,locked,locked_by)
               OUTPUT INSERTED.id,INSERTED.[order],CONVERT(varbinary(max),INSERTED.created_at) INTO @created
               VALUES (@obj,@kind,@name,N'',@number,@date,@vat,0,
-                      0,N'',N'',(SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=@obj),
+                      0,N'',N'',"+(verifiedOrder.HasValue ? "@verifiedOrder" : legacyOrder)+@",
                       SYSDATETIME(),@company,@base,N'sum',0,N'',@phase,0,@form,N'',0,N'',0,N'');
               SELECT id,created_order,created_bytes FROM @created;",
             conn, tx);
+        if (verifiedOrder is int order) insert.Parameters.Add("@verifiedOrder", SqlDbType.Int).Value = order;
         insert.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
         insert.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = v.Kind;
         insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = v.Name;
@@ -256,18 +271,15 @@ public static partial class SqlServerWorkspace
         insert.Parameters.Add("@base", SqlDbType.BigInt).Value = v.BaseContractId is null ? DBNull.Value : v.BaseContractId.Value;
         insert.Parameters.Add("@phase", SqlDbType.NVarChar, 24).Value = v.Kind == "kp" ? "volumes" : "";
         insert.Parameters.Add("@form", SqlDbType.NVarChar, 32).Value = form;
-        CreatedContractEvidence created;
-        using (var reader = insert.ExecuteReader())
-            created = ReadCreatedContractEvidence(reader);
-        var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, created.Id, v.AgreementId, validateNewAnnex: true);
-        SqlServerAgreements.SetAnnexNumber(conn, tx, created.Id, v.AnnexNumber);
-        Log(conn, tx, "contract", created.Id, "create",
-            objName + ": " + Documents.ContractTitleText(v.Kind, v.Number, v.Date, v.Name), created.Id, objectId);
-        BumpRevision(conn, tx);
-        VerifyCreatedContract(conn, tx, created, objectId, v, (double)vat, form, agreementId);
-        tx.Commit();
-        return created.Id;
+        using var reader = insert.ExecuteReader();
+        return ReadCreatedContractEvidence(reader);
     }
+
+    internal static WorkspaceAuditEvidence? LogCreatedEmptyContract(SqlConnection conn, SqlTransaction tx,
+        long id, long objectId, string objectName, NewContractData value, bool captureExact = false) =>
+        Log(conn, tx, "contract", id, "create",
+            objectName + ": " + Documents.ContractTitleText(value.Kind, value.Number, value.Date, value.Name),
+            id, objectId, captureExact);
 
     internal sealed record CreatedContractEvidence(long Id, long Order, byte[] CreatedAt);
 
@@ -282,7 +294,7 @@ public static partial class SqlServerWorkspace
         return new(id, order, createdAt);
     }
 
-    private static void VerifyCreatedContract(SqlConnection conn, SqlTransaction tx, CreatedContractEvidence created, long objectId,
+    internal static void VerifyCreatedContract(SqlConnection conn, SqlTransaction tx, CreatedContractEvidence created, long objectId,
         NewContractData value, double vat, string form, long? agreementId)
     {
         var legalEnabled = SqlServerAgreements.Enabled(conn, tx);
