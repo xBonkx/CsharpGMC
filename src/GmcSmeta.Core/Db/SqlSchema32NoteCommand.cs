@@ -13,6 +13,7 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     internal bool IsEstimateColorSelection => _implementation.IsEstimateColorSelection;
     internal bool IsMaterialNote => Intent.Changes[0].Target.Field == "cost_note";
+    internal bool IsSingleMaterialNote => IsMaterialNote && Intent.AtomicGroupId is null && Intent.Changes.Count == 1;
     internal bool IsDirectEstimateTextReadback => Intent.AtomicGroupId is null && Intent.Changes.Count == 1 &&
         Intent.Changes[0].Target.Field is ("note" or "basis" or "name" or "unit");
     private readonly SqlNoteWriteBatchAdapter _implementation;
@@ -132,6 +133,11 @@ internal sealed class SqlSchema32NoteCommand : ISqlWriteAdapter
 
     internal bool MatchesEstimateTextReadback(SqlWriteReceipt receipt, SqlNoteWriteBaseline current) =>
         IsDirectEstimateTextReadback && _implementation.MatchesEstimateTextReadback(Intent, receipt, current);
+
+    // A single, non-atomic note has no displayed group membership to reread.
+    internal bool MatchesSingleMaterialNoteReadback(SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> current) =>
+        IsSingleMaterialNote && _implementation.MatchesMaterialNoteReadback(Intent, receipt, current);
 
     internal bool MatchesMaterialNoteReadback(SqlConnection conn, SqlTransaction tx, SqlWriteReceipt receipt,
         IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> current, CancellationToken token)

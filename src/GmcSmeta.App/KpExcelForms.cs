@@ -216,7 +216,12 @@ public static class KpExcelForms
         var companion = internalPrices
             ? new Dictionary<int, string> { [6] = MaterialTotal(6), [9] = MaterialTotal(9) }
             : null;
-        var materialRow = Total("ИТОГО ЗА МАТЕРИАЛ:", MaterialTotal(total), otherFormulas: companion);
+        var materialFormula = MaterialTotal(total);
+        // As in Totals.CalculateOne, percentage SMR starts from the material subtotal in kopecks.
+        if (!internalPrices && header is { Kind: "kp", IsStage: false, Locked: false } &&
+            !doc.MoneyFromStages && doc.RoundRows == false && doc.SmrMode == "percent")
+            materialFormula = "ROUND(" + materialFormula + ",2)";
+        var materialRow = Total("ИТОГО ЗА МАТЕРИАЛ:", materialFormula, otherFormulas: companion);
         var components = new List<int> { materialRow };
         if (doc.Totals.Transport != 0m)
             components.Add(Total("ТРАНСПОРТНЫЕ РАСХОДЫ:", amount: doc.Totals.Transport));

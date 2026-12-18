@@ -141,6 +141,7 @@ public partial class EstimateView
     {
         SupersedeTotalsRead();
         _costTotalsData = null;
+        _totalsTransportInput = null;
         _scopedTotalsGridOriginal = null;
         // Invalidation retires the view, not the last observed journal identity.
         _totalsFeedOwner = null;
@@ -510,6 +511,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ editing
     private void TotalsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        _totalsTransportInput = null;
         if (!TotalsSnapshotReady || e.Row.Item is not TotalsRow row)
         {
             e.Cancel = true;
@@ -517,7 +519,11 @@ public partial class EstimateView
             return;
         }
         var column = e.Column.SortMemberPath ?? "";
-        if (row.CanEdit(column) && CanEditTotalsArticle(row.Key, column)) return;
+        if (row.CanEdit(column) && CanEditTotalsArticle(row.Key, column))
+        {
+            if (sender is DataGrid grid) _totalsTransportInput = CaptureTotalsTransportInput(grid, row, e.Column);
+            return;
+        }
         if (column == "sell" && (row.Key is "pnr" or "trans" or "smr"))
             SetStatus("Ручной ввод этой статьи сейчас недоступен", true);
         e.Cancel = true;
@@ -525,18 +531,32 @@ public partial class EstimateView
 
     private void TotalsGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
-        if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
+        if (sender is not DataGrid grid) return;
+        if (_totalsTransportInput is not null || e.EditingElement.Tag is TotalsTransportInput)
+            e.EditingElement.Tag = _totalsTransportInput;
+        GridEditInteraction.FocusTextEditor(grid, e);
     }
 
     private void TotalsGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        if (e.EditAction != DataGridEditAction.Commit) return;
+        if (e.EditAction != DataGridEditAction.Commit)
+        {
+            if (ReferenceEquals(e.EditingElement.Tag, _totalsTransportInput)) _totalsTransportInput = null;
+            return;
+        }
         if (!TotalsSnapshotReady) { e.Cancel = true; return; }
         if (e.Row.Item is not TotalsRow row || TotalsGrid?.Items.Contains(row) != true)
         { e.Cancel = true; return; }
         var editor = MaterialsEditorTextBox(e.EditingElement);
         if (editor is null) return;
         var column = e.Column.SortMemberPath ?? "";
+        var transport = e.EditingElement.Tag as TotalsTransportInput;
+        if (transport is not null || IsPlainTotalsTransport(row, column))
+        {
+            if (transport is null || !ReferenceEquals(transport, _totalsTransportInput) ||
+                !ReferenceEquals(transport.Row, row) || !ReferenceEquals(transport.Column, e.Column) || !transport.Current())
+            { e.Cancel = true; return; }
+        }
         var text = editor.Text.Trim().Replace("₽", "").Trim();
         if (!row.CanEdit(column) || !CanEditTotalsArticle(row.Key, column)) { e.Cancel = true; return; }
         if (editor.Text == (column == "cost" ? row.CostRaw : row.SellRaw)) return;
@@ -560,6 +580,6 @@ public partial class EstimateView
             e.Cancel = true;
             return;
         }
-        _ = TotalsCommitAsync(row.Key, column, field, value, editor.Text);
+        _ = TotalsCommitAsync(row.Key, column, field, value, editor.Text, transport);
     }
 }

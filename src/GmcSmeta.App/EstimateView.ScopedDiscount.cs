@@ -416,6 +416,7 @@ public partial class EstimateView
         // Do not start it while any local editor owns unsubmitted input or
         // while a stage readback/command still owns the displayed snapshot.
         if (IsVisibleSummaryPriceHistory(steps[^1].Command) && !SummaryPriceHistoryPublished) return false;
+        if (IsVisibleMaterialsSingleNoteHistory(steps[^1].Command) && !MaterialsSingleNoteHistoryPublished(steps[^1])) return false;
         if (IsVisibleMaterialsSaleHistory(steps[^1].Command) && !MaterialsSaleHistoryPublished(steps[^1])) return false;
         if (IsVisibleTotalsTransportHistory(steps[^1].Command) && !TotalsTransportHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
@@ -526,6 +527,8 @@ public partial class EstimateView
             }
             Func<bool>? numericOwner = IsVisibleSummaryPriceHistory(previous.Command)
                 ? CaptureSummaryPriceHistoryOwner(undo, previous) : null;
+            if (IsVisibleMaterialsSingleNoteHistory(previous.Command))
+                numericOwner = CaptureMaterialsSingleNoteHistoryOwner(undo, previous);
             if (IsVisibleMaterialsSaleHistory(previous.Command))
                 numericOwner = CaptureMaterialsSaleHistoryOwner(undo, previous);
             if (IsVisibleTotalsTransportHistory(previous.Command))

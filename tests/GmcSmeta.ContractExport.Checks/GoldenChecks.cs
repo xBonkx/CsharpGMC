@@ -19,6 +19,7 @@ internal static class GoldenChecks
 {
     internal static void Run(EstimateDocument source, DocRow header)
     {
+        CheckPlainPercentOffer();
         CheckPdfCoordinateRows();
         CheckSystemTotals(source, header);
         var system = source.Rows.First(x => x.IsSystem);
@@ -220,6 +221,39 @@ internal static class GoldenChecks
             ?? throw new InvalidDataException("Missing OOXML part: " + entryName);
         using var stream = entry.Open();
         return XDocument.Load(stream);
+    }
+
+    private static void CheckPlainPercentOffer()
+    {
+        const decimal qty = 1.25m, price = 100.50m, rate = 50m;
+        foreach (var (transport, discount) in new[] { (0m, 0m), (10m, 5m) })
+        {
+            var item = new EstimateRow(RowKind.Position, 1, 1, 11, false, "1", "Воздуховод", "м",
+                qty, price, qty * price, null, false, "") { SystemId = 1 };
+            var totals = Totals.CalculateOne(new TagRules(), new(1, "kp", "std", 20m, "percent", 0m, rate,
+                transport, 0m, discount), [new(1, 0m)], [new(1, qty, price, 0m, false, false)], 1);
+            var doc = new EstimateDocument(1, "КП", "КП", "Объект", "", "std", 20m, false, false, "",
+                1, 1, [item], [item], totals) { SmrMode = "percent", SmrPercent = rate, RoundRows = false };
+            var header = new DocRow(1, 1, "kp", "КП", "КП", "", "1", "", false,
+                totals.Materials, totals.Smr, totals.Total, 1);
+            using var book = KpExcelForms.Create(doc, header, smrPercent: rate);
+            using var stream = new MemoryStream();
+            book.SaveAs(stream, new ClosedXML.Excel.SaveOptions { EvaluateFormulasBeforeSaving = true });
+            stream.Position = 0;
+            using var reopened = new XLWorkbook(stream);
+            reopened.RecalculateAllFormulas();
+            var sheet = reopened.Worksheet("КП");
+            void Amount(string label, decimal expected)
+            {
+                var cell = sheet.Cell(Line(sheet, label), 6);
+                Expect(cell.HasFormula, label + ": editable formula lost");
+                ExpectClose(cell.GetDouble(), (double)expected, label);
+            }
+            Amount("ИТОГО ЗА МАТЕРИАЛ:", totals.Materials);
+            Amount("СМР:", totals.Smr);
+            Amount("ИТОГО, с учетом НДС 20%:", totals.Net);
+            if (discount != 0m) Amount("ИТОГО С УЧЁТОМ СКИДКИ:", totals.Total);
+        }
     }
 
     private static void CheckSystemTotals(EstimateDocument source, DocRow header)

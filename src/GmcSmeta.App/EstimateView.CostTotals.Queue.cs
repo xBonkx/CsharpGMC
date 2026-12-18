@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Reflection;
-using System.Windows.Threading;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -12,9 +12,59 @@ public partial class EstimateView
     private CellWriteBaseline? _totalsCellBaseline;
     private string _totalsCellBaselineRevision = "";
 
-    private Task TotalsCommitAsync(string key, string column, string field, decimal? value, string input)
+    private sealed record TotalsTransportInput(TotalsRow Row, DataGridColumn Column, SqlTotalsArticleOriginal Original,
+        Func<bool> Current);
+    private TotalsTransportInput? _totalsTransportInput;
+
+    private bool IsPlainTotalsTransport(TotalsRow row, string column) =>
+        row.Key == "trans" && column == "sell" && _scopedReadNonce is not null &&
+        _doc is { Kind: "kp", IsStage: false } && _scopedTotalsGridOriginal is { LegalOwner: null, StageGroup: false };
+
+    private TotalsTransportInput? CaptureTotalsTransportInput(DataGrid grid, TotalsRow row, DataGridColumn column)
+    {
+        if (!IsPlainTotalsTransport(row, column.SortMemberPath) || _scopedTotalsGridOriginal is not { } original) return null;
+        var document = _estimate;
+        var cursor = _scopedCursor;
+        var nonce = _scopedReadNonce;
+        var session = _scopedSession;
+        var visit = _totalsFeedVisit;
+        var load = _totalsLoadVersion;
+        // Submit sets its own pending flag before calling the admission guard.
+        return new(row, column, original, () => !_detached && IsLoaded && IsVisible && IsEnabled &&
+            TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending &&
+            !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
+            visit == _totalsFeedVisit && load == _totalsLoadVersion &&
+            _totalsRevision.Length != 0 && _totalsRevision == _serverRevision && _publishedEstimateRevision == _serverRevision &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(cursor, _totalsFeedOwner) &&
+            _totalsPublishedCursor is { } published && published.IsCompletedContinuationOf(cursor) &&
+            _totalsFeedObserved?.IsCompletedContinuationOf(published) == true &&
+            nonce == _scopedReadNonce && session == _scopedSession && original.ContractId == _contractId &&
+            ReferenceEquals(original, _scopedTotalsGridOriginal) && _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
+            ReferenceEquals(grid, TotalsGrid) && grid.Items.Contains(row) &&
+            ReferenceEquals(row, grid.CurrentCell.Item) && ReferenceEquals(column, grid.CurrentCell.Column));
+    }
+
+    private Task TotalsCommitAsync(string key, string column, string field, decimal? value, string input,
+        TotalsTransportInput? transport)
     {
         if (!TotalsSnapshotReady || _costTotalsData is not { } data) return Task.CompletedTask;
+        if (transport is not null)
+        {
+            try
+            {
+                var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, transport.Original,
+                    Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.TransportAmount] = value });
+                return SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), [], "Итоги", field, input,
+                    ownerBeforeAdmission: () => ReferenceEquals(transport, _totalsTransportInput) && transport.Current());
+            }
+            catch (Exception ex)
+            {
+                _cellRecovery.RecordFailure(_cellRecovery.BeginContract(_contractId, field, input, "Итоги"), false, ex.Message);
+                SetStatus("Итоги: " + ex.Message, true);
+                ScheduleCellRecoveryReport();
+                return Task.CompletedTask;
+            }
+        }
         if (_scopedReadNonce is not null)
             return ApplyScopedArticleAsync(_scopedTotalsGridOriginal, field, value, "Итоги", input);
         return QueueCostTabEdit("totals", "Итоги", _totalEdits, data,

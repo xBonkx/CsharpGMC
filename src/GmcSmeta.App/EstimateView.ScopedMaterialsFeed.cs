@@ -149,6 +149,25 @@ public partial class EstimateView
                 ordered.OrderVersion == _materialsOrderVersion && ReferenceEquals(ordered.Data, previous) &&
                 ReferenceEquals(ordered.Rows, _materialsBuilt);
 
+    private bool IsVisibleMaterialsSingleNoteHistory(SqlWritePreparedCommand command) =>
+        _visibleEstimateMode == "materials" && command.Adapter is SqlSchema32NoteCommand { IsSingleMaterialNote: true };
+
+    private bool MaterialsSingleNoteHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
+        step.Command.Adapter is SqlSchema32NoteCommand note && step.Result.Receipt is { } receipt &&
+        MaterialHistoryPublicationCurrent(note.Kind, note.Nonce) && _scopedMaterialsCells is { } cells &&
+        note.MatchesSingleMaterialNoteReadback(receipt, cells.AdditionalText);
+
+    private Func<bool> CaptureMaterialsSingleNoteHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
+    {
+        var grid = MaterialsGrid;
+        var item = grid?.CurrentCell.Item;
+        // The receipt targets the row, not the selection. Only a change during handoff cancels it.
+        return CaptureMaterialsScalarHistoryOwner(undo, previous, () => grid is not null &&
+            ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(item, grid.CurrentCell.Item) &&
+            MaterialsSingleNoteHistoryPublished(previous));
+    }
+
     private bool IsVisibleMaterialsSaleHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "materials" && command.Adapter is SqlPurchasePriceKeyCommand { IsDirectMaterialsSalePrice: true };
 
@@ -156,17 +175,24 @@ public partial class EstimateView
     // Check the existing native postimage, including its formula, not the selected row or formatted text.
     private bool MaterialsSaleHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
         step.Command.Adapter is SqlPurchasePriceKeyCommand number && step.Result.Receipt is { } receipt &&
+        _estimate is { Locked: false } && MaterialHistoryPublicationCurrent(number.Kind, number.FixtureNonce) &&
+        _scopedMaterialsCells is { } cells && number.MatchesOwnedReadback(receipt, cells.Numbers);
+
+    private bool MaterialHistoryPublicationCurrent(string kind, string? nonce) =>
         _visibleEstimateMode == "materials" && IsLoaded && IsVisible && IsEnabled && !_detached && MaterialsPanel.IsVisible &&
         !_materialsLoading && !_materialsBusy && !_materialsFilterDeferred && !_materialsSearchDirty &&
         !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
-        !_serverConflict && _estimate is { Locked: false } && _materialsData is { Locked: false } data && MaterialsRowsPublished(data) &&
+        !_serverConflict && _estimate is { } estimate && _materialsData is { } data && data.Locked == estimate.Locked && MaterialsRowsPublished(data) &&
         _materialsRevision.Length != 0 && _materialsRevision == _serverRevision && _publishedEstimateRevision == _serverRevision &&
         _scopedMaterialsCursor is { } cursor && ReferenceEquals(cursor, _materialsFeedBasis) && cursor.IsCompletedContinuationOf(_scopedCursor) &&
-        _materialsFeedObserved?.IsCompletedContinuationOf(cursor) == true && _materialsFeedKinds?.Contains(number.Kind) == true &&
-        _scopedReadNonce == number.FixtureNonce && _scopedMaterialsCells is { } cells && number.MatchesOwnedReadback(receipt, cells.Numbers);
+        _materialsFeedObserved?.IsCompletedContinuationOf(cursor) == true && _materialsFeedKinds?.Contains(kind) == true && nonce is not null && _scopedReadNonce == nonce;
 
     private Func<bool> CaptureMaterialsSaleHistoryOwner(bool undo,
-        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous) =>
+        CaptureMaterialsScalarHistoryOwner(undo, previous, () => MaterialsSaleHistoryPublished(previous));
+
+    private Func<bool> CaptureMaterialsScalarHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous, Func<bool> published)
     {
         var steps = undo ? _scopedUndo : _scopedRedo;
         var visit = _materialsFeedVisit;
@@ -178,7 +204,7 @@ public partial class EstimateView
         var owner = _scopedCursor;
         var rows = MaterialsGrid?.ItemsSource;
         var window = Window.GetWindow(this);
-        return () => visit == _materialsFeedVisit && load == _materialsLoadVersion && MaterialsSaleHistoryPublished(previous) &&
+        return () => visit == _materialsFeedVisit && load == _materialsLoadVersion && published() &&
             ReferenceEquals(cells, _scopedMaterialsCells) && ReferenceEquals(data, _materialsData) &&
             ReferenceEquals(cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
             ReferenceEquals(owner, _scopedCursor) && rows is not null && ReferenceEquals(rows, MaterialsGrid?.ItemsSource) &&
