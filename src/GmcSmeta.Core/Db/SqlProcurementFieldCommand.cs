@@ -146,7 +146,7 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     internal static SqlProcurementFieldCommand AssignOwnedSchema32Supplier(string nonce,
         IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
-        SqlSupplierChoice? desired, Guid atomicGroupId)
+        SqlSupplierChoice? desired, Guid atomicGroupId, string? sourceName = null)
     {
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
@@ -155,7 +155,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         if (rows.Length is < 1 or > MaxOwnedPositions || rows.Any(o => o is null || o.Field != SqlProcurementField.Supplier))
             throw new ArgumentException("Exact bounded supplier originals required.");
         return CreateCore(rows, operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
-            default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce);
+            default, atomicGroupId, supplierAssignment: true, desiredSupplier: desired, fixtureNonce: nonce,
+            explicitValues: sourceName is null ? null : row => (SqlWriteValue.From(desired?.Id),
+                SqlProcurementFieldPolicy.DesiredCompanion(SqlProcurementField.Supplier, row.Companion!,
+                    SqlWriteValue.From(desired?.Id), sourceName)));
     }
 
     // Materials' legacy SetSupplierBatch/ClearMaterialCells preserve source

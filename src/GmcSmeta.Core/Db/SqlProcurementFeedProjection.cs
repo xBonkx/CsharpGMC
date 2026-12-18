@@ -128,7 +128,8 @@ internal static class SqlProcurementFeedProjection
                 documentLockedAt = reader.IsDBNull(lockedOrdinal + 2) ? null : reader.GetDateTime(lockedOrdinal + 2);
             }
             var identity = new SqlNoteWriteBaseline(reader, contract, position, schema32Fixture);
-            var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, 22, textBudget, documentLocked) : null;
+            var owner = schema32Fixture ? SqlProcurementFieldOriginal.ReadLegalOwner(reader, identity, 22, textBudget, documentLocked,
+                procurementOwner: !materialSupplier) : null;
             var (parent, outside) = SqlProcurementFieldOriginal.ReadNativePosition(reader, 30, owner, materialSupplier);
             var baseOwner = SqlProcurementFieldOriginal.ReadLegalBase(reader, allowIneligible ? 36 : 32, owner, textBudget);
             SqlWriteValue? stage = null, source = null;

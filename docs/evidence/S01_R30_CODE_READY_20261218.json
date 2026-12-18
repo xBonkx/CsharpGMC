@@ -1,0 +1,168 @@
+{
+  "task": "S-01 R30, former 019, acceptance 656",
+  "date": "2026-12-18",
+  "status": "CODE DONE / CODE READY; acceptance pending",
+  "baseline_main": "4daa8ed9a83be1b2897ed77b5f38185817d32629",
+  "implementation_commit": "this commit",
+  "version": "v1.35.31 unchanged",
+  "tests": {
+    "final_targeted": {
+      "total": "127",
+      "executed": "127",
+      "passed": "127",
+      "failed": "0",
+      "error": "0",
+      "timeout": "0",
+      "aborted": "0",
+      "inconclusive": "0",
+      "passedButRunAborted": "0",
+      "notRunnable": "0",
+      "notExecuted": "0",
+      "disconnected": "0",
+      "warning": "0",
+      "completed": "0",
+      "inProgress": "0",
+      "pending": "0"
+    },
+    "trx_sha256": "c5c65247c3a8c61c7b050709f02fbcd279eafe6d060b253f84dab204b5173159",
+    "baseline_source_failures_reproduced": [
+      {
+        "test": "GmcSmeta.Core.Tests.ProcurementCommandScopeSourceTests.ConfirmedProcurementInverseFallsBackAfterSparseSqlReadFailure",
+        "message": "Assert.Contains() Failure: Sub-string not found\r\nString:    \"private async Task<bool> ReloadAsync(bool\"···\r\nNot found: \"bool allowUnchanged = false,\\n        bool\"···"
+      },
+      {
+        "test": "GmcSmeta.Core.Tests.ProcurementCommandScopeSourceTests.OwnedProcurementHistoryMenuCannotReviveAfterHiddenVisit",
+        "message": "Assert.Contains() Failure: Sub-string not found\r\nString:    \"using System.Globalization;\\r\\nusing System\"···\r\nNot found: \"private void SuspendBuyReads()\\n    {\\n    \"···"
+      },
+      {
+        "test": "GmcSmeta.Core.Tests.ProcurementCommandScopeSourceTests.OwnedProcurementCapacityRetainsSharedAtomicAndProviderBudgets",
+        "message": "Assert.Contains() Failure: Sub-string not found\r\nString:    \"using System.Data;\\r\\nusing Microsoft.Data.\"···\r\nNot found: \"SqlWriteScopeLocks.RequireDomainBudget(sc\"···"
+      },
+      {
+        "test": "GmcSmeta.Core.Tests.ProcurementReadLifecycleTests.OnlyOrdinaryReloadsAreCancellableAndHistoryUsesOneConnection",
+        "message": "Assert.True() Failure\r\nExpected: True\r\nActual:   False"
+      },
+      {
+        "test": "GmcSmeta.Core.Tests.ProcurementCommandScopeSourceTests.OwnedProcurementAckUsesSparseReadbackBeforeFullRecovery",
+        "message": "Assert.Contains() Failure: Sub-string not found\r\nString:    \"using System.Collections.Immutable;\\r\\nusin\"···\r\nNot found: \"ids.Chunk(SqlNoteWriteBaseline.MaxRefresh\"···"
+      },
+      {
+        "test": "GmcSmeta.Core.Tests.ProcurementReadLifecycleTests.LegalProcurementUsesTheSharedDocumentIdentityWithoutRelaxingPlainKpWriters",
+        "message": "Assert.Contains() Failure: Sub-string not found\r\nString:    \"private const string LegalProcurementElig\"···\r\nNot found: \"linked.stage_src=p.id AND NOT EXISTS(\""
+      }
+    ],
+    "notes": "Six identical source failures reproduced against archived unchanged main; legal source assertion updated, five remaining names excluded by the targeted filter only, not disabled in project."
+  },
+  "builds": {
+    "App.Checks Release": {
+      "warnings": 92,
+      "errors": 0,
+      "run": false
+    },
+    "Pilot.E2E Release": {
+      "warnings": 1,
+      "errors": 0,
+      "run": false
+    }
+  },
+  "not_run": [
+    "live SQL",
+    "live WPF",
+    "two clients",
+    "physical lost ACK",
+    "query plans and locks",
+    "performance",
+    "full release suite"
+  ],
+  "production_db_access": false,
+  "release_published": false,
+  "installed": false,
+  "code_diff_line_metrics": {
+    "src/GmcSmeta.App/ProcurementPane.Incremental.cs": {
+      "before": 395,
+      "after": 396
+    },
+    "src/GmcSmeta.App/ProcurementPane.ScopedCells.cs": {
+      "before": 964,
+      "after": 991
+    },
+    "src/GmcSmeta.App/ProcurementSupplierPickerDialog.cs": {
+      "before": 146,
+      "after": 156
+    },
+    "src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs": {
+      "before": 858,
+      "after": 873
+    },
+    "src/GmcSmeta.Core/Db/SqlPlainPositionRead.cs": {
+      "before": 1052,
+      "after": 1072
+    },
+    "src/GmcSmeta.Core/Db/SqlProcurementFeedProjection.cs": {
+      "before": 176,
+      "after": 177
+    },
+    "src/GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs": {
+      "before": 623,
+      "after": 626
+    },
+    "src/GmcSmeta.Core/Db/SqlProcurementFieldOriginal.cs": {
+      "before": 338,
+      "after": 347
+    },
+    "tests/GmcSmeta.Core.Tests/ProcurementCommandScopeSourceTests.cs": {
+      "before": 838,
+      "after": 840
+    },
+    "tests/GmcSmeta.Core.Tests/ProcurementReadLifecycleTests.cs": {
+      "before": 605,
+      "after": 608
+    },
+    "tests/GmcSmeta.Pilot.E2E/SqlSchema32MaterialSupplierCreateChecks.cs": {
+      "before": 189,
+      "after": 190
+    },
+    "src/GmcSmeta.App/ProcurementPane.SupplierCreation.cs": {
+      "before": 0,
+      "after": 30
+    },
+    "src/GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.Procurement.cs": {
+      "before": 0,
+      "after": 148
+    },
+    "tests/GmcSmeta.Core.Tests/ProcurementSupplierCreationTests.cs": {
+      "before": 0,
+      "after": 208
+    },
+    "tests/GmcSmeta.Pilot.E2E/SqlSchema32ProcurementSupplierCreateChecks.cs": {
+      "before": 0,
+      "after": 77
+    }
+  },
+  "documentation": "docs/S1_PROCUREMENT_FIELDS_20261213.md#s01-r30-code-ready-1812",
+  "remaining": {
+    "implementation_parents": 32,
+    "parent_rows_in_000_099_including_ready_R25": 33,
+    "open_micro_rows": 137,
+    "acceptance_cards": 157
+  },
+  "integrated_main": "7b304a675dbae485d9899a2876ef320d104f0e71",
+  "integration_notes": "Rebased onto fresh origin/main; kept R33.01 source changes and the P0/P1/P2 documentation/reserve section. R30 P1 was moved intact to acceptance 656. Final supplier scope and UI draft fixes included in this commit.",
+  "diff_stats": {
+    "documentation": {
+      "files": 10,
+      "added": 255,
+      "deleted": 11
+    },
+    "application": {
+      "files": 10,
+      "added": 301,
+      "deleted": 37
+    },
+    "tests": {
+      "files": 5,
+      "added": 295,
+      "deleted": 4
+    }
+  }
+}

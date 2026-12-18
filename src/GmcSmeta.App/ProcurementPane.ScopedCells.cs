@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core.Db;
@@ -22,7 +22,7 @@ public partial class ProcurementPane
         Window Owner, int Direction = 0, SqlWriteExecutionResult? Result = null, ScopedBuyHistory? HistorySource = null,
         bool Inline = false, int InlineVisit = 0, bool JournalRecovery = false,
         long SelectionVersion = 0, DataGridCellInfo SelectionAnchor = default, SqlServerProcurement.BuyEditScope? ReviewedRows = null,
-        ScopedBuyDetailDraft? DetailDraft = null);
+        ScopedBuyDetailDraft? DetailDraft = null, string? RecoveryInput = null);
     private sealed record ScopedBuyHistory(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result,
         SqlWriteFeedCursor Cursor, SqlServerProcurement.BuyEditScope? ReviewedRows);
     private readonly List<ScopedBuyHistory> _scopedBuyUndo = new();
@@ -156,10 +156,12 @@ public partial class ProcurementPane
             SqlProcurementFieldCommand command;
             if (original.Field == SqlProcurementField.Supplier)
             {
-                if (basis.Suppliers is null && input.Trim().Length != 0)
-                    throw new InvalidOperationException("Ввод не отправлен. Скопируйте имя, отмените ввод (Esc) и выберите запись кнопкой «Поставщик…».");
                 if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, input, out var choice))
-                    throw new InvalidOperationException("Выберите однозначное существующее имя поставщика. Создание новых записей не допускается.");
+                {
+                    if (predecessor is not null)
+                        throw new InvalidOperationException("Дождитесь сверки первой записи перед назначением нового поставщика.");
+                    return SubmitScopedBuySupplierName([original], input, basis, inline);
+                }
                 command = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(_scopedBuyNonce!, [original],
                     Guid.NewGuid(), _scopedBuySession, choice, Guid.NewGuid());
             }
@@ -187,20 +189,21 @@ public partial class ProcurementPane
     private static HashSet<long> ScopedBuyEditIds(ISqlWriteAdapter adapter) => adapter switch
     {
         SqlProcurementFieldCommand scalar => scalar.PositionIds.ToHashSet(),
+        SqlMaterialSupplierCreateCommand { IsProcurementAssignment: true } supplier => supplier.ProcurementPositionIds.ToHashSet(),
         SqlMixedCellWriteCommand mixed => mixed.OwnedLogicalKeys().Select(k => k.Id).ToHashSet(),
         _ => []
     };
 
     private bool SubmitScopedBuyPrepared(SqlWritePreparedCommand command, SqlServerProcurement.ScopedBuySnapshot basis,
         int direction = 0, ScopedBuyHistory? historySource = null, bool inline = false, bool reviewedEdit = false,
-        ScopedBuyDetailDraft? detailDraft = null)
+        ScopedBuyDetailDraft? detailDraft = null, string? recoveryInput = null)
     {
         if (detailDraft is not null && (direction != 0 || inline || detailDraft.ContractId != basis.ContractId)) return false;
         if (basis.ReviewedRows is not null && !reviewedEdit && historySource?.ReviewedRows is null) return false;
         var structural = command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit;
         var linkedNote = command.Adapter is SqlServerProcurement.OwnedLinkedNoteCreate;
         if (!(structural ? CanStartScopedExtraDeletion : linkedNote ? CanStartLinkedNoteCell : CanStartScopedBuyCell) || !ReferenceEquals(basis, _scopedBuySnapshot) ||
-            command.Adapter is not (SqlProcurementFieldCommand or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit or SqlServerProcurement.OwnedLinkedNoteCreate) ||
+            command.Adapter is not (SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand { IsProcurementAssignment: true } or SqlMixedCellWriteCommand or SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate or SqlServerProcurement.OwnedExtraEdit or SqlServerProcurement.OwnedLinkedNoteCreate) ||
             command.Intent.ClientSessionId != _scopedBuySession || command.Intent.ProtocolEpoch != basis.Cursor.ProtocolEpoch ||
             basis.Cursor.IsPartial || _scopedBuyHistoryCursor is not { IsPartial: false } observed ||
             !observed.IsCompletedContinuationOf(basis.Cursor) ||
@@ -234,7 +237,7 @@ public partial class ProcurementPane
         var pending = new ScopedBuyPending(command, basis.Cursor, owner, direction, HistorySource: historySource,
             Inline: inline, InlineVisit: _controlExportVisibilityGeneration,
             SelectionVersion: _scopedBuySelectionVersion, SelectionAnchor: BuyGrid.CurrentCell,
-            ReviewedRows: reviewedRows, DetailDraft: detailDraft);
+            ReviewedRows: reviewedRows, DetailDraft: detailDraft, RecoveryInput: recoveryInput);
         _pendingScopedBuy = pending;
         owner.Closing += ScopedBuyOwnerClosing;
         _scopedBuyAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing);
@@ -396,6 +399,7 @@ public partial class ProcurementPane
             return true;
         }
         if (!Current() || observed is not { IsPartial: false } || !observed.IsCompletedContinuationOf(basis.Cursor)) return;
+        string? requestedName = null;
         try
         {
             SqlSupplierChoice? choice;
@@ -407,23 +411,34 @@ public partial class ProcurementPane
                         _connectionString, nonce, observed, search, after, token), Current) { Owner = owner };
                 if (picker.ShowDialog() != true) return;
                 choice = picker.Choice;
+                requestedName = picker.RequestedName;
             }
             else
             {
-                var dialog = new PromptDialog("Поставщик для выделенных", "Существующий поставщик (пусто — очистить):",
+                var dialog = new PromptDialog("Поставщик для выделенных", "Поставщик (новое имя — создать, пусто — очистить):",
                     initialName) { Owner = owner };
                 dialog.EnableSupplierCompletion(ScopedSupplierNames(basis));
                 if (dialog.ShowDialog() != true) return;
                 if (!SqlSupplierChoice.TryResolveDirectoryName(basis.Suppliers, dialog.Value, out choice))
-                    throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Обновите справочник.");
+                    requestedName = dialog.Value;
             }
             if (!Current())
-            { SetStatus("Выбор или данные изменились. Повторите назначение поставщика."); return; }
+            {
+                SetStatus("Выбор или данные изменились. Повторите назначение поставщика.");
+                RecoverUnsentSupplierName(owner, requestedName);
+                return;
+            }
+            if (requestedName is not null)
+            {
+                if (!SubmitScopedBuySupplierName(originals, requestedName, basis, inline: false))
+                    SetStatus("Контекст закупок изменился.");
+                return;
+            }
             var command = SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce, originals,
                 Guid.NewGuid(), _scopedBuySession, choice, Guid.NewGuid());
             if (!SubmitScopedBuyCommand(command, basis, reviewedEdit: true)) SetStatus("Контекст закупок изменился.");
         }
-        catch (Exception ex) { SetStatus(ex.Message); }
+        catch (Exception ex) { SetStatus(ex.Message); RecoverUnsentSupplierName(owner, requestedName); }
     }
 
     private static readonly SqlProcurementField[] ScopedDetailFields =
@@ -508,8 +523,12 @@ public partial class ProcurementPane
         catch (Exception ex) { SetStatus(ex.Message); }
     }
 
-    private static void ShowRejectedScopedBuyDetails(ScopedBuyPending pending, string reason) =>
+    private static void ShowRejectedScopedBuyDetails(ScopedBuyPending pending, string reason)
+    {
         ShowScopedBuyDetailDraft(pending.Owner, pending.DetailDraft, reason);
+        if (pending.RecoveryInput is { } input && pending.Owner.IsLoaded)
+            ShowBuyRecoveryText(pending.Owner, reason + "\nСкопируйте ввод и сверьте текущие данные перед повтором.\n\n" + input);
+    }
 
     private static void ShowScopedBuyDetailDraft(Window owner, ScopedBuyDetailDraft? draft, string reason)
     {
@@ -555,7 +574,7 @@ public partial class ProcurementPane
     // Only adapters with the existing explicit inverse route may enter local
     // history. A newly admitted writer defaults to a barrier, not a fake Undo.
     private static bool HasScopedBuyInverse(ISqlWriteAdapter adapter) =>
-        adapter is SqlProcurementFieldCommand or SqlMixedCellWriteCommand or
+        adapter is SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand { IsProcurementAssignment: true } or SqlMixedCellWriteCommand or
             SqlServerProcurement.OwnedSheetInvoiceWrite or SqlServerProcurement.OwnedExtraEdit;
 
     private ScopedBuyHistory? ScopedBuyHistoryTop(bool undo)
@@ -607,6 +626,11 @@ public partial class ProcurementPane
                 var scalar = command.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
                 inverse = SqlWriteExecutor.Prepare(scalar.Intent, scalar);
             }
+            else if (previous.Command.Adapter is SqlMaterialSupplierCreateCommand { IsProcurementAssignment: true } supplier)
+            {
+                var scalar = supplier.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
+                inverse = SqlWriteExecutor.Prepare(scalar.Intent, scalar);
+            }
             else if (previous.Command.Adapter is SqlMixedCellWriteCommand mixed)
             {
                 var group = mixed.CreateInverse(_scopedBuySession, previous.Result, Guid.NewGuid());
@@ -654,7 +678,9 @@ public partial class ProcurementPane
     {
         var result = pending.Result ?? throw new InvalidOperationException("Нет квитанции закупок.");
         var receipt = SqlWriteReceipt.RequireConfirmed(_scopedBuySession, pending.Command.Intent, result);
-        if (!receipt.Changes.Any(c => !c.Before.Equals(c.After)))
+        if (!receipt.Changes.Any(c => !c.Before.Equals(c.After)) ||
+            pending.Command.Adapter is SqlMaterialSupplierCreateCommand { IsProcurementAssignment: true } supplier &&
+            !supplier.HasProcurementChanges(_scopedBuySession, result))
         {
             if (pending.Direction != 0)
                 throw new InvalidOperationException("Обратная операция не изменила данные.");
@@ -816,6 +842,7 @@ public partial class ProcurementPane
         var expected = prepared.Adapter switch
         {
             SqlProcurementFieldCommand command => command.AdvanceConfirmed(_scopedBuySession, result),
+            SqlMaterialSupplierCreateCommand { IsProcurementAssignment: true } supplier => supplier.AdvanceProcurementConfirmed(_scopedBuySession, result),
             SqlMixedCellWriteCommand mixed => mixed.AdvanceOwnedLogical(_scopedBuySession, result).Procurements,
             SqlServerProcurement.OwnedSheetInvoiceWrite invoice => invoice.AdvanceConfirmed(_scopedBuySession, result),
             _ => throw new InvalidOperationException("Неизвестная операция закупок.")

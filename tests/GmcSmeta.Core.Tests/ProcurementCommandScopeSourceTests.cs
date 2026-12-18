@@ -235,7 +235,9 @@ public sealed class ProcurementCommandScopeSourceTests
         var inverseStart = owner.IndexOf("private static bool HasScopedBuyInverse(", StringComparison.Ordinal);
         var inverseEnd = owner.IndexOf("private bool CanScopedBuyHistory", inverseStart, StringComparison.Ordinal);
         var inversePolicy = owner[inverseStart..inverseEnd];
-        Assert.Contains("SqlProcurementFieldCommand or SqlMixedCellWriteCommand or", inversePolicy);
+        Assert.Contains("SqlProcurementFieldCommand or", inversePolicy);
+        Assert.Contains("SqlMixedCellWriteCommand or", inversePolicy);
+        Assert.Contains("SqlMaterialSupplierCreateCommand { IsProcurementAssignment: true }", inversePolicy);
         Assert.Contains("SqlServerProcurement.OwnedSheetInvoiceWrite", inversePolicy);
         Assert.Contains("SqlServerProcurement.OwnedExtraEdit", inversePolicy);
         Assert.DoesNotContain("OwnedExtraCreate", inversePolicy);

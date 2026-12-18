@@ -77,7 +77,8 @@ public sealed class SqlProcurementFieldOriginal
             legalOwner.ObjectId != identity.ObjectId || legalOwner.ProtocolEpoch != identity.ProtocolEpoch ||
             legalOwner.Locked && (!materialSupplier || !documentLocked) ||
             materialSupplier && legalOwner.Locked != documentLocked ||
-            legalOwner.Kind is not ("main" or "dop") ||
+            legalOwner.Kind is not ("kp" or "main" or "dop") ||
+            legalOwner.Kind == "kp" && (materialSupplier || legalOwner.BaseContractId is not null || legalOwner.StageOf is not null) ||
             legalBase is not null && (legalBase.Kind is not ("main" or "kp") ||
                 legalBase.AgreementId != legalOwner.AgreementId &&
                 !(legalBase.Kind == "kp" && legalBase.AgreementId is null))))
@@ -172,7 +173,8 @@ public sealed class SqlProcurementFieldOriginal
             var documentLocked = materialSupplier && !reader.IsDBNull(28) && SqlFlag.Read(reader, 28);
             var documentLockedBy = materialSupplier && !reader.IsDBNull(29) ? reader.GetString(29) : null;
             DateTime? documentLockedAt = materialSupplier && !reader.IsDBNull(30) ? reader.GetDateTime(30) : null;
-            var owner = schema32Fixture ? ReadLegalOwner(reader, identity, 15, budget, documentLocked) : null;
+            var owner = schema32Fixture ? ReadLegalOwner(reader, identity, 15, budget, documentLocked,
+                procurementOwner: !materialSupplier) : null;
             var (parent, outside) = ReadNativePosition(reader, 23, owner, materialSupplier);
             var baseOwner = ReadLegalBase(reader, 25, owner, budget);
             return new(identity, SqlInteger.ReadInt64(reader, 11),
@@ -251,12 +253,12 @@ public sealed class SqlProcurementFieldOriginal
 
     // Reuse the already shared document identity/dependency/lock type, not
     // the structural writer's eligibility or its exclusive document lock.
-    internal static SqlSectionIdentity? ReadLegalOwner(SqlDataReader reader, SqlNoteWriteBaseline identity,
-        int offset, SqlFeedProjectionBudget? budget, bool documentLocked = false)
+    internal static SqlSectionIdentity? ReadLegalOwner(IDataRecord reader, SqlNoteWriteBaseline identity,
+        int offset, SqlFeedProjectionBudget? budget, bool documentLocked = false, bool procurementOwner = false)
     {
         var kind = reader.GetString(offset);
-        if (kind == "kp") return null;
-        if (kind is not ("main" or "dop")) throw new SqlWriteDependencyException("Unsupported procurement document kind.");
+        if (kind == "kp" && !procurementOwner) return null;
+        if (kind is not ("kp" or "main" or "dop")) throw new SqlWriteDependencyException("Unsupported procurement document kind.");
         long? Id(int i) => reader.IsDBNull(offset+i) ? null : SqlInteger.ReadInt64(reader, offset+i);
         string? Text(int i)
         {
@@ -265,6 +267,13 @@ public sealed class SqlProcurementFieldOriginal
         }
         var owner = new SqlSectionIdentity(identity.ContractId, identity.ObjectId, identity.ProtocolEpoch,
             (string)identity.Form.Value!, kind, Id(1), Id(2), Id(3), Text(4)!, Text(5), Text(6), Text(7), documentLocked, true);
+        if (kind == "kp")
+        {
+            if (owner.BaseContractId is not null || owner.AnnexNumber is null ||
+                owner.AgreementId is not null && owner.AgreementVersion is null)
+                throw new SqlWriteDependencyException("Incomplete procurement KP owner.");
+            return owner;
+        }
         if (owner.AgreementId is null || owner.AgreementVersion is null ||
             owner.AnnexNumber is null || owner.Number is null ||
             kind == "main" && owner.BaseContractId is not null ||
@@ -273,7 +282,7 @@ public sealed class SqlProcurementFieldOriginal
         return owner;
     }
 
-    internal static (long? Parent, bool? OutOfKp) ReadNativePosition(SqlDataReader reader, int offset,
+    internal static (long? Parent, bool? OutOfKp) ReadNativePosition(IDataRecord reader, int offset,
         SqlSectionIdentity? owner, bool materialSupplier) => owner is null && !materialSupplier ? (null, null) :
         (reader.IsDBNull(offset) ? null : SqlInteger.ReadInt64(reader, offset),
             owner is null || reader.IsDBNull(offset+1) ? null : SqlFlag.Read(reader, offset+1));

@@ -571,7 +571,9 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("g.object_id=c.object_id", read);
         var legalStart = read.IndexOf("private const string LegalProcurementEligibility", StringComparison.Ordinal);
         var legalEnd = read.IndexOf("private const string ProcurementOwnerColumns", legalStart, StringComparison.Ordinal);
-        var legal = read[legalStart..legalEnd];
+        var sharedStart = read.IndexOf("private const string GenuineLinkedStageCopiesSql", StringComparison.Ordinal);
+        Assert.True(sharedStart >= 0 && sharedStart < legalStart);
+        var legal = read[sharedStart..legalEnd];
         Assert.Contains("linked.stage_src=p.id AND NOT EXISTS(", legal);
         Assert.Contains("dest.stage_sys_src=p.system_id", legal);
         Assert.Contains("root.stage_sys_src=sy.parent_id", legal);
@@ -596,8 +598,9 @@ public sealed class ProcurementReadLifecycleTests
         Assert.Contains("ReadLegalBase(reader, 25, owner, budget)", original);
         Assert.Contains("ReadLegalBase(reader, allowIneligible ? 36 : 32, owner, textBudget)", Read("SqlProcurementFeedProjection.cs"));
         Assert.Contains("SqlWriteValue.From(baseOwner.AgreementId)", original);
-        Assert.Contains("ReadLegalOwner(reader, identity, 15, budget)", original);
-        Assert.Contains("ReadLegalOwner(reader, identity, 22, textBudget)", Read("SqlProcurementFeedProjection.cs"));
+        Assert.Contains("ReadLegalOwner(reader, identity, 15, budget, documentLocked,", original);
+        Assert.Contains("procurementOwner: !materialSupplier", original);
+        Assert.Contains("ReadLegalOwner(reader, identity, 22, textBudget, documentLocked,", Read("SqlProcurementFeedProjection.cs"));
         var command = Read("SqlProcurementFieldCommand.cs");
         Assert.Contains("IdentityScopes(exclusiveContract: false)", command);
         Assert.Contains("if (!before.SameOwnership(now))", command);

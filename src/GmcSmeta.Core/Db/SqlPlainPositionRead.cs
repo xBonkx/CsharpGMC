@@ -614,7 +614,8 @@ internal static class SqlPlainPositionRead
                     schema32Fixture ? ",CAST(NULL AS nvarchar(255))" : "") +
                 (schema32Fixture ? ProcurementOwnerColumns + ProcurementBaseColumns : "") +
                 (materialSupplier ? ",c.locked,c.locked_by,c.locked_at" : ""))
-            .Replace("{{lockPredicate}}", materialSupplier ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+            .Replace("{{lockPredicate}}", materialSupplier ? "AND ISNULL(p.out_of_kp,0)=0" :
+                schema32Fixture ? "AND c.locked=0" : "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         return ReadCore(conn, tx, targets, template, project, null);
     }
 
@@ -705,7 +706,7 @@ internal static class SqlPlainPositionRead
     // columns follow the optional screen fields in both readers.
     private const string ProcurementBaseColumns = ",b.kind,b.agreement_id,b.company_id";
 
-    private static readonly string OwnedProcurementTemplate = BuildOwnedProcurementTemplate(PlainPositionEligibility);
+    private static readonly string OwnedProcurementTemplate = BuildOwnedProcurementTemplate();
     // Supplier clear is scalar metadata. Reuse the ordinary direct-child/root
     // ownership predicate, preserving the existing absence and legal guards.
     // Supplier (unlike assignment/other fields) is cleared on signed documents;
@@ -777,10 +778,28 @@ internal static class SqlPlainPositionRead
             "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id", StringComparison.Ordinal)
         .Replace("WHERE c.id=requested.contract_id", "WHERE pr.id IS NULL AND c.id=requested.contract_id", StringComparison.Ordinal);
 
-    private static string BuildOwnedProcurementTemplate(string kpPositionEligibility) => WithProcurementRow(CandidateSql
-        .Replace(PlainEligibility, "AND ((1=1 " + PlainOwnerEligibility + " " + kpPositionEligibility +
-            " AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0 " +
-            "AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WHERE ml.document_id=c.id)) OR (" +
+    // Existing procurement fields do not change estimate quantities, stages,
+    // act lines or shipment ledgers. Reuse their exact document/position owner,
+    // rather than the numeric writer's unrelated absence predicates.
+    private const string ProcurementKpEligibility = """
+        c.kind=N'kp' AND c.stage_of IS NULL AND c.base_contract_id IS NULL
+        AND c.locked=0 AND ISNULL(c.stage_rest,0)=0 AND o.archived=0
+        AND p.stage_src IS NULL AND c.form IS NOT NULL AND c.annex_number IS NOT NULL
+        AND (p.parent_id IS NULL OR EXISTS(SELECT 1 FROM dbo.positions parent
+            WHERE parent.id=p.parent_id AND parent.system_id=p.system_id
+              AND parent.parent_id IS NULL AND parent.stage_src IS NULL))
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id
+            AND (child.system_id<>p.system_id OR p.parent_id IS NOT NULL))
+        AND (c.agreement_id IS NULL OR (g.id IS NOT NULL AND g.object_id=c.object_id AND g.archived=0
+            AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL)
+              OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+                  WHERE ml.document_id=c.id AND ml.agreement_id=g.id))))
+        AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
+            WHERE ml.document_id=c.id AND (c.agreement_id IS NULL OR ml.agreement_id<>c.agreement_id))
+        """ + " " + ActiveKpArchive + " " + GenuineLinkedStageCopiesSql;
+
+    private static string BuildOwnedProcurementTemplate() => WithProcurementRow(CandidateSql
+        .Replace(PlainEligibility, "AND ((" + ProcurementKpEligibility + ") OR (" +
             LegalProcurementEligibility + "))")
         .Replace("AND EXISTS(SELECT 1 FROM dbo.meta sv WHERE sv.[key]=N'schema_version' AND sv.[value]=N'28')",
             "AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ")"))
@@ -880,7 +899,8 @@ internal static class SqlPlainPositionRead
                     StringComparison.Ordinal) : "") + (materialPlanMarkup
                     ? ",CASE WHEN (admitted.mask & 128)<>0 AND pr.cost_price IS NULL AND p.purchase_price<>0 THEN p.purchase_price END" : "") +
                 (materialSupplier ? ",c.locked,c.locked_by,c.locked_at" : ""))
-            .Replace("{{lockPredicate}}", materialSupplier ? "AND ISNULL(p.out_of_kp,0)=0" : "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
+            .Replace("{{lockPredicate}}", materialSupplier ? "AND ISNULL(p.out_of_kp,0)=0" :
+                schema32Fixture ? "AND c.locked=0" : "AND c.locked=0 AND ISNULL(p.out_of_kp,0)=0");
         if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);
         return ReadCore(conn, tx, targets.Select(t => (t.ContractId, t.PositionId)).ToArray(),
             template, project, targets.Select(t => (int)t.Fields).ToArray(), token, allowIneligible);

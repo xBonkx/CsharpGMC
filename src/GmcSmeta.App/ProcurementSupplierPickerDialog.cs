@@ -24,6 +24,7 @@ internal sealed class ProcurementSupplierPickerDialog : Window
     private long? _nextAfter;
     private bool _closed;
     internal SqlSupplierChoice? Choice { get; private set; }
+    internal string? RequestedName { get; private set; }
 
     internal ProcurementSupplierPickerDialog(string initial,
         Func<string,long,CancellationToken,Task<SqlSupplierChoice.DirectoryPage>> read, Func<bool> contextCurrent)
@@ -71,8 +72,10 @@ internal sealed class ProcurementSupplierPickerDialog : Window
         var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true };
         var clear = new Button { Content = "Очистить поставщика" };
+        var create = new Button { Content = "Создать и назначить" };
         Configure(_choose, primary: true);
         Configure(clear);
+        Configure(create);
         Configure(cancel);
         _choose.Click += (_, _) =>
         {
@@ -87,8 +90,15 @@ internal sealed class ProcurementSupplierPickerDialog : Window
             Choice = null;
             DialogResult = true;
         };
+        create.Click += (_, _) =>
+        {
+            if (_closed || !_contextCurrent() || string.IsNullOrWhiteSpace(_search.Text)) return;
+            RequestedName = _search.Text;
+            DialogResult = true;
+        };
         cancel.Click += (_, _) => DialogResult = false;
         actions.Children.Add(clear);
+        actions.Children.Add(create);
         actions.Children.Add(cancel);
         actions.Children.Add(_choose);
         form.Children.Add(actions);

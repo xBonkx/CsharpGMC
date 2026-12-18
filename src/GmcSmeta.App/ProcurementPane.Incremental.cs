@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -296,6 +296,7 @@ public partial class ProcurementPane
         var ids = (pending.Command.Adapter switch
         {
             SqlProcurementFieldCommand scalar => scalar.PositionIds,
+            SqlMaterialSupplierCreateCommand { IsProcurementAssignment: true } supplier => supplier.ProcurementPositionIds,
             SqlMixedCellWriteCommand mixed => mixed.OwnedLogicalKeys().Select(key => key.Id),
             SqlServerProcurement.OwnedSheetInvoiceWrite invoice => invoice.PositionIds,
             SqlServerProcurement.OwnedExtraEdit edit => new[] { edit.PositionId },

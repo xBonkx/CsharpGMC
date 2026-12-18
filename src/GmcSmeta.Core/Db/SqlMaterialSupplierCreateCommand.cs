@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 
 // Creation owns one new procurement. Reassignment owns only the supplier
 // fields of explicit existing roots; neither inverse deletes a shared supplier.
-internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
+internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_material_supplier_create";
     public string Kind => FixtureKind;
@@ -17,6 +17,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     private readonly string? requestedName;
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
     private readonly bool delete, summarySingleton;
+    private readonly bool procurementAssignment;
+    private readonly SqlServerSuppliers.Identity? procurementSupplier;
     private readonly string? summaryFirstName;
     private readonly long? summaryCatalogId;
     private readonly SqlProcurementFieldOriginal[] rows;
@@ -177,7 +179,8 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     private SqlMaterialSupplierCreateCommand(string nonce, SqlMaterialSupplierAbsence original, SqlServerSuppliers.Identity? selected,
         string? requestedName, Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous, bool delete,
         SqlProcurementFieldOriginal[]? targets = null, SqlMaterialSupplierAbsence[]? creation = null,
-        bool summarySingleton = false, string? summaryFirstName = null, long? summaryCatalogId = null)
+        bool summarySingleton = false, string? summaryFirstName = null, long? summaryCatalogId = null,
+        bool procurementAssignment = false, SqlServerSuppliers.Identity? procurementSupplier = null)
     {
         FixtureNonce = nonce;
         this.original = original;
@@ -190,6 +193,13 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         this.summaryCatalogId = summaryCatalogId;
         rows = targets ?? [];
         createTargets = creation ?? [];
+        this.procurementAssignment = procurementAssignment;
+        this.procurementSupplier = procurementSupplier;
+        if (procurementAssignment)
+        {
+            Intent = BuildProcurementIntent(operation, session);
+            return;
+        }
         SqlWriteTarget Position(string field) => new(SqlWriteEntity.Position, original.PositionId, field);
         var evidence = new List<SqlWriteExpectation>
         {
@@ -264,9 +274,12 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
 
     internal SqlMaterialSupplierCreateCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
     {
-        SqlWriteReceipt.RequireConfirmed(session, Intent, result);
+        var receipt = SqlWriteReceipt.RequireConfirmed(session, Intent, result);
+        var supplier = procurementAssignment
+            ? DecodeProof(receipt.GeneratedIdentity ?? throw new InvalidDataException("Нет ID поставщика."), new(Intent)).Supplier
+            : (SqlServerSuppliers.Identity?)null;
         return new(FixtureNonce, original, selected, requestedName, operation, session, new(Intent), !delete, rows, createTargets,
-            summarySingleton, summaryFirstName, summaryCatalogId);
+            summarySingleton, summaryFirstName, summaryCatalogId, procurementAssignment, supplier);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -278,6 +291,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireIntent(intent);
+        if (procurementAssignment) return ProcurementScope();
         SqlWriteScopeRequest Scope(SqlWriteEntity entity, long id, SqlWriteScopeRole role,
             SqlWriteLockMode mode = SqlWriteLockMode.Shared) => new(new(entity, id, role), mode);
         var scopes = new List<SqlWriteScopeRequest>
@@ -338,6 +352,7 @@ internal sealed class SqlMaterialSupplierCreateCommand : ISqlWriteAdapter
         RequireIntent(intent);
         if (tx.IsolationLevel != IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("Expected scoped writer transaction.");
+        if (procurementAssignment) return ApplyProcurementAssignment(conn, tx, intent);
         if (reassignment is { } row) return ApplyReassignment(conn, tx, intent, row);
         if (createTargets.Length > 1) return ApplyCreateBatch(conn, tx, intent);
         var prior = previous is { } history ? ReadProtectedProof(conn, tx, history, default) : null;

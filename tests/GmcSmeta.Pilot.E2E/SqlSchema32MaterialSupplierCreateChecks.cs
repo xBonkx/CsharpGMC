@@ -102,6 +102,7 @@ internal static class SqlSchema32MaterialSupplierCreateChecks
         var result = Execute(create);
         Check(SqlWriteReceipt.IsConfirmed(owner, create.Intent, result) && Confirmed(create), "Supplier row was not confirmed.");
         var firstId = CurrentId();
+        SqlSchema32ProcurementSupplierCreateChecks.Run(cs, nonce, contract, position);
         Check(firstId > 0 && !SqlWriteReceipt.IsConfirmed(owner, stale.Intent, Execute(stale)) && CurrentId() == firstId,
             "A stale absent row replaced the real procurement.");
         var undo = create.CreateInverse(owner, result, Guid.NewGuid());
