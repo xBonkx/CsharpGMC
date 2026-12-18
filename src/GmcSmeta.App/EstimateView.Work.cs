@@ -53,6 +53,10 @@ public partial class EstimateView
         var revision = _publishedEstimateRevision;
         var scopedNonce = _scopedReadNonce;
         var scoped = scopedNonce is not null;
+        var financialBasis = _scopedEstimateFinancial;
+        var visit = _scopedEstimateVisit;
+        var stageVisit = _inlineStagesVersion;
+        var window = Window.GetWindow(this);
         var scopedCursor = _scopedCursor;
         var scopedOriginals = _scopedCells;
         var contractId = _contractId;
@@ -129,7 +133,7 @@ public partial class EstimateView
         if (targets.Count > 1)
         {
             var column = EstimateGrid.CurrentColumn.Header?.ToString() ?? field;
-            var confirm = MessageBox.Show(Window.GetWindow(this),
+            var confirm = MessageBox.Show(window,
                 $"Атомарно вставить {targets.Count} чисел в столбец «{column}»?\n" +
                 $"Первая строка: {targets[0].Name}\n" +
                 $"Последняя строка: {targets[^1].Name}\n\n" +
@@ -142,7 +146,8 @@ public partial class EstimateView
         if (scopedNonce != _scopedReadNonce || !OwnerCurrent() ||
             !ReferenceEquals(snapshot, _estimate) || !TargetsCurrent() ||
             !(scoped ? ReferenceEquals(scopedCursor, _scopedCursor) &&
-                ReferenceEquals(scopedOriginals, _scopedCells) && ScopedEstimateReady(snapshot) &&
+                ReferenceEquals(scopedOriginals, _scopedCells) && ReferenceEquals(financialBasis, _scopedEstimateFinancial) &&
+                ScopedEstimateReady(snapshot) &&
                 targets.All(row => CanPasteScopedNumber(row, field)) : CanAppendImport(revision)))
         {
             SetStatus("Смета или диапазон вставки изменились. Повтори вставку.", true);
@@ -155,22 +160,26 @@ public partial class EstimateView
             {
                 var inputs = edits.ToDictionary(edit => edit.PositionId,
                     edit => edit.Value.ToString(CultureInfo.InvariantCulture));
-                var financialBasis = _scopedEstimateFinancial;
-                var financialSession = _scopedSession;
                 var prepared = NeedsFinancialGraph(inputs.Keys, field)
                     ? await Task.Run(() =>
                     {
                         var command = SqlFinancialGraphCommand.CreateCells(financialBasis!.Original, field, inputs,
-                            Guid.NewGuid(), financialSession, nullActPriceIsZero: false);
+                            Guid.NewGuid(), session, nullActPriceIsZero: false);
                         return SqlWriteExecutor.Prepare(command.Intent, command);
                     })
                     : PrepareScopedNumeric(field, inputs);
-                if (!OwnerCurrent() || !TargetsCurrent() || !ReferenceEquals(snapshot, _estimate) ||
-                    !ReferenceEquals(scopedCursor, _scopedCursor) || !ReferenceEquals(financialBasis, _scopedEstimateFinancial) || financialSession != _scopedSession)
+                // The shared handoff changes status before taking its FIFO ticket.
+                // Recheck the approved range there, without requiring an idle writer.
+                bool RangeCurrent() => OwnerCurrent() && TargetsCurrent() && visit == _scopedEstimateVisit &&
+                    stageVisit == _inlineStagesVersion && EstimateTablePanel.IsVisible && ReferenceEquals(window, Window.GetWindow(this)) &&
+                    scopedNonce == _scopedReadNonce && ReferenceEquals(snapshot, _estimate) &&
+                    ReferenceEquals(scopedCursor, _scopedCursor) && ReferenceEquals(scopedOriginals, _scopedCells) &&
+                    ReferenceEquals(financialBasis, _scopedEstimateFinancial);
+                if (!RangeCurrent())
                     throw new SqlWriteDependencyException("Диапазон или данные изменились во время подготовки вставки.");
                 var recovery = string.Join("\n", edits.Select(edit => $"{edit.PositionId}: {inputs[edit.PositionId]}"));
                 await SubmitScopedCellAsync(prepared, edits.Select(edit => edit.PositionId).ToArray(),
-                    "Массовая вставка", field, recovery);
+                    "Массовая вставка", field, recovery, ownerBeforeAdmission: RangeCurrent);
             }
             catch (Exception ex) { SetStatus("Вставка не отправлена: " + ex.Message, true); }
             return;

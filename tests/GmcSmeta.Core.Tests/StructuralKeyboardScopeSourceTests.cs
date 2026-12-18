@@ -120,17 +120,37 @@ public sealed class StructuralKeyboardScopeSourceTests
     public void OwnedPositionFocusRequiresTheExactPublishedNativeRowAndOwner()
     {
         var route=Source("EstimateView.ScopedRootInsert.cs");
-        var focus=route[route.IndexOf("private void PrepareScopedInsertedPositionSelection",StringComparison.Ordinal)
-            ..route.IndexOf("private bool CanStartScopedPositionInsert",StringComparison.Ordinal)];
-        var setting=focus.IndexOf("_focusAfterReload=",StringComparison.Ordinal);
-        Assert.True(setting>0);
-        var guard=focus[..setting];
-        Assert.Contains("pending.Command.Intent.ClientSessionId!=_scopedSession",guard);
-        Assert.Contains("root.FixtureNonce!=_scopedReadNonce",guard);
-        Assert.Contains("loaded.Estimate is not { } displayed || displayed.ContractId!=_contractId",guard);
-        Assert.Contains("root.MatchesCreatedPositionProjection(displayed,createdId)",guard);
-        Assert.Contains("MatchesScopedStructuralChange(loaded,change)",guard);
-        Assert.Contains("_focusAfterReload=(int)createdId",focus);
+        var focus=route.Split("private int? ScopedInsertedPositionFocus(")[1].Split("private bool CanStartScopedPositionInsert")[0];
+        Assert.Contains("pending.Command.Intent.ClientSessionId!=_scopedSession",focus);
+        Assert.Contains("root.FixtureNonce!=_scopedReadNonce",focus);
+        Assert.Contains("displayed.ContractId!=_contractId",focus);
+        Assert.Contains("root.MatchesCreatedPositionProjection(displayed,createdId)",focus);
+        Assert.Contains("MatchesScopedStructuralChange(loaded,change)",focus);
+        Assert.Contains("return (int)createdId",focus);
+        Assert.DoesNotContain("_focusAfterReload",focus);
+    }
+
+    [Fact]
+    public void InsertAutoEditBelongsToTheSubmittingVisitAndOnlyASuccessfullyPublishedProjection()
+    {
+        var route = Source("EstimateView.ScopedRootInsert.cs");
+        var focus = route.Split("private int? ScopedInsertedPositionFocus(")[1].Split("private bool CanStartScopedPositionInsert")[0];
+        Assert.Contains("owner.Operation != pending.Command.Intent.OperationId", focus);
+        Assert.Contains("!pending.HistoryOwnerCurrent || !owner.Current()", focus);
+        var capture = route.Split("private void CaptureScopedInsertFocus(")[1].Split("private int? ScopedInsertedPositionFocus(")[0];
+        Assert.Contains("visit == _scopedEstimateVisit", capture);
+        Assert.Contains("ReferenceEquals(column, grid.CurrentCell.Column)", capture);
+        Assert.Contains("Anchor() == anchor", capture);
+        Assert.Contains("ReferenceEquals(grid.SelectedItem, grid.CurrentItem)", capture);
+        Assert.Contains("ScopedInsertEditorMayFocus", capture);
+        Assert.Contains("if (!component) CaptureScopedInsertFocus(command.Intent.OperationId, visit)", route);
+        Assert.Contains("if (!undo) CaptureScopedInsertFocus(command.Intent.OperationId, visit)", route);
+        var doc = Source("EstimateView.xaml.cs").Split("private bool SetDocument(")[1].Split("private void PublishEstimateMoney(")[0];
+        var filter = doc.IndexOf("if (!ApplyFilter(", StringComparison.Ordinal);
+        var choose = doc.IndexOf("ScopedInsertedPositionFocus(scopedInsert)", StringComparison.Ordinal);
+        var focusId = doc.IndexOf("insertedFocus ?? _focusAfterReload ?? selectedId", StringComparison.Ordinal);
+        Assert.True(filter >= 0 && choose > filter && focusId > choose);
+        Assert.Contains("(insertedFocus is null || ScopedInsertEditorMayFocus)", doc);
     }
 
     [Fact]

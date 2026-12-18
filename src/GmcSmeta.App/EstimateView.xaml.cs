@@ -246,7 +246,7 @@ public partial class EstimateView : UserControl
     }
 
     private bool SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent,
-        long request, long visit, CancellationToken token, List<EditableEstimateRow>? initialRows = null)
+        long request, long visit, CancellationToken token, List<EditableEstimateRow>? initialRows = null, EstimateLoad? scopedInsert = null)
     {
         var focusCursor = _scopedCursor;
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
@@ -298,9 +298,10 @@ public partial class EstimateView : UserControl
             summary.IsCollapsed = !_expandedAreaSummaries.Contains(summary.Id);
         using (StartupTrace.Measure("estimate_ui_projection"))
             if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback)) return false;
-        var focusId = _focusAfterReload ?? selectedId;
-        var focusSystem = _focusSystemAfterReload;
-        var editAfterReload = _editAfterReload;
+        var insertedFocus = ScopedInsertedPositionFocus(scopedInsert);
+        var focusId = insertedFocus ?? _focusAfterReload ?? selectedId;
+        var focusSystem = insertedFocus.HasValue ? null : _focusSystemAfterReload;
+        var editAfterReload = insertedFocus.HasValue || _editAfterReload;
         _editAfterReload = false;
         _focusAfterReload = null;
         _focusSystemAfterReload = null;
@@ -325,7 +326,7 @@ public partial class EstimateView : UserControl
                     // A queued focus request must not steal focus or edit a row
                     // after navigation, another reload, or a new cell/editor on the same row.
                     bool FocusCurrent() => !_detached && EstimateGrid.IsVisible && !HasActiveEstimateEdit() &&
-                        EstimateGrid.CurrentCell.Equals(focusCell) &&
+                        (insertedFocus is null || ScopedInsertEditorMayFocus) && EstimateGrid.CurrentCell.Equals(focusCell) &&
                         (!focusCell.IsValid || EstimateGrid.Columns.Contains(focusCell.Column)) &&
                         ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
                         EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent();
@@ -634,27 +635,30 @@ public partial class EstimateView : UserControl
     {
         if (_scopedReadNonce is null || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived) return null;
         var mainCosts = _doc.Kind == "main" && _contractTabs.ShowCostNavigation;
+        // Only the flat KP strip and the visible main-contract cost strip participate.
+        var kpTab = _isKp && (target == EstimateModeTab || target == MaterialsModeTab ||
+            target == SummaryModeTab || target == TotalsModeTab);
+        var toActs = mainCosts && target == ContractActsTab;
+        if (!kpTab && !toActs && !(mainCosts && (target == ContractMaterialsModeTab ||
+            target == ContractSummaryModeTab || target == ContractTotalsModeTab))) return null;
+
         (DataGrid? grid, RadioButton? source) = _visibleEstimateMode switch
         {
-            "estimate" when _isKp && (target == MaterialsModeTab || target == SummaryModeTab || target == TotalsModeTab) => (EstimateGrid, EstimateModeTab),
-            "summary" when _isKp && target == EstimateModeTab => (SummaryGrid, SummaryModeTab),
-            "materials" when _isKp && target == EstimateModeTab => (MaterialsGrid, MaterialsModeTab),
-            "totals" when _isKp && target == EstimateModeTab => (TotalsGrid, TotalsModeTab),
-            "materials" when mainCosts && target == ContractActsTab => (MaterialsGrid, ContractCostsTab),
-            "summary" when mainCosts && target == ContractActsTab => (SummaryGrid, ContractCostsTab),
-            "totals" when mainCosts && target == ContractActsTab => (TotalsGrid, ContractCostsTab),
-            "materials" when mainCosts && target == ContractTotalsModeTab => (MaterialsGrid, ContractMaterialsModeTab),
-            "totals" when mainCosts && target == ContractMaterialsModeTab => (TotalsGrid, ContractTotalsModeTab),
+            "estimate" when kpTab => (EstimateGrid, EstimateModeTab),
+            "materials" => (MaterialsGrid, kpTab ? MaterialsModeTab : ContractMaterialsModeTab),
+            "summary" => (SummaryGrid, kpTab ? SummaryModeTab : ContractSummaryModeTab),
+            "totals" => (TotalsGrid, kpTab ? TotalsModeTab : ContractTotalsModeTab),
             _ => (null, null)
         };
-        // A cell editor can survive loss of focus. An idle row transaction alone
-        // is not unconfirmed text and must not prevent a later click.
-        return grid is not null && (HasPendingTabWrite(target) ||
-            GridEditInteraction.EditingCellContent(grid) is not null) ? source : null;
+        // A cell editor can survive loss of focus; an idle row alone must not pin the tab.
+        if (grid is null || target == source ||
+            !HasPendingTabWrite(target) && GridEditInteraction.EditingCellContent(grid) is null) return null;
+        return toActs ? ContractCostsTab : source;
     }
 
     private bool HasPendingTabWrite(RadioButton target) =>
-        HasScopedCloseBarrier || _summarySupplierReadPending && (_isKp || target == ContractActsTab);
+        HasScopedCloseBarrier || _summarySupplierReadPending &&
+            (_isKp || _visibleEstimateMode == "summary" || target == ContractActsTab);
 
     private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)
     {
@@ -1375,10 +1379,7 @@ public partial class EstimateView : UserControl
                 if (identityChanged) IsEnabled = false;
                 var firstLoad = _estimate is null;
                 if (loaded.ScopedCursor is not null)
-                {
-                    PrepareScopedInsertedPositionSelection(loaded, scopedContinuation);
                     PrepareScopedCreatedSystemSelection(loaded, scopedContinuation);
-                }
                 // A rebind can synchronously navigate or start a replacement
                 // reload. The same document's projection may already be bound,
                 // but an obsolete completion must not settle receipts or readiness.
@@ -1399,7 +1400,7 @@ public partial class EstimateView : UserControl
                 bool rowsPublished;
                 using (StartupTrace.Measure("estimate_ui_publish"))
                     rowsPublished = SetDocument(loaded.Estimate, metadata, loaded.StageParent,
-                        request, visit, token, firstLoad ? initialRows : null);
+                        request, visit, token, firstLoad ? initialRows : null, scopedContinuation ? loaded : null);
                 StartupTrace.Mark("estimate_publish_end");
                 if (!rowsPublished)
                 {

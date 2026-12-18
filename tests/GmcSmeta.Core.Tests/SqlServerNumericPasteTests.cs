@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -88,6 +89,82 @@ public sealed class SqlServerNumericPasteTests
         Assert.Contains("edits, revision, baseline", ui);
         Assert.Contains("AcceptMoveReceipt(receipt)", ui);
         Assert.Contains("FillWorkFromCatalogWithReceipt", ui);
+    }
+
+    [Fact]
+    public void TwoRootSalePricesHaveOneReceiptAndUndoOnlyTheirOwnValues()
+    {
+        var epoch = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        SqlScopedNumericCell Root(long id, double? price, string? formula)
+        {
+            // The native identity is normally made by SqlDataReader. Everything after it is production code.
+            var type = typeof(SqlNoteWriteBaseline);
+            var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+            void Set(string key, object value) => type.GetField($"<{key}>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(identity, value);
+            Set(nameof(identity.Schema32Fixture), true); Set(nameof(identity.ProtocolEpoch), epoch);
+            Set(nameof(identity.ContractId), 12L); Set(nameof(identity.ObjectId), 13L);
+            Set(nameof(identity.SystemId), 14L); Set(nameof(identity.PositionId), id);
+            Set(nameof(identity.Field), "note"); Set(nameof(identity.Name), SqlWriteValue.From("Фланец"));
+            Set(nameof(identity.Unit), SqlWriteValue.From("шт")); Set(nameof(identity.CatalogId), SqlWriteValue.From(null));
+            Set(nameof(identity.Form), SqlWriteValue.From(null));
+            return new(identity, SqlPositionNumericField.SalePrice, SqlWriteValue.From(price), SqlWriteValue.From(formula));
+        }
+        var originals = new[] { Root(15, 10d, "\"5*2\""), Root(16, null, null) };
+        var write = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Guid.NewGuid().ToString("N"), originals,
+            Guid.NewGuid(), owner, new Dictionary<long, string> { [15] = "12.25", [16] = "8" },
+            Guid.NewGuid(), requireInEstimate: true);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand c) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent, c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))));
+        decimal Total(SqlScopedNumericCell[] rows, decimal firstQty) => Totals.CalculateOne(new TagRules(),
+            new(12, "kp", "", 0, "sum", 0, 0, 0, 0), [new(14, 0)],
+            rows.Select(r => new TotalsPosition(14, r.PositionId == 15 ? firstQty : 3m,
+                r.Value.Value is double price ? Money.FromDouble(price) : 0m, 0, false, false)).ToArray(), 2).Total;
+
+        var confirmed = Confirm(write);
+        var after = write.AdvanceOwnedLogicalCells(owner, confirmed);
+        var observed = after.ToDictionary(c => (c.PositionId, "price"));
+        Assert.True(write.MatchesOwnedReadback(confirmed.Receipt!, observed));
+        observed[(16, "price")] = originals[1];
+        Assert.False(write.MatchesOwnedReadback(confirmed.Receipt!, observed));
+        Assert.Equal(48.50m, Total(after, 2m));
+        Assert.Equal(73m, Total(after, 4m)); // Another employee changed row 15's quantity.
+        Assert.Throws<InvalidOperationException>(() => write.CreateInverse(Guid.NewGuid(), confirmed, Guid.NewGuid()));
+        var undo = write.CreateInverse(owner, confirmed, Guid.NewGuid());
+        Assert.All(undo.Intent.Changes, c => Assert.True(c.Target.Field is "price" or "formula_price"));
+        var restored = undo.AdvanceOwnedLogicalCells(owner, Confirm(undo));
+        Assert.Equal(originals.Select(r => (r.PositionId, r.Value, r.FormulaEvidence)),
+            restored.Select(r => (r.PositionId, r.Value, r.FormulaEvidence)));
+        Assert.Equal(40m, Total(restored, 4m));
+    }
+
+    [Fact]
+    public void ConfirmedPasteRechecksItsOriginalVisitAndExactRangeAfterStatusBeforeFifo()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src/GmcSmeta.App/EstimateView.Work.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.App", name));
+        var ui = Read("EstimateView.Work.cs");
+        var confirm = ui.IndexOf("var confirm = MessageBox.Show", StringComparison.Ordinal);
+        Assert.InRange(ui.IndexOf("var visit = _scopedEstimateVisit;", StringComparison.Ordinal), 0, confirm);
+        var guard = ui.IndexOf("bool RangeCurrent() =>", confirm, StringComparison.Ordinal);
+        var submit = ui.IndexOf("await SubmitScopedCellAsync", confirm, StringComparison.Ordinal);
+        Assert.InRange(guard, confirm, submit);
+        var checks = ui[guard..submit];
+        Assert.Contains("OwnerCurrent() && TargetsCurrent()", checks);
+        Assert.Contains("visit == _scopedEstimateVisit", checks);
+        Assert.Contains("ReferenceEquals(scopedOriginals, _scopedCells)", checks);
+        Assert.Contains("ReferenceEquals(scopedCursor, _scopedCursor)", checks);
+        Assert.Contains("if (!RangeCurrent())", checks);
+        Assert.Contains("ownerBeforeAdmission: RangeCurrent", ui[submit..ui.IndexOf(';', submit)]);
+        var dispatch = Read("EstimateView.ScopedDiscount.cs");
+        var status = dispatch.IndexOf("SetStatus($\"Сохранение… ({pending})", StringComparison.Ordinal);
+        var probe = dispatch.IndexOf("ownerBeforeAdmission?.Invoke()", status, StringComparison.Ordinal);
+        var ticket = dispatch.IndexOf("_scopedOrder.Reserve()", probe, StringComparison.Ordinal);
+        Assert.True(status >= 0 && status < probe && probe < ticket);
     }
 
     [Fact]

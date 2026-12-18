@@ -415,6 +415,7 @@ public partial class EstimateView
         // A stage inverse can change the whole allocation or parent money.
         // Do not start it while any local editor owns unsubmitted input or
         // while a stage readback/command still owns the displayed snapshot.
+        if (IsVisibleSummaryPriceHistory(steps[^1].Command) && !SummaryPriceHistoryPublished) return false;
         var adapter = steps[^1].Command.Adapter;
         if (_materialsSupplierPublication is not null &&
             adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null }) return false;
@@ -521,7 +522,8 @@ public partial class EstimateView
                     window is not null && ReferenceEquals(window, Window.GetWindow(this)) &&
                     _publishedEstimateRevision == _serverRevision && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
             }
-            Func<bool>? numericOwner = null;
+            Func<bool>? numericOwner = IsVisibleSummaryPriceHistory(previous.Command)
+                ? CaptureSummaryPriceHistoryOwner(undo, previous) : null;
             if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&
                 (historyNumber.Field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice ||
                  _estimate is { Locked: false } && !_inlineStagesOn &&

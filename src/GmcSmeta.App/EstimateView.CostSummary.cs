@@ -161,9 +161,10 @@ public partial class EstimateView
     private ScopedCells? _scopedSummaryNumbers;
     private SqlTotalsArticleOriginal? _scopedSummaryArticles;
     private SqlSystemSmrTransferOriginal? _scopedSummaryTransfer;
-    private bool SummarySnapshotReady => !_detached && !_summaryLoading && !_summaryBusy && !_summarySearchDirty &&
-        !_serverConflict && !_refreshing && (Volatile.Read(ref _pendingWrites) == 0 ||
-            _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1) &&
+    private bool SummarySnapshotReady => SummaryDisplayCurrent &&
+        (Volatile.Read(ref _pendingWrites) == 0 || _summaryCellWorkerActive && Volatile.Read(ref _pendingWrites) == 1);
+    private bool SummaryDisplayCurrent => !_detached && !_summaryLoading && !_summaryBusy &&
+        !_summarySearchDirty && !_serverConflict && !_refreshing &&
         !string.IsNullOrWhiteSpace(_summaryRevision) && _summaryRevision == _serverRevision &&
         (_scopedReadNonce is null || (_scopedSummaryCursor is { IsPartial: false } cursor &&
             ReferenceEquals(_scopedSummaryOwner, _scopedCursor) && cursor.IsCompletedContinuationOf(_scopedCursor)));
@@ -269,6 +270,7 @@ public partial class EstimateView
         var token = request.Token;
         try
         {
+            if (nonce is not null) UpdateUndoButtons();
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
             var snapshot = await Task.Run(async () =>
@@ -347,6 +349,7 @@ public partial class EstimateView
             {
                 request.Dispose(); // release ownership before updating UI state
                 _summaryLoading = false;
+                if (nonce is not null) UpdateUndoButtons();
                 SummaryUpdateTransferButton();
             }
         }

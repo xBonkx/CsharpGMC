@@ -182,7 +182,7 @@ public partial class EstimateView
             PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
             basis = observed = cursor;
             _summaryRevision = revision;
-            if (owned?.HistoryLost == true) UpdateUndoButtons();
+            if (owner is not null) UpdateUndoButtons();
             SummaryUpdateTransferButton();
         }
         catch (Exception ex) when (owner is not null)
@@ -210,6 +210,42 @@ public partial class EstimateView
         _scopedSummaryTransfer = owned?.Transfer;
         _summaryFeedBasis = _summaryFeedObserved = cursor;
         _summaryFeedKinds = kinds;
+    }
+
+    private bool IsVisibleSummaryPriceHistory(SqlWritePreparedCommand command) =>
+        _visibleEstimateMode == "summary" && command.Intent.AtomicGroupId is null &&
+        command.Adapter is SqlPurchasePriceKeyCommand
+            { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice } number &&
+        !number.PositionIds.Skip(1).Any();
+
+    // The parent read confirms SQL, but does not publish the visibly retained
+    // Summary rows. Do not query or replay to recover: both readers already exist.
+    // This predicate also runs before FIFO admission, while our write is pending.
+    private bool SummaryPriceHistoryPublished =>
+        SummaryDisplayCurrent && IsLoaded && IsVisible && IsEnabled && SummaryPanel.IsVisible &&
+        _visibleEstimateMode == "summary" && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
+        _summaryDeferredRows is null && _costSummaryData is not null && _scopedSummaryNumbers is not null &&
+        _scopedSummaryCursor is { } cursor && ReferenceEquals(cursor, _summaryFeedBasis) &&
+        _summaryFeedObserved?.IsCompletedContinuationOf(cursor) == true &&
+        _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true;
+
+    private Func<bool> CaptureSummaryPriceHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
+    {
+        var steps = undo ? _scopedUndo : _scopedRedo;
+        var visit = _summaryFeedVisit;
+        var displayed = _scopedSummaryCursor;
+        var observed = _summaryFeedObserved;
+        var owner = _scopedCursor;
+        var data = _costSummaryData;
+        var load = _summaryLoadVersion;
+        // A new selection is not a new undo target. The step, publication and
+        // visit must still be the ones the user saw before status callbacks.
+        return () => SummaryPriceHistoryPublished && visit == _summaryFeedVisit && load == _summaryLoadVersion &&
+            ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(observed, _summaryFeedObserved) &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(data, _costSummaryData) &&
+            steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
+            ReferenceEquals(steps[^1].Result, previous.Result) && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
     }
 
     private void RevokeScopedSummaryRead()
@@ -303,7 +339,7 @@ public partial class EstimateView
                     // settled grid but publish the actual new feed evidence.
                     PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);
                     _summaryRevision = revision;
-                    if (snapshot.HistoryLost) UpdateUndoButtons();
+                    UpdateUndoButtons();
                     SummaryUpdateTransferButton();
                 }
                 else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);

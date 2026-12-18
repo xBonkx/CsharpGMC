@@ -3,6 +3,32 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedSummaryFeedSourceTests
 {
     [Fact]
+    public void SameSummaryCanRecoverOwnPriceHistoryOnlyAfterItsReadPublishes()
+    {
+        var summary = Source("EstimateView.ScopedSummaryFeed.cs");
+        var history = Source("EstimateView.ScopedDiscount.cs");
+        var load = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("IsVisibleSummaryPriceHistory(steps[^1].Command) && !SummaryPriceHistoryPublished", history);
+        Assert.Contains("CaptureSummaryPriceHistoryOwner(undo, previous)", history);
+        Assert.Contains("ownerBeforeAdmission: numericOwner ?? identityOwner", history);
+        Assert.Contains("SummarySnapshotReady => SummaryDisplayCurrent", load);
+        Assert.Contains("SummaryDisplayCurrent && IsLoaded && IsVisible && IsEnabled && SummaryPanel.IsVisible", summary);
+        var owner = summary[summary.IndexOf("private Func<bool> CaptureSummaryPriceHistoryOwner(", StringComparison.Ordinal)..];
+        Assert.Contains("visit == _summaryFeedVisit", owner);
+        Assert.Contains("ReferenceEquals(displayed, _scopedSummaryCursor)", owner);
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved)", owner);
+        Assert.Contains("ReferenceEquals(steps[^1].Command, previous.Command)", owner);
+        Assert.Contains("ReferenceEquals(steps[^1].Result, previous.Result)", owner);
+        Assert.DoesNotContain("SelectedItem", owner);
+        Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)", load);
+        Assert.Contains("_summaryFeedObserved?.IsCompletedContinuationOf(cursor) == true", summary);
+        Assert.Contains("if (owner is not null) UpdateUndoButtons();", summary);
+        var finish = load[load.IndexOf("request.Dispose(); // release ownership before updating UI state", StringComparison.Ordinal)..];
+        Assert.True(finish.IndexOf("_summaryLoading = false;", StringComparison.Ordinal) <
+            finish.IndexOf("if (nonce is not null) UpdateUndoButtons();", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ScopedSummaryChecksEveryStructuralNotificationBoundary()
     {
         var grid = Source("EstimateView.CostSummary.cs").Replace("\r\n", "\n");
@@ -80,7 +106,7 @@ public sealed class ScopedSummaryFeedSourceTests
         var evidence = publication.IndexOf("PublishSummaryEvidence(", StringComparison.Ordinal);
         var admit = publication.IndexOf("_summaryRevision = revision;", StringComparison.Ordinal);
         Assert.True(fence >= 0 && rebuild > fence && evidence > rebuild && admit > evidence);
-        Assert.Contains("if (owned?.HistoryLost == true) UpdateUndoButtons();", publication[admit..]);
+        Assert.Contains("if (owner is not null) UpdateUndoButtons();", publication[admit..]);
         var publishedEvidence = summary[summary.IndexOf("private void PublishSummaryEvidence(", StringComparison.Ordinal)..
             summary.IndexOf("private void RevokeScopedSummaryRead()", StringComparison.Ordinal)];
         var historyFence = publishedEvidence.IndexOf("if (owned?.HistoryLost == true) ClearScopedEstimateHistory();", StringComparison.Ordinal);
@@ -101,7 +127,7 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct)", summary);
         Assert.Contains("expectedEpoch: cursor.ProtocolEpoch", summary);
         Assert.Contains("SummaryUpdateTransferButton();", equalBranch);
-        Assert.Contains("if (snapshot.HistoryLost) UpdateUndoButtons();", equalBranch);
+        Assert.Contains("UpdateUndoButtons();", equalBranch);
         Assert.DoesNotContain("SummaryRebuild", equalBranch);
         Assert.Contains("_scopedSummaryCursor = cursor;", summary);
         Assert.Contains("_scopedSummaryOwner = owner;", summary);

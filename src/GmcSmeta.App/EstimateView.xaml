@@ -180,6 +180,7 @@
                                  Style="{StaticResource ContractCostSubTab}" Checked="ContractCostMode_Checked"/>
                     <RadioButton x:Name="ContractSummaryModeTab"
                                  Tag="summary" Content="Сводная"
+                                 PreviewMouseLeftButtonDown="EditorTab_PreviewInput" PreviewGotKeyboardFocus="EditorTab_PreviewInput"
                                  Style="{StaticResource ContractCostSubTab}" Checked="ContractCostMode_Checked"/>
                     <RadioButton x:Name="ContractTotalsModeTab"
                                  Tag="totals" Content="Итоги"

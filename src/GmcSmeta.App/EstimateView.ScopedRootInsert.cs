@@ -8,19 +8,49 @@ public partial class EstimateView
 {
     private IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? _scopedPositionInsertOriginals;
 
-    private void PrepareScopedInsertedPositionSelection(EstimateLoad loaded,bool continuous)
+    // Presentation only. A committed insert and its own history do not depend
+    // on whether the original selection still wants an automatic name editor.
+    private (Guid Operation, Func<bool> Current)? _scopedInsertFocus;
+
+    private bool ScopedInsertEditorMayFocus => !_detached && EstimateGrid.IsVisible && EstimateTablePanel.IsVisible &&
+        Window.GetWindow(this)?.IsActive == true && ScopedOrderViewReady && !_inlineStagesOn &&
+        !HasActiveEstimateEdit() && !HasNestedCacheActivity && !EstimateSearch.IsKeyboardFocusWithin;
+
+    private void CaptureScopedInsertFocus(Guid operation, long visit)
     {
-        if(!continuous || _serverConflict || loaded.Estimate is not { } displayed || displayed.ContractId!=_contractId ||
+        var grid = EstimateGrid;
+        var column = grid.CurrentCell.Column;
+        var window = Window.GetWindow(this);
+        (bool System, int Section, int Id)? Anchor() => grid.SelectedItem is EditableEstimateRow { IsVirtual: false } row
+            ? (row.IsSystem, row.Source.SystemId, row.Id) : null;
+        var anchor = Anchor();
+        bool SingleOrEmpty() => ReferenceEquals(grid.SelectedItem, grid.CurrentItem) &&
+            (grid.SelectedItem is null ? grid.SelectedItems.Count == 0 : anchor.HasValue && grid.SelectedItems.Count == 1);
+        bool Current() => visit == _scopedEstimateVisit && ReferenceEquals(window, Window.GetWindow(this)) &&
+            ScopedInsertEditorMayFocus && SingleOrEmpty() && Anchor() == anchor &&
+            ReferenceEquals(column, grid.CurrentCell.Column);
+        _scopedInsertFocus = SingleOrEmpty() ? (operation, Current) : null;
+    }
+
+    private int? ScopedInsertedPositionFocus(EstimateLoad? loaded)
+    {
+        if(_serverConflict || loaded?.Estimate is not { } displayed || displayed.ContractId!=_contractId ||
             loaded.CreatedPosition is not long createdId || createdId is <=0 or >int.MaxValue ||
             _scopedConfirmedReadback is not { } pending ||
             pending.Command.Adapter is not SqlRootPositionInsertCommand { RemovesRoot:false } root ||
             pending.Command.Intent.ClientSessionId!=_scopedSession || root.FixtureNonce!=_scopedReadNonce ||
             loaded.ScopedCursor?.ProtocolEpoch!=pending.Command.Intent.ProtocolEpoch ||
             !pending.Receipt.Changes.All(change=>MatchesScopedStructuralChange(loaded,change)) ||
-            !root.MatchesCreatedPositionProjection(displayed,createdId)) return;
-        _focusAfterReload=(int)createdId;
-        _focusSystemAfterReload=null;
-        _editAfterReload=true;
+            !root.MatchesCreatedPositionProjection(displayed,createdId)) return null;
+        // Components keep their existing presentation. An ordinary insert or
+        // redo may focus only the confirmed ID for this request and visit.
+        if (displayed.NativePositionOrders![(int)createdId].ParentId is null)
+        {
+            if (_scopedInsertFocus is not { } owner || owner.Operation != pending.Command.Intent.OperationId) return null;
+            _scopedInsertFocus = null;
+            if (!pending.HistoryOwnerCurrent || !owner.Current()) return null;
+        }
+        return (int)createdId;
     }
 
     private bool CanStartScopedPositionInsert(EditableEstimateRow? row,bool component=false)
@@ -83,6 +113,7 @@ public partial class EstimateView
                 !HasActiveEstimateEdit() && !HasNestedCacheActivity && _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true &&
                 EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.SelectedItem, row) && CommandSelectionCurrent([row]);
             var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,after,parent);
+            if (!component) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
                 component?"Добавление комплектующей":"Добавление позиции", "root_position_creation", row.Name,
                 ownerBeforeAdmission: component ? null : RootOwnerBeforeAdmission);
@@ -131,6 +162,7 @@ public partial class EstimateView
 
         var command=undo?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id):
             root.CreateRedo(owner,previous.Result,Guid.NewGuid());
+        if (!undo) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
             undo?"Отмена вставки":"Повтор вставки","root_position_creation","",undo?-1:1,
             ownerBeforeAdmission: OwnerBeforeAdmission);
