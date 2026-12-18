@@ -26,7 +26,7 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     }
 }
 
-internal sealed class SqlFinancialGraphCommand : ISqlWriteAdapter
+internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind=SqlPurchasePriceKeyCommand.FixtureKind;
     internal string FixtureNonce=>original.FixtureNonce;
@@ -395,7 +395,7 @@ internal sealed class SqlFinancialGraphCommand : ISqlWriteAdapter
         },externalGuard:Guard,extraDependencies:key.Intent.Expectations.Where(e=>
             e.Target.Entity==SqlWriteEntity.Procurement || e.Target.Field.StartsWith("material_markup_",StringComparison.Ordinal) ||
             e.Target.Entity==SqlWriteEntity.Position && e.Target.Field is "price" or "purchase_price" or "formula_price" or "formula_purchase_price" &&
-            !keyTargets.Contains(e.Target)),witnesses:direct);
+            !keyTargets.Contains(e.Target)),witnesses:direct) { materialMarkup = key };
     }
 
     private void Require(SqlWriteIntent intent)

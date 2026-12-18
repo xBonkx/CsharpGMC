@@ -179,6 +179,18 @@ public sealed class SqlServerNumericPasteTests
             Assert.True(undo.RequiresOwnedClipboardPriceJournalProof);
             Assert.True(redo.RequiresOwnedClipboardPriceJournalProof);
             Assert.Equal(write.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+
+            var afterUndo = restored.ToDictionary(c => (c.PositionId, "price"));
+            Assert.True(undo.MatchesOwnedReadback(Confirm(undo).Receipt!, afterUndo)); // Redo gate.
+            Assert.False(write.MatchesOwnedReadback(confirmed.Receipt!, afterUndo));
+            var afterRedo = redo.AdvanceOwnedLogicalCells(owner, Confirm(redo)).ToDictionary(c => (c.PositionId, "price"));
+            Assert.True(redo.MatchesOwnedReadback(Confirm(redo).Receipt!, afterRedo)); // Subsequent Undo.
+            afterRedo[(16, "price")] = Root(16, 8d, "\"4*2\"");
+            Assert.False(redo.MatchesOwnedReadback(Confirm(redo).Receipt!, afterRedo)); // Same displayed price, different formula.
+            afterRedo.Remove((16, "price"));
+            afterRedo[(17, "price")] = Root(17, 8d, null);
+            Assert.False(redo.MatchesOwnedReadback(Confirm(redo).Receipt!, afterRedo));
+            Assert.False(SqlWriteReceipt.IsConfirmed(owner, undo.Intent, new(SqlWriteExecutionState.Unconfirmed)));
         }
     }
 
@@ -216,6 +228,44 @@ public sealed class SqlServerNumericPasteTests
         Assert.Contains("!financial && field == \"price\" && edits.Length >= 2", ui);
         Assert.Contains("clipboardPrice ? PrepareScopedClipboardPrices(edits) : PrepareScopedNumeric(field, inputs)", ui);
         Assert.Contains("ownerBeforeAdmission: RangeCurrent", ui);
+    }
+
+    [Fact]
+    public void ClipboardHistoryRequiresTheSameDisplayedReceiptBeforeExistingFifo()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App"))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        var cells = Read("EstimateView.ScopedCells.cs");
+        var publication = cells.IndexOf("private bool ClipboardPriceHistoryPublished(", StringComparison.Ordinal);
+        var capture = cells.IndexOf("private Func<bool> CaptureClipboardPriceHistoryOwner(", StringComparison.Ordinal);
+        var end = cells.IndexOf("private SqlWritePreparedCommand PrepareScopedNumeric(", StringComparison.Ordinal);
+        Assert.True(publication >= 0 && publication < capture && capture < end);
+        Assert.Contains("number.MatchesOwnedReadback(step.Result.Receipt!, cells.Numbers)", cells[publication..capture]);
+        Assert.Contains("SqlWriteReceipt.IsConfirmed(", cells[publication..capture]);
+        Assert.Contains("_scopedUnresolved is null", cells[publication..capture]);
+        Assert.Contains("!_saveAwaitingReadback", cells[publication..capture]);
+        Assert.Contains("EstimateTablePanel.IsVisible", cells[publication..capture]);
+        Assert.DoesNotContain("ScopedEstimateReady(", cells[publication..end]);
+        var owner = cells[capture..end];
+        foreach (var guard in new[] { "undo ? _scopedUndo : _scopedRedo", "visit == _scopedEstimateVisit",
+            "stageVisit == _inlineStagesVersion", "ReferenceEquals(snapshot, _estimate)", "ReferenceEquals(cells, _scopedCells)",
+            "ReferenceEquals(steps[^1].Command, step.Command)", "ReferenceEquals(steps[^1].Result, step.Result)",
+            "ClipboardPriceHistoryPublished(step)" })
+            Assert.Contains(guard, owner);
+        Assert.DoesNotContain("SelectedItem", owner);
+        Assert.DoesNotContain("CurrentCell", owner);
+
+        var dispatch = Read("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("!ClipboardPriceHistoryPublished(steps[^1])) return false;", dispatch);
+        var branch = dispatch.IndexOf("numericOwner = CaptureClipboardPriceHistoryOwner(undo, previous);", StringComparison.Ordinal);
+        var submit = dispatch.IndexOf("ownerBeforeAdmission: numericOwner ?? identityOwner", StringComparison.Ordinal);
+        Assert.True(branch >= 0 && branch < submit);
+        Assert.Contains("else if (_visibleEstimateMode", dispatch[branch..submit]);
+        var probe = dispatch.IndexOf("ownerBeforeAdmission?.Invoke()", submit, StringComparison.Ordinal);
+        var fifo = dispatch.IndexOf("_scopedOrder.Reserve()", probe, StringComparison.Ordinal);
+        Assert.True(submit < probe && probe < fifo);
     }
 
     [Fact]

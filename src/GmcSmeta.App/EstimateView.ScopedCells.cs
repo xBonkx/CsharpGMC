@@ -691,6 +691,50 @@ public partial class EstimateView
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 
+    // Also used after SubmitScopedEstimateAsync marks its own write pending.
+    // Readiness for new writes would reject that handoff, even with no stale data.
+    private bool ClipboardPriceHistoryPublished(
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
+        step.Command.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true } number &&
+        _scopedReadNonce is not null && number.FixtureNonce == _scopedReadNonce &&
+        _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+        _estimate is { Locked: false, MoneyFromStages: false } &&
+        !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+        !_reloadAfterAttach && _reloadCancellation is null && !_refreshing &&
+        !_saveAwaitingReadback && _scopedConfirmedReadback is null && _scopedUnresolved is null &&
+        !_serverConflict && _saveError is null && _publishedEstimateRevision == _serverRevision &&
+        !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+        _scopedCursor is { IsPartial: false } cursor && step.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
+        _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true && _scopedFeedKinds?.Contains(number.Kind) == true &&
+        SqlWriteReceipt.IsConfirmed(_scopedSession, step.Command.Intent, step.Result) &&
+        _scopedCells is { } cells && number.MatchesOwnedReadback(step.Result.Receipt!, cells.Numbers);
+
+    private Func<bool> CaptureClipboardPriceHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
+    {
+        var steps = undo ? _scopedUndo : _scopedRedo;
+        var snapshot = _estimate;
+        var metadata = _doc;
+        var cells = _scopedCells;
+        var cursor = _scopedCursor;
+        var nonce = _scopedReadNonce;
+        var connection = _sqlConnectionString;
+        var visit = _scopedEstimateVisit;
+        var stageVisit = _inlineStagesVersion;
+        var window = System.Windows.Window.GetWindow(this);
+        // History owns the receipt's rows. Moving focus or selection alone
+        // does not change the targets.
+        return () => visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion &&
+            window is not null && ReferenceEquals(window, System.Windows.Window.GetWindow(this)) &&
+            ReferenceEquals(snapshot, _estimate) && ReferenceEquals(metadata, _doc) &&
+            ReferenceEquals(cells, _scopedCells) && ReferenceEquals(cursor, _scopedCursor) &&
+            steps.Count != 0 && ReferenceEquals(steps[^1].Command, step.Command) &&
+            ReferenceEquals(steps[^1].Result, step.Result) &&
+            nonce is not null && cursor is not null && ScopedQueueIntentCurrent(step.Command, connection, nonce, cursor.ProtocolEpoch) &&
+            ClipboardPriceHistoryPublished(step);
+    }
+
     private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
         string? groupKey = null, bool formulaCreationFromEstimateEditor = false)
     {

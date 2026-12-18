@@ -48,14 +48,7 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         return ids.ToArray();
     }
 
-    internal static IReadOnlyList<SqlMaterialMarkupOriginal> ReadCurrent(SqlConnection connection,
-        SqlTransaction transaction, long contractId, IReadOnlyList<long> ids)
-    {
-        if (contractId <= 0 || ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count)
-            throw new ArgumentException("Exact bounded material selection required.");
-        var xml = new XElement("targets", ids.Select((id, ordinal) =>
-            new XElement("t", new XAttribute("id", id), new XAttribute("n", ordinal)))).ToString(SaveOptions.DisableFormatting);
-        using var command = new SqlCommand("""
+    private const string MaterialOperandsCommand = """
             SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.price,
                    c.name,sy.name,c.form,p.purchase_price,p.formulas,pr.id,pr.cost_price,p.id
             FROM @targets.nodes('/targets/t') x(t)
@@ -70,7 +63,23 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
               AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0 AND o.archived=0
               AND NOT EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
             ORDER BY x.t.value('@n','int')
-            """, connection, transaction);
+            """;
+
+    internal static string MaterialOperandSql(bool snapshotRead) => snapshotRead
+        ? MaterialOperandsCommand.Replace("LEFT JOIN dbo.procurement pr WITH (HOLDLOCK)",
+            "LEFT JOIN dbo.procurement pr", StringComparison.Ordinal)
+        : MaterialOperandsCommand;
+
+    internal static IReadOnlyList<SqlMaterialMarkupOriginal> ReadCurrent(SqlConnection connection,
+        SqlTransaction transaction, long contractId, IReadOnlyList<long> ids, bool snapshotRead = false)
+    {
+        if (snapshotRead && (!ReferenceEquals(transaction.Connection, connection) || transaction.IsolationLevel != IsolationLevel.Snapshot))
+            throw new InvalidOperationException("Снимок исходных закупок требует активный SNAPSHOT.");
+        if (contractId <= 0 || ids.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Count)
+            throw new ArgumentException("Exact bounded material selection required.");
+        var xml = new XElement("targets", ids.Select((id, ordinal) =>
+            new XElement("t", new XAttribute("id", id), new XAttribute("n", ordinal)))).ToString(SaveOptions.DisableFormatting);
+        using var command = new SqlCommand(MaterialOperandSql(snapshotRead), connection, transaction);
         command.Parameters.Add("@targets", SqlDbType.Xml).Value = xml;
         command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         var result = new List<SqlMaterialMarkupOriginal>(ids.Count);

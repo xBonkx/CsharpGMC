@@ -305,7 +305,8 @@ public partial class EstimateView
                 PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
-                Financial: ReadScopedFinancialBasis(conn, tx, nonce, _contractId, cursor, enabled, ct), IdentityCells: identityCells);
+                Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
+                IdentityCells: identityCells);
         }, token);
     }
 
@@ -420,6 +421,8 @@ public partial class EstimateView
         if (IsVisibleMaterialsSaleHistory(steps[^1].Command) && !MaterialsSaleHistoryPublished(steps[^1])) return false;
         if (IsVisibleTotalsTransportHistory(steps[^1].Command) && !TotalsTransportHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
+        if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true } &&
+            !ClipboardPriceHistoryPublished(steps[^1])) return false;
         if (_materialsSupplierPublication is not null &&
             adapter is SqlProcurementFieldCommand { MaterialSupplierTransition: not null }) return false;
         if (_scopedFeedKinds?.Contains(adapter.Kind) != true) return false;
@@ -533,7 +536,9 @@ public partial class EstimateView
                 numericOwner = CaptureMaterialsSaleHistoryOwner(undo, previous);
             if (IsVisibleTotalsTransportHistory(previous.Command))
                 numericOwner = CaptureTotalsTransportHistoryOwner(undo, previous);
-            if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&
+            if (previous.Command.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true })
+                numericOwner = CaptureClipboardPriceHistoryOwner(undo, previous);
+            else if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&
                 (historyNumber.Field is SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice ||
                  _estimate is { Locked: false } && !_inlineStagesOn &&
                  historyNumber.Field == SqlPositionNumericField.PurchasePrice && historyNumber.ComponentPositionIds.Length == 1) &&
@@ -564,6 +569,8 @@ public partial class EstimateView
             {
                 SqlSchema32NoteCommand note => PrepareInverse(note.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlPurchasePriceKeyCommand number => PrepareInverse(number.CreateInverse(_scopedSession, previous.Result, operation)),
+                SqlFinancialGraphCommand { IsMaterialMarkupHistory: true } markup =>
+                    await PrepareScopedMaterialMarkupHistoryAsync(undo, previous, markup, operation, owner => numericOwner = owner),
                 SqlFinancialGraphCommand financial => PrepareInverse(financial.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlEstimateIdentityCommand identity => PrepareInverse(identity.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse(_scopedSession, previous.Result, operation)),
