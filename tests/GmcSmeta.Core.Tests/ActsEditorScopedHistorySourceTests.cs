@@ -46,6 +46,20 @@ public sealed class ActsEditorScopedHistorySourceTests
         Assert.True(source.LastIndexOf("if(!unknown)", retirement, StringComparison.Ordinal) > pendingGate);
     }
 
+    [Fact]
+    public void HeldHistoryShortcutIsConsumedBeforeDispatchWithoutStealingTextUndo()
+    {
+        var source = ReadSource();
+        var start = source.IndexOf("private void ScopedActHistoryKeyDown(", StringComparison.Ordinal);
+        var end = source.IndexOf("internal Task ApplyScopedHistoryAsync(", start, StringComparison.Ordinal);
+        var handler = source[start..end];
+        var text = handler.IndexOf("e.OriginalSource is TextBox) return;", StringComparison.Ordinal);
+        var consume = handler.IndexOf("e.Handled=true;", StringComparison.Ordinal);
+        var repeat = handler.IndexOf("if(e.IsRepeat) return;", StringComparison.Ordinal);
+        var submit = handler.IndexOf("ApplyScopedHistoryAsync(e.Key==Key.Y)", StringComparison.Ordinal);
+        Assert.True(text >= 0 && text < consume && consume < repeat && repeat < submit);
+    }
+
     private static string ReadSource()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -606,6 +606,7 @@ public partial class ActsEditorView
         if(_scopedReadNonce is null || Keyboard.Modifiers!=ModifierKeys.Control ||
             e.Key is not (Key.Z or Key.Y) || e.OriginalSource is TextBox) return;
         e.Handled=true;
+        if(e.IsRepeat) return;
         try { _=ApplyScopedHistoryAsync(e.Key==Key.Y); }
         catch(Exception ex) { SetStatus("История S-01: "+ex.Message,true); }
     }
