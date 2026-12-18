@@ -16,7 +16,7 @@ public sealed class VisibleTotalsTransportSubmitTests
         var submit = App("EstimateView.ScopedDiscount.cs");
         Assert.Contains("_totalsTransportInput = CaptureTotalsTransportInput(grid, row, e.Column)", edit);
         Assert.Contains("e.EditingElement.Tag = _totalsTransportInput", edit);
-        Assert.Contains("transport is not null || IsPlainTotalsClientAmount(row, column)", edit);
+        Assert.Contains("transport is not null || IsPlainTotalsAmount(row, column)", edit);
         Assert.Contains("ReferenceEquals(transport.Column, e.Column)", edit);
         Assert.Contains("ReferenceEquals(transport.Row, row)", edit);
         Assert.Contains("transport.Current()", edit);

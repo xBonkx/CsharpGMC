@@ -16,32 +16,43 @@ public partial class EstimateView
         SqlTotalsArticle Article, Func<bool> Current);
     private TotalsTransportInput? _totalsTransportInput;
 
-    private SqlTotalsArticle? PlainTotalsClientArticle(string key, string column) => column == "sell"
-        ? key switch
-        {
-            "trans" => SqlTotalsArticle.TransportAmount,
-            "pnr" => SqlTotalsArticle.PnrAmount,
-            "smr" when _scopedTotalsGridOriginal?.SmrMode.Value is "sum" => SqlTotalsArticle.SmrAmount,
-            _ => null
-        }
-        : null;
-
-    private static string? PlainTotalsClientKey(string field) => field switch
+    private SqlTotalsArticle? PlainTotalsArticle(string key, string column) => (key, column) switch
     {
-        "transport_amount" => "trans",
-        "pnr_amount" => "pnr",
-        "smr_amount" => "smr",
+        ("trans", "sell") => SqlTotalsArticle.TransportAmount,
+        ("pnr", "sell") => SqlTotalsArticle.PnrAmount,
+        ("smr", "sell") when _scopedTotalsGridOriginal?.SmrMode.Value is "sum" => SqlTotalsArticle.SmrAmount,
+        ("pnr", "cost") => SqlTotalsArticle.PnrCost,
+        ("trans", "cost") => SqlTotalsArticle.TransportCost,
+        ("consumables", "cost") => SqlTotalsArticle.ConsumablesCost,
+        ("other", "cost") => SqlTotalsArticle.OtherCost,
+        ("reserve", "cost") => SqlTotalsArticle.ReserveCost,
         _ => null
     };
 
-    private bool IsPlainTotalsClientAmount(TotalsRow row, string column) =>
-        PlainTotalsClientArticle(row.Key, column) is not null && _scopedReadNonce is not null &&
-        _doc is { Kind: "kp", IsStage: false } && _scopedTotalsGridOriginal is { LegalOwner: null, StageGroup: false };
+    private static (string Key, string Column)? PlainTotalsCell(string field) => field switch
+    {
+        "transport_amount" => ("trans", "sell"),
+        "pnr_amount" => ("pnr", "sell"),
+        "smr_amount" => ("smr", "sell"),
+        "pnr_cost" => ("pnr", "cost"),
+        "transport_cost" => ("trans", "cost"),
+        "consumables_cost" => ("consumables", "cost"),
+        "other_cost" => ("other", "cost"),
+        "reserve_cost" => ("reserve", "cost"),
+        _ => null
+    };
+
+    private bool IsPlainTotalsAmount(TotalsRow row, string column) =>
+        PlainTotalsArticle(row, column) is not null;
+
+    private SqlTotalsArticle? PlainTotalsArticle(TotalsRow row, string column) =>
+        _scopedReadNonce is not null && _doc is { Kind: "kp", IsStage: false } &&
+        _scopedTotalsGridOriginal is { LegalOwner: null, StageGroup: false } ? PlainTotalsArticle(row.Key, column) : null;
 
     private TotalsTransportInput? CaptureTotalsTransportInput(DataGrid grid, TotalsRow row, DataGridColumn column)
     {
-        if (!IsPlainTotalsClientAmount(row, column.SortMemberPath) || _scopedTotalsGridOriginal is not { } original ||
-            PlainTotalsClientArticle(row.Key, column.SortMemberPath) is not { } article) return null;
+        if (PlainTotalsArticle(row, column.SortMemberPath) is not { } article ||
+            _scopedTotalsGridOriginal is not { } original) return null;
         var document = _estimate;
         var cursor = _scopedCursor;
         var nonce = _scopedReadNonce;
@@ -110,8 +121,8 @@ public partial class EstimateView
     private bool IsVisibleTotalsTransportHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "totals" && _doc is { Kind: "kp", IsStage: false } &&
         command.Adapter is SqlTotalsArticleCommand && command.Intent.AtomicGroupId is null &&
-        command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract, Field: "transport_amount" or "pnr_amount" or "smr_amount" } change }] &&
-        PlainTotalsClientKey(change.Field) is { } key && PlainTotalsClientArticle(key, "sell") is not null;
+        command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract } change }] &&
+        PlainTotalsCell(change.Field) is { } cell && PlainTotalsArticle(cell.Key, cell.Column) is not null;
 
     // The parent ACK did not publish the Totals grid. Use the native article from the
     // completed bind, not a formatted row, the selection, or the parent's readback.
@@ -120,15 +131,18 @@ public partial class EstimateView
         TotalsPanel.IsVisible && !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending &&
         !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
         !string.IsNullOrEmpty(_totalsRevision) && _totalsRevision == _serverRevision &&
-        _costTotalsData is not null && _scopedTotalsGridOriginal is { } original && original.ContractId == _contractId && original.Locked.Value is false &&
+        _costTotalsData is not null && _scopedTotalsGridOriginal is { } original && original.ContractId == _contractId &&
         ReferenceEquals(_totalsFeedOwner, _scopedCursor) && _totalsPublishedCursor is { } published &&
         published.IsCompletedContinuationOf(_scopedCursor) && _totalsFeedObserved?.IsCompletedContinuationOf(published) == true &&
         _totalsFeedKinds?.Contains(step.Command.Adapter.Kind) == true &&
         step.Command.Adapter is SqlTotalsArticleCommand article && article.MatchesReadbackOwner(original) &&
         step.Result.Receipt?.Changes is [var change] && change.Target.Id == original.ContractId &&
         SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var changedArticle) &&
-        changedArticle is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount or SqlTotalsArticle.SmrAmount &&
+        changedArticle is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount or SqlTotalsArticle.SmrAmount or
+            SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
+            SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost &&
         (changedArticle != SqlTotalsArticle.SmrAmount || original.SmrMode.Value is "sum") &&
+        (original.Locked.Value is false || !SqlTotalsArticlePolicy.IsClient(changedArticle)) &&
         change.After.Equals(original.Value(changedArticle));
 
     private Func<bool> CaptureTotalsTransportHistoryOwner(bool undo,
