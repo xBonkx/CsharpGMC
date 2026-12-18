@@ -119,7 +119,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     [Fact]
     public void SharedExtraQuantityAndFormulaRoutePreservesOtherActsAndUsesOwnInverse()
     {
-        var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs").Replace("\r\n", "\n");
         var start = scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync(", StringComparison.Ordinal);
         var end = scoped.IndexOf("private SqlWritePreparedCommand PrepareScopedQuantities(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);

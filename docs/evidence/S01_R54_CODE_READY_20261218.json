@@ -1,0 +1,166 @@
+{
+  "task": "S-01 queue P0 4 / R54 / remaining R54.03 and R54.06",
+  "status": "CODE READY; acceptance open",
+  "acceptance_number": 661,
+  "previous_number": 36,
+  "base_main": "4d3466974985624bf1089ad82d23f5e26d25736f",
+  "branch": "codex/s01-r54-code-ready-1812",
+  "product_code_changed": false,
+  "tests_changed": [
+    "ActMutationArchiveScopeSourceTests.cs",
+    "KsExtraAsyncAndStagePermissionSourceTests.cs",
+    "SqlStageDeleteTerminalTests.cs",
+    "SqlWriteReceiptTests.cs",
+    "SqlActQuantityPeerEvidenceTests.cs"
+  ],
+  "version": "v1.35.31",
+  "final_tests": {
+    "total": 298,
+    "passed": 298,
+    "failed": 0,
+    "skipped": 0,
+    "excluded": []
+  },
+  "runs": [
+    {
+      "file": "artifacts/s01-r54-20261218/S01_R54_targeted_20261218.trx",
+      "total": 191,
+      "passed": 187,
+      "failed": 4,
+      "other": 0,
+      "sha256": "c632c1bdbda558c2b7a0d42d41dd52fbcc16c6fa711a5c501d769e94ad3ace53",
+      "failures": [
+        "GmcSmeta.Core.Tests.KsExtraAsyncAndStagePermissionSourceTests.SharedExtraQuantityAndFormulaRoutePreservesOtherActsAndUsesOwnInverse",
+        "GmcSmeta.Core.Tests.ActMutationArchiveScopeSourceTests.WritersRejectArchivedAndComputedRestBeforeMutation(file: \"SqlServerActs.cs\", method: \"private static long CreateCore\", where: \"WHERE c.id=@id\")",
+        "GmcSmeta.Core.Tests.SqlWriteReceiptTests.NativeWitnessBufferedCallsitesUseDefaultReader(file: \"SqlPurchasePriceWriteSql.cs\", command: \"cmd\", optIn: \"true\", count: 1)",
+        "GmcSmeta.Core.Tests.SqlStageDeleteTerminalTests.StageRestoreRecordsAfterTrashAndAuditButBeforeRestAndRemappedProof"
+      ]
+    },
+    {
+      "file": "artifacts/s01-r54-20261218/S01_R54_targeted_green_20261218.trx",
+      "total": 191,
+      "passed": 190,
+      "failed": 1,
+      "other": 0,
+      "sha256": "8cbf0f634cfe548e472caff064008ac40d6824ccf3d0f01a9f55a25e3ad71767",
+      "failures": [
+        "GmcSmeta.Core.Tests.SqlWriteReceiptTests.NativeWitnessBufferedCallsitesUseDefaultReader(file: \"SqlPurchasePriceWriteSql.cs\", command: \"cmd\", optIn: \"true\", count: 2)"
+      ]
+    },
+    {
+      "file": "artifacts/s01-r54-20261218/S01_R54_targeted_final_20261218.trx",
+      "total": 191,
+      "passed": 191,
+      "failed": 0,
+      "other": 0,
+      "sha256": "ae1dcc39bf8758f8c726082805bb8719989dfbd09b277b13bf0785d3abe5763a",
+      "failures": []
+    },
+    {
+      "file": "artifacts/s01-r54-20261218/S01_R54_lifecycle_20261218.trx",
+      "total": 107,
+      "passed": 106,
+      "failed": 1,
+      "other": 0,
+      "sha256": "2c1db172398678b3919d9f3ade603fff1db6af39fd753dccd2980dd8370daef3",
+      "failures": [
+        "GmcSmeta.Core.Tests.SqlActQuantityPeerEvidenceTests.NativeFormulaResultSetsUseOnlyTheDefaultBufferedReaderPath"
+      ]
+    },
+    {
+      "file": "artifacts/s01-r54-20261218/S01_R54_lifecycle_final_20261218.trx",
+      "total": 107,
+      "passed": 107,
+      "failed": 0,
+      "other": 0,
+      "sha256": "f44969b3e3363f58f4091ec22f8e2edec1cc8e38c2a168b6d974fc61b251429f",
+      "failures": []
+    }
+  ],
+  "build": "Core and Core.Tests Release compiled successfully during targeted test runs; existing warnings; App/Pilot not built because application source unchanged",
+  "source_sha256": {
+    "src/GmcSmeta.Core/Db/SqlWriteScopePlan.cs": "7fe7ab672cfaad9300da8ca69992a5608a72a611582cb43c4aa1e1e337c02af5",
+    "src/GmcSmeta.Core/Db/SqlWriteScopeLocks.cs": "b374dc972c2f87a37747962ea0511464d96fc5739aa7a4091a66f482b2b616fb",
+    "src/GmcSmeta.Core/Db/SqlWriteExecutor.cs": "18e9c2fae711862c736bb62a730203cb91a9999de52d0076603569c735ff34f2",
+    "src/GmcSmeta.Core/Db/SqlWriteIntent.cs": "7fca42e6e79591de3e6bd71c9021d580a3b9b59d484000b7ce8f5fd1234dfdeb",
+    "src/GmcSmeta.Core/Db/SqlWriteReceiptStore.cs": "f576069442d92a4f8ccb058a22765c2e863838a956f0937e0dfaf539b5dc4822",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolAdmission.cs": "c63905afa4ea336bc5e9fe9df36197e32ff18030e244424c9b410ff322e3e775",
+    "src/GmcSmeta.Core/Db/SqlRuntimeAdmission.cs": "536073f383c7b7180ede95d342ec95bf9b9eb9c8f64cefbe45781c0822f91aa2",
+    "src/GmcSmeta.Core/Db/SqlRuntimeSecurity.cs": "93de3aafa14915dca17555cdfce273b581f75e687a3d3abffcf1b0bed033b0d6",
+    "src/GmcSmeta.Core/Db/SqlWriteClientAdmission.cs": "a0fb3352685d4797cc68e9005cfdc311a8ae313446e8dd4f242389bd268ac276",
+    "src/GmcSmeta.Core/Db/SqlStageRenameCommand.cs": "03bb3ed7c9e11e7778b68ccf52ab25134003b2b5db52fc9c2cce02de4da99c5d",
+    "src/GmcSmeta.Core/Db/SqlStageCreationCommand.cs": "a63965f65397e4d0d64776b9d283662312f29146e77677b18c249e1ba0917e71",
+    "src/GmcSmeta.Core/Db/SqlStageAllocationCommand.cs": "12ccdd17e5d568cf9fd08fa1028dce9387ba9d0567e1e7968512743ec68b2762",
+    "src/GmcSmeta.Core/Db/SqlStageTargetCommand.cs": "d9506117333c4a921b9e4f2fef244203c1443b54d725970bad15e72d5238f382",
+    "src/GmcSmeta.Core/Db/SqlStageTargetCommand.ParentArticle.cs": "82eec54f9de1211fefa699469dabfee3e143a6b72e16f26cba41ddbb1ae84103",
+    "src/GmcSmeta.Core/Db/SqlStageDeleteCommand.cs": "9519c3636e7ec0a809817e3722bb090e402e299fafb2bd9f70dc89966546b9d0",
+    "src/GmcSmeta.Core/Db/SqlStageRestoreCommand.cs": "93a559d55b7667f818b950176e010de3cb85a12e3786ef6d19c652fd52735dd5",
+    "src/GmcSmeta.Core/Db/SqlServerStages.MoneyRefresh.cs": "0a496b2711b389dbc477fb2e0ac9313553156fcc83babb9bf983a23ca845a124",
+    "src/GmcSmeta.Core/Db/SqlServerStages.Safety.cs": "086adf7f16392e4510c8ce1efe1c49e37dd064368baac485c7ee2363697b3a98",
+    "src/GmcSmeta.Core/Db/SqlActChargeCommand.cs": "bcec3eeeea4f050393ca5a58b9430b20dfa82847218aad8d79651d6bbc2ed68a",
+    "src/GmcSmeta.Core/Db/SqlActQuantityCommand.cs": "4f2a11a8bd5a6eaae9a0f3595c42532e07d5552c7261cea85caaccd5974f2b80",
+    "src/GmcSmeta.Core/Db/SqlActSignatureCommand.cs": "fc2a9a38588975aa92ac37487909e1a8cccb9239a2478d627e3c101cd2520c8c",
+    "src/GmcSmeta.Core/Db/SqlActLifecycleCommand.cs": "89718a0eaba7ad3ba87386c0cbff8f177fad989c21236f39262b0f3b8546f54d",
+    "src/GmcSmeta.Core/Db/SqlObjectArchiveCommand.cs": "057aac34dd819939b4e9c85cd316b50f29ca5c1d1c1d951d03e35680d1313a6e",
+    "src/GmcSmeta.Core/Db/SqlKpArchiveCommand.cs": "3a5864701c59f35cb4d18ea18dc5aee10270a4234b1b006dd829d4792b79eb4b",
+    "src/GmcSmeta.Core/Db/SqlServerWorkspace.ContractLockCommand.cs": "0e405e8f884b37435d71ad270a073d5169a7f0e133393bc7f07aa7c72a8ed241",
+    "src/GmcSmeta.Core/Db/SqlTagUpdateCommand.cs": "201a3f1693ef0588671c83af1ed256c706d822a0107f7862b09025323080785a",
+    "src/GmcSmeta.Core/Db/SqlServerActs.cs": "2c6b80680c4dc4707e306e025c4bba488d65af439b78a302e7bbee867ca58091",
+    "src/GmcSmeta.Core/Db/SqlServerTrashRestore.cs": "c72c1769d7f8bb13668cac840afefd237be44a6278c683d6a211e6ffecad986b",
+    "src/GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs": "e6be1e10a64acdc0054fc3b329ff36ca4d5dd4ce22086e1d089abb63ad4c157f",
+    "src/GmcSmeta.Core/Db/SqlReadCancellation.cs": "30dd9e49f3af7cc59b56fe1226594c5922cf3d98c51467c2b50e6216b9ce5251",
+    "tests/GmcSmeta.Core.Tests/ActMutationArchiveScopeSourceTests.cs": "bbe7073a5bcbf4d4ad90d496bf4a499e2d55c3e9d0e5041f7f09ab56f1a5b5c0",
+    "tests/GmcSmeta.Core.Tests/KsExtraAsyncAndStagePermissionSourceTests.cs": "42e2f6f1b8c3943fe0c632b8579ed93053fcbcde87d6966a9336c14b277a5b05",
+    "tests/GmcSmeta.Core.Tests/SqlStageDeleteTerminalTests.cs": "70f880dd5184e74725cbcd1e76a3c7eb2b26cac1ea99bccf8c4d4ea5025f87e5",
+    "tests/GmcSmeta.Core.Tests/SqlWriteReceiptTests.cs": "8b3a143e41a14b13137f24fe896463029fbaced55afd50e3fdd94de4a2c57a92",
+    "tests/GmcSmeta.Core.Tests/SqlActQuantityPeerEvidenceTests.cs": "58fdfc2b1170f64337932ff46939b1d1552559febafec4219aa1fb98998931fa"
+  },
+  "comparison": "docs/S1_DEPENDENCY_RIGHTS_MATRIX_20261215.md, section 18.12.2026 R54",
+  "implementation_commits": [
+    "93f4c2bb",
+    "54ea7af0",
+    "47c56938",
+    "ff277f17",
+    "e6a93161",
+    "f6bd727d",
+    "d712bc360"
+  ],
+  "dependency_boundary": "Existing admitted writer scopes reviewed; not-yet-migrated movement/shipment writers remain R33/R34 and cannot use legacy fallback in scoped process. No feature or runtime acceptance status for them is raised.",
+  "context7": {
+    "library": "/microsoftdocs/sql-docs",
+    "requested_version": "2016",
+    "served": "current documentation; 2016 not indexed",
+    "review": "transaction-owned sp_getapplock, resource identity, mode union, explicit rollback on negative result; no new SQL API introduced"
+  },
+  "not_run": [
+    "live SQL/Pilot",
+    "WPF/two clients",
+    "actual ACL grants/revocation",
+    "physical range locks/plans/deadlocks",
+    "trigger fault injection",
+    "load/performance",
+    "full suite deferred to separately authorized release",
+    "release/deployment"
+  ],
+  "acceptance_links": [
+    "R64.A09",
+    "R64.A12",
+    "R67",
+    "R68",
+    "R70",
+    "R71",
+    "R73",
+    "R74"
+  ],
+  "integration_main": "0d8f67125c4957f55843e615b77869c220a953b8",
+  "integration_review": "Four concurrent UI/history/cache commits preserved by rebase. No reviewed Core/Db or changed regression hashes differed. The one selected test that also reads the changed EstimateView.ScopedDiscount.cs was repeated: ParentArticleHasOneGroupAndExactTerminalProof, 1/1 PASS. Acceptance 660 belongs to concurrent R21 work; R54 uses first free 661.",
+  "integration_check": {
+    "file": "artifacts/s01-r54-20261218/S01_R54_integration_20261218.trx",
+    "total": 1,
+    "passed": 1,
+    "failed": 0,
+    "sha256": "624ce7fe86b773dd0cee41c9302ccec4a085b60d5a2265c29802c925b9b40968",
+    "read_source": "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs",
+    "read_source_sha256": "4341911fd60739263726db5286437b3ee152db3bb32059d61aaa6f152b9c6151"
+  }
+}

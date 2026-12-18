@@ -499,17 +499,19 @@ public sealed class SqlWriteReceiptTests
     }
 
     [Theory]
-    [InlineData("SqlNoteWriteSql.cs", "command", "!estimateScalarOnly", 1)]
-    [InlineData("SqlPurchasePriceWriteSql.cs", "cmd", "true", 1)]
-    public void NativeWitnessBufferedCallsitesUseDefaultReader(string file, string command, string optIn, int count)
+    [InlineData("SqlNoteWriteSql.cs", "command", "!estimateScalarOnly", 1, 1)]
+    [InlineData("SqlPurchasePriceWriteSql.cs", "cmd", "true", 1, 2)]
+    public void NativeWitnessBufferedCallsitesUseDefaultReader(string file, string command, string optIn, int count, int readers)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", file));
         Assert.Equal(count, source.Split($"new SqlNativeValueWitness(bufferedSqlText: {optIn})").Length - 1);
-        Assert.Equal(count, source.Split(".ExecuteReader(").Length - 1);
-        Assert.Equal(count, source.Split($"{command}.ExecuteReader()").Length - 1);
+        Assert.Equal(readers, source.Split(".ExecuteReader(").Length - 1);
+        Assert.Equal(readers, source.Split($"{command}.ExecuteReader()").Length - 1);
+        if (file == "SqlPurchasePriceWriteSql.cs")
+            Assert.Contains("new SqlNativeValueWitness(bufferedSqlText: exactPreimageFormula)", source);
         Assert.DoesNotContain("SequentialAccess", source, StringComparison.Ordinal);
     }
 

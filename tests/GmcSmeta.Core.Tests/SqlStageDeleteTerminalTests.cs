@@ -30,7 +30,7 @@ public sealed class SqlStageDeleteTerminalTests
     public void StageRestoreRecordsAfterTrashAndAuditButBeforeRestAndRemappedProof()
     {
         var path = Path.GetDirectoryName(Source())!;
-        var restore = File.ReadAllText(Path.Combine(path, "SqlServerTrashRestore.cs"));
+        var restore = File.ReadAllText(Path.Combine(path, "SqlServerTrashRestore.cs")).Replace("\r\n", "\n");
         var refresh = restore.IndexOf("afterRefresh: scoped ? CompleteRestore : null", StringComparison.Ordinal);
         var verify = restore.IndexOf("VerifyRestoredRows(conn, tx, kind, restoredId, decoded, columns)", refresh, StringComparison.Ordinal);
         var complete = restore.IndexOf("void CompleteRestore()", verify, StringComparison.Ordinal);

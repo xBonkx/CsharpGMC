@@ -71,8 +71,9 @@ public sealed class SqlActQuantityPeerEvidenceTests
         var source=File.ReadAllText(Path.Combine(root!.FullName,relative));
         var cancellation=File.ReadAllText(Path.Combine(root.FullName,"src/GmcSmeta.Core/Db/SqlReadCancellation.cs"));
         Assert.Contains("SqlReadCancellation.ExecuteReader(cmd, token)",source);
-        Assert.Contains("command.ExecuteReaderAsync(token)",cancellation);
-        Assert.Contains("command.ExecuteReader()",cancellation);
+        Assert.Contains("CommandBehavior behavior=CommandBehavior.Default",cancellation);
+        Assert.Contains("command.ExecuteReaderAsync(behavior,token)",cancellation);
+        Assert.Contains("command.ExecuteReader(behavior)",cancellation);
         foreach(var ordinal in new[] {9,6,5})
             Assert.Contains($"ReadBoundedFormula(reader,{ordinal},formulaBudget,alreadyBuffered:true)",source);
         Assert.Equal(3,source.Split("CASE WHEN DATALENGTH(al.qty_formula)<=@formulaBytes THEN al.qty_formula END",

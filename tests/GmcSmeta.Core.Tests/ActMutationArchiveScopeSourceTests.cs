@@ -24,6 +24,23 @@ public sealed class ActMutationArchiveScopeSourceTests
         var start = source.IndexOf(method, StringComparison.Ordinal);
         Assert.True(start >= 0);
         var tail = source[start..];
+        if (method == "private static long CreateCore")
+        {
+            // Both protocols now reuse ApplyCreate; the legacy transaction
+            // must call it before COMMIT, and its own read must retain the guard.
+            var shared = source.IndexOf("internal static long ApplyCreate(", start, StringComparison.Ordinal);
+            var call = tail.IndexOf("var actId=ApplyCreate(conn,tx,contractId,schema31,period);", StringComparison.Ordinal);
+            var transactionCommit = tail.IndexOf("tx.Commit()", StringComparison.Ordinal);
+            Assert.True(shared > start && call >= 0 && transactionCommit > call);
+            Assert.Contains("IsolationLevel.Serializable", tail[..call]);
+            Assert.Contains("LockRevision", tail[..call]);
+            var core = source[shared..];
+            var coreGuard = core.IndexOf(where + " AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", StringComparison.Ordinal);
+            var insert = core.IndexOf("INSERT dbo.acts", StringComparison.Ordinal);
+            Assert.True(coreGuard >= 0 && insert > coreGuard);
+            Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", core[..coreGuard]);
+            return;
+        }
         var guard = tail.IndexOf(where + " AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0", StringComparison.Ordinal);
         Assert.True(guard >= 0);
         var commit = tail.IndexOf("tx.Commit()", StringComparison.Ordinal);
