@@ -156,6 +156,7 @@
                                  ToolTip="Встроенная вкладка документа"
                                   Content="Выдача" ContentTemplate="{StaticResource IconLabelUpload}"/>
                     <RadioButton x:Name="ContractActsTab"
+                                 PreviewMouseLeftButtonDown="EditorTab_PreviewInput" PreviewGotKeyboardFocus="EditorTab_PreviewInput"
                                    Tag="acts"
                                   Checked="ContractActs_Checked"
                                   Style="{StaticResource DocumentMainTab}"

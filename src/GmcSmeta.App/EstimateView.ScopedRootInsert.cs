@@ -61,20 +61,31 @@ public partial class EstimateView
         var owner=_scopedSession;
         var cs=_sqlConnectionString;
         var source=row.Source;
+        var visit = _scopedEstimateVisit;
+        var window = Window.GetWindow(this);
         long? after=row.IsSystem?null:row.Id;
         long? parent=component?source.ParentPositionId??row.Id:null;
         if(!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         try
         {
-            if (!ReferenceEquals(snapshot,_estimate) || _scopedCursor?.IsCompletedContinuationOf(cursor)!=true ||
+            bool TargetChanged() => !ReferenceEquals(snapshot,_estimate) || _scopedCursor?.IsCompletedContinuationOf(cursor)!=true ||
                 _scopedReadNonce!=nonce || _scopedSession!=owner || _sqlConnectionString!=cs ||
                 _scopedStructureIdentity!=identity || !ReferenceEquals(originals,_scopedPositionInsertOriginals) ||
-                !ReferenceEquals(EstimateGrid.CurrentItem,row) || !ReferenceEquals(row.Source,source) ||
-                !CanStartScopedPositionInsert(row,component))
+                !ReferenceEquals(EstimateGrid.CurrentItem,row) || !ReferenceEquals(row.Source,source);
+            if (TargetChanged() || !CanStartScopedPositionInsert(row,component))
                 throw new SqlWriteDependencyException("Выделение или раздел изменились. Обновите смету.");
+            // Submit may run UI callbacks before taking its FIFO ticket. Its own
+            // pending write must not trip the initial idle-editor predicate.
+            bool RootOwnerBeforeAdmission() => !TargetChanged() && !_detached && IsLoaded && IsVisible && IsEnabled &&
+                visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible && ReferenceEquals(window, Window.GetWindow(this)) &&
+                !snapshot.Locked && !_serverConflict && _publishedEstimateRevision == _serverRevision &&
+                _visibleEstimateMode == "estimate" && !_inlineStagesOn && EstimateWriteStateCurrent() && ScopedOrderViewReady &&
+                !HasActiveEstimateEdit() && !HasNestedCacheActivity && _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true &&
+                EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.SelectedItem, row) && CommandSelectionCurrent([row]);
             var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,after,parent);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
-                component?"Добавление комплектующей":"Добавление позиции", "root_position_creation", row.Name);
+                component?"Добавление комплектующей":"Добавление позиции", "root_position_creation", row.Name,
+                ownerBeforeAdmission: component ? null : RootOwnerBeforeAdmission);
         }
         catch(Exception ex) { SetStatus(ex.Message,true); }
     }

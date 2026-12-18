@@ -534,6 +534,11 @@ public partial class EstimateView : UserControl
             ContractShipmentsPanel is null)
             return;
 
+        // A direct Checked event or a cached-page request can bypass preview.
+        // Restore the main Costs radio without re-entering its selected section.
+        if (_restoringEditorTab || page == "acts" && RestorePinnedEditorTab(ContractActsTab))
+            return;
+
         var was = _activeContractWorkspace;
         _contractTabs.SelectPage(page);
         _visibleEstimateMode = _contractTabs.VisibleMode;
@@ -635,15 +640,21 @@ public partial class EstimateView : UserControl
             "summary" when _isKp && target == EstimateModeTab => (SummaryGrid, SummaryModeTab),
             "materials" when _isKp && target == EstimateModeTab => (MaterialsGrid, MaterialsModeTab),
             "totals" when _isKp && target == EstimateModeTab => (TotalsGrid, TotalsModeTab),
+            "materials" when mainCosts && target == ContractActsTab => (MaterialsGrid, ContractCostsTab),
+            "summary" when mainCosts && target == ContractActsTab => (SummaryGrid, ContractCostsTab),
+            "totals" when mainCosts && target == ContractActsTab => (TotalsGrid, ContractCostsTab),
             "materials" when mainCosts && target == ContractTotalsModeTab => (MaterialsGrid, ContractMaterialsModeTab),
             "totals" when mainCosts && target == ContractMaterialsModeTab => (TotalsGrid, ContractTotalsModeTab),
             _ => (null, null)
         };
         // A cell editor can survive loss of focus. An idle row transaction alone
         // is not unconfirmed text and must not prevent a later click.
-        return grid is not null && (HasScopedCloseBarrier || _isKp && _summarySupplierReadPending ||
+        return grid is not null && (HasPendingTabWrite(target) ||
             GridEditInteraction.EditingCellContent(grid) is not null) ? source : null;
     }
+
+    private bool HasPendingTabWrite(RadioButton target) =>
+        HasScopedCloseBarrier || _summarySupplierReadPending && (_isKp || target == ContractActsTab);
 
     private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)
     {
@@ -651,7 +662,7 @@ public partial class EstimateView : UserControl
         // LostFocus binding. Keep the actual editor, not just its selected row.
         if (sender is not RadioButton tab || PinnedEditorTab(tab) is null) return;
         e.Handled = true;
-        if (!HasScopedCloseBarrier && !(_isKp && _summarySupplierReadPending))
+        if (!HasPendingTabWrite(tab))
             SetStatus("Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите вкладку.", false);
     }
 

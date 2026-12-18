@@ -175,6 +175,24 @@ public sealed class StructuralKeyboardScopeSourceTests
     }
 
     [Fact]
+    public void OrdinaryRootInsertPinsThePreCommitVisitAndExactAnchorThroughFifoAdmission()
+    {
+        var route = Source("EstimateView.ScopedRootInsert.cs").Split("private async Task InsertScopedPositionAsync")[1]
+            .Split("private async Task<bool> TryRunScopedRootHistoryAsync")[0];
+        var visit = route.IndexOf("var visit = _scopedEstimateVisit;", StringComparison.Ordinal);
+        var commit = route.IndexOf("GridEditInteraction.TryCommitEditor", StringComparison.Ordinal);
+        var admit = route.IndexOf("ownerBeforeAdmission: component ? null : RootOwnerBeforeAdmission", StringComparison.Ordinal);
+        Assert.True(visit >= 0 && visit < commit && commit < admit);
+        var handoff = route.Split("bool RootOwnerBeforeAdmission()")[1].Split(';')[0];
+        Assert.Contains("!TargetChanged()", handoff);
+        Assert.Contains("visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible", handoff);
+        Assert.Contains("ReferenceEquals(window, Window.GetWindow(this))", handoff);
+        Assert.Contains("ReferenceEquals(EstimateGrid.SelectedItem, row)", handoff);
+        Assert.Contains("CommandSelectionCurrent([row])", handoff);
+        Assert.DoesNotContain("CanStartScopedPositionInsert", handoff); // the pending write now belongs to this insert
+    }
+
+    [Fact]
     public void OwnPositionInsertUndoRedoRechecksTheNativeHistoryOwnerBeforeFifoAdmission()
     {
         var route = Source("EstimateView.ScopedRootInsert.cs").Split("private async Task<bool> TryRunScopedRootHistoryAsync", StringSplitOptions.None)[1];

@@ -1594,6 +1594,7 @@ public partial class EstimateView
         }
         var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;
         var scopedMarkup = scoped && ScopedMaterialsMarkupSelection() is not null;
+        var markupView = scopedMarkup ? CaptureMaterialsMarkupView() : null;
         var supplierIds = scoped ? ScopedMaterialsSupplierSelectedIds() : [];
         var scopedSupplier = scoped && ScopedMaterialsSupplierActionSelection(supplierIds) is not null;
         var supplierClearOnly = scopedSupplier && _scopedMaterialsSupplier is { } menuSupplierBasis &&
@@ -1661,7 +1662,7 @@ public partial class EstimateView
         else if (scopedMarkup || scopedRequest || scopedSupplier)
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
-            if (scopedMarkup) Add("Наценка для выделенных…", MaterialsMarkup_Click, "List");
+            if (scopedMarkup) Add("Наценка для выделенных…", MaterialsMarkup_Click, "List", markupView);
             if (scopedSupplier) Add(supplierClearOnly ? "Очистить поставщика для выделенных…" :
                 supplierIds.Length > 1 ? $"Поставщик для выделенных… ({supplierIds.Length})" : "Поставщик для выделенных…",
                 MaterialsSupplier_Click, "Building", supplierCurrent);
@@ -1942,10 +1943,31 @@ public partial class EstimateView
         }, _cellRecovery.BeginContract(_contractId, "purchase_price", "Из справочника", "Материалы"));
     }
 
+    // Read filter values without changing the live disclosure state.
+    private MaterialsFilterOptions ExportFilter() => new(MaterialsSearch?.Text ?? "",
+        MaterialsNoCostToggle?.IsChecked == true, MaterialsNoPriceToggle?.IsChecked == true,
+        (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id);
+
+    private Func<bool> CaptureMaterialsMarkupView()
+    {
+        var visit = _materialsFeedVisit;
+        var source = MaterialsGrid?.ItemsSource;
+        var filter = ExportFilter();
+        var session = _scopedSession;
+        var basis = _scopedMaterialsMarkup;
+        return () => visit == _materialsFeedVisit && session == _scopedSession &&
+            ReferenceEquals(basis, _scopedMaterialsMarkup) &&
+            ReferenceEquals(source, MaterialsGrid?.ItemsSource) && filter == ExportFilter();
+    }
+
     // Bulk markup consumes only operands captured in the published Materials snapshot.
     private (MaterialsRow[] Rows, long[] Ids)? ScopedMaterialsMarkupSelection()
     {
-        if (MaterialsLocked || _scopedReadNonce is null || _scopedMaterialsCursor is not { } cursor || MaterialsGrid is not { } grid)
+        if (MaterialsLocked || _scopedReadNonce is null || _scopedMaterialsCursor is not { } cursor || MaterialsGrid is not { } grid ||
+            _detached || _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible ||
+            _materialsLoading || _materialsBusy || _materialsSearchDirty || _materialsFilterDeferred ||
+            _materialsViewProjection.IsPending || _materialsSearchProjection.IsPending || _materialsProjection.IsPending ||
+            HasGridEdit(grid))
             return null;
         var selected = GridSelectionScope.Rows(grid).OfType<MaterialsRow>().ToArray();
         var ids = MaterialsSelectedIds();
@@ -1983,26 +2005,27 @@ public partial class EstimateView
         var revision = _materialsRevision;
         var mode = _materialsMode;
         var order = _materialsOrderVersion;
-        var visit = _materialsFeedVisit;
+        var viewCurrent = CaptureMaterialsMarkupView();
+        var session = _scopedSession;
         var generation = _materialsLoadVersion;
         var contract = _contractId;
         var connection = _sqlConnectionString;
         var owner = Window.GetWindow(this);
-        bool Current() => basis is not null && ReferenceEquals(basis, _scopedMaterialsMarkup) &&
+        bool Current() => viewCurrent() &&
             ReferenceEquals(financial, _scopedMaterialsFinancial) && FinancialBasisCurrent(financial, _scopedMaterialsCursor) &&
             ReferenceEquals(cells, _scopedMaterialsCells) && ReferenceEquals(data, _materialsData) &&
             ReferenceEquals(visible, _materialsVisibleRows) && ReferenceEquals(grid, MaterialsGrid) &&
             nonce == _scopedReadNonce && ReferenceEquals(cursor, _scopedMaterialsCursor) &&
             revision == _materialsRevision && mode == _materialsMode && order == _materialsOrderVersion &&
-            visit == _materialsFeedVisit && generation == _materialsLoadVersion &&
+            generation == _materialsLoadVersion &&
             contract == _contractId && connection == _sqlConnectionString &&
             ReferenceEquals(owner, Window.GetWindow(this));
         var dialog = new MaterialsMarkupDialog(markup.Ids.Length) { Owner = owner };
         _materialsBusy = true;
         try
         {
-            if (dialog.ShowDialog() != true) return;
-            _materialsBusy = false;
+            try { if (dialog.ShowDialog() != true) return; }
+            finally { _materialsBusy = false; }
             if (!Current() || ScopedMaterialsMarkupSelection() is not { } current ||
                 !current.Rows.SequenceEqual(rows) || !current.Ids.SequenceEqual(markup.Ids))
                 throw new SqlWriteDependencyException("Данные или выбор изменились. Повторите действие.");
@@ -2011,7 +2034,6 @@ public partial class EstimateView
             var onlyEmpty = dialog.OnlyEmpty;
             var wholeRubles = dialog.WholeRubles;
             var selectedOriginals = markup.Ids.Select(id => basis.Originals[id]).ToArray();
-            var session = _scopedSession;
             var prepared = await Task.Run(() =>
             {
                 var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialMarkup(nonce, selectedOriginals,
@@ -2020,7 +2042,7 @@ public partial class EstimateView
                 var graphCommand = SqlFinancialGraphCommand.CreateMaterialMarkup(financial.Original, command);
                 return SqlWriteExecutor.Prepare(graphCommand.Intent, graphCommand);
             });
-            if (!Current() || session != _scopedSession || ScopedMaterialsMarkupSelection() is not { } latestSelection ||
+            if (!Current() || ScopedMaterialsMarkupSelection() is not { } latestSelection ||
                 !latestSelection.Rows.SequenceEqual(rows) || !latestSelection.Ids.SequenceEqual(markup.Ids))
                 throw new SqlWriteDependencyException("Данные или выбор изменились во время подготовки наценки.");
             var input = FormattableString.Invariant(
@@ -2033,11 +2055,7 @@ public partial class EstimateView
         {
             SetStatus("Наценка не применена: " + ex.Message, true);
         }
-        finally
-        {
-            _materialsBusy = false;
-            UpdateUndoButtons();
-        }
+        finally { UpdateUndoButtons(); }
     }
 
     private async void MaterialsMarkup_Click(object sender, RoutedEventArgs e)
@@ -2219,10 +2237,6 @@ public partial class EstimateView
         var sort = _materialsSort;
         var visibleRows = _materialsVisibleRows;
         var window = Window.GetWindow(this);
-        // Read filter values without changing the live disclosure state.
-        MaterialsFilterOptions ExportFilter() => new(MaterialsSearch?.Text ?? "",
-            MaterialsNoCostToggle?.IsChecked == true, MaterialsNoPriceToggle?.IsChecked == true,
-            (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id);
         var filter = ExportFilter();
         bool CurrentOwnedBasis() =>
             nonce is not null && nonce == _scopedReadNonce && document is not null &&

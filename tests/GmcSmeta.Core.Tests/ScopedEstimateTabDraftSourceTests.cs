@@ -14,12 +14,12 @@ public sealed class ScopedEstimateTabDraftSourceTests
     [Theory]
     [InlineData("PreviewMouseLeftButtonDown")]
     [InlineData("PreviewGotKeyboardFocus")]
-    public void OnlyTheOrdinaryKpAndContractCostButtonsInterceptInput(string hook)
+    public void OnlyScopedNavigationTargetsInterceptInput(string hook)
     {
         var buttons = XDocument.Parse(Read("EstimateView.xaml")).Descendants()
             .Where(e => e.Name.LocalName == "RadioButton" &&
                 (string?)e.Attribute(hook) == "EditorTab_PreviewInput");
-        Assert.Equal(new[] { "EstimateModeTab", "MaterialsModeTab", "SummaryModeTab", "TotalsModeTab", "ContractMaterialsModeTab", "ContractTotalsModeTab" },
+        Assert.Equal(new[] { "EstimateModeTab", "MaterialsModeTab", "SummaryModeTab", "TotalsModeTab", "ContractActsTab", "ContractMaterialsModeTab", "ContractTotalsModeTab" },
             buttons.Select(e => (string?)e.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml"))));
     }
 
@@ -35,9 +35,22 @@ public sealed class ScopedEstimateTabDraftSourceTests
         Assert.Contains("\"totals\" when _isKp && target == EstimateModeTab => (TotalsGrid, TotalsModeTab)", h);
         Assert.Contains("\"materials\" when mainCosts && target == ContractTotalsModeTab => (MaterialsGrid, ContractMaterialsModeTab)", h);
         Assert.Contains("\"totals\" when mainCosts && target == ContractMaterialsModeTab => (TotalsGrid, ContractTotalsModeTab)", h);
-        Assert.Contains("HasScopedCloseBarrier || _isKp && _summarySupplierReadPending", h);
+        Assert.Contains("HasPendingTabWrite(target)", h);
         Assert.Contains("GridEditInteraction.EditingCellContent(grid) is not null", h);
         Assert.DoesNotContain("HasGridEdit(", h); // idle row transactions do not pin tabs
+    }
+
+    [Theory]
+    [InlineData("materials", "MaterialsGrid")]
+    [InlineData("summary", "SummaryGrid")]
+    [InlineData("totals", "TotalsGrid")]
+    public void DraftRestoresMainCostsRadioNotAnAlreadyCheckedCostSubTab(string section, string grid)
+    {
+        var src = Read("EstimateView.xaml.cs");
+        Assert.Contains($"\"{section}\" when mainCosts && target == ContractActsTab => ({grid}, ContractCostsTab)", src);
+        var set = src.Split("private void SetContractWorkspace(string page)")[1].Split("var was =")[0];
+        Assert.Contains("if (_restoringEditorTab || page == \"acts\" && RestorePinnedEditorTab(ContractActsTab))", set);
+        Assert.Contains("HasScopedCloseBarrier || _summarySupplierReadPending && (_isKp || target == ContractActsTab)", src);
     }
 
     [Fact]
