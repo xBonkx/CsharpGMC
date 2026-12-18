@@ -84,6 +84,8 @@ public sealed record EstimateDocument(
     // Этап подготовки КП (kp_workflow.PHASES эталона): volumes / prices / review / ready / sent.
     public string KpPhase { get; init; } = "";
     public bool SupportsFinalDiscount { get; init; }
+    // Printing a discount already stored before vat_top was enabled is not permission to edit it.
+    public bool PrintAllowStoredVatTopDiscount { get; init; }
     public decimal? DeclaredMaterial { get; init; }
     public decimal? DeclaredTotal { get; init; }
     public EstimateSourceCheck.Result SourceCheck => EstimateSourceCheck.Compare(DeclaredMaterial,DeclaredTotal,Totals);
@@ -447,6 +449,10 @@ public static partial class EstimateReader
             Statistics = Statistics(totals, positions),
             KpPhase = head.KpPhase,
             SupportsFinalDiscount=DiscountPolicy.SupportsDiscount(vatTop,rules.Has(head.Form,"ks_dns"),head.Form,head.ObjectName),
+            PrintAllowStoredVatTopDiscount = rules.HasOnly(head.Form, "vat_top") &&
+                !string.Equals(head.Form, "dns", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(head.Form, "r4", StringComparison.OrdinalIgnoreCase) &&
+                DiscountPolicy.SupportsDiscount(false, false, head.Form, head.ObjectName),
             DeclaredMaterial = head.DeclaredMaterial,
             DeclaredTotal = head.DeclaredTotal
         };

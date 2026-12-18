@@ -105,4 +105,7 @@ public sealed class TagRules
     /// <summary>Включено ли правило у формы документа («vat_top», «round_rows», «num_manual»…).</summary>
     public bool Has(string form, string rule) =>
         form.Length > 0 && _rules.TryGetValue(form, out var set) && set.Contains(rule);
+
+    internal bool HasOnly(string form, string rule) =>
+        _rules.TryGetValue(form, out var set) && set.Count == 1 && set.Contains(rule);
 }

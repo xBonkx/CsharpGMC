@@ -77,6 +77,18 @@
                     </Border>
                     </local:DocumentCrumbPanel>
                     <DockPanel HorizontalAlignment="Left" LastChildFill="True" MinHeight="34" Margin="{StaticResource LayoutHeaderTitleGap}">
+                        <TextBlock x:Name="PriceReadbackNotice" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                   Margin="6,0,0,0" FontSize="{StaticResource UiCaptionSize}" Foreground="#92400E"
+                                   FontWeight="SemiBold" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
+                                   AutomationProperties.LiveSetting="Polite">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <Button x:Name="EditTitleButton" DockPanel.Dock="Right" Click="EditTitle_Click" Margin="4,0,0,0"
                                 ToolTip="Номер, дата и название документа. Двойной щелчок — изменить"
                                 Style="{StaticResource DocumentTitleEdit}" Content="Изменить" ContentTemplate="{StaticResource IconLabelEdit}" AutomationProperties.Name="Изменить реквизиты документа"/>

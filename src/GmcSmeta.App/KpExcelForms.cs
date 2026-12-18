@@ -238,29 +238,35 @@ public static class KpExcelForms
                 : Total("СМР:", amount: doc.Totals.Smr);
         components.Add(smrRow);
         var sum = string.Join("+", components.Select(x => totalLetter + x));
+        var applyTopDiscount = doc.VatTop && doc.PrintAllowStoredVatTopDiscount &&
+            !internalPrices && !doc.Locked && !doc.MoneyFromStages && doc.SmrMode == "percent" &&
+            doc.Totals.DiscountPercent is > 0m and <= 100m &&
+            header is { Kind: "kp", IsStage: false, StageRest: false, Locked: false, IsKpArchived: false,
+                KpPhase: "volumes" or "prices" or "review" or "ready" };
+        int gross;
         if (doc.VatTop)
         {
             var net = Total("ИТОГО без НДС:", sum);
             var vat = Total("НДС " + Rate(doc.VatRate) + "%:",
                 "ROUND(" + totalLetter + net + "*" + Rate(doc.VatRate) + "/100,2)", bold: false);
-            Total("ИТОГО с НДС:", totalLetter + net + "+" + totalLetter + vat);
+            var withVat = totalLetter + net + "+" + totalLetter + vat;
+            gross = Total("ИТОГО с НДС:", applyTopDiscount ? "ROUND(" + withVat + ",2)" : withVat);
         }
         else
+            gross = Total("ИТОГО, с учетом НДС " + Rate(doc.VatRate) + "%:", sum);
+
+        if (applyTopDiscount || (!doc.VatTop && doc.Totals.DiscountPercent != 0m))
         {
-            var gross = Total("ИТОГО, с учетом НДС " + Rate(doc.VatRate) + "%:", sum);
-            if (doc.Totals.DiscountPercent != 0m)
-            {
-                var pct = doc.Totals.DiscountPercent.ToString("0.################", CultureInfo.InvariantCulture);
-                var discount = Total("Скидка " + pct + "%:",
-                    "-ROUND(ROUND(" + totalLetter + gross + ",2)*" + pct + "/100,2)", bold: false);
-                gross = Total("ИТОГО С УЧЁТОМ СКИДКИ:",
-                    "ROUND(" + totalLetter + gross + "+" + totalLetter + discount + ",2)");
-            }
-            if (vatLine)
-                Total("в т.ч. НДС " + Rate(doc.VatRate) + "%:",
-                    "ROUND(" + totalLetter + gross + "*" + Rate(doc.VatRate) + "/(100+" +
-                    Rate(doc.VatRate) + "),2)", bold: false);
+            var pct = doc.Totals.DiscountPercent.ToString("0.################", CultureInfo.InvariantCulture);
+            var discount = Total("Скидка " + pct + "%:",
+                "-ROUND(ROUND(" + totalLetter + gross + ",2)*" + pct + "/100,2)", bold: false);
+            gross = Total("ИТОГО С УЧЁТОМ СКИДКИ:",
+                "ROUND(" + totalLetter + gross + "+" + totalLetter + discount + ",2)");
         }
+        if (!doc.VatTop && vatLine)
+            Total("в т.ч. НДС " + Rate(doc.VatRate) + "%:",
+                "ROUND(" + totalLetter + gross + "*" + Rate(doc.VatRate) + "/(100+" +
+                Rate(doc.VatRate) + "),2)", bold: false);
 
         sheet.PageSetup.PageOrientation = internalPrices
             ? XLPageOrientation.Landscape : XLPageOrientation.Portrait;

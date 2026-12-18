@@ -221,6 +221,7 @@ public partial class EstimateView
             // Retain this burst until authoritative publication so an edit
             // already started can still join the same exact context.
             if (_serverConflict) RunRequestedRefreshNow();
+            ShowPendingKpPriceReadback();
         }
     }
 

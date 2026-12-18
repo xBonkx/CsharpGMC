@@ -20,6 +20,7 @@ internal static class GoldenChecks
     internal static void Run(EstimateDocument source, DocRow header)
     {
         CheckPlainPercentOffer();
+        CheckStoredVatTopDiscount();
         CheckPdfCoordinateRows();
         CheckSystemTotals(source, header);
         var system = source.Rows.First(x => x.IsSystem);
@@ -254,6 +255,63 @@ internal static class GoldenChecks
             Amount("ИТОГО, с учетом НДС 20%:", totals.Net);
             if (discount != 0m) Amount("ИТОГО С УЧЁТОМ СКИДКИ:", totals.Total);
         }
+    }
+
+    private static void CheckStoredVatTopDiscount()
+    {
+        const string form = "custom";
+        const decimal qty = 3m, price = 127.66m, smrRate = 17.5m, transport = 42.75m, discount = 7.5m;
+        using var tagTable = new System.Data.DataTable();
+        tagTable.Columns.Add("key", typeof(string));
+        tagTable.Columns.Add("rules", typeof(string));
+        tagTable.Rows.Add(form, """{"vat_top":true}""");
+        using var tags = tagTable.CreateDataReader();
+        var totals = Totals.CalculateOne(TagRules.Read(tags), new(1, "kp", form, 20m, "percent", 0m,
+            smrRate, transport, 0m, discount), [new(1, 0m)], [new(1, qty, price, 0m, false, false)], 1);
+        var item = new EstimateRow(RowKind.Position, 1, 1, 11, false, "1", "Клапан", "шт",
+            qty, price, qty * price, null, false, "") { SystemId = 1 };
+        var doc = new EstimateDocument(1, "КП", "КП", "Объект", "", form, 20m, true, false, "",
+            1, 1, [item], [item], totals)
+        {
+            SmrMode = "percent", SmrPercent = smrRate, RoundRows = false,
+            KpPhase = "prices", PrintAllowStoredVatTopDiscount = true
+        };
+        var header = new DocRow(1, 1, "kp", "КП", "КП", "", "1", "", false,
+            totals.Materials, totals.Smr, totals.Total, 1) { KpPhase = "prices" };
+
+        void Check(EstimateDocument estimate, DocRow source, bool internalPrices, bool discountExpected)
+        {
+            using var book = KpExcelForms.Create(estimate, source, internalPrices, smrPercent: smrRate);
+            using var stream = new MemoryStream();
+            book.SaveAs(stream, new ClosedXML.Excel.SaveOptions { EvaluateFormulasBeforeSaving = true });
+            stream.Position = 0;
+            using var reopened = new XLWorkbook(stream);
+            reopened.RecalculateAllFormulas();
+            var sheet = reopened.Worksheet("КП");
+            var totalColumn = internalPrices ? 8 : 6;
+            void Amount(string label, decimal expected)
+            {
+                var cell = sheet.Cell(Line(sheet, label), totalColumn);
+                Expect(cell.HasFormula && (decimal)cell.GetDouble() == expected, label + ": wrong formula or amount");
+            }
+            Amount("ИТОГО без НДС:", totals.Net);
+            Amount("НДС 20%:", totals.Vat);
+            Amount("ИТОГО с НДС:", totals.Total + totals.DiscountAmount);
+            if (discountExpected)
+            {
+                Amount("Скидка 7.5%:", -totals.DiscountAmount);
+                Amount("ИТОГО С УЧЁТОМ СКИДКИ:", totals.Total);
+            }
+            else
+                Expect(!sheet.Column(2).CellsUsed().Any(c => c.GetString().StartsWith("Скидка ", StringComparison.Ordinal)),
+                    "VAT-on-top discount not allowed in this form/document state");
+        }
+        Check(doc, header, false, true);
+        Check(doc with { PrintAllowStoredVatTopDiscount = false }, header, false, false);
+        Check(doc, header with { Locked = true }, false, false);
+        Check(doc, header with { StageOf = 2 }, false, false);
+        Check(doc, header with { KpPhase = "sent" }, false, false);
+        Check(doc, header, true, false);
     }
 
     private static void CheckSystemTotals(EstimateDocument source, DocRow header)

@@ -1007,6 +1007,20 @@ public partial class EstimateView : UserControl
         return true;
     }
 
+    // Presentation only. The receipt belongs to this editor; never infer a saved price from input.
+    private void ShowPendingKpPriceReadback()
+    {
+        if (_isKp && !_doc.IsStage && _saveError is null && _scopedUnresolved is null &&
+            _scopedCellReadbacks.Count == 1 && _scopedCellReadbacks.Values.First().Adapter is
+                SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.SalePrice })
+            PriceReadbackNotice.Text = "Цена записана · ожидает сверки";
+    }
+
+    private void WarnKpPriceReadback()
+    {
+        if (PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "Цена не сверена · нажмите F5";
+    }
+
     private void SetStatus(string message, bool error)
     {
         SyncTotalsEditAvailability();
@@ -1450,7 +1464,11 @@ public partial class EstimateView : UserControl
                     RefreshInlineStagesSelectionButtons();
                 }
                 if (!PublicationCurrent()) return;
-                if (loaded.ScopedCursor is not null && !VerifyScopedFinancialReadback(loaded, scopedContinuation)) return;
+                if (loaded.ScopedCursor is not null && !VerifyScopedFinancialReadback(loaded, scopedContinuation))
+                {
+                    if (_reloadGate.IsLatest(request) && !token.IsCancellationRequested) WarnKpPriceReadback();
+                    return;
+                }
                 if (!PublicationCurrent()) return;
                 if (_saveError is not null)
                     SetStatus("Ошибка записи: " + _saveError +
@@ -1468,6 +1486,7 @@ public partial class EstimateView : UserControl
                 SelectPositionFromSearch();
                 if (!PublicationCurrent()) return;
                 _publishedEstimateRevision = identityChanged ? "" : loaded.Revision;
+                if (!identityChanged && PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "";
                 ScheduleCellRecoveryReport();
                 UpdateUndoButtons();
                 if (EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
@@ -1502,6 +1521,7 @@ public partial class EstimateView : UserControl
                 if (_reloadGate.IsLatest(request) && !token.IsCancellationRequested)
                 {
                     _publishedEstimateRevision = "";
+                    WarnKpPriceReadback();
                     SetStatus("Ошибка обновления: " + ex.Message, true);
                 }
             }

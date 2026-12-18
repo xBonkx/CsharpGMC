@@ -143,6 +143,8 @@ public partial class EstimateView
     private string _summaryMode = "kp";
     private string _summarySort = "kp";
     private bool _summaryMissingOn;
+    // An A→B→A filter change can leave every displayed row and SQL original unchanged.
+    private long _summaryTransportFilterVersion;
     private readonly HashSet<long> _collapsedSummarySystems = new();
     private readonly HashSet<string> _collapsedSummarySuppliers = new(StringComparer.Ordinal);
     private readonly GridSearchSectionDisclosure<long> _summarySearchSystems = new();
@@ -392,6 +394,7 @@ public partial class EstimateView
                 if (_detached || !ReferenceEquals(options, _summarySystemOptions) || _costSummaryData is null)
                     return false;
                 if (_summarySelectedSystems.SetEquals(selected)) return true;
+                ++_summaryTransportFilterVersion;
                 _summarySelectedSystems.Clear();
                 _summarySelectedSystems.UnionWith(selected);
                 SummarySyncSystemFilter();
@@ -744,6 +747,7 @@ public partial class EstimateView
     internal void SummarySearch_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_costSummaryData is null || _detached) return;
+        ++_summaryTransportFilterVersion;
         CancelSummarySearchProjection();
         _summarySearchDirty = true;
         _summarySearchSystems.UpdateQuery(SummarySearch.Text);
@@ -761,6 +765,7 @@ public partial class EstimateView
     {
         var enabled = SummaryMissingToggle?.IsChecked == true;
         if (_summaryMissingOn == enabled) return;
+        ++_summaryTransportFilterVersion;
         _summaryMissingOn = enabled;
         SummaryRefreshExplicitView(forceRebind: !HasGridEdit(SummaryGrid));
     }
@@ -789,6 +794,7 @@ public partial class EstimateView
                 var changed = item.IsChecked
                     ? _summaryMissingChecked.Add(key) : _summaryMissingChecked.Remove(key);
                 if (!changed) return;
+                _summaryTransportFilterVersion += _summaryMissingOn ? 1 : 0;
                 if (_summaryMissingOn) SummaryRefreshExplicitView(forceRebind: !HasGridEdit(SummaryGrid));
                 else
                 {
@@ -1184,7 +1190,7 @@ public partial class EstimateView
         string? IdentityTextField, SqlNoteWriteBaseline? IdentityTextOriginal,
         SqlServerCostSummary.SummarySupplierWitness? SupplierOriginal, string Field,
         CostSummaryData? Data, ScopedCells? NumericOriginals, SqlTotalsArticleOriginal? Articles,
-        bool Unfiltered, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? SupplierMarkupWitnesses);
+        bool Unfiltered, long? TransportFilterVersion, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? SupplierMarkupWitnesses);
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
 
@@ -1204,6 +1210,7 @@ public partial class EstimateView
         edit.OriginalText == SummaryInlineText(row, SummaryColumnKey(column)) &&
         edit.Mode == _summaryMode && edit.Nonce == _scopedReadNonce &&
         edit.Connection == _sqlConnectionString && edit.Contract == _contractId &&
+        (edit.TransportFilterVersion is null || edit.TransportFilterVersion == _summaryTransportFilterVersion) &&
         edit.Visit == _summaryFeedVisit && edit.LoadVersion == _summaryLoadVersion &&
         ReferenceEquals(edit.Cursor, _scopedSummaryCursor) &&
         ReferenceEquals(edit.Owner, _scopedCursor) &&
@@ -1265,6 +1272,8 @@ public partial class EstimateView
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
+            row.IsTransport && _summaryMode == "kp" && _doc is { Kind: "kp", IsStage: false } &&
+                _scopedSummaryArticles is { LegalOwner: null, StageGroup: false } ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) ? _scopedSummarySuppliers : null);
     }
 

@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class CostSummaryCommandScopeSourceTests
@@ -9,6 +11,45 @@ public sealed class CostSummaryCommandScopeSourceTests
             root = root.Parent;
         Assert.NotNull(root);
         return File.ReadAllText(Path.Combine(root!.FullName, "src", project, file));
+    }
+
+    [Fact]
+    public void ClearingSummaryTransportCostRestoresTheConfirmedCostAndCalculatorNoteTogether()
+    {
+        var values = Enum.GetValues<SqlTotalsArticle>().Select(_ => SqlWriteValue.From(null)).ToArray();
+        values[(int)SqlTotalsArticle.TransportCost] = SqlWriteValue.From(41.25d);
+        var original = (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal)
+            .GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Single().Invoke(
+                [10L, 20L, Guid.NewGuid(), SqlWriteValue.From(""), values, SqlWriteValue.From(false),
+                 SqlWriteValue.From("sum"), true, SqlWriteValue.From("route"), null, false, false, false, false]);
+        var owner = Guid.NewGuid();
+        var command = SqlTotalsArticleCommand.CreateOwnedSummaryTransportCost(Guid.NewGuid().ToString("N"),
+            original, Guid.NewGuid(), owner, amount: null, Guid.NewGuid());
+        var changes = SqlWriteExecutor.Prepare(command.Intent, command).Intent.Changes;
+        Assert.Equal(2, changes.Count);
+        Assert.Equal(SqlWriteValue.From(null), changes.Single(c => c.Target == original.Target(SqlTotalsArticle.TransportCost)).Desired);
+        Assert.Equal(SqlWriteValue.From(""), changes.Single(c => c.Target == original.TransportNoteTarget).Desired);
+        var receipt = new SqlWriteReceipt(command.Intent, changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var undo = command.CreateInverse(owner, new(SqlWriteExecutionState.ConfirmedApplied, receipt, alreadyRecorded: true), Guid.NewGuid());
+        Assert.Equal(SqlWriteValue.From(41.25d), undo.Intent.Changes.Single(c => c.Target == original.Target(SqlTotalsArticle.TransportCost)).Desired);
+        Assert.Equal(SqlWriteValue.From("route"), undo.Intent.Changes.Single(c => c.Target == original.TransportNoteTarget).Desired);
+    }
+
+    [Fact]
+    public void PlainTransportPinsTheFilterVisitEvenWhenBothProjectionsKeepTheSameRows()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var same = source.IndexOf("if (_summarySelectedSystems.SetEquals(selected)) return true;", StringComparison.Ordinal);
+        var advance = source.IndexOf("++_summaryTransportFilterVersion;", same, StringComparison.Ordinal);
+        var publish = source.IndexOf("SummarySyncSystemFilter();", same, StringComparison.Ordinal);
+        Assert.True(same >= 0 && advance > same && advance < publish);
+        Assert.Contains("row.IsTransport && _summaryMode == \"kp\" && _doc is { Kind: \"kp\", IsStage: false }", source);
+        Assert.Contains("edit.TransportFilterVersion is null || edit.TransportFilterVersion == _summaryTransportFilterVersion", source);
+        Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)", source);
+        var equal = source.IndexOf("if (text == SummaryInlineText(row, column))", StringComparison.Ordinal);
+        var prepare = source.IndexOf("row.IsTransport ? PrepareScopedSummaryTransport(row, column, text)", StringComparison.Ordinal);
+        Assert.True(equal >= 0 && source.IndexOf("return;", equal, StringComparison.Ordinal) < prepare);
+        Assert.Contains("article == SqlTotalsArticle.TransportAmount ? 0m : (decimal?)null", source);
     }
 
     [Fact]
