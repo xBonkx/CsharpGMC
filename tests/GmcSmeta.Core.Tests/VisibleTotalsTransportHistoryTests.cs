@@ -1,0 +1,65 @@
+using System.Reflection;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class VisibleTotalsTransportHistoryTests
+{
+    private static string App(string name)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+    }
+
+    [Fact]
+    public void FullVisiblePublicationAndTheSameHistoryStepGuardKeyboardAndQueueAdmission()
+    {
+        var route = App("EstimateView.ScopedDiscount.cs");
+        var helper = App("EstimateView.CostTotals.Queue.cs");
+        var view = App("EstimateView.CostTotals.cs");
+        Assert.Contains("IsVisibleTotalsTransportHistory(steps[^1].Command) && !TotalsTransportHistoryPublished(steps[^1])", route);
+        Assert.Contains("CaptureTotalsTransportHistoryOwner(undo, previous)", route);
+        Assert.Contains("ownerBeforeAdmission: numericOwner ?? identityOwner", route);
+        Assert.Contains("if (ownerBeforeAdmission?.Invoke() == false)", route);
+        foreach (var fence in new[] { "!_totalsBindingIncomplete", "!_totalsLoading", "TotalsPanel.IsVisible",
+            "_totalsRevision == _serverRevision", "published.IsCompletedContinuationOf(_scopedCursor)",
+            "ReferenceEquals(_totalsFeedOwner, _scopedCursor)", "article.MatchesReadbackOwner(original)",
+            "change.After.Equals(original.Value(SqlTotalsArticle.TransportAmount))",
+            "visit == _totalsFeedVisit", "ReferenceEquals(original, _scopedTotalsGridOriginal)",
+            "ReferenceEquals(steps[^1].Result, step.Result)" })
+            Assert.Contains(fence, helper);
+        Assert.Contains("if (nonce is not null) UpdateUndoButtons();", view);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0d)]
+    public void JournalConfirmedManualTransportInvertsOnlyItsNativeValue(double? before)
+    {
+        var owner = Guid.NewGuid();
+        var values = Enum.GetValues<SqlTotalsArticle>().Select(_ => SqlWriteValue.From(null)).ToArray();
+        values[(int)SqlTotalsArticle.TransportAmount] = SqlWriteValue.From(before);
+        var original = (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal)
+            .GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single().Invoke(
+                [10L, 20L, Guid.NewGuid(), SqlWriteValue.From(""), values, SqlWriteValue.From(false),
+                 SqlWriteValue.From("sum"), true, null, null, false, false, false, false]);
+        var write = SqlTotalsArticleCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"), original,
+            Guid.NewGuid(), owner, new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.TransportAmount] = 123.45m });
+        static SqlWriteExecutionResult Confirm(SqlTotalsArticleCommand cmd) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(cmd.Intent,
+                cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))), alreadyRecorded: true);
+        var ack = Confirm(write);
+        var undo = write.CreateInverse(owner, ack, Guid.NewGuid());
+        var redo = undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid());
+        var changed = Assert.Single(write.Intent.Changes);
+        var inverse = Assert.Single(undo.Intent.Changes);
+        Assert.Equal("transport_amount", changed.Target.Field);
+        Assert.Equal(changed.Target, inverse.Target);
+        Assert.Equal(changed.Desired, inverse.Expected);
+        Assert.Equal(SqlWriteValue.From(before), inverse.Desired);
+        Assert.Equal(changed, Assert.Single(redo.Intent.Changes));
+        Assert.Throws<InvalidOperationException>(() => write.CreateInverse(Guid.NewGuid(), ack, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => write.CreateInverse(owner, new(SqlWriteExecutionState.Unconfirmed), Guid.NewGuid()));
+    }
+}

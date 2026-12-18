@@ -213,10 +213,11 @@ public partial class EstimateView
     }
 
     private bool IsVisibleSummaryPriceHistory(SqlWritePreparedCommand command) =>
-        _visibleEstimateMode == "summary" && command.Intent.AtomicGroupId is null &&
+        _visibleEstimateMode == "summary" &&
         command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice } number &&
-        !number.PositionIds.Skip(1).Any();
+        (number.RequiresOwnedSummarySameSaleJournalProof ||
+         command.Intent.AtomicGroupId is null && !number.PositionIds.Skip(1).Any());
 
     // The parent read confirms SQL, but does not publish the visibly retained
     // Summary rows. Do not query or replay to recover: both readers already exist.
@@ -245,7 +246,12 @@ public partial class EstimateView
             ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(observed, _summaryFeedObserved) &&
             ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(data, _costSummaryData) &&
             steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
-            ReferenceEquals(steps[^1].Result, previous.Result) && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+            ReferenceEquals(steps[^1].Result, previous.Result) && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            // The refreshed Summary must still contain our exact receipt targets.
+            // The writer rechecks the original full group, never the active filter.
+            (previous.Command.Adapter is not SqlPurchasePriceKeyCommand { RequiresOwnedSummarySameSaleJournalProof: true } number ||
+             previous.Result.Receipt is { } receipt && _scopedSummaryNumbers is { } numbers &&
+             number.MatchesOwnedReadback(receipt, numbers.Numbers));
     }
 
     private void RevokeScopedSummaryRead()

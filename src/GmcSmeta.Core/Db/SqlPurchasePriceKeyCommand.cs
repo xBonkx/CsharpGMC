@@ -31,6 +31,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly bool markup;
     private readonly bool materialsSaleClear;
     private readonly bool directMaterialsPrice;
+    internal bool IsDirectMaterialsSalePrice => directMaterialsPrice && Field == SqlPositionNumericField.SalePrice;
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
         SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsSaleClear = false,

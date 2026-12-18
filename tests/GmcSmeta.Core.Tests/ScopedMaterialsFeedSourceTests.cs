@@ -81,7 +81,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         var equalBranch = route[route.IndexOf("if (prepared is null)", StringComparison.Ordinal)..
             route.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision)", StringComparison.Ordinal)];
         Assert.Contains("PublishScopedMaterialsEvidence(snapshot);", equalBranch);
-        Assert.Contains("if (snapshot.HistoryLost) UpdateUndoButtons();", equalBranch);
+        Assert.Contains("UpdateUndoButtons();", equalBranch[equalBranch.IndexOf("_materialsRevision = revision;", StringComparison.Ordinal)..]);
         Assert.DoesNotContain("MaterialsRebuild", equalBranch);
         Assert.Contains("_scopedMaterialsCells = scoped.Cells;", route);
         Assert.Contains("_scopedMaterialsArticles = scoped.Articles;", route);
@@ -94,7 +94,8 @@ public sealed class ScopedMaterialsFeedSourceTests
         var evidence = publication.IndexOf("PublishScopedMaterialsEvidence(scoped);", StringComparison.Ordinal);
         var admit = publication.IndexOf("_materialsRevision = localRevision;", StringComparison.Ordinal);
         Assert.True(fence >= 0 && cache > fence && rebuild > cache && evidence > rebuild && admit > evidence);
-        Assert.Contains("if (supplierPublication is not null || scoped.HistoryLost) UpdateUndoButtons();", publication[admit..]);
+        Assert.Contains("UpdateUndoButtons();", publication[admit..]);
+        Assert.Contains("if (scoped.HistoryLost) ClearScopedEstimateHistory();", route);
         var publishEvidence = route[publishEnd..route.IndexOf("private bool CanPollScopedMaterials()", publishEnd, StringComparison.Ordinal)];
         var historyFence = publishEvidence.IndexOf("if (scoped.HistoryLost) ClearScopedEstimateHistory();", StringComparison.Ordinal);
         Assert.True(historyFence >= 0 && historyFence < publishEvidence.IndexOf("_scopedMaterialsCursor = scoped.Cursor;", StringComparison.Ordinal));

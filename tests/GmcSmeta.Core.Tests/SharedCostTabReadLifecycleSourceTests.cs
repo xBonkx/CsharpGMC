@@ -124,7 +124,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var fence = publication.IndexOf("if (financial.HistoryLost) ClearScopedEstimateHistory();", StringComparison.Ordinal);
         var admit = publication.IndexOf("_totalsFeedObserved = observed = financial.Cursor;", StringComparison.Ordinal);
         Assert.True(bind >= 0 && settled > bind && fence > settled && admit > fence);
-        Assert.Contains("if (financial.HistoryLost && PublicationCurrent()) UpdateUndoButtons();", publication);
+        Assert.Contains("if (PublicationCurrent()) UpdateUndoButtons();", publication[admit..]);
         Assert.Contains("if (!PublicationCurrent()) return;", publication[publication.IndexOf("catch (Exception ex)", StringComparison.Ordinal)..]);
         Assert.Equal(2, source.Split("await _totalsReadGate.WaitAsync(token)").Length - 1);
         Assert.Equal(2, source.Split("finally { _totalsReadGate.Release(); }").Length - 1);

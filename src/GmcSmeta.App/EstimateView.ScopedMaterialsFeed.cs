@@ -92,7 +92,7 @@ public partial class EstimateView
                 }
                 else SetStatus("Поставщик сохранён; группы сверены с SQL Server.", false);
             }
-            if (supplierPublication is not null || scoped.HistoryLost) UpdateUndoButtons();
+            UpdateUndoButtons();
         }
         catch (Exception ex)
         {
@@ -139,6 +139,52 @@ public partial class EstimateView
             ? materialsBasis : owner;
         return SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
             displayed: oldestDisplay, probeCursor: newest);
+    }
+
+    private bool MaterialsRowsPublished(CostMaterialsData previous) =>
+        _materialsMode == "kp" && _materialsSort == "kp"
+            ? _materialsKpContract == _contractId && ReferenceEquals(_materialsKpPublished, previous)
+            : _materialsOrderedPublished is { } ordered && ordered.Contract == _contractId &&
+                ordered.Mode == _materialsMode && ordered.Sort == _materialsSort &&
+                ordered.OrderVersion == _materialsOrderVersion && ReferenceEquals(ordered.Data, previous) &&
+                ReferenceEquals(ordered.Rows, _materialsBuilt);
+
+    private bool IsVisibleMaterialsSaleHistory(SqlWritePreparedCommand command) =>
+        _visibleEstimateMode == "materials" && command.Adapter is SqlPurchasePriceKeyCommand { IsDirectMaterialsSalePrice: true };
+
+    // The parent ACK is not evidence that these Materials rows were successfully rebound.
+    // Check the existing native postimage, including its formula, not the selected row or formatted text.
+    private bool MaterialsSaleHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
+        step.Command.Adapter is SqlPurchasePriceKeyCommand number && step.Result.Receipt is { } receipt &&
+        _visibleEstimateMode == "materials" && IsLoaded && IsVisible && IsEnabled && !_detached && MaterialsPanel.IsVisible &&
+        !_materialsLoading && !_materialsBusy && !_materialsFilterDeferred && !_materialsSearchDirty &&
+        !_materialsProjection.IsPending && !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending &&
+        !_serverConflict && _estimate is { Locked: false } && _materialsData is { Locked: false } data && MaterialsRowsPublished(data) &&
+        _materialsRevision.Length != 0 && _materialsRevision == _serverRevision && _publishedEstimateRevision == _serverRevision &&
+        _scopedMaterialsCursor is { } cursor && ReferenceEquals(cursor, _materialsFeedBasis) && cursor.IsCompletedContinuationOf(_scopedCursor) &&
+        _materialsFeedObserved?.IsCompletedContinuationOf(cursor) == true && _materialsFeedKinds?.Contains(number.Kind) == true &&
+        _scopedReadNonce == number.FixtureNonce && _scopedMaterialsCells is { } cells && number.MatchesOwnedReadback(receipt, cells.Numbers);
+
+    private Func<bool> CaptureMaterialsSaleHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
+    {
+        var steps = undo ? _scopedUndo : _scopedRedo;
+        var visit = _materialsFeedVisit;
+        var load = _materialsLoadVersion;
+        var cells = _scopedMaterialsCells;
+        var data = _materialsData;
+        var cursor = _scopedMaterialsCursor;
+        var observed = _materialsFeedObserved;
+        var owner = _scopedCursor;
+        var rows = MaterialsGrid?.ItemsSource;
+        var window = Window.GetWindow(this);
+        return () => visit == _materialsFeedVisit && load == _materialsLoadVersion && MaterialsSaleHistoryPublished(previous) &&
+            ReferenceEquals(cells, _scopedMaterialsCells) && ReferenceEquals(data, _materialsData) &&
+            ReferenceEquals(cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
+            ReferenceEquals(owner, _scopedCursor) && rows is not null && ReferenceEquals(rows, MaterialsGrid?.ItemsSource) &&
+            window is not null && ReferenceEquals(window, Window.GetWindow(this)) && steps.Count != 0 &&
+            ReferenceEquals(previous.Command, steps[^1].Command) && ReferenceEquals(previous.Result, steps[^1].Result) &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity;
     }
 
     private bool CanPollScopedMaterials() =>
@@ -192,12 +238,7 @@ public partial class EstimateView
         var visit = _materialsFeedVisit;
         var options = CaptureMaterialsProjectionOptions();
         // Only a fully published, settled display may skip its rebuild.
-        var published = canProbe && (options.Mode == "kp" && options.Sort == "kp"
-            ? _materialsKpContract == contract && ReferenceEquals(_materialsKpPublished, previous)
-            : _materialsOrderedPublished is { } ordered && ordered.Contract == contract &&
-                ordered.Mode == options.Mode && ordered.Sort == options.Sort &&
-                ordered.OrderVersion == options.OrderVersion && ReferenceEquals(ordered.Data, previous) &&
-                ReferenceEquals(ordered.Rows, _materialsBuilt));
+        var published = canProbe && previous is not null && MaterialsRowsPublished(previous);
         var observed = _materialsFeedObserved;
         var probeCursor = observed ?? displayed ?? owner;
         var probeKinds = _materialsFeedKinds;
@@ -231,6 +272,7 @@ public partial class EstimateView
                 _scopedMaterialsInvoiceFact = null;
                 _scopedMaterialsArticles = null;
                 _scopedMaterialsCursor = null;
+                UpdateUndoButtons();
                 SetStatus("Изменилось поколение S-01. Повторно откройте документ для обновления материалов.", true);
                 return;
             }
@@ -251,7 +293,7 @@ public partial class EstimateView
                     // immutable data and live rows, but never reuse write originals.
                     PublishScopedMaterialsEvidence(snapshot);
                     _materialsRevision = revision;
-                    if (snapshot.HistoryLost) UpdateUndoButtons();
+                    UpdateUndoButtons();
                 }
                 else PublishScopedMaterialsSnapshot(snapshot, prepared, revision);
                 // The snapshot path either published once or was superseded

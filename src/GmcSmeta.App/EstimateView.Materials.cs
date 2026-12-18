@@ -614,6 +614,7 @@ public partial class EstimateView
         var token = request.Token;
         try
         {
+            if (readNonce is not null) UpdateUndoButtons();
             EnsureMaterialsView();
             var options = CaptureMaterialsProjectionOptions();
             // Only a cold view has no live rows to reuse or disclosure to preserve.
@@ -720,6 +721,7 @@ public partial class EstimateView
                     UpdateUndoButtons();
                     SetStatus("Поставщик записан, но данные групп не опубликованы. Обновите «Материалы»; отмена недоступна.", true);
                 }
+                else if (readNonce is not null) UpdateUndoButtons();
             }
         }
     }

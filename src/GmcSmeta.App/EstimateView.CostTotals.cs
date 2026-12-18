@@ -148,6 +148,7 @@ public partial class EstimateView
         _totalsSourceSummary = null;
         _totalsRevision = "";
         SyncTotalsEditAvailability();
+        if (_scopedReadNonce is not null && _visibleEstimateMode == "totals") UpdateUndoButtons();
         if (_detached && TotalsGrid is { } grid) grid.ItemsSource = null;
     }
 
@@ -195,6 +196,8 @@ public partial class EstimateView
             {
                 if (!ScopedContextCurrent() || displayed is null) return;
                 _scopedTotalsGridOriginal = null;
+                UpdateUndoButtons();
+                if (!ScopedContextCurrent()) return;
                 await _totalsReadGate.WaitAsync(token);
                 SqlServerCostTotals.OwnedTotals financial;
                 try { financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token, observedHistory, published); }
@@ -248,6 +251,7 @@ public partial class EstimateView
                 request.Dispose(); // release ownership before updating UI state
                 _totalsLoading = false;
                 SyncTotalsEditAvailability();
+                if (nonce is not null) UpdateUndoButtons();
             }
         }
     }
@@ -275,6 +279,8 @@ public partial class EstimateView
         {
             SyncTotalsEditAvailability();
             if (!PublicationCurrent()) return;
+            UpdateUndoButtons();
+            if (!PublicationCurrent()) return;
             _scopedTotalsGridOriginal = original = financial.Original;
             _costTotalsData = data = financial.Totals;
             _totalsSourceSummary = null;
@@ -288,7 +294,7 @@ public partial class EstimateView
             _totalsRevision = revision; // local publication generation, not a SQL CAS
             _totalsBindingIncomplete = false;
             SyncTotalsEditAvailability();
-            if (financial.HistoryLost && PublicationCurrent()) UpdateUndoButtons();
+            if (PublicationCurrent()) UpdateUndoButtons();
         }
         catch (Exception ex)
         {
@@ -367,6 +373,7 @@ public partial class EstimateView
             _scopedTotalsGridOriginal = null;
             SyncTotalsEditAvailability();
             SetStatus("Итоги: не удалось проверить изменения — " + ex.Message, true);
+            UpdateUndoButtons();
         }
         finally { EndScopedEstimatePoll(cancellation); }
     }
