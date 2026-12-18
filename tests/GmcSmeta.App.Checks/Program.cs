@@ -25,6 +25,7 @@ internal static class Program
             return 2;
         }
 #endif
+        if (args is ["--s01-runtime-admission-contract"]) return S01RuntimeAdmissionChecks.Run();
         if (args is ["--s01-owned-tab-check"]) return OwnedS01TabChecks.Run();
         if (args.Length == 1 && args[0] == "--s1-note-owner-check")
         {

@@ -34,6 +34,8 @@ internal static class StartupEntryPoint
         }
         if (SqlWorkspaceStartupAdmission.IsOwnedLaunchRequested(args))
         {
+            if (SqlRuntimeAdmission.TryParse(args, out var deployment, out var runtimeEpoch))
+                return RunRuntimeApplication(deployment!, runtimeEpoch);
             if (SqlWorkspaceStartupAdmission.TryParseOwnedLaunch(args, out var nonce, out var epoch))
                 return RunOwnedApplication(nonce!, epoch);
             return OwnedWorkspaceStartupProbe.Run(args);
@@ -108,6 +110,27 @@ internal static class StartupEntryPoint
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Owned S-01 startup rejected: {ex.GetType().Name}");
+            return 1;
+        }
+    }
+
+    private static int RunRuntimeApplication(string deployment, Guid epoch)
+    {
+        try
+        {
+            var connectionString = Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")
+                ?? throw new InvalidOperationException("Explicit runtime SQL connection required.");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var lease = SqlWorkspaceStartupAdmission.OwnedStartupLease
+                .ReadForRuntimeAsync(connectionString, deployment, epoch, timeout.Token).GetAwaiter().GetResult();
+            return RunApplication(lease);
+        }
+        catch (Exception ex)
+        {
+            // Never disclose credentials or raw server text; no legacy retry.
+            Console.Error.WriteLine($"S-01 runtime startup rejected: {ex.GetType().Name}");
+            MessageBox.Show("Не удалось подтвердить запуск S-01. Проверьте штатный ярлык и права доступа к базе. " +
+                "Программа не перешла в старый режим.", "ГМЦ-Смета — запуск S-01", MessageBoxButton.OK, MessageBoxImage.Warning);
             return 1;
         }
     }

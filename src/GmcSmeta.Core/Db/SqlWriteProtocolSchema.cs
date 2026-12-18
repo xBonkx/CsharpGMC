@@ -9,7 +9,7 @@ public static class SqlWriteProtocolSchema
     public const int Version = 2;
     internal const string BusinessGuardGeneration = "GMC_SQL_WRITE_GUARD_V2_BARRIER1";
     public const string BusinessTablePredicate = "t.is_ms_shipped=0 AND SCHEMA_NAME(t.schema_id)=N'dbo' " +
-        "AND t.name NOT IN (N'gmc_write_protocol',N'gmc_write_guard_manifest',N'gmc_write_adapters',N'gmc_write_operations',N'__pilot_provenance')";
+        "AND t.name NOT IN (N'gmc_write_protocol',N'gmc_write_guard_manifest',N'gmc_write_adapters',N'gmc_write_operations',N'__pilot_provenance',N'gmc_write_runtime',N'gmc_write_runtime_principals')";
 
     public const string MetadataDdl = """
         CREATE TABLE dbo.gmc_write_protocol(

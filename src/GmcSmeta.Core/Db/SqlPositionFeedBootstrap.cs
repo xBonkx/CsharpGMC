@@ -286,7 +286,7 @@ public sealed class SqlPositionFeedBootstrap
         if (ids.Length == 0) throw new ArgumentException("Select displayed notes.", nameof(positions));
         return SqlFeedSnapshot.RunAsync(connectionString, (conn, tx, ct) =>
         {
-            using var cmd = new SqlCommand("SELECT CASE WHEN " + SqlWriteClientAdmission.OwnedFixturePredicate +
+            using var cmd = new SqlCommand("SELECT CASE WHEN " + SqlWriteClientAdmission.ScopedIdentityPredicate +
                 " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=N'position_note' " +
                 "AND protocol_version=2 AND enabled=1) THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
             cmd.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = nonce;

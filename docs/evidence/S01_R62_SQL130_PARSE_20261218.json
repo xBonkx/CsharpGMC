@@ -1,0 +1,26 @@
+[
+  {
+    "name": "DeploymentSql",
+    "errors": 0
+  },
+  {
+    "name": "IdentityPredicate",
+    "errors": 0
+  },
+  {
+    "name": "PermissionsPredicate",
+    "errors": 0
+  },
+  {
+    "name": "ActiveDeploymentPredicate",
+    "errors": 0
+  },
+  {
+    "name": "CombinedRuntimeAdmission",
+    "errors": 0
+  },
+  {
+    "name": "MissingOperationAdmission",
+    "errors": 0
+  }
+]

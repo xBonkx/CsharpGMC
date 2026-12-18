@@ -14,7 +14,7 @@ public static class SqlWriteClientAdmission
         EXISTS(
             SELECT 1 FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
             WHERE s.name=N'dbo' AND (o.name IN (N'gmc_write_protocol',N'gmc_write_adapters',
-                N'gmc_write_guard_manifest',N'gmc_write_operations')
+                N'gmc_write_guard_manifest',N'gmc_write_operations',N'gmc_write_runtime',N'gmc_write_runtime_principals')
                 OR o.name LIKE N'gmc[_]v2[_]guard[_]%'))
         """;
 
@@ -147,6 +147,11 @@ public static class SqlWriteClientAdmission
 
     private static void RequireScopedPilot(SqlConnectionStringBuilder builder)
     {
+        if (SqlRuntimeAdmission.Active)
+        {
+            SqlRuntimeAdmission.RequireTarget(builder);
+            return;
+        }
         DemoMode.RequireOwnedProcessTarget(builder);
         if (builder.InitialCatalog.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase) ||
             !string.IsNullOrEmpty(builder.AttachDBFilename))
@@ -179,7 +184,7 @@ public static class SqlWriteClientAdmission
         // must not inherit the original test admission.
         if (connection.State != ConnectionState.Open ||
             !string.Equals(configured, connection.Database, StringComparison.Ordinal) ||
-            connection.Database.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase))
+            (!SqlRuntimeAdmission.Active && connection.Database.StartsWith("GmcSmetaPilot_Cutover", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("S-1 requires the original admitted open database.");
     }
 
@@ -215,6 +220,12 @@ public static class SqlWriteClientAdmission
         if (!IsCanonicalOwnedFixtureNonce(nonce))
             throw new InvalidOperationException("Canonical nonzero owned SQL fixture nonce required.");
         DemoMode.RequireOwnedProcessNonce(nonce);
+        if (SqlRuntimeAdmission.Active)
+        {
+            SqlRuntimeAdmission.RequireDeployment(nonce);
+            SqlRuntimeAdmission.RequireTarget(new SqlConnectionStringBuilder(connectionString));
+            return;
+        }
         // Every owned read/write/recovery owns an explicit local SqlTransaction.
         // Do not enlist in an outer transaction or commit independently of one.
         if (System.Transactions.Transaction.Current is not null)
@@ -245,6 +256,11 @@ public static class SqlWriteClientAdmission
     internal static void RequireOwnedFixture(SqlConnection conn, SqlTransaction tx,
         string nonce, CancellationToken token = default)
     {
+        if (SqlRuntimeAdmission.Active)
+        {
+            SqlRuntimeAdmission.RequireIdentity(conn, tx, nonce, token);
+            return;
+        }
         RequireOwnedFixtureTarget(conn.ConnectionString, nonce);
         RequireScopedPilot(conn);
         if (!ReferenceEquals(tx.Connection, conn))
@@ -297,5 +313,10 @@ public static class SqlWriteClientAdmission
              AND DATALENGTH(server_name)=DATALENGTH(@@SERVERNAME)
              AND CONVERT(varbinary(512),server_name)=CONVERT(varbinary(512),@@SERVERNAME))=1
         """;
+
+    // Runtime has its own principal/deployment proof. Fixture installers keep
+    // the constant LocalDB predicate and cannot inherit this dispatch.
+    internal static string ScopedIdentityPredicate => SqlRuntimeAdmission.Active
+        ? SqlRuntimeAdmission.IdentityPredicate : OwnedFixturePredicate;
 
 }

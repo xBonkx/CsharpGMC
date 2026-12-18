@@ -23,6 +23,11 @@ public static partial class SqlServerWorkspace
     public static void RequirePilotDatabase(string connectionString)
     {
         var builder = new SqlConnectionStringBuilder(connectionString ?? "");
+        if (SqlRuntimeAdmission.Active)
+        {
+            SqlRuntimeAdmission.RequireTarget(builder);
+            return;
+        }
         if (!SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource))
             throw new InvalidOperationException(
                 "Запись C# разрешена только в отдельную тестовую базу GmcSmetaPilot_*. Рабочая база не изменена.");

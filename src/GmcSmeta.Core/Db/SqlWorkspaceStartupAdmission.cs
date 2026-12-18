@@ -115,33 +115,46 @@ internal static class SqlWorkspaceStartupAdmission
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 Environment.ProcessPath, AppContext.BaseDirectory);
             RequireTarget(connectionString, SqlWorkspaceStartupProtocol.OwnedSchema32, nonce, expectedEpoch);
-            return Task.Run(() =>
-            {
-                token.ThrowIfCancellationRequested();
-                var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce);
-                try
-                {
-                    List<ObjectRow> objects;
-                    List<DocRow> documents;
-                    SqlWriteFeedCursor cursor;
-                    using (var tx = conn.BeginTransaction(IsolationLevel.Snapshot))
-                    {
-                        SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
-                        cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token);
-                        RequireEpoch(expectedEpoch, cursor.ProtocolEpoch);
-                        if (cursor.IsPartial)
-                            throw new InvalidDataException("A complete owned startup cursor is required.");
-                        (objects, documents) = Workspace.ReadOwnedNavigationProjection(conn, tx, token);
-                        token.ThrowIfCancellationRequested();
-                        tx.Commit();
-                    }
-                    token.ThrowIfCancellationRequested();
-                    return new OwnedStartupLease(connectionString, nonce, cursor,
-                        objects.AsReadOnly(), documents.AsReadOnly(), installDirectory, conn);
-                }
-                catch { conn.Dispose(); throw; }
-            }, token);
+            return ReadRetainedLaunchAsync(connectionString, nonce, expectedEpoch, installDirectory, token);
         }
+
+        // The ordinary application reuses the established retained transport,
+        // Snapshot, projection and one-time handoff without a fixture profile.
+        internal static Task<OwnedStartupLease> ReadForRuntimeAsync(string connectionString, string deployment,
+            Guid expectedEpoch, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            SqlRuntimeAdmission.BeginLaunch(connectionString, deployment, expectedEpoch);
+            return ReadRetainedLaunchAsync(connectionString, deployment, expectedEpoch, AppContext.BaseDirectory, token);
+        }
+
+        private static Task<OwnedStartupLease> ReadRetainedLaunchAsync(string connectionString, string nonce,
+            Guid expectedEpoch, string installDirectory, CancellationToken token) => Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce);
+            try
+            {
+                List<ObjectRow> objects;
+                List<DocRow> documents;
+                SqlWriteFeedCursor cursor;
+                using (var tx = conn.BeginTransaction(IsolationLevel.Snapshot))
+                {
+                    SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+                    cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token);
+                    RequireEpoch(expectedEpoch, cursor.ProtocolEpoch);
+                    if (cursor.IsPartial) throw new InvalidDataException("A complete S-01 startup cursor is required.");
+                    (objects, documents) = Workspace.ReadOwnedNavigationProjection(conn, tx, token);
+                    token.ThrowIfCancellationRequested();
+                    tx.Commit();
+                }
+                token.ThrowIfCancellationRequested();
+                if (SqlRuntimeAdmission.Active) SqlRuntimeAdmission.RetainCursor(cursor);
+                return new OwnedStartupLease(connectionString, nonce, cursor,
+                    objects.AsReadOnly(), documents.AsReadOnly(), installDirectory, conn);
+            }
+            catch { conn.Dispose(); throw; }
+        }, token);
 
         internal static async Task ReadForProbeAsync(string connectionString, string nonce, Guid expectedEpoch,
             CancellationToken token) =>

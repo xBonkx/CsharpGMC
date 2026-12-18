@@ -1,0 +1,136 @@
+{
+  "task": "S-01 queue 1 P0 / R62",
+  "date": "2026-12-18",
+  "status": "CODE DONE / CODE READY, acceptance open",
+  "acceptance_number": 657,
+  "previous_number": 43,
+  "base_main": "02120e51c5cb86eef82433949bdb626dd41e5c62",
+  "implementation_commit": "this change; exact SHA added after commit",
+  "version": "v1.35.31",
+  "xunit": {
+    "passed": 247,
+    "failed": 0,
+    "skipped": 0,
+    "classes": [
+      "SqlRuntimeAdmissionTests",
+      "SqlWriteClientAdmissionTests",
+      "OwnedWorkspaceStartupProbeSourceTests",
+      "SqlSchema32NoteAdmissionTests",
+      "SqlWriteSchemaReviewTests",
+      "EagerWorkspaceStartupSourceTests"
+    ]
+  },
+  "baseline_failures": {
+    "base": "02120e51c5cb86eef82433949bdb626dd41e5c62",
+    "method": "clean git archive, original Core.Tests project, only these two cases",
+    "names": [
+      "LogicalNumericGroupRequiresExplicitIdentityAndBoundsBeforeSql",
+      "FinancialCaptureRejectsOrdinaryTargetsBeforeNetwork"
+    ],
+    "count": 2,
+    "counted_as_pass": false
+  },
+  "app_checks_process_contract": {
+    "passed": 25,
+    "failed": 0,
+    "sql_opened": false,
+    "wpf_created": false,
+    "argument": "--s01-runtime-admission-contract"
+  },
+  "builds": {
+    "Core_Release": {
+      "warnings": 9,
+      "errors": 0
+    },
+    "App_Checks_Release_final": {
+      "warnings": 92,
+      "errors": 0
+    },
+    "App_Checks_Release_initial": {
+      "warnings": 100,
+      "errors": 0
+    }
+  },
+  "sql_parser": {
+    "parser": "ScriptDom 180.154.0 TSql130Parser",
+    "fragments": 6,
+    "syntax_errors": 0,
+    "sql_executed": false
+  },
+  "not_run": [
+    "live SQL",
+    "WPF",
+    "old EXE/Python",
+    "actual restricted principal permissions",
+    "raw DML/bulk/TRUNCATE",
+    "two clients",
+    "physical reconnect",
+    "COMMIT recovery faults",
+    "load/plans/locks/memory",
+    "full suite"
+  ],
+  "deployment": {
+    "database_opened": false,
+    "ddl_or_acl_applied": false,
+    "installed": false,
+    "published": false,
+    "separate_pilot_developed_or_run": false
+  },
+  "acceptance_links": [
+    "R72.03",
+    "R74.05",
+    "R75.01",
+    "R75.02",
+    "R75.03",
+    "R75.04"
+  ],
+  "report": "docs/S1_RUNTIME_STARTUP_20261218.md",
+  "patterns": "docs/DEVELOPMENT_PATTERNS.md",
+  "diff_summary_before_commit_metadata": {
+    "application": {
+      "files": 14,
+      "added": 401,
+      "deleted": 46
+    },
+    "tests": {
+      "files": 4,
+      "added": 283,
+      "deleted": 2
+    },
+    "documentation": {
+      "files": 10,
+      "added": 279,
+      "deleted": 17
+    }
+  },
+  "large_files": {
+    "src/GmcSmeta.Core/Db/SqlServerWorkspace.cs": {
+      "before": 1419,
+      "after": 1424
+    },
+    "tests/GmcSmeta.App.Checks/Program.cs": {
+      "before": 1487,
+      "after": 1488
+    }
+  },
+  "source_sha256": {
+    "src/GmcSmeta.App/App.xaml.cs": "10821b0235816f0d3d3495a3bcd7f491aec07daaf5270ce40941c6ab76ebe096",
+    "src/GmcSmeta.App/StartupEntryPoint.cs": "abe5ec591cc8dac4a8738dd82c80bd199e9617c57673f50f4152678f8b77d907",
+    "src/GmcSmeta.Core/Db/SqlPositionFeedBootstrap.cs": "e3dad93a77a29687546a13f7d4dd3b405a868bc3b930a6a9fd28abf0194945b9",
+    "src/GmcSmeta.Core/Db/SqlRuntimeAdmission.cs": "536073f383c7b7180ede95d342ec95bf9b9eb9c8f64cefbe45781c0822f91aa2",
+    "src/GmcSmeta.Core/Db/SqlRuntimeSecurity.cs": "93de3aafa14915dca17555cdfce273b581f75e687a3d3abffcf1b0bed033b0d6",
+    "src/GmcSmeta.Core/Db/SqlServerWorkspace.cs": "21bfc037de879e0ea9cc55c992d0ba63e26c8204f0f23d7c5e14556af1df00b9",
+    "src/GmcSmeta.Core/Db/SqlWorkspaceStartupAdmission.cs": "da09a45630c0707f272648f4dd1d061711d7d239e568cdca4e9ea05d6cf64fc4",
+    "src/GmcSmeta.Core/Db/SqlWriteClientAdmission.cs": "a0fb3352685d4797cc68e9005cfdc311a8ae313446e8dd4f242389bd268ac276",
+    "src/GmcSmeta.Core/Db/SqlWritePreparation.cs": "51e619e9028f4d762cbd4350207c0e11c838c7c4f66358d2c6ee3b5850aa6e47",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolAdmission.cs": "3a4467d26b335eecc44fae26806727061968cd3961a359b02a483bbc34a18535",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolFixtureInstaller.cs": "0dc48e8528c7aa9fc4bc4377f5e21acafdd7352173fb0bc965e05b6090eb4e75",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolFreeze.cs": "b5e366c902df8fbcd43419faebd74f93c26258a2795fbb8e081d5c639f3b9f38",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolSchema.cs": "308a44c08920fa503be5b1b054310d71a87d9e768042f47a60227692427fd326",
+    "src/GmcSmeta.Core/Demo/DemoMode.cs": "db2a532d4277b25b07b8a0939f6fa137092da626d0f8953f59625b9f6c8a204d",
+    "tests/GmcSmeta.App.Checks/Program.cs": "be54783ea3a6aa2a75d1dfe85f73f2153a9aa0fa37f2eee24cf041dc11928ce8",
+    "tests/GmcSmeta.App.Checks/S01RuntimeAdmissionChecks.cs": "7df3739f5211d894240032435adb4df60c761ca27f30bee0005d39eee71a1f68",
+    "tests/GmcSmeta.Core.Tests/OwnedWorkspaceStartupProbeSourceTests.cs": "5ad5450525cd811f7bbde85ea5f98bf8f769b6c5a233e180c7f821426c605505",
+    "tests/GmcSmeta.Core.Tests/SqlRuntimeAdmissionTests.cs": "095dcaa14b2d83624211ebd17c44106ec4a8aab0d9ed5821946f142918dac129"
+  }
+}

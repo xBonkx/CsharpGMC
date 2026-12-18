@@ -115,6 +115,7 @@ internal static class SqlWriteProtocolAdmission
             // The executor already checked actual fixture provenance before
             // journal lookup. Check the reviewed schema and manifest here, too.
             AppendRequireFixture32Schema(command);
+            SqlRuntimeAdmission.AppendWriteAdmission(command);
             command.CommandText += "IF NOT (" + BindSchema32RuntimeManifest(command) +
                 ") THROW 51006,'Schema32 adapter manifest is not admitted',1; ";
         }

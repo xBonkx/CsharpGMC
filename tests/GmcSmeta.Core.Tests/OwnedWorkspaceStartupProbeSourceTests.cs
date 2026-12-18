@@ -243,10 +243,11 @@ public sealed class OwnedWorkspaceStartupProbeSourceTests
             "owned-s01-profiles", "_ = ProtectedExportRoots;",
             "_ownedProfileRoot = RequireUnredirectedProfilePath(", "ConfigureIsolatedProfile(lease.ConnectionString);");
         Assert.Contains("ProfileRoot => _ownedProfileRoot ?? DemoProfileRoot.Value;", demo);
-        Assert.Contains("Active => OwnedShellActive || IsRequested", demo);
+        Assert.Contains("Active => _ownedProfileRoot is not null || IsRequested", demo);
+        Assert.Contains("OwnedShellActive => _ownedProfileRoot is not null || SqlRuntimeAdmission.Active", demo);
         Assert.Contains("_ownedBinding = new OwnedSessionBinding(lease.ConnectionString, lease.Nonce, lease.Cursor);", demo);
         Assert.Contains("RequireOwnedProcessTarget(builder);", demo);
-        Assert.Contains("!_target.EquivalentTo(ComparableTarget(candidate))", demo);
+        Assert.Contains("!expected.EquivalentTo(ComparableTarget(candidate))", demo);
         var database = Source("SqlServerDatabase.cs", "GmcSmeta.Core", "Db");
         AssertOrdered(database, "private static SqlConnectionStringBuilder BuildGuardedConnectionString(",
             "if (GmcSmeta.Core.Demo.DemoMode.OwnedShellActive)",

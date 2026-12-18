@@ -45,6 +45,8 @@ internal static class SqlWriteProtocolFixtureInstaller
         bool includeContractHeader = false, bool includeSystemCreate = false, bool includeSupplierCreate = false, bool includeExcelCreate = false,
         bool includeKpArchive = false, bool includeObjectArchive = false, bool includeMaterialUnit = false)
     {
+        if (SqlRuntimeAdmission.Active)
+            throw new InvalidOperationException("Fixture installation is unavailable in the runtime process.");
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         using var conn = schema32 ? SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, nonce) :
             SqlServerDatabase.Open(connectionString);

@@ -15,22 +15,32 @@ public static class DemoMode
     public const string Marker = "gmc_demo_ready";
     private static string? _ownedProfileRoot;
     private static OwnedSessionBinding? _ownedBinding;
-    internal static bool OwnedShellActive => _ownedProfileRoot is not null;
+    internal static bool OwnedShellActive => _ownedProfileRoot is not null || SqlRuntimeAdmission.Active;
     // The binding is published only by ConfigureOwnedProcess, before WPF starts.
     // No reconnect or configuration reload can replace it.
-    private static OwnedSessionBinding? CurrentOwnedBinding => OwnedShellActive
+    private static OwnedSessionBinding? CurrentOwnedBinding => _ownedProfileRoot is not null
         ? _ownedBinding ?? throw new InvalidOperationException("Owned shell binding is unavailable.")
         : null;
 
-    internal static SqlWriteFeedCursor? OwnedLaunchCursor => CurrentOwnedBinding?.Cursor;
-    internal static void RequireOwnedProcessTarget(SqlConnectionStringBuilder builder) =>
-        CurrentOwnedBinding?.RequireTarget(builder);
-    internal static void RequireOwnedProcessNonce(string nonce) =>
-        CurrentOwnedBinding?.RequireNonce(nonce);
-    internal static void RequireOwnedProcessEpoch(Guid epoch) =>
-        CurrentOwnedBinding?.RequireEpoch(epoch);
-    internal static bool OwnedProcessCursorAllowed(SqlWriteFeedCursor cursor) =>
-        CurrentOwnedBinding?.AllowsCursor(cursor) ?? true;
+    internal static SqlWriteFeedCursor? OwnedLaunchCursor => SqlRuntimeAdmission.Active
+        ? SqlRuntimeAdmission.LaunchCursor : CurrentOwnedBinding?.Cursor;
+    internal static void RequireOwnedProcessTarget(SqlConnectionStringBuilder builder)
+    {
+        if (SqlRuntimeAdmission.Active) SqlRuntimeAdmission.RequireTarget(builder);
+        else CurrentOwnedBinding?.RequireTarget(builder);
+    }
+    internal static void RequireOwnedProcessNonce(string nonce)
+    {
+        if (SqlRuntimeAdmission.Active) SqlRuntimeAdmission.RequireDeployment(nonce);
+        else CurrentOwnedBinding?.RequireNonce(nonce);
+    }
+    internal static void RequireOwnedProcessEpoch(Guid epoch)
+    {
+        if (SqlRuntimeAdmission.Active) SqlRuntimeAdmission.RequireEpoch(epoch);
+        else CurrentOwnedBinding?.RequireEpoch(epoch);
+    }
+    internal static bool OwnedProcessCursorAllowed(SqlWriteFeedCursor cursor) => SqlRuntimeAdmission.Active
+        ? SqlRuntimeAdmission.AllowsCursor(cursor) : CurrentOwnedBinding?.AllowsCursor(cursor) ?? true;
 
     internal sealed class OwnedSessionBinding
     {
@@ -51,18 +61,20 @@ public static class DemoMode
         // OpenOwnedFixtureTransport sets exactly these transport options on
         // every physical open. Ignore only those overrides, not endpoint,
         // security options or any other connection-string setting.
-        private static SqlConnectionStringBuilder ComparableTarget(SqlConnectionStringBuilder builder) =>
+        internal static SqlConnectionStringBuilder ComparableTarget(SqlConnectionStringBuilder builder) =>
             new(builder.ConnectionString)
             {
                 ConnectTimeout = 5, ConnectRetryCount = 0, Pooling = false, Enlist = false,
                 ApplicationName = "GMC S1 owned fixture"
             };
 
-        internal void RequireTarget(SqlConnectionStringBuilder candidate)
+        internal void RequireTarget(SqlConnectionStringBuilder candidate) => RequireTargetMatch(_target, candidate);
+
+        internal static void RequireTargetMatch(SqlConnectionStringBuilder expected, SqlConnectionStringBuilder candidate)
         {
-            if (!string.Equals(candidate.DataSource, _target.DataSource, StringComparison.Ordinal) ||
-                !string.Equals(candidate.InitialCatalog, _target.InitialCatalog, StringComparison.Ordinal) ||
-                !_target.EquivalentTo(ComparableTarget(candidate)))
+            if (!string.Equals(candidate.DataSource, expected.DataSource, StringComparison.Ordinal) ||
+                !string.Equals(candidate.InitialCatalog, expected.InitialCatalog, StringComparison.Ordinal) ||
+                !expected.EquivalentTo(ComparableTarget(candidate)))
                 throw new InvalidOperationException("Owned shell target cannot be replaced.");
         }
 
@@ -84,7 +96,7 @@ public static class DemoMode
             cursor.Version >= Cursor.Version;
     }
 
-    public static bool Active => OwnedShellActive || IsRequested(Environment.GetCommandLineArgs().Skip(1));
+    public static bool Active => _ownedProfileRoot is not null || IsRequested(Environment.GetCommandLineArgs().Skip(1));
     public static bool SmokeTest => IsSmokeRequested(Environment.GetCommandLineArgs().Skip(1));
     public static bool IsSmokeRequested(IEnumerable<string> args)
     {

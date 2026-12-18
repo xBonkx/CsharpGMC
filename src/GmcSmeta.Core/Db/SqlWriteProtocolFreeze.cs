@@ -26,6 +26,8 @@ internal static class SqlWriteProtocolFreeze
     private static Result FreezeCore(string connectionString, string nonce, Guid epoch,
         int lockTimeoutMs, bool schema32)
     {
+        if (SqlRuntimeAdmission.Active)
+            throw new InvalidOperationException("Fixture freeze is unavailable in the runtime process.");
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         if (epoch == Guid.Empty) throw new ArgumentException("Exact protocol epoch required.", nameof(epoch));
         if (lockTimeoutMs is < 0 or > 15000) throw new ArgumentOutOfRangeException(nameof(lockTimeoutMs));
