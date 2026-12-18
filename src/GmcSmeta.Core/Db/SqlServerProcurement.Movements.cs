@@ -63,7 +63,13 @@ public static partial class SqlServerProcurement
         var receipt = SqlServerDatabase.DocumentWriteReceipt(conn, tx, contractId, expectedRevision, rev, updated, documentBefore);
         // A revision trigger can still alter a created row. Never return the
         // provisional receipt unless the staged rows survive the last write.
-        VerifyIndependentMovementBatch(conn, tx, contractId, count, kind, when, doc, note, user);
+        List<long>? created = documentBefore is null ? null : new(count);
+        VerifyIndependentMovementBatch(conn, tx, contractId, count, kind, when, doc, note, user, created);
+        if (documentBefore is not null &&
+            (receipt.CommittedDocumentBaseline is not { } after ||
+             !MatchesIndependentMovementAppend(documentBefore.Snapshot.Rows("movements"),
+                 after.Snapshot.Rows("movements"), created!)))
+            throw new DBConcurrencyException("SQL не подтвердил точный состав движений договора.");
         tx.Commit();
         return receipt;
     }
@@ -151,7 +157,8 @@ public static partial class SqlServerProcurement
     }
 
     private static void VerifyIndependentMovementBatch(SqlConnection conn, SqlTransaction tx,
-        int contractId, int count, string kind, DateTime? when, string doc, string note, string user)
+        int contractId, int count, string kind, DateTime? when, string doc, string note, string user,
+        List<long>? created)
     {
         // OUTPUT identifies the created rows before triggers run. Prove the
         // same rows, paired audit and owner at the caller's final transactional boundary.
@@ -204,6 +211,7 @@ public static partial class SqlServerProcurement
                         CONVERT(varbinary(max),@note),DATALENGTH(@note),
                         CONVERT(varbinary(max),@user),DATALENGTH(@user)))
                 THROW 51007,'Independent movement batch readback mismatch',1;
+            IF @returnIds=1 SELECT id FROM #gmc_independent_movements ORDER BY id;
             DROP TABLE #gmc_independent_movement_audit;
             DROP TABLE #gmc_independent_movements;
             """, conn, tx))
@@ -215,8 +223,42 @@ public static partial class SqlServerProcurement
             verify.Parameters.Add("@doc", SqlDbType.NVarChar, -1).Value = doc ?? "";
             verify.Parameters.Add("@note", SqlDbType.NVarChar, -1).Value = note ?? "";
             verify.Parameters.Add("@user", SqlDbType.NVarChar, 255).Value = user;
-            verify.ExecuteNonQuery();
+            verify.Parameters.Add("@returnIds", SqlDbType.Bit).Value = created is not null;
+            if (created is null)
+            {
+                verify.ExecuteNonQuery();
+                return;
+            }
+            using var reader = verify.ExecuteReader();
+            while (reader.Read()) created.Add(SqlInteger.ReadInt64(reader, 0));
+            if (created.Count != count || reader.NextResult())
+                throw new DBConcurrencyException("SQL не подтвердил ID созданных движений.");
         }
+    }
+
+    // The existing document snapshots contain independent movements in native
+    // ID order. Match their exact delta without a second ledger query or table copy.
+    internal static bool MatchesIndependentMovementAppend(
+        IReadOnlyList<Dictionary<string, object?>> before,
+        IReadOnlyList<Dictionary<string, object?>> after, IReadOnlyList<long> created)
+    {
+        if (created.Count == 0 || after.Count - before.Count != created.Count) return false;
+        int originalIndex = 0, createdIndex = 0;
+        long lastId = 0;
+        foreach (var row in after)
+        {
+            var raw = row.GetValueOrDefault("id");
+            if (raw is not (byte or short or int or long)) return false;
+            var id = SqlInteger.RequireInt64(raw);
+            if (id <= lastId) return false;
+            lastId = id;
+            if (createdIndex < created.Count && id == created[createdIndex])
+                createdIndex++;
+            else if (originalIndex < before.Count && CellWriteBaseline.SameCanonicalRow(before[originalIndex], row))
+                originalIndex++;
+            else return false;
+        }
+        return originalIndex == before.Count && createdIndex == created.Count;
     }
 
     // Same exact contract/lock/archive/work-name guards as the original single

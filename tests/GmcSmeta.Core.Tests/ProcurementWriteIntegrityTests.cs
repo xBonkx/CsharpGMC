@@ -125,7 +125,10 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.True(wrapper.IndexOf("return receipt;", StringComparison.Ordinal) > commit);
         Assert.Single(wrapper.Split("ChangeLog.CurrentUser", StringSplitOptions.None).Skip(1));
         Assert.Contains("ApplyIndependentMovementBatch(conn, tx, contractId, rows, kind, when, doc, note, user)", wrapper);
-        Assert.Contains("VerifyIndependentMovementBatch(conn, tx, contractId, count, kind, when, doc, note, user)", wrapper);
+        Assert.Contains("VerifyIndependentMovementBatch(conn, tx, contractId, count, kind, when, doc, note, user, created)", wrapper);
+        var delta = wrapper.IndexOf("MatchesIndependentMovementAppend(documentBefore.Snapshot.Rows", StringComparison.Ordinal);
+        Assert.True(delta > terminal && commit > delta);
+        Assert.Contains("after.Snapshot.Rows(\"movements\"), created!", wrapper);
 
         var verifierStart = source.IndexOf("private static void VerifyIndependentMovementBatch(", body, StringComparison.Ordinal);
         var verifierEnd = source.IndexOf("// Same exact contract/lock/archive/work-name guards", body, StringComparison.Ordinal);
@@ -137,6 +140,8 @@ public sealed class ProcurementWriteIntegrityTests
         Assert.Contains("LEFT JOIN dbo.movements m ON m.id=e.id", verifier);
         Assert.Contains("THROW 51007,'Independent movement batch readback mismatch'", verifier);
         Assert.Contains("DROP TABLE #gmc_independent_movements", verifier);
+        Assert.Contains("IF @returnIds=1 SELECT id FROM #gmc_independent_movements ORDER BY id", verifier);
+        Assert.Single(verifier.Split("verify.ExecuteReader()", StringSplitOptions.None).Skip(1));
         Assert.Single(verifier.Split("verify.ExecuteNonQuery()", StringSplitOptions.None).Skip(1));
     }
 

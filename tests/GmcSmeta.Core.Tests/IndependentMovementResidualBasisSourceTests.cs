@@ -27,6 +27,32 @@ public sealed class IndependentMovementResidualBasisSourceTests
         Assert.Contains("ReadMovementTargets(conn, tx, contractId, rows, requireIssueHierarchy: true)", source[linked..]);
         Assert.DoesNotContain("BeginTransaction", independent[..independent.IndexOf("Edit an independent movement", StringComparison.Ordinal)]);
     }
+    [Theory]
+    [InlineData("exact", true)]
+    [InlineData("unexpected-addition", false)]
+    [InlineData("replaced-old-id", false)]
+    [InlineData("changed-old-bytes", false)]
+    [InlineData("removed-old-row", false)]
+    [InlineData("missing-created-id", false)]
+    [InlineData("duplicated-created-id", false)]
+    public void ExistingSnapshotConfirmsExactlyTheStagedIndependentAppends(string variant, bool expected)
+    {
+        static Dictionary<string, object?> Row(long id, string? note = null) =>
+            new() { ["id"] = id, ["position_id"] = 17L, ["qty"] = 1d, ["note"] = note };
+        Dictionary<string, object?>[] before = [Row(1), Row(3, "Склад")];
+        Dictionary<string, object?>[] after = variant switch
+        {
+            "unexpected-addition" => [Row(1), Row(3, "Склад"), Row(8), Row(9)],
+            "replaced-old-id" => [Row(1), Row(4, "Склад"), Row(8)],
+            "changed-old-bytes" => [Row(1, ""), Row(3, "Склад "), Row(8)],
+            "removed-old-row" => [Row(1), Row(8)],
+            "missing-created-id" => [Row(1), Row(3, "Склад"), Row(9)],
+            _ => [Row(1), Row(3, "Склад"), Row(8)]
+        };
+        long[] staged = variant == "duplicated-created-id" ? [8, 8] : [8];
+        Assert.Equal(expected, GmcSmeta.Core.Db.SqlServerProcurement.MatchesIndependentMovementAppend(before, after, staged));
+    }
+
     [Fact]
     public void IndependentEditKeepsPositionBasisThroughItsExistingExactAfterImage()
     {

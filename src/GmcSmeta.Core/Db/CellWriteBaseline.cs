@@ -188,7 +188,7 @@ public sealed class CellWriteBaseline
         return true;
     }
 
-    private static bool SameCanonicalRow(Dictionary<string, object?> left, Dictionary<string, object?> right)
+    internal static bool SameCanonicalRow(Dictionary<string, object?> left, Dictionary<string, object?> right)
     {
         if (ReferenceEquals(left, right)) return true;
         if (!left.Keys.SequenceEqual(right.Keys, StringComparer.Ordinal)) return false;
