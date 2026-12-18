@@ -161,7 +161,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(systemSmr.ApplyAndRecordBulk(conn, tx, intent)), false);
             if (adapter is SqlPositionTransferCommand transfer)
                 return (SqlWriteJournalResult.Recorded(transfer.ApplyAndRecord(conn, tx, intent)), false);
-            if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedMaterialsJournalProof: true } or
+            if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true } or
+                SqlPurchasePriceKeyCommand { RequiresOwnedMaterialsJournalProof: true } or
                 SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true } or
                 SqlPurchasePriceKeyCommand { RequiresOwnedSummarySaleJournalProof: true } or
                 SqlPurchasePriceKeyCommand { RequiresOwnedFormulaCreationJournalProof: true } or

@@ -681,6 +681,16 @@ public partial class EstimateView
         !(field == "qty" && NeedsFinancialEditorGraph([row.Id], field)) &&
         field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
 
+    private SqlWritePreparedCommand PrepareScopedClipboardPrices(IReadOnlyList<NumericPasteEdit> edits)
+    {
+        if (_scopedCells is not { } originals || _scopedReadNonce is not { } nonce)
+            throw new SqlWriteDependencyException("Недоступен точный пакет цен КП.");
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedClipboardSalePrices(nonce,
+            edits.Select(edit => originals.Numbers[(edit.PositionId, "price")]), Guid.NewGuid(), _scopedSession,
+            edits.ToDictionary(edit => edit.PositionId, edit => edit.Value), Guid.NewGuid());
+        return SqlWriteExecutor.Prepare(command.Intent, command);
+    }
+
     private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
         string? groupKey = null, bool formulaCreationFromEstimateEditor = false)
     {

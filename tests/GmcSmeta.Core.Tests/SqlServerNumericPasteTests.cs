@@ -91,12 +91,14 @@ public sealed class SqlServerNumericPasteTests
         Assert.Contains("FillWorkFromCatalogWithReceipt", ui);
     }
 
-    [Fact]
-    public void TwoRootSalePricesHaveOneReceiptAndUndoOnlyTheirOwnValues()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TwoRootSalePricesHaveOneReceiptAndUndoOnlyTheirOwnValues(bool clipboard)
     {
         var epoch = Guid.NewGuid();
         var owner = Guid.NewGuid();
-        SqlScopedNumericCell Root(long id, double? price, string? formula)
+        SqlScopedNumericCell Root(long id, double? price, string? formula, long system = 14, SqlPositionNumericField field = SqlPositionNumericField.SalePrice)
         {
             // The native identity is normally made by SqlDataReader. Everything after it is production code.
             var type = typeof(SqlNoteWriteBaseline);
@@ -105,16 +107,46 @@ public sealed class SqlServerNumericPasteTests
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(identity, value);
             Set(nameof(identity.Schema32Fixture), true); Set(nameof(identity.ProtocolEpoch), epoch);
             Set(nameof(identity.ContractId), 12L); Set(nameof(identity.ObjectId), 13L);
-            Set(nameof(identity.SystemId), 14L); Set(nameof(identity.PositionId), id);
+            Set(nameof(identity.SystemId), system); Set(nameof(identity.PositionId), id);
             Set(nameof(identity.Field), "note"); Set(nameof(identity.Name), SqlWriteValue.From("Фланец"));
             Set(nameof(identity.Unit), SqlWriteValue.From("шт")); Set(nameof(identity.CatalogId), SqlWriteValue.From(null));
             Set(nameof(identity.Form), SqlWriteValue.From(null));
-            return new(identity, SqlPositionNumericField.SalePrice, SqlWriteValue.From(price), SqlWriteValue.From(formula));
+            return new(identity, field, SqlWriteValue.From(price), SqlWriteValue.From(formula));
         }
         var originals = new[] { Root(15, 10d, "\"5*2\""), Root(16, null, null) };
-        var write = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Guid.NewGuid().ToString("N"), originals,
-            Guid.NewGuid(), owner, new Dictionary<long, string> { [15] = "12.25", [16] = "8" },
-            Guid.NewGuid(), requireInEstimate: true);
+        Guid operation = Guid.NewGuid(), group = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        var prices = new Dictionary<long, decimal> { [15] = 12.25m, [16] = 8m };
+        var materials = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, originals, operation, owner,
+            new Dictionary<long, string> { [15] = "12.25", [16] = "8" }, group, requireInEstimate: true);
+        var write = clipboard ? SqlPurchasePriceKeyCommand.CreateOwnedClipboardSalePrices(nonce, originals,
+            operation, owner, prices, group) : materials;
+        if (clipboard)
+        {
+            Assert.Equal(materials.Intent.Kind, write.Intent.Kind);
+            Assert.Equal(materials.Intent.Changes.ToArray(), write.Intent.Changes.ToArray());
+            Assert.NotEqual(materials.Intent.RequestFingerprint, write.Intent.RequestFingerprint);
+            Assert.False(SqlWriteReceipt.IsConfirmed(owner, write.Intent, Confirm(materials)));
+            Assert.Equal(materials.PrepareScope(materials.Intent).Requests.ToArray(),
+                write.PrepareScope(write.Intent).Requests.ToArray());
+            Assert.Throws<InvalidOperationException>(() => write.Apply(null!, null!, write.Intent));
+            Assert.ThrowsAny<ArgumentException>(() => SqlPurchasePriceKeyCommand.CreateOwnedClipboardSalePrices(nonce,
+                [originals[0], Root(16, null, null, field: SqlPositionNumericField.Quantity)], operation, owner, prices, group));
+            Assert.ThrowsAny<ArgumentException>(() => SqlPurchasePriceKeyCommand.CreateOwnedClipboardSalePrices(nonce,
+                [originals[0], Root(17, null, null)], operation, owner, prices, group));
+            var proof = new SqlClipboardPriceTargets(originals);
+            var native = originals.Select(r => SqlClipboardPriceTargets.Member.From(r.Identity)).ToArray();
+            proof.RequireCurrent(native);
+            Assert.Throws<InvalidDataException>(() => proof.RequireCurrent([native[0]]));
+            Assert.Throws<InvalidDataException>(() => proof.RequireCurrent([native[0], native[1] with { Position = 17 }]));
+            Assert.Throws<InvalidDataException>(() => proof.RequireCurrent([native[0], native[1] with { System = 99 }]));
+            Assert.Throws<InvalidDataException>(() => proof.RequireCurrent([native[0], native[1] with { Contract = 88 }]));
+            var unchanged = SqlPurchasePriceKeyCommand.CreateOwnedClipboardSalePrices(nonce, [Root(15, 12.25d, null), Root(16, 8d, null)],
+                operation, owner, prices, group);
+            Assert.All(unchanged.Intent.Changes, change => Assert.Equal(change.Expected, change.Desired));
+            Assert.True(unchanged.RequiresOwnedClipboardPriceJournalProof);
+            Assert.Throws<InvalidOperationException>(() => unchanged.CreateInverse(owner, Confirm(unchanged), Guid.NewGuid()));
+        }
         SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand c) => new(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(c.Intent, c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))));
         decimal Total(SqlScopedNumericCell[] rows, decimal firstQty) => Totals.CalculateOne(new TagRules(),
@@ -137,6 +169,53 @@ public sealed class SqlServerNumericPasteTests
         Assert.Equal(originals.Select(r => (r.PositionId, r.Value, r.FormulaEvidence)),
             restored.Select(r => (r.PositionId, r.Value, r.FormulaEvidence)));
         Assert.Equal(40m, Total(restored, 4m));
+        if (clipboard)
+        {
+            SqlWriteExpectation Witness(SqlPurchasePriceKeyCommand command) =>
+                Assert.Single(command.Intent.Expectations.Where(e => e.Target.Field == "clipboard_price_targets"));
+            var redo = undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid());
+            Assert.Equal(Witness(write), Witness(undo));
+            Assert.Equal(Witness(write), Witness(redo));
+            Assert.True(undo.RequiresOwnedClipboardPriceJournalProof);
+            Assert.True(redo.RequiresOwnedClipboardPriceJournalProof);
+            Assert.Equal(write.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        }
+    }
+
+    [Fact]
+    public void ClipboardTerminalOwnerAcceptsBothNativeIntAndBigInt()
+    {
+        using var table = new System.Data.DataTable();
+        table.Columns.Add("system_id", typeof(int));
+        table.Columns.Add("contract_id", typeof(long));
+        table.Columns.Add("object_id", typeof(int));
+        var contract = (long)int.MaxValue + 12;
+        table.Rows.Add(14, contract, 13);
+        using var reader = table.CreateDataReader();
+        Assert.True(reader.Read());
+        Assert.Equal(new SqlClipboardPriceTargets.Member(15, 14, contract, 13),
+            SqlClipboardPriceTargets.Member.FromNative(reader, 15, firstOwnerOrdinal: 0));
+    }
+
+    [Fact]
+    public void ClipboardNativeProofIsBuiltFromTerminalRowsAfterProvisionalJournal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.Core"))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string path) => File.ReadAllText(Path.Combine(root!.FullName, "src", path));
+        var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
+        var journal = writer.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        Assert.True(journal >= 0);
+        Assert.Contains("summarySaleGroup || clipboardPrice || materialPlan", writer[..journal]);
+        Assert.Contains("p.system_id,sy.contract_id,c.object_id", writer[..journal]);
+        Assert.Contains("PlainOwnedRootReceiptEligibility", writer[..journal]);
+        Assert.Contains("clipboardTargets!.RequireCurrent(actualClipboard)", writer[journal..]);
+        Assert.Contains("!witness.Matches(reader, 4, afterMap)", writer[journal..]);
+        var ui = Read("GmcSmeta.App/EstimateView.Work.cs");
+        Assert.Contains("!financial && field == \"price\" && edits.Length >= 2", ui);
+        Assert.Contains("clipboardPrice ? PrepareScopedClipboardPrices(edits) : PrepareScopedNumeric(field, inputs)", ui);
+        Assert.Contains("ownerBeforeAdmission: RangeCurrent", ui);
     }
 
     [Fact]

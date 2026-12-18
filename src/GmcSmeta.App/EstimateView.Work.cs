@@ -54,6 +54,7 @@ public partial class EstimateView
         var scopedNonce = _scopedReadNonce;
         var scoped = scopedNonce is not null;
         var financialBasis = _scopedEstimateFinancial;
+        var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
         var window = Window.GetWindow(this);
@@ -160,19 +161,24 @@ public partial class EstimateView
             {
                 var inputs = edits.ToDictionary(edit => edit.PositionId,
                     edit => edit.Value.ToString(CultureInfo.InvariantCulture));
-                var prepared = NeedsFinancialGraph(inputs.Keys, field)
+                var financial = NeedsFinancialGraph(inputs.Keys, field);
+                var clipboardPrice = !financial && field == "price" && edits.Length >= 2 && !_inlineStagesOn &&
+                    mode == "estimate" && !snapshot.MoneyFromStages &&
+                    metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false };
+                var prepared = financial
                     ? await Task.Run(() =>
                     {
                         var command = SqlFinancialGraphCommand.CreateCells(financialBasis!.Original, field, inputs,
                             Guid.NewGuid(), session, nullActPriceIsZero: false);
                         return SqlWriteExecutor.Prepare(command.Intent, command);
                     })
-                    : PrepareScopedNumeric(field, inputs);
+                    : clipboardPrice ? PrepareScopedClipboardPrices(edits) : PrepareScopedNumeric(field, inputs);
                 // The shared handoff changes status before taking its FIFO ticket.
                 // Recheck the approved range there, without requiring an idle writer.
                 bool RangeCurrent() => OwnerCurrent() && TargetsCurrent() && visit == _scopedEstimateVisit &&
                     stageVisit == _inlineStagesVersion && EstimateTablePanel.IsVisible && ReferenceEquals(window, Window.GetWindow(this)) &&
                     scopedNonce == _scopedReadNonce && ReferenceEquals(snapshot, _estimate) &&
+                    (!clipboardPrice || ReferenceEquals(metadata, _doc)) &&
                     ReferenceEquals(scopedCursor, _scopedCursor) && ReferenceEquals(scopedOriginals, _scopedCells) &&
                     ReferenceEquals(financialBasis, _scopedEstimateFinancial);
                 if (!RangeCurrent())
