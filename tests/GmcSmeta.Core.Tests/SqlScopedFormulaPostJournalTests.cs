@@ -239,9 +239,54 @@ public sealed class SqlScopedFormulaPostJournalTests
         Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("null")]
+    public void EstimateChildPurchaseReadbackAndOwnUndoKeepPeerQuantity(string? originalToken)
+    {
+        const string field = "purchase_price";
+        var epoch = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var original = Original(originalToken, SqlPositionNumericField.PurchasePrice, null, component: true, epoch: epoch);
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(Guid.NewGuid().ToString("N"),
+            original, Guid.NewGuid(), owner, "12,25", requireInEstimate: true, formulaCreationFromEstimateEditor: true);
+        SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand c) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent, c.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))));
+        var applied = Confirm(command);
+        var after = command.AdvanceOwnedLogical(owner, applied);
+        Assert.True(command.RequiresOwnedFormulaCreationJournalProof);
+        Assert.Equal(12.25d, after.Value.Value);
+        // Model reopening the same physical child after a colleague entered a quantity formula.
+        var peerMap = SqlWriteValue.From("""{"qty":"=1+2"}""");
+        var observed = SqlScopedNumericCell.From(new SqlPurchasePriceOriginal(original.Identity, after.Value,
+            peerMap, SqlPositionNumericField.PurchasePrice));
+        bool Readback(SqlScopedNumericCell cell) => command.MatchesOwnedReadback(applied.Receipt!,
+            new Dictionary<(long,string), SqlScopedNumericCell> { [(cell.PositionId, field)] = cell });
+        Assert.True(Readback(observed));
+        Assert.False(Readback(Original(null, SqlPositionNumericField.PurchasePrice, 13d, true, epoch)));
+        Assert.False(Readback(Original(null, SqlPositionNumericField.PurchasePrice, 12.25d, true, epoch, parentId: 17)));
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), applied, Guid.NewGuid()));
+
+        var undo = command.CreateInverse(owner, applied, Guid.NewGuid());
+        var token = undo.Intent.Changes.Single(c => c.Target.Field == "formula_purchase_price");
+        var scalar = undo.Intent.Changes.Single(c => c.Target.Field == field);
+        Assert.Equal(12.25d, scalar.Expected.Value);
+        Assert.Null(scalar.Desired.Value);
+        var restoredMap = SqlFormulaKeyEvidence.Patch(peerMap, field, token.Expected, token.Desired);
+        Assert.Equal(original.FormulaEvidence, SqlFormulaKeyEvidence.Read(restoredMap, field));
+        Assert.Equal(SqlFormulaKeyEvidence.Read(peerMap, "qty"), SqlFormulaKeyEvidence.Read(restoredMap, "qty"));
+        Assert.Equal(command.Intent.Changes.ToArray(), undo.CreateInverse(owner, Confirm(undo), Guid.NewGuid()).Intent.Changes.ToArray());
+
+        var child = new CostMaterialsPosition(original.PositionId, 14, original.Identity.ParentId,
+            "Фланец", "шт", 3m, 100m, Convert.ToDecimal(observed.Value.Value), null, "", "", "", false);
+        var amounts = GmcSmeta.Core.Domain.MaterialsTileTotals.Count([child]);
+        Assert.Equal((0m, 36.75m), (amounts.Rev, amounts.Cost));
+        Assert.Equal(0m, GmcSmeta.Core.Domain.MaterialsTileTotals.Count([child with { Plan = null }]).Cost);
+    }
+
     private static SqlScopedNumericCell Original(string? nativeFormula,
         SqlPositionNumericField field = SqlPositionNumericField.Quantity, double? value = 6d, bool component = false,
-        Guid? epoch = null, long positionId = 15, long systemId = 14)
+        Guid? epoch = null, long positionId = 15, long systemId = 14, long parentId = 16)
     {
         // Only construct the SqlDataReader-backed identity synthetically; the
         // real command, canonical formula, receipt, and inverse are used.
@@ -262,7 +307,7 @@ public sealed class SqlScopedFormulaPostJournalTests
         Set(nameof(basis.Form), SqlWriteValue.From(null));
         if (component)
         {
-            Set(nameof(basis.ParentId), 16L);
+            Set(nameof(basis.ParentId), parentId);
             Set(nameof(basis.ComponentNumeric), true);
         }
         return new(basis, field, SqlWriteValue.From(value), SqlWriteValue.From(nativeFormula));

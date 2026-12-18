@@ -384,6 +384,7 @@ public partial class ActsEditorView
         if (prefetched is null) _scopedActPollCancellation?.Cancel();
         else if (!CanPollScopedAct() || prefetched.ReusePublished) return null;
         var requested = requestedActId ?? SelectedActId;
+        var historyReadback = ScopedHistoryReadbackFor(requested);
         RememberActViewport();
         _actExportCancellation?.Cancel();
         if (!requiredReadback && IsLoaded && !IsVisible)
@@ -480,7 +481,7 @@ public partial class ActsEditorView
                         : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked,
                             requiredDisplayed:publishedCursor,launchCursor:launchCursor,
                             requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0,
-                            confirmedReadback:confirmedReadback));
+                            confirmedReadback:confirmedReadback ?? historyReadback));
                 }
                 catch (Exception ex) when (ex is not SqlWriteDependencyException &&
                     LogicalLoadCurrent() && !ConfirmedAttachmentCurrent())
@@ -519,7 +520,8 @@ public partial class ActsEditorView
             if (!LoadOwnerCurrent()) return null;
             _acts = loaded.Acts;
 
-            if(scopedNonce is not null && (loaded.FeedHistoryLost || _scopedHistoryActId!=loaded.ActId ||
+            if(scopedNonce is not null && (_scopedHistoryReadback is not null && historyReadback is null ||
+                loaded.FeedHistoryLost || _scopedHistoryActId!=loaded.ActId ||
                 loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedHistoryCursor)!=true ||
                 _scopedActFeedCursor is not null && !loaded.ScopedCursor!.IsCompletedContinuationOf(_scopedActFeedCursor)))
                 ResetScopedActHistory();
@@ -537,7 +539,7 @@ public partial class ActsEditorView
             _scopedHistoryActId = loaded.ActId;
             _scopedInputs = loaded.ScopedInputs;
             _scopedCreationEnabled=loaded.ScopedCreationEnabled;
-            if(confirmedReadback is not null && loaded.ConfirmedTargetsMatch!=true)
+            if((confirmedReadback ?? historyReadback) is not null && loaded.ConfirmedTargetsMatch!=true)
             {
                 _scopedUndo.Clear(); _scopedRedo.Clear();
             }
@@ -554,6 +556,16 @@ public partial class ActsEditorView
             if (RetryAttachmentOnly()) goto ReadAttached;
             if (!LoadOwnerCurrent()) return null;
             publishedTargetsMatch = loaded.ConfirmedTargetsMatch;
+            if (historyReadback is not null && ReferenceEquals(_scopedHistoryReadback, historyReadback))
+            {
+                if (!ReferenceEquals(historyReadback.Pending.Owner, Window.GetWindow(this)))
+                {
+                    _scopedUndo.Clear(); _scopedRedo.Clear();
+                }
+                _scopedHistoryReadback = null;
+                if (confirmedReadback is null && publishedTargetsMatch==false)
+                    SetStatus("Запись подтверждена SQL, но значения уже изменены. История КС-2 сброшена.",true);
+            }
         }
         catch (Exception) when (token.IsCancellationRequested)
         {

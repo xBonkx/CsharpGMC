@@ -60,10 +60,39 @@ public sealed class ActsEditorScopedHistorySourceTests
         Assert.True(text >= 0 && text < consume && consume < repeat && repeat < submit);
     }
 
-    private static string ReadSource()
+    [Fact]
+    public void FailedConfirmedQuantityReadbackStillProvesTheOwnStepOnRefreshAndPoll()
+    {
+        var writes = ReadSource();
+        var loader = ReadSource("Loading");
+        var feed = ReadSource("ScopedFeed");
+        var save = writes[writes.IndexOf("var confirmed=confirmedReceipt is null", StringComparison.Ordinal)..];
+        Assert.Contains("_scopedHistoryReadback=confirmed;", save[..save.IndexOf("await ReloadAsync", StringComparison.Ordinal)]);
+        Assert.Contains("historyAdded && pending.OrdinaryHistoryReadback", save);
+        // Reconciliation can finish after ShowActUnavailable has cleared the displayed sheet.
+        var capture = writes[writes.IndexOf("var pending=new ScopedPending(", StringComparison.Ordinal)..];
+        Assert.Contains("_ownedLinkedAct is null && _sheet is { Form:\"\""+" }", capture[..capture.IndexOf("_scopedPending=pending;", StringComparison.Ordinal)]);
+        Assert.DoesNotContain("_sheet is", save[..save.IndexOf("await ReloadAsync", StringComparison.Ordinal)]);
+        Assert.Contains("_scopedHistoryReadback is null &&", writes);
+        Assert.Contains("own.Pending.ActId==requested", writes);
+        Assert.Contains("var historyReadback = ScopedHistoryReadbackFor(requested);", loader);
+        Assert.Contains("confirmedReadback:confirmedReadback ?? historyReadback", loader);
+        Assert.Contains("var historyReadback = ScopedHistoryReadbackFor(id);", feed);
+        Assert.Contains("historyReadback is null && !_loadFailed", feed);
+        Assert.Contains("confirmedReadback: historyReadback", feed);
+        Assert.Contains("ReferenceEquals(historyReadback, ScopedHistoryReadbackFor(id))", feed);
+        var settled = loader.IndexOf("if (historyReadback is not null && ReferenceEquals(_scopedHistoryReadback, historyReadback))", StringComparison.Ordinal);
+        Assert.True(settled > loader.IndexOf("publishedTargetsMatch = loaded.ConfirmedTargetsMatch;", StringComparison.Ordinal));
+        var apply = loader[loader.IndexOf("if((confirmedReadback ?? historyReadback)", StringComparison.Ordinal)..settled];
+        Assert.Contains("loaded.ConfirmedTargetsMatch!=true", apply);
+        Assert.Contains("_scopedUndo.Clear(); _scopedRedo.Clear();", apply[..apply.IndexOf("ApplyScopedInputAccess();", StringComparison.Ordinal)]);
+        Assert.DoesNotContain("EnqueueScoped", loader + feed);
+    }
+
+    private static string ReadSource(string part = "ScopedWrites")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
-        const string relative = "src/GmcSmeta.App/ActsEditorView.ScopedWrites.cs";
+        var relative = $"src/GmcSmeta.App/ActsEditorView.{part}.cs";
         while (root is not null && !File.Exists(Path.Combine(root.FullName, relative)))
             root = root.Parent;
         Assert.NotNull(root);

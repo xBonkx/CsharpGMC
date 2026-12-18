@@ -43,13 +43,19 @@ public partial class EstimateView
     // must not admit writes against the previous displayed snapshot.
     private SqlWriteFeedCursor? _scopedAttachFloor;
 
+    // A navigation read advances the minimum acceptable snapshot, not the
+    // displayed rows, their Undo basis or an editor's uncommitted input.
+    internal void RetainScopedEstimateReadFloor(SqlWriteFeedCursor shellCursor) =>
+        _scopedAttachFloor = SqlFeedSnapshot.RequireRecoveryBasis(_scopedAttachFloor ?? _scopedLaunchCursor, shellCursor);
+
+    private bool MeetsScopedEstimateReadFloor(SqlWriteFeedCursor? cursor) =>
+        _scopedAttachFloor is null || cursor?.IsCompletedContinuationOf(_scopedAttachFloor) == true;
+
     internal void RequireScopedRefreshOnAttach(SqlWriteFeedCursor shellCursor)
     {
         if (_scopedReadNonce is null || !CanTransferDocument)
             throw new InvalidOperationException("Редактор не готов к повторному открытию S-01.");
-        // The shell witnessed this version elsewhere. It is not evidence that
-        // the cached rows (or their Undo history) have reached that version.
-        _scopedAttachFloor = SqlFeedSnapshot.RequireRecoveryBasis(_scopedAttachFloor ?? _scopedLaunchCursor, shellCursor);
+        RetainScopedEstimateReadFloor(shellCursor);
         _publishedEstimateRevision = "";
         _reloadAfterAttach = true;
     }

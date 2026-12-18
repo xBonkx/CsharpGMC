@@ -31,11 +31,17 @@ public partial class ActsEditorView
     private sealed record ScopedHistory(SqlWritePreparedCommand Command,SqlWriteExecutionResult Result);
     private readonly List<ScopedHistory> _scopedUndo=new(), _scopedRedo=new();
     private sealed record ScopedPending(SqlWritePreparedCommand Command,string Input,int Direction,SqlWriteFeedCursor Cursor,
-        string ConnectionString,string Nonce,int ContractId,long ActId,Window Owner,
+        string ConnectionString,string Nonce,int ContractId,long ActId,Window Owner,bool OrdinaryHistoryReadback,
         ScopedHistory? HistorySource,SqlWriteFeedCursor? HistoryCursor);
     private sealed record ScopedConfirmedAct(ScopedPending Pending,SqlWriteReceipt Receipt,
         long CreatedActId,long CreatedPositionId);
     private ScopedPending? _scopedPending;
+    // Confirmed SQL, unverified local history. This is read evidence, never a write to replay.
+    private ScopedConfirmedAct? _scopedHistoryReadback;
+    private ScopedConfirmedAct? ScopedHistoryReadbackFor(long requested) =>
+        _scopedHistoryReadback is { } own && own.Pending.ActId==requested &&
+        own.Pending.ContractId==_contractId && own.Pending.Nonce==_scopedReadNonce &&
+        own.Pending.ConnectionString==_connectionString ? own : null;
     private readonly List<Window> _scopedWriteCloseOwners=new();
     internal Task? ScopedWriteCompletion { get; private set; }
 
@@ -43,7 +49,7 @@ public partial class ActsEditorView
         ScopedReadCursor is { IsPartial:false } cursor && _scopedActFeedCursor is { IsPartial:false } observed &&
         observed.IsCompletedContinuationOf(cursor) &&
         (_scopedActLaunchCursor is null || cursor.IsCompletedContinuationOf(_scopedActLaunchCursor)) &&
-        _scopedPending is null && (_scopedQueue?.PendingCount ?? 0)==0 &&
+        _scopedHistoryReadback is null && _scopedPending is null && (_scopedQueue?.PendingCount ?? 0)==0 &&
         IsLoaded && IsVisible && !_building && !_loadingAct && !_actLoadRequired && !_loadFailed &&
         !ActWritePending && !_exportInProgress;
     private bool ScopedCanSubmit => ScopedCommandReady && _scopedInputs is not null && !_signed;
@@ -594,6 +600,7 @@ public partial class ActsEditorView
         if(_scopedQueue is { } queue) _=queue.SealScopedAndDrainAsync();
         _scopedQueue=null;
         _scopedUndo.Clear(); _scopedRedo.Clear();
+        _scopedHistoryReadback=null;
         _scopedHistoryCursor=null;
         _scopedHistoryActId=0;
         _scopedActFeedCursor=null;
@@ -703,6 +710,8 @@ public partial class ActsEditorView
             Window.GetWindow(this) is not { IsLoaded:true } owner)
             throw new InvalidOperationException("Контекст S-01 изменился. Обновите КС.");
         var pending=new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner,
+            _ownedLinkedAct is null && _sheet is { Form:"" } && command.Adapter is
+                (SqlActQuantityCommand { RequiresTerminalGraph:false } or SqlActChargeCommand { RequiresTerminalGraph:false }),
             historySource,_scopedHistoryCursor);
         _scopedPending=pending;
         return ScopedWriteCompletion=RunScopedActWriteAsync(pending,reconcileOnly:false);
@@ -776,6 +785,7 @@ public partial class ActsEditorView
         var unknown=reconcileOnly;
         var applied=false;
         var historyUnavailable=false;
+        var historyAdded=false;
         SqlWriteReceipt? confirmedReceipt=null;
         ContractCellSaveQueue? queue=null;
         try
@@ -914,6 +924,7 @@ public partial class ActsEditorView
                         else _scopedRedo.Clear();
                         var history=pending.Direction<0 ? _scopedRedo : _scopedUndo;
                         history.Add(new(pending.Command,result));
+                        historyAdded=true;
                         if(history.Count>128) history.RemoveAt(0);
                     }
                 }
@@ -996,6 +1007,8 @@ public partial class ActsEditorView
             var confirmed=confirmedReceipt is null ? null : new ScopedConfirmedAct(pending,confirmedReceipt,
                 pending.Command.Adapter is SqlActLifecycleCommand { IsCreation:true } ? reloadId : 0,
                 pending.Command.Adapter is SqlActExtraCommand { IsCreation:true } ? selectPosition : 0);
+            if(historyAdded && pending.OrdinaryHistoryReadback)
+                _scopedHistoryReadback=confirmed;
             var readbackGeneration=_actLoadGeneration+1;
             var matches=await ReloadAsync(reloadId,reuseList:false,requiredReadback:true,confirmedReadback:confirmed);
             if(_actLoadGeneration!=readbackGeneration || pending.ConnectionString!=_connectionString ||

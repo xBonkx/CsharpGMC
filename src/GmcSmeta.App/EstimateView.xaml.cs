@@ -309,7 +309,8 @@ public partial class EstimateView : UserControl
             : focusId is int id ? RowViewIndex.ByPositionId.GetValueOrDefault(id) : null;
         bool FocusOwnerCurrent() => _scopedReadNonce is null || (_reloadGate.IsLatest(request) &&
             !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
-            ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor));
+            ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor) &&
+            MeetsScopedEstimateReadFloor(focusCursor));
         if (selected is not null && EstimateGrid.Items.Contains(selected) && FocusOwnerCurrent() && !HasActiveEstimateEdit())
         {
             if (!ReferenceEquals(EstimateGrid.SelectedItem, selected) &&
@@ -1332,6 +1333,7 @@ public partial class EstimateView : UserControl
                     if (scopedNonce != _scopedReadNonce || !ReferenceEquals(loaded.Estimate, _estimate) ||
                         !ReferenceEquals(loaded.ScopedCursor, _scopedCursor)) return false;
                     if (_reloadGate.IsLatest(request) && !token.IsCancellationRequested &&
+                        MeetsScopedEstimateReadFloor(loaded.ScopedCursor) &&
                         (prefetchedScoped is null || visit == _scopedEstimateVisit)) return true;
                     // If no replacement request owns the gate, preserve the
                     // authoritative reload on this owner, including on reattach.

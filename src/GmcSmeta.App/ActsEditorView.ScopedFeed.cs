@@ -59,6 +59,7 @@ public partial class ActsEditorView
         var attachment = _exportAttachmentGeneration;
         var displayed = ScopedReadCursor;
         var history = _scopedHistoryCursor;
+        var historyReadback = ScopedHistoryReadbackFor(id);
         var retained = displayed ?? history;
         var observed = _scopedActFeedCursor;
         var launch = _scopedActLaunchCursor;
@@ -68,17 +69,18 @@ public partial class ActsEditorView
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration &&
             nonce == _scopedReadNonce && connection == _connectionString && contract == _contractId &&
             id == _actId && ReferenceEquals(displayed, ScopedReadCursor) &&
-            ReferenceEquals(history, _scopedHistoryCursor) &&
+            ReferenceEquals(history, _scopedHistoryCursor) && ReferenceEquals(historyReadback, ScopedHistoryReadbackFor(id)) &&
             ReferenceEquals(observed, _scopedActFeedCursor) && ReferenceEquals(launch, _scopedActLaunchCursor) &&
             editable == _scopedEditable && ReferenceEquals(linked, _ownedLinkedAct);
         try
         {
-            var canReuse = !_loadFailed && displayed is not null && _publishedActId == id;
+            var canReuse = historyReadback is null && !_loadFailed && displayed is not null && _publishedActId == id;
             var loaded = await ReadOwnedActSnapshotAsync(connection, nonce, contract, id, id > 0,
                 editable, token, probeCursor: canReuse ? observed ?? displayed : null,
                 probeKinds: canReuse ? _scopedActFeedKinds : null, linked: linked,
                 ownerCursor: observed ?? displayed ?? launch, requiredDisplayed: retained, launchCursor: launch,
-                requireLinkedReportProof: linked?.ExpectedReportLines is not null && _publishedActId == 0);
+                requireLinkedReportProof: linked?.ExpectedReportLines is not null && _publishedActId == 0,
+                confirmedReadback: historyReadback);
             if (!Current()) return;
             if (loaded.ReusePublished)
             {

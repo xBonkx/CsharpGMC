@@ -299,15 +299,23 @@ public sealed class MaterialsSnapshotProjectionSourceTests
 
 
     [Fact]
-    public void EstimateDirectComponentQuantityUsesNativeSiblingProjectionNotMaterialsNotesOrPaste()
+    public void EstimateDirectComponentQuantityAndPurchaseUseNativeSiblingProjectionNotMaterialsNotesOrPaste()
     {
         var app=Read("EstimateView.ScopedCells.cs","GmcSmeta.App");
         var read=Read("Db/SqlPlainPositionRead.cs","GmcSmeta.Core");
         var original=Read("Db/SqlPurchasePriceOriginal.cs","GmcSmeta.Core");
         Assert.Contains("includeQuantity: wantQuantity", app);
-        Assert.Contains("""numbers.TryAdd((area.PositionId, "qty"), SqlScopedNumericCell.From(area))""", app);
-        Assert.Contains("""(row.IsSub && field is not ("note" or "area_manual" or "basis" or "qty"))""", app);
+        Assert.Contains("""numbers.TryAdd((area.PositionId, SqlPositionNumericPolicy.Column(area.Field)), SqlScopedNumericCell.From(area))""", app);
+        Assert.Contains("""(row.IsSub && field is not ("note" or "area_manual" or "basis" or "qty" or "purchase_price"))""", app);
         Assert.Contains("""!(row.IsSub && field == "qty")""", app);
+        Assert.Contains("includePurchase: wantQuantity && (fields & SqlPositionFeedFields.PurchasePrice) != 0",app);
+        Assert.Contains("if (includeComponentPurchase && !includeComponentQuantity)",read);
+        Assert.Contains("""includeComponentPurchase ? ",p.purchase_price" : "" """.TrimEnd(),read);
+        Assert.Contains("reader.IsDBNull(18) ? null : reader.GetDouble(18)",original);
+        Assert.Contains("map, SqlPositionNumericField.PurchasePrice",original);
+        // Price paste continues to skip children; only the direct editor gains a native purchase key.
+        Assert.Contains("""if (field != "qty" && row.Source.ParentPositionId is not null) continue;""",
+            Read("EstimateView.Work.cs","GmcSmeta.App"));
         Assert.Contains("includeComponentQuantity: includeQuantity", original);
         Assert.Contains("new SqlPurchasePriceOriginal(identity,", original);
         Assert.Contains("SqlPositionNumericField.Quantity", original);
@@ -332,7 +340,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
             app.IndexOf("// The combined plain projection already carries root colors.", StringComparison.Ordinal));
         var edit=app[app.IndexOf("private bool CanEditScopedCell",StringComparison.Ordinal)..
             app.IndexOf("private bool CanPasteScopedNumber",StringComparison.Ordinal)];
-        Assert.Contains("(row.IsSub && field is not (\"note\" or \"area_manual\" or \"basis\" or \"qty\"))",edit);
+        Assert.Contains("(row.IsSub && field is not (\"note\" or \"area_manual\" or \"basis\" or \"qty\" or \"purchase_price\"))",edit);
         Assert.Contains("(row.IsAreaSummary && field is not (\"note\" or \"basis\")) || row.OutOfKp",edit);
         Assert.Contains("originals.Numbers.ContainsKey((row.Id, field))",edit);
         Assert.Contains("tx.IsolationLevel != IsolationLevel.Snapshot",read);

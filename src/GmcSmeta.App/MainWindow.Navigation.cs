@@ -459,7 +459,11 @@ public partial class MainWindow
                     OpenEstimate(doc.Id);
                     return;
                 }
+                var kpFloor = nonce is not null && estimate.ScopedNonce == nonce &&
+                    doc is { Kind: "kp", IsStage: false, StageRest: false } ? loaded.Cursor : null;
+                if (kpFloor is not null) estimate.RetainScopedEstimateReadFloor(kpFloor);
                 if (changed) SynchronizeNavigation(doc, rebuildTree: true);
+                if (kpFloor is not null && (!IsCurrent() || !ReferenceEquals(estimate, PageHost.Content))) return;
                 estimate.RequestRefresh();
                 StatusText.Text = $"{doc.Title}  ·  список объектов и документов обновлён";
                 return;

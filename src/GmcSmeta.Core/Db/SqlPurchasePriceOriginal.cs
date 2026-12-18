@@ -95,31 +95,34 @@ public sealed class SqlPurchasePriceOriginal
     }
 
     // One existing owned Snapshot batch returns the native area and,
-    // when the Estimate quantity editor is admitted, the child's qty/map.
+    // when requested, the child's quantity and purchase price with one formula map.
     // Summary children and parents require a separate dependent writer.
     internal static IReadOnlyList<SqlPurchasePriceOriginal> ReadSchema32ComponentAreas(
         SqlConnection conn, SqlTransaction tx, IReadOnlyList<(long ContractId, long PositionId)> targets,
-        CancellationToken token, SqlFeedProjectionBudget budget, bool includeQuantity = false) =>
-        SqlPlainPositionRead.Read<(SqlPurchasePriceOriginal? Area, SqlPurchasePriceOriginal? Quantity)>(
+        CancellationToken token, SqlFeedProjectionBudget budget, bool includeQuantity = false, bool includePurchase = false) =>
+        SqlPlainPositionRead.Read<SqlPurchasePriceOriginal[]>(
             conn, tx, targets, SqlPlainPositionField.Numeric, (reader, contractId, positionId) =>
             {
                 if (reader.IsDBNull(13) || !IsPlainManualArea(reader, 15, budget) ||
-                    !IsPlainManualArea(reader, 14, budget)) return default;
+                    !IsPlainManualArea(reader, 14, budget)) return [];
                 budget.ChargeIdentity(reader);
                 var identity = new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true,
                     parentOrdinal: 13, componentNumeric: true);
                 var area = new SqlPurchasePriceOriginal(identity,
                     SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetDouble(11)),
                     SqlWriteValue.From(null), SqlPositionNumericField.ManualArea);
-                if (!includeQuantity) return (area, null);
+                if (!includeQuantity) return [area];
                 budget.Charge(reader, 17);
-                return (area, new SqlPurchasePriceOriginal(identity,
-                    SqlWriteValue.From(reader.IsDBNull(16) ? null : reader.GetDouble(16)),
-                    SqlWriteValue.From(reader.IsDBNull(17) ? null : reader.GetString(17)), SqlPositionNumericField.Quantity));
+                var map = SqlWriteValue.From(reader.IsDBNull(17) ? null : reader.GetString(17));
+                var qty = new SqlPurchasePriceOriginal(identity,
+                    SqlWriteValue.From(reader.IsDBNull(16) ? null : reader.GetDouble(16)), map, SqlPositionNumericField.Quantity);
+                if (!includePurchase) return [area, qty];
+                return [area, qty, new(identity, SqlWriteValue.From(reader.IsDBNull(18) ? null : reader.GetDouble(18)),
+                    map, SqlPositionNumericField.PurchasePrice)];
             }, SqlPositionNumericField.ManualArea, schema32Fixture: true, requireInEstimate: true,
-            includeComponents: true, token: token, allowIneligible: true, includeComponentQuantity: includeQuantity)
-            .SelectMany(pair => pair.Area is null ? Enumerable.Empty<SqlPurchasePriceOriginal>() :
-                pair.Quantity is null ? new[] { pair.Area } : new[] { pair.Area, pair.Quantity })
+            includeComponents: true, token: token, allowIneligible: true, includeComponentQuantity: includeQuantity,
+            includeComponentPurchase: includePurchase)
+            .SelectMany(row => row)
             .ToArray();
 
     internal static bool IsPlainManualArea(SqlDataReader reader, int extraOrdinal, SqlFeedProjectionBudget budget)

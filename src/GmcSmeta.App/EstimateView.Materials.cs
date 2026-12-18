@@ -327,7 +327,7 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
-            var ordinaryPlan = field == "purchase_price" && !row.IsSub;
+            var ordinaryPlan = field == "purchase_price";
             if (ordinaryPlan || field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
             {
                 if (MaterialsGrid is not { } grid) return false;

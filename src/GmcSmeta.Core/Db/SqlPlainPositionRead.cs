@@ -425,7 +425,8 @@ internal static class SqlPlainPositionRead
         Func<SqlDataReader, long, long, T> project,
         SqlPositionNumericField numericField = SqlPositionNumericField.PurchasePrice, bool includeMarkupCost = false,
         bool schema32Fixture = false, bool requireInEstimate = false, bool includeComponents = false,
-        CancellationToken token = default, bool allowIneligible = false, bool includeComponentQuantity = false)
+        CancellationToken token = default, bool allowIneligible = false, bool includeComponentQuantity = false,
+        bool includeComponentPurchase = false)
     {
         if (includeComponents && (!schema32Fixture || field != SqlPlainPositionField.Numeric ||
             numericField is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.ManualArea)))
@@ -433,6 +434,8 @@ internal static class SqlPlainPositionRead
         if (allowIneligible && (!includeComponents || numericField != SqlPositionNumericField.ManualArea ||
             tx.IsolationLevel != IsolationLevel.Snapshot))
             throw new ArgumentException("Optional component area admission requires the displayed Snapshot.");
+        if (includeComponentPurchase && !includeComponentQuantity)
+            throw new ArgumentException("Component purchase requires the same unsigned Estimate quantity projection.");
         if (includeComponentQuantity && (!includeComponents || !allowIneligible ||
             numericField != SqlPositionNumericField.ManualArea))
             throw new ArgumentException("Optional component quantity requires the displayed unsigned area projection.");
@@ -462,7 +465,8 @@ internal static class SqlPlainPositionRead
                     (includeComponents ? ",p.parent_id," +
                         (numericField is SqlPositionNumericField.Quantity or SqlPositionNumericField.ManualArea
                             ? ComponentParentExtra : "CAST(NULL AS nvarchar(max))") +
-                        ",p.extra_json" + (includeComponentQuantity ? ",p.qty,p.formulas" : "") : ""))
+                        ",p.extra_json" + (includeComponentQuantity ? ",p.qty,p.formulas" : "") +
+                        (includeComponentPurchase ? ",p.purchase_price" : "") : ""))
                 .Replace("{{lockPredicate}}", (SqlPositionNumericPolicy.RequiresUnsigned(numericField) ? "AND c.locked=0 " : "") +
                     (SqlPositionNumericPolicy.HasFormula(numericField) && !requireInEstimate && !includeComponents ? "" : "AND ISNULL(p.out_of_kp,0)=0")),
             _ => throw new ArgumentOutOfRangeException(nameof(field))

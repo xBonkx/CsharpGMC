@@ -32,6 +32,9 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.False(At(100).IsCompletedContinuationOf(basis));
         Assert.True(At(130).IsCompletedContinuationOf(basis));
         Assert.True(At(135).IsCompletedContinuationOf(basis));
+        var unfinished = new SqlWriteFeedCursor(epoch, 130, 2, 123, 140, 135, Guid.NewGuid());
+        Assert.False(unfinished.IsCompletedContinuationOf(basis));
+        Assert.False(new SqlWriteFeedCursor(epoch, 140, 2, 456).IsCompletedContinuationOf(basis));
         Assert.False(SqlFeedSnapshot.CannotRetainHistory(shell, displayed, 90));
         Assert.True(SqlFeedSnapshot.CannotRetainHistory(shell, displayed, 91));
         Assert.Throws<SqlWriteDependencyException>(() => SqlFeedSnapshot.RequireRecoveryBasis(floor,
@@ -57,6 +60,26 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("ReferenceEquals(attachFloor, _scopedAttachFloor)", idle);
         Assert.Contains("attachFloor: attachFloor", idle);
         Assert.Contains("attachFloor: attachFloor", read);
+    }
+
+    [Fact]
+    public void F5OnSameOpenKpCarriesNavigationFloorThroughTreeAndRowCallbacks()
+    {
+        var route = ReadApp("MainWindow.Navigation.cs").Split("private async void RefreshWorkspaceNavigation()")[1]
+            .Split("private async Task ReloadNavigationDataAsync(")[0];
+        var retain = route.IndexOf("RetainScopedNavigationCursor(loaded.Cursor)", StringComparison.Ordinal);
+        var handoff = route.IndexOf("estimate.RetainScopedEstimateReadFloor(kpFloor);", StringComparison.Ordinal);
+        var tree = route.IndexOf("SynchronizeNavigation(doc, rebuildTree: true)", StringComparison.Ordinal);
+        var refresh = route.IndexOf("estimate.RequestRefresh();", StringComparison.Ordinal);
+        Assert.True(retain >= 0 && retain < handoff && handoff < tree && tree < refresh);
+        Assert.Contains("!estimate.MatchesDocumentIdentity(doc)", route[retain..handoff]);
+        Assert.Contains("estimate.ScopedNonce == nonce", route[retain..handoff]);
+        Assert.Contains("!IsCurrent() || !ReferenceEquals(estimate, PageHost.Content)", route[tree..refresh]);
+        var read = ReadEditor();
+        var settled = read.Split("bool PublicationCurrent()")[1].Split("bool rowsPublished;")[0];
+        Assert.Contains("MeetsScopedEstimateReadFloor(loaded.ScopedCursor)", settled);
+        var focus = read.Split("bool FocusOwnerCurrent()")[1].Split("if (selected is not null")[0];
+        Assert.Contains("MeetsScopedEstimateReadFloor(focusCursor)", focus);
     }
 
     [Fact]

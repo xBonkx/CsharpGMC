@@ -593,7 +593,7 @@ public partial class EstimateView
                             token.ThrowIfCancellationRequested();
                             foreach (var area in SqlPurchasePriceOriginal.ReadSchema32ComponentAreas(conn, tx,
                                 chunk.Select(id => ((long)contractId, id)).ToArray(), token, areaBudget,
-                                includeQuantity: wantQuantity))
+                                includeQuantity: wantQuantity, includePurchase: wantQuantity && (fields & SqlPositionFeedFields.PurchasePrice) != 0))
                             {
                                 if (area.ProtocolEpoch != expectedEpoch)
                                     throw new SqlWriteDependencyException("Изменилось поколение исходных данных комплектующих S-01.");
@@ -605,10 +605,10 @@ public partial class EstimateView
                     // quantity key is not enough to disable the same child's manual area.
                     foreach (var area in areas)
                     {
-                        if (area.Field == SqlPositionNumericField.Quantity)
+                        if (area.Field is SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice)
                         {
-                            try { numbers.TryAdd((area.PositionId, "qty"), SqlScopedNumericCell.From(area)); }
-                            catch (System.IO.InvalidDataException) { /* noncanonical child formula stays read-only */ }
+                            try { numbers.TryAdd((area.PositionId, SqlPositionNumericPolicy.Column(area.Field)), SqlScopedNumericCell.From(area)); }
+                            catch (System.IO.InvalidDataException) { /* only this child field stays read-only */ }
                         }
                         else numbers.Add((area.PositionId, "area_manual"), SqlScopedNumericCell.From(area));
                     }
@@ -655,7 +655,7 @@ public partial class EstimateView
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
             !ScopedCellInputReady(estimate, row, field) ||
             _visibleEstimateMode != "estimate" || _scopedCells is not { } originals ||
-            field is null || row.IsSystem || (row.IsSub && field is not ("note" or "area_manual" or "basis" or "qty")) ||
+            field is null || row.IsSystem || (row.IsSub && field is not ("note" or "area_manual" or "basis" or "qty" or "purchase_price")) ||
             (row.IsAreaSummary && field is not ("note" or "basis")) || row.OutOfKp ||
             !(row.IsGroup ? EstimateGrid.Items.Contains(row) : !row.IsVirtual && _rows.Contains(row)) ||
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
@@ -676,6 +676,7 @@ public partial class EstimateView
 
     private bool CanPasteScopedNumber(EditableEstimateRow row, string? field) =>
         _scopedCellBurst is null && !row.IsGroup && !(row.IsSub && field == "qty") &&
+        (!row.IsSub || field != "purchase_price" || CanEditFinancialCell(row, field)) &&
         !(field == "qty" && NeedsFinancialEditorGraph([row.Id], field)) &&
         field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
 
