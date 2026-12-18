@@ -66,7 +66,7 @@ public sealed class PeopleInitialReadLifecycleTests
         Assert.Contains("throw new DBConcurrencyException", snapshot);
         var directoryRead = source[source.IndexOf(" ReadDirectory(", StringComparison.Ordinal)..
             source.IndexOf("ReadInitialSnapshot(", StringComparison.Ordinal)];
-        Assert.Equal(1, directoryRead.Split("using (var cmd = Command(conn, null,").Length - 1);
+        Assert.Equal(1, directoryRead.Split("using (var cmd = Command(conn, tx,").Length - 1);
         Assert.Contains("FROM dbo.people", source);
         Assert.Contains("PersonRows +", directoryRead);
         Assert.Contains("FROM dbo.cars", source);

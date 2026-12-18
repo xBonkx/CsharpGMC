@@ -94,7 +94,10 @@ public partial class MainWindow
             tags.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(tags);
             top.SubmenuOpened += (_, _) => tags.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
-            top.Items.Add(Item("Люди и автомобили (для допуска)…", OpenPeopleWorkspace, "Users", writes: true));
+            var people = Item("Люди и автомобили (для допуска)…", OpenPeopleWorkspace, "Users");
+            people.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
+            top.Items.Add(people);
+            top.SubmenuOpened += (_, _) => people.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
             top.Items.Add(Item("Журнал изменений…", () => OpenHistory(null), "History"));
             var trash = Item("Корзина (удалённые карточки и документы)…", OpenTrash, "Trash");
             top.Items.Add(trash);

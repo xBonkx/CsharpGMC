@@ -8,7 +8,7 @@
     <DockPanel Margin="22,16,22,14" LastChildFill="True">
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
             <DockPanel Margin="0,0,0,8">
-                <Button DockPanel.Dock="Right" Content="Загрузить из Excel…" Style="{StaticResource PythonToolbarButton}" ContentTemplate="{StaticResource IconLabelUpload}" Click="Import_Click"
+                <Button x:Name="ImportButton" DockPanel.Dock="Right" Content="Загрузить из Excel…" Style="{StaticResource PythonToolbarButton}" ContentTemplate="{StaticResource IconLabelUpload}" Click="Import_Click"
                         Padding="16,8" Margin="12,0,0,0" VerticalAlignment="Top"/>
                 <StackPanel>
                     <TextBlock x:Name="TitleText" Text="Люди и автомобили"
@@ -106,9 +106,9 @@
                             Click="PeopleAll_Click" Padding="8,4" Margin="0,0,5,0"/>
                     <Button x:Name="PeopleNone" Visibility="Collapsed" Content="Снять все" ContentTemplate="{StaticResource IconLabelX}" Style="{StaticResource PythonToolbarButton}"
                             Click="PeopleNone_Click" Padding="8,4" Margin="0,0,8,0"/>
-                    <Button Content="Выше" ContentTemplate="{StaticResource IconOnlyArrowUp}" Style="{StaticResource PythonToolbarButton}" ToolTip="Выше" Click="PersonUp_Click" Margin="0,0,4,0" Width="32" MinWidth="32" Padding="4" />
-                    <Button Content="Ниже" ContentTemplate="{StaticResource IconOnlyArrowDown}" Style="{StaticResource PythonToolbarButton}" ToolTip="Ниже" Click="PersonDown_Click" Margin="0,0,8,0" Width="32" MinWidth="32" Padding="4" />
-                    <Button Content="Добавить человека" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarButton}" Click="PersonAdd_Click" Padding="8,4" Margin="0,0,5,0"/>
+                    <Button x:Name="PersonUpButton" Content="Выше" ContentTemplate="{StaticResource IconOnlyArrowUp}" Style="{StaticResource PythonToolbarButton}" ToolTip="Выше" Click="PersonUp_Click" Margin="0,0,4,0" Width="32" MinWidth="32" Padding="4" />
+                    <Button x:Name="PersonDownButton" Content="Ниже" ContentTemplate="{StaticResource IconOnlyArrowDown}" Style="{StaticResource PythonToolbarButton}" ToolTip="Ниже" Click="PersonDown_Click" Margin="0,0,8,0" Width="32" MinWidth="32" Padding="4" />
+                    <Button x:Name="PersonAddButton" Content="Добавить человека" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarButton}" Click="PersonAdd_Click" Padding="8,4" Margin="0,0,5,0"/>
 
                     <Button x:Name="PersonActiveButton" Content="Не работает / Снова работает"
                             Click="PersonActive_Click" Padding="8,4" Margin="0,0,5,0"/>
@@ -150,13 +150,13 @@
                             Click="CarsAll_Click" Padding="8,4" Margin="0,0,5,0"/>
                     <Button x:Name="CarsNone" Visibility="Collapsed" Content="Снять все" ContentTemplate="{StaticResource IconLabelX}" Style="{StaticResource PythonToolbarButton}"
                             Click="CarsNone_Click" Padding="8,4" Margin="0,0,8,0"/>
-                    <Button Content="Выше" ContentTemplate="{StaticResource IconOnlyArrowUp}" Style="{StaticResource PythonToolbarButton}" ToolTip="Выше" Click="CarUp_Click" Margin="0,0,4,0" Width="32" MinWidth="32" Padding="4" />
-                    <Button Content="Ниже" ContentTemplate="{StaticResource IconOnlyArrowDown}" Style="{StaticResource PythonToolbarButton}" ToolTip="Ниже" Click="CarDown_Click" Margin="0,0,8,0" Width="32" MinWidth="32" Padding="4" />
-                    <Button Content="Добавить автомобиль" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarButton}" Click="CarAdd_Click" Padding="8,4" Margin="0,0,5,0"/>
+                    <Button x:Name="CarUpButton" Content="Выше" ContentTemplate="{StaticResource IconOnlyArrowUp}" Style="{StaticResource PythonToolbarButton}" ToolTip="Выше" Click="CarUp_Click" Margin="0,0,4,0" Width="32" MinWidth="32" Padding="4" />
+                    <Button x:Name="CarDownButton" Content="Ниже" ContentTemplate="{StaticResource IconOnlyArrowDown}" Style="{StaticResource PythonToolbarButton}" ToolTip="Ниже" Click="CarDown_Click" Margin="0,0,8,0" Width="32" MinWidth="32" Padding="4" />
+                    <Button x:Name="CarAddButton" Content="Добавить автомобиль" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PythonToolbarButton}" Click="CarAdd_Click" Padding="8,4" Margin="0,0,5,0"/>
 
-                    <Button Content="Не работает / Снова работает" Click="CarActive_Click"
+                    <Button x:Name="CarActiveButton" Content="Не работает / Снова работает" Click="CarActive_Click"
                             Padding="8,4" Margin="0,0,5,0"/>
-                    <Button Content="Удалить…" ContentTemplate="{StaticResource IconLabelTrash}" Click="CarDelete_Click" Padding="8,4"/>
+                    <Button x:Name="CarDeleteButton" Content="Удалить…" ContentTemplate="{StaticResource IconLabelTrash}" Click="CarDelete_Click" Padding="8,4"/>
                 </WrapPanel>
                 <DataGrid local:TableColumnMenu.Key="cars" local:TableColumnMenu.Exclude="В списке" local:TableColumnMenu.Protect="Марка|Госномер" x:Name="CarsGrid" AutoGenerateColumns="False" CanUserAddRows="False"
                           HeadersVisibility="Column" SelectionMode="Extended" SelectionUnit="FullRow" IsReadOnly="False"

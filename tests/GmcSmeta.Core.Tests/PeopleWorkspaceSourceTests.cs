@@ -19,6 +19,7 @@ public sealed class PeopleWorkspaceSourceTests
         var navigation = Source("MainWindow.Navigation.cs");
         Assert.Contains("OpenPeopleWorkspace, \"Users\"", navigation);
         Assert.DoesNotContain("new PeopleWindow(_sqlConnectionString!)", navigation);
+        Assert.Contains("var nonce = ScopedShellNonce;", Source("MainWindow.PeopleWorkspace.cs"));
         var markup = XDocument.Parse(Source("MainWindow.xaml"));
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var tab = markup.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "AuxWorkspaceTabs");
@@ -34,8 +35,9 @@ public sealed class PeopleWorkspaceSourceTests
         var host = Source("MainWindow.PeopleWorkspace.cs");
         Assert.Contains("if (_peopleWorkspace is null)", host);
         Assert.Contains("!view.TryLeave()", host);
-        Assert.Contains("if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;", host);
-        var reentry = host.IndexOf("if (showPeople && (!SqlWritesEnabled || _peopleWorkspace?.LegacyAdmissionCurrent != true))", StringComparison.Ordinal);
+        Assert.Contains("if (_sqlConnectionString is not { } connection || _startupClosed) return;", host);
+        Assert.Contains("if (nonce is null && !SqlWritesEnabled) return;", host);
+        var reentry = host.IndexOf("if (showPeople && !(_peopleWorkspace!.ScopedAdmissionCurrent ||", StringComparison.Ordinal);
         Assert.True(reentry >= 0);
         var publish = host.IndexOf("PeopleWorkspaceHost.Visibility = showPeople ?", StringComparison.Ordinal);
         Assert.True(publish > reentry);

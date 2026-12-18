@@ -288,6 +288,7 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlAttachmentMetadataCommand.FixtureKind)]
     [InlineData(SqlAgreementPdfRegisterCommand.FixtureKind)]
     [InlineData(SqlTagUpdateCommand.FixtureKind)]
+    [InlineData(SqlCarActiveCommand.FixtureKind)]
     public void Schema32FinancialKindsRequireOwnedTransportAndExactAdapters(string kind)
     {
         var intent = Intent(kind);
@@ -333,7 +334,8 @@ public sealed class SqlSchema32NoteAdmissionTests
     public void ExecutorRejectsImpersonatedFixtureKindBeforePreparingSql()
     {
         var kinds = SqlWriteProtocolAdmission.Fixture32Kinds.ToArray();
-        Assert.Equal(44, kinds.Length);
+        Assert.Equal(45, kinds.Length);
+        Assert.Contains(SqlCarActiveCommand.FixtureKind, kinds);
         Assert.DoesNotContain(SqlOwnedAgreementSubjectCommand.FixtureKind, kinds);
         Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(SqlOwnedAgreementSubjectCommand.FixtureKind));
         Assert.Throws<ArgumentException>(() => SqlWriteExecutor.Prepare(

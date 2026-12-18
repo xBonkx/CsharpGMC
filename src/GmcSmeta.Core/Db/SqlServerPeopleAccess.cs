@@ -227,17 +227,30 @@ public sealed partial class SqlServerPeopleAccess
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         AppLock(conn, tx);
         CheckRevision(conn, tx, expectedRevision);
-        foreach (var id in selected)
+        ApplyActiveCore(conn, tx, person, selected, active);
+        var rev = Bump(conn, tx);
+        VerifyDirectoryMutation(conn, tx, person, selected, active: active);
+        tx.Commit();
+        return rev;
+    }
+
+    // Caller supplies admission, revision/receipt ordering and COMMIT. The
+    // original UPDATE/DML count is shared by the legacy batch and the typed
+    // S-01 car active adapter; no transaction or meta.rev is opened here.
+    internal static void ApplyActiveCore(SqlConnection conn, SqlTransaction tx, bool person,
+        IReadOnlyCollection<long> ids, bool active) =>
+        ApplyActiveCore(conn, tx, person, ids.Select(id => (id, active)).ToArray());
+
+    internal static void ApplyActiveCore(SqlConnection conn, SqlTransaction tx, bool person,
+        IReadOnlyList<(long Id, bool Active)> values)
+    {
+        foreach (var (id, active) in values)
         {
             using var cmd = Command(conn, tx,
                 "UPDATE dbo." + (person ? "people" : "cars") + " SET active=@active WHERE id=@id",
                 ("@active", active), ("@id", id));
             if (SqlDmlCount.Execute(cmd) != 1) throw new DBConcurrencyException("Запись больше не существует.");
         }
-        var rev = Bump(conn, tx);
-        VerifyDirectoryMutation(conn, tx, person, selected, active: active);
-        tx.Commit();
-        return rev;
     }
 
     public string Reorder(bool person, IReadOnlyList<long> ids, string expectedRevision)

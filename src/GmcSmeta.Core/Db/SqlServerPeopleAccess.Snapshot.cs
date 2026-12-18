@@ -26,7 +26,7 @@ public sealed partial class SqlServerPeopleAccess
             throw new DBConcurrencyException("Сохранённые данные сотрудника не совпадают с отправленными.");
     }
 
-    private static void VerifySavedCar(SqlConnection conn, SqlTransaction tx, PeopleCar expected)
+    internal static void VerifySavedCar(SqlConnection conn, SqlTransaction tx, PeopleCar expected)
     {
         using var cmd = Command(conn, tx, CarRows + "WHERE id=@id", ("@id", expected.Id));
         using var reader = cmd.ExecuteReader();
@@ -34,9 +34,56 @@ public sealed partial class SqlServerPeopleAccess
             throw new DBConcurrencyException("Сохранённые данные автомобиля не совпадают с отправленными.");
     }
 
+    // Scoped S-01 verification after the journal receipt: every targeted car
+    // must be present with its exact desired active value. One bounded query
+    // for the whole atomic intent, not one command per car.
+    internal static void VerifyCarActive(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<(long Id, bool Active)> expected)
+    {
+        if (expected.Count == 0) return;
+        var json = JsonSerializer.Serialize(expected.Select(x => new { id = x.Id, active = x.Active }));
+        using var cmd = Command(conn, tx, """
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM OPENJSON(@expected)
+                    WITH (id bigint 'strict $.id', active bit 'strict $.active') expected
+                    LEFT JOIN dbo.cars actual ON actual.id=expected.id
+                WHERE actual.id IS NULL OR actual.active IS NULL
+                    OR CONVERT(bit,actual.active)<>expected.active
+            ) THEN 1 ELSE 0 END
+            """);
+        cmd.Parameters.Add("@expected", SqlDbType.NVarChar, -1).Value = json;
+        if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 0)
+            throw new DBConcurrencyException("Сохранённое состояние автомобиля не совпадает с отправленным.");
+    }
+
+    // Read exact original active flags under row locks before DML. The caller
+    // already holds the scoped per-target locks and compares them to the intent.
+    internal static Dictionary<long, bool> ReadCarActiveForUpdate(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyCollection<long> ids)
+    {
+        var result = new Dictionary<long, bool>();
+        if (ids.Count == 0) return result;
+        using var cmd = Command(conn, tx, """
+            SELECT actual.id, actual.active
+            FROM dbo.cars actual WITH (UPDLOCK,HOLDLOCK)
+            JOIN OPENJSON(@ids) WITH (id bigint 'strict $') wanted ON wanted.id=actual.id;
+            """);
+        cmd.Parameters.Add("@ids", SqlDbType.NVarChar, -1).Value =
+            JsonSerializer.Serialize(ids.Order().ToArray());
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var id = Convert.ToInt64(reader.GetValue(0));
+            if (!result.TryAdd(id, SqlFlag.Read(reader, 1)))
+                throw new InvalidDataException("Повтор ID автомобиля при чтении.");
+        }
+        if (reader.NextResult()) throw new InvalidDataException("Лишний результат чтения автомобилей.");
+        return result;
+    }
+
     // Check the whole selected batch once after all DML, including triggers on meta.rev.
     // The deletion/deactivation decision remains the one taken under the existing history locks.
-    private static void VerifyDirectoryMutation(SqlConnection conn, SqlTransaction tx, bool person,
+    internal static void VerifyDirectoryMutation(SqlConnection conn, SqlTransaction tx, bool person,
         IReadOnlyList<long> ids, bool? active = null, bool sortOrder = false, IReadOnlySet<long>? removed = null)
     {
         if (ids.Count == 0) return;
@@ -135,14 +182,20 @@ public sealed partial class SqlServerPeopleAccess
     }
 
     private static (IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars) ReadDirectory(
-        SqlConnection conn, bool showInactive, CancellationToken token)
+        SqlConnection conn, bool showInactive, CancellationToken token) =>
+        ReadDirectory(conn, null, showInactive, token);
+
+    // Same two independent result sets and sort keys; the optional transaction
+    // lets the S-01 Snapshot read inside its caller-owned transactional cursor.
+    internal static (IReadOnlyList<PeoplePerson> People, IReadOnlyList<PeopleCar> Cars) ReadDirectory(
+        SqlConnection conn, SqlTransaction? tx, bool showInactive, CancellationToken token)
     {
         var people = new List<PeoplePerson>();
         var cars = new List<PeopleCar>();
         var active = showInactive ? "" : "WHERE active=1 ";
         // Two independent result sets on the same legacy revision-fenced
         // connection. No MARS and no change to the filters or sort keys.
-        using (var cmd = Command(conn, null,
+        using (var cmd = Command(conn, tx,
             PersonRows +
             active + "ORDER BY sort_order,id;" +
             CarRows +

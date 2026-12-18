@@ -209,6 +209,7 @@ internal static class SqlWriteProtocolAdmission
         { SqlAttachmentMetadataCommand.FixtureKind, adapter => (adapter as SqlAttachmentMetadataCommand)?.FixtureNonce },
         { SqlAgreementPdfRegisterCommand.FixtureKind, adapter => (adapter as SqlAgreementPdfRegisterCommand)?.FixtureNonce },
         { SqlTagUpdateCommand.FixtureKind, adapter => (adapter as SqlTagUpdateCommand)?.FixtureNonce },
+        { SqlCarActiveCommand.FixtureKind, adapter => (adapter as SqlCarActiveCommand)?.FixtureNonce },
         { SqlServerWorkspace.SqlObjectHeaderCommand.FixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && !h.IsEmptyMode ? h.FixtureNonce : null },
         { SqlServerWorkspace.SqlObjectHeaderCommand.EmptyModeFixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && h.IsEmptyMode ? h.FixtureNonce : null },
         { SqlOwnedEmptyAgreementCreate.FixtureKind, adapter => (adapter as SqlOwnedEmptyAgreementCreate)?.FixtureNonce },
@@ -242,12 +243,12 @@ internal static class SqlWriteProtocolAdmission
     private static readonly string[] Schema32PreviousKinds = Fixture32Kinds
         .Where(kind => kind != SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind).ToArray();
 
-    // Exactly the historical 43, ordinary 44, or an explicitly installed
-    // 45–48 with successive explicit extensions; KP archive, subject,
-    // and folder archive are independently optional.
+    // The base manifest is historical 45, ordinary 46, or an explicitly
+    // installed 47–53 with successive explicit extensions; KP archive,
+    // subject, material unit, and folder archive are independently optional.
     internal static string BindSchema32RuntimeManifest(SqlCommand command)
     {
-        if (Schema32PreviousKinds.Length != 43 || Fixture32.Count != 52 ||
+        if (Schema32PreviousKinds.Length != 44 || Fixture32.Count != 53 ||
             !Fixture32.ContainsKey(SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind))
             throw new InvalidOperationException("Re-review the exact schema32 runtime manifest versions.");
         return BindAdapterManifest(command, Schema32PreviousKinds, requireDisabled: false, allowLinkedNoteExtension: true);

@@ -10,12 +10,22 @@ public partial class PeopleView
 
     private void Inline_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        if (IsScoped)
+        {
+            e.Cancel = true;
+            return;
+        }
         if (_closed || _loading || _operationBusy || _inlinePending || !LegacyAdmissionCurrent || string.IsNullOrWhiteSpace(_revision))
             e.Cancel = true;
     }
 
     private void Inline_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
     {
+        if (IsScoped)
+        {
+            e.Cancel = true;
+            return;
+        }
         if (e.EditAction != DataGridEditAction.Commit || e.Column is not PeopleInlineTextColumn column ||
             e.EditingElement is not TextBox editor) return;
         if (_loading || _operationBusy || _inlinePending || !LegacyAdmissionCurrent || string.IsNullOrWhiteSpace(_revision))

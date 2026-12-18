@@ -43,19 +43,36 @@ public partial class PeopleView : UserControl
     internal event Action? CloseRequested;
     private readonly Func<bool>? _legacyAdmission;
     internal bool LegacyAdmissionCurrent => !_closed && _legacyAdmission?.Invoke() == true;
-    internal bool HasPendingMutation => _operationBusy || _inlinePending;
-    internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading &&
+    internal bool HasPendingMutation => _operationBusy || _inlinePending || _pendingCarActive is not null;
+    internal bool CanRestart => !_operationBusy && !_inlinePending && !_loading && _pendingCarActive is null &&
         !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
 
     private static bool HasTextEditor(DataGrid grid) =>
         grid.CurrentCell.IsValid && grid.CurrentCell.Column.GetCellContent(grid.CurrentCell.Item) is TextBox;
 
     public PeopleView(string connectionString, long? objectId = null, Func<bool>? legacyAdmission = null)
+        : this(connectionString, objectId, legacyAdmission, null, null, null, null) { }
+
+    internal PeopleView(string connectionString, long? objectId, Func<bool>? legacyAdmission,
+        string? ownedSchema32Nonce, SqlWriteFeedCursor? displayed = null,
+        Func<SqlWriteFeedCursor?>? liveScopedCursor = null, Func<bool>? scopedAdmission = null)
     {
         _loading = true;
         InitializeComponent();
         _objectId = objectId;
-        _legacyAdmission = legacyAdmission ?? (() =>
+        if (ownedSchema32Nonce is not null)
+        {
+            SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, ownedSchema32Nonce);
+            if (IsAccess || displayed is not { IsPartial: false })
+                throw new SqlWriteDependencyException("Нет полного исходного снимка справочника S-01.");
+        }
+        _scopedNonce = ownedSchema32Nonce;
+        _scopedAdmission = scopedAdmission;
+        _liveScopedCursor = liveScopedCursor;
+        _displayedScopedCursor = displayed;
+        _scopedConnectionString = connectionString;
+        if (ownedSchema32Nonce is not null) PreviewKeyDown += Scoped_PreviewKeyDown;
+        _legacyAdmission = legacyAdmission ?? (ownedSchema32Nonce is not null ? () => false : () =>
             Window.GetWindow(this) is { } owner && MainWindow.LegacyServiceAdmissionCurrent(owner, connectionString));
         TitleText.Text = Title;
         SubtitleText.Text = IsAccess ?
@@ -81,13 +98,15 @@ public partial class PeopleView : UserControl
         HintText.Text = "Загрузка справочника…";
         Loaded += async (_, _) =>
         {
-            await InitializeAsync(connectionString, content);
+            if (IsScoped) await InitializeScopedAsync(content);
+            else await InitializeAsync(connectionString, content);
         };
     }
 
     internal bool TryLeave()
     {
         if (_operationBusy || _inlinePending) return false;
+        if (IsScoped) return _pendingCarActive is null && !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
         if (!LegacyAdmissionCurrent) return !HasTextEditor(PeopleGrid) && !HasTextEditor(CarsGrid);
         return _loading || (CommitChecks() && !_inlinePending);
     }
@@ -341,15 +360,18 @@ public partial class PeopleView : UserControl
     private void Search_Changed(object sender, TextChangedEventArgs e)
     {
         if (!_loading && !_operationBusy && !_inlinePending && PeopleGrid is not null &&
-            LegacyAdmissionCurrent && CommitChecks() && !_inlinePending) ApplyFilter();
+            (IsScoped || LegacyAdmissionCurrent) && CommitChecks() && !_inlinePending) ApplyFilter();
     }
     private async void Filter_Changed(object sender, RoutedEventArgs e)
     {
-        if (!_loading && PeopleGrid is not null) await ReloadReadOnlyAsync();
+        if (_loading || PeopleGrid is null) return;
+        if (IsScoped) await ReloadScopedDirectoryAsync();
+        else await ReloadReadOnlyAsync();
     }
     private void Selection_Changed(object sender, SelectionChangedEventArgs e) => UpdateCounts();
     private void People_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (IsScoped) return;
         if (Keyboard.Modifiers != ModifierKeys.Control || e.Key is not (Key.Up or Key.Down)) return;
         Move(true, e.Key == Key.Up ? -1 : +1);
         e.Handled = true;
@@ -357,6 +379,7 @@ public partial class PeopleView : UserControl
     private void Cars_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (Keyboard.Modifiers != ModifierKeys.Control || e.Key is not (Key.Up or Key.Down)) return;
+        if (IsScoped) return;
         Move(false, e.Key == Key.Up ? -1 : +1);
         e.Handled = true;
     }
@@ -421,6 +444,7 @@ public partial class PeopleView : UserControl
     private void OpenEntryMenu(bool person, ContextMenuEventArgs e)
     {
         e.Handled = true;
+        if (IsScoped) { if (!person) OpenScopedEntryMenu(e); return; }
         if (_closed || _loading || _operationBusy || _inlinePending || string.IsNullOrWhiteSpace(_revision)) return;
         var grid = person ? PeopleGrid : CarsGrid;
         if (person ? ContextMenuTarget.SelectRow<PeoplePerson>(grid, e) is null :
@@ -455,19 +479,28 @@ public partial class PeopleView : UserControl
     }
 
     private async void ChangeActive(bool person, (long Id, bool Active, string Name)[] entries,
-        bool active, string revision) => await RunAsync(async () =>
+        bool active, string revision)
     {
-        if (!IsMenuSnapshot(person, entries, revision)) return;
-        var ids = PeopleEntrySelection.ChangedIds(entries, active);
-        if (ids.Length == 0) return;
-        await MutateAsync(expected => _db.SetActiveBatch(person, ids, active, expected));
-        if (!active)
+        if (IsScoped)
         {
-            var checkedIds = person ? _checkedPeople : _checkedCars;
-            foreach (var id in ids) checkedIds.Remove(id);
+            if (person) return;
+            await ChangeCarActiveScopedAsync(entries, active, revision);
+            return;
         }
-        await ReloadMutationAsync();
-    });
+        await RunAsync(async () =>
+        {
+            if (!IsMenuSnapshot(person, entries, revision)) return;
+            var ids = PeopleEntrySelection.ChangedIds(entries, active);
+            if (ids.Length == 0) return;
+            await MutateAsync(expected => _db.SetActiveBatch(person, ids, active, expected));
+            if (!active)
+            {
+                var checkedIds = person ? _checkedPeople : _checkedCars;
+                foreach (var id in ids) checkedIds.Remove(id);
+            }
+            await ReloadMutationAsync();
+        });
+    }
 
     private void ToggleSelectedActive(bool person)
     {

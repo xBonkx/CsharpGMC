@@ -10,11 +10,26 @@ public partial class MainWindow
 
     private void OpenPeopleWorkspace()
     {
-        if (!SqlWritesEnabled || _sqlConnectionString is not { } connection || _startupClosed) return;
+        if (_sqlConnectionString is not { } connection || _startupClosed) return;
+        var nonce = ScopedShellNonce;
+        if (nonce is null && !SqlWritesEnabled) return;
         if (_peopleWorkspace is null)
         {
-            var view = new PeopleView(connection, legacyAdmission: () =>
-                !_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString);
+            PeopleView view;
+            if (nonce is not null)
+            {
+                var displayed = RequireScopedShellCursor();
+                view = new PeopleView(connection, null, null, nonce, displayed,
+                    () => !_startupClosed && connection == _sqlConnectionString &&
+                        nonce == ScopedShellNonce && ScopedShellCursor is not null ? ScopedShellCursor : null,
+                    () => !_startupClosed && connection == _sqlConnectionString &&
+                        nonce == ScopedShellNonce);
+            }
+            else
+            {
+                view = new PeopleView(connection, legacyAdmission: () =>
+                    !_startupClosed && SqlWritesEnabled && connection == _sqlConnectionString);
+            }
             view.CloseRequested += ClosePeopleWorkspace;
             _peopleWorkspace = view;
             PeopleWorkspaceHost.Content = view;
@@ -37,7 +52,8 @@ public partial class MainWindow
             _peopleWorkspace is not null;
         // A retained legacy directory can be selected without its menu command.
         // Recheck admission before showing it again.
-        if (showPeople && (!SqlWritesEnabled || _peopleWorkspace?.LegacyAdmissionCurrent != true))
+        if (showPeople && !(_peopleWorkspace!.ScopedAdmissionCurrent ||
+            SqlWritesEnabled && _peopleWorkspace.LegacyAdmissionCurrent))
         {
             _restoringWorkspaceTab = true;
             try { AuxWorkspaceTabs.SelectedItem = DocumentsWorkspaceTab; }
