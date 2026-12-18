@@ -5,7 +5,7 @@
   "acceptance_number": 657,
   "previous_number": 43,
   "base_main": "02120e51c5cb86eef82433949bdb626dd41e5c62",
-  "implementation_commit": "this change; exact SHA added after commit",
+  "implementation_commit": "d712bc36037d098445fa1dc15359694f19ba7886",
   "version": "v1.35.31",
   "xunit": {
     "passed": 247,
@@ -86,23 +86,6 @@
   ],
   "report": "docs/S1_RUNTIME_STARTUP_20261218.md",
   "patterns": "docs/DEVELOPMENT_PATTERNS.md",
-  "diff_summary_before_commit_metadata": {
-    "application": {
-      "files": 14,
-      "added": 401,
-      "deleted": 46
-    },
-    "tests": {
-      "files": 4,
-      "added": 283,
-      "deleted": 2
-    },
-    "documentation": {
-      "files": 10,
-      "added": 279,
-      "deleted": 17
-    }
-  },
   "large_files": {
     "src/GmcSmeta.Core/Db/SqlServerWorkspace.cs": {
       "before": 1419,
@@ -114,23 +97,41 @@
     }
   },
   "source_sha256": {
-    "src/GmcSmeta.App/App.xaml.cs": "10821b0235816f0d3d3495a3bcd7f491aec07daaf5270ce40941c6ab76ebe096",
-    "src/GmcSmeta.App/StartupEntryPoint.cs": "abe5ec591cc8dac4a8738dd82c80bd199e9617c57673f50f4152678f8b77d907",
-    "src/GmcSmeta.Core/Db/SqlPositionFeedBootstrap.cs": "e3dad93a77a29687546a13f7d4dd3b405a868bc3b930a6a9fd28abf0194945b9",
+    "src/GmcSmeta.App/App.xaml.cs": "98b3459917135b16e5cd012489704e2eec87ec6f3473e72d1899de8fe4130051",
+    "src/GmcSmeta.App/StartupEntryPoint.cs": "e4d8df1384793851742083b6a0a58bb5a4bcef72b195c90cf47469ee5e15539e",
+    "src/GmcSmeta.Core/Db/SqlPositionFeedBootstrap.cs": "006079705ee4ce41db591ffff72154bd46621fa191fe34faa4e2d0c8a00b3c36",
     "src/GmcSmeta.Core/Db/SqlRuntimeAdmission.cs": "536073f383c7b7180ede95d342ec95bf9b9eb9c8f64cefbe45781c0822f91aa2",
     "src/GmcSmeta.Core/Db/SqlRuntimeSecurity.cs": "93de3aafa14915dca17555cdfce273b581f75e687a3d3abffcf1b0bed033b0d6",
-    "src/GmcSmeta.Core/Db/SqlServerWorkspace.cs": "21bfc037de879e0ea9cc55c992d0ba63e26c8204f0f23d7c5e14556af1df00b9",
-    "src/GmcSmeta.Core/Db/SqlWorkspaceStartupAdmission.cs": "da09a45630c0707f272648f4dd1d061711d7d239e568cdca4e9ea05d6cf64fc4",
-    "src/GmcSmeta.Core/Db/SqlWriteClientAdmission.cs": "a0fb3352685d4797cc68e9005cfdc311a8ae313446e8dd4f242389bd268ac276",
-    "src/GmcSmeta.Core/Db/SqlWritePreparation.cs": "51e619e9028f4d762cbd4350207c0e11c838c7c4f66358d2c6ee3b5850aa6e47",
-    "src/GmcSmeta.Core/Db/SqlWriteProtocolAdmission.cs": "3a4467d26b335eecc44fae26806727061968cd3961a359b02a483bbc34a18535",
-    "src/GmcSmeta.Core/Db/SqlWriteProtocolFixtureInstaller.cs": "0dc48e8528c7aa9fc4bc4377f5e21acafdd7352173fb0bc965e05b6090eb4e75",
-    "src/GmcSmeta.Core/Db/SqlWriteProtocolFreeze.cs": "b5e366c902df8fbcd43419faebd74f93c26258a2795fbb8e081d5c639f3b9f38",
-    "src/GmcSmeta.Core/Db/SqlWriteProtocolSchema.cs": "308a44c08920fa503be5b1b054310d71a87d9e768042f47a60227692427fd326",
-    "src/GmcSmeta.Core/Demo/DemoMode.cs": "db2a532d4277b25b07b8a0939f6fa137092da626d0f8953f59625b9f6c8a204d",
-    "tests/GmcSmeta.App.Checks/Program.cs": "be54783ea3a6aa2a75d1dfe85f73f2153a9aa0fa37f2eee24cf041dc11928ce8",
+    "src/GmcSmeta.Core/Db/SqlServerWorkspace.cs": "7517bcfe91390cd20406aac5b522abca0fa5e30ebf2f7c4ad100f6a589b5fc14",
+    "src/GmcSmeta.Core/Db/SqlWorkspaceStartupAdmission.cs": "c7df002e7bcb16065ba9cc5e32aaac37a546a11593b7e1168f5dc3e0002bc03e",
+    "src/GmcSmeta.Core/Db/SqlWriteClientAdmission.cs": "8481eaeae31f8fc918c155ca253227198290cbf45930203ab8ef09966a014f24",
+    "src/GmcSmeta.Core/Db/SqlWritePreparation.cs": "c86088ec8fe0a95a9186f16c16ed1c44f77137dfe237693c07c5f241f8393d4a",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolAdmission.cs": "f69e6d55380b34948f986366440ee5858c91d2186db5b08bd3577e95c3d9aa46",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolFixtureInstaller.cs": "6e8f53c91ce6cb69cd47cc8a147452b369bb18bbcebc6dc6c9d589763e6bbe11",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolFreeze.cs": "73b400ba32884294ff9e6e788650d087a9af2ac67fc47f8ec8405dc16971be78",
+    "src/GmcSmeta.Core/Db/SqlWriteProtocolSchema.cs": "c6a71b68ed7ad8d50e30da41e310f0f25d7f7feea7311f92196cab1b905d92ea",
+    "src/GmcSmeta.Core/Demo/DemoMode.cs": "5ddcdd75ea20244537959b56aefafaebc1bab899af434bc46769d2f0af335a01",
+    "tests/GmcSmeta.App.Checks/Program.cs": "c3438b43cb96f1f0ae7b19964b8059df9d56c26bbf1b2e9cef131e54671cc9ff",
     "tests/GmcSmeta.App.Checks/S01RuntimeAdmissionChecks.cs": "7df3739f5211d894240032435adb4df60c761ca27f30bee0005d39eee71a1f68",
-    "tests/GmcSmeta.Core.Tests/OwnedWorkspaceStartupProbeSourceTests.cs": "5ad5450525cd811f7bbde85ea5f98bf8f769b6c5a233e180c7f821426c605505",
+    "tests/GmcSmeta.Core.Tests/OwnedWorkspaceStartupProbeSourceTests.cs": "e6ac2a4fa3a9da3c0ea127c373498ad65a054e9c45804fa69589a85ec1a5f855",
     "tests/GmcSmeta.Core.Tests/SqlRuntimeAdmissionTests.cs": "095dcaa14b2d83624211ebd17c44106ec4a8aab0d9ed5821946f142918dac129"
-  }
+  },
+  "diff_summary_implementation_commit": {
+    "application": {
+      "files": 14,
+      "added": 401,
+      "deleted": 46
+    },
+    "tests": {
+      "files": 4,
+      "added": 284,
+      "deleted": 2
+    },
+    "documentation": {
+      "files": 10,
+      "added": 329,
+      "deleted": 17
+    }
+  },
+  "source_sha256_format": "canonical Git blob bytes at implementation_commit"
 }
