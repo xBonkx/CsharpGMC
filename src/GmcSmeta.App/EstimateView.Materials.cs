@@ -327,23 +327,33 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
-            if (field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
+            var ordinaryPlan = field == "purchase_price" && !row.IsSub;
+            if (ordinaryPlan || field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
             {
+                if (MaterialsGrid is not { } grid) return false;
                 var kinds = _materialsFeedKinds;
                 var order = _materialsOrderVersion;
-                var rows = MaterialsGrid?.ItemsSource;
+                var rows = grid.ItemsSource;
                 var observed = _materialsFeedObserved;
+                // WPF can be committing the old plan cell on its way to a different cell.
+                // Keep that handoff; reject a replacement during synchronous status callbacks.
+                var handoffItem = ordinaryPlan ? grid.CurrentCell.Item : row;
+                var handoffColumn = ordinaryPlan ? grid.CurrentCell.Column : column;
+                var load = _materialsLoadVersion;
                 var admitted = false;
-                bool ComponentOwnerCurrent() => admitted = !_detached && _visibleEstimateMode == "materials" &&
+                bool InlineOwnerCurrent() => admitted = !_detached && _visibleEstimateMode == "materials" &&
                     editor.Visit == _materialsFeedVisit && editor.Nonce == _scopedReadNonce &&
                     editor.Contract == _contractId && ReferenceEquals(editor, _scopedMaterialsEditor) &&
                     ReferenceEquals(editor.Snapshot, _materialsData) && ReferenceEquals(editor.Originals, _scopedMaterialsCells) &&
                     ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
                     ReferenceEquals(kinds, _materialsFeedKinds) && order == _materialsOrderVersion &&
-                    MaterialsGrid is { } grid && ReferenceEquals(rows, grid.ItemsSource) &&
-                    ReferenceEquals(grid.CurrentCell.Item, row) && ReferenceEquals(grid.CurrentCell.Column, column);
+                    ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(rows, grid.ItemsSource) &&
+                    (!ordinaryPlan || load == _materialsLoadVersion && _materialsRevision == _serverRevision &&
+                        !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+                        !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending) &&
+                    ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
-                    ownerBeforeAdmission: ComponentOwnerCurrent);
+                    ownerBeforeAdmission: InlineOwnerCurrent);
                 return admitted;
             }
             if (field == "supplier" && row.IsSub && prepared.Adapter is SqlMaterialSupplierCreateCommand)

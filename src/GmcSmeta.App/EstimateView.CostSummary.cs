@@ -1053,11 +1053,18 @@ public partial class EstimateView
                 ? SqlCostGroupOriginal.FromOwnedSummary(rows, SqlCostGroupMode.Same, name: row.Name, unit: row.Unit,
                     fullGroupIds: ScopedSummaryFullSameIds([(row.Name, row.Unit)]))
                 : null;
-        var command = group is null
-            ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, input,
-                requireInEstimate: true)
-            : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
-                row.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true);
+        // A single material price on the KP view owns the same native price and
+        // formula as on Materials. Use its post-journal proof, including no-ops.
+        var directRootPrice = group is null && _summaryMode == "kp" &&
+            rows[0] is { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice,
+                Identity: { ParentId: null, ComponentNumeric: false } };
+        var command = directRootPrice
+            ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, rows[0], operation, _scopedSession, input)
+            : group is null
+                ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, input,
+                    requireInEstimate: true)
+                : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
+                    row.MemberIds.ToDictionary(id => id, _ => input), Guid.NewGuid(), group, requireInEstimate: true);
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
 

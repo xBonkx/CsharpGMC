@@ -12,6 +12,22 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
+    public void DirectSummaryMaterialPricesSelectTheSameTerminalProofAsMaterialsWithoutChangingGroupRouting()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var plan = source[source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummaryNumeric", StringComparison.Ordinal)..
+            source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup", StringComparison.Ordinal)];
+        var guarded = plan.IndexOf("var directRootPrice = group is null && _summaryMode == \"kp\"", StringComparison.Ordinal);
+        var terminal = plan.IndexOf("? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, rows[0], operation, _scopedSession, input)", StringComparison.Ordinal);
+        var ordinary = plan.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogical(", StringComparison.Ordinal);
+        var grouped = plan.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(", StringComparison.Ordinal);
+        Assert.True(guarded >= 0 && terminal > guarded && ordinary > terminal && grouped > ordinary);
+        Assert.Contains("Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice", plan[guarded..terminal]);
+        Assert.Contains("Identity: { ParentId: null, ComponentNumeric: false }", plan[guarded..terminal]);
+        Assert.Contains("var command = directRootPrice", plan[guarded..terminal]);
+    }
+
+    [Fact]
     public void EmbeddedOwnedSummaryUsesExactNativeNumericOriginalsAndFullSelectors()
     {
         var source = Source("EstimateView.CostSummary.cs");
