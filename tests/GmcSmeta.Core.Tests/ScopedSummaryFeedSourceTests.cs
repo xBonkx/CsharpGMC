@@ -109,6 +109,25 @@ public sealed class ScopedSummaryFeedSourceTests
     }
 
     [Fact]
+    public void IdleSummaryCanRecoverWithoutAUsableGridSnapshot()
+    {
+        var summary = Source("EstimateView.ScopedSummaryFeed.cs");
+        var gate = summary[summary.IndexOf("private bool CanPollScopedSummary()", StringComparison.Ordinal)..
+            summary.IndexOf("private async Task PollScopedSummaryAsync()", StringComparison.Ordinal)];
+        Assert.DoesNotContain("SummarySnapshotReady", gate);
+        Assert.Contains("ScopedEstimateReady(estimate)", gate);
+        Assert.Contains("!HasGridEdit(SummaryGrid)", gate);
+        Assert.Contains("SummaryPanel.IsVisible", gate);
+        Assert.Contains("var canProbe = SummarySnapshotReady && previous is not null && ReferenceEquals(basis, displayed);", summary);
+        Assert.Contains("probeCursor: observed, probeKinds: kinds, retainedDisplayed: displayed)", summary);
+        Assert.Contains(": CaptureSummaryRecoveryCheckpoint(conn, tx, ct, owner, basis, retained);", summary);
+        Assert.Contains("ReferenceEquals(document, _estimate)", summary);
+        Assert.Contains("_serverRevision == revision && _summaryRevision == initialRevision", summary);
+        Assert.Contains("ReferenceEquals(basis, _summaryFeedBasis)", summary);
+        Assert.Contains("var published = canProbe &&", summary);
+    }
+
+    [Fact]
     public void ReentrantSummaryBindingCannotAdmitOrRevokeAnotherVisitsEvidence()
     {
         var summary = Source("EstimateView.ScopedSummaryFeed.cs");

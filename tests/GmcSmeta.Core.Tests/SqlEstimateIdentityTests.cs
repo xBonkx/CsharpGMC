@@ -37,10 +37,40 @@ public sealed class SqlEstimateIdentityTests
         var handoff = route.IndexOf("ordinaryArea ? AreaHandoffCurrent : Current);", StringComparison.Ordinal);
         Assert.True(capture >= 0 && capture < guard && guard < prepare && prepare < recheck && recheck < handoff);
         Assert.Contains("field is (\"qty\" or \"area_manual\")", route[..prepare]);
+        Assert.Contains("rootManualArea ||", route[..prepare]);
+        Assert.Contains("_scopedAreaEdit?.Visit != visit", route[..prepare]);
         Assert.Contains("!ordinaryArea ||", route[..prepare]);
         Assert.Contains("_scopedWritePending && Volatile.Read(ref _pendingWrites) == 1", route[..prepare]);
         Assert.Contains("_scopedQueue?.Blocked != true && ScopedQueuePending == 0", route[..prepare]);
         Assert.Contains("SqlEstimateIdentityOriginal.Summary(summary)", route[..prepare]);
+    }
+
+    [Fact]
+    public void RootManualAreaAffectsOnlyTheOverrideAndUndoUsesCurrentQuantityForDisplay()
+    {
+        var original = Original(R(1, quantity: 5, manual: null, formulas: "{\"qty\":\"=2+3\",\"price\":\"=7*2\"}"));
+        var session = Guid.NewGuid();
+        var edit = SqlEstimateIdentityCommand.Create(original, "area_manual", [1], "=1/4", Guid.NewGuid(), session);
+        var undo = edit.CreateInverse(session, Confirm(edit), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        foreach (var step in new[] { edit, undo, redo })
+        {
+            Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Position, 1, "area_manual"), Assert.Single(step.Intent.Changes).Target);
+            Assert.DoesNotContain(step.Intent.Expectations, e => e.Target.Field is "qty" or "formula_qty" or "price" or "purchase_price");
+        }
+        var written = Assert.Single(edit.Intent.Changes);
+        var reverted = Assert.Single(undo.Intent.Changes);
+        Assert.Null(written.Expected.Value);
+        Assert.Equal(0.25d, written.Desired.Value);
+        Assert.Equal(written.Desired, reverted.Expected);
+        Assert.Null(reverted.Desired.Value);
+        Assert.Equal(edit.Intent.Changes, redo.Intent.Changes);
+        string Total(decimal quantity, SqlWriteValue manual) => AreaCellPresentation.For("Воздуховод 200x100", "м",
+            quantity, manual.Value as double?, false).Total;
+        Assert.Equal("1,25", Total(5, written.Desired));
+        // A colleague changed quantity to 10. Our inverse returns to automatic area, not to the old quantity.
+        Assert.Equal("6", Total(10, reverted.Desired));
+        Assert.Equal("2,5", Total(10, Assert.Single(redo.Intent.Changes).Desired));
     }
 
     [Theory]

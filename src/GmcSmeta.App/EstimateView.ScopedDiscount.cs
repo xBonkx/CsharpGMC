@@ -486,6 +486,13 @@ public partial class EstimateView
                         recoveryPositions: command.Intent.Changes.Select(change => change.Target.Id).ToArray()));
                 return;
             }
+            if (previous.Command.Adapter is SqlSchema32NoteCommand { IsMaterialNote: true } materialNote &&
+                previous.Command.Intent.AtomicGroupId is not null &&
+                previous.Command.Intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract && e.Target.Field == "display_group"))
+            {
+                await RunMaterialGroupNoteHistoryAsync(undo, previous, materialNote);
+                return;
+            }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             Func<bool>? numericOwner = null;
             if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&

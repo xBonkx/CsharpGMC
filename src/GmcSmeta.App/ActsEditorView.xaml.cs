@@ -735,20 +735,20 @@ public partial class ActsEditorView : UserControl
         var totals = _totals;
         if (current is null || totals is null) return;
         MatValue.Text = Money.Format(current.Materials);
-        SmrInput.Text = current.Smr == 0m ? "0" : Money.Format(current.Smr);
+        SmrInput.Text = FormatChargeInput(current.Smr);
         var otherSmr = _acts.Where(a => a.Id != current.Id).Sum(a => a.Smr);
         SmrHint.Text = (_isPosSmr ? "работа закрытых строк · " : "") +
                        $"по договору СМР {Money.Format(totals.Smr)}, останется {Money.Format(totals.Smr - otherSmr)}";
         var otherTr = _acts.Where(a => a.Id != current.Id).Sum(a => a.Transport);
         TrTile.Visibility = totals.Transport != 0m || current.Transport != 0m
             ? Visibility.Visible : Visibility.Collapsed;
-        TrInput.Text = current.Transport == 0m ? "0" : Money.Format(current.Transport);
+        TrInput.Text = FormatChargeInput(current.Transport);
         TrHint.Text = $"останется {Money.Format(totals.Transport - otherTr)}";
         var otherPnr = _acts.Where(a => a.Id != current.Id).Sum(a => a.Pnr);
         PnrTile.Visibility = totals.Pnr != 0m || current.Pnr != 0m
             ? Visibility.Visible : Visibility.Collapsed;
         LayoutActTiles(TilesPanel.ActualWidth);
-        PnrInput.Text = current.Pnr == 0m ? "0" : Money.Format(current.Pnr);
+        PnrInput.Text = FormatChargeInput(current.Pnr);
         PnrHint.Text = $"по договору {Money.Format(totals.Pnr)}, останется {Money.Format(totals.Pnr - otherPnr)}";
         if (_details is not null && SmrBySystemCheck.IsChecked != _details.SmrBySystem)
             SmrBySystemCheck.IsChecked = _details.SmrBySystem;

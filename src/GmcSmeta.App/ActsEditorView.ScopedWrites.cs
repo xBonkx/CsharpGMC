@@ -344,6 +344,8 @@ public partial class ActsEditorView
             : "S-01: только просмотр. Неподдерживаемые операции отключены.";
     }
 
+    private static string FormatChargeInput(decimal value) => value == 0m ? "0" : Money.Format(value);
+
     private bool ScopedChargeHasPendingInput()
     {
         if(_scopedReadNonce is null || _details is null || _scopedInputs is null || _building) return false;
@@ -352,7 +354,7 @@ public partial class ActsEditorView
             var box=ChargeEditor(kind);
             if(!box.IsKeyboardFocusWithin || !box.IsEnabled) return false;
             var old=ChargeValue(_details,kind);
-            return box.Text!=(old==0m ? "0" : Money.Format(old));
+            return box.Text!=FormatChargeInput(old);
         });
     }
 
@@ -367,7 +369,7 @@ public partial class ActsEditorView
             var value=string.IsNullOrWhiteSpace(raw) ? 0m :
                 NumberText.Parse(raw) ?? throw new InvalidOperationException("Некорректная сумма.");
             var old=ChargeValue(_details,kind);
-            if(Math.Abs(value-old)<0.005m) { box.Text=Money.Format(old); return; }
+            if(Math.Abs(value-old)<0.005m) { box.Text=FormatChargeInput(old); return; }
             var command=SqlActChargeCommand.CreateOwnedSchema32(_scopedReadNonce!,basis,Guid.NewGuid(),_scopedSession,value);
             BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),ChargeLabel(kind)+": "+raw);
         }
@@ -375,7 +377,7 @@ public partial class ActsEditorView
         {
             SetStatus("Сумма не сохранена: "+ex.Message,true);
             // Preserve invalid raw input before permitting a reload/navigation.
-            box.Text=Money.Format(ChargeValue(_details,kind));
+            box.Text=FormatChargeInput(ChargeValue(_details,kind));
             ShowActRecoveryText(ChargeLabel(kind)+": "+raw+"\n"+ex.Message);
         }
     }

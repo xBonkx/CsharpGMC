@@ -105,14 +105,14 @@
                     <StackPanel x:Name="KpDocumentTabs" Orientation="Horizontal">
                     <RadioButton x:Name="EstimateModeTab" Tag="estimate"
                                  Content="Смета" ContentTemplate="{StaticResource IconLabelList}" Style="{StaticResource DocumentMainTab}" IsChecked="True"
-                                 PreviewMouseLeftButtonDown="KpEditorTab_PreviewInput" PreviewGotKeyboardFocus="KpEditorTab_PreviewInput"
+                                 PreviewMouseLeftButtonDown="EditorTab_PreviewInput" PreviewGotKeyboardFocus="EditorTab_PreviewInput"
                                  Checked="ViewMode_Checked"/>
                     <RadioButton x:Name="MaterialsModeTab" Tag="materials"
                                  Content="Материалы" ContentTemplate="{StaticResource IconLabelMaterials}" Style="{StaticResource DocumentMainTab}"
                                  Checked="ViewMode_Checked"/>
                     <RadioButton x:Name="SummaryModeTab" Tag="summary"
                                  Content="Сводная" Style="{StaticResource DocumentMainTab}" MinWidth="106"
-                                 PreviewMouseLeftButtonDown="KpEditorTab_PreviewInput" PreviewGotKeyboardFocus="KpEditorTab_PreviewInput"
+                                 PreviewMouseLeftButtonDown="EditorTab_PreviewInput" PreviewGotKeyboardFocus="EditorTab_PreviewInput"
                                  Checked="ViewMode_Checked"/>
                     <RadioButton x:Name="TotalsModeTab" Tag="totals"
                                  Content="Итоги" Style="{StaticResource DocumentMainTab}" MinWidth="106"
@@ -173,12 +173,14 @@
                 <StackPanel Orientation="Horizontal">
                     <RadioButton x:Name="ContractMaterialsModeTab"
                                  Tag="materials" Content="Материалы" IsChecked="True"
+                                 PreviewMouseLeftButtonDown="EditorTab_PreviewInput" PreviewGotKeyboardFocus="EditorTab_PreviewInput"
                                  Style="{StaticResource ContractCostSubTab}" Checked="ContractCostMode_Checked"/>
                     <RadioButton x:Name="ContractSummaryModeTab"
                                  Tag="summary" Content="Сводная"
                                  Style="{StaticResource ContractCostSubTab}" Checked="ContractCostMode_Checked"/>
                     <RadioButton x:Name="ContractTotalsModeTab"
                                  Tag="totals" Content="Итоги"
+                                 PreviewMouseLeftButtonDown="EditorTab_PreviewInput" PreviewGotKeyboardFocus="EditorTab_PreviewInput"
                                  Style="{StaticResource ContractCostSubTab}" Checked="ContractCostMode_Checked"/>
                 </StackPanel>
             </ScrollViewer>

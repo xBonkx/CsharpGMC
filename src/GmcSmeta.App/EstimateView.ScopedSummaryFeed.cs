@@ -226,10 +226,10 @@ public partial class EstimateView
     }
 
     private bool CanPollScopedSummary() =>
-        _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
+        _estimate is { } estimate && ScopedEstimateReady(estimate) && SummaryGrid is not null &&
         SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
-        !_reloadTimer.IsEnabled && CanTransferDocument && SummarySnapshotReady &&
+        !_reloadTimer.IsEnabled && CanTransferDocument && _summarySearchDebounce?.IsEnabled != true &&
         _summaryExcelCancellation is null && !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
         !_summarySupplierReadPending && !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
@@ -237,40 +237,46 @@ public partial class EstimateView
 
     private async Task PollScopedSummaryAsync()
     {
-        if (!CanPollScopedSummary() || _scopedSummaryCursor is not { IsPartial: false } displayed ||
-            _scopedCursor is not { IsPartial: false } owner || _scopedReadNonce is not { } nonce ||
-            !displayed.IsCompletedContinuationOf(owner) || _costSummaryData is not { } previous)
-            return;
+        if (!CanPollScopedSummary() || _scopedCursor is not { IsPartial: false } owner ||
+            _scopedReadNonce is not { } nonce || _estimate is not { } document) return;
+        var displayed = _scopedSummaryCursor;
+        var basis = _summaryFeedBasis;
+        var previous = _costSummaryData;
+        var canProbe = SummarySnapshotReady && previous is not null && ReferenceEquals(basis, displayed);
         using var cancellation = new CancellationTokenSource();
         BeginScopedEstimatePoll(SummaryPanel, cancellation);
         var token = cancellation.Token;
         var connection = _sqlConnectionString;
         var version = _summaryLoadVersion;
         var contract = _contractId;
-        var locked = _estimate?.Locked != false;
+        var locked = document.Locked;
         var visit = _summaryFeedVisit;
-        var revision = _summaryRevision;
+        var revision = _serverRevision;
+        var initialRevision = _summaryRevision;
         var options = CaptureSummaryProjectionOptions();
         var cache = CaptureSummaryPreparationCache();
-        var published = ReferenceEquals(_summaryIndexedData, previous) &&
+        var published = canProbe && ReferenceEquals(_summaryIndexedData, previous) &&
             ReferenceEquals(_summaryPublishedAmounts?.Data, previous);
         var retained = _summaryFeedObserved;
         bool OwnerCurrent() => !token.IsCancellationRequested && CanPollScopedSummary() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
-            ReferenceEquals(owner, _scopedCursor);
+            ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor);
         bool OriginalCurrent() => OwnerCurrent() && _summaryLoadVersion == version &&
-            _summaryFeedVisit == visit && _summaryRevision == revision &&
-            ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(previous, _costSummaryData) &&
+            _summaryFeedVisit == visit && _serverRevision == revision && _summaryRevision == initialRevision &&
+            ReferenceEquals(basis, _summaryFeedBasis) && ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(previous, _costSummaryData) &&
             ReferenceEquals(retained, _summaryFeedObserved);
         try
         {
-            var sameBasis = ReferenceEquals(_summaryFeedBasis, displayed);
-            var observed = sameBasis ? retained ?? displayed : displayed;
-            var kinds = sameBasis ? _summaryFeedKinds : null;
+            var observed = retained ?? displayed ?? owner;
+            var kinds = _summaryFeedKinds;
             var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
             {
-                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                    probeCursor: observed, probeKinds: kinds);
+                // A failed read has no reusable display. Keep its old history floor
+                // for the same full recovery as F5, without starting another reader.
+                var checkpoint = canProbe
+                    ? SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                        probeCursor: observed, probeKinds: kinds, retainedDisplayed: displayed)
+                    : CaptureSummaryRecoveryCheckpoint(conn, tx, ct, owner, basis, retained);
                 var snapshot = !checkpoint.Unchanged && checkpoint.Cursor.IsCompletedContinuationOf(owner) &&
                     checkpoint.Cursor.IsCompletedContinuationOf(observed)
                     ? ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct) : null;
@@ -288,7 +294,7 @@ public partial class EstimateView
             {
                 var data = snapshot.Data;
                 var prepared = await Task.Run(() =>
-                    published && SqlServerCostSummary.TryReuseEqualReadback(previous, data, token) is not null
+                    published && previous is not null && SqlServerCostSummary.TryReuseEqualReadback(previous, data, token) is not null
                         ? null : PrepareSummaryProjection(data, options, token, cache), token);
                 if (!OriginalCurrent() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
                 if (prepared is null)

@@ -3,6 +3,25 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ActsEditorScopedHistorySourceTests
 {
     [Fact]
+    public void ChargeNoOpAndRejectedInputRestoreTheSameTextAsSnapshot()
+    {
+        var scoped = ReadSource();
+        var gate = scoped[scoped.IndexOf("private bool ScopedChargeHasPendingInput()", StringComparison.Ordinal)..
+            scoped.IndexOf("private void CommitScopedQuantity(", StringComparison.Ordinal)];
+        Assert.Contains("return box.Text!=FormatChargeInput(old);", gate);
+        Assert.Contains("box.Text=FormatChargeInput(old); return;", gate);
+        Assert.Contains("box.Text=FormatChargeInput(ChargeValue(_details,kind));", gate);
+        Assert.Contains("ShowActRecoveryText(ChargeLabel(kind)+\": \"+raw", gate);
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/ActsEditorView.xaml.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        var editor = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        foreach (var (box, field) in new[] { ("TrInput", "Transport"), ("SmrInput", "Smr"), ("PnrInput", "Pnr") })
+            Assert.Contains($"{box}.Text = FormatChargeInput(current.{field});", editor);
+        Assert.Contains("if (ScopedChargeHasPendingInput()) return;", editor);
+    }
+
+    [Fact]
     public void ActLoadRechecksOwnerAfterSynchronousBindingBeforePublishingCursor()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

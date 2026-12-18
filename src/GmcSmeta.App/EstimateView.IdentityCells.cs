@@ -45,11 +45,13 @@ public partial class EstimateView
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
+        var rootManualArea = field == "area_manual" && row.Source.ParentPositionId is null &&
+            original?.Rows.GetValueOrDefault(row.Id) is { Parent: null, StageSource: null };
         var ordinaryArea = field is ("qty" or "area_manual") && !_inlineStagesOn &&
             document is { Locked: false, MoneyFromStages: false } &&
             original?.Owner is { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null } &&
-            row.Source.ParentPositionId is int parent && original.Rows.TryGetValue(parent, out var summary) &&
-            SqlEstimateIdentityOriginal.Summary(summary);
+            (rootManualArea || row.Source.ParentPositionId is int parent && original.Rows.TryGetValue(parent, out var summary) &&
+                SqlEstimateIdentityOriginal.Summary(summary));
         bool OwnerCurrent() => ReferenceEquals(original, _scopedEstimateIdentity) && ReferenceEquals(document, _estimate) &&
             ReferenceEquals(cursor, _scopedCursor) && connection == _sqlConnectionString && session == _scopedSession &&
             original?.Nonce == _scopedReadNonce && !_detached && (!row.IsGroup || row.GroupMemberIds.SequenceEqual(ids)) &&
@@ -68,7 +70,8 @@ public partial class EstimateView
             _scopedUnresolved is null && _scopedCellBurst is null && _scopedQueue?.Blocked != true && ScopedQueuePending == 0;
         try
         {
-            if (original is null || !Current() || editorCurrent?.Invoke() == false)
+            if (original is null || !Current() || editorCurrent?.Invoke() == false ||
+                ordinaryArea && rootManualArea && _scopedAreaEdit?.Visit != visit)
                 throw new SqlWriteDependencyException("Изменился исходный редактор КП.");
             _scopedWritePending = true; preparing = true;
             SetStatus("Подготовка изменения КП…", false);

@@ -623,53 +623,58 @@ public partial class EstimateView : UserControl
         }
     }
 
-    private bool _restoringKpEditorTab;
+    private bool _restoringEditorTab;
 
-    private RadioButton? PinnedKpEditorTab(RadioButton target)
+    private RadioButton? PinnedEditorTab(RadioButton target)
     {
-        if (_scopedReadNonce is null || !_isKp || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived) return null;
-        var grid = _visibleEstimateMode switch
+        if (_scopedReadNonce is null || _doc.IsStage || _doc.StageRest || _doc.IsKpArchived) return null;
+        var mainCosts = _doc.Kind == "main" && _contractTabs.ShowCostNavigation;
+        (DataGrid? grid, RadioButton? source) = _visibleEstimateMode switch
         {
-            "estimate" when target == SummaryModeTab => EstimateGrid,
-            "summary" when target == EstimateModeTab => SummaryGrid,
-            _ => null
+            "estimate" when _isKp && target == SummaryModeTab => (EstimateGrid, EstimateModeTab),
+            "summary" when _isKp && target == EstimateModeTab => (SummaryGrid, SummaryModeTab),
+            "materials" when mainCosts && target == ContractTotalsModeTab => (MaterialsGrid, ContractMaterialsModeTab),
+            "totals" when mainCosts && target == ContractMaterialsModeTab => (TotalsGrid, ContractTotalsModeTab),
+            _ => (null, null)
         };
         // A cell editor can survive loss of focus. An idle row transaction alone
         // is not unconfirmed text and must not prevent a later click.
-        if (grid is null || !(HasScopedCloseBarrier || _summarySupplierReadPending ||
-            GridEditInteraction.EditingCellContent(grid) is not null)) return null;
-        return _visibleEstimateMode == "estimate" ? EstimateModeTab : SummaryModeTab;
+        return grid is not null && (HasScopedCloseBarrier || _isKp && _summarySupplierReadPending ||
+            GridEditInteraction.EditingCellContent(grid) is not null) ? source : null;
     }
 
-    private void KpEditorTab_PreviewInput(object sender, RoutedEventArgs e)
+    private void EditorTab_PreviewInput(object sender, RoutedEventArgs e)
     {
         // A mouse click would focus the radio before Checked and can commit a
         // LostFocus binding. Keep the actual editor, not just its selected row.
-        if (sender is not RadioButton tab || PinnedKpEditorTab(tab) is null) return;
+        if (sender is not RadioButton tab || PinnedEditorTab(tab) is null) return;
         e.Handled = true;
-        if (!HasScopedCloseBarrier && !_summarySupplierReadPending)
+        if (!HasScopedCloseBarrier && !(_isKp && _summarySupplierReadPending))
             SetStatus("Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите вкладку.", false);
+    }
+
+    private bool RestorePinnedEditorTab(RadioButton tab)
+    {
+        if (_restoringEditorTab) return true;
+        if (PinnedEditorTab(tab) is not { } source) return false;
+        // Checked may bypass preview. Do not select or reload either page
+        // when restoring the original radio synchronously.
+        _restoringEditorTab = true;
+        try { source.IsChecked = true; }
+        finally { _restoringEditorTab = false; }
+        return true;
     }
 
     private void ViewMode_Checked(object sender, RoutedEventArgs e)
     {
         // Radio buttons can fire Checked before all named controls exist.
-        if (_restoringKpEditorTab || _isContract || sender is not RadioButton tab) return;
-        if (PinnedKpEditorTab(tab) is { } source)
-        {
-            // Keyboard/automation/programmatic toggles can bypass mouse preview.
-            // Restoring the check must not reload the visible page.
-            _restoringKpEditorTab = true;
-            try { source.IsChecked = true; }
-            finally { _restoringKpEditorTab = false; }
-            return;
-        }
+        if (_isContract || sender is not RadioButton tab || RestorePinnedEditorTab(tab)) return;
         ApplyEstimateMode(tab.Tag as string ?? "estimate");
     }
 
     private void ContractCostMode_Checked(object sender, RoutedEventArgs e)
     {
-        if (!_isContract || sender is not RadioButton { Tag: string mode } ||
+        if (!_isContract || sender is not RadioButton { Tag: string mode } tab || RestorePinnedEditorTab(tab) ||
             !_contractTabs.SelectCostSection(mode))
             return;
         ApplyEstimateMode(mode);
