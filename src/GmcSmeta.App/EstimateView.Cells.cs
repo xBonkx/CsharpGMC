@@ -204,6 +204,8 @@ public partial class EstimateView
         // Area input was prepared from a specific native nullable FLOAT. Never
         // use an independently refreshed original to authorize that old input.
         var areaCommit = _scopedAreaEdit;
+        var ordinaryRootArea = !_inlineStagesOn && _doc is { Kind: "kp", IsStage: false } &&
+            areaCommit?.Row is { IsSub: false, Source.ParentPositionId: null };
         bool AreaCommitCurrent() =>
             !(row is not { IsPendingInsert: false, IsSystem: false, IsTypeHeader: false } ||
               field != "area_manual" || _inlineStageColumns.Contains(e.Column) || editor is null ||
@@ -212,6 +214,7 @@ public partial class EstimateView
               !ReferenceEquals(pinned.Column, e.Column) || !ReferenceEquals(pinned.Editor, editor) ||
               pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
               pinned.Contract != _contractId || pinned.Session != _scopedSession ||
+              ordinaryRootArea && pinned.Visit != _scopedEstimateVisit ||
               pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor) ||
               pinned.Original is null ||
               !ReferenceEquals(pinned.Original, DisplayedAreaOriginal(row.Id)));
@@ -288,18 +291,19 @@ public partial class EstimateView
                 EndEstimateFormulaEdit();
                 return;
             }
-            if (field == "area_manual" && string.IsNullOrWhiteSpace(input))
+            if (field == "area_manual" && (ordinaryRootArea || string.IsNullOrWhiteSpace(input)))
             {
                 // The shared handoff invokes this guard synchronously, after
                 // status callbacks but before reserving a FIFO ticket.
-                var areaClearRefused = true;
-                bool AreaClearOwnerCurrent()
+                var areaRefused = true;
+                bool AreaOwnerCurrent()
                 {
-                    areaClearRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||
-                        areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent();
-                    return !areaClearRefused;
+                    areaRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||
+                        areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent() ||
+                        !TextCommitCurrent() || !FormulaCommitCurrent();
+                    return !areaRefused;
                 }
-                e.Cancel = !TrySubmitScopedCell(row, field, input, AreaClearOwnerCurrent) || areaClearRefused;
+                e.Cancel = !TrySubmitScopedCell(row, field, input, AreaOwnerCurrent) || areaRefused;
             }
             else
                 e.Cancel = !TrySubmitScopedCell(row, field, input,

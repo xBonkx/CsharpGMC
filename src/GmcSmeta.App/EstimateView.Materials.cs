@@ -327,7 +327,8 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
-            var allowsFocusHandoff = field is "purchase_price" or "cost_note" or "price";
+            var componentQuantity = field == "qty" && row.IsSub;
+            var allowsFocusHandoff = componentQuantity || field is "purchase_price" or "cost_note" or "price";
             if (allowsFocusHandoff || field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
             {
                 if (MaterialsGrid is not { } grid) return false;
@@ -337,6 +338,8 @@ public partial class EstimateView
                 var observed = _materialsFeedObserved;
                 // WPF can be committing the old cell on its way to a different cell.
                 // Keep that handoff; reject a replacement during synchronous status callbacks.
+                var source = row.Source;
+                var parent = row.Parent;
                 var handoffItem = allowsFocusHandoff ? grid.CurrentCell.Item : row;
                 var handoffColumn = allowsFocusHandoff ? grid.CurrentCell.Column : column;
                 var load = _materialsLoadVersion;
@@ -351,6 +354,8 @@ public partial class EstimateView
                     (!allowsFocusHandoff || load == _materialsLoadVersion && _materialsRevision == _serverRevision &&
                         !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
                         !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending) &&
+                    (!componentQuantity || !_materialsFilterDeferred && row.PositionId == ids[0] &&
+                        ReferenceEquals(row.Source, source) && ReferenceEquals(row.Parent, parent) && GridSelectionScope.IsCurrentRow(grid, row)) &&
                     (field is not ("cost_note" or "price") || GridSelectionScope.IsCurrentRow(grid, row) &&
                         (row.IsGroup ? row.MemberIds.Order().SequenceEqual(ids) : row.PositionId == ids[0])) &&
                     ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);

@@ -75,6 +75,25 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.DoesNotContain(": Brushes.Transparent", code[code.IndexOf("private void StyleBlue", StringComparison.Ordinal)..code.IndexOf("private void EstimateView_PreviewMouseWheel", StringComparison.Ordinal)]);
     }
 
+    [Fact]
+    public void AddToolbarSeparatesScopedRowAndFirstSystemFromLegacyCatalog()
+    {
+        var code = Source("EstimateView.xaml.cs");
+        var toolbar = code.Split("private void UpdateAddToolbarVisibility()", StringSplitOptions.None)[1]
+            .Split("private void ApplyPurchaseVisibility", StringSplitOptions.None)[0];
+        Assert.Contains("IsCurrentEstimatePage(_contractId, _objectId, this)", toolbar);
+        Assert.Contains("_scopedCursor is { IsPartial: false }", toolbar);
+        Assert.Contains("_scopedPositionInsertOriginals is { Count: > 0 }", toolbar);
+        Assert.Contains("_scopedSystemCreateOriginal is not null", toolbar);
+        Assert.Contains("AddRowButton.IsEnabled = enabled || scopedRow;", toolbar);
+        Assert.Contains("AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem;", toolbar);
+        Assert.Contains("CatalogAddButton.IsEnabled = enabled;", toolbar);
+        Assert.Contains("scopedGuard: () => CanStartScopedPositionInsert(row)", code);
+        Assert.Contains("scopedGuard: CanStartScopedSystemCreate", code);
+        Assert.Contains("visit == _scopedEstimateVisit", code.Split("private void AddOptions_Click", StringSplitOptions.None)[1]
+            .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0]);
+    }
+
     private static XElement Named(XDocument doc, string name) =>
         Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
 
@@ -103,7 +122,9 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.Same(add.Parent, menu.Parent);
         Assert.Equal("AddRow_Click", (string?)add.Attribute("Click"));
         Assert.Equal("AddOptions_Click", (string?)menu.Attribute("Click"));
-        Assert.Equal("{Binding IsEnabled, ElementName=AddRowButton}", (string?)menu.Attribute("IsEnabled"));
+        // A zero-section scoped KP can create a system, but cannot yet insert a position.
+        Assert.Equal("False", (string?)menu.Attribute("IsEnabled"));
+        Assert.Equal("False", (string?)Named(doc, "CatalogAddButton").Attribute("IsEnabled"));
         Assert.Equal("12", (string?)Assert.Single(menu.Descendants(W + "Viewbox")).Attribute("Width"));
         Assert.Equal("34", Value(Key(doc, "DocumentEstimateTool"), "MinHeight"));
         var flat = Key(doc, "DocumentFlatTool");

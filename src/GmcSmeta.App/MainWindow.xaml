@@ -626,6 +626,8 @@
                     </StackPanel>
                     <TreeView x:Name="NavigationTree" BorderThickness="0" Background="Transparent" Padding="0"
                               HorizontalContentAlignment="Stretch" SnapsToDevicePixels="True"
+                              PreviewMouseLeftButtonDown="NavigationTree_PreviewDocumentInput"
+                              PreviewGotKeyboardFocus="NavigationTree_PreviewDocumentInput"
                               SelectedItemChanged="NavigationTree_SelectedItemChanged"
                               ContextMenuOpening="NavigationTree_ContextMenuOpening"
                               ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"/>

@@ -30,6 +30,56 @@ public sealed class EstimateTotalsVisualSourceTests
             Assert.Contains(guard + "\n        view." + target + " =", code);
     }
 
+    [Fact]
+    public void UnconfirmedTotalsAreMarkedTogetherWithoutClearingTheGridOrBlockingItsRetry()
+    {
+        var doc = XDocument.Parse(Source("EstimateTotalsPanel.xaml"));
+        var notice = Named(doc, "TotalsUnconfirmed");
+        var scroll = Named(doc, "TotalsScroll");
+        Assert.Same(scroll.Parent, notice.Parent);
+        var mask = Named(doc, "TotalsBindingMask");
+        Assert.Same(scroll.Parent, mask.Parent);
+        Assert.Equal("1", (string?)scroll.Attribute("Grid.Row"));
+        Assert.Equal("1", (string?)mask.Attribute("Grid.Row"));
+        Assert.Contains(mask, scroll.ElementsAfterSelf());
+        foreach (var name in new[] { "TotalsGrid", "TotalsTileCostValue", "TotalsTileSellValue", "TotalsTileMarginValue" })
+            Assert.Contains(scroll, Named(doc, name).Ancestors());
+
+        var code = Source("EstimateView.CostTotals.cs");
+        var sync = code[code.IndexOf("private void SyncTotalsEditAvailability()", StringComparison.Ordinal)..
+            code.IndexOf("private void SupersedeTotalsRead()", StringComparison.Ordinal)];
+        var display = sync[sync.IndexOf("var unconfirmed =", StringComparison.Ordinal)..];
+        foreach (var basis in new[] { "_scopedReadNonce", "_saveAwaitingReadback", "_totalsRevision",
+            "_serverRevision", "_totalsFeedOwner", "_scopedCursor", "_totalsBindingIncomplete" })
+            Assert.Contains(basis, display);
+        Assert.DoesNotContain("_scopedTotalsGridOriginal", display); // protected documents can have valid figures
+        Assert.DoesNotContain("ItemsSource =", sync);
+        Assert.DoesNotContain("Focus(", sync);
+        Assert.Contains("view.TotalsUnconfirmed.Visibility", display);
+        Assert.Contains("view.TotalsBindingMask.Visibility", display);
+        var poll = code[code.IndexOf("private bool CanPollScopedTotals()", StringComparison.Ordinal)..
+            code.IndexOf("private async Task PollScopedTotalsAsync()", StringComparison.Ordinal)];
+        Assert.Contains("TotalsPanel.IsVisible", poll);
+        Assert.DoesNotContain("TotalsScroll", poll);
+    }
+
+    [Fact]
+    public void OnlyACompleteOwnedBindRemovesThePartialPresentationMask()
+    {
+        var code = Source("EstimateView.CostTotals.cs");
+        var publish = code[code.IndexOf("private void PublishScopedTotals(", StringComparison.Ordinal)..
+            code.IndexOf("private bool CanPollScopedTotals()", StringComparison.Ordinal)];
+        var mask = publish.IndexOf("_totalsBindingIncomplete = true;", StringComparison.Ordinal);
+        Assert.True(mask >= 0);
+        var sync = publish.IndexOf("SyncTotalsEditAvailability();", mask, StringComparison.Ordinal);
+        var bind = publish.IndexOf("TotalsShow(preserveRows: true", sync, StringComparison.Ordinal);
+        var guard = publish.IndexOf("if (!PublicationCurrent()) return;", bind, StringComparison.Ordinal);
+        var settled = publish.IndexOf("_totalsRevision = revision;", guard, StringComparison.Ordinal);
+        var reveal = publish.IndexOf("_totalsBindingIncomplete = false;", settled, StringComparison.Ordinal);
+        Assert.True(sync > mask && bind > sync && guard > bind && settled > guard && reveal > settled);
+        Assert.Equal(2, code.Split("_totalsBindingIncomplete = false;").Length);
+    }
+
     private static XElement Named(XDocument doc, string name) =>
         Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
 

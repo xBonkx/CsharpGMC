@@ -176,24 +176,27 @@ public sealed class GridEditInteractionSourceTests
     }
 
     [Fact]
-    public void ClearingAnOrdinaryAreaRechecksThePinnedEditorBeforeFifoAndDoesNotClearItsReplacement()
+    public void OrdinaryAreaTypingAndClearingRecheckThePinnedEditorBeforeFifoAndDoNotClearItsReplacement()
     {
         var cells = Source("EstimateView.Cells.cs");
         var commit = cells[cells.IndexOf("private void EstimateGrid_CellEditEnding(", StringComparison.Ordinal)..
             cells.IndexOf("private static string? Field(", StringComparison.Ordinal)];
         var exact = commit.IndexOf("bool AreaCommitCurrent()", StringComparison.Ordinal);
-        var submit = commit.IndexOf("TrySubmitScopedCell(row, field, input, AreaClearOwnerCurrent)", StringComparison.Ordinal);
+        var submit = commit.IndexOf("TrySubmitScopedCell(row, field, input, AreaOwnerCurrent)", StringComparison.Ordinal);
         var release = commit.IndexOf("if (!e.Cancel && field == \"area_manual\" && ReferenceEquals(areaCommit, _scopedAreaEdit))", StringComparison.Ordinal);
         Assert.True(exact >= 0 && submit > exact && release > submit);
         Assert.Contains("!ReferenceEquals(areaCommit, _scopedAreaEdit)", commit[exact..submit]);
         var handoff = commit[exact..submit];
         Assert.Contains("areaOriginal, _scopedEstimateVisit);", cells);
-        Assert.Contains("var areaClearRefused = true;", handoff);
-        Assert.Contains("areaClearRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||", handoff);
-        Assert.Contains("areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent();", handoff);
-        Assert.Contains("return !areaClearRefused;", handoff);
-        Assert.Contains("field == \"area_manual\" && string.IsNullOrWhiteSpace(input)", commit[exact..submit]);
-        Assert.Contains("AreaClearOwnerCurrent) || areaClearRefused", commit[submit..release]);
+        Assert.Contains("var areaRefused = true;", handoff);
+        Assert.Contains("areaRefused = _detached || !EstimateTablePanel.IsLoaded || !EstimateTablePanel.IsVisible ||", handoff);
+        Assert.Contains("areaCommit?.Visit != _scopedEstimateVisit || !AreaCommitCurrent() ||", handoff);
+        Assert.Contains("return !areaRefused;", handoff);
+        Assert.Contains("ordinaryRootArea && pinned.Visit != _scopedEstimateVisit", handoff);
+        Assert.Contains("field == \"area_manual\" && (ordinaryRootArea || string.IsNullOrWhiteSpace(input))", handoff);
+        Assert.Contains("areaCommit?.Row is { IsSub: false, Source.ParentPositionId: null }", commit[..exact]);
+        Assert.Contains("_doc is { Kind: \"kp\", IsStage: false }", commit[..exact]);
+        Assert.Contains("AreaOwnerCurrent) || areaRefused", commit[submit..release]);
 
         var scoped = Source("EstimateView.ScopedCells.cs");
         Assert.Contains("SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission)", scoped);
@@ -221,7 +224,8 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("pinned.Session != _scopedSession", cells);
         Assert.Contains("pinned.Cursor is not { IsPartial: false } || !ReferenceEquals(pinned.Cursor, _scopedCursor)", cells);
         var areaGuard = cells.IndexOf("pinned.Nonce != _scopedReadNonce", StringComparison.Ordinal);
-        var submit = cells.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input);", StringComparison.Ordinal);
+        var submit = cells.IndexOf("e.Cancel = !TrySubmitScopedCell(row, field, input, AreaOwnerCurrent)", StringComparison.Ordinal);
+        var otherSubmit = cells.IndexOf("CanEditIdentityCell(row, field) ? () => TextCommitCurrent() && FormulaCommitCurrent()", StringComparison.Ordinal);
         var legacy = cells.IndexOf("else QueueSave(row.Id, field, input);", StringComparison.Ordinal);
         var competingFormula = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged", StringComparison.Ordinal);
         var competingStage = cells.IndexOf("!SaveInlineStageCell(row, e.Column, stageEditor.Text)", StringComparison.Ordinal);
@@ -229,10 +233,10 @@ public sealed class GridEditInteractionSourceTests
         Assert.True(areaGuard >= 0 && areaGuard < competingFormula && areaGuard < competingStage && areaGuard < competingDraft);
         Assert.Contains("if ((_scopedAreaEdit is not null ||", cells);
         Assert.Contains("field != \"area_manual\" || _inlineStageColumns.Contains(e.Column)", cells);
-        Assert.True(areaGuard >= 0 && submit > areaGuard && legacy > submit);
+        Assert.True(areaGuard >= 0 && submit > areaGuard && otherSubmit > submit && legacy > otherSubmit);
         Assert.Contains("!ReferenceEquals(pinned.Row, row)", cells);
-        Assert.Contains("!ReferenceEquals(pinned.Original, currentOriginal)", cells);
-        Assert.Contains("string.Equals(input, areaOriginal.InputText, StringComparison.Ordinal)", cells);
+        Assert.Contains("!ReferenceEquals(pinned.Original, DisplayedAreaOriginal(row.Id))", cells);
+        Assert.Contains("string.Equals(input, AreaOriginalText(areaOriginal), StringComparison.Ordinal)", cells);
         Assert.Contains("if (!e.Cancel && field == \"area_manual\" && ReferenceEquals(areaCommit, _scopedAreaEdit)) _scopedAreaEdit = null;", cells);
         // Exact text originals are pinned before typing/clearing. An own
         // FIFO receipt is preferred to the initial snapshot, never a later
@@ -252,7 +256,7 @@ public sealed class GridEditInteractionSourceTests
         Assert.Contains("!ReferenceEquals(textEdit.Cursor, _scopedCursor)", cells);
         var textGuard = cells.IndexOf("!ReferenceEquals(textEdit.Original, DisplayedTextOriginal(row.Id, field))", StringComparison.Ordinal);
         var textNoOp = cells.IndexOf("string.Equals(input, text.InitialInput, StringComparison.Ordinal)", StringComparison.Ordinal);
-        Assert.True(textGuard >= 0 && textNoOp > textGuard && submit > textNoOp && legacy > submit);
+        Assert.True(textGuard >= 0 && textNoOp > textGuard && otherSubmit > textNoOp && legacy > otherSubmit);
         // A retained scoped text edit must not be reinterpreted as a draft,
         // stage or other field when a stale event comes back from WPF.
         var formula = cells.IndexOf("ResolveEstimateFormulaEdit(e, out var formulaUnchanged, out var scopedFormulaInput)", StringComparison.Ordinal);

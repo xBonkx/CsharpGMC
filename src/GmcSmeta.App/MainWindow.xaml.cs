@@ -423,6 +423,30 @@ public partial class MainWindow : Window
         }
     }
 
+    private void NavigationTree_PreviewDocumentInput(object sender, RoutedEventArgs e)
+    {
+        if (e.Handled || !_ready || _syncingNavigation || CurrentMode != NavigationMode.Kp ||
+            ScopedShellNonce is not { } nonce || PageHost.Content is not EstimateView editing ||
+            editing.ScopedNonce != nonce || _openDocumentId is not int sourceId) return;
+
+        var target = e switch
+        {
+            MouseButtonEventArgs => NavigationNodeUnderMouse(),
+            KeyboardFocusChangedEventArgs { NewFocus: TreeViewItem node } => node,
+            _ => null
+        };
+        static bool PlainKp(DocRow doc) => doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false };
+        if (target?.Tag is not DocRow doc || doc.Id == sourceId || !PlainKp(doc) ||
+            !_documentNodes.TryGetValue(doc.Id, out var current) || !ReferenceEquals(current, target)) return;
+        // A price binding updates on LostFocus, before SelectedItemChanged can restore the old node.
+        var pending = editing.HasUnsettledCacheWrites;
+        if (!pending && !(editing.EstimateGrid.IsVisible && GridEditInteraction.EditingCellContent(editing.EstimateGrid) is not null)) return;
+        if (_docs.FirstOrDefault(d => d.Id == sourceId) is not { } source ||
+            !PlainKp(source) || !editing.MatchesDocumentIdentity(source)) return;
+        e.Handled = true;
+        if (!pending) StatusText.Text = "Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите другой КП.";
+    }
+
     private void NavigationTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
         if (!_ready || _syncingNavigation || e.NewValue is not TreeViewItem node ||

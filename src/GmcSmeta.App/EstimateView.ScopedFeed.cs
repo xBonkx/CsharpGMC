@@ -86,11 +86,15 @@ public partial class EstimateView
         _scopedEstimatePollOwner = null;
     }
 
-    private bool CanPollScopedEstimate() => CanTransferDocument && ScopedEstimateFeedContextCurrent();
+    private bool CanPollScopedEstimate() => CanReadSettledEstimate && ScopedEstimateFeedContextCurrent();
 
     // Also used during reload: CanTransferDocument is false while this read owns the gate.
     private bool ScopedEstimateFeedContextCurrent() =>
         _scopedReadNonce is not null && IsLoaded && IsVisible && IsEnabled && !_detached &&
+        // A postponed copyable report still prevents leaving (CanTransferDocument), not reading peer edits.
+        !_cellRecoveryDialogOpen &&
+        (!HasCellRecovery || (_isKp && !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&
+            !HasScopedCloseBarrier && _cellRecovery.LatestSequence == _lastPresentedCellRecovery)) &&
         EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
         (!_inlineStagesOn || (!_inlineStagesLoading && !_inlineStageCommandBusy &&
             _stageEditSession is null && !_stageReadbackRequired)) &&

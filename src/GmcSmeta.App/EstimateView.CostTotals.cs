@@ -61,6 +61,7 @@ public partial class EstimateView
     private SqlWriteFeedCursor? _totalsFeedOwner, _totalsPublishedCursor, _totalsFeedObserved;
     private IReadOnlySet<string>? _totalsFeedKinds;
     private int _totalsFeedVisit;
+    private bool _totalsBindingIncomplete;
     private readonly SemaphoreSlim _totalsReadGate = new(1, 1);
     private bool TotalsSnapshotReady => _visibleEstimateMode == "totals" &&
         !_totalsLoading && !_serverConflict &&
@@ -101,12 +102,25 @@ public partial class EstimateView
     // must not advertise an editor that BeginningEdit would reject.
     private void SyncTotalsEditAvailability()
     {
-        if (TotalsGrid is not { } grid) return;
+        if (TotalsView is not { } view) return;
+        var grid = view.TotalsGrid;
         var ready = TotalsSnapshotReady;
         // Avoid boxing a bool on every visible layout; keep the exact bool Tag
         // consumed by the existing cell styles, and notify only on a transition.
         if (grid.Tag is not bool current || current != ready)
             grid.Tag = ready;
+
+        // A protected document may have perfectly current figures but no article writer.
+        var unconfirmed = _scopedReadNonce is not null &&
+            (_totalsBindingIncomplete || _saveAwaitingReadback || _serverConflict || Volatile.Read(ref _pendingWrites) != 0 ||
+             _totalsRevision.Length == 0 || _totalsRevision != _serverRevision || _publishedEstimateRevision != _serverRevision ||
+             !ReferenceEquals(_totalsFeedOwner, _scopedCursor));
+        var notice = unconfirmed ? Visibility.Visible : Visibility.Collapsed;
+        if (view.TotalsUnconfirmed.Visibility != notice) view.TotalsUnconfirmed.Visibility = notice;
+        // An interrupted bind can contain both old and new values. Cover it as a unit,
+        // without hiding the grid itself or changing its focus, selection or poll lifetime.
+        var mask = _scopedReadNonce is not null && _totalsBindingIncomplete ? Visibility.Visible : Visibility.Collapsed;
+        if (view.TotalsBindingMask.Visibility != mask) view.TotalsBindingMask.Visibility = mask;
     }
 
     // ------------------------------------------------------------------ load
@@ -256,6 +270,7 @@ public partial class EstimateView
             ReferenceEquals(observed, _totalsFeedObserved) && ReferenceEquals(original, _scopedTotalsGridOriginal) &&
             ReferenceEquals(data, _costTotalsData);
         _totalsRevision = "";
+        _totalsBindingIncomplete = true;
         try
         {
             SyncTotalsEditAvailability();
@@ -271,6 +286,7 @@ public partial class EstimateView
             _totalsFeedObserved = observed = financial.Cursor;
             _totalsFeedKinds = financial.EnabledKinds;
             _totalsRevision = revision; // local publication generation, not a SQL CAS
+            _totalsBindingIncomplete = false;
             SyncTotalsEditAvailability();
             if (financial.HistoryLost && PublicationCurrent()) UpdateUndoButtons();
         }

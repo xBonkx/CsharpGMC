@@ -53,8 +53,9 @@ public partial class EstimateView : UserControl
     private static bool HasGridEdit(DataGrid? grid) =>
         grid is not null && GridEditInteraction.HasLayoutBlockingEdit(grid);
 
-    internal bool CanTransferDocument => !CacheReadOrWriteInProgress && !HasUnsettledCacheWrites &&
-        !HasCellRecovery && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+    private bool CanReadSettledEstimate => !CacheReadOrWriteInProgress && !HasUnsettledCacheWrites &&
+        !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+    internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;
     // Row counts are an inexpensive proxy for retained editor size, not bytes.
     // Include the independently materialized materials/summary projections.
     internal long CacheRowWeight => (long)_rows.Count + _materialsBuilt.Count + SummaryRecs.Count +
@@ -775,6 +776,7 @@ public partial class EstimateView : UserControl
         var row = EstimateGrid.SelectedItem as EditableEstimateRow;
         var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         var revision = _serverRevision;
+        var visit = _scopedEstimateVisit;
         bool Current() => ReferenceEquals(snapshot, _estimate) && CanAppendImport(revision) &&
             !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             ReferenceEquals(row, EstimateGrid.SelectedItem) &&
@@ -792,7 +794,7 @@ public partial class EstimateView : UserControl
         void Add(string title, RoutedEventHandler handler, bool available = true, string shortcut = "", string glyph = "RowPlus", Func<bool>? scopedGuard = null)
         {
             bool Ready() => available && (_scopedReadNonce is null || scopedGuard is null ? Current() :
-                ReferenceEquals(snapshot, _estimate) && ReferenceEquals(row, EstimateGrid.SelectedItem) &&
+                visit == _scopedEstimateVisit && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(row, EstimateGrid.SelectedItem) &&
                 EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selected, ReferenceEqualityComparer.Instance) && scopedGuard());
             var item = ContextMenuIcons.Create(title, glyph, Ready(), shortcut);
             item.Click += (s, args) =>
@@ -808,7 +810,7 @@ public partial class EstimateView : UserControl
         }
 
         Group("Строки");
-        Add("Строку", AddRow_Click, shortcut: "Insert");
+        Add("Строку", AddRow_Click, shortcut: "Insert", scopedGuard: () => CanStartScopedPositionInsert(row));
         Add("Комплектующее к строке (без цены)", AddComponent_Click,
             row is { IsSystem: false, IsVirtual: false }, "Shift+Insert", "Stage");
         Group("Системы");
@@ -1581,8 +1583,9 @@ public partial class EstimateView : UserControl
 
     private void UpdateAddToolbarVisibility()
     {
-        if (AddRowButton is null || AddActionGroup is null || CatalogAddButton is null) return;
-        var editable = !_detached && IsLoaded && Window.GetWindow(this) is MainWindow main &&
+        if (AddRowButton is null || AddActionGroup is null || AddOptionsButton is null || CatalogAddButton is null) return;
+        var main = Window.GetWindow(this) as MainWindow;
+        var editable = _scopedReadNonce is null && !_detached && IsLoaded && main is not null &&
             main.CanEditEstimateHeader(_contractId, _objectId);
         // Visibility follows Python _fit_toolbar: signed and stage/remainder documents hide
         // both add buttons. A missing write right keeps them visible but disabled, so the
@@ -1594,7 +1597,19 @@ public partial class EstimateView : UserControl
             EstimateVisualPolicy.CanUseAddActions(snapshot.Locked, _doc.IsStage, editable);
         AddActionGroup.Visibility = CatalogAddButton.Visibility = visible
             ? Visibility.Visible : Visibility.Collapsed;
-        AddRowButton.IsEnabled = enabled;
+        // This runs during readback. Show buttons for capabilities in this snapshot;
+        // the action rechecks the live selection and idle writer before dispatch.
+        var scoped = visible && _scopedReadNonce is not null && !_detached && IsLoaded && !_serverConflict &&
+            _doc is { Kind: "kp", StageRest: false, IsKpArchived: false } &&
+            main?.IsCurrentEstimatePage(_contractId, _objectId, this) == true &&
+            _scopedCursor is { IsPartial: false } cursor && _scopedStructureIdentity?.ProtocolEpoch == cursor.ProtocolEpoch;
+        var scopedRow = scoped && _scopedPositionInsertOriginals is { Count: > 0 } &&
+            _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true;
+        var scopedSystem = scoped && _scopedSystemCreateOriginal is not null &&
+            _scopedFeedKinds?.Contains(SqlSectionCreateCommand.FixtureKind) == true;
+        AddRowButton.IsEnabled = enabled || scopedRow;
+        AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem;
+        CatalogAddButton.IsEnabled = enabled;
     }
 
     private void ApplyPurchaseVisibility(EstimateDocument? est)
