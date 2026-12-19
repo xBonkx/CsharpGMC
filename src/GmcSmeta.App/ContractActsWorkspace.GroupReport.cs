@@ -25,6 +25,8 @@ public partial class ContractActsWorkspace
     {
         if (EditorGroupHost.Content is KsGroupReportWindow report && ReferenceEquals(report, _publishedGroupReport))
             overview?.SyncGroupSelection(report.GroupKey);
+        else if (EditorGroupHost.Content is ActsEditorView linkedEditor)
+            overview?.SyncEditorSelection(linkedEditor.SelectedActId);
         else if (_pendingGroupSelection is { } pending && ReferenceEquals(pending.Owner, overview))
             overview?.SyncGroupSelection(pending.Selection.Key);
         else
@@ -137,17 +139,18 @@ public partial class ContractActsWorkspace
 
     private void CloseEditorGroupReport(long visit, bool refresh)
     {
-        if (EditorGroupHost is null || EmbeddedEditor is null) return;
+        if (visit != _groupPresentationVersion || EditorGroupHost is null || EmbeddedEditor is null) return;
         var overview = _allActs;
-        if (EditorGroupHost.Content is KsGroupReportWindow report)
+        var content = EditorGroupHost.Content;
+        if (content is not null)
         {
-            if (ReferenceEquals(report, _publishedGroupReport))
+            if (ReferenceEquals(content, _publishedGroupReport))
             {
                 _publishedGroupReport = null;
                 _publishedSavedGroup = null;
             }
-            report.Dispose();
-            if (visit != _groupPresentationVersion || !ReferenceEquals(EditorGroupHost.Content, report)) return;
+            (content as IDisposable)?.Dispose();
+            if (visit != _groupPresentationVersion || !ReferenceEquals(EditorGroupHost.Content, content)) return;
             EditorGroupHost.Content = null;
         }
         else if (EditorGroupHost.Visibility == Visibility.Collapsed && EmbeddedEditor.Visibility == Visibility.Visible)

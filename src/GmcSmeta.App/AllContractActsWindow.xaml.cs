@@ -579,9 +579,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             SetSelectedGroup(key);
             QueueTreeSelection();
             open(this, report);
-            // Legacy hosts mount inline. Event delivery alone did not prove that the
+            // Both hosts mount inline. Event delivery alone does not prove that the
             // exact report survived an edit, a rebind or a second selection.
-            return report.IsScopedReadOnly || report.IsEmbeddedInstalled;
+            return report.IsEmbeddedInstalled;
         }
         catch (Exception ex)
         {

@@ -27,7 +27,7 @@ public sealed class KsEmbeddedGroupNavigationSourceTests
         Assert.Contains("new PendingGroup(overview, selection)", host);
         Assert.Contains("overview.TryRestoreGroup(pending.Selection)", host);
         var tree = Source("AllContractActsWindow.xaml.cs");
-        Assert.Contains("return report.IsScopedReadOnly || report.IsEmbeddedInstalled;", tree);
+        Assert.Contains("return report.IsEmbeddedInstalled;", tree);
         var commit = host.IndexOf("report.IsEmbeddedInstalled = true;", StringComparison.Ordinal);
         Assert.True(commit > host.LastIndexOf("if (!StillInstalled()) return false;", StringComparison.Ordinal));
         Assert.Contains("IsEmbeddedInstalled = false;", Source("KsGroupReportWindow.xaml.cs"));

@@ -301,8 +301,11 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()", host);
         Assert.Contains("editor.BindOwnedLinkedSchema32ReadOnlyAsync", host);
         Assert.Contains("target.OverviewDocumentId, target.AgreementId, target.Act, readFloor, target.ReportLines", host);
+        Assert.Contains("ShowEditorGroupReport(report);", host);
+        Assert.DoesNotContain("CreateOwnedKsWindow", host);
+        Assert.DoesNotContain("popup.Show()", host);
         var linkedPopup = host[host.IndexOf("private bool OpenOwnedLinkedKs2(", StringComparison.Ordinal)
-            ..host.IndexOf("private Window CreateOwnedKsWindow(", StringComparison.Ordinal)];
+            ..host.IndexOf("private void AttachOwnedKs2CloseGuard(", StringComparison.Ordinal)];
         Assert.Contains("_ownedKs2LaunchCursor is not { IsPartial: false } launchFloor", linkedPopup);
         Assert.Contains("targetFloor.IsCompletedContinuationOf(launchFloor) ? targetFloor", linkedPopup);
         Assert.Contains("launchFloor.IsCompletedContinuationOf(targetFloor) ? launchFloor : null", linkedPopup);
@@ -311,19 +314,23 @@ public sealed class KsEmbeddedRoutesSourceTests
         var beforeShow = linkedPopup.IndexOf("if (StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation()",
             StringComparison.Ordinal);
         Assert.True(hostFloor >= 0 && beforeShow > hostFloor);
-        var unhook = linkedPopup.IndexOf("StopWatchingLaunch();", StringComparison.Ordinal);
-        var recheck = linkedPopup.IndexOf("launchInvalidated || StaleTarget() || !ReferenceEquals(popup.Owner, Window.GetWindow(this))",
+        var unhook = linkedPopup.IndexOf("editor.Loaded -= load;", StringComparison.Ordinal);
+        var recheck = linkedPopup.IndexOf("if (!StillInstalled() || !editor.IsVisible)",
             StringComparison.Ordinal);
         var bind = linkedPopup.IndexOf("await editor.BindOwnedLinkedSchema32ReadOnlyAsync", StringComparison.Ordinal);
         Assert.True(unhook >= 0 && recheck > unhook && bind > recheck);
-        Assert.Contains("popup.Close();", linkedPopup[recheck..bind]);
-        var cleanup = linkedPopup[linkedPopup.IndexOf("popup.Closed +=", StringComparison.Ordinal)..];
-        Assert.Contains("StopWatchingLaunch();", cleanup);
-        Assert.Contains("popup.Content = null;", cleanup);
-        Assert.Contains("if (!ActsPage.IsVisible) launchInvalidated = true;", linkedPopup);
-        Assert.Contains("ActsPage.IsVisibleChanged -= PageVisibilityChanged;", linkedPopup);
-        Assert.Contains("Unloaded -= WorkspaceUnloaded;", linkedPopup);
-        Assert.Contains("catch { StopWatchingLaunch(); throw; }", linkedPopup);
+        Assert.Contains("CloseEditorGroupReport(visit, refresh: false);", linkedPopup[recheck..bind]);
+        Assert.Contains("editor.Unloaded += (_, _) => editor.Loaded -= load;", linkedPopup);
+        Assert.Contains("EditorGroupHost.Content = editor;", linkedPopup);
+        Assert.Contains("ReferenceEquals(EditorGroupHost.Content, editor)", linkedPopup);
+        Assert.Contains("visit == _groupPresentationVersion", linkedPopup);
+        Assert.Contains("EmbeddedEditor.Visibility = Visibility.Collapsed;", linkedPopup);
+        Assert.Contains("EditorGroupHost.Visibility = Visibility.Visible;", linkedPopup);
+        var workspace = Source("ContractActsWorkspace.xaml.cs");
+        Assert.Contains("Unloaded += (_, _) => { SuspendEditorGroupReport();", workspace);
+        Assert.Contains("SuspendEditorGroupReport();", workspace);
+        Assert.Contains("var visit = ++_groupPresentationVersion;", Source("ContractActsWorkspace.GroupReport.cs"));
+        Assert.Contains("if (!installed)", linkedPopup);
 
         Assert.DoesNotContain("editor.Bind(", host);
         Assert.DoesNotContain("BindOwnedSchema32ReadOnlyAsync", host);

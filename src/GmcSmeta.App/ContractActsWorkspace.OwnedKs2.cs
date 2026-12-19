@@ -290,9 +290,7 @@ public partial class ContractActsWorkspace
                 return;
             }
 
-            var popup = CreateOwnedKsWindow("КС-3 · только просмотр", report);
-            popup.Closed += (_, _) => report.Dispose();
-            popup.Show();
+            ShowEditorGroupReport(report);
         };
         _allActs = overview;
         AllActsHost.Content = overview;
@@ -318,33 +316,26 @@ public partial class ContractActsWorkspace
             !ReferenceEquals(launchFloor, _ownedKs2LaunchCursor) ||
             !ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor);
         if (StaleTarget() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || StaleTarget()) return false;
+        var visit = ++_groupPresentationVersion;
+        ClearPendingGroup();
+        CloseEditorGroupReport(visit, refresh: false);
+        if (StaleTarget() || visit != _groupPresentationVersion || EditorGroupHost.Content is not null) return false;
         var editor = new ActsEditorView();
         editor.ShowActSelector(false);
         editor.ShowListToggle(false);
-        var popup = CreateOwnedKsWindow("КС-2 · только просмотр", editor);
-        // Loaded may run after a cached tab has gone away and come back.
-        // Observe departure only while preparing this read-only launch.
-        var launchInvalidated = false;
-        void PageVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
-        {
-            if (!ActsPage.IsVisible) launchInvalidated = true;
-        }
-        void WorkspaceUnloaded(object sender, RoutedEventArgs args) => launchInvalidated = true;
+        var window = Window.GetWindow(this);
+        bool StillInstalled() => visit == _groupPresentationVersion && !StaleTarget() &&
+            ReferenceEquals(EditorGroupHost.Content, editor) && ReferenceEquals(window, Window.GetWindow(this));
+        // SuspendEditorGroupReport advances this visit on hide/unload, even
+        // when a cached tab returns before this deferred Loaded event.
         RoutedEventHandler? load = null;
-        void StopWatchingLaunch()
-        {
-            popup.Loaded -= load;
-            ActsPage.IsVisibleChanged -= PageVisibilityChanged;
-            Unloaded -= WorkspaceUnloaded;
-        }
-
         load = async (_, _) =>
         {
-            StopWatchingLaunch();
-            if (launchInvalidated || StaleTarget() || !ReferenceEquals(popup.Owner, Window.GetWindow(this)))
+            editor.Loaded -= load;
+            if (!StillInstalled() || !editor.IsVisible)
             {
-                launchInvalidated = true;
-                popup.Close();
+                if (visit == _groupPresentationVersion && ReferenceEquals(EditorGroupHost.Content, editor))
+                    CloseEditorGroupReport(visit, refresh: false);
                 return;
             }
             try
@@ -354,31 +345,38 @@ public partial class ContractActsWorkspace
             }
             catch (Exception ex)
             {
-                if (popup.IsLoaded) popup.Title = "Не удалось открыть КС-2: " + ex.Message;
+                if (StillInstalled())
+                    MessageBox.Show(window!, ex.Message, "Не удалось открыть КС-2",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         };
-        ActsPage.IsVisibleChanged += PageVisibilityChanged;
-        Unloaded += WorkspaceUnloaded;
-        popup.Loaded += load;
-        popup.Closed += (_, _) =>
+        editor.Loaded += load;
+        editor.Unloaded += (_, _) => editor.Loaded -= load;
+        var installed = false;
+        try
         {
-            StopWatchingLaunch();
-            popup.Content = null;
-        };
-        try { popup.Show(); }
-        catch { StopWatchingLaunch(); throw; }
-        return !launchInvalidated;
+            EditorGroupHost.Content = editor;
+            if (!StillInstalled()) return false;
+            EmbeddedEditor.Visibility = Visibility.Collapsed;
+            if (!StillInstalled()) return false;
+            EditorGroupHost.Visibility = Visibility.Visible;
+            if (!StillInstalled()) return false;
+            overview.SyncEditorSelection(target.Act.Id);
+            if (!StillInstalled()) return false;
+            ApplyModeBarLayout();
+            installed = StillInstalled();
+            return installed;
+        }
+        finally
+        {
+            if (!installed)
+            {
+                editor.Loaded -= load;
+                if (visit == _groupPresentationVersion && ReferenceEquals(EditorGroupHost.Content, editor))
+                    CloseEditorGroupReport(visit, refresh: false);
+            }
+        }
     }
-
-    private Window CreateOwnedKsWindow(string title, object content) => new()
-    {
-        Owner = Window.GetWindow(this),
-        Title = title,
-        Content = content,
-        Width = 1080,
-        Height = 760,
-        ShowInTaskbar = false
-    };
 
     private void AttachOwnedKs2CloseGuard()
     {

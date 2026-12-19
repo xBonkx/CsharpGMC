@@ -25,6 +25,13 @@ internal static class Program
             return 2;
         }
 #endif
+        if (args is ["--ks-embedded-check"])
+        {
+            var app = CreateApplication();
+            try { KsEmbeddedLifecycleChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--ui-response-check"])
         {
             var app = CreateApplication();
