@@ -38,6 +38,9 @@ public sealed class EmptyKpTrashReceiptUiSourceTests
         Assert.True(submit >= 0 && capture > submit && awaitCompletion > capture);
         var finish = move[move.IndexOf("private async Task FinishEmptyKpTrashAsync", StringComparison.Ordinal)..];
         var reconcile = finish.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)", StringComparison.Ordinal);
+        var fence = finish.IndexOf("if (!SameShell()) throw new SqlWriteDependencyException(\"Подключение изменилось после сверки.\")", reconcile, StringComparison.Ordinal);
+        var nonApp = finish.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpTrashSession, command.Intent, result, journalOnly: true)", StringComparison.Ordinal);
+        Assert.True(reconcile >= 0 && fence > reconcile && nonApp > fence);
         var owner = finish.IndexOf("var visit = pending.Visit;", StringComparison.Ordinal);
         var compare = finish.IndexOf("visit != _estimateOpenGeneration || generation != _navigationDataGeneration", StringComparison.Ordinal);
         Assert.True(reconcile >= 0 && compare > reconcile);

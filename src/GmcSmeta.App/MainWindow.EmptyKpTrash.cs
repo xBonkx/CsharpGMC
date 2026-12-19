@@ -177,6 +177,8 @@ public partial class MainWindow
         var command = pending.Command;
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent));
+        // Do not settle or report a recovery result into another shell state.
+        if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось после сверки.");
         if (SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpTrashSession, command.Intent, result, journalOnly: true))
         {
             _emptyKpTrashPending = null;
