@@ -131,6 +131,16 @@ internal sealed class SqlSectionOrderOriginal
     // structural caller, while sharing the same exact legal/group identity.
     internal const string OwnedIdentityFrom = OwnedIdentityHead + " AND " + OwnedDocumentShape + OwnedIdentityTail;
 
+    // Alternative for a single price in an unsigned numbered MAIN, never for a stage or ДС.
+    internal static readonly string NumberedMainPriceIdentityFrom = OwnedIdentityHead + " AND " +
+        OwnedDocumentShape.Replace(MainWithEmptyAnnex,
+            MainWithEmptyAnnex + " OR (r.kind=N'main' AND r.id=c.id AND r.base_contract_id IS NULL" +
+            " AND c.locked=0 AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)", StringComparison.Ordinal) +
+        OwnedIdentityTail;
+
+    private const string MainWithEmptyAnnex =
+        "(r.kind=N'main' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)";
+
     private const string OwnedIdentityHead = """
         FROM dbo.contracts c
         JOIN dbo.contracts r ON r.id=COALESCE(c.stage_of,c.id) AND r.object_id=c.object_id
@@ -149,11 +159,11 @@ internal sealed class SqlSectionOrderOriginal
               AND ISNULL(c.agreement_id,0)=ISNULL(r.agreement_id,0)))
         """ + "\n";
 
-    private const string OwnedDocumentShape = """
+    private const string OwnedDocumentShape = $"""
           ((r.kind=N'kp' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
             OR (r.kind IN(N'main',N'dop') AND g.id IS NOT NULL
               AND DATALENGTH(r.number)>0 AND ISNULL(r.company_id,0)=ISNULL(g.company_id,0)
-              AND ((r.kind=N'main' AND r.base_contract_id IS NULL AND DATALENGTH(r.annex_number)=0)
+              AND ({MainWithEmptyAnnex}
                 OR (r.kind=N'dop' AND b.kind=N'main' AND b.object_id=r.object_id
                     AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
                     AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0

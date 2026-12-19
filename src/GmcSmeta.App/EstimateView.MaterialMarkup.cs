@@ -123,7 +123,8 @@ public partial class EstimateView
         IReadOnlySet<string> enabledKinds, CancellationToken token,
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending)
     {
-        var basis = ReadScopedFinancialBasis(connection, transaction, nonce, contract, cursor, enabledKinds, token);
+        var basis = ReadScopedFinancialBasis(connection, transaction, nonce, contract, cursor, enabledKinds, token,
+            allowNumberedMainPrice: true);
         if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand { IsMaterialMarkupHistory: true } markup } confirmed)
         {
             token.ThrowIfCancellationRequested();

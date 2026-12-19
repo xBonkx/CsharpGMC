@@ -676,7 +676,8 @@ public partial class EstimateView
     }
 
     private bool CanPasteScopedNumber(EditableEstimateRow row, string? field) =>
-        _scopedCellBurst is null && !row.IsGroup && !(row.IsSub && field == "qty") &&
+        _scopedCellBurst is null && _scopedEstimateFinancial?.Original.IsNumberedMain != true &&
+        !row.IsGroup && !(row.IsSub && field == "qty") &&
         (!row.IsSub || field != "purchase_price" || CanEditFinancialCell(row, field)) &&
         !(field == "qty" && NeedsFinancialEditorGraph([row.Id], field)) &&
         field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
@@ -762,6 +763,7 @@ public partial class EstimateView
         preview.GroupIds.Count is >= 2 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
         (_scopedCells is { } originals && preview.GroupIds.All(id => originals.Numbers.ContainsKey((id, field))) ||
          FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) &&
+         !_scopedEstimateFinancial!.Original.IsNumberedMain &&
          preview.GroupIds.All(id => SqlFinancialGraphCommand.SupportsCell(_scopedEstimateFinancial!.Original, id, field)));
 
     private async Task SaveScopedPriceLikeAsync(long sourceId, string field, PriceLikeBatchPlan.Plan expected,

@@ -42,6 +42,40 @@ public sealed class SqlLinkedFinancialGraphTests
         return new(Guid.NewGuid().ToString("N"),identity,new(1,cells));
     }
 
+    [Fact]
+    public void NumberedMainAdmitsOnlyDirectPriceAndKeepsExactAnnexInReceiptAndInverse()
+    {
+        var original=LinkedRootQuantity();
+        var identity=original.Identity with { Kind="main", AgreementId=12, AnnexNumber="1" };
+        var cells=original.Graph.Cells.ToDictionary(pair=>pair.Key,pair=>pair.Value);
+        cells[new(SqlWriteEntity.Contract,1,"object_id")]=SqlWriteValue.From(9L);
+        cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From("main");
+        original=original with { Identity=identity, Graph=new(1,cells) };
+        var session=Guid.NewGuid();
+        var input=new Dictionary<long,string>{{3,"8"}};
+        Assert.True(SqlFinancialGraphCommand.SupportsCell(original,3,"price"));
+        Assert.False(SqlFinancialGraphCommand.SupportsCell(original,3,"purchase_price"));
+        Assert.False(SqlFinancialGraphCommand.SupportsCell(original,3,"qty"));
+        Assert.False(SqlFinancialGraphCommand.SupportsCell(original with { Identity=identity with { Locked=true } },3,"price"));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateCells(original,"purchase_price",input,Guid.NewGuid(),session));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlFinancialGraphCommand.CreateCells(original,"price",
+            new Dictionary<long,string>{{3,"7"},{9,"7"}},Guid.NewGuid(),session));
+        var command=SqlFinancialGraphCommand.CreateCells(original,"price",input,Guid.NewGuid(),session);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="annex_number" && Equals(e.Expected.Value,"1"));
+        Assert.Equal(8d,command.ExpectedGraph.Cells[P("price")].Value);
+        Assert.Equal(original.Graph.Cells[L("price")],command.ExpectedGraph.Cells[L("price")]);
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+        var undo=command.CreateInverse(session,result,Guid.NewGuid());
+        Assert.Equal("1",undo.Original.Identity.AnnexNumber);
+        Assert.Equal(7d,undo.ExpectedGraph.Cells[P("price")].Value);
+        Assert.DoesNotContain("BETWEEN 2 AND 400",SqlFinancialGraphOriginal.IdentitySql);
+        Assert.Contains("AND c.locked=0 AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400",
+            SqlFinancialGraphOriginal.NumberedMainPriceIdentitySql);
+        Assert.Contains("AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0",
+            SqlFinancialGraphOriginal.NumberedMainPriceIdentitySql);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(6d)]

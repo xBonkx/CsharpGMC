@@ -12,13 +12,13 @@ public partial class EstimateView
     private ScopedFinancialBasis? _scopedMaterialsFinancial;
 
     private static ScopedFinancialBasis? ReadScopedFinancialBasis(SqlConnection connection, SqlTransaction transaction,
-        string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token)
+        string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token, bool allowNumberedMainPrice = false)
     {
         if (cursor.IsPartial || !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
         token.ThrowIfCancellationRequested();
         try
         {
-            var original = SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce);
+            var original = SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, allowNumberedMainPrice);
             token.ThrowIfCancellationRequested();
             if (original.Identity.ProtocolEpoch != cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение финансового снимка.");
@@ -42,6 +42,7 @@ public partial class EstimateView
             !EstimateEditorPolicy.CellAllowed(field, row.IsVirtual, row.IsSystem, row.IsSub,
                 row.IsGroup, row.IsAreaSummary, estimate.Locked, estimate.SmrMode == "pos", estimate.BasisAllowed,
                 _serverConflict, Volatile.Read(ref _pendingWrites))) return false;
+        if (_scopedEstimateFinancial!.Original.IsNumberedMain && (row.IsGroup || row.IsAreaSummary)) return false;
         var ids = row.IsGroup ? row.GroupMemberIds : new[] { (long)row.Id };
         return ids.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             ids.All(id => SqlFinancialGraphCommand.SupportsCell(_scopedEstimateFinancial!.Original, id, field));
