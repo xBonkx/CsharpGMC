@@ -49,6 +49,7 @@ public partial class EstimateView
         var groupKey = row.IsGroup ? row.GroupKey : null;
         var recovery = _cellRecovery.Begin(ids, field, input, row.Source.Name);
         var preparing = false;
+        Action<PendingCellOutcome>? inputPreview = null;
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
@@ -64,18 +65,20 @@ public partial class EstimateView
             (ordinaryText || field is ("qty" or "area_manual") &&
                 (rootManualArea || row.Source.ParentPositionId is int parent && original.Rows.TryGetValue(parent, out var summary) &&
                     SqlEstimateIdentityOriginal.Summary(summary)));
+        var contractHandoff = original?.EstimateCells == true && !_inlineStagesOn;
         bool OwnerCurrent() => ReferenceEquals(original, _scopedEstimateIdentity) && ReferenceEquals(document, _estimate) &&
             ReferenceEquals(cursor, _scopedCursor) && connection == _sqlConnectionString && session == _scopedSession &&
             original?.Nonce == _scopedReadNonce && !_detached && (!row.IsGroup || row.GroupMemberIds.SequenceEqual(ids)) &&
             (!ordinaryText || ReferenceEquals(cells, _scopedCells)) &&
-            (!ordinaryHandoff || visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible &&
+            (!(ordinaryHandoff || contractHandoff) || visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible &&
                 !_inlineStagesOn && stageVisit == _inlineStagesVersion && ReferenceEquals(metadata, _doc) &&
-                metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false });
+                metadata is { Kind: "kp" or "main" or "dop", IsStage: false, StageRest: false, IsKpArchived: false });
         bool Current() => OwnerCurrent() && CanEditIdentityCell(row, field);
         bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
-            IsLoaded && IsVisible && IsEnabled && _visibleEstimateMode == "estimate" && _rows.Contains(row) &&
+            IsLoaded && IsVisible && IsEnabled && _visibleEstimateMode == "estimate" &&
+            (row.IsGroup ? EstimateGrid.Items.Contains(row) && row.GroupMemberIds.SequenceEqual(ids) : _rows.Contains(row)) &&
             ReferenceEquals(cursor, _scopedIdentityCursor) && original!.Owner.ContractId == _contractId &&
-            _scopedFeedKinds?.Contains(ordinaryText ? SqlSchema32NoteCommand.CommandKind : SqlPurchasePriceKeyCommand.FixtureKind) == true &&
+            _scopedFeedKinds?.Contains(field is "name" or "unit" ? SqlSchema32NoteCommand.CommandKind : SqlPurchasePriceKeyCommand.FixtureKind) == true &&
             (field != "qty" || NeedsIdentityQuantity(row.Id)) && _publishedEstimateRevision == _serverRevision;
         try
         {
@@ -90,6 +93,7 @@ public partial class EstimateView
             if (!Current() || editorCurrent?.Invoke() == false)
                 throw new SqlWriteDependencyException("Изменился исходный редактор КП.");
             _scopedWritePending = true; preparing = true;
+            inputPreview = BeginScopedPricePreview(row, field, input);
             var prepared = await Task.Run(() =>
             {
                 var command = SqlEstimateIdentityCommand.Create(original, field, ids, input, Guid.NewGuid(), session, groupKey);
@@ -97,10 +101,12 @@ public partial class EstimateView
             });
             _scopedWritePending = false; preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные КП изменились во время подготовки; ввод сохранён.");
-            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ordinaryHandoff ? HandoffCurrent : Current);
+            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input,
+                ordinaryHandoff || contractHandoff ? HandoffCurrent : Current, inputPreview);
         }
         catch (Exception ex)
         {
+            NotifyPendingCellOutcome(inputPreview, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
             SetStatus(ex.Message, true); ScheduleCellRecoveryReport();
         }

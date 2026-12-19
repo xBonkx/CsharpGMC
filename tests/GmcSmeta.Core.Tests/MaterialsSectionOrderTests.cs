@@ -28,7 +28,7 @@ public sealed class MaterialsSectionOrderTests
     {
         var app = AppResourceSource.AppDirectory();
         var route = File.ReadAllText(Path.Combine(app, "EstimateView.Materials.Order.cs"));
-        var publish = route.IndexOf("basis.Grid.ItemsSource = preview.Rows;", StringComparison.Ordinal);
+        var publish = route.IndexOf("ApplyMaterialsOrder(preview, requested);", StringComparison.Ordinal);
         var prepare = route.IndexOf("await Task.Run", StringComparison.Ordinal);
         var native = route.IndexOf("SqlPositionOrderOriginal.FromDisplayed(basis.Identity, basis.Estimate, system)", StringComparison.Ordinal);
         var submit = route.IndexOf("await SubmitScopedEstimateAsync", StringComparison.Ordinal);

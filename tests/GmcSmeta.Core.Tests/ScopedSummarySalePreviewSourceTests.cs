@@ -7,7 +7,7 @@ public sealed class ScopedSummarySalePreviewSourceTests
     {
         var grid = AppResourceSource.ReadSource("EstimateSummaryPanel.xaml");
         Assert.Contains("Text=\"{Binding PreviewSalePriceText}\"", grid);
-        Assert.Contains("Text=\"{Binding PreviewSalePriceStatus}\"", grid);
+        Assert.DoesNotContain("Text=\"{Binding PreviewSalePriceStatus}\"", grid);
         Assert.Contains("ClipboardContentBinding=\"{Binding PriceUnitText}\"", grid);
         Assert.Contains("{Binding PriceUnitRaw, Mode=OneWay}", grid);
         var owner = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
@@ -15,7 +15,7 @@ public sealed class ScopedSummarySalePreviewSourceTests
         Assert.Contains("NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected)", owner);
         Assert.Contains("var pricePreview = BeginScopedSummarySalePreview(edit, text);", owner);
         var preview = AppResourceSource.ReadSource("EstimateView.CostSummary.SalePreview.cs");
-        Assert.Contains("edit.Field != \"m_uprice\"", preview);
+        Assert.Contains("edit.Field is not", preview);
         Assert.Contains("edit.MemberIds is not [var id]", preview);
         Assert.Contains("id != row.PositionId", preview);
         Assert.Contains("ReferenceEquals(_summarySalePreviewOwner, token)", preview);

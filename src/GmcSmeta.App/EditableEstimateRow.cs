@@ -179,6 +179,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         set
         {
             if (!ChangeNumeric(ref _qty, value, DirtyText.Qty)) return;
+            OnPropertyChanged(nameof(PreviewQtyText));
             OnPropertyChanged(nameof(DisplayAmount));
             OnPropertyChanged(nameof(DisplayAmountText));
             OnPropertyChanged(nameof(DisplayWorkAmount));
@@ -198,7 +199,11 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             OnPropertyChanged(nameof(PreviewPriceText));
         }
     }
-    public string PurchaseText { get => _purchase; set => ChangeNumeric(ref _purchase, value, DirtyText.Purchase); }
+    public string PurchaseText
+    {
+        get => _purchase;
+        set { if (ChangeNumeric(ref _purchase, value, DirtyText.Purchase)) OnPropertyChanged(nameof(PreviewPurchaseText)); }
+    }
     public string WorkText
     {
         get => _work;
@@ -207,6 +212,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             if (ChangeNumeric(ref _work, value, DirtyText.Work))
             {
                 OnPropertyChanged(nameof(WorkDisplayText));
+                OnPropertyChanged(nameof(PreviewWorkText));
                 OnPropertyChanged(nameof(HasNoWorkPrice));
                 OnPropertyChanged(nameof(DisplayWorkAmount));
                 OnPropertyChanged(nameof(DisplayWorkAmountText));
@@ -329,6 +335,28 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
         }
     }
 
+    private Dictionary<string, PendingCellDisplay>? _numericPreviews;
+    public string PreviewQtyText => PreviewNumber("qty", QtyText);
+    public string PreviewPurchaseText => PreviewNumber("purchase_price", PurchaseText);
+    public string PreviewWorkText => PreviewNumber("work_price", WorkDisplayText);
+    private string PreviewNumber(string field, string fallback) =>
+        _numericPreviews?.TryGetValue(field, out var slot) == true ? slot.Text ?? fallback : fallback;
+    internal Action<PendingCellOutcome> BeginNumericPreview(string field, string text)
+    {
+        if (field == "price") return BeginPricePreview(text);
+        _numericPreviews ??= new();
+        if (!_numericPreviews.TryGetValue(field, out var slot)) _numericPreviews[field] = slot = new();
+        var token = slot.Begin(text);
+        try { NotifyNumericPreviews(); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        return outcome => { if (slot.Complete(token, outcome)) NotifyNumericPreviews(); };
+    }
+    private void NotifyNumericPreviews()
+    {
+        OnPropertyChanged(nameof(PreviewQtyText));
+        OnPropertyChanged(nameof(PreviewPurchaseText));
+        OnPropertyChanged(nameof(PreviewWorkText));
+    }
     private PendingCellDisplay? _pricePreview;
     public string PreviewPriceText => _pricePreview?.Text ?? DisplayPriceText;
     public string PreviewPriceStatus => _pricePreview?.Status ?? "";
@@ -348,6 +376,10 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     internal void ClearPricePreview()
     {
         if (_pricePreview?.Clear() == true) NotifyPricePreview();
+        if (_numericPreviews is null) return;
+        var cleared = false;
+        foreach (var slot in _numericPreviews.Values) cleared |= slot.Clear();
+        if (cleared) NotifyNumericPreviews();
     }
 
     private void NotifyPricePreview()

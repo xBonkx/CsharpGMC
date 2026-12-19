@@ -45,6 +45,24 @@ public sealed class SqlEstimateIdentityTests
         Assert.Equal(V(2d), Change(undo, 1, "qty").Desired);
     }
 
+    [Theory]
+    [InlineData("main", "unit", "м²")]
+    [InlineData("main", "name", "Новая позиция")]
+    [InlineData("dop", "unit", "компл")]
+    [InlineData("dop", "qty", "3*1.25")]
+    public void ContractIdentityUsesExistingCoreAndKeepsItsOwnInverse(string kind, string field, string input)
+    {
+        var baseline = Original(R(1, quantity: 2, formulas: "{\"price\":\"=7*2\"}"));
+        var original = new SqlEstimateIdentityOriginal(baseline.Nonce,
+            baseline.Owner with { Kind = kind, AgreementId = 12L, AnnexNumber = "1" }, baseline.Rows.Values) { EstimateCells = true };
+        Assert.True(original.Supports(1, field));
+        var session = Guid.NewGuid();
+        var command = SqlEstimateIdentityCommand.Create(original, field, [1], input, Guid.NewGuid(), session);
+        var inverse = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.Equal(Change(command, 1, field).Expected, Change(inverse, 1, field).Desired);
+        Assert.Contains(command.Intent.Expectations, e => e.Target.Field == "annex_number" && Equals(e.Expected.Value, "1"));
+    }
+
     [Fact]
     public void OrdinaryIdentityCommandRetainsItsEstimateVisitUntilTheExistingFifoAdmission()
     {
@@ -57,15 +75,15 @@ public sealed class SqlEstimateIdentityTests
         var guard = route.IndexOf("visit == _scopedEstimateVisit && EstimateTablePanel.IsVisible", StringComparison.Ordinal);
         var prepare = route.IndexOf("await Task.Run(", StringComparison.Ordinal);
         var recheck = route.IndexOf("if (!Current())", prepare, StringComparison.Ordinal);
-        var handoff = route.IndexOf("ordinaryHandoff ? HandoffCurrent : Current);", StringComparison.Ordinal);
+        var handoff = route.IndexOf("ordinaryHandoff || contractHandoff ? HandoffCurrent : Current, inputPreview);", StringComparison.Ordinal);
         Assert.True(capture >= 0 && capture < guard && guard < prepare && prepare < recheck && recheck < handoff);
         Assert.Contains("field is (\"qty\" or \"area_manual\")", route[..prepare]);
         Assert.Contains("rootManualArea ||", route[..prepare]);
         Assert.Contains("cells?.AdditionalText.ContainsKey((row.Id, field)) == true", route[..prepare]);
         Assert.Contains("ReferenceEquals(cells, _scopedCells)", route[..prepare]);
-        Assert.Contains("ordinaryText ? SqlSchema32NoteCommand.CommandKind : SqlPurchasePriceKeyCommand.FixtureKind", route[..prepare]);
+        Assert.Contains("field is \"name\" or \"unit\" ? SqlSchema32NoteCommand.CommandKind : SqlPurchasePriceKeyCommand.FixtureKind", route[..prepare]);
         Assert.Contains("_scopedAreaEdit?.Visit != visit", route[..prepare]);
-        Assert.Contains("!ordinaryHandoff ||", route[..prepare]);
+        Assert.Contains("!(ordinaryHandoff || contractHandoff) ||", route[..prepare]);
         Assert.Contains("OwnerCurrent() && ScopedIdentityHandoffReady()", route[..prepare]);
         Assert.Contains("_scopedWritePending && Volatile.Read(ref _pendingWrites) == 1", source[..source.IndexOf(route, StringComparison.Ordinal)]);
         Assert.Contains("_scopedQueue?.Blocked != true && ScopedQueuePending == 0", source[..source.IndexOf(route, StringComparison.Ordinal)]);

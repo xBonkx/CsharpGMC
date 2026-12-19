@@ -7,14 +7,16 @@ public partial class EstimateView
 {
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input)
     {
-        if (field != "price" || row.IsVirtual || row.IsSystem || row.IsSub ||
+        if (field is not ("price" or "purchase_price" or "work_price" or "qty") || row.IsVirtual || row.IsSystem || row.IsSub ||
             _detached || !EstimateTablePanel.IsVisible || !_rows.Contains(row) ||
             SqlServerDatabase.ValidateCellInput(field, input, out _, out _, out var value) is not null)
             return null;
 
         var visit = _scopedEstimateVisit;
         var document = _estimate;
-        var complete = row.BeginPricePreview(value is > 0m ? EstimateVisualPolicy.Money(value) : "—");
+        var complete = row.BeginNumericPreview(field, field == "qty"
+            ? EstimateVisualPolicy.Quantity(value ?? 0m)
+            : value is > 0m ? EstimateVisualPolicy.Money(value) : "—");
         return outcome =>
         {
             if (visit == _scopedEstimateVisit && ReferenceEquals(document, _estimate) && _rows.Contains(row))

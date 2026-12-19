@@ -66,7 +66,8 @@ public partial class EstimateView
         public long SystemId { get; init; }
         public long PositionId { get; init; }
         public long[] MemberIds { get; init; } = Array.Empty<long>();
-        public string Num { get; init; } = "";
+        public string Num { get; set; } = "";
+        internal void NotifyOrderNumber() => PropertyChanged?.Invoke(this, new(nameof(Num)));
         public string Name { get; init; } = "";
         public string Unit { get; init; } = "";
         public string QtyText { get; init; } = "";
@@ -749,6 +750,13 @@ public partial class EstimateView
         if (_materialsLoading || _costTabSavingMode == "materials") return;
         if (MaterialsView is null && _visibleEstimateMode != "materials") return;
         if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;
+        if (!force && supplierRetry is null && _materialsData is not null &&
+            _materialsRevision == _serverRevision && _materialsPendingOrder is not { IsDisplayed: true } &&
+            _materialsSalePreviews.Count == 0 && _scopedEstimatePollCancellation is null && CanPollScopedMaterials(foreground: true))
+        {
+            await PollScopedMaterialsAsync(foreground: true);
+            return;
+        }
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;

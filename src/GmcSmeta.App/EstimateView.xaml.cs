@@ -118,6 +118,7 @@ public partial class EstimateView : UserControl
     private int? _focusSystemAfterReload;
     private int? _positionFromSearch;
     private bool _refreshing;
+    private bool _checkCachedEstimateOnAttach;
     private bool _estimateProjectionPublishing;
     private bool _estimateReadbackPublicationPending;
     private string? _saveError;
@@ -228,7 +229,14 @@ public partial class EstimateView : UserControl
             if (_reloadAfterAttach)
             {
                 _reloadAfterAttach = false;
+                _checkCachedEstimateOnAttach = false;
                 RequestRefresh();
+                RunRequestedRefreshNow();
+            }
+            else if (_checkCachedEstimateOnAttach)
+            {
+                _checkCachedEstimateOnAttach = false;
+                _ = ReloadDocumentAsync(allowUnchanged: true);
             }
             else
             {

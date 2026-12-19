@@ -811,7 +811,7 @@ public partial class ActsEditorView : UserControl
 
     private void ActGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
-        if (e.EditingElement is not TextBox editor) return;
+        if (GridEditInteraction.FindTextEditor(e.EditingElement) is not { } editor) return;
         DetachQuantityEditor();
         _qtyEditor = editor;
         var raw = ((KsRowVm)e.Row.Item).NowRaw;
@@ -852,7 +852,7 @@ public partial class ActsEditorView : UserControl
         }
         if (ActWritePending && !CanEditQueuedQuantity) { e.Cancel = true; return; }
         if (e.Row.Item is not KsRowVm row || e.Column.Header?.ToString() != "В этом акте"
-            || e.EditingElement is not TextBox editor) return;
+            || GridEditInteraction.FindTextEditor(e.EditingElement) is not { } editor) return;
         if (_signed || _contractLocked) return;
         var step = _moveAfter;
         _moveAfter = 0;

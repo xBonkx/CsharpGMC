@@ -281,8 +281,11 @@
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Before" Header="Сдано ранее" Binding="{Binding Before}" Width="72" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Now" Header="В этом акте" Binding="{Binding Now}" Width="84"
-                                        CellStyle="{StaticResource KsNowCell}" ElementStyle="{StaticResource CompactCostCenter}" EditingElementStyle="{StaticResource CompactCostCenterEditor}" HeaderStyle="{StaticResource KsNowHeader}"/>
+                    <DataGridTemplateColumn local:TableColumnMenu.FitDisplayPath="Now" Header="В этом акте" Width="84"
+                                        CellStyle="{StaticResource KsNowCell}" HeaderStyle="{StaticResource KsNowHeader}">
+                        <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding DisplayNow}" Style="{StaticResource CompactCostCenter}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                        <DataGridTemplateColumn.CellEditingTemplate><DataTemplate><TextBox Text="{Binding Now, Mode=OneWay}" Style="{StaticResource CompactCostCenterEditor}"/></DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
+                    </DataGridTemplateColumn>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Left" Header="Остаток" Binding="{Binding Left}" Width="68" IsReadOnly="True"
                                         CellStyle="{StaticResource KsLeftCell}"
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>

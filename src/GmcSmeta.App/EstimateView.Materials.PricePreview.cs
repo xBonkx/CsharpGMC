@@ -7,7 +7,9 @@ public partial class EstimateView
     public sealed partial class MaterialsRow
     {
         private PendingCellDisplay? _salePreview;
-        public string PendingSaleText => _salePreview?.Text ?? PriceText;
+        private bool _previewCost;
+        public string PendingSaleText => !_previewCost ? _salePreview?.Text ?? PriceText : PriceText;
+        public string PendingCostText => _previewCost ? _salePreview?.Text ?? CostText : CostText;
         public string PendingSaleStatus => _salePreview?.Status ?? "";
         public string PendingSaleMarker => PendingSaleStatus switch
         {
@@ -17,8 +19,11 @@ public partial class EstimateView
         };
         public string PriceTooltip => PendingSaleStatus;
 
-        internal PendingCellDisplay.Edit BeginSalePreview(string text) =>
-            (_salePreview ??= new()).Begin(text);
+        internal PendingCellDisplay.Edit BeginSalePreview(string text, bool cost = false)
+        {
+            _previewCost = cost;
+            return (_salePreview ??= new()).Begin(text);
+        }
 
         internal void CompleteSalePreview(PendingCellDisplay.Edit edit, PendingCellOutcome outcome)
         {
@@ -30,6 +35,7 @@ public partial class EstimateView
             try
             {
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleText)));
+                PropertyChanged?.Invoke(this, new(nameof(PendingCostText)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleStatus)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleMarker)));
                 PropertyChanged?.Invoke(this, new(nameof(PriceTooltip)));
@@ -51,16 +57,18 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginMaterialsSalePreview(ScopedMaterialsEditor editor, string input)
     {
         var row = editor.Row;
-        if (editor.Field != "price" || row.IsGroup || row.IsSub || row.IsSystemHeader || row.IsWork ||
+        if (editor.Field is not ("price" or "cost_price" or "work_cost" or "work_sell") || row.IsGroup || row.IsSub || row.IsSystemHeader ||
             editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId ||
             editor.Visit != _materialsFeedVisit || editor.Contract != _contractId ||
             editor.Nonce != _scopedReadNonce || !ReferenceEquals(editor.Snapshot, _materialsData) ||
             _detached || _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible ||
             !GridSelectionScope.IsCurrentRow(MaterialsGrid, row) ||
-            SqlServerDatabase.ValidateCellInput("price", input, out _, out _, out var value) is not null)
+            SqlServerDatabase.ValidateCellInput(editor.Field == "cost_price" ? row.IsWork ? "work_cost" : "purchase_price" :
+                row.IsWork && editor.Field == "price" ? "work_sell" : editor.Field, input, out _, out _, out var value) is not null)
             return null;
 
-        var token = row.BeginSalePreview(value is decimal amount ? MatMoney(amount) : MatMoney(0m));
+        var token = row.BeginSalePreview(value is decimal amount ? MatMoney(amount) : MatMoney(0m),
+            cost: editor.Field is "cost_price" or "work_cost");
         var preview = new MaterialsSalePreview(token, editor.Visit);
         _materialsSalePreviews[row] = preview;
         row.NotifySalePreview();

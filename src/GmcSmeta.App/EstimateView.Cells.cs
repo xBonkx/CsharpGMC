@@ -259,7 +259,7 @@ public partial class EstimateView
         if (row.IsPendingInsert)
         {
             if (!CommitPendingInsertCell(row, field, input)) e.Cancel = true;
-            else if (field == "price" && ReferenceEquals(editor.DataContext, row))
+            else if (field is ("price" or "qty" or "purchase_price") && ReferenceEquals(editor.DataContext, row))
                 editor.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
             return;
         }
@@ -336,7 +336,7 @@ public partial class EstimateView
         if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return;
         if (row.IsGroup) QueueGroupSave(row, field, input);
         else QueueSave(row.Id, field, input);
-        if (field == "price" && ReferenceEquals(editor.DataContext, row))
+        if (field is ("price" or "qty" or "purchase_price") && ReferenceEquals(editor.DataContext, row))
             editor.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
     }
 

@@ -325,19 +325,19 @@ public partial class EstimateView
         UpdateUndoButtons();
     }
 
-    private bool CanPollScopedSummary() =>
+    private bool CanPollScopedSummary(bool foreground = false) =>
         _estimate is { } estimate && ScopedEstimateReady(estimate) && SummaryGrid is not null &&
         SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && _summarySearchDebounce?.IsEnabled != true &&
         _summaryExcelCancellation is null && !_summarySearchProjection.IsPending && !_summaryProjection.IsPending &&
         !_summarySupplierReadPending && !_summaryCellWorkerActive && _summaryDeferredRows is null && !HasGridEdit(SummaryGrid) &&
-        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
-        !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && (foreground || Mouse.LeftButton == MouseButtonState.Released) &&
+        (foreground || !(Keyboard.FocusedElement is TextBox input && IsInside(input, this)));
 
-    private async Task PollScopedSummaryAsync()
+    private async Task PollScopedSummaryAsync(bool foreground = false)
     {
-        if (!CanPollScopedSummary() || _scopedCursor is not { IsPartial: false } owner ||
+        if (!CanPollScopedSummary(foreground) || _scopedCursor is not { IsPartial: false } owner ||
             _scopedReadNonce is not { } nonce || _estimate is not { } document) return;
         var displayed = _scopedSummaryCursor;
         var basis = _summaryFeedBasis;
@@ -358,7 +358,7 @@ public partial class EstimateView
         var published = canProbe && ReferenceEquals(_summaryIndexedData, previous) &&
             ReferenceEquals(_summaryPublishedAmounts?.Data, previous);
         var retained = _summaryFeedObserved;
-        bool OwnerCurrent() => !token.IsCancellationRequested && CanPollScopedSummary() &&
+        bool OwnerCurrent() => !token.IsCancellationRequested && CanPollScopedSummary(foreground) &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor);
         bool OriginalCurrent() => OwnerCurrent() && _summaryLoadVersion == version &&

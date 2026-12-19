@@ -12,6 +12,7 @@ internal sealed class SqlEstimateIdentityOriginal
     internal sealed record Row(long Id, long System, long? Parent, long? StageSource,
         bool? Outside, SqlWriteValue Name, SqlWriteValue Unit, SqlWriteValue Catalog,
         SqlWriteValue Quantity, SqlWriteValue Manual, SqlWriteValue Extra, SqlWriteValue Formulas, long? SourceOwner = null);
+    internal bool EstimateCells { get; init; }
     internal string Nonce { get; }
     internal SqlSectionIdentity Owner { get; }
     internal IReadOnlyDictionary<long, Row> Rows { get; }
@@ -28,7 +29,7 @@ internal sealed class SqlEstimateIdentityOriginal
     }
 
     internal static SqlEstimateIdentityOriginal Capture(SqlConnection conn, SqlTransaction tx,
-        string nonce, SqlSectionIdentity owner, CancellationToken token)
+        string nonce, SqlSectionIdentity owner, CancellationToken token, bool estimateCells = false)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         using var cmd = new SqlCommand("""
@@ -51,7 +52,7 @@ internal sealed class SqlEstimateIdentityOriginal
             rows.Add(ReadRow(reader, budget));
         }
         if (reader.NextResult()) throw new InvalidDataException("Unexpected estimate identity result.");
-        return new(nonce, owner, rows);
+        return new(nonce, owner, rows) { EstimateCells = estimateCells };
     }
 
     internal static Row ReadRow(System.Data.Common.DbDataReader reader, SqlFeedProjectionBudget budget)

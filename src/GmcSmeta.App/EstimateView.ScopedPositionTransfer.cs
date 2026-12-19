@@ -1,5 +1,6 @@
 using System.Windows;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -50,9 +51,12 @@ public partial class EstimateView
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             if (!ownerCurrent() || !CanStartScopedPositionTransfer(selection, allowAreaSummary))
                 throw new SqlWriteDependencyException("Перенос не отправлен: смета или выделение изменились.");
+            var preview = EstimateMovePreview.TryCreate(snapshot, roots, target, after, allowCrossSystem: true, out var moneyPending);
+            var display = ScopedMoveDisplay(snapshot, preview, moneyPending, target);
             await SubmitScopedEstimateAsync(prepared,
                 "Перенос позиций", "system_id", string.Join(", ", selection.Select(row => row.Name)),
-                recoveryPositions: roots, ownerBeforeAdmission: ownerCurrent);
+                recoveryPositions: roots, ownerBeforeAdmission: ownerCurrent,
+                cellOutcome: display.Complete, displayAccepted: display.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }

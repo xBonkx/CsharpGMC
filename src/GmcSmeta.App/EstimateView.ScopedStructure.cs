@@ -299,8 +299,10 @@ public partial class EstimateView
             }
             if (!ScopedStructureReady(snapshot, selection, reorder: true))
                 throw new SqlWriteDependencyException("Выделение или смета изменились.");
+            var display = ScopedMoveDisplay(snapshot, preview);
             await SubmitScopedEstimateAsync(prepared, "Перестановка", "order",
-                string.Join(", ", selection.Select(r => r.Name)));
+                string.Join(", ", selection.Select(r => r.Name)),
+                cellOutcome: display.Complete, displayAccepted: display.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
 

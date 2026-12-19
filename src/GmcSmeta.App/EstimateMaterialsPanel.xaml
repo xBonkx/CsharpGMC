@@ -211,18 +211,6 @@
                     <DataTemplate>
                         <DockPanel VerticalAlignment="Center"
                                    ToolTip="{Binding PriceTooltip, Converter={StaticResource NonBlankToolTip}}">
-                            <TextBlock DockPanel.Dock="Right" Text="{Binding PendingSaleMarker}"
-                                       AutomationProperties.Name="{Binding PendingSaleStatus}" Margin="3,0,0,0">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding PendingSaleMarker}" Value="">
-                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
                             <TextBlock Text="{Binding PendingSaleText}" Style="{StaticResource CompactCostMoney}"/>
                         </DockPanel>
                     </DataTemplate>
@@ -241,7 +229,7 @@
                                     CellStyle="{StaticResource MaterialsCellOrange}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding CostText}" ToolTip="{Binding CostTooltip, Converter={StaticResource NonBlankToolTip}}">
+                        <TextBlock Text="{Binding PendingCostText}" ToolTip="{Binding CostTooltip, Converter={StaticResource NonBlankToolTip}}">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
                                     <Style.Triggers>

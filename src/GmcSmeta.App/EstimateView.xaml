@@ -456,24 +456,16 @@
                                         ElementStyle="{StaticResource EstimateTextCell}" EditingElementStyle="{StaticResource EstimateGridEditor}"
                                         Visibility="Collapsed"/>
                     <DataGridTextColumn Header="Ед." SortMemberPath="unit" HeaderStyle="{StaticResource EstimateCenteredHeader}" Binding="{Binding Unit, Mode=TwoWay}" Width="64" ElementStyle="{StaticResource CenterCell}" EditingElementStyle="{StaticResource EstimateCenteredEditor}"/>
-                    <DataGridTextColumn Header="Кол-во" SortMemberPath="qty" HeaderStyle="{StaticResource EstimateCenteredHeader}" Binding="{Binding QtyText, Mode=TwoWay}"
-                                        Width="80" ElementStyle="{StaticResource CenterCell}" EditingElementStyle="{StaticResource EstimateCenteredEditor}"/>
+                    <DataGridTemplateColumn Header="Кол-во" SortMemberPath="qty" HeaderStyle="{StaticResource EstimateCenteredHeader}"
+                                        Width="80">
+                        <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding PreviewQtyText}" Style="{StaticResource CenterCell}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                        <DataGridTemplateColumn.CellEditingTemplate><DataTemplate><TextBox Text="{Binding QtyText, Mode=TwoWay, UpdateSourceTrigger=Explicit}" Style="{StaticResource EstimateCenteredEditor}"/></DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
+                    </DataGridTemplateColumn>
                     <DataGridTemplateColumn Header="Цена" SortMemberPath="price" HeaderStyle="{StaticResource EstimateMoneyHeader}" Width="118" CellStyle="{StaticResource EstimatePriceCell}">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel VerticalAlignment="Center" ToolTip="{Binding PreviewPriceStatus}">
                                     <TextBlock Text="{Binding PreviewPriceText}" Style="{StaticResource Price}"/>
-                                    <TextBlock Text="{Binding PreviewPriceStatus}" FontSize="10" TextAlignment="Right">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding PreviewPriceStatus}" Value="">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
                                 </StackPanel>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
@@ -487,12 +479,15 @@
                     </DataGridTemplateColumn>
                     <DataGridTextColumn Header="Сумма" SortMemberPath="sum" HeaderStyle="{StaticResource EstimateMoneyHeader}" Binding="{Binding DisplayAmountText}"
                                         Width="130" ElementStyle="{StaticResource Money}" IsReadOnly="True"/>
-                    <DataGridTextColumn x:Name="PurchaseColumn" Header="Закупка" SortMemberPath="purchase" HeaderStyle="{StaticResource EstimateMoneyHeader}" Binding="{Binding PurchaseText, Mode=TwoWay}"
-                                        Width="110" ElementStyle="{StaticResource Money}" EditingElementStyle="{StaticResource EstimateMoneyEditor}" Visibility="Collapsed"/>
+                    <DataGridTemplateColumn x:Name="PurchaseColumn" Header="Закупка" SortMemberPath="purchase" HeaderStyle="{StaticResource EstimateMoneyHeader}"
+                                        Width="110" Visibility="Collapsed">
+                        <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding PreviewPurchaseText}" Style="{StaticResource Money}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                        <DataGridTemplateColumn.CellEditingTemplate><DataTemplate><TextBox Text="{Binding PurchaseText, Mode=TwoWay, UpdateSourceTrigger=Explicit}" Style="{StaticResource EstimateMoneyEditor}"/></DataTemplate></DataGridTemplateColumn.CellEditingTemplate>
+                    </DataGridTemplateColumn>
                     <DataGridTemplateColumn x:Name="WorkColumn" Header="Работа за ед." SortMemberPath="work" HeaderStyle="{StaticResource EstimateMoneyHeader}" Width="118" Visibility="Collapsed" CellStyle="{StaticResource EstimateWorkPriceCell}">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <TextBlock Text="{Binding WorkDisplayText}" Style="{StaticResource WorkPrice}"/>
+                                <TextBlock Text="{Binding PreviewWorkText}" Style="{StaticResource WorkPrice}"/>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                         <DataGridTemplateColumn.CellEditingTemplate>

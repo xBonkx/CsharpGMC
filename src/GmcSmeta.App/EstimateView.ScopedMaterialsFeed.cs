@@ -82,7 +82,7 @@ public partial class EstimateView
             MaterialsPrepareCache();
             MaterialsRebuild(preserveRows: true);
             if (!PublicationCurrent()) return;
-            if (_materialsPendingOrder is { IsDisplayed: false }) _materialsPendingOrder = null;
+            _materialsPendingOrder = null;
             PublishScopedMaterialsEvidence(scoped);
             _materialsRevision = localRevision;
             if (supplierPublication is not null)
@@ -228,7 +228,7 @@ public partial class EstimateView
             !HasActiveEstimateEdit() && !HasNestedCacheActivity;
     }
 
-    private bool CanPollScopedMaterials() =>
+    private bool CanPollScopedMaterials(bool foreground = false) =>
         _estimate is { } estimate && ScopedEstimateReady(estimate) &&
         MaterialsPanel.IsVisible && _visibleEstimateMode == "materials" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
@@ -238,10 +238,10 @@ public partial class EstimateView
         !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
         _materialsSupplierPublication is null &&
         _costTabSavingMode is null && !HasGridEdit(MaterialsGrid) &&
-        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
-        !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
+        !System.Windows.Interop.ComponentDispatcher.IsThreadModal && (foreground || Mouse.LeftButton == MouseButtonState.Released) &&
+        (foreground || !(Keyboard.FocusedElement is TextBox input && IsInside(input, this)));
 
-    private async Task PollScopedMaterialsAsync()
+    private async Task PollScopedMaterialsAsync(bool foreground = false)
     {
         if (_materialsSupplierPublication is { } pending)
         {
@@ -258,7 +258,7 @@ public partial class EstimateView
                 await LoadMaterialsAsync(force: true, supplierRetry: pending);
             return;
         }
-        if (!CanPollScopedMaterials() || _scopedCursor is not { IsPartial: false } owner ||
+        if (!CanPollScopedMaterials(foreground) || _scopedCursor is not { IsPartial: false } owner ||
             _scopedReadNonce is not { } nonce || _estimate is not { } document) return;
         var displayed = _scopedMaterialsCursor;
         var basis = _materialsFeedBasis;
@@ -284,7 +284,7 @@ public partial class EstimateView
         var probeCursor = observed ?? displayed ?? owner;
         var probeKinds = _materialsFeedKinds;
         var pricePreviewReadback = CaptureMaterialsSalePreviewReadback();
-        bool Current() => !token.IsCancellationRequested && CanPollScopedMaterials() &&
+        bool Current() => !token.IsCancellationRequested && CanPollScopedMaterials(foreground) &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             _materialsLoadVersion == version && _materialsFeedVisit == visit &&
             _serverRevision == revision && _materialsRevision == initialRevision &&

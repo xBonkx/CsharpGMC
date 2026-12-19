@@ -74,7 +74,7 @@ public partial class EstimateView
 
     private sealed record MaterialsOrderPreview(MaterialsOrderBasis Basis,
         ObservableCollection<MaterialsRow> Rows, GridViewportOffsets? Viewport,
-        DataGridColumn? Column, MaterialsRow Moving)
+        DataGridColumn? Column, MaterialsRow Moving, int First)
     {
         internal bool IsDisplayed => ReferenceEquals(Basis.Grid.ItemsSource, Rows);
     }
@@ -83,22 +83,31 @@ public partial class EstimateView
 
     private MaterialsOrderPreview? CreateMaterialsOrderPreview(MaterialsOrderBasis basis, IReadOnlyList<long> requested)
     {
-        var table = basis.PublishedRows.ToList();
-        var first = table.IndexOf(basis.Section[0]);
-        if (first < 0 || !table.Skip(first).Take(basis.Section.Length).SequenceEqual(basis.Section)) return null;
+        var first = basis.PublishedRows.IndexOf(basis.Section[0]);
+        if (first < 0 || !basis.PublishedRows.Skip(first).Take(basis.Section.Length).SequenceEqual(basis.Section)) return null;
         var originals = basis.Section.ToDictionary(row => row.PositionId);
-        MaterialsRow? moved = null;
+        if (requested.Count != basis.Section.Length || !requested.ToHashSet().SetEquals(originals.Keys)) return null;
+        return new(basis, basis.PublishedRows, GridViewportOffsets.Capture(basis.Grid),
+            basis.Grid.CurrentCell.Column, basis.Selection, first);
+    }
+
+    private static void ApplyMaterialsOrder(MaterialsOrderPreview preview, IReadOnlyList<long> requested)
+    {
+        if (!preview.IsDisplayed || !preview.Basis.OwnerCurrent()) return;
+        var rows = preview.Rows;
+        var first = preview.First;
+        var numbers = rows.Skip(first).Take(requested.Count).Select(row => row.Num).ToArray();
+        var moving = preview.Basis.Selection;
+        var destination = first + requested.ToList().IndexOf(moving.PositionId);
+        var source = rows.IndexOf(moving);
+        if (source != destination) rows.Move(source, destination);
         for (var i = 0; i < requested.Count; i++)
         {
-            var row = originals[requested[i]];
-            // Keep canonical row references untouched. Renumber this section
-            // only and reuse unaffected positions/header references.
-            var shown = table[first+i] = ReferenceEquals(basis.Section[i], row) ? row :
-                MaterialsPositionRow(row.Source!, basis.Section[i].Num, row.SystemLabel, row.Parent);
-            if (row.PositionId == basis.Selection.PositionId) moved = shown;
+            if (!preview.IsDisplayed || !preview.Basis.OwnerCurrent()) return;
+            if (rows[first+i].Num == numbers[i]) continue;
+            rows[first+i].Num = numbers[i];
+            rows[first+i].NotifyOrderNumber();
         }
-        return moved is null ? null : new(basis, new(table), GridViewportOffsets.Capture(basis.Grid),
-            basis.Grid.CurrentCell.Column, moved);
     }
 
     private void SelectMaterialsOrderRow(MaterialsOrderPreview preview, MaterialsRow row, Func<bool> current)
@@ -134,7 +143,7 @@ public partial class EstimateView
             // Do not touch a different document/tab or its newer projection.
             // Rejection restores only this exact still-visible temporary list.
             if (!preview.IsDisplayed || !basis.OwnerCurrent()) return;
-            basis.Grid.ItemsSource = basis.PublishedRows;
+            ApplyMaterialsOrder(preview, basis.Section.Select(row => row.PositionId).ToArray());
             SelectMaterialsOrderRow(preview, basis.Selection,
                 () => basis.OwnerCurrent() && ReferenceEquals(basis.Grid.ItemsSource, basis.PublishedRows));
         }
@@ -146,9 +155,9 @@ public partial class EstimateView
             // is on the worker. The common FIFO takes over after handoff.
             _materialsBusy = true;
             _scopedWritePending = true;
-            basis.Grid.ItemsSource = preview.Rows;
+            ApplyMaterialsOrder(preview, requested);
             SelectMaterialsOrderRow(preview, preview.Moving, Current);
-            SetStatus("Новый порядок показан. Сохраняется…", false);
+
             var prepared = await Task.Run(() =>
             {
                 var original = SqlPositionOrderOriginal.FromDisplayed(basis.Identity, basis.Estimate, system);

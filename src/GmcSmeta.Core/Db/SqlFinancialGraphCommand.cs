@@ -11,6 +11,18 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     internal static readonly string NumberedMainPriceIdentitySql="SELECT "+SqlSectionOrderOriginal.OwnedIdentityColumns+" "+
         SqlSectionOrderOriginal.NumberedMainPriceIdentityFrom+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
 
+    internal bool EstimateCells { get; init; }
+    internal static SqlSectionIdentity ReadEstimateCellIdentity(SqlConnection conn, SqlTransaction tx, long owner,
+        CancellationToken token = default)
+    {
+        using var cmd = new SqlCommand(SqlSectionOrderOriginal.EstimateCellIdentitySql, conn, tx);
+        cmd.Parameters.Add("@id", System.Data.SqlDbType.BigInt).Value = owner;
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
+        var identity = SqlSectionIdentity.ReadOwned(reader, owner, token);
+        if (identity.Locked || reader.NextResult()) throw new SqlWriteDependencyException("Документ заблокирован.");
+        return identity;
+    }
     internal IReadOnlySet<long>? IndependentCompanyQuantities { get; init; }
 
     internal bool IsNumberedMain => Identity.Kind == "main" && Identity.AnnexNumber.Length != 0;
@@ -25,14 +37,14 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         if(reader.NextResult()) throw new InvalidDataException("Unexpected financial identity result.");
         return identity;
     }
-    internal static SqlFinancialGraphOriginal Capture(SqlConnection conn, SqlTransaction tx, long owner, string nonce, bool allowNumberedMainPrice=false)
+    internal static SqlFinancialGraphOriginal Capture(SqlConnection conn, SqlTransaction tx, long owner, string nonce, bool allowNumberedMainPrice=false, bool estimateCells=false)
     {
         if(tx.IsolationLevel!=System.Data.IsolationLevel.Snapshot) throw new SqlWriteDependencyException("Финансовый оригинал требует Snapshot отображения.");
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Fixture nonce required.");
-        var identity=ReadIdentity(conn,tx,owner,allowNumberedMainPrice);
+        var identity=estimateCells ? ReadEstimateCellIdentity(conn,tx,owner) : ReadIdentity(conn,tx,owner,allowNumberedMainPrice);
         var graph=SqlLinkedFinancialGraph.Read(conn,tx,owner);
         return new(nonce,identity,graph)
-        { IndependentCompanyQuantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,identity) };
+        { EstimateCells=estimateCells, IndependentCompanyQuantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,identity) };
     }
 }
 
@@ -66,7 +78,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         SqlMaterialMarkupOriginal? materialsPlannedPurchase=null,bool directCompanyQuantity=false)
     {
         this.materialsPlannedPurchase=materialsPlannedPurchase;
-        if (original.IsNumberedMain && !numberedMainPrice)
+        if (original.IsNumberedMain && !numberedMainPrice && !original.EstimateCells)
             throw new SqlWriteDependencyException("Для приложения с номером доступна только цена одной строки.");
         this.numberedMainPrice=numberedMainPrice;
         this.original=original;this.expected=expected;this.forward=forward;this.group=group;this.inverse=inverse;this.externalGuard=externalGuard;this.extraDependencies=(extraDependencies??[]).ToArray();
@@ -96,7 +108,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     }
 
     internal static bool SupportsCell(SqlFinancialGraphOriginal o,long position,string field)=>
-        position > 0 && (!o.IsNumberedMain || field=="price" && SupportsNumberedMainPrice(o,position)) &&
+        position > 0 && (!o.Identity.Locked || field == "purchase_price") && (!o.IsNumberedMain || o.EstimateCells || field=="price" && SupportsNumberedMainPrice(o,position)) &&
         (field == "qty" ? SupportsEstimateRootQuantity(o, position) :
             field is "price" or "purchase_price" or "work_price" &&
                 o.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position,position,field)));
@@ -110,8 +122,9 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
 
     private static bool SupportsEstimateRootQuantity(SqlFinancialGraphOriginal o, long position)
     {
-        if (o.Identity is not { Kind: "kp", Locked: false, StageOf: null, Schema32Fixture: true,
-            AgreementId: null, BaseContractId: null, CompanyId: null } || o.Graph.OwnerId != o.Identity.ContractId)
+        if (!(o.EstimateCells && o.Identity is { Kind: "main" or "dop", Locked: false, StageOf: null, Schema32Fixture: true } ||
+            o.Identity is { Kind: "kp", Locked: false, StageOf: null, Schema32Fixture: true,
+                AgreementId: null, BaseContractId: null, CompanyId: null }) || o.Graph.OwnerId != o.Identity.ContractId)
             return false;
         bool Is(string field, object? value) =>
             o.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, position, field), out var native) &&
@@ -121,8 +134,9 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             system.Value is long systemId && systemId > 0 &&
             o.Graph.Cells.TryGetValue(new(SqlWriteEntity.System,systemId,"contract_id"),out var owner) &&
             owner.MatchesNative(o.Identity.ContractId) &&
-            o.Graph.Cells.Any(p=>p.Key.Entity==SqlWriteEntity.Contract && p.Key.Field=="stage_of" &&
-                p.Value.MatchesNative(o.Identity.ContractId));
+            (o.EstimateCells && o.Identity.Kind is "main" or "dop" ||
+             o.Graph.Cells.Any(p=>p.Key.Entity==SqlWriteEntity.Contract && p.Key.Field=="stage_of" &&
+                p.Value.MatchesNative(o.Identity.ContractId)));
     }
 
     // Editor evidence is not a plain numeric original and cannot enter that writer.
@@ -242,7 +256,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     {
         if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
         if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
-        if (o.IsNumberedMain && (inputs.Count != 1 || !nullActPriceIsZero || !SupportsCell(o,inputs.Keys.Single(),field)))
+        if (o.IsNumberedMain && !o.EstimateCells && (inputs.Count != 1 || !nullActPriceIsZero || !SupportsCell(o,inputs.Keys.Single(),field)))
             throw new SqlWriteDependencyException("Для приложения с номером доступна только цена одной строки.");
         var witnesses=new List<SqlWriteChange>();var direct=new List<SqlWriteChange>();var changed=new Dictionary<long,string>();var refresh=false;
         foreach(var pair in inputs)
@@ -361,7 +375,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         // Acquire the exact root's range before validating its graph original,
         // so no intervening native quantity/role write can become our baseline.
         if (estimateRootQuantity is not null) externalGuard?.Invoke(conn,tx);
-        if(SqlFinancialGraphOriginal.ReadIdentity(conn,tx,original.Identity.ContractId,numberedMainPrice)!=original.Identity ||
+        if((original.EstimateCells ? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,original.Identity.ContractId) :
+            SqlFinancialGraphOriginal.ReadIdentity(conn,tx,original.Identity.ContractId,numberedMainPrice))!=original.Identity ||
             !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Финансовый оригинал изменился.");
         group?.RequireCurrent(conn,tx);
@@ -379,7 +394,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         externalGuard?.Invoke(conn,tx);
         group?.RequireCurrent(conn,tx);
         if(money.Count>0) SqlServerStages.VerifyLinkedPriceMoney(conn,tx,original.Identity.ContractId,money);
-        if(SqlFinancialGraphOriginal.ReadIdentity(conn,tx,original.Identity.ContractId,numberedMainPrice)!=original.Identity ||
+        if((original.EstimateCells ? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,original.Identity.ContractId) :
+            SqlFinancialGraphOriginal.ReadIdentity(conn,tx,original.Identity.ContractId,numberedMainPrice))!=original.Identity ||
             !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Не подтверждён окончательный финансовый граф.");
         return receipt;

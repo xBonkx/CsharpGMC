@@ -209,6 +209,15 @@ internal sealed class SqlSectionOrderOriginal
         OwnedIdentityTail + " AND c.locked=0\n" +
         IndependentExtraDeleteBeforeAct + IndependentExtraDeleteStructureGraph;
 
+    // Estimate cells use the same legal/group provenance as rename/order, including
+    // independent historical MAIN/DOP documents and numbered MAIN applications.
+    // Financial effects are protected separately by the complete native graph.
+    internal static readonly string EstimateCellIdentitySql = RenameOrderIdentitySql.Replace(
+        OwnedDocumentShape, OwnedDocumentShape.Replace(MainWithEmptyAnnex,
+            MainWithEmptyAnnex + " OR (r.kind=N'main' AND r.id=c.id AND r.base_contract_id IS NULL" +
+            " AND DATALENGTH(r.annex_number) BETWEEN 2 AND 400)", StringComparison.Ordinal), StringComparison.Ordinal)
+        .Replace("DATALENGTH(b.annex_number)=0", "DATALENGTH(b.annex_number) BETWEEN 0 AND 400", StringComparison.Ordinal);
+
     // Independent extra deletion also opts into local signed acts and exact
     // cross-owner KS lines of a linked parent/physical stage. R39 above reuses
     // only this exact graph eligibility for labels/order, never its DML.

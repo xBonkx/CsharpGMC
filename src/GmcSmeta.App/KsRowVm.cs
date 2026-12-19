@@ -55,7 +55,27 @@ public sealed class KsRowVm : INotifyPropertyChanged
     public string Unit { get => _unit; set => SetField(ref _unit, value); }
     public string QtyByKp { get => _qtyByKp; set => SetField(ref _qtyByKp, value); }
     public string Before { get => _before; set => SetField(ref _before, value); }
-    public string Now { get => _now; set => SetField(ref _now, value); }
+    public string Now
+    {
+        get => _now;
+        set
+        {
+            var hadPreview = _quantityPreview?.Clear() == true;
+            if (SetField(ref _now, value) || hadPreview) Raise(nameof(DisplayNow));
+        }
+    }
+    private PendingCellDisplay? _quantityPreview;
+    public string DisplayNow => _quantityPreview?.Text ?? Now;
+    internal PendingCellDisplay.Edit BeginQuantityPreview(string text)
+    {
+        var token = (_quantityPreview ??= new()).Begin(text);
+        Raise(nameof(DisplayNow));
+        return token;
+    }
+    internal void CompleteQuantityPreview(PendingCellDisplay.Edit token, PendingCellOutcome outcome)
+    {
+        if (_quantityPreview?.Complete(token, outcome) == true) Raise(nameof(DisplayNow));
+    }
     public string Left { get => _left; set => SetField(ref _left, value); }
     public string Issued { get => _issued; set => SetField(ref _issued, value); }
     public string Price { get => _price; set => SetField(ref _price, value); }

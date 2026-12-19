@@ -124,7 +124,7 @@ public partial class EstimateView
         (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending)
     {
         var basis = ReadScopedFinancialBasis(connection, transaction, nonce, contract, cursor, enabledKinds, token,
-            allowNumberedMainPrice: true);
+            allowNumberedMainPrice: true, estimateCells: true);
         if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand { IsMaterialMarkupHistory: true } markup } confirmed)
         {
             token.ThrowIfCancellationRequested();

@@ -385,7 +385,7 @@ public partial class ActsEditorView
 
     private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e)
     {
-        if(!ScopedCanSubmit || e.Row.Item is not KsRowVm row || e.EditingElement is not TextBox box ||
+        if(!ScopedCanSubmit || e.Row.Item is not KsRowVm row || GridEditInteraction.FindTextEditor(e.EditingElement) is not { } box ||
             e.Column.Header?.ToString()!="В этом акте")
         { e.Cancel=true; return; }
         if(row.OutOfKp)
@@ -408,7 +408,7 @@ public partial class ActsEditorView
             box.Text=row.Now;
             DetachQuantityEditor();
             _moveAfter=0;
-            ScopedWriteCompletion=CommitScopedExtraQuantityAsync(sheet,row,input,SameView);
+            ScopedWriteCompletion=ShowScopedQuantityInputAsync(row,input,CommitScopedExtraQuantityAsync(sheet,row,input,SameView));
             return;
         }
         if(_scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true)
@@ -424,7 +424,8 @@ public partial class ActsEditorView
             box.Text=row.Now;
             DetachQuantityEditor();
             _moveAfter=0;
-            BeginScopedActWrite(prepared,row.Name+": "+raw);
+            var completion=BeginScopedActWrite(prepared,row.Name+": "+raw);
+            ScopedWriteCompletion=ShowScopedQuantityInputAsync(row,raw,completion);
         }
         catch(Exception ex)
         {
@@ -433,6 +434,18 @@ public partial class ActsEditorView
             box.Text=raw;
             e.Cancel=true;
             SetStatus("Объём не сохранён: "+ex.Message,true);
+        }
+    }
+
+    private async Task ShowScopedQuantityInputAsync(KsRowVm row,string input,Task completion)
+    {
+        var preview=row.BeginQuantityPreview(input);
+        try { await completion; }
+        finally
+        {
+            // Unknown outcome retains the requested value until the existing recovery read.
+            row.CompleteQuantityPreview(preview,_scopedPending is null
+                ? PendingCellOutcome.Rejected : PendingCellOutcome.Uncertain);
         }
     }
 

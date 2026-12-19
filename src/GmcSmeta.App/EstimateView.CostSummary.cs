@@ -242,6 +242,12 @@ public partial class EstimateView
         }
         if (_summaryLoading || _summaryCellWorkerActive) return;
         if (!force && (HasGridEdit(SummaryGrid) || _summaryBusy)) return;
+        if (!force && _costSummaryData is not null && SummarySnapshotReady &&
+            _summarySalePreviewOwner is null && _scopedEstimatePollCancellation is null && CanPollScopedSummary(foreground: true))
+        {
+            await PollScopedSummaryAsync(foreground: true);
+            return;
+        }
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;

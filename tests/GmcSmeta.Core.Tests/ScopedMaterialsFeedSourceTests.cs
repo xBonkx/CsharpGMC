@@ -1,4 +1,4 @@
-namespace GmcSmeta.Core.Tests;
+﻿namespace GmcSmeta.Core.Tests;
 
 public sealed class ScopedMaterialsFeedSourceTests
 {
@@ -6,13 +6,13 @@ public sealed class ScopedMaterialsFeedSourceTests
     public void MissingOrRevokedMaterialsUseOneFullPollOnlyWhileTheOriginalVisitRemainsIdle()
     {
         var feed = Source("EstimateView.ScopedMaterialsFeed.cs");
-        var gate = feed[feed.IndexOf("private bool CanPollScopedMaterials()", StringComparison.Ordinal)..
-            feed.IndexOf("private async Task PollScopedMaterialsAsync()", StringComparison.Ordinal)];
+        var gate = feed[feed.IndexOf("private bool CanPollScopedMaterials(bool foreground = false)", StringComparison.Ordinal)..
+            feed.IndexOf("private async Task PollScopedMaterialsAsync(bool foreground = false)", StringComparison.Ordinal)];
         Assert.DoesNotContain("_materialsData is not null", gate);
         Assert.DoesNotContain("_materialsRevision.Length != 0", gate);
         Assert.Contains("!HasGridEdit(MaterialsGrid)", gate);
         Assert.Contains("Keyboard.FocusedElement is TextBox", gate);
-        var poll = feed[feed.IndexOf("if (!CanPollScopedMaterials()", StringComparison.Ordinal)..];
+        var poll = feed[feed.IndexOf("if (!CanPollScopedMaterials(foreground)", StringComparison.Ordinal)..];
         Assert.Contains("var canProbe = previous is not null && displayed is { IsPartial: false }", poll);
         Assert.Contains("ReferenceEquals(basis, displayed) && displayed.IsCompletedContinuationOf(owner)", poll);
         Assert.Contains("initialRevision.Length != 0 && initialRevision == revision", poll);
@@ -23,7 +23,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("ReferenceEquals(document, _estimate) && ReferenceEquals(basis, _materialsFeedBasis)", poll);
         Assert.Contains("_materialsLoadVersion == version && _materialsFeedVisit == visit", poll);
         Assert.Contains("_serverRevision == revision && _materialsRevision == initialRevision", poll);
-        Assert.Contains("!token.IsCancellationRequested && CanPollScopedMaterials()", poll);
+        Assert.Contains("!token.IsCancellationRequested && CanPollScopedMaterials(foreground)", poll);
         var prepare = poll.IndexOf("var prepared = await", StringComparison.Ordinal);
         var publish = poll.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision)", StringComparison.Ordinal);
         Assert.True(prepare >= 0 && publish > prepare && poll[prepare..publish].Contains("if (!Current()"));
@@ -57,7 +57,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.True(revoke>=0);
         Assert.DoesNotContain("_materialsFeedObserved = null",route);
         Assert.Equal(1, route.Split("RunOwnedSchema32Async", StringSplitOptions.None).Length - 1);
-        var normalPoll = route[route.IndexOf("if (!CanPollScopedMaterials()", StringComparison.Ordinal)..];
+        var normalPoll = route[route.IndexOf("if (!CanPollScopedMaterials(foreground)", StringComparison.Ordinal)..];
         Assert.DoesNotContain("LoadMaterialsAsync", normalPoll);
         Assert.Equal(1, route.Split("await LoadMaterialsAsync(force: true, supplierRetry: pending)", StringSplitOptions.None).Length - 1);
         Assert.Contains("if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;", route);
@@ -96,7 +96,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.True(fence >= 0 && cache > fence && rebuild > cache && evidence > rebuild && admit > evidence);
         Assert.Contains("UpdateUndoButtons();", publication[admit..]);
         Assert.Contains("if (scoped.HistoryLost) ClearScopedEstimateHistory();", route);
-        var publishEvidence = route[publishEnd..route.IndexOf("private bool CanPollScopedMaterials()", publishEnd, StringComparison.Ordinal)];
+        var publishEvidence = route[publishEnd..route.IndexOf("private bool CanPollScopedMaterials(bool foreground = false)", publishEnd, StringComparison.Ordinal)];
         var historyFence = publishEvidence.IndexOf("if (scoped.HistoryLost) ClearScopedEstimateHistory();", StringComparison.Ordinal);
         Assert.True(historyFence >= 0 && historyFence < publishEvidence.IndexOf("_scopedMaterialsCursor = scoped.Cursor;", StringComparison.Ordinal));
         Assert.Contains("_scopedMaterialsCells = null;", publication[admit..]);
@@ -157,7 +157,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed)", read);
         var feed = Source("EstimateView.ScopedMaterialsFeed.cs");
         var checkpoint = feed[feed.IndexOf("private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureMaterialsRecoveryCheckpoint(", StringComparison.Ordinal)..
-            feed.IndexOf("private bool CanPollScopedMaterials()", StringComparison.Ordinal)];
+            feed.IndexOf("private bool CanPollScopedMaterials(bool foreground = false)", StringComparison.Ordinal)];
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis)", checkpoint);
         Assert.Contains("SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed)", checkpoint);
         Assert.Contains("materialsBasis.Version < owner.Version", checkpoint);

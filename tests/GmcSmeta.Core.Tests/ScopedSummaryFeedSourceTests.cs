@@ -1,4 +1,4 @@
-namespace GmcSmeta.Core.Tests;
+﻿namespace GmcSmeta.Core.Tests;
 
 public sealed class ScopedSummaryFeedSourceTests
 {
@@ -117,7 +117,7 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal", summary);
         Assert.Contains("Mouse.LeftButton == MouseButtonState.Released", summary);
         var revoke = summary[summary.IndexOf("private void RevokeScopedSummaryRead()", StringComparison.Ordinal)..
-            summary.IndexOf("private bool CanPollScopedSummary()", StringComparison.Ordinal)];
+            summary.IndexOf("private bool CanPollScopedSummary(bool foreground = false)", StringComparison.Ordinal)];
         Assert.Contains("_summaryRevision = \"\";", revoke);
         Assert.Contains("_scopedSummaryCursor = _scopedSummaryOwner = null;", revoke);
         Assert.Contains("_scopedSummaryNumbers = null;", revoke);
@@ -163,8 +163,8 @@ public sealed class ScopedSummaryFeedSourceTests
     public void IdleSummaryCanRecoverWithoutAUsableGridSnapshot()
     {
         var summary = Source("EstimateView.ScopedSummaryFeed.cs");
-        var gate = summary[summary.IndexOf("private bool CanPollScopedSummary()", StringComparison.Ordinal)..
-            summary.IndexOf("private async Task PollScopedSummaryAsync()", StringComparison.Ordinal)];
+        var gate = summary[summary.IndexOf("private bool CanPollScopedSummary(bool foreground = false)", StringComparison.Ordinal)..
+            summary.IndexOf("private async Task PollScopedSummaryAsync(bool foreground = false)", StringComparison.Ordinal)];
         Assert.DoesNotContain("SummarySnapshotReady", gate);
         Assert.Contains("ScopedEstimateReady(estimate)", gate);
         Assert.Contains("!HasGridEdit(SummaryGrid)", gate);

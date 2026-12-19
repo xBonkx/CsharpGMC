@@ -1,3 +1,13 @@
+### 19.12.2026 — сохранённый КП, отдельное отображение ввода и договорные cell cores
+
+Для возврата/вкладок сначала переиспользовать готовый no-change маршрут: `ReloadDocumentAsync(allowUnchanged:true)` с retained navigation floor; `PollScopedMaterialsAsync`/`PollScopedSummaryAsync` для чистой опубликованной проекции. Explicit refresh, незавершённый write и COMMIT recovery требуют прежнего полного readback. Foreground ослабляет только idle mouse/focus условия, не блокировку действующего редактора или publication/receipt guards.
+
+`PendingCellDisplay` отделяет запрошенное число от SQL originals; display-only свойства не использовать для экспорта, Undo, повторного admission или расчётов. Для KS шаблонная колонка требует `GridEditInteraction.FindTextEditor`, а authoritative `KsRowVm.Now` снимает прежний DisplayNow token даже при равном значении. Перестановка: `ScopedMoveDisplay` переиспользует legacy `PublishMovePreview` после admission; одна Material row — существующая коллекция + Move и обратный Move, проверка owner после синхронных событий, не ItemsSource swap.
+
+Если MAIN/DOP не редактируется, проверить `SqlFinancialGraphOriginal.ReadEstimateCellIdentity`, opt-in `EstimateCells` и `SubmitIdentityInputAsync` handoff. Idle guard нельзя повторять после учёта своей pending записи. Юридический номер MAIN/базы ДС не означает другой тип owner; bounded native значение, agreement/object/company/base и archive/lock checks сохраняются. Переиспользуются `SqlEstimateIdentityCommand`/`SqlFinancialGraphCommand`, прежние DML, CAS/scopes и own inverse. Этот opt-in не разрешает структурные операции или обход специальных area/stage защит.
+
+Фактически: сборка, 125 адресных xUnit, offline модели WPF и Move/rollback; семь старых lifecycle source-сбоев воспроизведены на неизменном main. Live SQL/WPF, два клиента и замеры не выполнялись. [Полная карта, ограничения и проверки](PERFORMANCE_TODO_20261124.md#ui-resp-20261219--возврат-ввод-и-перестановка-code-ready). Не означает разрешение на внедрение.
+
 ### 19.12.2026 — номер приложения не является признаком ДС
 
 В штатной legal schema `kind=main` может иметь заполненный annex_number: SetAnnexNumber пишет его именно MAIN (до 200 UTF-16 code units). Не считать пустоту этого поля доказательством основного owner и не превращать numbered MAIN/его ДС в read-only. Переиспользовать общий DocumentOwnerEligibility, реальную связь agreement/object/company/base и точные Scope/Dependencies/native fingerprints; новый business DML не нужен. SQL DATALENGTH измеряет байты: nvarchar(200) ограничен 400 байтами, NULL по-прежнему не даёт допуска. [Реальный P0 и read-only доказательство](S1_KS_WORKSPACE_LIFECYCLE_20261217.md#p0-обычное-основное-приложение-с-номером-19122026).

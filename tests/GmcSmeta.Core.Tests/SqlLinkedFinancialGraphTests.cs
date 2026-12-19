@@ -6,6 +6,46 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlLinkedFinancialGraphTests
 {
     [Theory]
+    [InlineData("main", "", "qty")]
+    [InlineData("main", "1", "qty")]
+    [InlineData("main", "1", "purchase_price")]
+    [InlineData("main", "1", "work_price")]
+    [InlineData("dop", "2", "qty")]
+    [InlineData("dop", "2", "price")]
+    public void ContractCellsReuseGraphAndOwnInverse(string kind, string annex, string field)
+    {
+        var baseline = LinkedRootQuantity();
+        var cells = baseline.Graph.Cells.Where(p => p.Key.Entity switch
+        {
+            SqlWriteEntity.Contract => p.Key.Id == 1,
+            SqlWriteEntity.Position => p.Key.Id == 3,
+            _ => true
+        }).ToDictionary(p => p.Key, p => p.Value);
+        cells[new(SqlWriteEntity.Contract, 1, "smr_mode")] = SqlWriteValue.From("sum");
+        cells[new(SqlWriteEntity.Contract, 1, "object_id")] = SqlWriteValue.From(9L);
+        cells[new(SqlWriteEntity.Contract, 1, "kind")] = SqlWriteValue.From(kind);
+        cells[P("purchase_price")] = SqlWriteValue.From(4d);
+        cells[P("work_price")] = SqlWriteValue.From(2d);
+        var original = baseline with { EstimateCells = true,
+            Identity = baseline.Identity with { Kind = kind, AnnexNumber = annex, AgreementId = 12L }, Graph = new(1, cells) };
+        Assert.Contains("DATALENGTH(b.annex_number) BETWEEN 0 AND 400", SqlSectionOrderOriginal.EstimateCellIdentitySql);
+        Assert.True(SqlFinancialGraphCommand.SupportsCell(original, 3, field));
+        Assert.False(SqlFinancialGraphCommand.SupportsCell(original with { Identity = original.Identity with { Locked = true } }, 3, field == "purchase_price" ? "qty" : field));
+        var session = Guid.NewGuid();
+        var command = field == "qty"
+            ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(original, 3, "3*1.25", Guid.NewGuid(), session)
+            : SqlFinancialGraphCommand.CreateCells(original, field, new Dictionary<long,string> { [3] = "3*1.25" }, Guid.NewGuid(), session);
+        Assert.Equal(SqlWriteValue.From(3.75d), command.ExpectedGraph.Cells[P(field)]);
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undo = command.CreateInverse(session, result, Guid.NewGuid());
+        Assert.True(undo.Original.EstimateCells);
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, undo.ExpectedGraph));
+        Assert.Contains(command.Intent.Expectations, e => e.Target.Field == "annex_number" && Equals(e.Expected.Value, annex));
+        Assert.Equal(original.Graph.Cells[L("price")], command.ExpectedGraph.Cells[L("price")]);
+    }
+
+    [Theory]
     [InlineData("work_cost", "-3*1.25", -3.75)]
     [InlineData("work_sell", "0", 0d)]
     [InlineData("work_sell", "", null)]

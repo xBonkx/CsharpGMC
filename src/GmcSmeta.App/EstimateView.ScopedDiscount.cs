@@ -57,8 +57,7 @@ public partial class EstimateView
         if (_scopedReadNonce is null || !CanTransferDocument)
             throw new InvalidOperationException("Редактор не готов к повторному открытию S-01.");
         RetainScopedEstimateReadFloor(shellCursor);
-        _publishedEstimateRevision = "";
-        _reloadAfterAttach = true;
+        _checkCachedEstimateOnAttach = true;
     }
 
     internal void OnScopedTrashLifecycleConfirmed()
@@ -176,10 +175,14 @@ public partial class EstimateView
                 try { structureIdentity = SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, _contractId, ct, renameAndOrder: true); }
                 catch (SqlWriteDependencyException) { /* unsupported groups stay read-only */ }
             SqlEstimateIdentityOriginal? identityCells = null;
-            if (structureIdentity is not null && !cursor.IsPartial &&
+            if (!document.Locked && !metadata.StageRest && !cursor.IsPartial &&
                 (enabled.Contains(SqlSchema32NoteCommand.CommandKind) || enabled.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) &&
                 SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct))
-                try { identityCells = SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, structureIdentity, ct); }
+                try
+                {
+                    var cellOwner = structureIdentity ?? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, _contractId, ct);
+                    identityCells = SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, cellOwner, ct, estimateCells: true);
+                }
                 catch (SqlWriteDependencyException) { /* incomplete native identity remains read-only */ }
             SqlSectionCreateCommand.Original? systemCreateOriginal = null;
             if (enabled.Contains(SqlSectionCreateCommand.FixtureKind) && !cursor.IsPartial &&
@@ -859,7 +862,7 @@ public partial class EstimateView
     private async Task SubmitScopedEstimateAsync(SqlWritePreparedCommand prepared, string caption,
         string field, string input, int historyDirection = 0, long? recoveryPosition = null,
         IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
-        Action<PendingCellOutcome>? cellOutcome = null)
+        Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
@@ -899,7 +902,7 @@ public partial class EstimateView
         var ownerRefused = false;
         try
         {
-            var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission);
+            var outcome = await DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted);
             confirmed = outcome.Confirmed;
             unknown = outcome.Unknown;
             failure = outcome.Failure;
@@ -979,7 +982,7 @@ public partial class EstimateView
         bool DirectConflict = false, bool OwnerRefused = false);
 
     private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(SqlWritePreparedCommand prepared,
-        string connectionString, string nonce, Guid epoch, Func<bool>? ownerBeforeAdmission = null)
+        string connectionString, string nonce, Guid epoch, Func<bool>? ownerBeforeAdmission = null, Action? displayAccepted = null)
     {
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
@@ -1012,6 +1015,8 @@ public partial class EstimateView
                 throw;
             }
             unknown = true; // an admitted task may have reached SQL
+            try { displayAccepted?.Invoke(); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             var receipt = await completion;
             var execution = receipt.ScopedResult;
             unknown = receipt.RequiresScopedReconciliation(_scopedSession, prepared.Intent);

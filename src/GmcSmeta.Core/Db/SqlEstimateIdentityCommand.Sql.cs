@@ -80,7 +80,8 @@ internal sealed partial class SqlEstimateIdentityCommand
         IReadOnlyDictionary<long, long?> catalogs, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (SqlFinancialGraphOriginal.ReadIdentity(conn, tx, original.Owner.ContractId) != original.Owner)
+        if ((original.EstimateCells ? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, original.Owner.ContractId, token) :
+            SqlFinancialGraphOriginal.ReadIdentity(conn, tx, original.Owner.ContractId)) != original.Owner)
             throw new SqlWriteDependencyException("Изменился владелец редактируемого КП.");
         var writing = tx.IsolationLevel == IsolationLevel.ReadCommitted;
         var budget = new SqlFeedProjectionBudget();

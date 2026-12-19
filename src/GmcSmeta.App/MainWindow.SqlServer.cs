@@ -731,7 +731,6 @@ public partial class MainWindow
             CacheEstimate(restored.Id, page);
         }
         ShowPage(page);
-        if (ReferenceEquals(cached, page)) page.RequestRefresh();
         _selectedObject = null;
         _openDocumentId = restored.Id;
         SynchronizeNavigation(restored, rebuildTree);
