@@ -11,7 +11,7 @@ namespace GmcSmeta.Core.Db;
 /// как RateRow-наборов, сверка «свежести» и применение выбранных цен. Материальные
 /// цены защищены, если строка уже в неподписанном акте или связана с этапом.
 /// </summary>
-public static class SqlServerRateTransfer
+public static partial class SqlServerRateTransfer
 {
     /// <summary>Прочитать пару КП как данные переноса (rate_transfer.read_transfer).</summary>
     public static TransferData ReadTransfer(string connectionString, int sourceId, int targetId,
@@ -48,14 +48,16 @@ public static class SqlServerRateTransfer
         """;
 
     private static TransferData ReadTransfer(SqlConnection conn, SqlTransaction? tx,
-        int sourceId, int targetId, bool includeMaterials, int? schema, CancellationToken token)
+        int sourceId, int targetId, bool includeMaterials, int? schema, CancellationToken token, bool hold = false, bool skipTotals = false)
     {
         token.ThrowIfCancellationRequested();
         RateDocument? source = null, target = null;
-        var rules = TagRules.Load(conn, token, tx);
+        var rules = hold ? ReadOwnedRules(conn, tx!, sourceId, targetId) : TagRules.Load(conn, token, tx);
         foreach (var id in new[] { sourceId, targetId })
         {
-            var (document, kind, locked, stageOf) = ReadDocument(conn, tx, rules, id, schema, token);
+            var (document, kind, locked, stageOf) = hold || skipTotals
+                ? ReadDocument(conn, tx, rules, id, schema, token, hold, skipTotals)
+                : ReadDocument(conn, tx, rules, id, schema, token);
             if (document is null || kind != "kp")
                 throw new InvalidOperationException("Одно из КП больше недоступно.");
             if (id == targetId)
@@ -72,12 +74,12 @@ public static class SqlServerRateTransfer
         if (includeMaterials)
         {
             var ids = new List<int>();
-            using (var read = new SqlCommand(
-                "SELECT DISTINCT al.position_id FROM dbo.act_lines al " +
+            const string ActProtection = "SELECT DISTINCT al.position_id FROM dbo.act_lines al " +
                 "JOIN dbo.acts a ON a.id=al.act_id " +
                 "JOIN dbo.positions p ON p.id=al.position_id " +
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@id AND a.signed=0", conn, tx))
+                "WHERE sy.contract_id=@id AND a.signed=0";
+            using (var read = new SqlCommand(hold ? HoldRateTables(ActProtection) : ActProtection, conn, tx))
             {
                 read.Parameters.Add("@id", SqlDbType.BigInt).Value = targetId;
                 using var cancellation = SqlReadCancellation.Register(read, token);
@@ -85,7 +87,7 @@ public static class SqlServerRateTransfer
                 while (r.Read()) ids.Add(SqlInteger.ReadInt32(r, 0));
             }
             using (var read = new SqlCommand(
-                ProtectedStagePricesSql, conn, tx))
+                hold ? HoldRateTables(ProtectedStagePricesSql) : ProtectedStagePricesSql, conn, tx))
             {
                 read.Parameters.Add("@id", SqlDbType.BigInt).Value = targetId;
                 using var cancellation = SqlReadCancellation.Register(read, token);
@@ -176,38 +178,16 @@ public static class SqlServerRateTransfer
                 var index = 0;
                 foreach (var (field, amount) in changeList)
                 {
-                    var name = field switch
-                    {
-                        RateFields.WorkCost => "work_cost",
-                        RateFields.WorkSell => "work_sell",
-                        RateFields.PurchasePrice => "purchase_price",
-                        _ => "price",
-                    };
+                    var name = ColumnOfRate(field);
                     set.Add($"[{name}]=@f{index}");
                     update.Parameters.Add($"@f{index}", SqlDbType.Float).Value = (double)amount;
                     index++;
                 }
                 if (withFormulaReset.Count > 0)
                 {
-                    System.Text.Json.Nodes.JsonObject? node;
-                    try
-                    {
-                        node = string.IsNullOrWhiteSpace(formulas) ? new() :
-                            System.Text.Json.Nodes.JsonNode.Parse(formulas) as System.Text.Json.Nodes.JsonObject
-                            ?? throw new FormatException("Некорректный JSON формул.");
-                    }
-                    catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException)
-                    {
-                        throw new InvalidOperationException("Нельзя безопасно обновить формулы позиции: " + ex.Message);
-                    }
-                    foreach (var (field, _) in withFormulaReset)
-                        node.Remove(field switch
-                        {
-                            RateFields.PurchasePrice => "purchase_price",
-                            _ => "price",
-                        });
                     set.Add("formulas=@formulas");
-                    update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = node.ToJsonString();
+                    update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value =
+                        ResetRateFormulas(formulas, withFormulaReset.Select(c => c.Field));
                 }
                 update.Parameters.Add("@target", SqlDbType.BigInt).Value = data.Target.Id;
                 if (set.Count > 0)
@@ -275,15 +255,15 @@ public static class SqlServerRateTransfer
     // ---------------------------------------------------------------- чтение документа
 
     private static (RateDocument?, string Kind, bool Locked, int? StageOf) ReadDocument(
-        SqlConnection conn, SqlTransaction? tx, TagRules rules, int id, int? schema, CancellationToken token)
+        SqlConnection conn, SqlTransaction? tx, TagRules rules, int id, int? schema, CancellationToken token, bool hold = false, bool skipTotals = false)
     {
         string kind = "", form = "", objectName = "", number = "", date = "", name = "";
         bool locked = false;
         int? stageOf = null;
         decimal vatRate;
-        using (var head = new SqlCommand(
+        using (var head = ReadCommand(
             "SELECT c.kind,c.locked,c.stage_of,c.form,c.vat_rate,c.number,c.[date],c.name,o.name " +
-            "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, tx))
+            "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id"))
         {
             head.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             using var cancellation = SqlReadCancellation.Register(head, token);
@@ -302,8 +282,8 @@ public static class SqlServerRateTransfer
         var title = $"{objectName} · " + Documents.ContractTitleText(kind, number, date, name);
 
         var systems = new Dictionary<int, (int? ParentId, string Name)>();
-        using (var read = new SqlCommand(
-            "SELECT id,parent_id,name FROM dbo.systems WHERE contract_id=@id ORDER BY [order],id", conn, tx))
+        using (var read = ReadCommand(
+            "SELECT id,parent_id,name FROM dbo.systems WHERE contract_id=@id ORDER BY [order],id"))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -316,12 +296,12 @@ public static class SqlServerRateTransfer
 
         // Все строки системы сначала в память: владельцы комплектующих ищутся по parent_id.
         var all = new List<(RateRow Row, int SystemId, int? ParentId, bool OutOfKp)>();
-        using (var read = new SqlCommand(
+        using (var read = ReadCommand(
             "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.basis, p.catalog_item_id, " +
             "p.qty, p.work_cost, p.work_sell, p.purchase_price, p.price, p.formulas, p.out_of_kp, p.stage_src, sp.name, pr.supplier_id " +
             "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
             "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id LEFT JOIN dbo.suppliers sp ON sp.id=pr.supplier_id " +
-            "WHERE sy.contract_id=@id ORDER BY p.id", conn, tx))
+            "WHERE sy.contract_id=@id ORDER BY p.id"))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -372,7 +352,9 @@ public static class SqlServerRateTransfer
         var vatTop = rules.Has(form, "vat_top");
         var document = new RateDocument(id, title, stageOf ?? id, (vatTop, vatRate), 0m, rows);
         // СМР документа — проверенный расчёт Totals (Contract.stats()["smr"] эталона).
-        var totals = Totals.ReadOneWithRules(conn, id, token, tx, schema).Totals;
+        var totals = skipTotals ? null : Totals.ReadOneWithRules(conn, id, token, tx, schema).Totals;
         return (totals is null ? document : document with { Smr = totals.Smr }, kind, locked, stageOf);
+
+        SqlCommand ReadCommand(string sql) => new(hold ? HoldRateTables(sql) : sql, conn, tx);
     }
 }

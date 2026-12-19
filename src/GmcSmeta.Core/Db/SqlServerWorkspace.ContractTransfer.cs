@@ -232,34 +232,40 @@ public static partial class SqlServerWorkspace
         using var max=new SqlCommand("SELECT COALESCE(MAX([order]),0) FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE object_id=@target",conn,tx);
         max.Parameters.Add("@target",SqlDbType.BigInt).Value=targetId;
         var order=SqlInteger.RequireInt32(max.ExecuteScalar());
-        var hasLegal=legal is not null;
         long? targetLegal=legal is not null?SqlServerAgreements.TransferTarget(conn,tx,legal,targetId):null;
         var expectedPostimage = new List<TransferDocument>(group.Count);
         foreach(var doc in group)
         {
-            using var update=new SqlCommand(
-                "UPDATE dbo.contracts SET object_id=@target,[order]=@order"+(hasLegal?",agreement_id=@legal":"")+
-                " WHERE id=@id AND object_id=@source"+
-                " AND ([order]=@oldOrder OR ([order] IS NULL AND @oldOrder IS NULL))"+
-                " AND (base_contract_id=@base OR (base_contract_id IS NULL AND @base IS NULL))"+
-                " AND (stage_of=@stage OR (stage_of IS NULL AND @stage IS NULL))"+
-                (hasLegal ? " AND agreement_id=@sourceLegal" : ""),conn,tx);
-            if (legal is not null)
-            {
-                update.Parameters.Add("@legal",SqlDbType.BigInt).Value=(object?)targetLegal ?? DBNull.Value;
-                update.Parameters.Add("@sourceLegal",SqlDbType.BigInt).Value=legal.Id;
-            }
-            update.Parameters.Add("@oldOrder",SqlDbType.Int).Value=(object?)doc.Order ?? DBNull.Value;
-            update.Parameters.Add("@base",SqlDbType.BigInt).Value=(object?)doc.BaseContractId ?? DBNull.Value;
-            update.Parameters.Add("@stage",SqlDbType.BigInt).Value=(object?)doc.StageOf ?? DBNull.Value;
-            update.Parameters.Add("@target",SqlDbType.BigInt).Value=targetId;
-            update.Parameters.Add("@source",SqlDbType.BigInt).Value=sourceId;
-            update.Parameters.Add("@id",SqlDbType.BigInt).Value=doc.Id;
-            update.Parameters.Add("@order",SqlDbType.Int).Value=checked(++order);
-            if(update.ExecuteNonQuery()!=1) throw new DBConcurrencyException("Документ изменился при переносе.");
+            MoveTransferMember(conn,tx,doc,sourceId,targetId,legal?.Id,targetLegal,checked(++order));
             expectedPostimage.Add(doc with { ObjectId = targetId, Order = order, LegalId = targetLegal });
             Log(conn,tx,"contract",doc.Id,"move",$"Из «{source.Name}» в «{target.Name}»",doc.Id,targetId);
         }
         return new(contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage);
+    }
+
+    private static void MoveTransferMember(SqlConnection conn,SqlTransaction tx,TransferDocument doc,
+        long sourceId,long targetId,long? sourceLegal,long? targetLegal,int order)
+    {
+        using var update=new SqlCommand(
+            "SET NOCOUNT ON; DECLARE @moved table(id bigint NOT NULL); UPDATE dbo.contracts SET object_id=@target,[order]=@order"+(sourceLegal.HasValue?",agreement_id=@legal":"")+
+            " OUTPUT INSERTED.id INTO @moved WHERE id=@id AND object_id=@source"+
+            " AND ([order]=@oldOrder OR ([order] IS NULL AND @oldOrder IS NULL))"+
+            " AND (base_contract_id=@base OR (base_contract_id IS NULL AND @base IS NULL))"+
+            " AND (stage_of=@stage OR (stage_of IS NULL AND @stage IS NULL))"+
+            (sourceLegal.HasValue ? " AND agreement_id=@sourceLegal" : "")+"; SELECT id FROM @moved;",conn,tx);
+        if (sourceLegal.HasValue)
+        {
+            update.Parameters.Add("@legal",SqlDbType.BigInt).Value=(object?)targetLegal ?? DBNull.Value;
+            update.Parameters.Add("@sourceLegal",SqlDbType.BigInt).Value=sourceLegal.Value;
+        }
+        update.Parameters.Add("@oldOrder",SqlDbType.Int).Value=(object?)doc.Order ?? DBNull.Value;
+        update.Parameters.Add("@base",SqlDbType.BigInt).Value=(object?)doc.BaseContractId ?? DBNull.Value;
+        update.Parameters.Add("@stage",SqlDbType.BigInt).Value=(object?)doc.StageOf ?? DBNull.Value;
+        update.Parameters.Add("@target",SqlDbType.BigInt).Value=targetId;
+        update.Parameters.Add("@source",SqlDbType.BigInt).Value=sourceId;
+        update.Parameters.Add("@id",SqlDbType.BigInt).Value=doc.Id;
+        update.Parameters.Add("@order",SqlDbType.Int).Value=order;
+        using var row=update.ExecuteReader();
+        if(!row.Read()||SqlInteger.ReadInt64(row,0)!=doc.Id||row.Read()||row.NextResult()) throw new DBConcurrencyException("Документ изменился при переносе.");
     }
 }

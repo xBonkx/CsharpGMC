@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
 namespace GmcSmeta.Core.Db;
 
 // The ordered SQL input is the displayed document BEFORE any updates. Keep the donor identity
@@ -10,6 +13,21 @@ internal static class FillWorkRatePlan
     internal readonly record struct Choice(Row Target, Source Donor)
     {
         internal bool ChangesValue => Math.Abs((Target.Work ?? 0d) - Donor.Work) > 0.0000001;
+    }
+
+    internal static string RemoveWorkFormula(string? original)
+    {
+        try
+        {
+            var formulas = string.IsNullOrWhiteSpace(original) ? new JsonObject() :
+                JsonNode.Parse(original) as JsonObject ?? throw new FormatException("Некорректный JSON формул.");
+            formulas.Remove("work_price");
+            return formulas.ToJsonString();
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        {
+            throw new InvalidOperationException("Нельзя безопасно обновить формулы позиции: " + ex.Message);
+        }
     }
 
     internal static IEnumerable<Choice> Select(IReadOnlyList<Row> rows,

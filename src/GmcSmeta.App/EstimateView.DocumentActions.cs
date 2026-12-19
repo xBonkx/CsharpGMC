@@ -92,7 +92,8 @@ public partial class EstimateView
         Add("Скидка на всю смету…", (_, _) => Discount_Click(DiscountOwnerCurrent), "Download",
             () => ordinary && DiscountOwnerCurrent() &&
                 (discountNonce is null ? CanChangeHeader(snapshot, revision, false) : ScopedDiscountReady(snapshot)));
-        Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && Write(false));
+        Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && (_scopedReadNonce is null
+            ? Write(false) : Current() && CanStartScopedFillWork(snapshot)));
         Group("Изменения проекта (спецификация)");
         // In scoped mode the legacy add toolbar stays disabled.
         Add("Загрузить строки из файла Excel…", ImportFile_Click, "Upload",

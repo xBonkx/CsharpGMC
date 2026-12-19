@@ -315,6 +315,11 @@ public partial class EstimateView
     private async void FillWork_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate is not { Locked: false } snapshot) return;
+        if (_scopedReadNonce is not null)
+        {
+            await FillScopedWorkAsync(snapshot);
+            return;
+        }
         if (!CanAppendImport(_serverRevision)) { SetStatus("Заверши сохранение и обнови смету.", true); return; }
         var revision = _serverRevision;
         _reloadTimer.Stop();
