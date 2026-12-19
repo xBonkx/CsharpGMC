@@ -200,15 +200,6 @@ internal sealed partial class SqlAreaBySystemCommand
                   AND i.allow_row_locks=1)
             """;
 
-        private const string MissingPermissionSql = """
-            SELECT N'dbo.'+needed.tbl AS owner_name,needed.verb AS item_name,N'PERMISSION' AS reason
-            FROM (VALUES
-                (N'contracts',N'UPDATE'),(N'positions',N'INSERT'),(N'positions',N'UPDATE'),(N'positions',N'DELETE'),
-                (N'change_log',N'INSERT'),(N'gmc_write_operations',N'INSERT'),(N'gmc_write_operations',N'SELECT')
-            ) AS needed(tbl,verb)
-            WHERE ISNULL(HAS_PERMS_BY_NAME(N'dbo.'+needed.tbl,N'OBJECT',needed.verb),0)<>1
-            """;
-
         private const string UnsafeForeignKeySql = """
             SELECT OBJECT_SCHEMA_NAME(fk.parent_object_id)+N'.'+OBJECT_NAME(fk.parent_object_id) AS owner_name,
                 fk.name AS item_name, problem.reason
@@ -237,8 +228,7 @@ internal sealed partial class SqlAreaBySystemCommand
 
         internal const string ReferencePrerequisiteSql = "SELECT CASE WHEN NOT (" +
             SqlWriteProtocolAdmission.MetadataVisiblePredicate + ") THEN 3 WHEN EXISTS(" +
-            MissingIndexSql + ") THEN 1 WHEN EXISTS(" + MissingPermissionSql +
-            ") THEN 2 WHEN EXISTS(" + UnsafeForeignKeySql + ") THEN 4 ELSE 0 END;";
+            MissingIndexSql + ") THEN 1 WHEN EXISTS(" + UnsafeForeignKeySql + ") THEN 4 ELSE 0 END;";
 
         private const int ReferenceDetailLimit = 8;
 
@@ -247,7 +237,6 @@ internal sealed partial class SqlAreaBySystemCommand
             var query = state switch
             {
                 1 => MissingIndexSql,
-                2 => MissingPermissionSql,
                 4 => UnsafeForeignKeySql,
                 _ => null
             };
@@ -300,7 +289,6 @@ internal sealed partial class SqlAreaBySystemCommand
             var explanation = reason switch
             {
                 "LEADING_INDEX" => "нет пригодного ведущего индекса BIGINT",
-                "PERMISSION" => "нет подтверждённого права",
                 "FK_DISABLED" => "внешний ключ отключён",
                 "FK_UNTRUSTED" => "внешний ключ не проверен",
                 "FK_REPLICATION" => "особый режим внешнего ключа для репликации",
@@ -322,7 +310,6 @@ internal sealed partial class SqlAreaBySystemCommand
             {
                 0 => null,
                 1 => "Не подтверждены индексы для точной проверки связей м².",
-                2 => "У действующей учётной записи нет штатных прав для свёртки и своей отмены м².",
                 3 => "Не подтверждена полная видимость схемы для безопасной отмены м².",
                 4 => "Не подтверждены безопасные внешние ключи сводных строк м².",
                 _ => "Не удалось подтвердить допуск свёртки м²."

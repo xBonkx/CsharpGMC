@@ -82,7 +82,8 @@ public sealed class ColumnFitLayoutLifecycleSourceTests
         Assert.Contains("grid.LayoutUpdated += (_, _) => Request();", schedule);
         Assert.Contains("if (!NeedsFit()) return;", schedule);
         Assert.Contains("new GridColumnFitSchedule(grid, active, Current,", code);
-        Assert.Contains("if (columns.Length != 0 && grid.ItemsSource is { } source)", code);
+        Assert.Contains("if (columns.Length != 0)", code);
+        Assert.Contains("GridViewportOffsets.VisibleItems(grid)", code);
     }
 
     [Fact]

@@ -25,6 +25,15 @@ internal static class Program
             return 2;
         }
 #endif
+        if (args is ["--tab-column-fit-check"])
+        {
+            var app = CreateApplication();
+            try { ViewportColumnFitChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
+        if (args is ["--tab-sql-readonly-check", var configPath, var exportPath])
+            return TabSqlReadChecks.Run(configPath, exportPath);
         if (args is ["--ks-embedded-check"])
         {
             var app = CreateApplication();

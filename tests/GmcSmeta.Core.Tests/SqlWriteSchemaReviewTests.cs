@@ -175,8 +175,7 @@ public sealed class SqlWriteSchemaReviewTests
             MovementKey("IX_pilot_movements_position", "kind", 2)
         ], [], []);
 
-    private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false)
-        { RuntimeDatabasePrivilegesRestricted = true, RuntimeServerPrivilegeScreenPassed = true };
+    private static Header Healthy() => new("16.0.1000.6", 160, 1, true, true, "32", "AGR10-expand-1", false);
 
     private static Column[] Columns()
     {
@@ -420,59 +419,6 @@ public sealed class SqlWriteSchemaReviewTests
         var issues = Assess(Healthy(), Columns(), Composite(), Keys(), []);
         Assert.Single(issues);
         Assert.Contains("not writer admission", issues[0]);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(null)]
-    public void PrivilegedOrUnknownRuntimeDatabasePrincipalIsReportedWithoutAuthorizingWrites(bool? restricted)
-    {
-        var header = Healthy() with { RuntimeDatabasePrivilegesRestricted = restricted };
-        var issues = Assess(header, Columns(), Composite(), Keys(), []);
-        Assert.Contains(issues,b => b.StartsWith("Restricted runtime database privileges not established", StringComparison.Ordinal));
-        Assert.Contains(issues,b => b.Contains("not writer admission", StringComparison.Ordinal));
-        Assert.Contains("N'ALTER ANY ROLE'", RuntimeDatabasePrivilegesPredicate);
-        Assert.Contains("N'ALTER ANY APPLICATION ROLE'", RuntimeDatabasePrivilegesPredicate);
-        Assert.Contains("N'ALTER ANY DATABASE DDL TRIGGER'", RuntimeDatabasePrivilegesPredicate);
-        Assert.Contains("IS_ROLEMEMBER(N'db_datawriter')=0", RuntimeDatabasePrivilegesPredicate);
-        Assert.Contains("HAS_PERMS_BY_NAME(N'dbo',N'SCHEMA',N'UPDATE')=0", RuntimeDatabasePrivilegesPredicate);
-        Assert.Contains("N'TAKE OWNERSHIP'", RuntimeDatabasePrivilegesPredicate);
-        Assert.Contains("N'gmc_write_operations'", RuntimeDatabasePrivilegesPredicate);
-        Assert.Contains("N'UPDATE',c.name,N'COLUMN'", RuntimeDatabasePrivilegesPredicate);
-        // Owner rights are necessary for the installer, not a positive
-        // runtime-role claim. Structural validation must remain separate.
-        RequireSyntheticInstallShape(new Report(header, Columns(), Composite(), Keys(), [], issues));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    [InlineData(null)]
-    public void RuntimeServerPrivilegeScreenIsIndependentAndNeverGrantsWriterAdmission(bool? screenPassed)
-    {
-        var header = Healthy() with { RuntimeServerPrivilegeScreenPassed = screenPassed };
-        var issues = Assess(header, Columns(), Composite(), Keys(), []);
-        Assert.Equal(screenPassed != true, issues.Any(b => b.StartsWith(
-            "Restricted runtime server privileges not established", StringComparison.Ordinal)));
-        Assert.DoesNotContain(issues, b => b.StartsWith(
-            "Restricted runtime database privileges not established", StringComparison.Ordinal));
-        Assert.Contains(issues, b => b.Contains("not writer admission", StringComparison.Ordinal));
-        RequireSyntheticInstallShape(new Report(header, Columns(), Composite(), Keys(), [], issues));
-        var predicate = RuntimeServerPrivilegeScreenPredicate;
-        Assert.Contains("DATALENGTH(SUSER_SNAME())=DATALENGTH(ORIGINAL_LOGIN())", predicate);
-        Assert.Contains("CONVERT(varbinary(256),SUSER_SNAME())=CONVERT(varbinary(256),ORIGINAL_LOGIN())", predicate);
-        Assert.Contains("tok.sid=SUSER_SID()", predicate);
-        Assert.Contains("tok.usage=N'GRANT OR DENY'", predicate);
-        foreach (var role in new[] { "sysadmin", "securityadmin", "serveradmin", "dbcreator",
-            "bulkadmin", "setupadmin", "diskadmin", "processadmin" })
-            Assert.Contains("N'" + role + "'", predicate);
-        foreach (var permission in new[] { "CONTROL SERVER", "ALTER ANY LOGIN", "ALTER ANY SERVER ROLE",
-            "IMPERSONATE ANY LOGIN", "ALTER ANY DATABASE", "CREATE ANY DATABASE", "ALTER SETTINGS",
-            "ALTER ANY LINKED SERVER", "ADMINISTER BULK OPERATIONS" })
-            Assert.Contains("N'" + permission + "'", predicate);
-        Assert.Contains("ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,elevated.permission_name),1)<>0", predicate);
-        Assert.Contains("p.class=101 AND p.state IN(N'G',N'W')", predicate);
-        Assert.Contains("p.permission_name IN(N'IMPERSONATE',N'CONTROL',N'ALTER')", predicate);
     }
 
     [Fact]

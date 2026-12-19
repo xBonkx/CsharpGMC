@@ -7,13 +7,6 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlRuntimeAdmissionTests
 {
-    [Fact]
-    public void RuntimeImpersonationScreenUsesSupportedEffectiveUserPermissions()
-    {
-        Assert.DoesNotContain("N'IMPERSONATE ANY USER'",SqlRuntimeSecurity.PermissionsPredicate);
-        Assert.Contains("sys.database_principals",SqlRuntimeSecurity.PermissionsPredicate);
-        Assert.Contains("N'USER',N'IMPERSONATE'",SqlRuntimeSecurity.PermissionsPredicate);
-    }
     private const string Deployment = "abcdef1234567890abcdef1234567890";
     private const string Epoch = "1234567890abcdef1234567890abcdef";
     private const string Target = "Server=tcp:reviewed-server,1433;Database=GmcSmetaPilot_Cutover_Office;Integrated Security=true;Encrypt=true;TrustServerCertificate=false";
@@ -140,7 +133,9 @@ public sealed class SqlRuntimeAdmissionTests
         var cursor = new SqlWriteFeedCursor(Guid.ParseExact(Epoch, "N"), 100, 10, 500);
         using var read = new SqlCommand();
         SqlRuntimeAdmission.BindIdentity(read, Deployment, snapshot: true, cursor);
-        Assert.Contains(SqlRuntimeSecurity.PermissionsPredicate, read.CommandText);
+        Assert.DoesNotContain("HAS_PERMS_BY_NAME", read.CommandText);
+        Assert.DoesNotContain("gmc_s01_writer", read.CommandText);
+        Assert.DoesNotContain("SUSER_SID", read.CommandText);
         Assert.Contains(SqlRuntimeSecurity.ActiveDeploymentPredicate, read.CommandText);
         Assert.Contains("launchTracking.begin_version=@s01LaunchBegin", read.CommandText);
         Assert.Equal(10L, read.Parameters["@s01LaunchBegin"].Value);
@@ -156,25 +151,22 @@ public sealed class SqlRuntimeAdmissionTests
         SqlRuntimeAdmission.AppendWriteAdmission(missing, Deployment);
         Assert.Contains("CASE WHEN", missing.CommandText);
         Assert.Contains("THEN 1 ELSE 0 END<>1 THROW", missing.CommandText);
-        Assert.Contains(SqlRuntimeSecurity.PermissionsPredicate, missing.CommandText);
+        Assert.DoesNotContain("HAS_PERMS_BY_NAME", missing.CommandText);
+        Assert.DoesNotContain("runtime_principals", missing.CommandText);
         Assert.Contains("r.deployment_id=@runtimeDeployment", missing.CommandText);
         Assert.Equal(SqlDbType.NVarChar, missing.Parameters["@runtimeDeployment"].SqlDbType);
         Assert.Equal(Deployment, missing.Parameters["@runtimeDeployment"].Value);
     }
 
     [Fact]
-    public void PermissionContractAndDeploymentNeverGrantBypassOrTrustContextAsAuthentication()
+    public void DeploymentPinsInstallationWithoutManagingSqlUsersOrPermissions()
     {
-        var sql = SqlRuntimeSecurity.PermissionsPredicate;
-        Assert.Contains(SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate, sql);
-        Assert.Contains(SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate, sql);
-        Assert.Contains("sys.user_token", sql);
-        Assert.Contains("N'COLUMN'", sql);
-        Assert.Contains("N'EXECUTE'", sql);
-        Assert.Contains("N'CREATE PROCEDURE'", sql);
         Assert.DoesNotContain("SESSION_CONTEXT", SqlRuntimeSecurity.IdentityPredicate);
-        Assert.Contains("rp.login_sid=SUSER_SID()", SqlRuntimeSecurity.IdentityPredicate);
-        Assert.Contains("dp.sid=rp.user_sid", SqlRuntimeSecurity.IdentityPredicate);
+        Assert.DoesNotContain("SUSER_SID", SqlRuntimeSecurity.IdentityPredicate);
+        Assert.DoesNotContain("IS_ROLEMEMBER", SqlRuntimeSecurity.IdentityPredicate);
+        Assert.DoesNotContain("sys.database_principals", SqlRuntimeSecurity.IdentityPredicate);
+        Assert.DoesNotContain("CREATE ROLE", SqlRuntimeSecurity.DeploymentSql);
+        Assert.DoesNotContain("runtime_principals", SqlRuntimeSecurity.DeploymentSql);
         Assert.Contains("@LockMode=N'Exclusive'", SqlRuntimeSecurity.DeploymentSql);
         Assert.Contains("@Resource=N'" + SqlWriteScopeKey.ForProtocol().Resource + "'", SqlRuntimeSecurity.DeploymentSql);
         Assert.Contains("@@TRANCOUNT=0 THROW", SqlRuntimeSecurity.DeploymentSql);

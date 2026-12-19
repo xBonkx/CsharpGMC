@@ -7,13 +7,9 @@ namespace GmcSmeta.Core.Db;
 /// No fixture provenance, schema-version migration, business DML, retry or implicit repair.</summary>
 internal static class SqlRuntimeInstaller
 {
-    // SUSER_SID resolves an existing Windows account even before CREATE LOGIN.
-    // Absence must be proved from the server catalog, including SID aliases.
-    internal const string UnmappedPrincipalSql = "SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM sys.server_principals " +
-        "WHERE name=@login OR sid=SUSER_SID(@login)) AND DATABASE_PRINCIPAL_ID(@user) IS NULL THEN 1 ELSE 0 END;";
     internal sealed record Result(string Deployment, Guid Epoch, int Guards, int Adapters);
     internal static readonly string[] AddedTables = ["gmc_write_protocol", "gmc_write_guard_manifest",
-        "gmc_write_adapters", "gmc_write_operations", "gmc_write_runtime", "gmc_write_runtime_principals"];
+        "gmc_write_adapters", "gmc_write_operations", "gmc_write_runtime"];
 
     internal static void RequirePristine(SqlConnection conn, SqlTransaction? tx = null)
     {
@@ -23,11 +19,10 @@ internal static class SqlRuntimeInstaller
               AND NOT EXISTS(SELECT 1 FROM sys.change_tracking_tables)
               AND NOT EXISTS(SELECT 1 FROM sys.tables WHERE is_ms_shipped=0 AND schema_id<>SCHEMA_ID(N'dbo'))
               AND NOT EXISTS(SELECT 1 FROM sys.triggers WHERE is_ms_shipped=0 AND is_disabled=0)
-              AND DATABASE_PRINCIPAL_ID(N'gmc_s01_writer') IS NULL
               THEN 1 ELSE 0 END;
             """, conn, tx);
         if (!Equals(command.ExecuteScalar(), 1))
-            throw new InvalidOperationException("Existing protocol/CT/role/trigger footprint; no implicit repair or retry.");
+            throw new InvalidOperationException("Existing protocol/CT/trigger footprint; no implicit repair or retry.");
     }
 
     internal static void RequireIdle(SqlConnection conn, SqlTransaction? tx = null)
@@ -55,12 +50,11 @@ internal static class SqlRuntimeInstaller
     // Transaction and COMMIT belong to the admin CLI, so it can compare original
     // business values before allowing installation to become visible.
     internal static Result Install(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
-        string windowsLogin, string databaseUser, string deployment, Guid epoch, bool prepareLegacyStorage = false)
+        string deployment, Guid epoch, bool prepareLegacyStorage = false)
     {
         if (tx.IsolationLevel != IsolationLevel.ReadCommitted || !ReferenceEquals(tx.Connection, conn) ||
-            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty ||
-            windowsLogin != target.Server + @"\GmcSmetaS01" || databaseUser != "GmcSmetaS01")
-            throw new InvalidOperationException("Exact deployment, epoch and dedicated Windows identity required.");
+            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
+            throw new InvalidOperationException("Exact deployment and epoch required.");
         target.RequireIdentity(conn, tx); RequireIdle(conn, tx); RequirePristine(conn, tx);
         SqlWriteScopeLocks.Acquire(conn, tx,
             new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
@@ -114,21 +108,10 @@ internal static class SqlRuntimeInstaller
             command.Parameters.Add("@trigger", SqlDbType.NVarChar, 128).Value = "dbo." + SqlWriteProtocolSchema.TriggerName(table.Id);
             command.ExecuteNonQuery();
         }
-        // New SQL login/user only. Never change privileges of an existing identity.
-        using (var command = new SqlCommand(UnmappedPrincipalSql, conn, tx))
-        {
-            command.Parameters.Add("@login", SqlDbType.NVarChar, 128).Value = windowsLogin;
-            command.Parameters.Add("@user", SqlDbType.NVarChar, 128).Value = databaseUser;
-            if (!Equals(command.ExecuteScalar(), 1)) throw new InvalidOperationException("Runtime identity already mapped; no implicit repair.");
-        }
-        Execute("CREATE LOGIN " + Id(windowsLogin) + " FROM WINDOWS WITH DEFAULT_DATABASE=" + Id(target.Database) +
-            "; CREATE USER " + Id(databaseUser) + " FOR LOGIN " + Id(windowsLogin) + ";", conn, tx);
         using (var command = new SqlCommand(SqlRuntimeSecurity.DeploymentSql, conn, tx))
         {
             command.Parameters.Add("@deployment", SqlDbType.NVarChar, 32).Value = deployment;
             command.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
-            command.Parameters.Add("@login", SqlDbType.NVarChar, 128).Value = windowsLogin;
-            command.Parameters.Add("@user", SqlDbType.NVarChar, 128).Value = databaseUser;
             command.ExecuteNonQuery();
         }
         using (var command = new SqlCommand { Connection = conn, Transaction = tx })

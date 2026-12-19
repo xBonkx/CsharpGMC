@@ -137,7 +137,7 @@ public static class SqlWriteClientAdmission
         // SQL catalog rows are permission-filtered. An empty visible result
         // without database metadata visibility is not proof of absence.
         return new InvalidOperationException("Не удалось подтвердить отсутствие протокола S-1. " +
-            "Проверьте права просмотра метаданных базы (VIEW DEFINITION). Открытие старого редактора запрещено.");
+            "Не найдены обязательные таблицы базы. Открытие старого редактора запрещено.");
     }
 
     // Existing legacy admission has explicitly approved Cutover exceptions.

@@ -51,7 +51,7 @@ internal static class S01RuntimeAdmissionChecks
             using var command = new SqlCommand();
             SqlRuntimeAdmission.AppendWriteAdmission(command);
             Check(Equals(command.Parameters["@runtimeDeployment"].Value, deployment));
-            Check(command.CommandText.Contains("Runtime principal contract changed", StringComparison.Ordinal));
+            Check(command.CommandText.Contains("Runtime deployment changed", StringComparison.Ordinal));
             Check(SqlWriteClientAdmission.ScopedIdentityPredicate == SqlRuntimeAdmission.IdentityPredicate);
             Console.WriteLine($"S01 runtime process admission: {count}/{count} PASS; no SQL, no WPF.");
             return 0;

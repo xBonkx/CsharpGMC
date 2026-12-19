@@ -50,6 +50,28 @@ internal sealed record GridViewportOffsets(double Vertical, double Horizontal)
             y < viewport.ActualHeight && y + row.ActualHeight > 0) ? y : null;
     }
 
+    // Width measurement shares the same viewport as scrolling/selection.
+    // Never enumerate ItemsSource or ask the generator to realize unseen rows.
+    internal static IEnumerable<object> VisibleItems(DataGrid grid)
+    {
+        if (!grid.IsVisible || FindViewport(FindScrollViewer(grid)) is not { } viewport) yield break;
+        foreach (var row in RealizedRows(grid))
+            if (RowY(row, viewport, requireIntersection: true) is not null &&
+                row.Item is { } item && !ReferenceEquals(item, System.Windows.Data.CollectionView.NewItemPlaceholder))
+                yield return item;
+    }
+
+    internal static void ObserveVisibleRows(DataGrid grid, Action changed)
+    {
+        grid.LoadingRow += (_, _) => changed();
+        grid.UnloadingRow += (_, _) => changed();
+        grid.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
+        {
+            if (ReferenceEquals(e.OriginalSource, FindScrollViewer(grid)) &&
+                (e.VerticalChange != 0 || e.ViewportHeightChange != 0)) changed();
+        }), true);
+    }
+
     internal static GridViewportOffsets? Capture(DataGrid grid) =>
         FindScrollViewer(grid) is { } scroll
             ? new(scroll.VerticalOffset, scroll.HorizontalOffset) : null;

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.App;
+using GmcSmeta.App.Checks;
 using GmcSmeta.Core.Domain;
 
 internal static class SummaryColumnFitChecks
@@ -47,81 +48,78 @@ internal static class SummaryColumnFitChecks
                 "Saved preferences must not clip readable values.");
         }
 
+        using var host = new ViewportColumnFitChecks.Host();
         var grid = new DataGrid { FontSize = 13, AutoGenerateColumns = false };
         var money = new DataGridTextColumn { SortMemberPath = "t_cost", Header = new TextBlock { Text = "Закупка ∑" } };
         grid.Columns.Add(money);
         grid.ItemsSource = new[] { new EstimateView.SummaryRow { TotalCostText = "1,00" } };
         var cache = new SummaryColumnFit(grid, column => 80);
-        var first = cache.GetMinimums(1, 1);
+        IReadOnlyDictionary<DataGridColumn, double> Minimums(double dpi, double pixels)
+        {
+            host.Layout(grid);
+            return cache.GetMinimums(dpi, pixels);
+        }
+        var first = Minimums(1, 1);
         var small = first[money];
         ((TextBlock)money.Header).Text = "Цена клиенту\nза ед.";
         var headerMeasure = new GridDisplayWidthMeasure(grid, 1);
-        Require(cache.GetMinimums(1, 1)[money] >= Math.Ceiling(headerMeasure.Text("Цена клиенту") + 10),
+        Require(Minimums(1, 1)[money] >= Math.Ceiling(headerMeasure.Text("Цена клиенту") + 10),
             "Summary must reserve the full explicit header line, not just its longest word.");
         ((TextBlock)money.Header).Text = "Закупка ∑";
-        first = cache.GetMinimums(1, 1);
-        Require(ReferenceEquals(first, cache.GetMinimums(1, 1)), "Unchanged source must reuse measurements.");
+        first = Minimums(1, 1);
+        Require(ReferenceEquals(first, Minimums(1, 1)), "Unchanged source must reuse measurements.");
         grid.ItemsSource = new[] { new EstimateView.SummaryRow { Kind = "total", TotalCostText = "-19 144 180 999,98" } };
-        var second = cache.GetMinimums(1, 1);
+        var second = Minimums(1, 1);
         var large = second[money];
         Require(!ReferenceEquals(first, second) && large > small,
             "Replacement source must recalculate widths for large signed totals.");
         grid.ItemsSource = null;
-        var empty = cache.GetMinimums(1, 1);
+        var empty = Minimums(1, 1);
         Require(!ReferenceEquals(second, empty) && empty[money] <= large &&
-            ReferenceEquals(empty, cache.GetMinimums(1, 1)), "Clearing the source must measure headers only.");
-        Require(!ReferenceEquals(empty, cache.GetMinimums(1.25, 1.25)), "DPI change must invalidate measurements.");
-        var beforeFont = cache.GetMinimums(1.25, 1.25);
+            ReferenceEquals(empty, Minimums(1, 1)), "Clearing the source must measure headers only.");
+        Require(!ReferenceEquals(empty, Minimums(1.25, 1.25)), "DPI change must invalidate measurements.");
+        var beforeFont = Minimums(1.25, 1.25);
         grid.FontSize = 16;
-        Require(!ReferenceEquals(beforeFont, cache.GetMinimums(1.25, 1.25)), "Font change must invalidate measurements.");
-        var beforeFamily = cache.GetMinimums(1.25, 1.25);
+        Require(!ReferenceEquals(beforeFont, Minimums(1.25, 1.25)), "Font change must invalidate measurements.");
+        var beforeFamily = Minimums(1.25, 1.25);
         grid.FontFamily = new System.Windows.Media.FontFamily("Consolas");
-        Require(!ReferenceEquals(beforeFamily, cache.GetMinimums(1.25, 1.25)), "Font family change must invalidate measurements.");
-        var beforeStyle = cache.GetMinimums(1.25, 1.25);
+        Require(!ReferenceEquals(beforeFamily, Minimums(1.25, 1.25)), "Font family change must invalidate measurements.");
+        var beforeStyle = Minimums(1.25, 1.25);
         grid.FontStyle = FontStyles.Italic;
-        Require(!ReferenceEquals(beforeStyle, cache.GetMinimums(1.25, 1.25)), "Font style change must invalidate measurements.");
-        var beforeStretch = cache.GetMinimums(1.25, 1.25);
+        Require(!ReferenceEquals(beforeStyle, Minimums(1.25, 1.25)), "Font style change must invalidate measurements.");
+        var beforeStretch = Minimums(1.25, 1.25);
         grid.FontStretch = FontStretches.Expanded;
-        Require(!ReferenceEquals(beforeStretch, cache.GetMinimums(1.25, 1.25)), "Font stretch change must invalidate measurements.");
-        var beforePixels = cache.GetMinimums(1.25, 1.25);
-        Require(!ReferenceEquals(beforePixels, cache.GetMinimums(1.25, 1.5)), "Pixels-per-DIP change must invalidate measurements.");
-        var previousHeader = cache.GetMinimums(1.25, 1.25);
+        Require(!ReferenceEquals(beforeStretch, Minimums(1.25, 1.25)), "Font stretch change must invalidate measurements.");
+        var beforePixels = Minimums(1.25, 1.25);
+        Require(!ReferenceEquals(beforePixels, Minimums(1.25, 1.5)), "Pixels-per-DIP change must invalidate measurements.");
+        var previousHeader = Minimums(1.25, 1.25);
         ((TextBlock)money.Header).Text = "Длинноенеразрывноеназваниеколонки";
-        var changedHeader = cache.GetMinimums(1.25, 1.25);
+        var changedHeader = Minimums(1.25, 1.25);
         Require(!ReferenceEquals(previousHeader, changedHeader) && changedHeader[money] > previousHeader[money],
             "A changed header must expand the measured minimum.");
         var additional = new DataGridTextColumn { SortMemberPath = "t_sell", Header = "Длинноенеразрывноеназваниеколонки" };
         grid.Columns.Add(additional);
-        var added = cache.GetMinimums(1.25, 1.25);
+        var added = Minimums(1.25, 1.25);
         Require(added.ContainsKey(additional) && added[additional] > 64, "Added column with string header must be measured.");
         grid.Columns.Remove(additional);
-        Require(!cache.GetMinimums(1.25, 1.25).ContainsKey(additional), "Removed column must not stay in width cache.");
+        Require(!Minimums(1.25, 1.25).ContainsKey(additional), "Removed column must not stay in width cache.");
         money.Header = new TextBlock { Text = "Закупка ∑" };
         grid.FontFamily = new System.Windows.Media.FontFamily("Segoe UI");
         grid.FontStyle = FontStyles.Normal;
         grid.FontStretch = FontStretches.Normal;
-        // A bounded text cache must not lose the maximum even after saturation,
-        // nor change the result when identical displayed strings repeat.
-        var values = Enumerable.Range(0, 25000).Select(i =>
-            new EstimateView.SummaryRow { TotalCostText = i < 5000
-                ? i.ToString("N2", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))
-                : i == 24999 ? "-123 456 789 012 345,67" : "1,00" }).ToArray();
+        var values = Enumerable.Range(0, 2500).Select(i =>
+            new EstimateView.SummaryRow { TotalCostText = i == 2499 ? "-123 456 789 012 345,67" : "1,00" }).ToArray();
         grid.ItemsSource = values;
-        var all = SummaryColumnFit.ReadMinimums(grid, 1)[money];
-        grid.ItemsSource = new[] { values[^1] };
-        var maximumOnly = SummaryColumnFit.ReadMinimums(grid, 1)[money];
-        Require(all == maximumOnly, "Bounded measurement cache lost a late large value.");
-        grid.ItemsSource = values;
-        var checks = 0;
-        var sliced = PumpFit(SummaryColumnFit.ReadMinimumsInSlicesAsync(grid, 1, () => { checks++; return true; }));
-        Require(sliced is not null && sliced[money] == all && checks > 2,
-            "Sliced fit must yield and preserve the exact late maximum.");
-        var current = true;
-        var interrupted = SummaryColumnFit.ReadMinimumsInSlicesAsync(grid, 1, () => current);
-        Require(!interrupted.IsCompleted, "Large fit must yield before completion.");
-        current = false;
-        grid.ItemsSource = new[] { values[^1] };
-        Require(PumpFit(interrupted) is null, "Superseded fit must not publish old widths.");
+        host.Layout(grid);
+        var initial = SummaryColumnFit.ReadMinimums(grid, 1)[money];
+        grid.ScrollIntoView(values[^1]);
+        host.Layout(grid);
+        var scrolled = SummaryColumnFit.ReadMinimums(grid, 1)[money];
+        Require(scrolled > initial, "Offscreen maximum must be measured only after scrolling into view.");
+        var sliced = PumpFit(SummaryColumnFit.ReadMinimumsInSlicesAsync(grid, 1, () => true));
+        Require(sliced is not null && sliced[money] == scrolled, "Queued and direct viewport widths must agree.");
+        Require(PumpFit(SummaryColumnFit.ReadMinimumsInSlicesAsync(grid, 1, () => false)) is null,
+            "Superseded fit must not publish old widths.");
         // Compatibility cost tables use already formatted values, never SQL or
         // live editor text, and keep the original preferred width as a floor.
         var legacy = new DataGrid { FontSize = 13, AutoGenerateColumns = false };
@@ -134,8 +132,10 @@ internal static class SummaryColumnFitChecks
             (legacyMoney, "MCost", "Закуп", 88), (legacyQty, "Qty", "Кол-во", 66)
         };
         legacy.ItemsSource = new[] { new CostSummaryPreviewRow { MCost = "1,00", Qty = "1" } };
+        host.Layout(legacy);
         var shortLegacy = LegacyCostColumnFit.ReadWidths(legacy, legacyColumns);
         legacy.ItemsSource = new[] { new CostSummaryPreviewRow { MCost = "−123 456 789 012 345,67", Qty = "1" } };
+        host.Layout(legacy);
         var wideLegacy = LegacyCostColumnFit.ReadWidths(legacy, legacyColumns);
         Require(wideLegacy[0] > shortLegacy[0] && wideLegacy[1] == shortLegacy[1] &&
             shortLegacy[0] >= 88 && shortLegacy[1] >= 66, "Large formatted cost must expand only its default column.");
@@ -179,12 +179,15 @@ internal static class SummaryColumnFitChecks
             new(statusColumn, "Status", "Статус", 100, null, ru, 20)
         ];
         doc.ItemsSource = new[] { new WidthFixture(1m, "Готово") };
+        host.Layout(doc);
         var shortDocument = DocumentColumnFit.ReadWidths(doc, documentColumns);
         doc.ItemsSource = new[] { new WidthFixture(-123456789012345.67m, "Готово") };
+        host.Layout(doc);
         var wideDocument = DocumentColumnFit.ReadWidths(doc, documentColumns);
         Require(wideDocument[0] > shortDocument[0] && wideDocument[1] == shortDocument[1],
             "A large formatted value expands only the corresponding default column.");
         doc.ItemsSource = new[] { new WidthFixture(1m, "Ожидается частичная поставка") };
+        host.Layout(doc);
         Require(DocumentColumnFit.ReadWidths(doc, documentColumns)[1] > shortDocument[1],
             "Template label measurement must include badge text.");
         Require(amountColumn.Width.Value == 90 && statusColumn.Width.Value == 100,
@@ -195,8 +198,10 @@ internal static class SummaryColumnFitChecks
         stageTable.Rows.Add("1");
         doc.ItemsSource = stageTable.DefaultView;
         DocumentColumnFit.Input[] stageColumns = [new(amountColumn, "S0", "Этап", 90, null, ru, 0)];
+        host.Layout(doc);
         var smallStage = DocumentColumnFit.ReadWidths(doc, stageColumns)[0];
         stageTable.Rows.Add("123 456 789 012 345,678");
+        host.Layout(doc);
         Require(DocumentColumnFit.ReadWidths(doc, stageColumns)[0] > smallStage,
             "DataRowView dynamic stage column must read the actual schema field.");
         var otherTable = new System.Data.DataTable();
@@ -207,8 +212,10 @@ internal static class SummaryColumnFitChecks
         missingTable.Columns.Add("Other", typeof(string));
         missingTable.Rows.Add(new string('W', 250));
         doc.ItemsSource = new[] { stageTable.DefaultView[0], missingTable.DefaultView[0], otherTable.DefaultView[0] };
+        host.Layout(doc);
         var mixedStage = DocumentColumnFit.ReadWidths(doc, stageColumns)[0];
         doc.ItemsSource = otherTable.DefaultView;
+        host.Layout(doc);
         Require(mixedStage == DocumentColumnFit.ReadWidths(doc, stageColumns)[0],
             "Mixed DataRowView schemas must resolve separate ordinals and ignore missing fields.");
         doc.ItemsSource = new[] { new ConverterFixture(1L, new Dictionary<long, decimal> { [17] = 1m }) };
@@ -217,9 +224,11 @@ internal static class SummaryColumnFitChecks
             new(amountColumn, "Area", "Площадь", 90, null, ru, 0, new MetalAreaConverter()),
             new(statusColumn, "PerAct", "КС", 90, null, ru, 0, new KsActValueConverter(), 17L)
         ];
+        host.Layout(doc);
         var smallConverted = DocumentColumnFit.ReadWidths(doc, converted);
         doc.ItemsSource = new[] { new ConverterFixture(123456789012345678L,
             new Dictionary<long, decimal> { [17] = 123456789012345.678m }) };
+        host.Layout(doc);
         var largeConverted = DocumentColumnFit.ReadWidths(doc, converted);
         Require(largeConverted[0] > smallConverted[0] && largeConverted[1] > smallConverted[1],
             "Approved display converters must measure formatted metal and per-act quantities.");

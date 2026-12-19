@@ -9,7 +9,7 @@ using System.Windows.Media;
 namespace GmcSmeta.App;
 
 /// <summary>Opt-in display measurement for document DTO columns. Only explicitly
-/// annotated simple properties are read; no row containers, SQL or edit writes.
+/// annotated simple properties of visible rows are read; no SQL or edit writes.
 /// Manual widths and flex columns remain the user's responsibility.</summary>
 internal sealed class DocumentColumnFit
 {
@@ -127,14 +127,14 @@ internal sealed class DocumentColumnFit
     {
         var measure = new GridDisplayWidthMeasure(grid);
         var widths = inputs.Select(c => Math.Max(c.Preferred, measure.Header(c.Header))).ToArray();
-        if (inputs.Length == 0 || grid.ItemsSource is not { } source) return widths;
+        if (inputs.Length == 0) return widths;
         // Cache public scalar property descriptors by type for this pass only.
         // The metadata is an explicit opt-in on each column; never walk a
         // nested path or invoke arbitrary converters. DataRowView descriptors
         // are instance/schema specific, so use the named table field directly.
         var descriptors = new Dictionary<Type, PropertyDescriptor?[]>();
         var tableOrdinals = new Dictionary<DataTable, int[]>();
-        foreach (var item in source)
+        foreach (var item in GridViewportOffsets.VisibleItems(grid))
         {
             if (item is null) continue;
             // DataRowView properties are bound to an individual table schema.

@@ -76,7 +76,7 @@ internal static class SqlRuntimeAdmission
 
     internal static string IdentityPredicate => "(" + SqlRuntimeSecurity.IdentityPredicate + ") AND (" +
         SqlRuntimeSecurity.ActiveDeploymentPredicate + ") AND (" +
-        SqlRuntimeSecurity.PermissionsPredicate + ") AND (" + SqlWriteProtocolSchema.RuntimeEnvironmentPredicate +
+        SqlWriteProtocolSchema.RuntimeEnvironmentPredicate +
         ") AND (" + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ")";
 
     internal static void AppendWriteAdmission(SqlCommand cmd)
@@ -89,7 +89,7 @@ internal static class SqlRuntimeAdmission
     {
         // This is the existing missing-operation batch, not receipt lookup.
         cmd.CommandText += "IF CASE WHEN (" + IdentityPredicate.Replace("@nonce", "@runtimeDeployment", StringComparison.Ordinal) +
-            ") THEN 1 ELSE 0 END<>1 THROW 51006,'Runtime principal contract changed',1; ";
+            ") THEN 1 ELSE 0 END<>1 THROW 51006,'Runtime deployment changed',1; ";
         cmd.Parameters.Add("@runtimeDeployment", SqlDbType.NVarChar, 40).Value = deployment;
     }
 

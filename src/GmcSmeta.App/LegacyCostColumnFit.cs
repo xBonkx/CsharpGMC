@@ -87,8 +87,8 @@ internal sealed class LegacyCostColumnFit
     {
         var measure = new GridDisplayWidthMeasure(grid);
         var widths = columns.Select(c => Math.Max(c.Preferred, measure.Header(c.Header))).ToArray();
-        if (columns.Length != 0 && grid.ItemsSource is { } source)
-            foreach (var row in source)
+        if (columns.Length != 0)
+            foreach (var row in GridViewportOffsets.VisibleItems(grid))
                 if (row is not null)
                     for (int i = 0; i < columns.Length; i++)
                         widths[i] = Math.Max(widths[i], measure.Cell(Value(row, columns[i].Path)));

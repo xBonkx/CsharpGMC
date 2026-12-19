@@ -570,44 +570,11 @@ internal static class SqlWriteAdmissionChecks
             copy.WriteToServer(table);
         }, expectedErrors);
 
-        bool RestrictedDatabaseRights()
-        {
-            using var command = new SqlCommand("SELECT CASE WHEN " +
-                SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate + " THEN 1 ELSE 0 END;", conn);
-            return Equals(command.ExecuteScalar(), 1);
-        }
-        void CheckProbeRights(bool expected)
-        {
-            Execute("EXECUTE AS USER = '" + user + "';");
-            try
-            {
-                if (RestrictedDatabaseRights() != expected)
-                    throw new InvalidOperationException("Runtime database privilege review did not classify effective rights.");
-            }
-            finally { Execute("REVERT;"); }
-        }
-
-        if (RestrictedDatabaseRights())
-            throw new InvalidOperationException("Fixture owner was incorrectly described as a restricted runtime principal.");
         Execute("CREATE USER [" + user + "] WITHOUT LOGIN;");
         try
         {
             Execute("GRANT SELECT, INSERT, UPDATE, DELETE ON OBJECT::dbo.tags TO [" + user + "];");
-            CheckProbeRights(false); // Metadata is not visible yet.
             Execute("GRANT VIEW DEFINITION TO [" + user + "];");
-            CheckProbeRights(true);
-            Execute("ALTER ROLE [db_datawriter] ADD MEMBER [" + user + "];");
-            CheckProbeRights(false);
-            Execute("ALTER ROLE [db_datawriter] DROP MEMBER [" + user + "];");
-            CheckProbeRights(true);
-            Execute("GRANT ALTER ON OBJECT::dbo.tags TO [" + user + "];");
-            CheckProbeRights(false);
-            Execute("REVOKE ALTER ON OBJECT::dbo.tags FROM [" + user + "];");
-            CheckProbeRights(true);
-            Execute("GRANT UPDATE ON OBJECT::dbo.gmc_write_adapters (enabled) TO [" + user + "];");
-            CheckProbeRights(false);
-            Execute("REVOKE UPDATE ON OBJECT::dbo.gmc_write_adapters (enabled) FROM [" + user + "];");
-            CheckProbeRights(true);
             Execute("EXECUTE AS USER = '" + user + "';");
             try
             {

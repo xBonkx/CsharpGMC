@@ -40,6 +40,7 @@ internal sealed class SummaryColumnFit
         _manual = manual ?? (() => false);
         _active = active ?? (() => true);
         grid.Loaded += (_, _) => Request();
+        GridViewportOffsets.ObserveVisibleRows(grid, InvalidateMeasurements);
         grid.Unloaded += (_, _) => { Suspended = false; ++_measurementVersion; };
         grid.IsVisibleChanged += (_, _) =>
         {
@@ -191,9 +192,8 @@ internal sealed class SummaryColumnFit
         _ => ""
     };
 
-    // Measure the formatted values, including group/total rows, once per
-    // source/font/DPI change. Cache individual glyph widths rather than
-    // allocating FormattedText for every cell of a large document.
+    // Only the visible formatted values, including visible group/total rows.
+    // Scrolling invalidates this cache without visiting the rest of the model.
     private sealed class MinimumScan : IDisposable
     {
         private readonly GridDisplayWidthMeasure _measure;
@@ -215,11 +215,11 @@ internal sealed class SummaryColumnFit
             _columns = columns.Where(c => c.SortMemberPath != "name")
                 .Select(c => (Column: c, Key: c.SortMemberPath)).ToArray();
             _maximums = _columns.Select(c => _result[c.Column]).ToArray();
-            _rows = (grid.ItemsSource as IEnumerable<EstimateView.SummaryRow>)?.GetEnumerator();
+            _rows = GridViewportOffsets.VisibleItems(grid).OfType<EstimateView.SummaryRow>().GetEnumerator();
         }
 
         // Every slice uses the same text cache and exact maximum accumulator.
-        // No sample of the rows, no provisional width published midway.
+        // No provisional width is published midway through the viewport.
         internal bool Advance(int maxRows, double maxMs)
         {
             if (_rows is null) return true;

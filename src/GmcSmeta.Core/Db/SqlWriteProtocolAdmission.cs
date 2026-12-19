@@ -56,11 +56,8 @@ internal static class SqlWriteProtocolAdmission
         command.ExecuteNonQuery();
     }
 
-    // Only the existing synthetic schema28 fixture transport can use an
-    // elevated test principal. A name match alone never grants admission.
-    // For ordinary Pilot connections reuse the existing effective permission
-    // screens. CASE is deliberate: SQL UNKNOWN must be rejected, not skipped
-    // by an IF NOT predicate.
+    // Synthetic fixtures still prove their owned provenance. Ordinary SQL
+    // users are trusted by the owner; application role/privilege screens do not apply.
     internal static void AppendRequireSchema28RuntimePrincipal(SqlCommand command)
     {
         if (SqlWriteClientAdmission.IsSchema28FixtureTransportCandidate(command.Connection))
@@ -84,9 +81,6 @@ internal static class SqlWriteProtocolAdmission
                 " ) THEN 1 ELSE 0 END<>1 THROW 51006,'Schema28 owned fixture provenance is not admitted',1; ";
             return;
         }
-        command.CommandText += "IF CASE WHEN (" + SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate +
-            ") AND (" + SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate +
-            ") THEN 1 ELSE 0 END<>1 THROW 51006,'Restricted SQL runtime principal is not established',1; ";
     }
 
     internal static void AppendEnter(SqlCommand command, SqlWriteIntent intent, IReadOnlyList<string>? requiredKinds = null,
@@ -409,15 +403,11 @@ internal static class SqlWriteProtocolAdmission
         " AND extra.is_ms_shipped=0 AND extra.is_disabled=0 AND NOT EXISTS " +
         "(SELECT 1 FROM dbo.gmc_write_guard_manifest m WHERE m.table_object_id=t.object_id AND m.trigger_object_id=extra.object_id))";
 
-    // Catalog views hide objects from underprivileged principals. A zero
-    // missing-guard count is not evidence unless the catalog is visible.
+    // Trusted full-access SQL connections are the owner's deployment model.
+    // Check actual core catalog objects, not roles, grants, or effective rights.
+    // Coverage separately verifies every manifest member and readable definition.
     internal const string MetadataVisiblePredicate =
-        "ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION'),0)=1 " +
-        // A database-level grant does not rule out a more specific DENY.
-        // Do not join the denied object to sys.objects: it may be hidden.
-        "AND NOT EXISTS(SELECT 1 FROM sys.database_permissions denied JOIN sys.user_token tok " +
-        "ON tok.principal_id=denied.grantee_principal_id WHERE denied.state=N'D' " +
-        "AND denied.class IN (1,3) AND denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL'))";
+        "OBJECT_ID(N'dbo.meta',N'U') IS NOT NULL AND OBJECT_ID(N'dbo.contracts',N'U') IS NOT NULL";
 
     // Forward coverage alone misses manifest rows whose table has been
     // dropped or hidden. An exact count plus the existing per-table proof

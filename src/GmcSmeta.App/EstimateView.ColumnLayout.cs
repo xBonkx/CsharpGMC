@@ -23,6 +23,11 @@ public partial class EstimateView
 
     private void InitializeEstimateColumnLayout()
     {
+        GridViewportOffsets.ObserveVisibleRows(EstimateGrid, () =>
+        {
+            _estimateMeasuredMinimums = null;
+            RequestEstimateColumnFit();
+        });
         EstimateGrid.SizeChanged += (_, e) => { if (e.WidthChanged) RequestEstimateColumnFit(); };
         EstimateGrid.IsVisibleChanged += (_, _) => RequestEstimateColumnFit();
         EstimateGrid.AddHandler(ScrollViewer.ScrollChangedEvent,
@@ -132,37 +137,34 @@ public partial class EstimateView
             "price" or "sum" or "purchase" or "work" or "workTotal" or "areaUnit" or "areaTotal").ToArray();
         var stageColumns = _inlineStageColumns.Select((column, index) => (column, index))
             .Where(x => x.column.Visibility == Visibility.Visible).ToArray();
-        if (EstimateGrid.ItemsSource is IEnumerable<EditableEstimateRow> rows)
+        foreach (var row in GridViewportOffsets.VisibleItems(EstimateGrid).OfType<EditableEstimateRow>())
         {
-            foreach (var row in rows)
+            foreach (var (column, index) in stageColumns)
+                if (index < row.StageDisplay.Count)
+                    widths[column] = Math.Max(widths[column], measure.Cell(row.StageDisplay[index]));
+            foreach (var column in numeric)
             {
-                foreach (var (column, index) in stageColumns)
-                    if (index < row.StageDisplay.Count)
-                        widths[column] = Math.Max(widths[column], measure.Cell(row.StageDisplay[index]));
-                foreach (var column in numeric)
+                string value;
+                try
                 {
-                    string value;
-                    try
+                    value = column.SortMemberPath switch
                     {
-                        value = column.SortMemberPath switch
-                        {
-                        "number" => row.DisplayNum, "unit" => row.Unit, "qty" => row.QtyText,
-                        "price" => row.DisplayPriceText, "sum" => row.DisplayAmountText,
-                        "purchase" => row.PurchaseText, "work" => row.WorkDisplayText,
-                        "workTotal" => row.DisplayWorkAmountText, "areaUnit" => row.AreaUnitDisplay,
-                            "areaTotal" => row.AreaTotalDisplay, _ => ""
-                        };
-                    }
-                    catch (OverflowException)
-                    {
-                        // A pending optimistic numeric product can exceed
-                        // decimal before server validation. Layout must not
-                        // turn a bad input into an application crash.
-                        continue;
-                    }
-                    widths[column] = Math.Max(widths[column], measure.Cell(value,
-                        column == NumberColumn && row.IsExpandable ? 22 : 0));
+                    "number" => row.DisplayNum, "unit" => row.Unit, "qty" => row.QtyText,
+                    "price" => row.DisplayPriceText, "sum" => row.DisplayAmountText,
+                    "purchase" => row.PurchaseText, "work" => row.WorkDisplayText,
+                    "workTotal" => row.DisplayWorkAmountText, "areaUnit" => row.AreaUnitDisplay,
+                        "areaTotal" => row.AreaTotalDisplay, _ => ""
+                    };
                 }
+                catch (OverflowException)
+                {
+                    // A pending optimistic numeric product can exceed
+                    // decimal before server validation. Layout must not
+                    // turn a bad input into an application crash.
+                    continue;
+                }
+                widths[column] = Math.Max(widths[column], measure.Cell(value,
+                    column == NumberColumn && row.IsExpandable ? 22 : 0));
             }
         }
         _estimateMeasuredSource = EstimateGrid.ItemsSource is { } source ? new WeakReference<object>(source) : null;

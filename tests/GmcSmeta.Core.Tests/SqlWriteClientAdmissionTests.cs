@@ -18,10 +18,10 @@ public sealed class SqlWriteClientAdmissionTests
             Assert.Contains(name, SqlWriteClientAdmission.ProtocolFootprintSql);
         Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, SqlWriteClientAdmission.ProtocolFootprintSql);
         Assert.Contains("THEN 0 ELSE -1 END", SqlWriteClientAdmission.ProtocolFootprintSql);
-        Assert.Contains("sys.database_permissions denied JOIN sys.user_token tok", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
-        Assert.Contains("denied.state=N'D'", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
-        Assert.Contains("denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL')", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
-        Assert.Contains("VIEW DEFINITION", Assert.Throws<InvalidOperationException>(() =>
+        Assert.DoesNotContain("HAS_PERMS_BY_NAME", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
+        Assert.DoesNotContain("sys.user_token", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
+        Assert.Contains("OBJECT_ID(N'dbo.meta'", SqlWriteProtocolAdmission.MetadataVisiblePredicate);
+        Assert.Contains("обязательные таблицы", Assert.Throws<InvalidOperationException>(() =>
             SqlWriteClientAdmission.RequireLegacyFootprint(-1)).Message);
         Assert.Contains("неполную установку", Assert.Throws<InvalidOperationException>(() =>
             SqlWriteClientAdmission.RequireLegacyFootprint(1)).Message);
@@ -71,7 +71,8 @@ public sealed class SqlWriteClientAdmissionTests
         var independent = SqlWriteClientAdmission.LegacyLockedFootprintSql;
         Assert.StartsWith(sql[..sql.IndexOf("DECLARE @footprint", StringComparison.Ordinal)], independent);
         Assert.EndsWith(SqlWriteClientAdmission.ProtocolFootprintSql, independent);
-        Assert.DoesNotContain("dbo.meta", independent);
+        Assert.DoesNotContain("FROM dbo.meta", independent);
+        Assert.DoesNotContain("HAS_PERMS_BY_NAME", independent);
         foreach (var route in new[] {
             ("SqlServerPositions.cs", "SqlWriteClientAdmission.LockLegacyRevision(conn, tx)"),
             ("SqlServerDatabase.cs", "currentRev = LockRevision(conn, tx);"),
@@ -283,10 +284,6 @@ public sealed class SqlWriteClientAdmissionTests
         var context = command.CommandText.IndexOf("sp_set_session_context", StringComparison.Ordinal);
         Assert.True(schema >= 0 && context > schema);
         Assert.Contains("Scoped business schema is not admitted", command.CommandText);
-        Assert.Contains(SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate, command.CommandText);
-        Assert.Contains(SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate, command.CommandText);
-        Assert.Contains("THEN 1 ELSE 0 END<>1 THROW 51006,'Restricted SQL runtime principal is not established'", command.CommandText);
-        Assert.True(command.CommandText.IndexOf("Restricted SQL runtime principal is not established", StringComparison.Ordinal) < context);
         using var recovery = new SqlCommand();
         SqlWriteProtocolAdmission.AppendRequireEpoch(recovery, intent);
         Assert.DoesNotContain("schema_version", recovery.CommandText);
@@ -323,9 +320,8 @@ public sealed class SqlWriteClientAdmissionTests
         }
         else
         {
-            Assert.Contains(SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate, command.CommandText);
-            Assert.Contains(SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate, command.CommandText);
-            Assert.DoesNotContain("__pilot_provenance);", command.CommandText);
+            Assert.Empty(command.CommandText);
+            Assert.Empty(command.Parameters.Cast<SqlParameter>());
             Assert.False(command.Parameters.Contains("@s01PrincipalFixtureCatalog"));
         }
     }

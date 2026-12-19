@@ -60,13 +60,6 @@ public sealed class SqlRuntimeInstallerTests
     }
 
     [Fact]
-    public void WindowsAccountResolutionIsNotMistakenForAnExistingSqlLogin()
-    {
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM sys.server_principals",SqlRuntimeInstaller.UnmappedPrincipalSql);
-        Assert.Contains("name=@login OR sid=SUSER_SID(@login)",SqlRuntimeInstaller.UnmappedPrincipalSql);
-        Assert.DoesNotContain("SUSER_SID(@login) IS NULL",SqlRuntimeInstaller.UnmappedPrincipalSql);
-    }
-    [Fact]
     public void ExistingDatabaseHasASeparateAdministrativeInstallRoute()
     {
         var type = typeof(SqlWriteProtocolSchema).Assembly.GetType("GmcSmeta.Core.Db.SqlRuntimeInstaller");

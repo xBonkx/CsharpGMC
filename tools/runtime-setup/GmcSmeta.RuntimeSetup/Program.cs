@@ -97,11 +97,9 @@ try
         Directory.CreateDirectory(config.EvidenceDirectory);
         var checks=new Dictionary<string,string> {
             ["Identity"]=SqlRuntimeSecurity.IdentityPredicate,["ActiveDeployment"]=SqlRuntimeSecurity.ActiveDeploymentPredicate,
-            ["DatabasePrivileges"]=SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate,
-            ["ServerPrivileges"]=SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate,
-            ["Permissions"]=SqlRuntimeSecurity.PermissionsPredicate,["RuntimeAdmission"]=SqlRuntimeAdmission.IdentityPredicate
+            ["RuntimeAdmission"]=SqlRuntimeAdmission.IdentityPredicate
         };
-        var sql="SET NOCOUNT ON; DECLARE @nonce nvarchar(32)=N'"+installed+"'; SELECT ORIGINAL_LOGIN() AS actual_login,USER_NAME() AS actual_user,IS_SRVROLEMEMBER(N'sysadmin') AS is_sysadmin,IS_ROLEMEMBER(N'db_owner') AS is_db_owner; "+
+        var sql="SET NOCOUNT ON; DECLARE @nonce nvarchar(32)=N'"+installed+"'; SELECT ORIGINAL_LOGIN() AS actual_login,USER_NAME() AS actual_user; "+
             string.Join(" ",checks.Select(c=>"SELECT CASE WHEN ("+c.Value+") THEN 1 ELSE 0 END AS ["+c.Key+"];"));
         File.WriteAllText(Path.Combine(config.EvidenceDirectory,"runtime-readonly-check.sql"),sql);
         Console.WriteLine(JsonSerializer.Serialize(new{target.Server,target.Database,target.DatabaseGuid,Deployment=installed,Epoch=installedEpoch}));
@@ -138,7 +136,7 @@ try
         var originals = MigrationFingerprint.Describe(conn, tx);
         var canonical=config.PrepareLegacyStorage?SqlRuntimeSchemaPreparation.CanonicalStorage:null;
         var before = MigrationFingerprint.Read(conn, originals, transaction: tx,canonicalStorage:canonical);
-        result = SqlRuntimeInstaller.Install(conn, tx, target, config.Server + @"\GmcSmetaS01", "GmcSmetaS01", deployment, epoch,config.PrepareLegacyStorage);
+        result = SqlRuntimeInstaller.Install(conn, tx, target, deployment, epoch,config.PrepareLegacyStorage);
         var allowed = SqlRuntimeInstaller.AddedTables.Select(t => "[dbo].[" + t + "]").ToHashSet(StringComparer.Ordinal);
         MigrationFingerprint.RequireSame(before, MigrationFingerprint.Read(conn, originals, transaction: tx,
             allowedAddedTables: allowed,canonicalStorage:canonical), "S-01 installation before COMMIT");
@@ -154,7 +152,7 @@ try
     }
     var evidence = new { Status="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED", target.Server, target.Database, target.DatabaseGuid,
         result.Deployment, result.Epoch, result.Guards, result.Adapters, Backup=backup,
-        RuntimeLogin=config.Server + @"\GmcSmetaS01", OriginalValuesVerifiedBeforeCommit=true };
+        OriginalValuesVerifiedBeforeCommit=true };
     File.WriteAllText(Path.Combine(output,"installation-status.json"), JsonSerializer.Serialize(evidence,
         new JsonSerializerOptions { WriteIndented=true }));
     Console.WriteLine(JsonSerializer.Serialize(evidence));

@@ -26,6 +26,7 @@ internal sealed class GridColumnFitSchedule
         grid.Loaded += (_, _) => { if (invalidateOnLoad) Invalidate(); else Request(); };
         grid.Unloaded += (_, _) => Suspended = false;
         grid.IsVisibleChanged += (_, _) => Request();
+        GridViewportOffsets.ObserveVisibleRows(grid, Invalidate);
         CollectionChangedEventManager.AddHandler(grid.Items, (_, _) => Invalidate());
         grid.CellEditEnding += (_, e) =>
         {

@@ -44,7 +44,7 @@ public sealed class SqlAreaBySystemTests
     }
 
     [Fact]
-    public void Owned_area_read_admission_requires_physical_incoming_keys_and_existing_privileges()
+    public void Owned_area_read_admission_requires_physical_incoming_keys_without_permission_screens()
     {
         var proof = SqlAreaBySystemCommand.Original.ReferencePrerequisiteSql;
         foreach (var (table, key) in new[]
@@ -60,13 +60,7 @@ public sealed class SqlAreaBySystemTests
         Assert.Contains("i.is_disabled=0", proof);
         Assert.Contains("i.allow_row_locks=1", proof);
         Assert.Contains("c.user_type_id=c.system_type_id", proof);
-        foreach (var (table, permission) in new[]
-        {
-            ("contracts","UPDATE"), ("positions","INSERT"), ("positions","UPDATE"), ("positions","DELETE"),
-            ("change_log","INSERT"), ("gmc_write_operations","INSERT"), ("gmc_write_operations","SELECT")
-        })
-            Assert.Contains($"(N'{table}',N'{permission}')", proof);
-        Assert.Contains("HAS_PERMS_BY_NAME", proof);
+        Assert.DoesNotContain("HAS_PERMS_BY_NAME", proof);
         Assert.DoesNotContain("ALTER TABLE", proof);
         Assert.DoesNotContain("GRANT ", proof);
 
@@ -108,7 +102,6 @@ public sealed class SqlAreaBySystemTests
 
     [Theory]
     [InlineData(1, "FROM sys.indexes", "LEADING_INDEX")]
-    [InlineData(2, "HAS_PERMS_BY_NAME(N'dbo.'+needed.tbl", "PERMISSION")]
     [InlineData(4, "FROM sys.foreign_keys", "FK_UNREVIEWED")]
     public void DetailsReuseTheAdmissionPredicateAndStayBounded(int state, string marker, string reason)
     {
@@ -143,7 +136,6 @@ public sealed class SqlAreaBySystemTests
 
     [Theory]
     [InlineData(1, "индексы")]
-    [InlineData(2, "прав")]
     [InlineData(3, "видимость")]
     [InlineData(4, "внешние ключи")]
     [InlineData(5, "допуск")]
