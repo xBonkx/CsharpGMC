@@ -55,7 +55,7 @@ public partial class EstimateView
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
         string localRevision, MaterialsSupplierPublication? supplierPublication = null,
-        bool supplierMatches = false)
+        bool supplierMatches = false, long pricePreviewReadback = 0)
     {
         var visit = _materialsFeedVisit;
         var load = _materialsLoadVersion;
@@ -82,6 +82,7 @@ public partial class EstimateView
             MaterialsPrepareCache();
             MaterialsRebuild(preserveRows: true);
             if (!PublicationCurrent()) return;
+            if (_materialsPendingOrder is { IsDisplayed: false }) _materialsPendingOrder = null;
             PublishScopedMaterialsEvidence(scoped);
             _materialsRevision = localRevision;
             if (supplierPublication is not null)
@@ -95,6 +96,7 @@ public partial class EstimateView
                 else SetStatus("Поставщик сохранён; группы сверены с SQL Server.", false);
             }
             UpdateUndoButtons();
+            SettleMaterialsSalePreviews(pricePreviewReadback);
         }
         catch (Exception ex)
         {
@@ -281,6 +283,7 @@ public partial class EstimateView
         var observed = _materialsFeedObserved;
         var probeCursor = observed ?? displayed ?? owner;
         var probeKinds = _materialsFeedKinds;
+        var pricePreviewReadback = CaptureMaterialsSalePreviewReadback();
         bool Current() => !token.IsCancellationRequested && CanPollScopedMaterials() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             _materialsLoadVersion == version && _materialsFeedVisit == visit &&
@@ -317,8 +320,10 @@ public partial class EstimateView
             }
             if (result.Snapshot is { } snapshot)
             {
+                // Equal data may not represent the temporary order on screen.
+                var orderPreviewDisplayed = _materialsPendingOrder is { IsDisplayed: true };
                 var prepared = await Task.Run(() =>
-                    published && previous is not null && MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token) is not null
+                    published && !orderPreviewDisplayed && previous is not null && MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token) is not null
                         ? null : PrepareMaterialsProjection(snapshot.Data, options, token), token);
                 if (MaterialsView is null)
                 {
@@ -332,9 +337,10 @@ public partial class EstimateView
                     // immutable data and live rows, but never reuse write originals.
                     PublishScopedMaterialsEvidence(snapshot);
                     _materialsRevision = revision;
+                    SettleMaterialsSalePreviews(pricePreviewReadback);
                     UpdateUndoButtons();
                 }
-                else PublishScopedMaterialsSnapshot(snapshot, prepared, revision);
+                else PublishScopedMaterialsSnapshot(snapshot, prepared, revision, pricePreviewReadback: pricePreviewReadback);
                 // The snapshot path either published once or was superseded
                 // during binding. Do not write its checkpoint a second time.
                 return;

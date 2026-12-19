@@ -1,0 +1,197 @@
+using System.Collections.ObjectModel;
+using System.Windows;
+using System.Windows.Controls;
+using GmcSmeta.Core;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private const int MaxMaterialsOrderPreviewRows = 256;
+
+    private sealed record MaterialsOrderBasis(EstimateDocument Estimate, SqlSectionIdentity Identity,
+        DataGrid Grid, ObservableCollection<MaterialsRow> PublishedRows, MaterialsRow[] Section, MaterialsRow Selection,
+        Func<bool> OwnerCurrent, Func<bool> DragCurrent);
+
+    private bool MaterialsOrderEnabled =>
+        _scopedFeedKinds?.Contains(SqlPositionOrderCommand.FixtureKind) == true &&
+        _materialsFeedKinds?.Contains(SqlPositionOrderCommand.FixtureKind) == true &&
+        (MaterialsSystemFilter?.SelectedItem as MatSystemOption)?.Id is null &&
+        _scopedStructureIdentity is { Kind: "kp", Locked: false, StageOf: null, AgreementId: null,
+            BaseContractId: null, AnnexNumber: "", Schema32Fixture: true };
+
+    private bool ScopedMaterialsOrderReady => MaterialsOrderEnabled && ScopedMaterialsDragReady && !_materialsBusy &&
+        _materialsPendingOrder is not { IsDisplayed: true };
+
+    private MaterialsOrderBasis? CaptureMaterialsOrder(MaterialsRow[] selection)
+    {
+        if (!ScopedMaterialsOrderReady || selection is not [var moving] ||
+            moving is { IsGroup: true } or { IsSub: true } or { IsWork: true } or { HasChildren: true } or { IsSystemHeader: true } ||
+            moving.SystemId is <= 0 or > int.MaxValue ||
+            moving.Source is not { ParentId: null, IsAreaSummary: false } ||
+            MaterialsGrid is not { ItemsSource: ObservableCollection<MaterialsRow> published } grid ||
+            !GridSelectionScope.MatchesRows(grid, selection) ||
+            _scopedStructureIdentity is not { } identity || _estimate is not { } estimate ||
+            _materialsData is not { } data || _scopedReadNonce is not { } nonce ||
+            Window.GetWindow(this) is not { } window) return null;
+        var system = moving.SystemId;
+        var section = published.Where(row => row.SystemId == system && !row.IsSystemHeader)
+            .Take(MaxMaterialsOrderPreviewRows + 1).ToArray();
+        // Reject hidden positions, components and group rows. Do not infer
+        // their placement from the visible neighbours on a filtered grid.
+        if (section.Length is < 2 or > MaxMaterialsOrderPreviewRows || !section.Contains(moving) ||
+            section.Any(row => row.IsGroup || row.IsSub || row.HasChildren ||
+                row.Source is not { ParentId: null, IsAreaSummary: false } || row.Source.Id != row.PositionId) ||
+            !section.Select(row => row.Source).SequenceEqual(data.Positions.Where(p => p.SystemId == system)) ||
+            published.FirstOrDefault(row => row.SystemId == system && row.IsSystemHeader) is not { IsExpanded: true } header ||
+            section.Any(row => !ReferenceEquals(row.Parent, header))) return null;
+
+        var session = _scopedSession;
+        var connection = _sqlConnectionString;
+        var revision = _materialsRevision;
+        var owner = _scopedCursor;
+        var displayed = _scopedMaterialsCursor;
+        var observed = _scopedFeedCursor;
+        var materialObserved = _materialsFeedObserved;
+        var visit = _materialsFeedVisit;
+        var load = _materialsLoadVersion;
+        var order = _materialsOrderVersion;
+        bool OwnerCurrent() => ScopedMaterialsDragViewCurrent && MaterialsOrderEnabled &&
+            ReferenceEquals(grid, MaterialsGrid) && header.IsExpanded && ReferenceEquals(window, Window.GetWindow(this)) &&
+            nonce == _scopedReadNonce && session == _scopedSession && connection == _sqlConnectionString &&
+            revision == _materialsRevision && visit == _materialsFeedVisit && load == _materialsLoadVersion &&
+            order == _materialsOrderVersion && identity == _scopedStructureIdentity && ReferenceEquals(estimate, _estimate) &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(displayed, _scopedMaterialsCursor) &&
+            ReferenceEquals(displayed, _materialsFeedBasis) && ReferenceEquals(observed, _scopedFeedCursor) &&
+            ReferenceEquals(materialObserved, _materialsFeedObserved) && ReferenceEquals(data, _materialsData) &&
+            ReferenceEquals(data, _materialsKpPublished);
+        bool DragCurrent() => OwnerCurrent() && !_materialsBusy && !_scopedWritePending &&
+            ReferenceEquals(grid.ItemsSource, published) && GridSelectionScope.MatchesRows(grid, selection);
+        return DragCurrent() ? new(estimate, identity, grid, published, section, moving, OwnerCurrent, DragCurrent) : null;
+    }
+
+    private sealed record MaterialsOrderPreview(MaterialsOrderBasis Basis,
+        ObservableCollection<MaterialsRow> Rows, GridViewportOffsets? Viewport,
+        DataGridColumn? Column, MaterialsRow Moving)
+    {
+        internal bool IsDisplayed => ReferenceEquals(Basis.Grid.ItemsSource, Rows);
+    }
+
+    private MaterialsOrderPreview? _materialsPendingOrder;
+
+    private MaterialsOrderPreview? CreateMaterialsOrderPreview(MaterialsOrderBasis basis, IReadOnlyList<long> requested)
+    {
+        var table = basis.PublishedRows.ToList();
+        var first = table.IndexOf(basis.Section[0]);
+        if (first < 0 || !table.Skip(first).Take(basis.Section.Length).SequenceEqual(basis.Section)) return null;
+        var originals = basis.Section.ToDictionary(row => row.PositionId);
+        MaterialsRow? moved = null;
+        for (var i = 0; i < requested.Count; i++)
+        {
+            var row = originals[requested[i]];
+            // Keep canonical row references untouched. Renumber this section
+            // only and reuse unaffected positions/header references.
+            var shown = table[first+i] = ReferenceEquals(basis.Section[i], row) ? row :
+                MaterialsPositionRow(row.Source!, basis.Section[i].Num, row.SystemLabel, row.Parent);
+            if (row.PositionId == basis.Selection.PositionId) moved = shown;
+        }
+        return moved is null ? null : new(basis, new(table), GridViewportOffsets.Capture(basis.Grid),
+            basis.Grid.CurrentCell.Column, moved);
+    }
+
+    private void SelectMaterialsOrderRow(MaterialsOrderPreview preview, MaterialsRow row, Func<bool> current)
+    {
+        if (!current()) return;
+        var grid = preview.Basis.Grid;
+        if (preview.Column is { } column && grid.Columns.Contains(column) && grid.Items.Contains(row))
+        {
+            var cell = new DataGridCellInfo(row, column);
+            grid.CurrentCell = cell;
+            if (current() && !grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
+        }
+        if (current()) preview.Viewport?.RestoreDeferred(grid, current);
+    }
+
+    private async Task ReorderMaterialsSectionAsync(MaterialsDrag source, MaterialsOrderBasis basis, long? after)
+    {
+        var shown = basis.Section.Select(row => row.PositionId).ToArray();
+        if (MaterialsSectionOrder.Plan(shown, basis.Selection.PositionId, after) is not { } requested ||
+            CreateMaterialsOrderPreview(basis, requested) is not { } preview ||
+            !MaterialsDragCurrent(source) || !basis.DragCurrent() || _scopedReadNonce is not { } nonce)
+            return;
+        var session = _scopedSession;
+        var system = checked((int)basis.Selection.SystemId);
+        var preparing = true;
+        PendingCellOutcome? observedOutcome = null;
+        bool Current() => ReferenceEquals(_materialsPendingOrder, preview) && preview.IsDisplayed && basis.OwnerCurrent();
+        void Complete(PendingCellOutcome outcome)
+        {
+            observedOutcome = outcome;
+            if (outcome != PendingCellOutcome.Rejected || !ReferenceEquals(_materialsPendingOrder, preview)) return;
+            _materialsPendingOrder = null;
+            // Do not touch a different document/tab or its newer projection.
+            // Rejection restores only this exact still-visible temporary list.
+            if (!preview.IsDisplayed || !basis.OwnerCurrent()) return;
+            basis.Grid.ItemsSource = basis.PublishedRows;
+            SelectMaterialsOrderRow(preview, basis.Selection,
+                () => basis.OwnerCurrent() && ReferenceEquals(basis.Grid.ItemsSource, basis.PublishedRows));
+        }
+
+        try
+        {
+            _materialsPendingOrder = preview;
+            // This flag blocks another cost-tab edit while native preparation
+            // is on the worker. The common FIFO takes over after handoff.
+            _materialsBusy = true;
+            _scopedWritePending = true;
+            basis.Grid.ItemsSource = preview.Rows;
+            SelectMaterialsOrderRow(preview, preview.Moving, Current);
+            SetStatus("Новый порядок показан. Сохраняется…", false);
+            var prepared = await Task.Run(() =>
+            {
+                var original = SqlPositionOrderOriginal.FromDisplayed(basis.Identity, basis.Estimate, system);
+                if (original.SystemStageSource is not null || original.Entries.Any(e => e.ParentId is not null ||
+                        e.StageSource is not null || e.Outside == true) ||
+                    !original.Entries.OrderBy(e => e.Order).ThenBy(e => e.Id).Select(e => e.Id).SequenceEqual(shown))
+                    throw new SqlWriteDependencyException("Изменился исходный порядок или состав раздела.");
+                var command = SqlPositionOrderCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session,
+                    Guid.NewGuid(), requested);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            _materialsBusy = false;
+            _scopedWritePending = false;
+            preparing = false;
+            if (!Current() || !GridSelectionScope.MatchesRows(basis.Grid, new[] { preview.Moving }))
+                throw new SqlWriteDependencyException("Материалы или выделение изменились. Порядок не отправлен.");
+            // The drag loop has already ended here. Only the exact preview
+            // and its frozen document still authorize admission. SQL, receipt,
+            // undo and authoritative readback all reuse the position-order path.
+            await SubmitScopedEstimateAsync(prepared, "Перестановка материалов", "order", "",
+                recoveryPositions: source.Roots,
+                ownerBeforeAdmission: () => Current() && GridSelectionScope.MatchesRows(basis.Grid, new[] { preview.Moving }),
+                cellOutcome: Complete);
+            // Confirmed or uncertain stays temporary until the ordinary
+            // publication replaces ItemsSource. No replay or fake rollback.
+        }
+        catch (Exception ex)
+        {
+            if (observedOutcome is PendingCellOutcome.Confirmed or PendingCellOutcome.Uncertain)
+            {
+                if (Current()) SetStatus("Порядок требует сверки. Не повторяйте перенос; нажмите F5. " + ex.Message, true);
+                return;
+            }
+            Complete(PendingCellOutcome.Rejected);
+            if (basis.OwnerCurrent()) throw;
+        }
+        finally
+        {
+            if (preparing)
+            {
+                _materialsBusy = false;
+                _scopedWritePending = false;
+            }
+        }
+    }
+}

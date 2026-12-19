@@ -8,14 +8,52 @@ using Microsoft.Data.SqlClient;
 try
 {
     var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application", _, _, _];
-    if (!upgrade && args is not ["--inspect" or "--install" or "--status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application <approved target json> <deployment> <epoch>");
+    if (!upgrade && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application <approved target json> <deployment> <epoch>");
     var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
         ?? throw new InvalidOperationException("Missing configuration.");
     var target = new SqlRuntimeInstallTarget(config.ConnectionString, config.Server, config.Database, config.DatabaseGuid);
     using var conn = new SqlConnection(target.ConnectionString);
     conn.Open(); target.RequireIdentity(conn);
+    if (args[0] == "--object-create-status")
+    {
+        // Metadata only: do not activate the capability, touch the journal,
+        // export a config file or infer that the running app uses this cursor.
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        target.RequireIdentity(conn, tx);
+        using var adapter = new SqlCommand("""
+            SELECT protocol_version,enabled FROM dbo.gmc_write_adapters
+            WHERE DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind);
+            """, conn, tx) { CommandTimeout = 5 };
+        adapter.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value =
+            SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind;
+        string capability;
+        using (var reader = adapter.ExecuteReader())
+        {
+            capability = "MISSING";
+            if (reader.Read())
+            {
+                capability = reader.IsDBNull(0) || reader.IsDBNull(1) || reader.GetInt32(0) != 2 ?
+                    "INVALID" : reader.GetBoolean(1) ? "ENABLED" : "DISABLED";
+                if (reader.Read()) capability = "INVALID";
+            }
+        }
+
+        using var journal = new SqlCommand(SqlWriteGeneratedIds.FixtureColumnProbeSql, conn, tx) { CommandTimeout = 5 };
+        var journalIdSlot = journal.ExecuteScalar() switch
+        {
+            1 => "PRESENT",
+            0 => "MISSING",
+            _ => "INVALID"
+        };
+        tx.Commit(); // closes the read-only Snapshot
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            Scope = "DATABASE_METADATA_ONLY", ObjectCreateAdapter = capability, JournalIdSlot = journalIdSlot
+        }));
+        return 0;
+    }
     if (upgrade)
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(args[2]) || !Guid.TryParseExact(args[3], "N", out var upgradeEpoch) ||

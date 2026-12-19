@@ -209,8 +209,22 @@
                                     CellStyle="{StaticResource MaterialsCellBlue}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding PriceText}" Style="{StaticResource CompactCostMoney}"
-                                   ToolTip="{Binding PriceTooltip, Converter={StaticResource NonBlankToolTip}}"/>
+                        <DockPanel VerticalAlignment="Center"
+                                   ToolTip="{Binding PriceTooltip, Converter={StaticResource NonBlankToolTip}}">
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding PendingSaleMarker}"
+                                       AutomationProperties.Name="{Binding PendingSaleStatus}" Margin="3,0,0,0">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding PendingSaleMarker}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Text="{Binding PendingSaleText}" Style="{StaticResource CompactCostMoney}"/>
+                        </DockPanel>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>

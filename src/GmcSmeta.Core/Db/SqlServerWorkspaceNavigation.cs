@@ -427,17 +427,28 @@ public static class SqlServerWorkspaceNavigation
     public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn) =>
         ReadCompanies(conn, CancellationToken.None);
 
-    public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token)
+    internal static Task<(IReadOnlyList<CompanyEntry> Rows, SqlWriteFeedCursor Cursor)> ReadOwnedCompaniesAsync(
+        string connectionString, string nonce, SqlWriteFeedCursor floor, CancellationToken token) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
+            return (ReadCompanies(conn, ct, tx), cursor);
+        }, token);
+
+    public static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token) =>
+        ReadCompanies(conn, token, null);
+
+    private static IReadOnlyList<CompanyEntry> ReadCompanies(SqlConnection conn, CancellationToken token, SqlTransaction? transaction)
     {
         token.ThrowIfCancellationRequested();
-        var legalUses = SqlServerAgreements.Enabled(conn)
+        var legalUses = SqlServerAgreements.Enabled(conn, transaction, token)
             ? "(SELECT COUNT_BIG(*) FROM dbo.agreements WHERE company_id=c.id)"
             : "CAST(0 AS bigint)";
         using var cmd = new SqlCommand(
             "SELECT c.id,c.name,c.address,c.inn_kpp,c.phone,c.email,c.vat_rate," +
             "c.legal_full,c.signer_post,c.signer_name,c.[order]," +
             "(SELECT COUNT_BIG(*) FROM dbo.contracts WHERE company_id=c.id),c.logo," + legalUses + " " +
-            "FROM dbo.companies c ORDER BY c.[order],c.id", conn);
+            "FROM dbo.companies c ORDER BY c.[order],c.id", conn, transaction);
         using var registration = SqlReadCancellation.Register(cmd, token);
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         var rows = new List<CompanyEntry>();

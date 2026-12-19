@@ -30,6 +30,22 @@ public sealed class ScopedObjectLetterHeadersTests
     }
 
     [Fact]
+    public void MainMenuDoesNotRouteScopedSessionsToTheLegacyUnfilteredArchive()
+    {
+        var menu = Source("GmcSmeta.App", "MainWindow.Navigation.cs");
+        Assert.Contains("LettersMenuItem.IsEnabled = SqlWritesEnabled || ScopedShellCursor is not null", menu);
+        Assert.DoesNotContain("PtoMenuItem, LettersMenuItem, MetalWarehouseMenuItem", menu);
+        var handler = Source("GmcSmeta.App", "MainWindow.Letters.cs");
+        var scoped = handler[handler.IndexOf("if (ScopedShellNonce is not null)", StringComparison.Ordinal)..];
+        Assert.Contains("OpenScopedMenuLetterHeaders();\n                return;", scoped[..scoped.IndexOf("!SqlWritesEnabled", StringComparison.Ordinal)]);
+        Assert.Contains("CommandObject()", handler);
+        Assert.Contains("DocumentFileRouteCurrent(route)", handler);
+        Assert.Contains("navigationData == _navigationDataGeneration", handler);
+        Assert.Contains("ShowScopedObjectLetterHeaders(obj, route.Connection, nonce, displayed, Current)", handler);
+        Assert.Contains("Выберите открытый объект или его документ", handler);
+    }
+
+    [Fact]
     public void ListConsumesOnlyTheFiveDisplayedColumns()
     {
         var table = new DataTable();

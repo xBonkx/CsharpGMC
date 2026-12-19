@@ -17,6 +17,7 @@ public partial class EstimateView
     private sealed record MaterialsDrag(CostMaterialsData Snapshot, int Contract, string Revision, long[] Roots)
     {
         internal ScopedMaterialsTransfer? Scoped { get; init; }
+        internal MaterialsOrderBasis? Order { get; init; }
         internal HashSet<long> RootSet { get; } = Roots.ToHashSet();
         internal Dictionary<long, long?> Before { get; } = BuildBefore(Snapshot, Roots);
         internal HashSet<long> SourceSystems { get; } = BuildSourceSystems(Snapshot, Roots);
@@ -49,19 +50,21 @@ public partial class EstimateView
         !MaterialsNoCostToggle.IsChecked.GetValueOrDefault() && !MaterialsNoPriceToggle.IsChecked.GetValueOrDefault() &&
         !HasGridEdit(MaterialsGrid) && _materialsData is not null;
 
-    private bool ScopedMaterialsMoveContext => !_detached && IsLoaded && IsVisible && IsEnabled &&
+    private bool ScopedMaterialsDragViewCurrent => !_detached && IsLoaded && IsVisible && IsEnabled &&
         MaterialsPanel.IsVisible && _visibleEstimateMode == "materials" && !_inlineStagesOn &&
-        !_materialsLoading && !_materialsBusy && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+        !_materialsLoading && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
         !_materialsProjection.IsPending && !_materialsSearchProjection.IsPending &&
         _materialsSupplierPublication is null && _costTabSavingMode is null &&
         _materialsRevision.Length != 0 && _materialsRevision == _serverRevision &&
-        EstimateWriteStateCurrent() && MaterialsMoveViewReady &&
+        EstimateWriteStateCurrent() && MaterialsMoveViewReady;
+
+    private bool ScopedMaterialsMoveContext => ScopedMaterialsDragViewCurrent && !_materialsBusy &&
         _scopedFeedKinds?.Contains(SqlPositionTransferCommand.FixtureKind) == true &&
         _materialsFeedKinds?.Contains(SqlPositionTransferCommand.FixtureKind) == true;
 
-    private bool ScopedMaterialsMoveReady => _scopedReadNonce is not null &&
+    private bool ScopedMaterialsDragReady => _scopedReadNonce is not null &&
         _estimate is { MoneyFromStages: false } snapshot && ScopedEstimateReady(snapshot) &&
-        _scopedStructureIdentity is { } identity && SqlPositionTransferOriginal.SupportsOwner(identity) &&
+        _scopedStructureIdentity is { } identity &&
         identity.ContractId == _contractId && identity.ProtocolEpoch == _scopedCursor?.ProtocolEpoch &&
         _scopedCursor is { IsPartial: false } owner &&
         _scopedMaterialsCursor is { IsPartial: false } displayed && displayed.IsCompletedContinuationOf(owner) &&
@@ -69,10 +72,13 @@ public partial class EstimateView
         _materialsFeedObserved?.IsCompletedContinuationOf(displayed) == true &&
         (_scopedFeedCursor is null || _scopedFeedCursor.IsCompletedContinuationOf(owner)) &&
         _materialsKpContract == _contractId && ReferenceEquals(_materialsKpPublished, _materialsData) &&
-        ScopedMaterialsMoveContext;
+        ScopedMaterialsDragViewCurrent;
+
+    private bool ScopedMaterialsMoveReady => ScopedMaterialsDragReady && ScopedMaterialsMoveContext &&
+        _scopedStructureIdentity is { } identity && SqlPositionTransferOriginal.SupportsOwner(identity);
 
     private bool MaterialsCanMove => _scopedReadNonce is not null
-        ? ScopedMaterialsMoveReady : MaterialsSnapshotReady && MaterialsMoveViewReady && IsDragPilot();
+        ? ScopedMaterialsOrderReady || ScopedMaterialsMoveReady : MaterialsSnapshotReady && MaterialsMoveViewReady && IsDragPilot();
 
     private ScopedMaterialsTransfer? CaptureScopedMaterialsTransfer(MaterialsRow[] selection)
     {
@@ -122,8 +128,9 @@ public partial class EstimateView
         if (!MaterialsCanMove)
         {
             if (cell.Column.Header?.ToString() == "№")
-                SetStatus(!IsDragPilot() ? "Перетаскивание пока доступно только на тестовом стенде." :
-                    "Для переноса: вид «Как в КП», без поиска и фильтров, дождитесь сохранения. Тяните за точки рядом с №.", false);
+                SetStatus(_scopedReadNonce is null && !IsDragPilot()
+                    ? "Перетаскивание пока доступно только на тестовом стенде."
+                    : "Для переноса: вид «Как в КП», без поиска и фильтров, дождитесь сохранения. Тяните за точки рядом с №.", false);
             return;
         }
         _materialsDragStart = e.GetPosition(MaterialsGrid);
@@ -173,8 +180,16 @@ public partial class EstimateView
         {
             try
             {
-                if (CaptureScopedMaterialsTransfer(selection) is not { } scoped) return;
-                drag = drag with { Scoped = scoped };
+                var order = CaptureMaterialsOrder(selection);
+                ScopedMaterialsTransfer? scoped;
+                try { scoped = CaptureScopedMaterialsTransfer(selection); }
+                catch (SqlWriteDependencyException) when (order is not null) { scoped = null; }
+                if (scoped is null && order is null)
+                {
+                    SetStatus("Проверьте раздел и выделение. Для перестановки выберите одну обычную строку в открытом разделе без комплектующих.", false);
+                    return;
+                }
+                drag = drag with { Scoped = scoped, Order = order };
             }
             catch (Exception ex) { SetStatus(ex.Message, true); return; }
         }
@@ -195,7 +210,9 @@ public partial class EstimateView
     private bool MaterialsDragCurrent(MaterialsDrag source) => ReferenceEquals(source, _materialsDrag) &&
         MaterialsCanMove && ReferenceEquals(source.Snapshot, _materialsData) && source.Contract == _contractId &&
         source.Revision == _materialsRevision &&
-        (_scopedReadNonce is not null ? source.Scoped?.Current() == true : source.Scoped is null) &&
+        (_scopedReadNonce is not null
+            ? source.Scoped?.Current() == true || source.Order?.DragCurrent() == true
+            : source.Scoped is null && source.Order is null) &&
         GridSelectionScope.Rows(MaterialsGrid!).OfType<MaterialsRow>()
             .Select(r => r.PositionId).ToHashSet().SetEquals(source.Roots);
 
@@ -209,9 +226,11 @@ public partial class EstimateView
         if (visual?.Item is not MaterialsRow on || on.IsSub || (on.IsGroup && !on.IsSystemHeader) || on.SystemId <= 0)
             return false;
         system = on.SystemId;
-        // The scoped transfer adapter changes section ownership. Same-system
-        // cost-tab ordering is a different adapter/route; never fall back to legacy.
-        if (source.Scoped is not null && (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))) return false;
+        // Same-section order and cross-section transfer use different verified
+        // commands. The Materials drag never falls back to a legacy writer.
+        var sameSystem = source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system);
+        if (_scopedReadNonce is not null &&
+            (sameSystem ? source.Order?.DragCurrent() != true : source.Scoped?.Current() != true)) return false;
         if (_doc.IsStage && (source.SourceSystems.Count != 1 || !source.SourceSystems.Contains(system))) return false;
         before = on.IsSystemHeader || point.Y < visual.TranslatePoint(new Point(0, visual.ActualHeight / 2), MaterialsGrid).Y;
         if (on.IsSystemHeader) { before = false; return true; }
@@ -272,6 +291,8 @@ public partial class EstimateView
         if (!MaterialsDragCurrent(source)) return Task.CompletedTask;
         if (_scopedReadNonce is not null)
         {
+            if (source.Order is { } order && source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))
+                return ReorderMaterialsSectionAsync(source, order, after);
             if (source.Scoped is not { } scoped || !scoped.Current() ||
                 (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))) return Task.CompletedTask;
             var command = SqlPositionTransferCommand.CreateOwnedSchema32(_scopedReadNonce, scoped.Original,

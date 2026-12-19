@@ -28,7 +28,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ model
     /// <summary>Строка «Сводной»: позиция, свёрнутая группа (система/поставщик),
     /// «одинаковые вместе», extra-строка или ИТОГО (cost_summary_view._row_item / _money_item).</summary>
-    public sealed record SummaryRow : ObservablePresentationRow
+    public sealed partial record SummaryRow : ObservablePresentationRow
     {
         public string Kind { get; set; } = "pos";   // system | pos | extra | total
         public long SystemId { get; set; }
@@ -224,6 +224,7 @@ public partial class EstimateView
         // Capture their latest view at replacement, not at invalidation.
         if ((_detached || _estimate is null) && SummaryGrid is { } grid)
         {
+            ClearSummarySalePreview(_summarySalePreviewOwner);
             if (grid.ItemsSource is not null) _summaryPendingView ??= CaptureSummaryView(grid);
             grid.ItemsSource = null;
         }
@@ -1306,6 +1307,7 @@ public partial class EstimateView
         var field = edit.SinglePlanOriginal is null ? "price" : "purchase_price";
         var recovery = _cellRecovery.Begin(ids, field, input, edit.Row.Name);
         var preparing = false;
+        Action<PendingCellOutcome>? pricePreview = null;
         bool Current() => session == _scopedSession && ScopedSummaryInlineAdmissionCurrent(edit);
         try
         {
@@ -1314,6 +1316,7 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             SetStatus("Подготовка цены Сводной…", false);
+            pricePreview = BeginScopedSummarySalePreview(edit, input);
             var position = ids.Single();
             var prepared = await Task.Run(() =>
             {
@@ -1327,10 +1330,12 @@ public partial class EstimateView
             _scopedWritePending = false;
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Сводная изменилась во время подготовки цены.");
-            await SubmitScopedCellAsync(prepared, ids, edit.Row.Name, field, input, ownerBeforeAdmission: Current);
+            await SubmitScopedCellAsync(prepared, ids, edit.Row.Name, field, input, ownerBeforeAdmission: Current,
+                cellOutcome: pricePreview);
         }
         catch (Exception ex)
         {
+            NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
@@ -1570,8 +1575,9 @@ public partial class EstimateView
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
                     originalEdit?.IdentityTextField ?? (column == "markup" ? column : ScopedSummaryNumericField(column)!);
                 _scopedSummaryInlineEdit = null;
+                var pricePreview = BeginScopedSummarySalePreview(edit, text);
                 _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,
-                    ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit));
+                    ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit), cellOutcome: pricePreview);
             }
             catch (Exception ex)
             {

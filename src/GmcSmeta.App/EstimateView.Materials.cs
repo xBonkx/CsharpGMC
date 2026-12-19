@@ -94,7 +94,6 @@ public partial class EstimateView
         public string NameTooltip => IsGroup
             ? $"{Name}\n{MemberIds.Length} одинаковых строк — изменения группы относятся ко всем её позициям, включая скрытые фильтром. Для изменения отдельных позиций раскройте группу."
             : $"{Name}\n{SystemLabel}\nДвойной щелчок — поправить наименование (меняется и в смете)";
-        public string PriceTooltip => "";
         public string CostTooltip => HasFact
             ? $"Фактическая цена по счёту. План был: {(Plan is decimal plan ? Money.Format(plan) : "—")}"
             : CostWork ? "Строка работ («Монтаж …») — закупать нечего"
@@ -237,12 +236,14 @@ public partial class EstimateView
             !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
         var recovery = _cellRecovery.Begin(editor.Ids, editor.Field, input, row.Name);
+        Action<PendingCellOutcome>? pricePreview = null;
         var preparing = false;
         try
         {
             if (!Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены материалов.");
             _scopedWritePending = true;
             preparing = true;
+            pricePreview = BeginMaterialsSalePreview(editor, input);
             SetStatus("Подготовка цены материала…", false);
             var position = editor.Ids[0];
             var prepared = await Task.Run(() =>
@@ -258,10 +259,11 @@ public partial class EstimateView
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Материалы изменились во время подготовки. Запись не отправлена.");
             await SubmitScopedCellAsync(prepared, editor.Ids, "Материалы: " + row.Name, editor.Field, input,
-                ownerBeforeAdmission: Current);
+                ownerBeforeAdmission: Current, cellOutcome: pricePreview);
         }
         catch (Exception ex)
         {
+            NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
@@ -511,8 +513,9 @@ public partial class EstimateView
                     (field is not ("cost_note" or "price") || GridSelectionScope.IsCurrentRow(grid, row) &&
                         (row.IsGroup ? row.MemberIds.Order().SequenceEqual(ids) : row.PositionId == ids[0])) &&
                     ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);
+                var pricePreview = BeginMaterialsSalePreview(editor, input);
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
-                    ownerBeforeAdmission: InlineOwnerCurrent);
+                    ownerBeforeAdmission: InlineOwnerCurrent, cellOutcome: pricePreview);
                 return admitted;
             }
             if (field == "supplier" && row.IsSub && prepared.Adapter is SqlMaterialSupplierCreateCommand)
@@ -791,6 +794,7 @@ public partial class EstimateView
                 var visit = _materialsFeedVisit;
                 if (_scopedReadNonce != nonce || owner is not { IsPartial: false } || displayed is null) return;
                 var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);
+                var pricePreviewReadback = CaptureMaterialsSalePreviewReadback();
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
@@ -811,7 +815,8 @@ public partial class EstimateView
                     !ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||
                     (supplierPublication is not null && _scopedConfirmedReadback?.Receipt.OperationId == supplierPublication.Receipt.OperationId) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
-                PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches);
+                PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,
+                    pricePreviewReadback);
                 return;
             }
             if (_scopedReadNonce is not null) return;

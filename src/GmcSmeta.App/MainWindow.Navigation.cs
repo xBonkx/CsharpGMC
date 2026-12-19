@@ -74,11 +74,22 @@ public partial class MainWindow
             bool LegacyReferenceCurrent(string connection) =>
                 !_startupClosed && ScopedShellNonce is null && SqlWritesEnabled &&
                 connection == _sqlConnectionString;
-            top.Items.Add(Item("Наши организации…", () =>
+            var companies = Item("Наши организации…", () =>
             {
-                if (_sqlConnectionString is not { } connection || !LegacyReferenceCurrent(connection)) return;
-                new CompanyWindow(connection, () => LegacyReferenceCurrent(connection)) { Owner = this }.ShowDialog();
-            }, "File", writes: true));
+                var nonce = ScopedShellNonce;
+                if (_sqlConnectionString is not { } connection ||
+                    (nonce is null && !LegacyReferenceCurrent(connection))) return;
+                bool Current() => !_startupClosed && connection == _sqlConnectionString && nonce == ScopedShellNonce;
+                var dialog = nonce is null
+                    ? new CompanyWindow(connection, () => LegacyReferenceCurrent(connection))
+                    : new CompanyWindow(connection, null, new CompanyWindow.OwnedCompanyRead(
+                        nonce, RequireScopedShellCursor(), () => Current() ? ScopedShellCursor : null));
+                dialog.Owner = this;
+                dialog.ShowDialog();
+            }, "File", local: true);
+            companies.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
+            top.Items.Add(companies);
+            top.SubmenuOpened += (_, _) => companies.IsEnabled = SqlWritesEnabled || ScopedShellNonce is not null;
             // The tag window already has its own nonce-bound snapshot, writer,
             // receipt and recovery route. Do not hide it behind legacy admission.
             var tags = Item("Теги заказчиков (правила)…", () =>
@@ -113,9 +124,17 @@ public partial class MainWindow
                 else ContextMenuIcons.Set(tool, "File");
                 top.Items.Add(tool);
             }
+            void UpdateLettersMenu()
+            {
+                LettersMenuItem.IsEnabled = SqlWritesEnabled || ScopedShellCursor is not null;
+                LettersMenuItem.ToolTip = ScopedShellNonce is not null
+                    ? "Письма выбранного объекта. Только просмотр списка." : null;
+            }
+            UpdateLettersMenu();
             top.SubmenuOpened += (_, _) =>
             {
-                foreach (var tool in new[] { PtoMenuItem, LettersMenuItem, MetalWarehouseMenuItem, MetalRegisterMenuItem })
+                UpdateLettersMenu();
+                foreach (var tool in new[] { PtoMenuItem, MetalWarehouseMenuItem, MetalRegisterMenuItem })
                     tool.IsEnabled = SqlWritesEnabled;
             };
             // SQL Server-specific backup information, not Python's SQLite file actions.

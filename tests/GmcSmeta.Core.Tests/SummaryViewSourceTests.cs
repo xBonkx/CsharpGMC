@@ -544,6 +544,7 @@ public sealed class SummaryViewSourceTests
             Assert.Contains(attributes, a => a.Value == "{Binding " + property + "}");
         }
         HasBinding("m_uprice", "PriceUnitText");
+        HasBinding("m_uprice", "PreviewSalePriceText");
         HasBinding("m_msell", "MSellText");
         HasBinding("w_usell", "WorkSellText");
         HasBinding("w_wsell", "WSellText");

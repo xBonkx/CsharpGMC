@@ -34,6 +34,14 @@ public partial class EstimateView
         if (host.Child is EstimateSummaryPanel existing) return existing;
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_lazy_summary");
         var view = new EstimateSummaryPanel { Owner = owner };
+        if (owner is not null)
+        {
+            view.IsVisibleChanged += (_, _) =>
+            {
+                if (!view.IsVisible) owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);
+            };
+            view.Unloaded += (_, _) => owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);
+        }
         host.Child = view;
         return view;
     }

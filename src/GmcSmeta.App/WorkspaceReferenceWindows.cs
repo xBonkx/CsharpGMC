@@ -14,6 +14,9 @@ public sealed class CompanyWindow : Window
 {
     private readonly string _connectionString;
     private readonly Func<bool>? _legacyAdmission;
+    internal sealed record OwnedCompanyRead(string Nonce, SqlWriteFeedCursor Displayed, Func<SqlWriteFeedCursor?> Current);
+    private readonly OwnedCompanyRead? _ownedCompanies;
+    private SqlWriteFeedCursor? _companiesCursor;
     private readonly ListBox _list = new() { Width = 220, DisplayMemberPath = "Name" };
     private readonly Dictionary<string, TextBox> _fields = [];
     private readonly Image _logoView = new() { Height = 86, Width = 250, Stretch = System.Windows.Media.Stretch.Uniform };
@@ -37,9 +40,15 @@ public sealed class CompanyWindow : Window
     ];
 
     public CompanyWindow(string connectionString, Func<bool>? legacyAdmission = null)
+        : this(connectionString, legacyAdmission, null) { }
+
+    internal CompanyWindow(string connectionString, Func<bool>? legacyAdmission, OwnedCompanyRead? ownedCompanies)
     {
         _connectionString = connectionString;
         _legacyAdmission = legacyAdmission;
+        _ownedCompanies = ownedCompanies;
+        _companiesCursor = ownedCompanies?.Displayed;
+        var readOnly = ownedCompanies is not null;
         Title = "Наши организации"; Width = 860; Height = 620;
         MinWidth = 750; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WorkspaceWindowUi.ApplyChrome(this);
@@ -48,13 +57,15 @@ public sealed class CompanyWindow : Window
         var heading = WorkspaceWindowUi.Heading(Title);
         DockPanel.SetDock(heading, Dock.Top);
         root.Children.Add(heading);
-        var hint = WorkspaceWindowUi.Hint("Реквизиты выводятся в КП и КС. Существующие документы не переназначаются.");
+        var hint = WorkspaceWindowUi.Hint(readOnly
+            ? "Только просмотр. Редактирование организаций в режиме S-01 пока недоступно."
+            : "Реквизиты выводятся в КП и КС. Существующие документы не переназначаются.");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
 
-        var footer = WorkspaceWindowUi.Buttons(
-            WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync()),
-            WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync()),
-            WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
+        var refresh = WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync());
+        var close = WorkspaceWindowUi.Button("Закрыть", (_, _) => Close());
+        var footer = readOnly ? WorkspaceWindowUi.Buttons(refresh, close) : WorkspaceWindowUi.Buttons(
+            WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync()), refresh, close);
         footer.Margin = LayoutSpacing.Get("LayoutFormFooterGap");
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
@@ -64,10 +75,13 @@ public sealed class CompanyWindow : Window
 
         var left = new DockPanel { Margin = LayoutSpacing.Get("LayoutFormPairGap") };
         Grid.SetColumn(left, 0); layout.Children.Add(left);
-        var leftButtons = WorkspaceWindowUi.Buttons(
-            WorkspaceWindowUi.Button("Добавить", (_, _) => New()),
-            WorkspaceWindowUi.Button("Удалить", async (_, _) => await DeleteAsync()));
-        DockPanel.SetDock(leftButtons, Dock.Bottom); left.Children.Add(leftButtons);
+        if (!readOnly)
+        {
+            var leftButtons = WorkspaceWindowUi.Buttons(
+                WorkspaceWindowUi.Button("Добавить", (_, _) => New()),
+                WorkspaceWindowUi.Button("Удалить", async (_, _) => await DeleteAsync()));
+            DockPanel.SetDock(leftButtons, Dock.Bottom); left.Children.Add(leftButtons);
+        }
         left.Children.Add(_list);
 
         // The left pane already owns the 12-DIP inter-pane gap.
@@ -82,7 +96,7 @@ public sealed class CompanyWindow : Window
                 VerticalAlignment = VerticalAlignment.Top, TextWrapping = TextWrapping.Wrap };
             Grid.SetRow(label, i); Grid.SetColumn(label, 0); form.Children.Add(label);
             var entry = new TextBox { Margin = LayoutSpacing.Get("LayoutReferenceFormFieldGap"),
-                AcceptsReturn = col.Multiline, TextWrapping = col.Multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                IsReadOnly = readOnly, AcceptsReturn = col.Multiline, TextWrapping = col.Multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
                 MinHeight = col.Multiline ? 60 : 32, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             _fields[col.Id] = entry;
             entry.TextChanged += (_, _) => { if (!_loading) _dirty = true; };
@@ -94,16 +108,19 @@ public sealed class CompanyWindow : Window
         form.Children.Add(logoCaption);
         var logoControls = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewNoticeInset") };
         logoControls.Children.Add(ReferenceWindowUi.LogoPreview(_logoView));
-        var chooseLogo=WorkspaceWindowUi.Button("Выбрать…", async (_,_)=>await PickLogoAsync());
-        WorkspaceWindowUi.StyleButton(chooseLogo,icon:"IconLabelUpload");
-        var clearLogo=WorkspaceWindowUi.Button("Убрать", (_,_)=>
+        if (!readOnly)
         {
-            _logo = null; _logoView.Source = null; _dirty = true;
-        });
-        WorkspaceWindowUi.StyleButton(clearLogo,icon:"IconLabelX");
-        var logoButtons=WorkspaceWindowUi.Buttons(chooseLogo,clearLogo);
-        logoButtons.HorizontalAlignment=HorizontalAlignment.Left;logoButtons.Margin=LayoutSpacing.Get("LayoutCompactTopGap");
-        logoControls.Children.Add(logoButtons);
+            var chooseLogo=WorkspaceWindowUi.Button("Выбрать…", async (_,_)=>await PickLogoAsync());
+            WorkspaceWindowUi.StyleButton(chooseLogo,icon:"IconLabelUpload");
+            var clearLogo=WorkspaceWindowUi.Button("Убрать", (_,_)=>
+            {
+                _logo = null; _logoView.Source = null; _dirty = true;
+            });
+            WorkspaceWindowUi.StyleButton(clearLogo,icon:"IconLabelX");
+            var logoButtons=WorkspaceWindowUi.Buttons(chooseLogo,clearLogo);
+            logoButtons.HorizontalAlignment=HorizontalAlignment.Left;logoButtons.Margin=LayoutSpacing.Get("LayoutCompactTopGap");
+            logoControls.Children.Add(logoButtons);
+        }
         Grid.SetColumn(logoControls, 1); Grid.SetRow(logoControls, Columns.Length);
         form.Children.Add(logoControls);
         var scroll = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -113,6 +130,11 @@ public sealed class CompanyWindow : Window
         _list.SelectionChanged += (_, _) =>
         {
             if (_loading || _operation.IsBusy || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry company) return;
+            if (_ownedCompanies is { } owned && !OwnedCompanyOwnerCurrent(owned))
+            {
+                ClearOwnedCompanyDisplay();
+                return;
+            }
             if (_dirty)
             {
                 MessageBox.Show(this, "Сначала сохраните изменения организации или отмените их кнопкой «Обновить».",
@@ -146,11 +168,69 @@ public sealed class CompanyWindow : Window
         if (operation is null) return;
         using var cancellation = new CancellationTokenSource();
         _readCancellation = cancellation;
-        try { await LoadCoreAsync(selectId, cancellation.Token); }
+        try
+        {
+            if (_ownedCompanies is { } owned) await LoadOwnedCompaniesAsync(owned, cancellation.Token);
+            else await LoadCoreAsync(selectId, cancellation.Token);
+        }
         finally { _readCancellation = null; }
     }
 
-    private bool LegacyAdmissionCurrent => !_closed &&
+    private bool OwnedCompanyOwnerCurrent(OwnedCompanyRead owned) =>
+        !_closed && ReferenceEquals(_ownedCompanies, owned) && _companiesCursor is { } displayed &&
+        owned.Current() is { } live &&
+        (live.IsCompletedContinuationOf(displayed) || displayed.IsCompletedContinuationOf(live));
+
+    private SqlWriteFeedCursor RequireOwnedCompaniesFloor(OwnedCompanyRead owned, SqlWriteFeedCursor? retained)
+    {
+        if (_closed || retained is null || owned.Current() is not { } live)
+            throw new System.Data.DBConcurrencyException("Снимок организаций недоступен. Откройте справочник заново.");
+        return SqlFeedSnapshot.RequireRecoveryBasis(retained, live)!;
+    }
+
+    private async Task LoadOwnedCompaniesAsync(OwnedCompanyRead owned, CancellationToken token)
+    {
+        try
+        {
+            var floor = RequireOwnedCompaniesFloor(owned, _companiesCursor);
+            var result = await SqlServerWorkspaceNavigation.ReadOwnedCompaniesAsync(
+                _connectionString, owned.Nonce, floor, token);
+            if (_closed || token.IsCancellationRequested) return;
+            if (!result.Cursor.IsCompletedContinuationOf(RequireOwnedCompaniesFloor(owned, floor)))
+                throw new System.Data.DBConcurrencyException("Список обновился. Нажмите «Обновить».");
+            var selection = _editingId;
+            _companiesCursor = result.Cursor;
+            _loading = true;
+            _companies = result.Rows;
+            _list.ItemsSource = _companies;
+            if (!OwnedCompanyOwnerCurrent(owned)) { ClearOwnedCompanyDisplay(); return; }
+            _list.SelectedItem = _companies.FirstOrDefault(c => c.Id == selection) ?? _companies.FirstOrDefault();
+            _loading = false;
+            if (!OwnedCompanyOwnerCurrent(owned) || _list.SelectedItem is not SqlServerWorkspaceNavigation.CompanyEntry item)
+                ClearOwnedCompanyDisplay();
+            else Show(item);
+        }
+        catch (Exception ex)
+        {
+            if (_closed || token.IsCancellationRequested) return;
+            ClearOwnedCompanyDisplay();
+            if (!_closed) WorkspaceWindowUi.Error(this, ex, "Организации");
+        }
+    }
+
+    private void ClearOwnedCompanyDisplay()
+    {
+        _loading = true;
+        _companies = [];
+        _editingId = 0;
+        _list.ItemsSource = null;
+        foreach (var field in _fields.Values) field.Clear();
+        _logo = null;
+        _logoView.Source = null;
+        _loading = false;
+    }
+
+    private bool LegacyAdmissionCurrent => _ownedCompanies is null && !_closed &&
         (_legacyAdmission?.Invoke() ?? MainWindow.LegacyServiceAdmissionCurrent(this, _connectionString));
 
     private async Task LoadCoreAsync(long? selectId = null, CancellationToken token = default)
@@ -255,7 +335,8 @@ public sealed class CompanyWindow : Window
                 return bitmap;
             });
             // A new selection, import, clear or close supersedes this preview.
-            if (!_closed && ReferenceEquals(_logo, bytes))
+            if (!_closed && ReferenceEquals(_logo, bytes) &&
+                (_ownedCompanies is null || OwnedCompanyOwnerCurrent(_ownedCompanies)))
                 _logoView.Source = preview;
         }
         catch (Exception)
@@ -268,6 +349,7 @@ public sealed class CompanyWindow : Window
 
     private async Task PickLogoAsync()
     {
+        if (_ownedCompanies is not null) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null) return;
         var dialog = new OpenFileDialog
@@ -302,6 +384,7 @@ public sealed class CompanyWindow : Window
 
     private async Task SaveAsync()
     {
+        if (_ownedCompanies is not null) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null || !RequireRevision()) return;
         var revision = _revision;
@@ -348,6 +431,7 @@ public sealed class CompanyWindow : Window
 
     private async Task DeleteAsync()
     {
+        if (_ownedCompanies is not null) return;
         using var operation = _operation.TryEnter(this);
         if (operation is null || !RequireRevision()) return;
         var revision = _revision;

@@ -29,7 +29,7 @@ public sealed class MainMenuPopupIconParitySourceTests
             "var catalog=Item(\"Справочник номенклатуры…\", () =>",
             "},\"Book\",local: true);",
             "new CompanyWindow(connection, () => LegacyReferenceCurrent(connection))",
-            "}, \"File\", writes: true));",
+            "var companies = Item(\"Наши организации…\", () =>",
             "new TagsWindow(connection, nonce, () => LegacyReferenceCurrent(connection),",
             "}, \"Layers\");",
             "var people = Item(\"Люди и автомобили (для допуска)…\", OpenPeopleWorkspace, \"Users\");",

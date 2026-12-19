@@ -502,18 +502,31 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding PriceUnitText}">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding PriceMark}" Value="True">
-                                            <Setter Property="Foreground" Value="#DC2626"/>
-                                        </DataTrigger>
-
-</Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
+                        <StackPanel VerticalAlignment="Center" ToolTip="{Binding PreviewSalePriceStatus}">
+                            <TextBlock Text="{Binding PreviewSalePriceText}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding PriceMark}" Value="True">
+                                                <Setter Property="Foreground" Value="#DC2626"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Text="{Binding PreviewSalePriceStatus}" FontSize="10" TextAlignment="Right"
+                                       Foreground="{StaticResource AccentText}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding PreviewSalePriceStatus}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>

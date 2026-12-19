@@ -49,10 +49,12 @@ public static partial class SqlServerWorkspace
             SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
             {
                 var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, displayed);
-                if (!cursor.IsCompletedContinuationOf(displayed) ||
-                    !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token).Contains(FixtureKind) ||
-                    !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
-                    throw new SqlWriteDependencyException("Создание карточки объекта ещё не допущено на этой базе S-01.");
+                if (!cursor.IsCompletedContinuationOf(displayed))
+                    throw new SqlWriteDependencyException("Изменились данные окна S-01. Обновите список и повторите.");
+                if (!SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token).Contains(FixtureKind))
+                    throw new SqlWriteDependencyException("«Новый договор» создаёт карточку объекта. На этой базе команда не включена. Обратитесь к администратору.");
+                if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
+                    throw new SqlWriteDependencyException("База S-01 не подтверждает ID новой карточки: нет поля в журнале. Обратитесь к администратору.");
                 using var cmd = new SqlCommand("SELECT TOP(513) [key],name FROM dbo.tags ORDER BY name,[key];", conn, tx);
                 using var cancel = SqlReadCancellation.Register(cmd, token);
                 using var reader = SqlReadCancellation.ExecuteReader(cmd, token);

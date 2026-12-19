@@ -175,6 +175,7 @@ public partial class EstimateView
         OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null)
     {
         using var bind = StartupTrace.Measure("embedded_summary_bind");
+        var salePreview = _summarySalePreviewOwner;
         var visit = _summaryFeedVisit;
         var load = _summaryLoadVersion;
         var view = SummaryView;
@@ -226,6 +227,7 @@ public partial class EstimateView
             PublishSummaryEvidence(revision, baseline, cursor, owner, owned, kinds);
             basis = observed = cursor;
             _summaryRevision = revision;
+            if (ContinuePublication()) ClearSummarySalePreview(salePreview);
             if (owner is not null) UpdateUndoButtons();
             SummaryUpdateTransferButton();
         }

@@ -1,0 +1,32 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedSummarySalePreviewSourceTests
+{
+    [Fact]
+    public void OnlyTheCellDisplayUsesPreviewAndBothExistingPricePathsReportOutcome()
+    {
+        var grid = AppResourceSource.ReadSource("EstimateSummaryPanel.xaml");
+        Assert.Contains("Text=\"{Binding PreviewSalePriceText}\"", grid);
+        Assert.Contains("Text=\"{Binding PreviewSalePriceStatus}\"", grid);
+        Assert.Contains("ClipboardContentBinding=\"{Binding PriceUnitText}\"", grid);
+        Assert.Contains("{Binding PriceUnitRaw, Mode=OneWay}", grid);
+        var owner = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("cellOutcome: pricePreview", owner);
+        Assert.Contains("NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected)", owner);
+        Assert.Contains("var pricePreview = BeginScopedSummarySalePreview(edit, text);", owner);
+        var preview = AppResourceSource.ReadSource("EstimateView.CostSummary.SalePreview.cs");
+        Assert.Contains("edit.Field != \"m_uprice\"", preview);
+        Assert.Contains("edit.MemberIds is not [var id]", preview);
+        Assert.Contains("id != row.PositionId", preview);
+        Assert.Contains("ReferenceEquals(_summarySalePreviewOwner, token)", preview);
+        Assert.Contains("visit == _summaryFeedVisit", preview);
+        Assert.Contains("ReferenceEquals(pending, _summarySalePreviewOwner)", preview);
+        Assert.Contains("ConditionalWeakTable<SummaryRow, PendingCellDisplay>", preview);
+        var load = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("var salePreview = _summarySalePreviewOwner;", load);
+        Assert.Contains("if (ContinuePublication()) ClearSummarySalePreview(salePreview);", load);
+        var host = AppResourceSource.ReadSource("EstimateView.SummaryPanel.cs");
+        Assert.Contains("if (!view.IsVisible) owner.ClearSummarySalePreview(owner._summarySalePreviewOwner);", host);
+        Assert.Contains("view.Unloaded +=", host);
+    }
+}

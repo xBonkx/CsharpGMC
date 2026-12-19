@@ -33,6 +33,7 @@ public partial class EstimateView
         {
             ++_scopedEstimateVisit;
             ClearScopedEstimatePricePreviews();
+            ClearMaterialsSalePreviews();
             StopScopedEstimatePolling();
         };
         EstimateTablePanel.IsVisibleChanged += (_, _) =>
@@ -49,6 +50,7 @@ public partial class EstimateView
         MaterialsPanel.IsVisibleChanged += (_, _) =>
         {
             ++_materialsFeedVisit;
+            ClearMaterialsSalePreviews();
             UpdateScopedEstimatePolling();
         };
         TotalsPanel.IsVisibleChanged += (_, _) =>

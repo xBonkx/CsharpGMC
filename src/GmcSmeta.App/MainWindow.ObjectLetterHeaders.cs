@@ -17,7 +17,13 @@ public partial class MainWindow
             CurrentMode == NavigationMode.Contracts && Equals(_selectedObject, obj) && _objects.Contains(obj) &&
             generation == _navigationDataGeneration && connection == _sqlConnectionString && nonce == ScopedShellNonce;
         if (!Current()) return;
+        ShowScopedObjectLetterHeaders(obj, connection, nonce, displayed, Current);
+    }
 
+    private void ShowScopedObjectLetterHeaders(ObjectRow obj, string connection, string nonce,
+        SqlWriteFeedCursor displayed, Func<bool> current)
+    {
+        if (!current()) return;
         var window = new Window { Owner = this, Title = "Письма объекта · " + obj.Name, Width = 850, Height = 470,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         WorkspaceWindowUi.ApplyChrome(window);
@@ -46,20 +52,20 @@ public partial class MainWindow
             loading = true;
             try
             {
-                if (!Current())
+                if (!current())
                 {
                     status.Text = "Карточка изменилась. Откройте письма заново.";
                     return;
                 }
                 var snapshot = await SqlServerLetters.ObjectHeadersAsync(connection, nonce, displayed, obj.Id, cancellation.Token);
                 if (ended) return;
-                if (!Current() || !snapshot.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                if (!current() || !snapshot.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 {
                     status.Text = "Карточка изменилась. Откройте письма заново.";
                     return;
                 }
                 grid.ItemsSource = snapshot.Headers;
-                status.Text = snapshot.More ? "Показаны 200 последних писем объекта. Только просмотр списка." :
+                status.Text = snapshot.More ? "Показаны 200 последних писем этого объекта. Только просмотр списка." :
                     snapshot.Headers.Count == 0 ? "У объекта нет писем." :
                     $"Писем: {snapshot.Headers.Count}. Только просмотр списка.";
             }
