@@ -7,13 +7,28 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
-    if (args is not ["--inspect" or "--install" or "--status", var configPath])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status <approved target json>");
+    var upgrade = args is ["--enable-object-create", _, _, _];
+    if (!upgrade && args is not ["--inspect" or "--install" or "--status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--status <approved target json> OR --enable-object-create <approved target json> <deployment> <epoch>");
+    var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
         ?? throw new InvalidOperationException("Missing configuration.");
     var target = new SqlRuntimeInstallTarget(config.ConnectionString, config.Server, config.Database, config.DatabaseGuid);
     using var conn = new SqlConnection(target.ConnectionString);
     conn.Open(); target.RequireIdentity(conn);
+    if (upgrade)
+    {
+        if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(args[2]) || !Guid.TryParseExact(args[3], "N", out var upgradeEpoch) ||
+            upgradeEpoch == Guid.Empty)
+            throw new InvalidOperationException("Use the existing exact deployment and epoch (N format).");
+        var backupPath = Backup(conn, target, Guid.NewGuid().ToString("N"));
+        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        var added = SqlRuntimeObjectCreateUpgrade.Enable(conn, tx, target, args[2], upgradeEpoch);
+        tx.Commit();
+        Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "OBJECT_CREATE_ENABLED" : "OBJECT_CREATE_ALREADY_ENABLED",
+            target.Database, Backup = backupPath }));
+        return 0;
+    }
     if(args[0]=="--status")
     {
         using var command=new SqlCommand("SELECT r.deployment_id,p.epoch FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id AND p.epoch=r.epoch WHERE r.id=1;",conn);

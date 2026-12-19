@@ -1,0 +1,87 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using CreateCommand = GmcSmeta.Core.Db.SqlServerWorkspace.SqlObjectCreateCommand;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedObjectCreateSourceTests
+{
+    [Fact]
+    public void CurrentObjectButtonUsesTheOwnedWriterWithoutFallingBack()
+    {
+        var shell = AppResourceSource.ReadSource("MainWindow.xaml.cs");
+        var branch = shell.Split("private void EditObjectProperties(int? id)")[1]
+            .Split("private void ObjectNewContract_Click")[0];
+        Assert.Contains("RunOwnedObjectCreateAsync(nonce)", branch);
+        Assert.Contains("SqlWritesEnabled || CanOfferOwnedObjectCreate", shell);
+    }
+
+    [Fact]
+    public void CreationSharesTheLegacyInsertButReadsBackAfterProvisionalJournal()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var db = Path.Combine(root!.FullName, "src/GmcSmeta.Core/Db");
+        var legacy = File.ReadAllText(Path.Combine(db, "SqlServerWorkspace.cs"));
+        Assert.Contains("InsertObject(conn, tx, v", legacy);
+        var scoped = File.ReadAllText(Path.Combine(db, "SqlServerWorkspace.ObjectCreate.cs"));
+        Assert.Contains("InsertObject(conn, tx, desired", scoped);
+        Assert.DoesNotContain("BumpRevision", scoped);
+        Assert.DoesNotContain("CheckRevision", scoped);
+        var record = scoped.IndexOf("SqlWriteReceiptStore.Record", StringComparison.Ordinal);
+        var check = scoped.IndexOf("RequireCreatedObject(", record, StringComparison.Ordinal);
+        Assert.True(record >= 0 && check > record);
+        Assert.Contains("SqlWriteGeneratedIds.Read", scoped[check..]);
+    }
+
+    [Fact]
+    public void IntentBindsFieldsToOneNewIdentityWithoutTouchingOtherObjects()
+    {
+        const string nonce = "1bf01234567890123456789012345678";
+        var basis = new CreateCommand.Basis(new(Guid.NewGuid(), 7, 2, 1), [new("form_a", "А")]);
+        var owner = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var request = new CreateCommand(nonce, basis, new("Объект", Form: "form_a"), operation, owner);
+        var changed = new CreateCommand(nonce, basis, new("Объект", Note: "Другая заметка", Form: "form_a"), operation, owner);
+        Assert.NotEqual(request.Intent.RequestFingerprint, changed.Intent.RequestFingerprint);
+        var scope = Assert.Single(request.PrepareScope(request.Intent).Requests);
+        Assert.EndsWith("/Structure/object_creation", scope.Key.Resource);
+        Assert.Throws<ArgumentException>(() => request.PrepareScope(changed.Intent));
+        Assert.Throws<SqlWriteDependencyException>(() => new CreateCommand(nonce, basis,
+            new("Объект", Form: "FORM_A"), operation, owner));
+        var stored = SqlWriteGeneratedIds.Encode(request.Intent, nonce, [42L]);
+        Assert.Equal(42, Assert.Single(SqlWriteGeneratedIds.Decode(stored, request.Intent, nonce, 1)));
+        Assert.Throws<InvalidDataException>(() => SqlWriteGeneratedIds.Decode(stored, changed.Intent, nonce, 1));
+    }
+
+    [Fact]
+    public void UnknownCommitReconcilesTheSameOperationWithoutSendingSqlAgain()
+    {
+        var shell = AppResourceSource.ReadSource("MainWindow.OwnedObjectCreate.cs");
+        Assert.Contains("return; // Recovery never opens the form", shell);
+        Assert.Contains("Closing += ObjectCreateClosing", shell);
+        var recovery = shell.Split("private async Task ResolveOwnedObjectCreateAsync")[1];
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32", recovery);
+        Assert.DoesNotContain("ExecutePrepared", recovery);
+        Assert.Contains("ReadConfirmedAsync", recovery);
+        Assert.Contains("pending.CanOpenCard()", recovery);
+    }
+
+    [Fact]
+    public void ExistingDatabaseOptInPinsExactInstalledIdentityAndUpdatesOnlyOneNewKind()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.Core/Db/SqlRuntimeObjectCreateUpgrade.cs"));
+        Assert.Contains("target.RequireIdentity(conn, tx)", source);
+        Assert.Contains("SqlRuntimeInstaller.RequireIdle(conn, tx)", source);
+        Assert.Contains("SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive", source);
+        Assert.Contains("p.epoch=@epoch", source);
+        Assert.Contains("CONVERT(varbinary(64),@deployment)", source);
+        Assert.Contains("CompleteGuardCoveragePredicate", source);
+        Assert.Equal(2, source.Split("RequireExactInstallation(conn, tx, deployment, epoch);").Length - 1);
+        Assert.Contains("INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1)", source);
+        Assert.DoesNotContain("UPDATE dbo.gmc_write_adapters", source);
+        Assert.DoesNotContain("ALTER DATABASE", source);
+    }
+}

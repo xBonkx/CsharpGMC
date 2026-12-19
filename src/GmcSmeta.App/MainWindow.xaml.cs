@@ -220,7 +220,7 @@ public partial class MainWindow : Window
                             + (GmcSmeta.Core.Demo.DemoMode.Active ? " · ТЕСТОВЫЙ РЕЖИМ" :
                                 schema31Preview ? " · ПРОСМОТР v31 (не для расчётов и экспорта)" : "");
                     }
-                    NewObjectButton.IsEnabled = SqlWritesEnabled;
+                    NewObjectButton.IsEnabled = SqlWritesEnabled || CanOfferOwnedObjectCreate;
                     ObjectNewKpButton.IsEnabled = SqlWritesEnabled;
                     ObjectPropertiesButton.IsEnabled = SqlWritesEnabled;
                     ObjectMoreButton.IsEnabled = SqlWritesEnabled;
@@ -569,6 +569,7 @@ public partial class MainWindow : Window
         if (ScopedShellNonce is { } nonce)
         {
             if (id is int objectId) _=OpenOwnedObjectHeaderAsync(objectId,nonce);
+            else _ = RunOwnedObjectCreateAsync(nonce);
             return; // owned shell never falls back to the legacy object writer
         }
         try
@@ -1189,7 +1190,7 @@ public partial class MainWindow : Window
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (!_ready) return;
-        if (SqlWritesEnabled && e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
+        if ((SqlWritesEnabled || CanOfferOwnedObjectCreate) && e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
         {
             EditObjectProperties(null); e.Handled = true; return;
         }
@@ -1279,8 +1280,9 @@ public partial class MainWindow : Window
         // unrelated object belongs to the blank area/year menu or main toolbar.
         if (target?.Tag is not (ObjectRow or DocRow))
         {
-            var create = ContextMenuIcons.Create("Новая папка объекта…", "FolderPlus", SqlWritesEnabled);
-            create.Click += (_, _) => { if (CanWriteMenu()) EditObjectProperties(null); };
+            bool CanCreate() => CanWriteMenu() || MenuCurrent() && CanOfferOwnedObjectCreate;
+            var create = ContextMenuIcons.Create("Новая папка объекта…", "FolderPlus", CanCreate());
+            create.Click += (_, _) => { if (CanCreate()) EditObjectProperties(null); };
             menu.Items.Add(create);
         }
         // Global history and trash already live in the main menu (Python).

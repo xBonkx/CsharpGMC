@@ -128,22 +128,34 @@ public static partial class SqlServerWorkspace
         using var tx = conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn, tx, expectedRevision);
 
-        // SQLAlchemy defaults are client-side: populate every NOT NULL column explicitly.
-        using var insert = new SqlCommand(
-            @"INSERT dbo.objects
-              (name,customer,address,folder,note,created_at,customer_full,site_full,
-               cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,
-               work_title,archived,form,archived_on,works_start)
-              OUTPUT INSERTED.id
-              VALUES (@name,@customer,@address,@folder,@note,SYSDATETIME(),N'',N'',
-                      N'',N'',N'',N'',N'',N'',N'',N'Монтаж системы вентиляции',0,@form,NULL,N'')",
-            conn, tx);
-        AddObjectFields(insert, v);
-        var id = SqlInteger.RequireInt64(insert.ExecuteScalar());
+        var (id, _) = InsertObject(conn, tx, v);
         Log(conn, tx, "object", id, "create", v.Name, null, id);
         BumpRevision(conn, tx);
         tx.Commit();
         return id;
+    }
+
+    private static (long Id, DateTime CreatedAt) InsertObject(SqlConnection conn, SqlTransaction tx, ObjectProperties v)
+    {
+        // SQLAlchemy defaults are client-side: populate every NOT NULL column explicitly.
+        using var insert = new SqlCommand(
+            @"DECLARE @made TABLE(id bigint NOT NULL, created_at datetime2 NOT NULL); INSERT dbo.objects
+              (name,customer,address,folder,note,created_at,customer_full,site_full,
+               cust_org,cust_post,cust_name,second_role,second_org,second_post,second_name,
+               work_title,archived,form,archived_on,works_start)
+              OUTPUT INSERTED.id,INSERTED.created_at INTO @made
+              VALUES (@name,@customer,@address,@folder,@note,SYSDATETIME(),N'',N'',
+                      N'',N'',N'',N'',N'',N'',N'',N'Монтаж системы вентиляции',0,@form,NULL,N''); SELECT id,created_at FROM @made;",
+            conn, tx);
+        AddObjectFields(insert, v);
+        using var reader = insert.ExecuteReader();
+        if (!reader.Read() || reader.FieldCount != 2 || reader.IsDBNull(1))
+            throw new DBConcurrencyException("Не получен ID созданного объекта.");
+        var id = SqlInteger.ReadInt64(reader, 0);
+        var created = reader.GetDateTime(1);
+        if (id <= 0 || reader.Read() || reader.NextResult())
+            throw new DBConcurrencyException("Не подтверждён единственный ID нового объекта.");
+        return (id, created);
     }
 
     public static bool UpdateObject(string connectionString, long objectId,

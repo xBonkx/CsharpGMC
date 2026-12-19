@@ -51,7 +51,7 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("b9a9f12a925b9e6b6aab9aa6627b89e6f3b9efd3d8c6d4734f5442c865889ec8",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(54, command.Parameters.Count); // 44 keys, one count, nine named extensions
+        Assert.Equal(56, command.Parameters.Count); // 44 keys, one count, eleven named extensions
         var extensionParameter = command.Parameters["@manifestLinkedNoteKind"];
         Assert.Equal(System.Data.SqlDbType.NVarChar, extensionParameter.SqlDbType);
         Assert.Equal(64, extensionParameter.Size);
@@ -75,6 +75,9 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Equal(SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind, command.Parameters["@manifestObjectArchiveKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestObjectArchiveKind)", sql);
         Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)", sql);
+        Assert.Equal(SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind, command.Parameters["@manifestObjectCreateKind"].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestObjectCreateKind)", sql);
+        Assert.DoesNotContain(SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind, prior);
         Assert.DoesNotContain("enabled=0", sql);
     }
 
