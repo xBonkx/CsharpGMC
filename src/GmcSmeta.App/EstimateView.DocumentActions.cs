@@ -91,7 +91,11 @@ public partial class EstimateView
             () => Settled() && (_scopedReadNonce is null || main.CanOfferOwnedKpComparison(document, this)),
             disabledReason: () => "Для сравнения нужны два открытых для просмотра обычных КП одного объекта.");
         Group("Цены");
-        Add("Скопировать расценки", TransferRates_Click, "Download", () => Write(false), kp);
+        Add(_scopedReadNonce is null ? "Скопировать расценки" : "Перенести цену клиента одной строки…",
+            TransferRates_Click, "Download",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanOpenScopedRateTransfer(), kp,
+            disabledReason: _scopedReadNonce is null ? null : () =>
+                "Для переноса нужны обычные КП одного объекта и разрешённая операция S-01.");
         var discountNonce = _scopedReadNonce;
         var discountVisit = _scopedEstimateVisit;
         var discountOriginal = _scopedDiscountOriginal;

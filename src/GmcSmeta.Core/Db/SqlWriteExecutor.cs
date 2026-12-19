@@ -62,6 +62,10 @@ public static class SqlWriteExecutor
         if (intent.ProtocolEpoch is null) throw new ArgumentException("An epoch-bound intent is required.", nameof(intent));
         if (adapter.Kind != intent.Kind) throw new ArgumentException("Domain adapter does not match the submitted command.", nameof(adapter));
         var fixtureNonce = SqlWriteProtocolAdmission.RequireFixtureNonce(intent.Kind, adapter);
+        if (intent.Kind == SqlServerRateTransfer.OwnedCommand.FixtureKind &&
+            (adapter is not SqlServerRateTransfer.OwnedCommand rateTransfer || fixtureNonce is null ||
+             !string.Equals(fixtureNonce, rateTransfer.FixtureNonce, StringComparison.Ordinal)))
+            throw new InvalidOperationException("Перенос цены требует отдельно установленного допуска S-01.");
         if ((intent.Kind is SqlMixedCellWriteCommand.CommandKind or SqlMixedCellWriteCommand.HistoryKind) &&
             adapter is not SqlMixedCellWriteCommand)
             throw new ArgumentException("Mixed-cell kinds require the exact composite adapter.", nameof(adapter));
@@ -94,6 +98,10 @@ public static class SqlWriteExecutor
         ArgumentNullException.ThrowIfNull(prepared);
         var intent = prepared.Intent;
         var adapter = prepared.Adapter;
+        if (adapter is SqlServerRateTransfer.OwnedCommand rateTransfer &&
+            (!SqlWriteProtocolAdmission.IsFixture32Kind(rateTransfer.Kind) || prepared.FixtureNonce is null ||
+             !string.Equals(prepared.FixtureNonce, rateTransfer.FixtureNonce, StringComparison.Ordinal)))
+            throw new InvalidOperationException("Перенос цены требует отдельно установленного допуска S-01.");
         return Run(connectionString, intent, prepared.ExecutionScope, (conn, tx, prior) =>
         {
             if (prior.State != SqlWriteJournalState.NotRecorded)
@@ -121,6 +129,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(emptyDop.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlEmptyKpCreateCommand emptyKp)
                 return (SqlWriteJournalResult.Recorded(emptyKp.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerRateTransfer.OwnedCommand customerRate)
+                return (SqlWriteJournalResult.Recorded(customerRate.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)
                 return (SqlWriteJournalResult.Recorded(append.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActLifecycleCommand { IsCreation: true } actCreation)

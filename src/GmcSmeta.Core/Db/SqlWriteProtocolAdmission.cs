@@ -137,7 +137,7 @@ internal static class SqlWriteProtocolAdmission
             }
         }
         if (intent.Kind == SqlMaterialComponentUnitCommand.FixtureKind) command.CommandText += SqlWriteGeneratedIds.RequireFixtureColumnSql;
-        var exactLinkedNoteKind = intent.Kind is SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind
+        var exactLinkedNoteKind = intent.Kind is StandardRateTransferKind or SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind
             ? " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)"
             : "";
         command.CommandText +=
@@ -227,7 +227,13 @@ internal static class SqlWriteProtocolAdmission
 
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys.Where(kind =>
         kind is not (SqlMaterialComponentUnitCommand.FixtureKind or SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind));
-    internal static bool IsFixture32Kind(string kind) => Fixture32.ContainsKey(kind);
+    // Reviewed application extension only. It is not in the default installer
+    // or synthetic fixture roster. The admitted server manifest must contain
+    // the exact enabled row; no machine, catalog name, or launch flag adds it.
+    private const string StandardRateTransferKind = SqlServerRateTransfer.OwnedCommand.FixtureKind;
+
+    internal static bool IsFixture32Kind(string kind) =>
+        Fixture32.ContainsKey(kind) || string.Equals(kind, StandardRateTransferKind, StringComparison.Ordinal);
     // Ordinary administrative deployment uses this same closed adapter registry.
     internal static string[] RuntimeInstallKinds => Fixture32.Keys.Order(StringComparer.Ordinal).ToArray();
 
@@ -300,9 +306,10 @@ internal static class SqlWriteProtocolAdmission
             var agreementSubject = BindExtension("@manifestAgreementSubjectKind", SqlOwnedAgreementSubjectCommand.FixtureKind);
             var objectArchive = BindExtension("@manifestObjectArchiveKind", SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind);
             var unit = BindExtension("@manifestMaterialUnitKind", SqlMaterialComponentUnitCommand.FixtureKind);
+            var standardRateTransfer = BindExtension("@manifestStandardRateTransferKind", StandardRateTransferKind);
             exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
-                " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END)";
+                " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END)";
         }
         return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=" + exactCount + " AND " +
             "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +
@@ -312,8 +319,14 @@ internal static class SqlWriteProtocolAdmission
 
     internal static string? RequireFixtureNonce(string kind, ISqlWriteAdapter adapter)
     {
-        if (!Fixture32.TryGetValue(kind, out var nonceFor)) return null;
-        var nonce = nonceFor(adapter);
+        string? nonce;
+        if (string.Equals(kind, StandardRateTransferKind, StringComparison.Ordinal))
+            nonce = (adapter as SqlServerRateTransfer.OwnedCommand)?.FixtureNonce;
+        else
+        {
+            if (!Fixture32.TryGetValue(kind, out var nonceFor)) return null;
+            nonce = nonceFor(adapter);
+        }
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce))
             throw new ArgumentException("Schema32 fixture kind requires its exact owned adapter.", nameof(adapter));
         return nonce;

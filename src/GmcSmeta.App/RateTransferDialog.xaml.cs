@@ -40,7 +40,13 @@ public partial class RateTransferDialog : Window
     private readonly string _connectionString;
     private readonly string _expectedRevision;
     private readonly Func<bool> _canApply;
-    private readonly Func<Func<SqlServerRateTransfer.Receipt>, Task<SqlServerRateTransfer.Receipt>> _execute;
+    private readonly Func<Func<SqlServerRateTransfer.Receipt>, Task<SqlServerRateTransfer.Receipt>>? _execute;
+    internal sealed record OwnedSession(Guid Session, Func<bool> Ready, Func<int, bool> SourceCurrent,
+        Func<int, bool, Task<SqlServerRateTransfer.OwnedOriginal>> Capture,
+        Func<SqlServerRateTransfer.OwnedCommand, Task> Submit);
+    private readonly OwnedSession? _owned;
+    private SqlServerRateTransfer.OwnedOriginal? _ownedOriginal;
+    private int _previewGeneration;
     private bool _applying;
     public bool WriteAttempted { get; private set; }
     private readonly List<(int Id, int ObjectId, string Title)> _docs = new();
@@ -63,10 +69,34 @@ public partial class RateTransferDialog : Window
         _expectedRevision = expectedRevision;
         _canApply = canApply;
         _execute = execute;
+        Initialize(targetTitle, loadLegacy: true);
+    }
+
+    internal RateTransferDialog(int targetId, int targetObject, string targetTitle,
+        IReadOnlyList<(int Id, int ObjectId, string Title)> sources, OwnedSession owned)
+    {
+        _targetId = targetId;
+        _targetObject = targetObject;
+        _connectionString = "";
+        _expectedRevision = "";
+        _canApply = owned.Ready;
+        _owned = owned;
+        _docs.AddRange(sources.Where(source => source.ObjectId == targetObject && source.Id != targetId));
+        Initialize(targetTitle, loadLegacy: false);
+    }
+
+    private void Initialize(string targetTitle, bool loadLegacy)
+    {
         InitializeComponent();
         Closing += (_, args) => { if (_applying) args.Cancel = true; };
         TargetText.Text = "В: " + targetTitle;
-        LoadDocs();
+        if (_owned is not null)
+        {
+            AllObjects.Visibility = SmrCheck.Visibility = MaterialsCheck.Visibility = OverwriteCheck.Visibility =
+                ChooseButton.Visibility = Visibility.Collapsed;
+            ApplyButton.Content = "Скопировать цену выбранной строки";
+        }
+        if (loadLegacy) LoadDocs();
         FillSources();
         Loaded += (_, _) => SourceSearch.Focus();
     }
@@ -128,12 +158,14 @@ public partial class RateTransferDialog : Window
 
     private void Invalidate()
     {
+        ++_previewGeneration;
         _data = null;
+        _ownedOriginal = null;
         _revision = "";
         _manual.Clear();
         _excluded.Clear();
         _allowZero.Clear();
-        _fields = (SmrCheck.IsChecked == true ? RateFields.Work : Array.Empty<int>())
+        _fields = _owned is not null ? [RateFields.Price] : (SmrCheck.IsChecked == true ? RateFields.Work : Array.Empty<int>())
             .Concat(MaterialsCheck.IsChecked == true ? RateFields.Material : Array.Empty<int>())
             .ToArray();
         CheckButton.IsEnabled = (SourceCombo.SelectedItem as ComboItem)?.Id is not null && _fields.Length > 0;
@@ -164,12 +196,18 @@ public partial class RateTransferDialog : Window
 
     private void Refresh_Changed(object sender, RoutedEventArgs e) => RefreshRows();
 
-    private void Check_Click(object sender, RoutedEventArgs e)
+    private async void Check_Click(object sender, RoutedEventArgs e)
     {
+        if (_applying) return;
         Invalidate();
         if (!CheckButton.IsEnabled) return;
         var sourceId = (SourceCombo.SelectedItem as ComboItem)?.Id;
         if (sourceId is null) return;
+        if (_owned is not null)
+        {
+            await CheckOwnedAsync(sourceId.Value);
+            return;
+        }
         try
         {
             using var conn = SqlServerDatabase.Open(_connectionString);
@@ -194,6 +232,42 @@ public partial class RateTransferDialog : Window
             return;
         }
         RefreshRows();
+    }
+
+    private async Task CheckOwnedAsync(int sourceId)
+    {
+        if (_owned is not { } owned || !owned.Ready() || !owned.SourceCurrent(sourceId))
+        {
+            InfoText.Text = "Документ изменился. Закройте диалог и обновите смету.";
+            return;
+        }
+        var fields = _fields.ToArray();
+        const bool materials = true; // enables the native price protection reader
+        var generation = _previewGeneration;
+        var source = _docs.SingleOrDefault(doc => doc.Id == sourceId);
+        if (source.Id != sourceId || source.ObjectId <= 0)
+        {
+            InfoText.Text = "Источник отсутствует в списке. Обновите список КП.";
+            return;
+        }
+        _applying = true;
+        IsEnabled = false;
+        try
+        {
+            var original = await owned.Capture(sourceId, materials);
+            if (!owned.Ready() || !owned.SourceCurrent(sourceId) ||
+                generation != _previewGeneration || (SourceCombo.SelectedItem as ComboItem)?.Id != sourceId ||
+                !_fields.SequenceEqual(fields) || original.Data.Source.Id != sourceId || original.SourceObject != source.ObjectId ||
+                original.Data.Target.Id != _targetId || original.TargetObject != _targetObject)
+                throw new SqlWriteDependencyException("Изменился источник или получатель. Повторите предпросмотр.");
+            _ownedOriginal = original;
+            _data = original.Data;
+            RefreshRows();
+        }
+        catch (SqlWriteDependencyException ex) { InfoText.Text = ex.Message; }
+        catch (InvalidOperationException ex) { InfoText.Text = ex.Message; }
+        catch (Exception) { InfoText.Text = "Не удалось прочитать КП. Повторите проверку."; }
+        finally { _applying = false; IsEnabled = true; }
     }
 
     private void RefreshRows()
@@ -232,7 +306,10 @@ public partial class RateTransferDialog : Window
         var count = _rows.Sum(r => r.Changes.Length);
         ApplyButton.IsEnabled = _rows.Any(r => r.HasChanges);
         if (_data is null)
-            InfoText.Text = "Выберите источник и проверьте совпадения.";
+            InfoText.Text = _owned is not null && SourceCombo.Items.Count == 1
+                ? _docs.Count == 0 ? "Других обычных КП для переноса не найдено."
+                    : "Нет подходящих КП этого объекта. Очистите поиск."
+                : "Выберите источник и проверьте совпадения.";
         else
         {
             var all = _rows;
@@ -277,8 +354,11 @@ public partial class RateTransferDialog : Window
         if (ChooseButton is null || ZeroButton is null) return;
         var row = SelectedRow();
         var canReview = _data is not null && row is not null && !_excluded.Contains(row.Source.Id);
-        ChooseButton.IsEnabled = canReview;
-        ZeroButton.IsEnabled = canReview && row!.ZeroReview;
+        ChooseButton.IsEnabled = _owned is null && canReview;
+        ZeroButton.IsEnabled = canReview && row!.ZeroReview && (_owned is null || row.Exact);
+        if (_owned is not null)
+            ApplyButton.IsEnabled = canReview && row is
+                { Exact: true, Target: not null, Changes: [{ Field: RateFields.Price }] };
     }
 
     /// <summary>Ручной выбор: среди совместимых строк сметы — по поиску, с сохранением пары.</summary>
@@ -349,15 +429,17 @@ public partial class RateTransferDialog : Window
 
     private async void Apply_Click(object sender, RoutedEventArgs e)
     {
-        if (_applying || _data is not { } data || string.IsNullOrWhiteSpace(_revision)) return;
+        if (_applying || (_owned is not null && WriteAttempted) || _data is not { } data ||
+            (_owned is null ? string.IsNullOrWhiteSpace(_revision) : _ownedOriginal is null)) return;
+        var reviewed = _ownedOriginal;
         var revision = _revision;
         var replace = OverwriteCheck.IsChecked == true || _allowZero.Count > 0;
         if (replace && MessageBox.Show(this,
                 "Заполненные цены, отмеченные в предпросмотре, будут заменены. Продолжить?",
                 "Подтвердить замену цен", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (!ReferenceEquals(_data, data) || _revision != revision) return;
-        if (revision != _expectedRevision || !_canApply())
+        if (!ReferenceEquals(_data, data) || !ReferenceEquals(_ownedOriginal, reviewed) || _revision != revision) return;
+        if (_owned is null ? revision != _expectedRevision || !_canApply() : !_canApply())
         {
             Invalidate();
             InfoText.Text = "Документ изменился. Закройте диалог и обновите смету.";
@@ -369,13 +451,24 @@ public partial class RateTransferDialog : Window
         var manual = new Dictionary<int, int>(_manual);
         var excluded = new HashSet<int>(_excluded);
         var allowZero = new HashSet<int>(_allowZero);
+        if (_owned is { } owned)
+        {
+            if (reviewed is null || !owned.SourceCurrent(reviewed.Data.Source.Id) ||
+                SelectedRow() is not { Exact: true, Target: { } target, Changes: [{ Field: RateFields.Price }] } row ||
+                excluded.Contains(row.Source.Id)) return;
+            var generation = _previewGeneration;
+            await SubmitOwnedAsync(owned, reviewed, generation, () =>
+                reviewed.PrepareSingleCustomerPrice(row.Source.Id, target.Id, allowZero.Contains(row.Source.Id),
+                    Guid.NewGuid(), owned.Session));
+            return;
+        }
         _applying = true;
         IsEnabled = false;
         Exception? failure = null;
         try
         {
             WriteAttempted = true;
-            ResultData = await _execute(() => SqlServerRateTransfer.ApplyTransferWithReceipt(
+            ResultData = await _execute!(() => SqlServerRateTransfer.ApplyTransferWithReceipt(
                 _connectionString, data, fields, overwrite, manual, excluded, allowZero, revision));
         }
         catch (Exception error) { failure = error; }
@@ -393,6 +486,44 @@ public partial class RateTransferDialog : Window
             return;
         }
         DialogResult = true;
+    }
+
+    private async Task SubmitOwnedAsync(OwnedSession owned, SqlServerRateTransfer.OwnedOriginal reviewed,
+        int generation, Func<SqlServerRateTransfer.OwnedCommand> prepare)
+    {
+        _applying = true;
+        IsEnabled = false;
+        Exception? failure = null;
+        try
+        {
+            // Frozen inputs are used only on the worker. Before asking the
+            // common owner to reserve FIFO, confirm it is still this preview.
+            var command = await Task.Run(prepare);
+            if (!owned.Ready() || !owned.SourceCurrent(reviewed.Data.Source.Id) ||
+                generation != _previewGeneration || !ReferenceEquals(_ownedOriginal, reviewed))
+            {
+                InfoText.Text = "Изменились КП или предпросмотр. Перенос не отправлен.";
+                return;
+            }
+            WriteAttempted = true;
+            await owned.Submit(command);
+            // The queue owner, not this modal, displays saved/rejected/unknown
+            // and controls the authoritative readback and history.
+        }
+        catch (Exception ex)
+        {
+            if (!WriteAttempted) { InfoText.Text = ex.Message; return; }
+            failure = ex;
+        }
+        finally { _applying = false; IsEnabled = true; }
+        if (failure is not null)
+        {
+            MessageBox.Show(this, failure.Message, "Перенос расценок",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        // Never allow this reviewed request to be sent again after a writer
+        // handoff. Recovery uses the existing operation ID in the estimate.
+        DialogResult = false;
     }
 
     private string _revision = "";

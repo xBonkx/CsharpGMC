@@ -95,7 +95,8 @@ public partial class EstimateView
         Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
         SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
-        ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null);
+        ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
+        Guid? RateTransferReadbackOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -306,6 +307,9 @@ public partial class EstimateView
             if (pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { HasMaterialFactMarkupDependency: true } markup } confirmedMarkup &&
                 markup.MatchesMaterialFactMarkupReadback(conn, tx, confirmedMarkup.Receipt, ct))
                 materialMarkupReadback = confirmedMarkup.Receipt.OperationId;
+            Guid? rateTransferReadback = pendingReadback is { Command.Adapter: SqlServerRateTransfer.OwnedCommand rates } confirmedRates &&
+                rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
+                ? confirmedRates.Receipt.OperationId : null;
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
@@ -313,7 +317,7 @@ public partial class EstimateView
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
-                IdentityCells: identityCells);
+                IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback);
         }, token);
     }
 
@@ -559,6 +563,7 @@ public partial class EstimateView
                 return;
             }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
+            if (await TryRunScopedRateTransferHistoryAsync(undo, previous)) return;
             Func<bool>? identityOwner = null;
             if (previous.Command.Adapter is SqlEstimateIdentityCommand identityHistory &&
                 previous.Command.Intent.AtomicGroupId is null &&
@@ -1102,7 +1107,9 @@ public partial class EstimateView
             return RejectScopedHistoryReadback("Не подтверждено поколение данных после записи поставщика.");
         }
         if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
-            (pending.Command.Adapter is SqlContractDiscountCommand discountCommand
+            (pending.Command.Adapter is SqlServerRateTransfer.OwnedCommand
+                ? loaded.RateTransferReadbackOperation == pending.Receipt.OperationId
+                : pending.Command.Adapter is SqlContractDiscountCommand discountCommand
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
                     discountCommand.MatchesReadback(discount, pending.Receipt)
                 : pending.Command.Adapter is SqlFinancialGraphCommand financial

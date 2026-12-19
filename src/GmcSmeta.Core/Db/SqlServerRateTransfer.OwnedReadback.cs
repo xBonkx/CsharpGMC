@@ -1,0 +1,63 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerRateTransfer
+{
+    internal sealed partial class OwnedCommand
+    {
+        // Published readback needs only the target of an already committed
+        // operation. A peer may edit or remove the source after that COMMIT.
+        internal bool MatchesTargetReadback(SqlConnection conn, SqlTransaction tx, int contract, Guid epoch,
+            SqlWriteReceipt receipt, CancellationToken token)
+        {
+            if (tx.IsolationLevel != IsolationLevel.Snapshot || !ReferenceEquals(tx.Connection, conn) ||
+                contract != original.Data.Target.Id || epoch != Intent.ProtocolEpoch ||
+                receipt.OperationId != Intent.OperationId || receipt.ClientSessionId != Intent.ClientSessionId ||
+                receipt.RequestFingerprint != Intent.RequestFingerprint || receipt.Changes.Count != Intent.Changes.Count)
+                return false;
+            using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+            cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
+            cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.TargetObject;
+            cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = (object?)original.TargetCompany ?? DBNull.Value;
+            cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = change.Target.Id;
+            cmd.CommandText = """
+                SELECT p.id,p.work_cost,p.work_sell,p.purchase_price,p.price,p.formulas,pr.id,pr.supplier_id,
+                    pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src
+                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                JOIN dbo.contracts c ON c.id=sy.contract_id AND c.object_id=@object
+                JOIN dbo.objects o ON o.id=c.object_id
+                LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
+                WHERE sy.contract_id=@contract AND ISNULL(c.locked,0)=0
+                    AND (c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL))
+                    AND
+                """ + " " + OwnedOrdinaryRateDocumentPredicate(hold: false) + " AND p.id=@position;";
+            var rows = new Dictionary<long, NativeRateRow>();
+            using var cancel = SqlReadCancellation.Register(cmd, token);
+            using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+            while (r.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                double? Number(int i) => r.IsDBNull(i) ? null : r.GetDouble(i);
+                long? Id(int i) => r.IsDBNull(i) ? null : SqlInteger.ReadInt64(r, i);
+                string? Text(int i) => r.IsDBNull(i) ? null : r.GetString(i);
+                var id = SqlInteger.ReadInt64(r, 0);
+                if (!rows.TryAdd(id, new(contract, id, Number(1), Number(2), Number(3), Number(4), Text(5), Id(6), Id(7),
+                        r.IsDBNull(8) ? null : r.GetDateTime(8), Text(9), SqlInteger.ReadInt64(r, 10), Id(11), Id(12))))
+                    return false;
+            }
+            return MatchesTargetReadbackRows(receipt, rows);
+        }
+
+        internal bool MatchesTargetReadbackRows(SqlWriteReceipt receipt, IReadOnlyDictionary<long, NativeRateRow> rows)
+        {
+            if (receipt.Changes is not [var written] || written.Target != change.Target ||
+                !written.Before.Equals(change.Expected) || !written.After.Equals(change.Desired) ||
+                !rows.TryGetValue(change.Target.Id, out var row) || !SameCoordinates(original.Rows[change.Target.Id], row) ||
+                !written.After.MatchesNative(row.Price)) return false;
+            try { return HasNoCustomerFormula(row); }
+            catch (InvalidDataException) { return false; }
+        }
+    }
+}
