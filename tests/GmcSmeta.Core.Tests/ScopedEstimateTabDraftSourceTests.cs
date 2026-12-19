@@ -11,6 +11,20 @@ public sealed class ScopedEstimateTabDraftSourceTests
         return File.ReadAllText(Path.Combine(root!.FullName, "src/GmcSmeta.App", name));
     }
 
+    [Fact]
+    public void FailedActsEntryRestoresOnlyTheSameWorkspaceAndLeavesActsRetryable()
+    {
+        var entry = Read("EstimateView.xaml.cs").Split("private void SetContractWorkspace(string page)")[1]
+            .Split("private bool _restoringEditorTab;")[0];
+        Assert.Contains("var openingDocument = _estimate;", entry);
+        Assert.Contains("page == \"acts\" && was != page", entry);
+        Assert.Contains("ReferenceEquals(openingCursor, _scopedCursor) && _activeContractWorkspace == page", entry);
+        Assert.Contains("ContractActsTab.IsChecked != true", entry);
+        Assert.Contains("try { previousTab.IsChecked = true; }", entry);
+        Assert.Contains("finally { _restoringEditorTab = false; }", entry);
+        Assert.Contains("SetContractWorkspace(was);", entry);
+    }
+
     [Theory]
     [InlineData("PreviewMouseLeftButtonDown")]
     [InlineData("PreviewGotKeyboardFocus")]

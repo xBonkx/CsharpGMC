@@ -47,7 +47,14 @@ public sealed class SqlLinkedFinancialGraphTests
     {
         var original=LinkedRootQuantity();
         var identity=original.Identity with { Kind="main", AgreementId=12, AnnexNumber="1" };
-        var cells=original.Graph.Cells.ToDictionary(pair=>pair.Key,pair=>pair.Value);
+        // A numbered MAIN here has no child stages. The linked-KP fixture's
+        // standalone placeholders are not complete stage rows.
+        var cells=original.Graph.Cells.Where(pair => pair.Key.Entity switch
+        {
+            SqlWriteEntity.Contract => pair.Key.Id == 1,
+            SqlWriteEntity.Position => pair.Key.Id == 3,
+            _ => true
+        }).ToDictionary(pair=>pair.Key,pair=>pair.Value);
         cells[new(SqlWriteEntity.Contract,1,"object_id")]=SqlWriteValue.From(9L);
         cells[new(SqlWriteEntity.Contract,1,"kind")]=SqlWriteValue.From("main");
         original=original with { Identity=identity, Graph=new(1,cells) };

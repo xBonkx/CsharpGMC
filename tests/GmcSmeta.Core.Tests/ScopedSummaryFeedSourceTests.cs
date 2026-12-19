@@ -3,6 +3,15 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedSummaryFeedSourceTests
 {
     [Fact]
+    public void SingleCustomerPriceFallbackPinsSnapshotAndPreparesOffDispatcher()
+    {
+        var grid = Source("EstimateView.CostSummary.cs");
+        Assert.Contains("ScopedSummarySingleSaleBasis", grid);
+        Assert.Contains("ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)", grid);
+        Assert.Contains("await Task.Run", grid[grid.IndexOf("private async Task SubmitScopedSummarySingleSaleAsync", StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
     public void SummarySaleGroupUsesThePublishedReceiptRatherThanTheNewVisibleSelection()
     {
         var summary = Source("EstimateView.ScopedSummaryFeed.cs");

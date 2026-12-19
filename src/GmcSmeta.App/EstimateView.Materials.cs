@@ -150,7 +150,7 @@ public partial class EstimateView
     private sealed record ScopedMaterialsEditor(MaterialsRow Row, DataGridColumn Column, string Field,
         ScopedCells? Originals, SqlWriteFeedCursor Cursor, string Nonce, int Contract, long[] Ids, string Input,
         ScopedMaterialsSupplierBasis? SupplierBasis, ScopedMaterialsInvoiceFactBasis? InvoiceFactBasis,
-        int Visit, CostMaterialsData Snapshot);
+        int Visit, CostMaterialsData Snapshot, ScopedFinancialBasis? FinancialSale);
     private ScopedMaterialsEditor? _scopedMaterialsEditor;
 
     private static string ScopedMaterialsInput(MaterialsRow row, string field) => field switch
@@ -158,6 +158,86 @@ public partial class EstimateView
         "name" => row.Name, "unit" => row.Unit, "qty" => row.QtyRaw,
         "price" => row.PriceRaw, "material_fact_markup" => row.MarkupRaw, "cost_price" => row.FactRaw, "cost_note" => row.NoteText, "supplier" => row.Supplier, _ => row.CostRaw
     };
+
+    private ScopedFinancialBasis? ScopedMaterialsFinancialSale(MaterialsRow row, string field, SqlWriteFeedCursor cursor)
+    {
+        if (field != "price" || row.IsGroup || row.IsSub ||
+            row.Source is not { ParentId: null, IsAreaSummary: false, Work: false } source ||
+            row.PositionId <= 0 || source.Id != row.PositionId ||
+            (source.NativeProcurementId is > 0
+                ? ScopedExistingMaterialsPrice(row, field, cursor) is not null
+                : _scopedMaterialsCells?.Numbers.ContainsKey((row.PositionId, field)) == true) ||
+            _scopedMaterialsFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
+            basis.Original.Identity is not { Kind: "kp", StageOf: null, Locked: false } ||
+            !SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, row.PositionId, field, out var native, out _))
+            return null;
+        bool Match(string name, object? value) =>
+            basis.Original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, row.PositionId, name), out var cell) &&
+            cell.MatchesNative(value);
+        return Match("parent_id", null) && Match("stage_src", null) && Match("out_of_kp", false) &&
+            Match("system_id", source.SystemId) && Match("name", source.Name) && Match("unit", source.Unit) &&
+            (native.Value switch
+            {
+                null => source.Price == 0m,
+                double raw when double.IsFinite(raw) => Money.FromDouble(raw) == source.Price,
+                _ => false
+            }) && row.Price == source.Price && row.PriceRaw == MaterialsSaleInput(source) ? basis : null;
+    }
+
+    private async Task SubmitScopedMaterialsFinancialSaleAsync(ScopedMaterialsEditor editor, string input)
+    {
+        var row = editor.Row;
+        var basis = editor.FinancialSale!;
+        var source = row.Source;
+        var grid = MaterialsGrid;
+        var items = grid?.ItemsSource;
+        // The committed cell belongs to this editor even when Enter/Tab moves focus.
+        var observed = _materialsFeedObserved;
+        var owner = _scopedCursor;
+        var connection = _sqlConnectionString;
+        var load = _materialsLoadVersion;
+        var order = _materialsOrderVersion;
+        var session = _scopedSession;
+        bool Current() => grid is not null && !_detached && _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible &&
+            editor.Nonce == _scopedReadNonce && session == _scopedSession && editor.Contract == _contractId &&
+            connection == _sqlConnectionString && ReferenceEquals(owner, _scopedCursor) && _materialsRevision == _serverRevision &&
+            editor.Visit == _materialsFeedVisit && load == _materialsLoadVersion && order == _materialsOrderVersion &&
+            ReferenceEquals(editor.FinancialSale, _scopedMaterialsFinancial) &&
+            ReferenceEquals(source, row.Source) && ReferenceEquals(editor.Snapshot, _materialsData) &&
+            ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
+            ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(items, grid.ItemsSource) &&
+            GridSelectionScope.IsCurrentRow(grid, row) && row.PositionId == editor.Ids[0] &&
+            !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+            !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
+        var recovery = _cellRecovery.Begin(editor.Ids, "price", input, row.Name);
+        var preparing = false;
+        try
+        {
+            if (!Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены материалов.");
+            _scopedWritePending = true;
+            preparing = true;
+            SetStatus("Подготовка цены материала…", false);
+            var position = editor.Ids[0];
+            var prepared = await Task.Run(() =>
+            {
+                var command = SqlFinancialGraphCommand.CreateCells(basis.Original, "price",
+                    new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            _scopedWritePending = false;
+            preparing = false;
+            if (!Current()) throw new SqlWriteDependencyException("Материалы изменились во время подготовки. Запись не отправлена.");
+            await SubmitScopedCellAsync(prepared, editor.Ids, "Материалы: " + row.Name, "price", input,
+                ownerBeforeAdmission: Current);
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(recovery, false, ex.Message);
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+        finally { if (preparing) _scopedWritePending = false; }
+    }
 
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
@@ -179,6 +259,7 @@ public partial class EstimateView
             return null;
         // This extra typed original belongs only to a literal single inline price,
         // never the name/unit alias, menu clear, percent or grouped operations.
+        if (inline && ScopedMaterialsFinancialSale(row, field, cursor) is not null) return [row.PositionId];
         if (inline && field is ("price" or "purchase_price") && row.Source?.NativeProcurementId is > 0)
             return ScopedExistingMaterialsPrice(row, field, cursor) is null ? null : [row.PositionId];
         if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
@@ -330,6 +411,12 @@ public partial class EstimateView
         {
             if (validation.Error is { } error) SetStatus(error, true);
             return false;
+        }
+        if (editor.FinancialSale is not null)
+        {
+            if (!ReferenceEquals(editor.FinancialSale, ScopedMaterialsFinancialSale(row, field, editor.Cursor))) return false;
+            _ = SubmitScopedMaterialsFinancialSaleAsync(editor, input);
+            return true;
         }
         try
         {
@@ -1300,14 +1387,17 @@ public partial class EstimateView
                 ScopedMaterialsField(e.Column.Header?.ToString() ?? "") is not { } field ||
                 ScopedMaterialsTargets(scopedRow, field, inline: true) is not { } ids ||
                 (field is not ("supplier" or "cost_price" or "material_fact_markup") && _scopedMaterialsCells is null &&
-                 !(field is ("price" or "purchase_price") && scopedRow.Source?.NativeProcurementId is > 0)) || _scopedMaterialsCursor is not { } cursor)
+                 !(field is ("price" or "purchase_price") && scopedRow.Source?.NativeProcurementId is > 0) &&
+                 !(_scopedMaterialsCursor is { } financialCursor &&
+                   ScopedMaterialsFinancialSale(scopedRow, field, financialCursor) is not null)) ||
+                _scopedMaterialsCursor is not { } cursor)
             {
                 e.Cancel = true;
                 return;
             }
             _scopedMaterialsEditor = new(scopedRow, e.Column, field, _scopedMaterialsCells, cursor, nonce, _contractId,
                 ids, ScopedMaterialsInput(scopedRow, field), _scopedMaterialsSupplier, _scopedMaterialsInvoiceFact,
-                _materialsFeedVisit, _materialsData!);
+                _materialsFeedVisit, _materialsData!, ScopedMaterialsFinancialSale(scopedRow, field, cursor));
             if (scopedRow.IsGroup)
                 SetStatus($"Изменение группы: все {scopedRow.MemberIds.Length} позиций, включая скрытые фильтром.", false);
             return;

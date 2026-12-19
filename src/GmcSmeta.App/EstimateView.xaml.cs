@@ -542,6 +542,8 @@ public partial class EstimateView : UserControl
             return;
 
         var was = _activeContractWorkspace;
+        var openingDocument = _estimate;
+        var openingCursor = _scopedCursor;
         _contractTabs.SelectPage(page);
         _visibleEstimateMode = _contractTabs.VisibleMode;
         CancelInactiveCostReads(_visibleEstimateMode);
@@ -625,6 +627,27 @@ public partial class EstimateView : UserControl
         }
         catch (Exception ex)
         {
+            // A selected radio won't raise Checked on another click. If the
+            // initial KS bind failed, return to the still-owned previous page
+            // rather than leave a blank, selected KS tab with no retry path.
+            bool StillOpeningActs() => !_detached && ReferenceEquals(openingDocument, _estimate) &&
+                ReferenceEquals(openingCursor, _scopedCursor) && _activeContractWorkspace == page;
+            if (page == "acts" && (!StillOpeningActs() || ContractActsTab.IsChecked != true)) return;
+            if (page == "acts" && was != page)
+            {
+                var previousTab = was switch
+                {
+                    "costs" => ContractCostsTab,
+                    "procurement" => ContractProcurementTab,
+                    "shipments" => ContractShipmentsTab,
+                    _ => ContractEstimateTab
+                };
+                _restoringEditorTab = true;
+                try { previousTab.IsChecked = true; }
+                finally { _restoringEditorTab = false; }
+                if (!StillOpeningActs() || previousTab.IsChecked != true) return;
+                SetContractWorkspace(was);
+            }
             MessageBox.Show(Window.GetWindow(this), ex.Message,
                 "Не удалось открыть раздел документа", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
@@ -669,6 +692,8 @@ public partial class EstimateView : UserControl
         e.Handled = true;
         if (!HasPendingTabWrite(tab))
             SetStatus("Завершите ввод в ячейке (Enter) или отмените его (Esc), затем выберите вкладку.", false);
+        else if (tab == ContractActsTab)
+            SetStatus("Дождитесь сохранения и сверки. Если запись не подтверждена, нажмите F5 перед входом в КС.", false);
     }
 
     private bool RestorePinnedEditorTab(RadioButton tab)

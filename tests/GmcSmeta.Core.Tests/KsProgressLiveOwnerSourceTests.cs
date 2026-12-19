@@ -9,7 +9,7 @@ public sealed class KsProgressLiveOwnerSourceTests
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name))) root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name)).ReplaceLineEndings("\n");
     }
 
     [Fact]

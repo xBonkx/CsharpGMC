@@ -33,6 +33,19 @@ public sealed class NewContractExcelImportSourceTests
     }
 
     [Fact]
+    public void FingerprintsAndScopePreparationRunOffDispatcherAndRecheckOwnerBeforeWrite()
+    {
+        var import = ReadShellSource("MainWindow.ExcelImport.cs");
+        Assert.Contains("var fingerprint = await Task.Run(() => SqlServerExcelExistingUpdate.FileFingerprint(fileName));", import);
+        Assert.Contains("if (!ContextCurrent()) return false;", import);
+        Assert.Equal(4, import.Split("!await FileCurrentAsync()").Length - 1);
+        var prepare = import.IndexOf("var (command, prepared) = await Task.Run", StringComparison.Ordinal);
+        var recheck = import.IndexOf("if (!PublicationCurrent() || !admissionCurrent()) return;", prepare, StringComparison.Ordinal);
+        var disable = import.IndexOf("RootLayout.IsEnabled = false;", prepare, StringComparison.Ordinal);
+        Assert.True(prepare >= 0 && prepare < recheck && recheck < disable);
+    }
+
+    [Fact]
     public void ObjectPageMoreOffersExcelWithoutAnArchiveOrLegacyWritePath()
     {
         var card = ReadShellSource("MainWindow.ObjectCards.cs");

@@ -999,8 +999,36 @@ public partial class EstimateView
     private static bool IsScopedSummarySupplierMarkup(SummaryRow row, string column) =>
         column == "markup" && row.Kind == "system" && row.SupplierGroupKey is { Length: > 0 };
 
+    // The ordinary native projection intentionally excludes some company-linked
+    // and procurement-backed rows. In row mode the financial snapshot still
+    // owns the exact price and its formula, not a projected group total.
+    private ScopedFinancialBasis? ScopedSummarySingleSaleBasis(SummaryRow row, string column,
+        EstimateDocument estimate)
+    {
+        if (column != "m_uprice" || _summaryMode != "kp" || estimate.Locked ||
+            row.Kind != "pos" || row.IsTransport || row.HasKids ||
+            row.SupplierGroupKey is not null || row.PositionId <= 0 ||
+            row.MemberIds.Length != 1 || row.MemberIds[0] != row.PositionId ||
+            !ScopedSummaryInputReady(estimate) ||
+            _scopedSummaryCursor is not { IsPartial: false } cursor ||
+            _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
+            _scopedSummaryNumbers?.Numbers.ContainsKey((row.PositionId, "price")) == true ||
+            _scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
+            basis.Original.Identity is not { Kind: "kp", Locked: false, StageOf: null } ||
+            !SqlFinancialGraphCommand.TryGetEditorEvidence(basis.Original, row.PositionId, "price", out _, out _))
+            return null;
+
+        var cells = basis.Original.Graph.Cells;
+        bool Exact(string field, object? value) =>
+            cells.TryGetValue(new(SqlWriteEntity.Position, row.PositionId, field), out var native) &&
+            native.MatchesNative(value);
+        return Exact("parent_id", null) && Exact("stage_src", null) && Exact("out_of_kp", false) &&
+            Exact("system_id", row.SystemId) ? basis : null;
+    }
+
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
+        if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null) return true;
         if (column == "markup" && !IsScopedSummarySupplierMarkup(row, column) &&
             !estimate.Locked && ScopedSummaryInputReady(estimate) &&
             row.Kind is ("pos" or "system") && !row.IsTransport &&
@@ -1190,7 +1218,8 @@ public partial class EstimateView
         string? IdentityTextField, SqlNoteWriteBaseline? IdentityTextOriginal,
         SqlServerCostSummary.SummarySupplierWitness? SupplierOriginal, string Field,
         CostSummaryData? Data, ScopedCells? NumericOriginals, SqlTotalsArticleOriginal? Articles,
-        bool Unfiltered, long? TransportFilterVersion, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? SupplierMarkupWitnesses);
+        bool Unfiltered, long? TransportFilterVersion, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? SupplierMarkupWitnesses,
+        ScopedFinancialBasis? SingleSaleBasis);
 
     private ScopedSummaryInlineEdit? _scopedSummaryInlineEdit;
 
@@ -1226,11 +1255,47 @@ public partial class EstimateView
         ScopedSummaryInlinePublicationCurrent(edit, edit.Row, edit.Column) &&
         SummaryGrid.Items.Contains(edit.Row) && edit.Unfiltered == ScopedSummaryUnfiltered &&
         ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers) &&
+        (edit.SingleSaleBasis is null || ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)) &&
         (!IsScopedSummarySupplierMarkup(edit.Row, edit.Field) ||
             (edit.SupplierMarkupWitnesses is not null &&
                 ReferenceEquals(edit.SupplierMarkupWitnesses, _scopedSummarySuppliers))) &&
         ReferenceEquals(edit.Articles, _scopedSummaryArticles) &&
         ReferenceEquals(edit.Data, _costSummaryData);
+
+    private async Task SubmitScopedSummarySingleSaleAsync(ScopedSummaryInlineEdit edit, string input)
+    {
+        var ids = edit.MemberIds;
+        var session = _scopedSession;
+        var recovery = _cellRecovery.Begin(ids, "price", input, edit.Row.Name);
+        var preparing = false;
+        bool Current() => session == _scopedSession && ScopedSummaryInlineAdmissionCurrent(edit);
+        try
+        {
+            if (edit.SingleSaleBasis is not { } basis || !Current())
+                throw new SqlWriteDependencyException("Изменился исходный снимок цены Сводной.");
+            _scopedWritePending = true;
+            preparing = true;
+            SetStatus("Подготовка цены Сводной…", false);
+            var position = ids.Single();
+            var prepared = await Task.Run(() =>
+            {
+                var command = SqlFinancialGraphCommand.CreateCells(basis.Original, "price",
+                    new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            _scopedWritePending = false;
+            preparing = false;
+            if (!Current()) throw new SqlWriteDependencyException("Сводная изменилась во время подготовки цены.");
+            await SubmitScopedCellAsync(prepared, ids, edit.Row.Name, "price", input, ownerBeforeAdmission: Current);
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(recovery, false, ex.Message);
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+        finally { if (preparing) _scopedWritePending = false; }
+    }
 
     private static string? SummaryInlineText(SummaryRow row, string column) => column switch
     {
@@ -1274,7 +1339,8 @@ public partial class EstimateView
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
             row.IsTransport && _summaryMode == "kp" && _doc is { Kind: "kp", IsStage: false } &&
                 _scopedSummaryArticles is { LegalOwner: null, StageGroup: false } ? _summaryTransportFilterVersion : null,
-            IsScopedSummarySupplierMarkup(row, column) ? _scopedSummarySuppliers : null);
+            IsScopedSummarySupplierMarkup(row, column) ? _scopedSummarySuppliers : null,
+            _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) : null);
     }
 
     internal void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
@@ -1406,6 +1472,12 @@ public partial class EstimateView
             {
                 if (originalEdit is not { } edit || !ScopedSummaryInlineAdmissionCurrent(edit))
                     throw new SqlWriteDependencyException("Изменился исходный снимок Сводной.");
+                if (edit.SingleSaleBasis is not null)
+                {
+                    _scopedSummaryInlineEdit = null;
+                    _ = SubmitScopedSummarySingleSaleAsync(edit, text);
+                    return;
+                }
                 if (column == "markup" && !IsScopedSummarySupplierMarkup(row, column))
                 {
                     _scopedSummaryInlineEdit = null;

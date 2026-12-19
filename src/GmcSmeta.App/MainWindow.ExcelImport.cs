@@ -69,6 +69,8 @@ public partial class MainWindow
         };
         if (fileDialog.ShowDialog(this) != true || !ContextCurrent()) return;
 
+        var fileName = fileDialog.FileName;
+
         // The digest belongs to the same locked file handle as the parsed rows.
         string parsedFingerprint;
         ExcelImportResult result;
@@ -79,7 +81,7 @@ public partial class MainWindow
             try
             {
                 (parsedFingerprint, result) = await Task.Run(
-                    () => ExcelWorkbookReader.ReadWithFingerprint(fileDialog.FileName, cancel.Token), cancel.Token);
+                    () => ExcelWorkbookReader.ReadWithFingerprint(fileName, cancel.Token), cancel.Token);
             }
             catch (OperationCanceledException)
             {
@@ -102,18 +104,20 @@ public partial class MainWindow
             return;
         }
 
-        bool FileCurrent()
+        async Task<bool> FileCurrentAsync()
         {
             try
             {
-                if (SqlServerExcelExistingUpdate.FileFingerprint(fileDialog.FileName) == parsedFingerprint)
+                var fingerprint = await Task.Run(() => SqlServerExcelExistingUpdate.FileFingerprint(fileName));
+                if (!ContextCurrent()) return false;
+                if (fingerprint == parsedFingerprint)
                     return true;
                 StatusText.Text = "Файл изменился. Импорт отменён.";
             }
-            catch (Exception ex) { StatusText.Text = "Не удалось проверить Excel: " + ex.Message; }
+            catch (Exception ex) { if (ContextCurrent()) StatusText.Text = "Не удалось проверить Excel: " + ex.Message; }
             return false;
         }
-        if (!ContextCurrent() || !FileCurrent()) return;
+        if (!ContextCurrent() || !await FileCurrentAsync()) return;
 
         if (scopedNonce is not null)
         {
@@ -127,7 +131,7 @@ public partial class MainWindow
                 var basis = await SqlExcelCreateCommand.CaptureAsync(connection, scopedNonce, preferred.Id,
                     RequireScopedShellCursor());
                 if (!ContextCurrent() || ScopedShellCursor is not { } current ||
-                    !basis.Cursor.IsCompletedContinuationOf(current) || basis.Name != preferred.Name || !FileCurrent()) return;
+                    !basis.Cursor.IsCompletedContinuationOf(current) || basis.Name != preferred.Name || !await FileCurrentAsync()) return;
                 var loaded = basis.Members.Where(m => !string.IsNullOrEmpty(m.File))
                     .Select(m => Path.GetFileName(m.File!.Replace('\\', '/')) + "|" + (m.Sheet ?? ""))
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -136,10 +140,10 @@ public partial class MainWindow
                     new Dictionary<long, IReadOnlySet<string>> { [preferred.Id] = loaded },
                     basis.Legal.Select(x => x.Company).DistinctBy(x => x.Id).ToArray(),
                     basis.Legal.Select(x => x.Target).ToArray());
-                if (ownedPreview.ShowDialog() != true || !ContextCurrent() || !FileCurrent()) return;
+                if (ownedPreview.ShowDialog() != true || !ContextCurrent() || !await FileCurrentAsync()) return;
                 if (ownedPreview.ObjectId != preferred.Id)
                     throw new SqlWriteDependencyException("Создание самого объекта из Excel ещё не подключено в S-01.");
-                await RunOwnedExcelCreateAsync(scopedNonce, basis, fileDialog.FileName, ownedPreview.Choices,
+                await RunOwnedExcelCreateAsync(scopedNonce, basis, fileName, ownedPreview.Choices.ToArray(),
                     () => ContextCurrent() && ScopedShellCursor is { } live && basis.Cursor.IsCompletedContinuationOf(live));
             }
             catch (Exception ex) { if (ContextCurrent()) StatusText.Text = "Импорт Excel: " + ex.Message; }
@@ -196,7 +200,7 @@ public partial class MainWindow
         // Python flow: a new-document preview immediately after reading the file.
         var preview = new ExcelImportPreviewWindow(this, result, objects, documents,
             preferredObjectId, existing, companies, legalTargets);
-        if (preview.ShowDialog() != true || !ContextCurrent() || !FileCurrent()) return;
+        if (preview.ShowDialog() != true || !ContextCurrent() || !await FileCurrentAsync()) return;
         var selections = preview.Choices;
         var target = preview.ObjectId;
         var name = preview.NewObjectName;
@@ -208,7 +212,7 @@ public partial class MainWindow
         {
             if (!ContextCurrent()) return;
             var saved = await Task.Run(() => SqlServerExcelImport.Import(
-                connection, target, name, fileDialog.FileName, selections,
+                connection, target, name, fileName, selections,
                 revision, writeCancellation.Token), writeCancellation.Token);
             // A confirmed import is not permission to retarget a newer shell visit.
             if (!ContextCurrent()) return;
@@ -260,6 +264,7 @@ public partial class MainWindow
             _excelCreateCloseGuardInstalled = true;
         }
         var enabled = RootLayout.IsEnabled;
+        var layoutDisabled = false;
         var publishObject = (int?)null;
         string? publishedStatus = null;
         try
@@ -267,10 +272,17 @@ public partial class MainWindow
             if (_excelCreatePending is null)
             {
                 if (basis is null || fileName is null || choices is null || !admissionCurrent()) return;
-                var command = new SqlExcelCreateCommand(nonce, basis, fileName, choices, Guid.NewGuid(), _excelCreateSession);
-                var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
-                if (!admissionCurrent()) return;
+                // The modal preview is closed and its accepted rows are no longer edited.
+                // Keep all UI state checks on the dispatcher; only snapshot processing runs here.
+                var (command, prepared) = await Task.Run(() =>
+                {
+                    var built = new SqlExcelCreateCommand(nonce, basis, fileName, choices, Guid.NewGuid(), _excelCreateSession);
+                    return (built, SqlWriteExecutor.Prepare(built.Intent, built));
+                });
+                if (!PublicationCurrent() || !admissionCurrent()) return;
+                if (_shellTrashBusy) return;
                 CancelNavigationRefresh();
+                layoutDisabled = true;
                 RootLayout.IsEnabled = false;
                 // Disabling the editor changes transient UI readiness; only the
                 // stable owner/connection may be used for this final guard.
@@ -306,6 +318,7 @@ public partial class MainWindow
                 finally { await queue.SealScopedAndDrainAsync(); }
             }
 
+            layoutDisabled = true;
             RootLayout.IsEnabled = false;
             if (!PublicationCurrent()) return;
             var pending = _excelCreatePending!;
@@ -334,7 +347,7 @@ public partial class MainWindow
         }
         finally
         {
-            RootLayout.IsEnabled = enabled;
+            if (layoutDisabled) RootLayout.IsEnabled = enabled;
             _excelCreateBusy = false;
             CommandManager.InvalidateRequerySuggested();
         }

@@ -82,10 +82,22 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var recovery = _cellRecovery.Begin(ids, field, input, row.Source.Name);
         var preparing = false;
-        bool Current() => ReferenceEquals(basis, _scopedEstimateFinancial) && ReferenceEquals(document, _estimate) &&
+        var metadata = _doc;
+        var visit = _scopedEstimateVisit;
+        var stageVisit = _inlineStagesVersion;
+        bool OwnerCurrent() => ReferenceEquals(basis, _scopedEstimateFinancial) && ReferenceEquals(document, _estimate) &&
             ReferenceEquals(cursor, _scopedCursor) && session == _scopedSession && nonce == _scopedReadNonce &&
-            connection == _sqlConnectionString && !_detached && document is not null && ScopedEstimateReady(document) &&
-            CanEditFinancialCell(row, field) && (ownerBeforeAdmission?.Invoke() ?? true);
+            connection == _sqlConnectionString && !_detached && document is not null &&
+            ReferenceEquals(metadata, _doc) && visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion;
+        bool Current() => OwnerCurrent() && CanEditFinancialCell(row, field) && (ownerBeforeAdmission?.Invoke() ?? true);
+        // Dispatch has already counted our write; only the idle editor checks above may require zero pending.
+        bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
+            IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
+            !_inlineStagesOn && _publishedEstimateRevision == _serverRevision &&
+            FinancialBasisCurrent(basis, cursor) && _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
+            (row.IsGroup ? EstimateGrid.Items.Contains(row) && row.GroupMemberIds.SequenceEqual(ids)
+                : _rows.Contains(row) && ids.Count == 1 && row.Id == ids[0]) &&
+            (ownerBeforeAdmission?.Invoke() ?? true);
         try
         {
             if (basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены.");
@@ -103,7 +115,7 @@ public partial class EstimateView
             _scopedWritePending = false;
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные или редактор изменились во время подготовки. Ввод сохранён для восстановления.");
-            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, Current);
+            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent);
         }
         catch (Exception ex)
         {

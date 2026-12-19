@@ -11,6 +11,17 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.NotNull(root);return File.ReadAllText(Path.Combine(root!.FullName,"src",project,name));
     }
     [Fact]
+    public void LinkedOrdinaryMaterialsSaleUsesItsOwnBackgroundPreparationAndRetainsPurchaseGate()
+    {
+        var app = Read("EstimateView.Materials.cs", "GmcSmeta.App");
+        Assert.Contains("ScopedMaterialsFinancialSale(row, field, cursor)", app);
+        Assert.Contains("ReferenceEquals(editor.FinancialSale, _scopedMaterialsFinancial)", app);
+        Assert.Contains("prepared = await Task.Run(", app);
+        Assert.Contains("ownerBeforeAdmission: Current", app);
+        Assert.Contains("ScopedExistingMaterialsPrice(row, field, cursor)", app);
+    }
+
+    [Fact]
     public void StandalonePlannedMarkupReusesDisplayedNumericCellsAndJournalWitness()
     {
         var grid=Read("EstimateView.Materials.cs","GmcSmeta.App");
@@ -116,7 +127,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         var scoped=code[start..end];
         Assert.Contains("ScopedEstimateReady(estimate)",scoped);
         Assert.Contains("row.IsSystemHeader || row.IsWork",scoped);
-        Assert.Contains("row.IsSub && field is not (\"unit\" or \"qty\" or \"purchase_price\" or \"cost_note\" or \"cost_color\" or \"supplier\")",scoped);
+        Assert.Contains("row.IsSub && field is not (\"unit\" or \"qty\" or \"purchase_price\" or \"cost_price\" or \"cost_note\" or \"cost_color\" or \"supplier\")",scoped);
         Assert.Contains("!originals.Numbers.TryGetValue((id, field), out var number)",scoped);
         Assert.Contains("number.Identity.ComponentNumeric != source.ParentId.HasValue",scoped);
         Assert.Contains("var expectedField = field switch",scoped);
