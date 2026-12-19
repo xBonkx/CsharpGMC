@@ -1293,10 +1293,11 @@ public partial class MainWindow : Window
             // Bind each command to the node under the cursor, never CommandObject()
             // or the previously opened object card.
             void AddObjectCommand(string title, Action<ObjectRow> action, string glyph, bool enabled = true, string shortcut = "", bool danger = false,
-                bool ownedHeader = false, bool ownedArchive = false)
+                bool ownedHeader = false, bool ownedArchive = false, bool ownedEmptyKp = false)
             {
                 bool CanUseCommand()=>CanWriteMenu() || ownedHeader && MenuCurrent() && ScopedShellNonce is not null &&
-                    menuMode!=NavigationMode.Archive || ownedArchive && MenuCurrent() && CanOfferOwnedObjectArchive(selected);
+                    menuMode!=NavigationMode.Archive || ownedArchive && MenuCurrent() && CanOfferOwnedObjectArchive(selected) ||
+                    ownedEmptyKp && MenuCurrent() && CanOfferEmptyKp(selected, menuMode);
                 var item = ContextMenuIcons.Create(title, glyph, enabled && CanUseCommand(), shortcut, danger);
                 item.Click += (_, _) =>
                 {
@@ -1318,7 +1319,12 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return; // This branch contains only archived KP, not the whole active folder.
             }
-            AddObjectCommand(CurrentMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj => NewContractFlow(obj.Id), "FilePlus", !selected.Archived);
+            AddObjectCommand(menuMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj =>
+            {
+                if (menuNonce is { } nonce)
+                    _ = RunOwnedEmptyKpAsync(obj, nonce, fromTree: true);
+                else NewContractFlow(obj.Id);
+            }, "FilePlus", !selected.Archived, ownedEmptyKp: true);
             AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived, ownedHeader:true);
             menu.Items.Add(new Separator());
             AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2", ownedHeader:true);

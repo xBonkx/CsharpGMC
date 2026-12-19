@@ -20,9 +20,17 @@ public partial class MainWindow
 
     private bool EmptyKpPageCurrent(ObjectHeaderContext origin, long visit, object server, long generation) =>
         DocumentFileRouteCurrent(origin.Route) && _navigationDataGeneration == generation &&
-        ReferenceEquals(server, _serverConn) && visit == _emptyKpPageVisit && ObjectPage.IsVisible &&
-        CurrentMode == NavigationMode.Kp && ReferenceEquals(PageHost.Content, ObjectPage) && !_objectCardTransitionPending &&
-        _openDocumentId is null && _selectedObject?.Id == origin.Object.Id && _displayedObjectId == origin.Object.Id;
+        ReferenceEquals(server, _serverConn) && CurrentMode == NavigationMode.Kp && !_objectCardTransitionPending &&
+        (PageHost.Content is not EstimateView editor || editor.CanTransferDocument) &&
+        (!origin.Page || visit == _emptyKpPageVisit && ObjectPage.IsVisible && ReferenceEquals(PageHost.Content, ObjectPage) &&
+            _openDocumentId is null && _selectedObject?.Id == origin.Object.Id && _displayedObjectId == origin.Object.Id);
+
+    private void ReportEmptyKp(string message, bool show = true)
+    {
+        if (_startupClosed) return;
+        StatusText.Text = "Новое КП: " + message;
+        if (show) MessageBox.Show(this, message, "Новое КП", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 
     private void EmptyKpClosing(object? sender, CancelEventArgs args)
     {
@@ -32,13 +40,13 @@ public partial class MainWindow
         var pending = _emptyKpPending!;
         if (pending.Origin.Route.Connection != _sqlConnectionString || pending.Origin.Route.Nonce != ScopedShellNonce)
         {
-            StatusText.Text = "Для сверки КП вернитесь в исходное подключение.";
+            ReportEmptyKp("Для сверки КП вернитесь в исходное подключение.");
             return;
         }
         _ = RunOwnedEmptyKpAsync(pending.Origin.Object, pending.Origin.Route.Nonce!, closeRecovery: true);
     }
 
-    private async Task RunOwnedEmptyKpAsync(ObjectRow obj, string nonce, bool closeRecovery = false)
+    private async Task RunOwnedEmptyKpAsync(ObjectRow obj, string nonce, bool closeRecovery = false, bool fromTree = false)
     {
         if (_emptyKpBusy || _startupClosed || _serverConn is not { } server || nonce != ScopedShellNonce) return;
         if (!_emptyKpEventsInstalled)
@@ -52,27 +60,43 @@ public partial class MainWindow
         {
             if (_emptyKpPending is { } previous)
             {
-                await ResolveEmptyKpAsync(previous, allowOpen: !closeRecovery);
+                var sameObject = previous.Origin.Object.Id == obj.Id;
+                await ResolveEmptyKpAsync(previous, allowOpen: !closeRecovery && sameObject);
+                if (!closeRecovery && !sameObject && _emptyKpPending is null)
+                    ReportEmptyKp("Прежняя операция сверена. Повторите команду для выбранной папки.");
                 return; // a recovery click never opens a new form or repeats the INSERT
             }
-            if (closeRecovery || !CanOfferEmptyKp(obj, CurrentMode) ||
-                CaptureOwnedObjectHeaderContext(obj, nonce, page: true) is not { } origin ||
-                origin.Route.Cursor is not { } displayed) return;
+            if (closeRecovery) return;
+            if (!CanLeaveScopedEstimate())
+            {
+                ReportEmptyKp("Завершите текущую правку и сверку, затем повторите создание КП.");
+                return;
+            }
+            if (!CanOfferEmptyKp(obj, CurrentMode) ||
+                CaptureOwnedObjectHeaderContext(obj, nonce, page: !fromTree) is not { } origin ||
+                origin.Route.Cursor is not { } displayed)
+            {
+                ReportEmptyKp("Папка или подключение изменились. Обновите список и откройте «Новое КП» заново.");
+                return;
+            }
             var visit = _emptyKpPageVisit;
             bool Current() => EmptyKpPageCurrent(origin, visit, server, origin.DataGeneration) &&
-                ReferenceEquals(_selectedObject, obj) && _objects.Any(o => ReferenceEquals(o, obj));
-            if (!Current()) return;
+                (!origin.Page || ReferenceEquals(_selectedObject, obj)) && _objects.Any(o => ReferenceEquals(o, obj));
+            if (!Current()) throw new SqlWriteDependencyException("Папка изменилась. Откройте «Новое КП» заново.");
             var connection = origin.Route.Connection;
             var basis = await SqlEmptyKpCreateCommand.CaptureAsync(connection, nonce, obj.Id, displayed);
             if (!Current() || basis.ObjectId != obj.Id || !StringComparer.Ordinal.Equals(basis.Name, obj.Name) ||
-                !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
+                !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                throw new SqlWriteDependencyException("Изменились папка или данные формы. Откройте «Новое КП» заново.");
             // Tag is hidden on the normal New form; the SQL core inherits it from the object.
             var dialog = new ContractDialog(basis.Name, [], basis.Companies, [new ObjectTag("", "— обычный")],
                 defaultCompany: basis.DefaultCompanyId, allowCopy: false, allowExcelImport: false) { Owner = this };
             dialog.KindCombo.IsEnabled = false;
-            if (dialog.ShowDialog() != true || dialog.ImportExcelRequested ||
+            if (dialog.ShowDialog() != true) return;
+            if (dialog.ImportExcelRequested ||
                 dialog.Result is not { Kind: "kp", BaseContractId: null, CopyFrom: null, AgreementId: null, AnnexNumber: "" } value ||
-                !Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
+                !Current() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+                throw new SqlWriteDependencyException("Не подтверждена прежняя папка или форма пустого КП. Откройте команду заново.");
             var input = new SqlServerWorkspace.NewContractData("kp", value.Number, value.Date, value.Name, value.CompanyId, null);
             var command = new SqlEmptyKpCreateCommand(nonce, basis, input, Guid.NewGuid(), _emptyKpSession);
             var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
@@ -106,8 +130,11 @@ public partial class MainWindow
         catch (Exception ex)
         {
             LogError(ex);
-            if (!_startupClosed) StatusText.Text = _emptyKpPending is null ? "Новое КП: " + ex.Message :
-                "Откройте «Новое КП» для сверки прежней операции без повторной записи. " + ex.Message;
+            var reason = ex is Microsoft.Data.SqlClient.SqlException { Number: 8622 }
+                ? "SQL не смог адресно прочитать документы папки (8622). Нужно проверить индекс по объекту."
+                : ex.Message;
+            ReportEmptyKp(_emptyKpPending is null ? reason :
+                "Откройте «Новое КП» для сверки прежней операции без повторной записи. " + reason, show: !closeRecovery);
         }
         finally { _emptyKpBusy = false; }
     }
@@ -124,7 +151,7 @@ public partial class MainWindow
         if (SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpSession, intent, result, journalOnly: true))
         {
             _emptyKpPending = null;
-            StatusText.Text = "КП не создано. Для новой попытки снова откройте «Новое КП».";
+            ReportEmptyKp("КП не создано. Для новой попытки снова откройте «Новое КП».", show: allowOpen);
             return;
         }
         _ = SqlWriteReceipt.RequireConfirmed(_emptyKpSession, intent, result);
@@ -134,13 +161,18 @@ public partial class MainWindow
         _emptyKpPending = null;
         var origin = pending.Origin;
         bool Current(long generation) => EmptyKpPageCurrent(origin, pending.Visit, pending.Server, generation);
-        if (!allowOpen || !Current(origin.DataGeneration) || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
+        if (!allowOpen) return;
+        if (!Current(origin.DataGeneration) || !read.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+        {
+            ReportEmptyKp("КП создано, но папка или открытая страница изменилась. Обновите список (F5).");
+            return;
+        }
         if (read.Superseded || read.Navigation is not { } fresh || fresh.Object.Id != origin.Object.Id ||
             fresh.Object.Archived || fresh.RestoredDocumentId != read.Id ||
             fresh.Documents.SingleOrDefault(d => d.Id == read.Id && d.ObjectId == fresh.Object.Id) is not
                 { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null } target)
         {
-            StatusText.Text = "Создание подтверждено, но документ или объект уже изменился. Обновите список.";
+            ReportEmptyKp("КП создано, но документ или объект уже изменился. Обновите список (F5).");
             return;
         }
         PublishScopedObjectRows(fresh);
@@ -149,5 +181,6 @@ public partial class MainWindow
         if (Current(origin.DataGeneration + 1) && read.Cursor.IsCompletedContinuationOf(ScopedShellCursor) &&
             _objects.Any(o => ReferenceEquals(o, fresh.Object)) && _docs.Any(d => ReferenceEquals(d, target)))
             OpenEstimate(target.Id);
+        else ReportEmptyKp("КП создано, но открытая страница изменилась. Обновите список (F5).");
     }
 }
