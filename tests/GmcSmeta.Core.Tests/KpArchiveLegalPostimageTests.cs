@@ -212,6 +212,9 @@ public sealed class KpArchiveLegalPostimageTests
         Assert.DoesNotContain("var generation = _estimateOpenGeneration;", finish);
         Assert.DoesNotContain("var mode = CurrentMode;", finish);
         var reconcile = finish.IndexOf("ReconcileOwnedSchema32(pending.Connection", StringComparison.Ordinal);
+        var shellFence = finish.IndexOf("if (!SameShell()) throw new SqlWriteDependencyException(\"Подключение изменилось после сверки.\")", reconcile, StringComparison.Ordinal);
+        var nonApp = finish.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_kpArchiveSession, command.Intent, result, journalOnly: true)", StringComparison.Ordinal);
+        Assert.True(reconcile >= 0 && shellFence > reconcile && nonApp > shellFence);
         var compare = finish.IndexOf("generation != _estimateOpenGeneration || dataGeneration != _navigationDataGeneration", reconcile, StringComparison.Ordinal);
         var release = finish.IndexOf("_kpArchivePending = null;", compare, StringComparison.Ordinal);
         var status = finish.IndexOf("Операция с архивом КП подтверждена журналом.", release, StringComparison.Ordinal);
