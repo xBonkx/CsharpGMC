@@ -262,12 +262,12 @@ public sealed class EstimateReloadSchedulingSourceTests
         var idleContext = feed.Split("private bool ScopedEstimateFeedContextCurrent() =>")[1].Split(';')[0];
         Assert.Contains("!_cellRecoveryDialogOpen", idleContext);
         Assert.Contains("(!HasCellRecovery || (_isKp && !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&", idleContext);
-        Assert.Contains("!HasScopedCloseBarrier && _cellRecovery.LatestSequence == _lastPresentedCellRecovery", idleContext);
+        Assert.Contains("!HasScopedCloseBarrier && _cellRecovery.ReportVersion == _lastPresentedCellRecovery", idleContext);
         var report = ReadApp("EstimateView.CellRecovery.cs");
-        Assert.Contains("dialog.ShowDialog();\n            _lastPresentedCellRecovery = last;", report);
-        Assert.DoesNotContain("AcknowledgeThrough", report.Split("dialog.ShowDialog();")[1]);
-        Assert.DoesNotContain("AcknowledgeThrough", feed);
-        Assert.DoesNotContain("AcknowledgeThrough", reload);
+        Assert.Contains("dialog.ShowDialog();\n            _lastPresentedCellRecovery = shownVersion;", report);
+        Assert.DoesNotContain("_cellRecovery.Acknowledge(", report.Split("dialog.ShowDialog();")[1]);
+        Assert.DoesNotContain("_cellRecovery.Acknowledge(", feed);
+        Assert.DoesNotContain("_cellRecovery.Acknowledge(", reload);
         Assert.Contains("prefetchedScoped: loaded, prefetchedCancellation: token", feed);
         Assert.Contains("!prefetchedCancellation.CanBeCanceled", reload);
         Assert.Contains("prefetchedScoped is null\n            ? new CancellationTokenSource()\n            : CancellationTokenSource.CreateLinkedTokenSource(prefetchedCancellation)", reload);

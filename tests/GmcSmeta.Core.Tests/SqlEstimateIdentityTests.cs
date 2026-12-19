@@ -22,6 +22,29 @@ public sealed class SqlEstimateIdentityTests
     private static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand step) => new(SqlWriteExecutionState.ConfirmedApplied,
         new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
+    [Theory]
+    [InlineData("0,00001", "0.00001")]
+    [InlineData("=1/100000", "0.00001")]
+    [InlineData("0.0000000000000000000000000001", "0.0000000000000000000000000001")]
+    [InlineData("0", "0")]
+    [InlineData("", "0")]
+    public void ForwardQuantityUsesOriginalEditorGrammarWithoutReparsingNativeFloat(string input, string expected)
+    {
+        var original = Original(R(1, quantity: 2, formulas: "{\"price\":\"=7*2\"}"));
+        var session = Guid.NewGuid();
+        var edit = SqlEstimateIdentityCommand.Create(original, "qty", [1], input, Guid.NewGuid(), session);
+        var forwarded = Assert.IsType<string>(edit.ForwardQuantityInput);
+        Assert.Null(SqlServerDatabase.ValidateCellInput("qty", forwarded, out _, out _, out var value));
+        var desired = decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(desired, value!.Value);
+        Assert.Equal(input, forwarded);
+        Assert.Equal(V((double)desired), Change(edit, 1, "qty").Desired);
+        Assert.Equal(SqlFormulaKeyEvidence.FromInput("qty", input), Change(edit, 1, "formula_qty").Desired);
+        var undo = edit.CreateInverse(session, Confirm(edit), Guid.NewGuid());
+        Assert.Null(undo.ForwardQuantityInput);
+        Assert.Equal(V(2d), Change(undo, 1, "qty").Desired);
+    }
+
     [Fact]
     public void OrdinaryIdentityCommandRetainsItsEstimateVisitUntilTheExistingFifoAdmission()
     {

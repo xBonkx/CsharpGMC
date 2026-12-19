@@ -195,8 +195,10 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("witness.NativeInvoiceFact.HasValue == row.Fact", feed);
         Assert.Contains("ReadSummarySupplierWork(conn, tx,", feed);
         var ui = Source("EstimateView.CostSummary.cs");
-        Assert.Contains("FromOwnedSummarySupplierWorkCost(rows, row.SupplierGroupKey!, supplierMembers)", ui);
+        Assert.Contains("FromOwnedSummarySupplierWorkCost(rows, singleSupplier ?? row.SupplierGroupKey!, supplierMembers)", ui);
         Assert.Contains("row.MemberIds.All(full.ContainsKey)", ui);
+        Assert.Contains("singleSupplier is not null && supplierMembers is null", ui);
+        Assert.Contains("string.Equals(edit.SingleWorkSupplier, SingleSummaryWorkSupplier(edit.Row, edit.Field)", ui);
         var proof = Source("Db/SqlCostGroupOriginal.cs", "GmcSmeta.Core");
         Assert.Contains("summary_supplier_work_cost_v1:", proof);
         Assert.Contains("summary_supplier_work_sell_fact_v2:", proof);

@@ -1142,13 +1142,14 @@ public partial class ActsEditorView : UserControl
             CanRead() && ScopedExtraEditRowAvailable(hit);
         bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() && ScopedExtraRowAvailable(hit);
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
-        rest.Click += (_, _) => { if (CanExecute()) FillRest_Click(sender, new RoutedEventArgs()); };
+        bool CanFill() => menuTarget.ScopedNonce is null ? CanExecute() && menuRows.Length > 0 :
+            CanRead() && CanFillScopedSelection(menuRows);
+        rest.Click += (_, _) => { if (CanFill()) FillRest_Click(sender, new RoutedEventArgs()); };
         var clear = ContextMenuIcons.Create("Убрать выделенное", "X", danger: true);
         bool CanClear()=>CanExecute() || menuTarget.ScopedNonce is not null &&
             CanRead() && CanClearScopedSelection(menuRows);
         clear.Click += (_, _) => { if (CanClear()) ClearSelected_Click(sender, new RoutedEventArgs()); };
-        var enabled = CanExecute() && menuRows.Length > 0;
-        rest.IsEnabled = enabled;
+        rest.IsEnabled = CanFill();
         clear.IsEnabled = CanClear() && menuRows.Length>0;
         menu.Items.Add(rest);
         menu.Items.Add(clear);
@@ -1218,6 +1219,13 @@ public partial class ActsEditorView : UserControl
                 p.ClosedByOthers, p.LineQty, p.Price, p.OutOfKp, (p.LineFormula ?? "").Contains('@'))),
             _rows.Select(Row),
             (selection??GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>()).Select(Row));
+    }
+
+    private bool CanFillScopedSelection(IEnumerable<KsRowVm> rows)
+    {
+        if (!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;
+        var edits = KsBatchQuantities.FillRemaining(SelectedPositionStates(rows));
+        return edits.Count > 0 && edits.All(edit => _scopedInputs!.Quantities.ContainsKey(edit.PositionId));
     }
 
     /// <summary>«Закрыть выделенное» (acts.fill mode=rest): вписать весь остаток выделенных строк.</summary>
@@ -2162,7 +2170,7 @@ public partial class ActsEditorView : UserControl
         var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
         FillRestButton.IsEnabled = editable && hasSelection ||
-            scopedBatch && GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().Any();
+            scopedExport is not null && CanFillScopedSelection(GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>());
         ClearButton.IsEnabled=_scopedReadNonce is null ? FillRestButton.IsEnabled :
             CanClearScopedSelection(GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
         RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||

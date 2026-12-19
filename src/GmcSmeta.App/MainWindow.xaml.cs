@@ -555,7 +555,17 @@ public partial class MainWindow : Window
 
     private void Home_Click(object sender, RoutedEventArgs e) => ShowHome();
 
-    private void NewObject_Click(object sender, RoutedEventArgs e) => EditObjectProperties(null);
+    private bool CanUsePrimaryCreate => CurrentMode == NavigationMode.Kp && ScopedShellNonce is not null
+        ? !_startupClosed && _serverConn is not null
+        : SqlWritesEnabled || CanOfferOwnedObjectCreate;
+
+    private async void NewObject_Click(object sender, RoutedEventArgs e)
+    {
+        if (!CanUsePrimaryCreate) return;
+        if (CurrentMode == NavigationMode.Kp && ScopedShellNonce is { } nonce)
+            await RunOwnedPrimaryEmptyKpAsync(nonce);
+        else EditObjectProperties(null);
+    }
     private void ObjectProperties_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedObject is { } obj) EditObjectProperties(obj.Id);
@@ -1213,9 +1223,11 @@ public partial class MainWindow : Window
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (!_ready) return;
-        if ((SqlWritesEnabled || CanOfferOwnedObjectCreate) && e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
+        if (CanUsePrimaryCreate && e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
         {
-            EditObjectProperties(null); e.Handled = true; return;
+            e.Handled = true;
+            NewObject_Click(this, new RoutedEventArgs());
+            return;
         }
         if (e.Key == Key.I && Keyboard.Modifiers == ModifierKeys.Control && CanOpenExcelImport)
         {

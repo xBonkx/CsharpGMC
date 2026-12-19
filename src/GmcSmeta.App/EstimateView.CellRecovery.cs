@@ -15,12 +15,12 @@ public partial class EstimateView
 
     internal void ScheduleCellRecoveryReport()
     {
-        if (!HasCellRecovery || _cellRecovery.LatestSequence <= _lastPresentedCellRecovery) return;
+        if (!HasCellRecovery || _cellRecovery.ReportVersion <= _lastPresentedCellRecovery) return;
         Dispatcher.BeginInvoke(new Action(() =>
         {
             if (_detached || !IsLoaded || !IsVisible || CacheReadOrWriteInProgress ||
                 HasUnsettledCacheWrites || HasActiveEstimateEdit() ||
-                _cellRecovery.LatestSequence <= _lastPresentedCellRecovery) return;
+                _cellRecovery.ReportVersion <= _lastPresentedCellRecovery) return;
             ShowCellRecoveryReport(Window.GetWindow(this));
         }), DispatcherPriority.Background);
     }
@@ -34,7 +34,7 @@ public partial class EstimateView
             return;
         }
         var entries = _cellRecovery.Snapshot();
-        var last = entries[^1].Edit.Sequence;
+        var shownVersion = _cellRecovery.ReportVersion;
         var report = new StringBuilder();
         report.AppendLine("GMC-Смета · неподтверждённые правки");
         report.AppendLine($"Документ: {_doc.Title} (ID {_contractId})");
@@ -94,7 +94,7 @@ public partial class EstimateView
         dialog.Content = panel;
         void Acknowledge()
         {
-            _cellRecovery.AcknowledgeThrough(last);
+            _cellRecovery.Acknowledge(entries);
             if (!HasCellRecovery && !HasUnsettledCacheWrites && !_serverConflict)
                 DetachSaveCloseGuard();
             dialog.Close();
@@ -119,10 +119,13 @@ public partial class EstimateView
         try
         {
             dialog.ShowDialog();
-            _lastPresentedCellRecovery = last;
+            _lastPresentedCellRecovery = shownVersion;
         }
         finally { _cellRecoveryDialogOpen = false; }
         if (HasCellRecovery)
+        {
             SetStatus("Есть несохранённые правки · ПКМ → Несохранённые правки…", true);
+            ScheduleCellRecoveryReport(); // A pending completion may have arrived while the modal report was open.
+        }
     }
 }

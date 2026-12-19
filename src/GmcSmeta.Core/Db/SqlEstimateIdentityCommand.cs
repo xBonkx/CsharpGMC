@@ -21,6 +21,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly IReadOnlyDictionary<long, Row> after;
     private readonly string? groupKey;
     internal bool IsCostTabRootText { get; }
+    // Forward DML reuses the already validated editor literal/formula; native FLOAT
+    // remains the authoritative value in the intent, SQL parameter and receipt.
+    internal string? ForwardQuantityInput { get; private init; }
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
     private readonly ScopedExcelQuantityBatchEvidence? excelQuantity;
 
@@ -188,7 +191,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             if (Math.Abs(old - quantity) > 0.0000005m)
                 next[parent] = next[parent] with { Quantity = SqlWriteValue.From((double)quantity) };
         }
-        return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText);
+        return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText)
+            { ForwardQuantityInput = field == "qty" ? input : null };
     }
 
     internal SqlEstimateIdentityCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)

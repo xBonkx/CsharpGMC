@@ -48,11 +48,34 @@ public sealed class CellEditRecoveryLedgerTests
         ledger.RecordFailure(first, false, "Rejected");
         var snapshot = ledger.Snapshot();
         ledger.RecordFailure(second, false, "Rejected");
-        ledger.AcknowledgeThrough(snapshot[^1].Edit.Sequence);
+        ledger.Acknowledge(snapshot);
         Assert.Equal(second, Assert.Single(ledger.Snapshot()).Edit);
-        ledger.AcknowledgeThrough(second.Sequence);
+        ledger.Acknowledge(ledger.Snapshot());
         Assert.Equal(0, ledger.Count);
-        Assert.Equal(0L, ledger.LatestSequence);
+        Assert.Empty(ledger.Snapshot());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LateFailureOfEarlierInputIsStillUnseenAfterReport(bool acknowledge)
+    {
+        var ledger = new CellEditRecoveryLedger();
+        var earlier = ledger.BeginContract(12, "price", "1,23", "Ранее");
+        var later = ledger.BeginContract(12, "qty", "4", "Позже");
+        ledger.RecordFailure(later, false, "Not sent");
+        var shown = ledger.Snapshot();
+        var shownVersion = ledger.ReportVersion;
+        ledger.RecordFailure(later, false, "Duplicate");
+        Assert.Equal(shownVersion, ledger.ReportVersion);
+        ledger.RecordFailure(earlier, true, "Unknown COMMIT");
+        if (acknowledge) ledger.Acknowledge(shown);
+        Assert.True(ledger.ReportVersion > shownVersion);
+        Assert.Equal(acknowledge ? 1 : 2, ledger.Count);
+        var unseen = ledger.Snapshot()[0];
+        Assert.Equal(earlier, unseen.Edit);
+        Assert.True(unseen.UnknownCommit);
+        Assert.Equal("1,23", unseen.Edit.Input);
     }
 
     [Fact]

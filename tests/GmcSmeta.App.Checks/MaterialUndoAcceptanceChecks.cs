@@ -178,7 +178,7 @@ internal static class MaterialUndoAcceptanceChecks
                 Require(entries[0].Edit.Input == "151,25" && entries[0].UnknownCommit &&
                     entries[1].Edit.Input == "351,25" && !entries[1].UnknownCommit,
                     "Recovery distinguishes uncertain SQL receipt from unsent input and preserves exact text");
-                ledger.AcknowledgeThrough(ledger.LatestSequence);
+                ledger.Acknowledge(ledger.Snapshot());
                 Require(Snapshot().Equals(totalsConfirmed), "SQL trigger rolls back both totals");
             }
             finally { using var drop = new SqlCommand("DROP TRIGGER dbo.cost_tab_fault", c); drop.ExecuteNonQuery(); }
@@ -201,7 +201,7 @@ internal static class MaterialUndoAcceptanceChecks
             Program.PumpUntil(() => conflictLedger.Count == 1, "preserve rejected input after another client writes");
             Require(conflictLedger.Snapshot().Single() is { UnknownCommit: false, Edit.Input: "170" },
                 "Stale edit is preserved but never sent to SQL");
-            conflictLedger.AcknowledgeThrough(conflictLedger.LatestSequence);
+            conflictLedger.Acknowledge(conflictLedger.Snapshot());
             Program.PumpUntil(TotalsReady, "reload after totals revision conflict");
             Require(((CostTotalsData)Field("_costTotalsData")!).Lines.Single(r => r.Key == "trans").Cost == 160m,
                 "Revision conflict reconciles to the other client's confirmed value");
@@ -266,7 +266,7 @@ internal static class MaterialUndoAcceptanceChecks
                 Program.PumpUntil(() => rejected.IsCompleted, "rejected summary receipt");
                 var ledger = (CellEditRecoveryLedger)Field("_cellRecovery")!;
                 Require(ledger.Snapshot().Any(entry => entry.Edit.Input == "777,25" && entry.Edit.Field == "m_uprice"), "Exact failed summary input retained for recovery");
-                ledger.AcknowledgeThrough(ledger.LatestSequence); // synthetic input only; prevent a modal report in this unattended check
+                ledger.Acknowledge(ledger.Snapshot()); // synthetic input only; prevent a modal report in this unattended check
                 Require(Snapshot().Equals(beforeFailure), "Late failure changes no SQL values");
             }
             finally { using var drop = new SqlCommand("DROP TRIGGER dbo.material_summary_fault", c); drop.ExecuteNonQuery(); }

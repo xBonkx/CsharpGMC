@@ -98,7 +98,7 @@ public partial class EstimateView
         // A postponed copyable report still prevents leaving (CanTransferDocument), not reading peer edits.
         !_cellRecoveryDialogOpen &&
         (!HasCellRecovery || (_isKp && !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&
-            !HasScopedCloseBarrier && _cellRecovery.LatestSequence == _lastPresentedCellRecovery)) &&
+            !HasScopedCloseBarrier && _cellRecovery.ReportVersion == _lastPresentedCellRecovery)) &&
         EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
         (!_inlineStagesOn || (!_inlineStagesLoading && !_inlineStageCommandBusy &&
             _stageEditSession is null && !_stageReadbackRequired)) &&

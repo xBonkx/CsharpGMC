@@ -40,6 +40,7 @@ internal static class MaterialsVisibleRowsChecks
         replacement[1] = new Row { Name = original[1].Name };
         if (MaterialsVisibleRows.SameReferences(original, replacement))
             throw new Exception("Authoritative row replacement was skipped.");
+        CheckSupplierIdentityView();
         CheckAmbiguousReuseAndPresentation();
         CheckSharedSearch();
         CheckSectionSearchDisclosure();
@@ -52,6 +53,24 @@ internal static class MaterialsVisibleRowsChecks
         CheckAcceptedSearchMemo();
         CheckDetachedInitialVisibility();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    private static void CheckSupplierIdentityView()
+    {
+        var top = new List<CostMaterialsPosition> {
+            new(7, 2, null, "А", "м", 1, 2, null, null, "Север", "", "", false),
+            new(8, 2, null, "Б", "м", 1, 2, null, null, "Юг", "", "", false)
+        };
+        var rows = EstimateView.MaterialsBuildOrderedRows(top, new(), "sup", default);
+        var selected = rows.Single(r => r.PositionId == 7);
+        var header = selected.Parent!;
+        if (!EstimateView.MaterialsIdentityVisualTarget("sup", selected) ||
+            EstimateView.MaterialsIdentityVisualTarget("sup", header) ||
+            EstimateView.MaterialsIdentityVisualTarget("sup_same", selected))
+            throw new Exception("Only an explicit position in the plain supplier view owns the identity editor.");
+        selected.Parent = rows.Single(r => r.IsSystemHeader && !ReferenceEquals(r, header));
+        if (EstimateView.MaterialsIdentityVisualTarget("sup", selected))
+            throw new Exception("A stale position must not be admitted under another supplier.");
     }
 
     private static void CheckAmbiguousReuseAndPresentation()

@@ -14,7 +14,8 @@ public sealed class CellEditRecoveryLedger
     private long _sequence;
     private readonly SortedDictionary<long, Failure> _failures = new();
     public int Count => _failures.Count;
-    public long LatestSequence => _failures.Count == 0 ? 0 : _failures.Last().Key;
+    // Arrival order can differ from edit order. Only a genuinely new failure changes a shown report.
+    public long ReportVersion { get; private set; }
 
     public Attempt Begin(IReadOnlyList<long> ids, string field, string input, string label)
     {
@@ -47,15 +48,17 @@ public sealed class CellEditRecoveryLedger
     public void RecordFailure(Attempt edit, bool unknownCommit, string? error)
     {
         // Keep the initiating diagnostic even if a later exception repeats it.
-        _failures.TryAdd(edit.Sequence, new(edit, unknownCommit, error ?? ""));
+        if (_failures.TryAdd(edit.Sequence, new(edit, unknownCommit, error ?? "")))
+            ReportVersion++;
     }
 
     public Failure[] Snapshot() => _failures.Values.ToArray();
 
     // A report acknowledges only entries actually included in its snapshot.
-    public void AcknowledgeThrough(long sequence)
+    public void Acknowledge(IReadOnlyList<Failure> shown)
     {
-        foreach (var key in _failures.Keys.TakeWhile(key => key <= sequence).ToArray())
-            _failures.Remove(key);
+        foreach (var entry in shown)
+            if (_failures.TryGetValue(entry.Edit.Sequence, out var current) && ReferenceEquals(current, entry))
+                _failures.Remove(entry.Edit.Sequence);
     }
 }

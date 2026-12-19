@@ -174,7 +174,7 @@ internal static class F61NetworkClientChecks
                     Peer(tab + "-first"); Await(Queue(tab, rows[0], "purchase_price", "402"), "stale write"); Wait(Idle, "conflict readback");
                     var ledger = (CellEditRecoveryLedger)Field("_cellRecovery")!;
                     Require(ledger.Snapshot().Any(x => x.Edit.Input == "402"), "Rejected input must remain recoverable");
-                    ledger.AcknowledgeThrough(ledger.LatestSequence); Mark(tab + "-rejected");
+                    ledger.Acknowledge(ledger.Snapshot()); Mark(tab + "-rejected");
                 }
                 Verify(docs[0], rows[0], "purchase_price", 401); Barrier(tab + "-conflict-verified");
                 Measure(tab + "/conflict/reload", () => Reload(tab)); Barrier(tab + "-done");
@@ -191,7 +191,7 @@ internal static class F61NetworkClientChecks
                             Await(Queue(tab, rows[0], "purchase_price", "777"), "rejected SQL receipt"); Wait(Idle, "failure readback");
                             var ledger = (CellEditRecoveryLedger)Field("_cellRecovery")!;
                             Require(ledger.Snapshot().Any(x => x.Edit.Input == "777"), "Failed input retained");
-                            ledger.AcknowledgeThrough(ledger.LatestSequence);
+                            ledger.Acknowledge(ledger.Snapshot());
                             Verify(docs[0], rows[0], "purchase_price", 401);
                         });
                     } finally { Ddl("DROP TRIGGER dbo.f61_network_fault"); }

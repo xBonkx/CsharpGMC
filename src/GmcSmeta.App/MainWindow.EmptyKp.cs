@@ -18,6 +18,46 @@ public partial class MainWindow
         mode == NavigationMode.Kp && !obj.Archived && ScopedShellNonce is not null &&
         ScopedShellCursor is { IsPartial: false };
 
+    private async Task RunOwnedPrimaryEmptyKpAsync(string nonce)
+    {
+        if (_emptyKpBusy || _startupClosed || nonce != ScopedShellNonce || CurrentMode != NavigationMode.Kp) return;
+        if (ScopedShellCursor is not { IsPartial: false } cursor || _serverConn is not { } server)
+        {
+            ReportEmptyKp("Список объектов ещё не подтверждён. Обновите его (F5) и повторите.");
+            return;
+        }
+        var generation = _navigationDataGeneration;
+        var objects = _objects.Where(o => !o.Archived).ToArray();
+        if (objects.Length == 0)
+        {
+            ReportEmptyKp("Сначала создайте объект: «Договоры» → «Новый договор».");
+            return;
+        }
+
+        // A visible document or object card may supply the parent. From the
+        // empty page, require an explicit choice rather than using a hidden selection.
+        var target = PageHost.Content is EstimateView || ReferenceEquals(PageHost.Content, ObjectPage)
+            ? _selectedObject : null;
+        if (target is null || !objects.Any(o => ReferenceEquals(o, target)))
+        {
+            var picker = new SectionPickerDialog(objects.Select(o => ((long)o.Id,
+                string.IsNullOrWhiteSpace(o.Address) ? o.Name : $"{o.Name} — {o.Address}")),
+                "Новое КП", "Выберите объект, в котором нужно создать КП.",
+                action: "Продолжить", fieldName: "Объект") { Owner = this };
+            if (picker.ShowDialog() != true || picker.SelectedSectionId is not long selected) return;
+            target = objects.SingleOrDefault(o => o.Id == selected);
+        }
+        if (target is null || generation != _navigationDataGeneration ||
+            !ReferenceEquals(cursor, ScopedShellCursor) || !ReferenceEquals(server, _serverConn) ||
+            nonce != ScopedShellNonce || !CanOfferEmptyKp(target, CurrentMode) ||
+            !_objects.Any(o => ReferenceEquals(o, target)))
+        {
+            ReportEmptyKp("Список объектов изменился. Откройте «Новое КП» ещё раз.");
+            return;
+        }
+        await RunOwnedEmptyKpAsync(target, nonce, fromTree: true);
+    }
+
     private bool EmptyKpPageCurrent(ObjectHeaderContext origin, long visit, object server, long generation) =>
         DocumentFileRouteCurrent(origin.Route) && _navigationDataGeneration == generation &&
         ReferenceEquals(server, _serverConn) && CurrentMode == NavigationMode.Kp && !_objectCardTransitionPending &&

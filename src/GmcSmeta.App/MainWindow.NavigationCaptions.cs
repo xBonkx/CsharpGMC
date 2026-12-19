@@ -9,7 +9,10 @@ public partial class MainWindow
     {
         var captions = NavigationModeCaptions.For(CurrentMode);
         NewObjectButton.Content = EmptyNewObjectButton.Content = captions.Create;
-        NewObjectButton.ToolTip = EmptyNewObjectButton.ToolTip = captions.CreateHint;
+        NewObjectButton.ToolTip = EmptyNewObjectButton.ToolTip =
+            CurrentMode == NavigationMode.Kp && ScopedShellNonce is not null
+                ? "Создать пустое КП в существующем объекте (Ctrl+N)" : captions.CreateHint;
+        NewObjectButton.IsEnabled = CanUsePrimaryCreate;
         AutomationProperties.SetName(NewObjectButton, captions.Create);
         AutomationProperties.SetName(EmptyNewObjectButton, captions.Create);
         NavigationSearchPlaceholder.Text = captions.Search + "…";

@@ -5,6 +5,24 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SummaryCommandPolicyTests
 {
     [Theory]
+    [InlineData("kp","pos","w_ucost",15,15,"A","A")]
+    [InlineData("kp","pos","w_usell",15,15,"A","A")]
+    [InlineData("kp","pos","w_usell",15,16,"A",null)]
+    [InlineData("kp","pos","w_usell",0,15,"A",null)]
+    [InlineData("kp","pos","w_ucost",15,15,"",null)]
+    [InlineData("kp","pos","markup",15,15,"A",null)]
+    [InlineData("kp","pos","m_ucost",15,15,"A",null)]
+    [InlineData("same","pos","w_usell",15,15,"A",null)]
+    [InlineData("sup","pos","w_usell",15,15,"A",null)]
+    [InlineData("kp","system","w_ucost",15,15,"A",null)]
+    public void SingleRowSupplierWorkUsesOnlyItsExactDisplayedKpPosition(string mode, string kind,
+        string column, long position, long member, string supplier, string? expected)
+    {
+        Assert.Equal(expected, SummaryCommandPolicy.SingleRowWorkSupplier(mode, kind, column, position, [member], supplier));
+        Assert.Null(SummaryCommandPolicy.SingleRowWorkSupplier(mode, kind, column, position, [member, 32], supplier));
+    }
+
+    [Theory]
     [InlineData("pos", "supplier", false, false, 1, 1, true, true)]
     [InlineData("pos", "supplier", false, false, 3, 0, true, true)]
     [InlineData("system", "supplier", false, false, 5, 0, true, true)]

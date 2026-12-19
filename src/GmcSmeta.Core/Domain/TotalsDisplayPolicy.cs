@@ -7,6 +7,11 @@ namespace GmcSmeta.Core.Domain;
 public static class TotalsDisplayPolicy
 {
     public static string MoneyText(decimal? value) => value is decimal amount && amount != 0m ? Money.Format(amount) : "";
+    // The grid hides both zero and missing costs. Only the editor needs to distinguish them.
+    internal static string CostEditText(decimal? displayCost, double? storedCost) =>
+        (storedCost is double raw ? Money.FromDouble(raw) : displayCost) is decimal cost
+            ? NumberText.QtyText(cost) : "";
+
     public static string SellText(decimal? value) => value is null ? "—" : MoneyText(value);
     public static string PercentText(decimal cost, decimal sell) =>
         cost != 0m ? ((sell - cost) / cost * 100m).ToString("0.0", CultureInfo.GetCultureInfo("ru-RU")) + "%" : "";

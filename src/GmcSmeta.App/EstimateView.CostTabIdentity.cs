@@ -26,13 +26,25 @@ public partial class EstimateView
             (source.Unit.Value as string ?? "") == unit ? native : null;
     }
 
-    private SqlEstimateIdentityOriginal? MaterialsCostTabIdentity(MaterialsRow row, string field, SqlWriteFeedCursor cursor) =>
-        _materialsMode == "kp" && !row.IsGroup && !row.IsSub && !row.HasChildren &&
-        row.Source is { ParentId: null, IsAreaSummary: false, Work: false } source &&
-        source.Id == row.PositionId && ReferenceEquals(source, _materialsById.GetValueOrDefault(source.Id)) &&
-        source.Name == row.Name && source.Unit == row.Unit
-            ? CostTabRootIdentity(row.PositionId, source.SystemId, row.Name, row.Unit, field, cursor, _materialsFeedKinds)
-            : null;
+    // In the plain supplier view a header groups positions for display, not for writing.
+    // The target is still one explicitly edited native position, never all header members.
+    internal static bool MaterialsIdentityVisualTarget(string mode, MaterialsRow row) =>
+        !row.IsSystemHeader && !row.IsGroup && !row.IsSub && !row.HasChildren &&
+        (mode == "kp" || mode == "sup" &&
+         row.Parent is { IsSystemHeader: true, IsGroup: true, Parent: null } header &&
+         header.MemberIds.Contains(row.PositionId));
+
+    private SqlEstimateIdentityOriginal? MaterialsCostTabIdentity(MaterialsRow row, string field, SqlWriteFeedCursor cursor)
+    {
+        if (field is not ("name" or "unit") || !MaterialsIdentityVisualTarget(_materialsMode, row) ||
+            row.Source is not { ParentId: null, IsAreaSummary: false, Work: false } source ||
+            source.Id != row.PositionId || !ReferenceEquals(source, _materialsById.GetValueOrDefault(source.Id)) ||
+            source.Name != row.Name || source.Unit != row.Unit) return null;
+        var native = CostTabRootIdentity(row.PositionId, source.SystemId, row.Name, row.Unit, field, cursor, _materialsFeedKinds);
+        // The supplier projection hides components, so HasChildren alone is not evidence here.
+        return _materialsMode == "sup" && native?.Rows.Values.Any(r => r.Parent == row.PositionId) == true
+            ? null : native;
+    }
 
     // Summary indents regular positions under a system header; that is
     // presentation, not a component/ownership flag. SQL proves ParentId.
@@ -46,6 +58,8 @@ public partial class EstimateView
     private void QueueMaterialsCostTabIdentity(ScopedMaterialsEditor editor, SqlEstimateIdentityOriginal original, string input)
     {
         var row = editor.Row;
+        var mode = _materialsMode;
+        var parent = row.Parent;
         var observed = _materialsFeedObserved;
         var generation = _materialsLoadVersion;
         var order = _materialsOrderVersion;
@@ -55,7 +69,7 @@ public partial class EstimateView
             ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) &&
             ReferenceEquals(observed, _materialsFeedObserved) && ReferenceEquals(editor.Snapshot, _materialsData) &&
             ReferenceEquals(original, MaterialsCostTabIdentity(row, editor.Field, editor.Cursor)) &&
-            MaterialsGrid.Items.Contains(row) &&
+            mode == _materialsMode && ReferenceEquals(parent, row.Parent) && GridSelectionScope.IsCurrentRow(MaterialsGrid, row) &&
             !_materialsLoading && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
         _ = SubmitCostTabRootIdentityAsync(original, row.PositionId, editor.Field, input, row.Name, Current);

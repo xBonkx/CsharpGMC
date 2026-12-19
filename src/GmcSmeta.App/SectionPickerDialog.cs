@@ -17,7 +17,8 @@ public sealed class SectionPickerDialog : Window
 
     public SectionPickerDialog(IEnumerable<(long Id, string Label)> sections,
         string title = "Перенести позицию в раздел",
-        string instruction = "Куда перенести позицию вместе с комплектующими?")
+        string instruction = "Куда перенести позицию вместе с комплектующими?",
+        string action = "Перенести", string fieldName = "Раздел назначения")
     {
         Title = title;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -31,13 +32,13 @@ public sealed class SectionPickerDialog : Window
         _sections = new ComboBox {
             ItemsSource = sections.Select(x => new Choice(x.Id, x.Label)).ToArray(), SelectedIndex = -1, TabIndex = 0 };
         DynamicFormLayout.Field(_sections);
-        System.Windows.Automation.AutomationProperties.SetName(_sections, "Раздел назначения");
+        System.Windows.Automation.AutomationProperties.SetName(_sections, fieldName);
         _sections.SetBinding(ToolTipProperty, new System.Windows.Data.Binding("SelectedItem.Label") { Source = _sections });
         root.Children.Add(_sections);
         var bar = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 2 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
-        var ok = new Button { Content = "Перенести", IsEnabled = false, TabIndex = 1 };
+        var ok = new Button { Content = action, IsEnabled = false, TabIndex = 1 };
         _sections.SelectionChanged += (_, _) => ok.IsEnabled = SelectedSectionId is not null;
         ok.Click += (_, _) =>
         {

@@ -73,6 +73,14 @@ public sealed class ActMenuSourceTests
         Assert.Contains("FillRestButton.IsEnabled = editable && hasSelection ||", code);
         Assert.Contains("ClearButton.IsEnabled=_scopedReadNonce is null ? FillRestButton.IsEnabled",code);
         Assert.Contains("CanRead() && CanClearScopedSelection(menuRows)",code);
+        Assert.Contains("bool CanFill() => menuTarget.ScopedNonce is null ? CanExecute() && menuRows.Length > 0 :", code);
+        Assert.Contains("CanRead() && CanFillScopedSelection(menuRows);", code);
+        Assert.Contains("if (CanFill()) FillRest_Click(sender, new RoutedEventArgs());", code);
+        Assert.Contains("rest.IsEnabled = CanFill();", code);
+        Assert.Contains("scopedExport is not null && CanFillScopedSelection(GridSelectionScope.Rows(ActGrid)", code);
+        Assert.Contains("if (!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;", code);
+        Assert.Contains("edits.Count > 0 && edits.All(edit => _scopedInputs!.Quantities.ContainsKey(edit.PositionId))", code);
+
         Assert.Contains("await ClearScopedMixedAsync(scopedTarget,mixedSheet,scopedSelection,scopedEdits)",code);
         Assert.Contains("ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);
         Assert.Contains("PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;", code);

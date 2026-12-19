@@ -163,7 +163,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         Assert.Contains("cached.ShowCellRecoveryReport(this);", main);
         Assert.Contains("if (!IsCurrentEstimateOpen(request, contractId, cached)) return;", main);
         Assert.Contains("Clipboard.SetText(text)", report);
-        Assert.Contains("_cellRecovery.AcknowledgeThrough(last)", report);
+        Assert.Contains("_cellRecovery.Acknowledge(entries)", report);
         Assert.Contains("report.AppendLine(edit.Input)", report);
         Assert.DoesNotContain("QueueSave(", report);
         Assert.DoesNotContain("SqlServerDatabase.", report);

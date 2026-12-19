@@ -40,7 +40,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                         nativeManual: after[id].Manual.Value as double?, scoped: true);
                 else if (field == "qty")
                 {
-                    var input = after[id].Quantity.Value is double q ? q.ToString("R", System.Globalization.CultureInfo.InvariantCulture) : "";
+                    var input = ForwardQuantityInput ?? throw new InvalidOperationException("Missing prepared quantity input.");
                     var error = SqlServerDatabase.ValidateCellInput(field, input, out var numeric, out var trimmed, out var number);
                     if (error is not null) throw new SqlWriteDependencyException(error);
                     saved = SqlServerDatabase.SaveCellCore(conn, tx, id, original.Owner.ContractId, field,

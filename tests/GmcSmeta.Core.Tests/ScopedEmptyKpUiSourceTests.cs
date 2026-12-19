@@ -3,6 +3,29 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedEmptyKpUiSourceTests
 {
     [Fact]
+    public void PrimaryAndEmptyPageNewKpUseTheProtectedKpRouteInsteadOfCreatingAnObject()
+    {
+        var markup = AppResourceSource.ReadSource("MainWindow.xaml");
+        Assert.Contains("x:Name=\"NewObjectButton\"", markup);
+        Assert.Contains("x:Name=\"EmptyNewObjectButton\"", markup);
+        Assert.Equal(2, markup.Split("Click=\"NewObject_Click\"", StringSplitOptions.None).Length - 1);
+
+        var shell = AppResourceSource.ReadSource("MainWindow.xaml.cs");
+        Assert.Contains("CurrentMode == NavigationMode.Kp && ScopedShellNonce is { } nonce", shell);
+        Assert.Contains("await RunOwnedPrimaryEmptyKpAsync(nonce);", shell);
+        Assert.Contains("else EditObjectProperties(null);", shell);
+        Assert.Contains("CanUsePrimaryCreate && e.Key == Key.N", shell);
+        var code = AppResourceSource.ReadSource("MainWindow.EmptyKp.cs");
+        var entry = code.Split("private async Task RunOwnedPrimaryEmptyKpAsync", 2)[1]
+            .Split("private bool EmptyKpPageCurrent", 2)[0];
+        Assert.Contains("picker.ShowDialog() != true", entry);
+        Assert.Contains("generation != _navigationDataGeneration", entry);
+        Assert.Contains("ReferenceEquals(cursor, ScopedShellCursor)", entry);
+        Assert.Contains("await RunOwnedEmptyKpAsync(target, nonce, fromTree: true);", entry);
+        Assert.DoesNotContain("EditObjectProperties", entry);
+    }
+
+    [Fact]
     public void TreeEmptyKpWorksOnlyForTheValidatedClickedObjectAndNeverCallsLegacyInScopedMode()
     {
         var shell = AppResourceSource.ReadSource("MainWindow.xaml.cs");

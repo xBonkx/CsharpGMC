@@ -424,11 +424,14 @@ public partial class EstimateView
             var (marginText, pctText, neg) = TotalsMargin(line.Cost, line.Sell);
             var costEditable = line.CostEditable && CanEditTotalsArticle(line.Key, "cost");
             var sellEditable = line.SellEditable && CanEditTotalsArticle(line.Key, "sell");
+            var storedCost = costEditable && _scopedReadNonce is not null && _scopedTotalsGridOriginal is { } original &&
+                SqlTotalsArticlePolicy.TryFind(TotalsField(line.Key, "cost"), out var article)
+                ? original.Value(article).Value as double? : null;
             rows.Add(new TotalsRow
             {
                 Kind = "line", Key = line.Key, Name = line.Name, NameTip = nameTip,
                 CostText = TotalsMoney(line.Cost),
-                CostRaw = costEditable && line.Cost is decimal c ? NumberText.QtyText(c) : "",
+                CostRaw = costEditable ? TotalsDisplayPolicy.CostEditText(line.Cost, storedCost) : "",
                 SellText = GmcSmeta.Core.Domain.TotalsDisplayPolicy.SellText(line.Sell),
                 SellRaw = sellEditable && line.Sell is decimal s ? NumberText.QtyText(s) : "",
                 SellTip = sellTip,
