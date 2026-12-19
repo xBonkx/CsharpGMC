@@ -255,6 +255,10 @@ public sealed class TrashReadLifecycleTests
         Assert.Contains("unresolved.Connection != connection || unresolved.Nonce != nonce", shellTrash);
         Assert.Contains("!cursor.IsCompletedContinuationOf(pending.Cursor)", shellTrash);
         Assert.Contains("pending.Confirmed ?? await Task.Run", shellTrash);
+        var reconcile = shellTrash.IndexOf("ReconcileOwnedSchema32(pending.Connection, pending.Nonce, pending.Command.Intent)", StringComparison.Ordinal);
+        var fence = shellTrash.IndexOf("ScopedShellCursor?.IsCompletedContinuationOf(pending.Cursor) != true)", reconcile, StringComparison.Ordinal);
+        var nonApp = shellTrash.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_shellTrashSession, pending.Command.Intent, confirmed, journalOnly: true)", StringComparison.Ordinal);
+        Assert.True(reconcile >= 0 && fence > reconcile && nonApp > fence);
         Assert.Contains("_sqlConnectionString == pending.Connection && ScopedShellNonce == pending.Nonce", shellTrash);
         Assert.Contains("if (_shellTrashPending is not null)", main);
         Assert.Contains("Сначала вернитесь к исходному подключению S-01 и сверьте операцию корзины.", main);

@@ -135,6 +135,10 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("Изменилось подключение операции корзины.");
             var confirmed = pending.Confirmed ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, pending.Command.Intent));
+            // Do not settle or report a recovery result into another shell state.
+            if (_startupClosed || _sqlConnectionString != pending.Connection || ScopedShellNonce != pending.Nonce ||
+                ScopedShellCursor?.IsCompletedContinuationOf(pending.Cursor) != true)
+                throw new SqlWriteDependencyException("Изменилось подключение операции корзины.");
             if (SqlWriteReceipt.IsConfirmedNonApplication(_shellTrashSession, pending.Command.Intent, confirmed, journalOnly: true))
             {
                 _shellTrashPending = null;
