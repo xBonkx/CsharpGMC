@@ -28,6 +28,9 @@
                   GridLinesVisibility="All" HeadersVisibility="Column"
                   MouseDoubleClick="TrashGrid_DoubleClick" ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.VirtualizationMode="Recycling" Style="{StaticResource DocumentTable}" CanUserResizeRows="False">
             <DataGrid.Columns>
+                <DataGridTextColumn x:Name="EmptyDocumentEntryNumberColumn" Header="№ записи" Binding="{Binding EmptyDocumentEntryNumber}"
+                                    Width="Auto" MinWidth="76" Visibility="Collapsed" IsReadOnly="True"
+                                    ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                 <DataGridTextColumn Header="Что" Binding="{Binding KindText}" Width="90" ElementStyle="{StaticResource CompactCostText}" HeaderStyle="{StaticResource KsTextHeader}"/>
                 <DataGridTextColumn Header="Название" Binding="{Binding Title}" Width="*" MinWidth="150" ElementStyle="{StaticResource CompactCostText}" HeaderStyle="{StaticResource KsTextHeader}"/>
                 <DataGridTextColumn Header="Карточка" Binding="{Binding ObjectName}" Width="200" ElementStyle="{StaticResource CompactCostText}" HeaderStyle="{StaticResource KsTextHeader}"/>

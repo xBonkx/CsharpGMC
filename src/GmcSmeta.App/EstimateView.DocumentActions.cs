@@ -11,10 +11,16 @@ public partial class EstimateView
 {
     private ContextMenu? _documentActionsMenu;
 
-    internal bool HasOwnedKpCopyCapability(string connection, string nonce, SqlWriteFeedCursor cursor) =>
-        CanOpenOwnedFiles(connection, nonce) && !_estimateReadbackPublicationPending &&
-        _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
-        _scopedFeedKinds?.Contains(SqlKpCopyCommand.FixtureKind) == true;
+    internal string? OwnedKpCopyCapabilityIssue(string connection, string nonce, SqlWriteFeedCursor cursor)
+    {
+        if (!CanTransferDocument)
+            return "Завершите редактирование и дождитесь подтверждения записи.";
+        if (!CanOpenOwnedFiles(connection, nonce) || _estimateReadbackPublicationPending ||
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor) != true || _scopedFeedKinds is not { } kinds)
+            return "Допуск копирования ещё не подтверждён для открытого КП. Обновите КП (F5).";
+        return kinds.Contains(SqlKpCopyCommand.FixtureKind) ? null :
+            "На этом подключении S-01 копирование КП не разрешено.";
+    }
 
     private void MoreActions_Click(object sender, RoutedEventArgs e)
     {
@@ -84,7 +90,9 @@ public partial class EstimateView
             !_doc.StageRest && (!_isKp || snapshot.Locked));
         Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate",
             () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document), kp,
-            disabledReason: () => "Откройте обычное КП без незавершённых правок. Для копирования нужен допуск на этом подключении.");
+            disabledReason: _scopedReadNonce is null
+                ? () => "Откройте обычное КП без незавершённых правок. Для копирования нужен допуск на этом подключении."
+                : () => main.OwnedKpCopyUnavailableReason(document) ?? "Документ или выбор изменились. Откройте меню снова.");
         Add("Создать КП из остатка…", CopyContract_Click, "Duplicate",
             () => Settled() && main.CanCopyStageRest(_contractId, _objectId), _doc.StageRest && _isKp);
         Add(_scopedReadNonce is null ? "Оформить как приложение (закупки, выдача, КС)…" :
@@ -139,7 +147,9 @@ public partial class EstimateView
             () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedAreaBySystem(snapshot), kp,
             disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false));
         Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers", () => Write(false), kp);
-        Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers", () => Write(false), kp);
+        Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedAreaBySystem(snapshot, rectangularOnly: true), kp,
+            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false, rectangularOnly: true));
         Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers", () => Write(false), kp);
         Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo",
             () => _scopedReadNonce is null ? Write(false) : Current() && CanExpandOwnScopedArea(snapshot), kp,

@@ -142,21 +142,36 @@ public partial class EstimateView
             ScopedAreaOwnerCurrent(area, snapshot);
     }
 
-    private string ScopedAreaUnavailableReason(EstimateDocument snapshot, bool undo)
+    private string ScopedAreaUnavailableReason(EstimateDocument snapshot, bool undo, bool rectangularOnly = false)
     {
         if (_scopedFeedKinds?.Contains(SqlAreaBySystemCommand.FixtureKind) != true)
             return "Для сворачивания м² по системам нет допуска в текущем подключении S-01.";
         if (_scopedPublishedArea is { ScopeRefusal: { } reason } area && ScopedAreaOwnerCurrent(area, snapshot))
             return reason;
+        if (rectangularOnly && TryGetScopedAreaBySystem(snapshot, rectangularOnly: false, out _, out var wholePlan) &&
+            wholePlan.RectangularVariant is null)
+            return "В этом КП нет строк для сворачивания в режиме «только прямоугольные».";
         return undo
             ? "Развернуть можно только своё подтверждённое сворачивание, пока состав КП не изменился."
             : "Нужно обычное неподписанное КП без формул, связей и готовых групп м². Если данные менялись, нажмите F5.";
     }
 
-    private bool CanStartScopedAreaBySystem(EstimateDocument snapshot) =>
-        _scopedPublishedArea is { Original: { } original } area &&
-        original.Identity.ObjectId == _objectId && ScopedAreaOwnerCurrent(area, snapshot) &&
-        ScopedEstimateReady(snapshot) && CanTransferDocument;
+    private bool CanStartScopedAreaBySystem(EstimateDocument snapshot, bool rectangularOnly = false) =>
+        TryGetScopedAreaBySystem(snapshot, rectangularOnly, out _, out _);
+
+    private bool TryGetScopedAreaBySystem(EstimateDocument snapshot, bool rectangularOnly,
+        out ScopedAreaPublication area, out SqlAreaBySystemCommand.Original original)
+    {
+        area = null!;
+        original = null!;
+        if (_scopedPublishedArea is not { Original: { } basis } publication ||
+            (rectangularOnly ? basis.RectangularVariant : basis) is not { } selected ||
+            selected.Identity.ObjectId != _objectId || !ScopedAreaOwnerCurrent(publication, snapshot) ||
+            !ScopedEstimateReady(snapshot) || !CanTransferDocument) return false;
+        area = publication;
+        original = selected;
+        return true;
+    }
 
     private bool OwnAreaHistoryStepCurrent(bool undo,
         (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
@@ -173,19 +188,22 @@ public partial class EstimateView
         ReferenceEquals(snapshot, _estimate) && ScopedHistoryReady(undo: true) &&
         _scopedUndo[^1].Command.Adapter is SqlAreaBySystemCommand;
 
-    private async Task CollapseScopedAreaBySystemAsync()
+    private async Task CollapseScopedAreaBySystemAsync(bool rectangularOnly = false)
     {
-        if (_estimate is not { } snapshot || !CanStartScopedAreaBySystem(snapshot) ||
-            _scopedPublishedArea is not { Original: { } original } area) return;
+        if (_estimate is not { } snapshot ||
+            !TryGetScopedAreaBySystem(snapshot, rectangularOnly, out var area, out var original)) return;
         var owner = CaptureScopedAreaOwner(area, snapshot);
+        var prompt = rectangularOnly
+            ? "Свернуть м² по системам, оставив круглые и неоднозначные воздуховоды и фасонку отдельными строками?"
+            : "Свернуть воздуховоды, фасонку и изоляцию в м² по системам?";
         if (MessageBox.Show(Window.GetWindow(this),
-            $"Свернуть воздуховоды, фасонку и изоляцию в м² по системам?\n\n" +
+            prompt + "\n\n" +
             $"Исходные позиции останутся вложенными: {original.Groups.Sum(group => group.Rows.Count)} строк " +
             $"в {original.Groups.Count} группах. Свернуть можно только показанный состав КП.",
             "Сворачивание в м²", MessageBoxButton.YesNo, MessageBoxImage.Question,
             MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-        if (!owner() || !CanStartScopedAreaBySystem(snapshot)) return;
+        if (!owner() || !CanStartScopedAreaBySystem(snapshot, rectangularOnly)) return;
         try
         {
             var session = _scopedSession;
@@ -194,8 +212,9 @@ public partial class EstimateView
                 var command = SqlAreaBySystemCommand.Prepare(area.Nonce, original, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
-            if (session != _scopedSession || !owner() || !CanStartScopedAreaBySystem(snapshot)) return;
-            await SubmitScopedEstimateAsync(prepared, "Сворачивание м²", "m2_mode", "По системам",
+            if (session != _scopedSession || !owner() || !CanStartScopedAreaBySystem(snapshot, rectangularOnly)) return;
+            await SubmitScopedEstimateAsync(prepared, "Сворачивание м²", "m2_mode",
+                rectangularOnly ? "Только прямоугольные по системам" : "По системам",
                 ownerBeforeAdmission: owner);
         }
         catch (Exception ex) { if (owner()) SetStatus(ex.Message, true); }
@@ -237,7 +256,8 @@ public partial class EstimateView
         if (session != _scopedSession || !Handoff() || !ScopedHistoryReady(undo)) return true;
         await SubmitScopedEstimateAsync(prepared,
             undo ? "Разворачивание м²" : "Повтор сворачивания м²", "m2_mode",
-            undo ? "Исходные строки" : "По системам", undo ? -1 : 1, ownerBeforeAdmission: Handoff);
+            undo ? "Исходные строки" : areaCommand.RectangularOnly ? "Только прямоугольные по системам" : "По системам",
+            undo ? -1 : 1, ownerBeforeAdmission: Handoff);
         return true;
     }
 }

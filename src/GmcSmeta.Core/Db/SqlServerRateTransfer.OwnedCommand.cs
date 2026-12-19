@@ -34,17 +34,22 @@ public static partial class SqlServerRateTransfer
             static RateDocument Freeze(RateDocument doc) => doc with { Rows = Array.AsReadOnly(doc.Rows.ToArray()) };
         }
 
+        internal bool HasOwnedOrdinaryRatePair(int donorId, int recipientId) =>
+            Materials && SourceObject > 0 && SourceObject == TargetObject && Data.Source.Id != Data.Target.Id &&
+            Rows.TryGetValue(donorId, out var donor) && donor.Owner == Data.Source.Id &&
+            Rows.TryGetValue(recipientId, out var recipient) && recipient.Owner == Data.Target.Id &&
+            donor.Parent is null && donor.StageSource is null && recipient.Parent is null && recipient.StageSource is null;
+
         // First enabled surface: one automatic, unprotected material match.
         // Leave the stored formula map and every other field exactly as read.
         internal OwnedCommand PrepareSingleCustomerPrice(int donorId, int recipientId, bool zeroConfirmed,
             Guid operation, Guid session)
         {
-            if (!Materials || SourceObject <= 0 || SourceObject != TargetObject || Data.Source.Id == Data.Target.Id ||
-                !Rows.TryGetValue(donorId, out var donor) || donor.Owner != Data.Source.Id ||
-                !Rows.TryGetValue(recipientId, out var recipient) || recipient.Owner != Data.Target.Id ||
-                donor.Parent is not null || donor.StageSource is not null ||
-                recipient.Parent is not null || recipient.StageSource is not null ||
-                recipient.Price is not (null or 0d) || recipient.Price == 0d && !zeroConfirmed ||
+            if (!HasOwnedOrdinaryRatePair(donorId, recipientId))
+                throw new SqlWriteDependencyException("Перенос возможен только между обычными строками двух КП одного объекта.");
+            var donor = Rows[donorId];
+            var recipient = Rows[recipientId];
+            if (recipient.Price is not (null or 0d) || recipient.Price == 0d && !zeroConfirmed ||
                 donor.Price is not double rate || !double.IsFinite(rate) || rate <= 0d ||
                 !HasNoCustomerFormula(donor) || !HasNoCustomerFormula(recipient))
                 throw new SqlWriteDependencyException("Допустима только одна исходная цена без формулы в пустую строку обычного КП.");

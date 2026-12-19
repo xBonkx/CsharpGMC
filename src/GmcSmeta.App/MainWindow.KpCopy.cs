@@ -24,16 +24,33 @@ public partial class MainWindow
         doc is { Kind: "kp", IsStage: false, StageNo: 0, StageRest: false, IsKpArchived: false,
             BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } };
 
-    private bool KpCopyCapabilityCurrent(DocRow doc) =>
-        DocumentsWorkspaceSurface.IsVisible && _openDocumentId == doc.Id &&
-        PageHost.Content is EstimateView owner && _sqlConnectionString is { } connection &&
-        ScopedShellNonce is { } nonce && ScopedShellCursor is { IsPartial: false } cursor &&
-        owner.HasOwnedKpCopyCapability(connection, nonce, cursor);
+    private string? KpCopyCapabilityIssue(DocRow doc)
+    {
+        if (!DocumentsWorkspaceSurface.IsVisible || _openDocumentId != doc.Id ||
+            PageHost.Content is not EstimateView owner)
+            return "Сначала откройте это КП.";
+        if (_sqlConnectionString is not { } connection || ScopedShellNonce is not { } nonce ||
+            ScopedShellCursor is not { IsPartial: false } cursor)
+            return "Допуск копирования ещё не подтверждён для открытого КП. Обновите КП (F5).";
+        return owner.OwnedKpCopyCapabilityIssue(connection, nonce, cursor);
+    }
 
-    internal bool CanOfferOwnedKpCopy(DocRow doc) =>
-        !_startupClosed && !HasKpCopyToSettle && CurrentMode == NavigationMode.Kp &&
-        OrdinaryCopyKp(doc) && KpCopyCapabilityCurrent(doc) && DocumentLocallyCurrent(doc) &&
-        _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) && CanStartDocumentMutation(doc);
+    private bool KpCopyCapabilityCurrent(DocRow doc) => KpCopyCapabilityIssue(doc) is null;
+
+    internal string? OwnedKpCopyUnavailableReason(DocRow doc)
+    {
+        if (_startupClosed) return "Приложение закрывается.";
+        if (_kpCopyBusy) return "Дождитесь завершения операции с копией КП.";
+        if (_kpCopyPending is not null) return "Сначала нажмите F5 для сверки предыдущей операции с копией КП.";
+        if (CurrentMode != NavigationMode.Kp) return "Откройте это КП в разделе КП.";
+        if (!OrdinaryCopyKp(doc)) return "S-01 копирует только самостоятельные КП, не этапы, остатки или приложения.";
+        if (KpCopyCapabilityIssue(doc) is { } issue) return issue;
+        if (!DocumentLocallyCurrent(doc) || !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived))
+            return "КП или его объект изменились. Обновите список (F5).";
+        return CanStartDocumentMutation(doc) ? null : "Завершите редактирование и дождитесь подтверждения записи.";
+    }
+
+    internal bool CanOfferOwnedKpCopy(DocRow doc) => OwnedKpCopyUnavailableReason(doc) is null;
 
     private bool KpCopyShellCurrent(KpCopyOrigin origin) =>
         !_startupClosed && ReferenceEquals(origin.Server, _serverConn) &&

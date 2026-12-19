@@ -15,6 +15,9 @@ internal sealed partial class SqlAreaBySystemCommand
         internal CellWriteBaseline Image { get; }
         internal string Title => (string)Image.Snapshot.Rows("contract").Single()["name"]!;
         internal IReadOnlyList<AreaCollapsePlan.Group> Groups { get; }
+        internal bool RectangularOnly { get; }
+        internal string Mode => Area.CollapseMode(whole: false, rectangularOnly: RectangularOnly);
+        internal Original? RectangularVariant { get; }
 
         internal static Original Capture(SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token)
         {
@@ -61,6 +64,38 @@ internal sealed partial class SqlAreaBySystemCommand
             var byId = roots.ToDictionary(row => row.Id);
             foreach (var child in Groups.SelectMany(group => group.Rows))
                 _ = AreaCollapsePlan.CollapsedMetadata(byId[child.Id].ExtraJson, child.SystemId, child.Order);
+
+            var rectangular = FilterRectangularGroups(Groups, byId);
+            if (rectangular.Count != 0)
+                RectangularVariant = new(Identity, Image, rectangular);
+        }
+
+        private Original(SqlSectionIdentity identity, CellWriteBaseline image, IReadOnlyList<AreaCollapsePlan.Group> groups)
+        {
+            Identity = identity;
+            Image = image;
+            Groups = groups;
+            RectangularOnly = true;
+        }
+
+        // Rectangular-by-system only removes original candidates with the
+        // existing legacy filter. Address, key, title, relative order and
+        // rounded area inputs stay the same; discard empty groups.
+        internal static IReadOnlyList<AreaCollapsePlan.Group> FilterRectangularGroups(
+            IReadOnlyList<AreaCollapsePlan.Group> groups, IReadOnlyDictionary<long, AreaCollapsePlan.Position> byId)
+        {
+            var selected = new List<AreaCollapsePlan.Group>(groups.Count);
+            foreach (var group in groups)
+            {
+                var rows = group.Rows.Where(child =>
+                {
+                    var original = byId[child.Id];
+                    return !Area.KeepSeparateInRectangularMode(original.Name, original.Unit);
+                }).ToArray();
+                if (rows.Length != 0)
+                    selected.Add(rows.Length == group.Rows.Count ? group : group with { Rows = Array.AsReadOnly(rows) });
+            }
+            return selected.AsReadOnly();
         }
 
         private static decimal Decimal(object? raw) => Convert.ToDecimal(raw, CultureInfo.InvariantCulture);
@@ -107,7 +142,7 @@ internal sealed partial class SqlAreaBySystemCommand
             var basis = Image.Snapshot;
             var tables = basis.TableNames.ToDictionary(key => key, key => basis.Rows(key).ToList());
             tables["positions"] = rows.OrderBy(r => r.Key).Select(r => r.Value).ToList();
-            tables["contract"] = [new(basis.Rows("contract").Single(), StringComparer.Ordinal) { ["m2_mode"] = "sys" }];
+            tables["contract"] = [new(basis.Rows("contract").Single(), StringComparer.Ordinal) { ["m2_mode"] = Mode }];
             return new(new UndoSnapshot(Image.ContractId, tables), Image.Context);
         }
 

@@ -16,7 +16,7 @@ public sealed class RateTransferOwnedUiSourceTests
     [Fact]
     public void OwnedHeaderRoutesExclusivelyToOwnedDialogAndOneFifoCommand()
     {
-        var header = AppResourceSource.ReadSource("EstimateView.Header.cs");
+        var header = AppResourceSource.ReadSource("EstimateView.Header.cs").ReplaceLineEndings("\n");
         var handler = header[header.IndexOf("private void TransferRates_Click", StringComparison.Ordinal)..];
         Assert.Contains("if (_scopedReadNonce is not null)", handler);
         Assert.Contains("OpenScopedRateTransfer(snapshot);\n            return;", handler);
@@ -45,6 +45,19 @@ public sealed class RateTransferOwnedUiSourceTests
         var source = dialog.IndexOf("original.SourceObject != source.ObjectId", capture, StringComparison.Ordinal);
         var publish = dialog.IndexOf("_ownedOriginal = original", capture, StringComparison.Ordinal);
         Assert.True(capture >= 0 && stale > capture && source > stale && publish > source);
+    }
+
+    [Fact]
+    public void OwnedComponentOrStagePairHasAnExplanationAndCannotConfirmZeroOrApply()
+    {
+        var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
+        Assert.Contains("original.HasOwnedOrdinaryRatePair(row.Source.Id, target.Id)", dialog);
+        Assert.Contains("ResultText = OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status", dialog);
+        Assert.Contains("selected.ZeroReview && !OwnedPairUnavailable(selected)", dialog);
+        Assert.Contains("ZeroButton.IsEnabled = canReview && !pairUnavailable", dialog);
+        Assert.Contains("ApplyButton.IsEnabled = canReview && !pairUnavailable", dialog);
+        Assert.Contains("WriteAttempted || !ApplyButton.IsEnabled", dialog);
+        Assert.Contains("OwnedPairUnavailable(row) || excluded.Contains(row.Source.Id)", dialog);
     }
 
     [Fact]

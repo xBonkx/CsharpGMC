@@ -61,6 +61,43 @@ public sealed class RateTransferOwnedCommandTests
     }
 
     [Fact]
+    public void PreviewAndPrepareRequireTheSameExactPhysicalDonorAndRecipient()
+    {
+        var original = Example();
+        var donor = original.Rows[11];
+        var recipient = original.Rows[22];
+        Assert.True(original.HasOwnedOrdinaryRatePair(11, 22));
+        Assert.False(original.HasOwnedOrdinaryRatePair(22, 11));
+        Assert.False(original.HasOwnedOrdinaryRatePair(11, 90));
+        // A linked physical stage row retains a foreign lineage in the
+        // projection, but the legacy matcher ignores lineage between two KP roots.
+        var linked = new TransferData(original.Data.Source,
+            original.Data.Target with { Rows = [original.Data.Target.Rows.Single() with { Lineage = 41 }] }, []);
+        var automatic = Assert.Single(RateTransfer.MakePreview(linked, [RateFields.Price], overwrite: false));
+        Assert.True(automatic.Exact && automatic.HasChanges);
+        var linkedRecipient = new SqlServerRateTransfer.OwnedOriginal(original.Nonce, original.Epoch, linked, true,
+            [donor, recipient with { StageSource = 41 }], 101, 101);
+        Assert.False(linkedRecipient.HasOwnedOrdinaryRatePair(automatic.Source.Id, automatic.Target!.Id));
+        Assert.Throws<SqlWriteDependencyException>(() => Plan(linkedRecipient, Guid.NewGuid()));
+        foreach (var (source, target, targetObject) in new[]
+        {
+            (donor with { Parent = 41 }, recipient, 101L),
+            (donor, recipient with { Parent = 42 }, 101L),
+            (donor with { StageSource = 41 }, recipient, 101L),
+            (donor, recipient with { StageSource = 42 }, 101L),
+            (donor with { Owner = 2 }, recipient, 101L),
+            (donor, recipient with { Owner = 1 }, 101L),
+            (donor, recipient, 102L),
+        })
+        {
+            var invalid = new SqlServerRateTransfer.OwnedOriginal(original.Nonce, original.Epoch, original.Data, true,
+                [source, target], original.SourceObject, targetObject);
+            Assert.False(invalid.HasOwnedOrdinaryRatePair(11, 22));
+            Assert.Throws<SqlWriteDependencyException>(() => Plan(invalid, Guid.NewGuid()));
+        }
+    }
+
+    [Fact]
     public void OrdinaryPairExcludesRestAndArchiveButDoesNotRequireMissingCompany()
     {
         var snapshot = SqlServerRateTransfer.OwnedOrdinaryRateDocumentPredicate(hold: false);

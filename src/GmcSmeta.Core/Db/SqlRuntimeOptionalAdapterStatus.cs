@@ -7,7 +7,16 @@ namespace GmcSmeta.Core.Db;
 internal static class SqlRuntimeOptionalAdapterStatus
 {
     internal sealed record Capability(string Kind, bool RequiresGeneratedIdentity);
-    internal sealed record Entry(string Kind, string Status, string Reason, bool TypedAdapterRegistered);
+    internal sealed record Entry(string Kind, string Status, string Reason, bool TypedAdapterRegistered)
+    {
+        public string DeploymentEvidence => (Status, Reason) switch
+        {
+            ("READY", _) => "ENABLED_METADATA_ONLY",
+            ("MISSING", _) when TypedAdapterRegistered => "CODE_ONLY_NOT_INSTALLED",
+            (_, "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED" or "SNAPSHOT_OR_PROTOCOL_METADATA_UNAVAILABLE") => "NOT_ASSESSED",
+            _ => "BLOCKED"
+        };
+    }
 
     // Administrative status is not authority to execute an operation. The
     // normal client verifies its own runtime admission and enabled server row.
@@ -68,14 +77,22 @@ internal static class SqlRuntimeOptionalAdapterStatus
         {
             var capability = Kinds[index];
             var registered = SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind);
-            int state = -1;
+            int state = -1, restore = -1;
             if (installation)
             {
                 using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
                 BindAdapterProbe(cmd, capability);
                 state = cmd.ExecuteScalar() is int exact ? exact : -1;
+                // The live empty-KP move requires the independently enabled
+                // inverse, not just its own row and the generated-ID slot.
+                if (state == 1 && generated && capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind)
+                {
+                    cmd.Parameters.Clear();
+                    BindTrashRestoreProbe(cmd);
+                    restore = cmd.ExecuteScalar() is int inverse ? inverse : -1;
+                }
             }
-            entries[index] = Classify(capability, installation, state, registered, generated);
+            entries[index] = Classify(capability, installation, state, registered, generated, restore);
         }
         tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
         return entries;
@@ -85,6 +102,14 @@ internal static class SqlRuntimeOptionalAdapterStatus
     {
         if (!Kinds.Contains(capability))
             throw new ArgumentException("Expected a reviewed optional kind.", nameof(capability));
+        BindExactAdapterProbe(command, capability.Kind);
+    }
+
+    internal static void BindTrashRestoreProbe(SqlCommand command) =>
+        BindExactAdapterProbe(command, SqlStandaloneTrashRestoreCommand.FixtureKind);
+
+    private static void BindExactAdapterProbe(SqlCommand command, string kind)
+    {
         const string exact = "DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)";
         command.CommandText = $"""
             SELECT CASE
@@ -94,10 +119,11 @@ internal static class SqlRuntimeOptionalAdapterStatus
               WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE {exact} AND protocol_version=2 AND enabled=0) THEN 2
               ELSE -1 END;
             """;
-        command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = capability.Kind;
+        command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = kind;
     }
 
-    internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated)
+    internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated,
+        int trashRestore = -1)
     {
         if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
         return state switch
@@ -108,6 +134,13 @@ internal static class SqlRuntimeOptionalAdapterStatus
             _ when !registered => new(capability.Kind, "INCOMPATIBLE", "TYPED_ADAPTER_NOT_REGISTERED", false),
             _ when capability.RequiresGeneratedIdentity && !generated =>
                 new(capability.Kind, "INCOMPATIBLE", "GENERATED_ID_SLOT_NOT_VERIFIED", true),
+            _ when capability.Kind == SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind && trashRestore != 1 =>
+                new(capability.Kind, "INCOMPATIBLE", trashRestore switch
+                {
+                    0 => "TRASH_RESTORE_MISSING",
+                    2 => "TRASH_RESTORE_DISABLED",
+                    _ => "TRASH_RESTORE_METADATA_INVALID"
+                }, true),
             _ => new(capability.Kind, "READY", "METADATA_ONLY", true)
         };
     }

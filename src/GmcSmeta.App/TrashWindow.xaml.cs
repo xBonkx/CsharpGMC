@@ -64,6 +64,7 @@ public partial class TrashWindow : Window
         InitializeComponent();
         if (scopedNonce is not null)
         {
+            EmptyDocumentEntryNumberColumn.Visibility = Visibility.Visible;
             Title = fullId == 0 ? "Корзина" : "Корзина — этапы открытого КП и отдельные записи";
             TrashGrid.SelectionChanged += (_, _) => RefreshScopedSelectionButtons();
         }
@@ -265,9 +266,11 @@ public partial class TrashWindow : Window
                         (standalone.Entry.Kind == "contract" && !standalone.DestinationExists
                             ? " Исходная карточка отсутствует, будет создана новая." : "")
                     : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
+            var entryLabel = !forget && standalone is not null && row.EmptyDocumentEntryNumber.Length > 0
+                ? $"Запись №{row.EmptyDocumentEntryNumber}. " : "";
             if (MessageBox.Show(this,
                 $"{(forget ? "Удалить навсегда" : "Восстановить")} «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
-                details + " При изменении исходных данных операция будет отклонена.",
+                entryLabel + details + " При изменении исходных данных операция будет отклонена.",
                 caption, MessageBoxButton.YesNo, forget ? MessageBoxImage.Warning : MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
             accepted = SameSelection();
@@ -362,6 +365,8 @@ public partial class TrashWindow : Window
     private sealed record Row(SqlServerTrash.TrashEntry Entry)
     {
         public long Id => Entry.Id;
+        public string EmptyDocumentEntryNumber => Entry is { Kind: "contract", StageOf: null, Rows: 0 }
+            ? Entry.Id.ToString(CultureInfo.InvariantCulture) : "";
         public string KindText => Entry.Kind == "object" ? "Карточка" : "Документ";
         public string Title => Entry.Title;
         public string ObjectName => Entry.ObjectName;

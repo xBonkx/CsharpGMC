@@ -24,6 +24,22 @@ public sealed class ScopedAreaWpfRoutingTests
     }
 
     [Fact]
+    public void RectangularBySystemRoutesThroughItsOwnSnapshotVariantAndKeepsWholeCommandsOut()
+    {
+        var buttons = ReadApp("EstimateView.AreaCollapse.cs");
+        var menu = ReadApp("EstimateView.DocumentActions.cs");
+        var route = ReadApp("EstimateView.ScopedArea.cs");
+        Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaBySystemAsync(rectangularOnly: true);", buttons);
+        Assert.Contains("else TransformArea(whole: false, rectangularOnly: true);", buttons);
+        Assert.Contains("Current() && CanStartScopedAreaBySystem(snapshot, rectangularOnly: true)", menu);
+        Assert.Contains("(rectangularOnly ? basis.RectangularVariant : basis) is not { } selected", route);
+        Assert.Contains("!ScopedAreaOwnerCurrent(publication, snapshot)", route);
+        Assert.Contains("!CanStartScopedAreaBySystem(snapshot, rectangularOnly)", route);
+        Assert.Contains("CollapseAreaWhole_Click, \"Layers\", () => Write(false)", menu);
+        Assert.Contains("CollapseAreaRectWhole_Click, \"Layers\", () => Write(false)", menu);
+    }
+
+    [Fact]
     public void DisabledAreaCommandShowsOnlyCurrentSnapshotEvidenceAndNeverWeakensItsGate()
     {
         var route = ReadApp("EstimateView.ScopedArea.cs");

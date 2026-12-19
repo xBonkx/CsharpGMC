@@ -6,11 +6,26 @@ public sealed class ScopedKpCopyUiSourceTests
     public void CopyIsNotOfferedFromAnUnadmittedOrDifferentOpenEstimate()
     {
         var source=AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
-        Assert.Contains("_openDocumentId == doc.Id",source);
-        Assert.Contains("owner.HasOwnedKpCopyCapability(connection, nonce, cursor)",source);
+        Assert.Contains("_openDocumentId != doc.Id",source);
+        Assert.Contains("owner.OwnedKpCopyCapabilityIssue(connection, nonce, cursor)",source);
         var editor=AppResourceSource.ReadSource("EstimateView.DocumentActions.cs");
-        Assert.Contains("_scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true",editor);
-        Assert.Contains("_scopedFeedKinds?.Contains(SqlKpCopyCommand.FixtureKind) == true",editor);
+        Assert.Contains("_scopedFeedCursor?.IsCompletedContinuationOf(cursor) != true",editor);
+        Assert.Contains("kinds.Contains(SqlKpCopyCommand.FixtureKind) ? null",editor);
+    }
+
+    [Fact]
+    public void BothCopyMenusExplainUnavailabilityWithoutOpeningOrSubmittingAnything()
+    {
+        var shell = AppResourceSource.ReadSource("MainWindow.xaml.cs");
+        var menu = shell.Split("var copy = ContextMenuIcons.Create", 2)[1]
+            .Split("menu.Items.Add(copy);", 2)[0];
+        Assert.Contains("menuNonce is not null && !copy.IsEnabled", menu);
+        Assert.Contains("copy.ToolTip = OwnedKpCopyUnavailableReason(doc)", menu);
+        Assert.Contains("ToolTipService.SetShowOnDisabled(copy, true)", menu);
+        var editor = AppResourceSource.ReadSource("EstimateView.DocumentActions.cs");
+        var action = editor.Split("Add(\"Создать копию КП (вариант)…\"", 2)[1]
+            .Split("Add(\"Создать КП из остатка…\"", 2)[0];
+        Assert.Contains("main.OwnedKpCopyUnavailableReason(document)", action);
     }
 
     [Fact]

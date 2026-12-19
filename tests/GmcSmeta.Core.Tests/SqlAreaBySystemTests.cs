@@ -207,6 +207,58 @@ public sealed class SqlAreaBySystemTests
     }
 
     [Fact]
+    public void RectangularBySystemBindsTheExactSubsetModeJournalAndOwnInverse()
+    {
+        var seed = Basis();
+        var tables = seed.Image.Snapshot.TableNames.ToDictionary(key => key, key => seed.Image.Snapshot.Rows(key).ToList());
+        tables["positions"].Add(Row(20, 10, 5, "Воздуховод Ø160 b=0.5", 4d));
+        var ordinary = new SqlAreaBySystemCommand.Original(seed.Identity,
+            new(new UndoSnapshot(1, tables), seed.Image.Context));
+        var selected = Assert.IsType<SqlAreaBySystemCommand.Original>(ordinary.RectangularVariant);
+        Assert.Same(ordinary.Image, selected.Image);
+        Assert.Same(ordinary.Identity, selected.Identity);
+        Assert.Contains(ordinary.Groups.SelectMany(group => group.Rows), row => row.Id == 20);
+        Assert.Equal(new long[] { 17, 18 }, selected.Groups.SelectMany(group => group.Rows).Select(row => row.Id));
+
+        var owner = Guid.NewGuid();
+        var rect = SqlAreaBySystemCommand.Prepare(Nonce, selected, Guid.NewGuid(), owner);
+        var intent = rect.Intent;
+        Assert.Equal("sys_rect", Assert.Single(intent.Changes).Desired.Value);
+        Assert.Equal("sys", Assert.Single(SqlAreaBySystemCommand.Prepare(Nonce, ordinary, Guid.NewGuid(), owner).Intent.Changes).Desired.Value);
+        var expected = selected.ProjectCollapsed([30,31]);
+        Assert.Equal("sys_rect", expected.Snapshot.Rows("contract").Single()["m2_mode"]);
+        Assert.Same(ordinary.Image.Snapshot.Rows("positions").Single(row => (long)row["id"]! == 20),
+            expected.Snapshot.Rows("positions").Single(row => (long)row["id"]! == 20));
+        var accepted = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(intent, intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
+            { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, Nonce, [30,31]) });
+        Assert.True(rect.MatchesReadback(new(selected.Identity, expected), accepted));
+
+        var inverse = rect.PrepareOwnExpand(accepted, Guid.NewGuid(), owner);
+        Assert.Equal("sys_rect", Assert.Single(inverse.Intent.Changes).Expected.Value);
+        Assert.Equal("", Assert.Single(inverse.Intent.Changes).Desired.Value);
+        var ownUndo = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new(inverse.Intent, inverse.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))));
+        Assert.Equal("sys_rect", Assert.Single(inverse.PrepareOwnRedo(ownUndo, Guid.NewGuid(), owner).Intent.Changes).Desired.Value);
+        Assert.Throws<InvalidOperationException>(() => SqlAreaBySystemCommand.Prepare(Nonce, ordinary, intent.OperationId, owner)
+            .PrepareOwnExpand(accepted, Guid.NewGuid(), owner));
+        expected.Snapshot.Rows("contract").Single()["m2_mode"] = "sys";
+        Assert.False(rect.MatchesReadback(new(selected.Identity, expected), accepted));
+    }
+
+    [Fact]
+    public void CircularOnlyDoesNotPrepareAnEmptyRectangularCommand()
+    {
+        var seed = Basis();
+        var tables = seed.Image.Snapshot.TableNames.ToDictionary(key => key, key => seed.Image.Snapshot.Rows(key)
+            .Select(row => new Dictionary<string, object?>(row, StringComparer.Ordinal)).ToList());
+        foreach (var row in tables["positions"]) row["name"] = "Воздуховод Ø160 b=0.5";
+        var circular = new SqlAreaBySystemCommand.Original(seed.Identity, new(new UndoSnapshot(1, tables), seed.Image.Context));
+        Assert.NotEmpty(circular.Groups);
+        Assert.Null(circular.RectangularVariant);
+    }
+
+    [Fact]
     public void RejectsUnknownAndCollidingIdentitiesAndUnrepresentedDocumentModes()
     {
         var original = Basis();
@@ -215,6 +267,7 @@ public sealed class SqlAreaBySystemTests
         Assert.Throws<InvalidDataException>(() => original.ProjectCollapsed([17,31]));
         Assert.Throws<SqlWriteDependencyException>(() => Basis(formula: "{\"qty\":\"=2*3\"}"));
         Assert.Throws<SqlWriteDependencyException>(() => Basis(mode: "sys"));
+        Assert.Throws<SqlWriteDependencyException>(() => Basis(mode: "sys_rect"));
     }
 
     [Fact]

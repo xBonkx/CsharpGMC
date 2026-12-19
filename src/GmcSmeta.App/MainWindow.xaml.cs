@@ -632,7 +632,7 @@ public partial class MainWindow : Window
         if (ScopedShellNonce is { } nonce)
         {
             if (CanOfferOwnedKpCopy(doc)) _ = RunOwnedKpCopyAsync(doc, nonce);
-            else StatusText.Text = "Копирование недоступно: откройте обычное КП, завершите правки и проверьте допуск.";
+            else StatusText.Text = OwnedKpCopyUnavailableReason(doc) ?? "Документ изменился. Откройте меню снова.";
             return; // S-01 never copies a document via the legacy writer.
         }
         NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id, expectedRevision: revision);
@@ -1436,6 +1436,11 @@ public partial class MainWindow : Window
                 menu.Items.Add(make);
                 var copy = ContextMenuIcons.Create(doc.StageRest ? "Создать КП из остатка…" : "Создать копию КП (вариант)…", "Duplicate",
                     menuNonce is null ? activeWrite : CanOfferOwnedKpCopy(doc));
+                if (menuNonce is not null && !copy.IsEnabled)
+                {
+                    copy.ToolTip = OwnedKpCopyUnavailableReason(doc);
+                    ToolTipService.SetShowOnDisabled(copy, true);
+                }
                 copy.Click += (_, _) =>
                 {
                     if (menuNonce is null) RunDocumentWrite(() => NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id));

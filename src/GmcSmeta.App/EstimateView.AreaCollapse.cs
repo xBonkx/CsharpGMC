@@ -25,8 +25,11 @@ public partial class EstimateView
     private void CollapseAreaWhole_Click(object sender, RoutedEventArgs e) =>
         TransformArea(whole: true);
 
-    private void CollapseAreaRectSystem_Click(object sender, RoutedEventArgs e) =>
-        TransformArea(whole: false, rectangularOnly: true);
+    private void CollapseAreaRectSystem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scopedReadNonce is not null) _ = CollapseScopedAreaBySystemAsync(rectangularOnly: true);
+        else TransformArea(whole: false, rectangularOnly: true);
+    }
 
     private void CollapseAreaRectWhole_Click(object sender, RoutedEventArgs e) =>
         TransformArea(whole: true, rectangularOnly: true);

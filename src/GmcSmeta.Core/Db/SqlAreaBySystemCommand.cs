@@ -10,6 +10,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
+    internal bool RectangularOnly => original.RectangularOnly;
     private readonly Original original;
     private readonly CellWriteBaseline before;
     private readonly Inverse? inverse;
@@ -26,7 +27,8 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         before = inverse is null ? original.Image : original.ProjectCollapsed(inverse.Ids);
         var target = new SqlWriteTarget(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_mode");
         Intent = new SqlWriteIntent(operation, owner, FixtureKind,
-            [new(target, SqlWriteValue.From(inverse is null ? "" : "sys"), SqlWriteValue.From(inverse is null ? "sys" : ""))],
+            [new(target, SqlWriteValue.From(inverse is null ? "" : original.Mode),
+                SqlWriteValue.From(inverse is null ? original.Mode : ""))],
             original.Identity.Dependencies().Append(new(
                 new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_document_image"),
                 SqlWriteValue.From(before.DocumentFingerprintV1()))), protocolEpoch: original.Identity.ProtocolEpoch);
@@ -110,7 +112,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
             var ids = new List<long>();
             var result = SqlServerDatabase.CollapseAreaInTransaction(conn, tx, original.Identity.ContractId,
                 wholeContract: false, "", original.Identity.ObjectId, original.Title,
-                onCreatedSummary: ids.Add);
+                rectangularOnly: original.RectangularOnly, onCreatedSummary: ids.Add);
             if (!result.Saved || !result.ModeChanged || result.Groups != original.Groups.Count ||
                 result.Rows != original.Groups.Sum(group => group.Rows.Count) || ids.Count != result.Groups)
                 throw new SqlWriteDependencyException("Изменился исходный состав свёртки м².");

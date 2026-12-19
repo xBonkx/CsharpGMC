@@ -270,6 +270,12 @@ public partial class RateTransferDialog : Window
         finally { _applying = false; IsEnabled = true; }
     }
 
+    private const string OwnedPairUnavailableText = "Переносится только цена обычной строки; комплектующие и строки этапов недоступны.";
+
+    private bool OwnedPairUnavailable(TransferRow? row) =>
+        _ownedOriginal is { } original && row is { Exact: true, Target: { } target } &&
+        !original.HasOwnedOrdinaryRatePair(row.Source.Id, target.Id);
+
     private void RefreshRows()
     {
         var allRows = _data is null
@@ -277,8 +283,9 @@ public partial class RateTransferDialog : Window
             : RateTransfer.MakePreview(_data, _fields, OverwriteCheck.IsChecked == true,
                 _manual, _excluded, _allowZero);
         _rows = allRows;
+        bool NeedsReview(TransferRow row) => OwnedPairUnavailable(row) || RateTransfer.NeedsReview(row.Status) || row.ZeroReview;
         var shown = OnlyReviewCheck.IsChecked == true
-            ? allRows.Where(r => RateTransfer.NeedsReview(r.Status) || r.ZeroReview).ToList()
+            ? allRows.Where(NeedsReview).ToList()
             : allRows;
         var items = new ObservableCollection<RatePreviewRow>();
         foreach (var row in shown)
@@ -291,8 +298,8 @@ public partial class RateTransferDialog : Window
                 TargetLabel = row.Target is null ? "—" : row.Target.SystemLabel + "\n" + row.Target.Name,
                 CurrentPrice = row.Target is null ? "—" : Prices(row.Target, _fields),
                 SourcePrice = Prices(row.Source, _fields),
-                ResultText = row.Status,
-                NeedsReview = RateTransfer.NeedsReview(row.Status) || row.ZeroReview,
+                ResultText = OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status,
+                NeedsReview = NeedsReview(row),
             };
             item.IncludedChanged += (_, included) =>
             {
@@ -303,7 +310,7 @@ public partial class RateTransferDialog : Window
             items.Add(item);
         }
         PreviewGrid.ItemsSource = items;
-        var count = _rows.Sum(r => r.Changes.Length);
+        var count = _rows.Where(r => !OwnedPairUnavailable(r)).Sum(r => r.Changes.Length);
         ApplyButton.IsEnabled = _rows.Any(r => r.HasChanges);
         if (_data is null)
             InfoText.Text = _owned is not null && SourceCombo.Items.Count == 1
@@ -317,7 +324,7 @@ public partial class RateTransferDialog : Window
                 $"Точных совпадений: {all.Count(r => r.Exact)} · К переносу цен: {count}, поставщиков: {_rows.Count(r => r.SupplierChange is not null)} · " +
                 $"Уже с ценами: {all.Count(r => r.Status == "Уже есть расценки")} · " +
                 $"Не найдено: {all.Count(r => r.Status == "Не найдено")} · " +
-                $"На проверку: {all.Count(r => RateTransfer.NeedsReview(r.Status) || r.ZeroReview)}";
+                $"На проверку: {all.Count(NeedsReview)}";
         }
         UpdateReviewActions();
     }
@@ -337,7 +344,7 @@ public partial class RateTransferDialog : Window
     private void Zero_Click(object sender, RoutedEventArgs e)
     {
         var row = SelectedRow();
-        if (row is { } selected && selected.ZeroReview)
+        if (row is { } selected && selected.ZeroReview && !OwnedPairUnavailable(selected))
         {
             _allowZero.Add(selected.Source.Id);
             RefreshRows();
@@ -355,9 +362,10 @@ public partial class RateTransferDialog : Window
         var row = SelectedRow();
         var canReview = _data is not null && row is not null && !_excluded.Contains(row.Source.Id);
         ChooseButton.IsEnabled = _owned is null && canReview;
-        ZeroButton.IsEnabled = canReview && row!.ZeroReview && (_owned is null || row.Exact);
+        var pairUnavailable = OwnedPairUnavailable(row);
+        ZeroButton.IsEnabled = canReview && !pairUnavailable && row!.ZeroReview && (_owned is null || row.Exact);
         if (_owned is not null)
-            ApplyButton.IsEnabled = canReview && row is
+            ApplyButton.IsEnabled = canReview && !pairUnavailable && row is
                 { Exact: true, Target: not null, Changes: [{ Field: RateFields.Price }] };
     }
 
@@ -429,7 +437,7 @@ public partial class RateTransferDialog : Window
 
     private async void Apply_Click(object sender, RoutedEventArgs e)
     {
-        if (_applying || (_owned is not null && WriteAttempted) || _data is not { } data ||
+        if (_applying || (_owned is not null && (WriteAttempted || !ApplyButton.IsEnabled)) || _data is not { } data ||
             (_owned is null ? string.IsNullOrWhiteSpace(_revision) : _ownedOriginal is null)) return;
         var reviewed = _ownedOriginal;
         var revision = _revision;
@@ -455,7 +463,7 @@ public partial class RateTransferDialog : Window
         {
             if (reviewed is null || !owned.SourceCurrent(reviewed.Data.Source.Id) ||
                 SelectedRow() is not { Exact: true, Target: { } target, Changes: [{ Field: RateFields.Price }] } row ||
-                excluded.Contains(row.Source.Id)) return;
+                OwnedPairUnavailable(row) || excluded.Contains(row.Source.Id)) return;
             var generation = _previewGeneration;
             await SubmitOwnedAsync(owned, reviewed, generation, () =>
                 reviewed.PrepareSingleCustomerPrice(row.Source.Id, target.Id, allowZero.Contains(row.Source.Id),

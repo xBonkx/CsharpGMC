@@ -221,8 +221,8 @@ public partial class MainWindow
         RefreshNavigation();
         StatusText.Text = "КП перенесено в корзину и сверено с SQL Server.";
         MessageBox.Show(this,
-            $"Запись №{loaded.Entry} в корзине: «{basis.Title}», объект «{basis.ObjectName}».\n" +
-            "Для восстановления откройте «Корзина» и выберите эту запись.",
+            FormattableString.Invariant($"Запись №{loaded.Entry} в корзине: «{basis.Title}», объект «{basis.ObjectName}».\n") +
+            "Для восстановления найдите этот номер в столбце «№ записи» в «Корзине» и нажмите «Вернуть».",
             "КП в корзине", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 }

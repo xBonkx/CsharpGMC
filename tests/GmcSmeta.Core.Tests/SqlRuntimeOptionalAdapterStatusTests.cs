@@ -109,6 +109,39 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Equal(reason, result.Reason);
     }
 
+    [Theory]
+    [InlineData(0, "INCOMPATIBLE", "TRASH_RESTORE_MISSING", "BLOCKED")]
+    [InlineData(1, "READY", "METADATA_ONLY", "ENABLED_METADATA_ONLY")]
+    [InlineData(2, "INCOMPATIBLE", "TRASH_RESTORE_DISABLED", "BLOCKED")]
+    [InlineData(-1, "INCOMPATIBLE", "TRASH_RESTORE_METADATA_INVALID", "BLOCKED")]
+    public void EmptyKpTrashCannotReportReadyWithoutTheExistingInverse(
+        int restore, string state, string reason, string evidence)
+    {
+        var capability = SqlRuntimeOptionalAdapterStatus.Kinds.Single(x => x.Kind == "fixture32_empty_kp_to_trash");
+        var entry = SqlRuntimeOptionalAdapterStatus.Classify(capability, true, 1, true, true, restore);
+        Assert.Equal(state, entry.Status);
+        Assert.Equal(reason, entry.Reason);
+        Assert.Equal(evidence, entry.DeploymentEvidence);
+        Assert.Equal("CODE_ONLY_NOT_INSTALLED",
+            SqlRuntimeOptionalAdapterStatus.Classify(capability, true, 0, true, true, restore).DeploymentEvidence);
+        Assert.Equal("NOT_ASSESSED",
+            SqlRuntimeOptionalAdapterStatus.Classify(capability, false, 1, true, true, restore).DeploymentEvidence);
+    }
+
+    [Fact]
+    public void TrashRestoreProbeUsesExactExistingBinaryKindAndNeverTakesWriteLocks()
+    {
+        using var command = new SqlCommand();
+        SqlRuntimeOptionalAdapterStatus.BindTrashRestoreProbe(command);
+        Assert.Equal("fixture32_trash_restore", command.Parameters["@kind"].Value);
+        Assert.Contains("protocol_version=2 AND enabled=1", command.CommandText);
+        Assert.Contains("DATALENGTH(kind)=DATALENGTH(@kind)", command.CommandText);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)", command.CommandText);
+        Assert.StartsWith("SELECT", command.CommandText.Trim());
+        Assert.DoesNotContain("HOLDLOCK", command.CommandText);
+        Assert.DoesNotContain("UPDATE", command.CommandText);
+    }
+
     [Fact]
     public void ProbeBindsNamesAsDataAndDistinguishesCaseOrSpaceAliases()
     {
