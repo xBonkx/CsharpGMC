@@ -293,6 +293,8 @@ public partial class MainWindow
         var intent = pending.Command.Intent;
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(route.Connection, route.Nonce!, intent));
+        // Do not settle or report a recovery result into another shell state.
+        if (!KpCopyShellCurrent(origin)) throw new SqlWriteDependencyException("Подключение копии КП изменилось после сверки.");
         if (SqlWriteReceipt.IsConfirmedNonApplication(_kpCopySession, intent, result, journalOnly: true))
         {
             _kpCopyPending = null;

@@ -124,6 +124,10 @@ public sealed class ScopedKpCopyUiSourceTests
         var source=AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
         var settle=source.Split("private async Task FinishOwnedKpCopyAsync(",2)[1];
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(",settle);
+        var reconcile=settle.IndexOf("ReconcileOwnedSchema32(",StringComparison.Ordinal);
+        var guard=settle.IndexOf("if (!KpCopyShellCurrent(origin)) throw new SqlWriteDependencyException(\"Подключение копии КП изменилось после сверки.\")",reconcile,StringComparison.Ordinal);
+        var nonApp=settle.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_kpCopySession, intent, result, journalOnly: true)",reconcile,StringComparison.Ordinal);
+        Assert.True(reconcile>=0 && guard>reconcile && nonApp>guard);
         Assert.Contains("FinishOwnedKpCopyUndoAsync",settle);
         Assert.DoesNotContain("ExecutePrepared(",settle);
         Assert.Contains("Workspace.ReadDocumentMetadata(conn, id, ct, tx) is not null",settle);

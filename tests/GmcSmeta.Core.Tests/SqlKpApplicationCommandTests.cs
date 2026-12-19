@@ -90,6 +90,11 @@ public sealed class SqlKpApplicationCommandTests
         Assert.True(capture >= 0 && dialog > capture && reserve > dialog);
         Assert.Contains("checkpoint.EnabledKinds.Contains(ApplicationCommand.FixtureKind)", route);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32", route);
+        var settle=route.IndexOf("private async Task FinishKpApplicationAsync",StringComparison.Ordinal);
+        var reconcile=route.IndexOf("ReconcileOwnedSchema32(",settle,StringComparison.Ordinal);
+        var guard=route.IndexOf("if (!SameShell()) throw new SqlWriteDependencyException(\"Подключение изменилось после сверки.\")",reconcile,StringComparison.Ordinal);
+        var nonApp=route.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_kpApplicationSession, command.Intent, result, journalOnly: true)",StringComparison.Ordinal);
+        Assert.True(settle>=0 && reconcile>settle && guard>reconcile && nonApp>guard);
         Assert.DoesNotContain("EditSqlServerContractProperties(", route);
     }
     [Fact]
