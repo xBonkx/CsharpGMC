@@ -35,6 +35,16 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool RequiresOwnedClipboardPriceJournalProof => clipboardTargets is not null;
     internal bool IsDirectExistingMaterialsPrice => directMaterialsPrice && HasMaterialFactMarkupDependency;
     internal bool IsDirectMaterialsSalePrice => directMaterialsPrice && Field == SqlPositionNumericField.SalePrice;
+    internal bool HasDisplayedGroup => displayGroup is not null;
+
+    // A published Materials group is usable for history only when its visible membership
+    // is still the exact group captured with the originals; a new or removed member
+    // must not be silently excluded from the next inverse.
+    internal bool MatchesOwnedGroupComposition(IEnumerable<long> publishedMemberIds)
+    {
+        if (displayGroup is null) return true;
+        return publishedMemberIds.Order().SequenceEqual(displayGroup.PositionIds);
+    }
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
         SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsSaleClear = false,

@@ -23,6 +23,9 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
         Assert.Contains("_materialsRevision.Length != 0 && _materialsRevision == _serverRevision", gate);
         Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)", gate);
         Assert.Contains("number.MatchesOwnedReadback(receipt, cells.Numbers)", gate);
+        Assert.Contains("MaterialsSaleGroupPublished(number)", gate);
+        Assert.Contains("number.HasDisplayedGroup", gate);
+        Assert.Contains("number.MatchesOwnedGroupComposition(row.MemberIds)", gate);
         foreach (var owner in new[] { "visit == _materialsFeedVisit", "load == _materialsLoadVersion",
             "ReferenceEquals(cells, _scopedMaterialsCells)", "ReferenceEquals(data, _materialsData)",
             "ReferenceEquals(previous.Command, steps[^1].Command)", "ReferenceEquals(previous.Result, steps[^1].Result)" })
@@ -75,5 +78,35 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
         Assert.Equal(sale.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
         numbers[(15,"price")] = new(native, before.Field, accepted.Value, before.FormulaEvidence);
         Assert.False(sale.MatchesOwnedReadback(result.Receipt!, numbers));
+    }
+
+    [Fact]
+    public void PublishedMaterialsGroupMustKeepTheExactCapturedMembers()
+    {
+        var native = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
+        void Set(string key, object value) => typeof(SqlNoteWriteBaseline).GetField($"<{key}>k__BackingField",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(native, value);
+        Set(nameof(native.Schema32Fixture), true); Set(nameof(native.ProtocolEpoch), Guid.NewGuid());
+        Set(nameof(native.ContractId), 12L); Set(nameof(native.ObjectId), 13L);
+        Set(nameof(native.SystemId), 14L); Set(nameof(native.PositionId), 15L);
+        Set(nameof(native.Field), "note"); Set(nameof(native.Name), SqlWriteValue.From("Фланец"));
+        Set(nameof(native.Unit), SqlWriteValue.From("шт")); Set(nameof(native.CatalogId), SqlWriteValue.From(null));
+        Set(nameof(native.Form), SqlWriteValue.From(""));
+        var cell = new SqlScopedNumericCell(native, SqlPositionNumericField.SalePrice,
+            SqlWriteValue.From(10d), SqlWriteValue.From(null));
+        var session = Guid.NewGuid();
+        var single = SqlPurchasePriceKeyCommand.CreateOwnedLogical(Guid.NewGuid().ToString("N"), cell,
+            Guid.NewGuid(), session, "37", requireInEstimate: true);
+        Assert.False(single.HasDisplayedGroup);
+        Assert.True(single.MatchesOwnedGroupComposition([15]));
+        var group = SqlCostGroupOriginal.FromOwnedSummary([cell], SqlCostGroupMode.Same,
+            name: "Фланец", unit: "шт", fullGroupIds: [15, 16]);
+        var grouped = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Guid.NewGuid().ToString("N"), [cell],
+            Guid.NewGuid(), session, new Dictionary<long, string> { [15] = "37" }, Guid.NewGuid(), group,
+            requireInEstimate: true);
+        Assert.True(grouped.HasDisplayedGroup);
+        Assert.True(grouped.MatchesOwnedGroupComposition([15]));
+        Assert.False(grouped.MatchesOwnedGroupComposition([15, 17]));
+        Assert.False(grouped.MatchesOwnedGroupComposition([]));
     }
 }

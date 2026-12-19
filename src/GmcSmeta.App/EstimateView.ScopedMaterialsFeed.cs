@@ -181,7 +181,12 @@ public partial class EstimateView
               number.PositionIds.Single() is var id && basis.DirectRoots?.Contains(id) == true && MatchesScopedMaterialsInvoiceFact(basis, id) &&
               (number.Field == SqlPositionNumericField.SalePrice ? basis.MarkupSales : basis.MarkupPlans)?.TryGetValue(id, out var cell) == true &&
               number.MatchesDirectMaterialsPublication(receipt, cell, basis.Originals[id])
-            : _scopedMaterialsCells is { } cells && number.MatchesOwnedReadback(receipt, cells.Numbers));
+            : _scopedMaterialsCells is { } cells && number.MatchesOwnedReadback(receipt, cells.Numbers) &&
+              MaterialsSaleGroupPublished(number));
+
+    private bool MaterialsSaleGroupPublished(SqlPurchasePriceKeyCommand number) =>
+        !number.HasDisplayedGroup ||
+        _materialsBuilt.Any(row => row.IsGroup && number.MatchesOwnedGroupComposition(row.MemberIds));
 
     private bool MaterialHistoryPublicationCurrent(string kind, string? nonce) =>
         _visibleEstimateMode == "materials" && IsLoaded && IsVisible && IsEnabled && !_detached && MaterialsPanel.IsVisible &&
