@@ -59,7 +59,7 @@ internal static class SqlPurchasePriceWriteSql
             terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
         var materialsSaleGroup = field == SqlPositionNumericField.SalePrice &&
             terminalGroup?.IsOwnedMaterials == true && edits[0].Original.Identity.Schema32Fixture;
-        var summarySaleGroup = field == SqlPositionNumericField.SalePrice &&
+        var summarySaleGroup = field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
             terminalGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
         if (summarySaleGroup && (!recordTerminalGroup || !logicalKey || markup || intent.AtomicGroupId is null ||
             edits.Any(e => e.Original.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) ||
@@ -338,13 +338,13 @@ internal static class SqlPurchasePriceWriteSql
         var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
         var preimageOnly = directMaterialsPrice || directEstimateRoot || directAreaClearJournalProof || materialFact is not null || componentFormulaJournalProof || summarySaleGroup || clipboardPrice;
-        var exactPreimageFormula = directMaterialsPrice || directEstimateRoot || materialFact is not null || componentFormulaJournalProof || summarySaleGroup || clipboardPrice;
+        var exactPreimageFormula = directMaterialsPrice || directEstimateRoot || materialFact is not null || componentFormulaJournalProof || summarySaleGroup && hasFormula || clipboardPrice;
         if (preimageOnly)
         {
             // Prove exact OUTPUT (including no-op inputs) without a redundant
             // persisted-row read. finalRead validates the postimage after Record.
             sql.Length = finalReadStart;
-            if (summarySaleGroup || clipboardPrice) sql.AppendLine("SELECT id,bp,bf FROM @actual ORDER BY id;");
+            if (summarySaleGroup && hasFormula || clipboardPrice) sql.AppendLine("SELECT id,bp,bf FROM @actual ORDER BY id;");
             else if (exactPreimageFormula) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
             else sql.AppendLine("SELECT id,bp FROM @actual;");
         }

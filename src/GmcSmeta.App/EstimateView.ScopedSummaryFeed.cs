@@ -215,7 +215,8 @@ public partial class EstimateView
     private bool IsVisibleSummaryPriceHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "summary" &&
         command.Adapter is SqlPurchasePriceKeyCommand
-            { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice } number &&
+            { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
+                SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&
         (number.RequiresOwnedSummarySaleJournalProof ||
          command.Intent.AtomicGroupId is null && !number.PositionIds.Skip(1).Any());
 

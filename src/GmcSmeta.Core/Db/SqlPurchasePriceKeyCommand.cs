@@ -778,8 +778,10 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Summary «Цена клиенту» for an ordinary same or system group owns
     // displayed prices and the full selector proof, even for a filtered singleton.
     internal bool RequiresOwnedSummarySaleJournalProof =>
-        FixtureNonce is not null && Field == SqlPositionNumericField.SalePrice && RequiresInEstimate &&
-        Intent.AtomicGroupId is not null && displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
+        FixtureNonce is not null &&
+        Field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
+        RequiresInEstimate && Intent.AtomicGroupId is not null &&
+        displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
 
     internal bool RequiresOwnedFormulaCreationJournalProof { get; }
     internal bool RequiresOwnedAreaClearJournalProof { get; }

@@ -72,18 +72,24 @@ public sealed class SummarySystemPriceJournalProofTests
     }
 
     [Theory]
-    [InlineData(SqlPositionNumericField.SalePrice, false)]
-    [InlineData(SqlPositionNumericField.PurchasePrice, true)]
-    [InlineData(SqlPositionNumericField.WorkCost, true)]
-    [InlineData(SqlPositionNumericField.WorkSell, true)]
-    public void SystemProofDoesNotAdmitOtherFieldsOrOutOfEstimateBinding(SqlPositionNumericField field, bool inEstimate)
+    [InlineData(SqlPositionNumericField.SalePrice, true, true)]
+    [InlineData(SqlPositionNumericField.WorkCost, true, true)]
+    [InlineData(SqlPositionNumericField.WorkSell, true, true)]
+    [InlineData(SqlPositionNumericField.PurchasePrice, true, false)]
+    [InlineData(SqlPositionNumericField.SalePrice, false, false)]
+    // Work fields have no stored formula, so their existing out_of_kp dependency
+    // always binds them to the estimate even when the caller omits the flag.
+    [InlineData(SqlPositionNumericField.WorkCost, false, true)]
+    [InlineData(SqlPositionNumericField.WorkSell, false, true)]
+    public void SystemProofAdmitsOnlyOwnedPriceFieldsInEstimate(SqlPositionNumericField field, bool inEstimate, bool expected)
     {
         var native = Row(15, 44.25d, false);
         var cell = new SqlScopedNumericCell(native.Identity, field, native.Value, SqlWriteValue.From(null));
         var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(
             Guid.NewGuid().ToString("N"), [cell], Guid.NewGuid(), Guid.NewGuid(), new Dictionary<long, string> { [15] = "44.25" },
             Guid.NewGuid(), Group(cell, SqlCostGroupMode.System, 16), requireInEstimate: inEstimate);
-        Assert.False(command.RequiresOwnedSummarySaleJournalProof);
+        Assert.Equal(expected, command.RequiresOwnedSummarySaleJournalProof);
+        if (expected) Assert.Throws<InvalidOperationException>(() => command.Apply(null!, null!, command.Intent));
     }
 
     [Theory]
