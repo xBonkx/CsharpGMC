@@ -318,6 +318,11 @@ public sealed class AttachmentReadLifecycleTests
         Assert.Contains("Dispatcher.InvokeAsync(() => SubmitScopedAsync", source);
         Assert.Contains("_pendingWrite = pending with { Result = result }", source);
         Assert.Contains("pending.Result ?? await Task.Run", source);
+        var recover=source.IndexOf("private async Task RecoverAttachmentWriteAsync",StringComparison.Ordinal);
+        var reconcile=source.IndexOf("ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent)",recover,StringComparison.Ordinal);
+        var fence=source.IndexOf("if (_closed || !ReferenceEquals(_pendingWrite, pending)) return;",reconcile,StringComparison.Ordinal);
+        var confirm=source.IndexOf("if (SqlWriteReceipt.IsConfirmed(_writeSession, pending.Command.Intent, result))",reconcile,StringComparison.Ordinal);
+        Assert.True(recover>=0 && reconcile>recover && fence>reconcile && confirm>fence);
         Assert.DoesNotContain("displayed: pending?.Cursor", source);
         Assert.Contains("pending.Owner.Classify(current.ContractId, current.ObjectId, current.Cursor)", source);
         Assert.Contains("SqlWriteReceipt.RequireConfirmed(_writeSession, pending.Command.Intent, pending.Result!)", source);

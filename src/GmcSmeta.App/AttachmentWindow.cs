@@ -843,6 +843,8 @@ public sealed class AttachmentWindow : Window
         {
             var result = pending.Result ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
+            // A closed window or a replaced pending write must not consume this result.
+            if (_closed || !ReferenceEquals(_pendingWrite, pending)) return;
             if (SqlWriteReceipt.IsConfirmed(_writeSession, pending.Command.Intent, result))
                 _pendingWrite = pending with { Result = result };
             else if (AttachmentFileRecovery.Disposition(result, queriedJournal: true) ==
