@@ -164,6 +164,9 @@ public partial class AllContractActsWindow
         try
         {
             var result=await Task.Run(()=>SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString,nonce,pending.Intent));
+            // A closed window or a replaced pending operation must not consume
+            // this recovery result.
+            if(_closed || !ReferenceEquals(_pendingScopedGroup,pending)) return;
             if(SqlWriteReceipt.IsConfirmed(_groupSession,pending.Intent,result))
             {
                 RememberConfirmedGroup((SqlKsGroupCommand)pending.Adapter,result);

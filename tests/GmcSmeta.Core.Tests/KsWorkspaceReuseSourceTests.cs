@@ -92,6 +92,10 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("!SqlWriteReceipt.IsConfirmedNonApplication(_groupSession,command.Intent,result,journalOnly:false)", immediateRecovery);
         var retry = scoped[scoped.IndexOf("private async Task RecoverScopedGroupAsync()", StringComparison.Ordinal)..];
         Assert.Contains("SqlWriteReceipt.IsConfirmedNonApplication(_groupSession,pending.Intent,result,journalOnly:true)", retry);
+        var retryReconcile=retry.IndexOf("ReconcileOwnedSchema32",StringComparison.Ordinal);
+        var retryGuard=retry.IndexOf("if(_closed || !ReferenceEquals(_pendingScopedGroup,pending)) return;",retryReconcile,StringComparison.Ordinal);
+        var retryConfirm=retry.IndexOf("SqlWriteReceipt.IsConfirmed(_groupSession,pending.Intent,result)",StringComparison.Ordinal);
+        Assert.True(retryReconcile>=0 && retryGuard>retryReconcile && retryConfirm>retryGuard);
         Assert.DoesNotContain("SqlWriteExecutionState.Rejected", retry);
         Assert.DoesNotContain("EnqueueScoped", retry);
         Assert.Contains("!ReferenceEquals(previousBasis,_scopedBasis)", scoped);
