@@ -73,6 +73,25 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
+    public void AppliedSubsetCannotPickAdditionalRowsOrChangeFrozenEvidence()
+    {
+        var first = Existing();
+        var second = Existing(2, "Хомут");
+        var plan = Plan([first, second], [Incoming(second, 1, "Хомут"), Incoming(first, 2)]);
+        var whole = Prepare(plan, [Raw(second), Raw(first)], [1, 2]);
+        var selected = whole.SelectOrdinals([2]);
+        Assert.Equal(1, Assert.Single(selected.Edits).Existing.Id);
+        Assert.Equal(whole.Owner, selected.Owner);
+        Assert.Same(whole.Cursor, selected.Cursor);
+        Assert.Equal(whole.Nonce, selected.Nonce);
+        Assert.Equal(whole.PlanId, selected.PlanId);
+        Assert.Equal(whole.FileFingerprint, selected.FileFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => whole.SelectOrdinals([2, 2]));
+        Assert.Throws<SqlWriteDependencyException>(() => whole.SelectOrdinals([3]));
+        Assert.Throws<SqlWriteDependencyException>(() => whole.SelectOrdinals([]));
+    }
+
+    [Fact]
     public void CompanyObjectCursorFileManualMappingAndAreaDriftAllReject()
     {
         var old = Existing();
@@ -181,6 +200,13 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
             journal > update && terminal > journal && after > terminal && proven > after);
         Assert.Contains("UPDATE p SET qty=w.new_qty,extra_json=w.new_extra", source);
         Assert.Contains("DATALENGTH(p.extra_json)=DATALENGTH(w.old_extra)", source);
+        Assert.Contains("RequireExcelIndexedRanges(conn, tx, default)", source);
+        Assert.Contains("i.has_filter=0 AND i.allow_row_locks=1", source);
+        Assert.Contains("k.key_ordinal=1", source);
+        Assert.Contains("WITH(ROWLOCK,HOLDLOCK,FORCESEEK)", source);
+        Assert.DoesNotContain("stage_of=@contract OR c.base_contract_id=@contract", source);
+        Assert.DoesNotContain("parent_id=p.id OR child.stage_src=p.id", source);
+        Assert.Contains("TOP(@limit)", source);
         foreach (var dependency in new[] { "stage_of=@contract", "dbo.acts", "parent_id=p.id", "stage_src=p.id",
                      "dbo.act_lines", "dbo.procurement", "dbo.movements", "dbo.shipment_lines" })
             Assert.Contains(dependency, source);

@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlEstimateIdentityCommand
 {
-    private const int MaxExcelPreservedRows = 2500;
+    internal const int MaxExcelPreservedRows = 512;
 
     // Existing owned financial adapter and protected receipt format; no
     // additional runtime kind or permission. No UI/SQL work takes place here.
@@ -21,6 +21,17 @@ internal sealed partial class SqlEstimateIdentityCommand
         return new(original, "qty", selected, original.Rows, after, null, operation, session, excelQuantity: evidence);
     }
 
+    internal void RequireExcelQuantitySnapshot(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        if (excelQuantity is null || previous is not null)
+            throw new InvalidOperationException("Для проверки Excel требуется новый подготовленный пакет.");
+        RequireExcelIndexedRanges(conn, tx, token);
+        RequireExcelPreservedLimit(conn, tx, token);
+        RequireCurrent(conn, tx, before, selected.ToDictionary(id => id, id => (long?)before[id].Catalog.Value), token);
+        RequireExcelQuantityTargets(conn, tx, token);
+    }
+
     private SqlWriteReceipt ApplyExcelQuantityAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         using (var slot = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql, conn, tx)) slot.ExecuteNonQuery();
@@ -33,6 +44,8 @@ internal sealed partial class SqlEstimateIdentityCommand
                 throw new SqlWriteDependencyException("Изменился исходный журнал объёмов Excel.");
         }
 
+        RequireExcelIndexedRanges(conn, tx, default);
+        RequireExcelPreservedLimit(conn, tx, default);
         RequireCurrent(conn, tx, before, catalogs, default);
         RequireExcelQuantityTargets(conn, tx, default);
         var preserved = ReadExcelPreservedDigest(conn, tx);
@@ -46,6 +59,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         RequireCurrent(conn, tx, after, catalogs, default);
         RequireExcelQuantityTargets(conn, tx, default);
         VerifyExcelQuantityAudit(conn, tx, default);
+        RequireExcelPreservedLimit(conn, tx, default);
         if (!string.Equals(preserved, ReadExcelPreservedDigest(conn, tx), StringComparison.Ordinal))
             throw new SqlWriteDependencyException("При импорте Excel изменились посторонние данные КП.");
         var proof = ReadProof(conn, tx, new(intent), default);
@@ -55,18 +69,66 @@ internal sealed partial class SqlEstimateIdentityCommand
         return receipt;
     }
 
+    private static void RequireExcelIndexedRanges(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        // Do not turn a missing FK access path into a table/range scan under
+        // HOLDLOCK. Filtered, disabled and non-leading indexes are not proof.
+        using var command = new SqlCommand("""
+            SELECT TOP(1) CONCAT(w.tbl,N'.',w.col) FROM (VALUES
+                (N'contracts',N'id'),(N'contracts',N'stage_of'),(N'contracts',N'base_contract_id'),
+                (N'acts',N'contract_id'),(N'systems',N'id'),(N'systems',N'contract_id'),
+                (N'positions',N'id'),(N'positions',N'system_id'),(N'positions',N'parent_id'),(N'positions',N'stage_src'),
+                (N'act_lines',N'position_id'),(N'procurement',N'position_id'),(N'movements',N'position_id'),
+                (N'shipment_lines',N'position_id'),(N'change_log',N'contract_id')
+            ) w(tbl,col) WHERE NOT EXISTS(
+                SELECT 1 FROM sys.indexes i
+                JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
+                JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                WHERE i.object_id=OBJECT_ID(N'dbo.'+w.tbl,N'U') AND i.type IN(1,2)
+                  AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0 AND i.allow_row_locks=1
+                  AND k.key_ordinal=1 AND k.is_included_column=0 AND c.name=w.col AND c.is_computed=0
+                  AND c.user_type_id=c.system_type_id AND c.system_type_id IN (56,127)
+                  AND (w.col<>N'id' OR (i.is_unique=1 AND NOT EXISTS(
+                      SELECT 1 FROM sys.index_columns rest
+                      WHERE rest.object_id=i.object_id AND rest.index_id=i.index_id AND rest.key_ordinal>1))))
+            ORDER BY w.tbl,w.col;
+            """, conn, tx);
+        using var cancellation = SqlReadCancellation.Register(command, token);
+        if (SqlReadCancellation.Scalar(command, token) is not null)
+            throw new SqlWriteDependencyException("Запись Excel недоступна: в базе нет индексированного доступа ко всем связанным строкам.");
+    }
+
+    private void RequireExcelPreservedLimit(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    {
+        var hint = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH(ROWLOCK,HOLDLOCK,FORCESEEK)" : " WITH(FORCESEEK)";
+        using var command = new SqlCommand(("""
+            SELECT CONVERT(bit, CASE WHEN 1 +
+                (SELECT COUNT_BIG(*) FROM (SELECT TOP(@limit) s.id FROM dbo.systems s{{seek}}
+                    WHERE s.contract_id=@contract) bounded_sections) +
+                (SELECT COUNT_BIG(*) FROM (SELECT TOP(@limit) p.id FROM dbo.positions p{{seek}}
+                    JOIN dbo.systems s{{seek}} ON s.id=p.system_id WHERE s.contract_id=@contract) bounded_positions)
+                <= @limit THEN 1 ELSE 0 END);
+            """).Replace("{{seek}}", hint, StringComparison.Ordinal), conn, tx);
+        command.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Owner.ContractId;
+        command.Parameters.Add("@limit", SqlDbType.Int).Value = MaxExcelPreservedRows;
+        using var cancellation = SqlReadCancellation.Register(command, token);
+        if (SqlReadCancellation.Scalar(command, token) is not true)
+            throw new SqlWriteDependencyException("КП слишком велико для безопасной проверки всего пакета Excel.");
+    }
+
     private void RequireExcelQuantityTargets(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         // Under the executor's ReadCommitted transaction keep every matching
         // physical key/range until COMMIT. Under readback use its owned Snapshot.
-        var locks = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH(HOLDLOCK)" : "";
+        var locks = tx.IsolationLevel == IsolationLevel.ReadCommitted ? " WITH(ROWLOCK,HOLDLOCK,FORCESEEK)" : " WITH(FORCESEEK)";
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var targets = BindExcelTargets(cmd);
         cmd.CommandText = ("""
             IF NOT EXISTS(SELECT 1 FROM dbo.contracts c{{hold}} WHERE c.id=@contract AND
                 c.kind=N'kp' AND c.locked=0 AND c.stage_of IS NULL AND c.stage_rest=0 AND
                 c.agreement_id IS NULL AND c.base_contract_id IS NULL AND DATALENGTH(c.m2_mode)=0)
-              OR EXISTS(SELECT 1 FROM dbo.contracts c{{hold}} WHERE c.stage_of=@contract OR c.base_contract_id=@contract)
+              OR EXISTS(SELECT 1 FROM dbo.contracts c{{hold}} WHERE c.stage_of=@contract)
+              OR EXISTS(SELECT 1 FROM dbo.contracts c{{hold}} WHERE c.base_contract_id=@contract)
               OR EXISTS(SELECT 1 FROM dbo.acts a{{hold}} WHERE a.contract_id=@contract)
               THROW 51007,'Excel quantity requires an independent ordinary KP',1;
 
@@ -76,7 +138,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             WHERE s.contract_id=@contract AND p.id IN ({{ids}})
               AND (s.parent_id IS NULL OR up.contract_id=@contract)
               AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0 AND p.area_manual IS NULL
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions child{{hold}} WHERE child.parent_id=p.id OR child.stage_src=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions child{{hold}} WHERE child.parent_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions child{{hold}} WHERE child.stage_src=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a{{hold}} WHERE a.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.procurement q{{hold}} WHERE q.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.movements m{{hold}} WHERE m.position_id=p.id)
@@ -123,10 +186,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         // Whole ordinary document, excluding exactly the two owned columns
         // on selected rows. Row identity and order still enter the digest.
         using var cmd = new SqlCommand("""
-            SELECT c.* FROM dbo.contracts c WITH(HOLDLOCK) WHERE c.id=@contract;
-            SELECT s.* FROM dbo.systems s WITH(HOLDLOCK) WHERE s.contract_id=@contract ORDER BY s.id;
-            SELECT p.* FROM dbo.positions p WITH(HOLDLOCK)
-                JOIN dbo.systems s WITH(HOLDLOCK) ON s.id=p.system_id WHERE s.contract_id=@contract ORDER BY p.id;
+            SELECT c.* FROM dbo.contracts c WITH(ROWLOCK,HOLDLOCK,FORCESEEK) WHERE c.id=@contract;
+            SELECT s.* FROM dbo.systems s WITH(ROWLOCK,HOLDLOCK,FORCESEEK) WHERE s.contract_id=@contract ORDER BY s.id;
+            SELECT p.* FROM dbo.positions p WITH(ROWLOCK,HOLDLOCK,FORCESEEK)
+                JOIN dbo.systems s WITH(ROWLOCK,HOLDLOCK,FORCESEEK) ON s.id=p.system_id WHERE s.contract_id=@contract ORDER BY p.id;
             """, conn, tx);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Owner.ContractId;
         using var reader = cmd.ExecuteReader();
@@ -171,7 +234,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             update.Parameters.Add("@newExtra" + i, SqlDbType.NVarChar, -1).Value = after[id].Extra.Value!;
             return $"(@id{i},@oldQty{i},@newQty{i},@oldExtra{i},@newExtra{i})";
         });
-        update.CommandText = "UPDATE p SET qty=w.new_qty,extra_json=w.new_extra FROM dbo.positions p " +
+        update.CommandText = "UPDATE p SET qty=w.new_qty,extra_json=w.new_extra FROM dbo.positions p WITH(ROWLOCK) " +
             "JOIN dbo.systems s ON s.id=p.system_id JOIN (VALUES " + string.Join(",", tuples) +
             ") w(id,old_qty,new_qty,old_extra,new_extra) ON w.id=p.id WHERE s.contract_id=@contract " +
             "AND CONVERT(binary(8),p.qty)=CONVERT(binary(8),w.old_qty) " +
@@ -194,7 +257,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     private void VerifyExcelQuantityAudit(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         using var cmd = new SqlCommand("""
-            SELECT entity_id,object_id,entity FROM dbo.change_log
+            SELECT entity_id,object_id,entity FROM dbo.change_log WITH(FORCESEEK)
             WHERE contract_id=@contract AND action=N'excel_qty_scoped' AND
                 DATALENGTH(details)=64 AND CONVERT(varbinary(max),details)=CONVERT(varbinary(max),@operation)
             ORDER BY entity_id;

@@ -163,6 +163,7 @@ public static partial class SqlServerWorkspace
                 { GeneratedIdentity = generated };
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             RequireMoved(conn, tx, trashId, forWrite: true, default);
+            SqlServerTrash.RecheckEmptyKpRestoreDependencies(conn, tx, before.Dump);
             using (var verify = new SqlCommand("""
                 SELECT id,[user],entity,entity_id,action,details,contract_id,object_id
                 FROM dbo.change_log WHERE id=@audit AND ts=@timestamp;

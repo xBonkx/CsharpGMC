@@ -29,13 +29,13 @@ internal sealed class ScopedExcelQuantityBatchEvidence
     internal IReadOnlyList<Edit> Edits { get; }
 
     private ScopedExcelQuantityBatchEvidence(string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
-        ExcelExistingUpdatePlan plan, Edit[] edits)
+        string fileFingerprint, string planId, Edit[] edits)
     {
         Nonce = nonce;
         Owner = owner;
         Cursor = cursor;
-        FileFingerprint = plan.FileSha256;
-        PlanId = plan.PlanId;
+        FileFingerprint = fileFingerprint;
+        PlanId = planId;
         Edits = Array.AsReadOnly(edits);
     }
 
@@ -86,7 +86,21 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         if (selected.Count != 0 || edits.Count != requested.Length ||
             edits.Select(edit => edit.Existing.Id).Distinct().Count() != edits.Count)
             throw new SqlWriteDependencyException("Выбор не соответствует уникальным позициям текущего КП.");
-        return new(native.Nonce, expectedOwner, cursor, plan, edits.OrderBy(edit => edit.Existing.Id).ToArray());
+        return new(native.Nonce, expectedOwner, cursor, plan.FileSha256, plan.PlanId,
+            edits.OrderBy(edit => edit.Existing.Id).ToArray());
+    }
+
+    internal ScopedExcelQuantityBatchEvidence SelectOrdinals(IReadOnlyCollection<int> ordinals)
+    {
+        if (ordinals.Count is < 1 or > MaxSelected)
+            throw new SqlWriteDependencyException("Выберите от 1 до 32 проверенных строк.");
+        var ids = ordinals.ToHashSet();
+        if (ids.Count != ordinals.Count)
+            throw new SqlWriteDependencyException("Строки спецификации повторяются.");
+        var selected = Edits.Where(edit => ids.Remove(edit.SourceOrdinal)).ToArray();
+        if (ids.Count != 0 || selected.Length != ordinals.Count)
+            throw new SqlWriteDependencyException("Часть выбранных строк отсутствует в проверенном сравнении.");
+        return new(Nonce, Owner, Cursor, FileFingerprint, PlanId, selected);
     }
 
     private static bool NativeMatches(SqlEstimateIdentityOriginal.Row raw, ExcelExistingDbRow old)

@@ -60,7 +60,7 @@ public sealed class SpecificationUpdateEntrySourceTests
     }
 
     [Fact]
-    public void ScopedSpecificationUsesPinnedReadOnlyComparisonAndNeverReturnsAWritePlan()
+    public void ScopedSpecificationApprovalRechecksPinnedInputAndNeverReturnsALegacyWritePlan()
     {
         var entry = Source("GmcSmeta.App", "EstimateView.SpecificationUpdate.cs");
         Assert.Contains("await OpenScopedSpecificationPreviewAsync(snapshot, owner, scopedNonce);\n            return;", entry);
@@ -77,7 +77,24 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("_grid.ItemsSource = comparison.Differences", readOnly);
         Assert.DoesNotContain("PublishPlan(", readOnly);
         Assert.DoesNotContain("DialogResult = true", readOnly);
-        Assert.Contains("safe.Visibility = clear.Visibility = _resolve.Visibility = _confirm.Visibility = Visibility.Collapsed", window);
+        Assert.Contains("safe.Visibility = clear.Visibility = _resolve.Visibility = Visibility.Collapsed", window);
+        Assert.Contains("nameof(ExcelExistingDifference.ScopedApplyAllowed)", window);
+        var scopedConfirm = window[window.IndexOf("private void ConfirmScopedRows", StringComparison.Ordinal)..
+            window.IndexOf("protected override void OnClosed", StringComparison.Ordinal)];
+        Assert.Contains("MessageBoxResult.No", scopedConfirm);
+        Assert.Contains("!ordinals.SequenceEqual(SelectedScopedOrdinals(result))", scopedConfirm);
+        Assert.Contains("ApprovedScopedRows = new(result, Array.AsReadOnly(ordinals))", scopedConfirm);
+        Assert.DoesNotContain("Plan =", scopedConfirm);
+
+        var modal = entry.IndexOf("preview.ApprovedScopedRows is not", StringComparison.Ordinal);
+        var lease = entry.IndexOf("using var input = await Task.Run", modal, StringComparison.Ordinal);
+        var prepare = entry.IndexOf("PrepareScopedSpecificationWriteAsync(", lease, StringComparison.Ordinal);
+        var wait = entry.IndexOf("await SubmitScopedEstimateAsync(input.Command", prepare, StringComparison.Ordinal);
+        var handoff = entry.IndexOf("ownerBeforeAdmission: HandoffCurrent", wait, StringComparison.Ordinal);
+        Assert.True(modal >= 0 && lease > modal && prepare > lease && wait > prepare && handoff > wait);
+        Assert.Contains("OwnerCurrent() && ScopedIdentityHandoffReady()", entry[prepare..handoff]);
+        Assert.Contains("if (handedToWriter)", entry[handoff..]);
+        Assert.Contains("Результат записи Excel не подтверждён", entry[handoff..]);
 
         var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.ScopedPreview.cs"));
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", sql);
@@ -87,7 +104,14 @@ public sealed class SpecificationUpdateEntrySourceTests
         Assert.Contains("captureBaseline: false", sql);
         Assert.DoesNotContain("LockRevision", sql);
         Assert.DoesNotContain("BumpRevision", sql);
-        Assert.DoesNotContain("SqlWriteExecutor", sql);
+        var writer = sql.IndexOf("internal static async Task<ScopedSpecificationWriteInput> PrepareScopedSpecificationWriteAsync", StringComparison.Ordinal);
+        Assert.DoesNotContain("SqlWriteExecutor", sql[..writer]);
+        var file = sql.IndexOf("FileFingerprint(workbook, token), evidence.FileFingerprint", writer, StringComparison.Ordinal);
+        var journal = sql.IndexOf("current.Version != evidence.Cursor.Version", file, StringComparison.Ordinal);
+        var prepareCommand = sql.IndexOf("SqlWriteExecutor.Prepare(command.Intent, command)", journal, StringComparison.Ordinal);
+        Assert.True(file >= 0 && journal > file && prepareCommand > journal);
+        Assert.Contains("command.RequireExcelQuantitySnapshot(conn, tx, ct)", sql[journal..prepareCommand]);
+        Assert.DoesNotContain("ExecutePrepared", sql);
     }
 
     [Fact]

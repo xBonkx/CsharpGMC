@@ -24,6 +24,13 @@ public static partial class SqlServerTrash
             throw new SqlWriteDependencyException("В корзину доступно только пустое КП без связанных документов и данных.");
     }
 
+    // A trigger in this transaction can change a directory row or an optional
+    // archive even though the pre-write capture holds the external read locks.
+    // Reuse the same restore guard for the exact snapshot before COMMIT.
+    internal static void RecheckEmptyKpRestoreDependencies(SqlConnection conn, SqlTransaction tx,
+        Dictionary<string, object?> dump) =>
+        _ = RequireNoExternalDependencies(conn, tx, JsonSerializer.SerializeToElement(dump, JsonOptions));
+
     internal static string EmptyKpPayloadDigest(Dictionary<string, object?> dump)
     {
         using var source = new StringReader(JsonSerializer.Serialize(dump, JsonOptions));

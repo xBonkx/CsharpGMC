@@ -60,6 +60,12 @@ public sealed class SqlAreaBySystemTests
         Assert.Contains("i.is_disabled=0", proof);
         Assert.Contains("i.allow_row_locks=1", proof);
         Assert.Contains("c.user_type_id=c.system_type_id", proof);
+        foreach (var (table, permission) in new[]
+        {
+            ("contracts","UPDATE"), ("positions","INSERT"), ("positions","UPDATE"), ("positions","DELETE"),
+            ("change_log","INSERT"), ("gmc_write_operations","INSERT"), ("gmc_write_operations","SELECT")
+        })
+            Assert.Contains($"(N'{table}',N'{permission}')", proof);
         Assert.Contains("HAS_PERMS_BY_NAME", proof);
         Assert.DoesNotContain("ALTER TABLE", proof);
         Assert.DoesNotContain("GRANT ", proof);
@@ -75,10 +81,35 @@ public sealed class SqlAreaBySystemTests
         Assert.DoesNotContain("stage_of=@contract OR base_contract_id", writer);
     }
 
+    [Fact]
+    public void Own_area_undo_never_assumes_hidden_cascade_or_unknown_foreign_keys_are_safe()
+    {
+        var proof = SqlAreaBySystemCommand.Original.ReferencePrerequisiteSql;
+        var fk = proof[proof.IndexOf("FROM sys.foreign_keys fk", StringComparison.Ordinal)..];
+        Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, proof);
+        Assert.Contains("fk.referenced_object_id=OBJECT_ID(N'dbo.positions',N'U')", fk);
+        Assert.Contains("fk.is_disabled=1 OR fk.is_not_trusted=1 OR fk.is_not_for_replication=1", fk);
+        Assert.Contains("fk.delete_referential_action<>0", fk);
+        Assert.Contains("fkc.constraint_object_id=fk.object_id)<>1", fk);
+        Assert.Contains("t.schema_id=SCHEMA_ID(N'dbo')", fk);
+        Assert.Contains("fkc.constraint_object_id=fk.object_id AND r.name=N'id'", fk);
+        Assert.Contains("THEN 4 ELSE 0 END", fk);
+        var allowed = new (string Table, string Column)[]
+        {
+            ("positions","parent_id"), ("positions","stage_src"), ("act_lines","position_id"),
+            ("procurement","position_id"), ("movements","position_id"), ("shipment_lines","position_id")
+        };
+        foreach (var (table, column) in allowed)
+            Assert.Contains($"(N'{table}',N'{column}')", fk);
+        Assert.Equal(allowed.Length, System.Text.RegularExpressions.Regex.Matches(fk, @"\(N'\w+',N'\w+'\)").Count);
+    }
+
     [Theory]
     [InlineData(1, "индексы")]
     [InlineData(2, "прав")]
-    [InlineData(3, "допуск")]
+    [InlineData(3, "видимость")]
+    [InlineData(4, "внешние ключи")]
+    [InlineData(5, "допуск")]
     public void Missing_area_dependency_proofs_refuse_admission(int state, string reason)
     {
         SqlAreaBySystemCommand.Original.RequireReferencePrerequisiteResult(0);

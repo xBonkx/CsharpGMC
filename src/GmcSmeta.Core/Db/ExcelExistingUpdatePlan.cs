@@ -88,6 +88,7 @@ public sealed class ExcelExistingDifference
          Kind == ExcelExistingChangeKind.Conflict && Existing is null || CanConfirmLegacySource);
     /// <summary>Only proven, unmodified source quantities may be selected in bulk.</summary>
     public bool SafeForBulk { get; init; }
+    public bool ScopedApplyAllowed { get; internal set; }
     public ExcelExistingAction Action { get; set; } = ExcelExistingAction.Skip;
     public bool Apply
     {

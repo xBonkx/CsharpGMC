@@ -17,7 +17,7 @@ public partial class EstimateView
             _estimate is { } snapshot && CanCompareScopedSpecification(snapshot));
 
     private string SpecificationUpdateCaption => _scopedReadNonce is null
-        ? "Актуализировать из спецификации…" : "Сравнить со спецификацией Excel… (только просмотр)";
+        ? "Актуализировать из спецификации…" : "Сравнить и обновить объёмы из Excel…";
 
     private string SpecificationUpdateUnavailableReason() => _scopedReadNonce is null
         ? "Завершите редактирование и обновите КП."
@@ -58,7 +58,7 @@ public partial class EstimateView
         if (_scopedReadNonce is { } scopedNonce)
         {
             await OpenScopedSpecificationPreviewAsync(snapshot, owner, scopedNonce);
-            return; // Scoped comparison must never enter the legacy mutation path.
+            return; // S-01 preview and typed apply never enter the legacy mutation path.
         }
 
         var document = _doc;
@@ -157,20 +157,24 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var visit = _scopedEstimateVisit;
         var session = _scopedSession;
-        bool Current(SqlWriteFeedCursor? result = null) =>
+        bool OwnerCurrent() =>
             nonce == _scopedReadNonce && visit == _scopedEstimateVisit && session == _scopedSession &&
             connection == _sqlConnectionString && ReferenceEquals(document, _doc) &&
             ReferenceEquals(displayed, _scopedCursor) && ReferenceEquals(identity, _scopedStructureIdentity) &&
             ReferenceEquals(owner, Window.GetWindow(this)) && owner.IsCurrentEstimatePage(_contractId, _objectId, this) &&
-            CanCompareScopedSpecification(snapshot) && (result is null || result.IsCompletedContinuationOf(displayed));
+            !_detached && IsLoaded && IsVisible && IsEnabled;
+        bool Current(SqlWriteFeedCursor? result = null) =>
+            OwnerCurrent() && CanCompareScopedSpecification(snapshot) &&
+            (result is null || result.IsCompletedContinuationOf(displayed));
 
         _specificationUpdateOpening = true;
+        var handedToWriter = false;
         try
         {
             if (!Current()) return;
             var picker = new Microsoft.Win32.OpenFileDialog
             {
-                Title = "Сравнить КП со спецификацией Excel (только просмотр)",
+                Title = "Сравнить КП со спецификацией Excel",
                 Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
                 CheckFileExists = true
             };
@@ -187,10 +191,37 @@ public partial class EstimateView
                     connection, nonce, displayed, identity, path, fingerprint, block, token), Current);
             var preview = new ExcelExistingUpdatePreviewWindow(owner, imported, [document],
                 document.ObjectId, connection, path, fingerprint, comparison);
-            preview.ShowDialog();
+            if (preview.ShowDialog() != true ||
+                preview.ApprovedScopedRows is not { Comparison.ApplyEvidence: { } evidence } approved ||
+                !Current(approved.Comparison.Cursor))
+                return;
+            SetStatus("Проверка выбранных объёмов Excel…", false);
+            // Keep the checked workbook pinned until FIFO dispatch and exact
+            // receipt handling return; a changed file can never be reused.
+            using var input = await Task.Run(() => SqlServerExcelExistingUpdate.PrepareScopedSpecificationWriteAsync(
+                connection, path, evidence, approved.SelectedOrdinals, session, CancellationToken.None));
+            if (!Current(approved.Comparison.Cursor))
+                throw new SqlWriteDependencyException("КП или сравнение изменились. Запись не отправлена.");
+            bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
+                EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+                !snapshot.Locked && EstimateWriteStateCurrent() && !HasActiveEstimateEdit() &&
+                _publishedEstimateRevision == _serverRevision &&
+                _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true;
+            handedToWriter = true;
+            await SubmitScopedEstimateAsync(input.Command, "Объёмы из Excel", "excel_spec_quantity",
+                System.IO.Path.GetFileName(path),
+                recoveryPositions: evidence.Edits.Where(edit => approved.SelectedOrdinals.Contains(edit.SourceOrdinal))
+                    .Select(edit => edit.Existing.Id).ToArray(),
+                ownerBeforeAdmission: HandoffCurrent);
         }
         catch (Exception ex)
         {
+            if (handedToWriter)
+            {
+                if (OwnerCurrent())
+                    SetStatus("Результат записи Excel не подтверждён. Сначала выполните сверку КП (F5).", true);
+                return; // A possible COMMIT is never reported as a cancellation or retried.
+            }
             if (Current())
             {
                 SetStatus("Сравнение не выполнено: " + ex.Message, true);

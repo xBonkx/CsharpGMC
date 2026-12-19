@@ -7,16 +7,19 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlRuntimeOptionalAdapterStatusTests
 {
     [Fact]
-    public void OptionalKindsDoNotChangeDefaultManifestOrIncludeTrash()
+    public void PreflightReportsFourKindsButDoesNotAuthorizeRuntimeRegistration()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true },
+        Assert.Equal(new[] { true, false, true, true },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.Fixture32Kinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
+        Assert.All(SqlRuntimeOptionalAdapterStatus.Kinds,
+            item => Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(item.Kind)));
+        Assert.Equal("BLOCKED_TRUSTED_HOME_BINDING_MISSING", SqlRuntimeOptionalAdapterStatus.LiveActivation);
     }
 
     [Theory]

@@ -148,7 +148,9 @@ internal sealed partial class SqlAreaBySystemCommand
         // serializable table scan. Inspect metadata and granted object
         // permissions only; this deliberately cannot change either.
         internal const string ReferencePrerequisiteSql = """
-            SELECT CASE WHEN EXISTS(
+            SELECT CASE WHEN NOT (
+            """ + " " + SqlWriteProtocolAdmission.MetadataVisiblePredicate + " " + """
+            ) THEN 3 WHEN EXISTS(
               SELECT 1 FROM (VALUES
                 (N'contracts',N'stage_of'),(N'contracts',N'base_contract_id'),
                 (N'acts',N'contract_id'),(N'systems',N'contract_id'),
@@ -170,7 +172,23 @@ internal sealed partial class SqlAreaBySystemCommand
                 (N'change_log',N'INSERT'),(N'gmc_write_operations',N'INSERT'),(N'gmc_write_operations',N'SELECT')
               ) AS needed(tbl,verb)
               WHERE ISNULL(HAS_PERMS_BY_NAME(N'dbo.'+needed.tbl,N'OBJECT',needed.verb),0)<>1)
-            THEN 2 ELSE 0 END;
+            THEN 2 WHEN EXISTS(
+              SELECT 1 FROM sys.foreign_keys fk
+              WHERE fk.referenced_object_id=OBJECT_ID(N'dbo.positions',N'U')
+                AND (fk.is_disabled=1 OR fk.is_not_trusted=1 OR fk.is_not_for_replication=1
+                  OR fk.delete_referential_action<>0
+                  OR (SELECT COUNT(*) FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id=fk.object_id)<>1
+                  OR NOT EXISTS(
+                    SELECT 1 FROM sys.foreign_key_columns fkc
+                    JOIN sys.tables t ON t.object_id=fkc.parent_object_id AND t.schema_id=SCHEMA_ID(N'dbo')
+                    JOIN sys.columns p ON p.object_id=fkc.parent_object_id AND p.column_id=fkc.parent_column_id
+                    JOIN sys.columns r ON r.object_id=fkc.referenced_object_id AND r.column_id=fkc.referenced_column_id
+                    JOIN (VALUES
+                      (N'positions',N'parent_id'),(N'positions',N'stage_src'),(N'act_lines',N'position_id'),
+                      (N'procurement',N'position_id'),(N'movements',N'position_id'),(N'shipment_lines',N'position_id')
+                    ) AS reviewed(tbl,col) ON reviewed.tbl=t.name AND reviewed.col=p.name
+                    WHERE fkc.constraint_object_id=fk.object_id AND r.name=N'id')))
+            THEN 4 ELSE 0 END;
             """;
 
         private static void RequireReferencePrerequisites(SqlConnection conn, SqlTransaction tx, CancellationToken token)
@@ -187,6 +205,8 @@ internal sealed partial class SqlAreaBySystemCommand
                 0 => null,
                 1 => "Не подтверждены индексы для точной проверки связей м².",
                 2 => "У действующей учётной записи нет штатных прав для свёртки и своей отмены м².",
+                3 => "Не подтверждена полная видимость схемы для безопасной отмены м².",
+                4 => "Не подтверждены безопасные внешние ключи сводных строк м².",
                 _ => "Не удалось подтвердить допуск свёртки м²."
             };
             if (reason is not null) throw new SqlWriteDependencyException(reason);

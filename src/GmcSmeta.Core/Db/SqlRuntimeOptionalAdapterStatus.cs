@@ -3,17 +3,22 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Metadata-only inspection of three proposed, independent capability extensions.</summary>
+/// <summary>Metadata-only inspection of four proposed, independent capability extensions.</summary>
 internal static class SqlRuntimeOptionalAdapterStatus
 {
     internal sealed record Capability(string Kind, bool RequiresGeneratedIdentity);
     internal sealed record Entry(string Kind, string Status, string Reason, bool TypedAdapterRegistered);
 
+    // An approved administrator target covers this inspection only. Ordinary
+    // startup currently has no trusted home/DB-GUID binding for live admission.
+    internal const string LiveActivation = "BLOCKED_TRUSTED_HOME_BINDING_MISSING";
+
     internal static IReadOnlyList<Capability> Kinds { get; } = Array.AsReadOnly<Capability>(
     [
         new("fixture32_kp_copy", true),
         new("fixture32_kp_rate_transfer", false),
-        new("fixture32_area_by_system", true)
+        new("fixture32_area_by_system", true),
+        new("fixture32_empty_kp_to_trash", true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
