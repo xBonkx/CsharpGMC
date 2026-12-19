@@ -69,7 +69,8 @@ public partial class EstimateView
             LockToggle_Click, "Check", () => Current() && (_scopedReadNonce is null
                 ? Write(true) : CanStartScopedContractLock(snapshot)) && (!_isKp || snapshot.Locked),
             !_doc.StageRest && (!_isKp || snapshot.Locked));
-        Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate", () => Write(true), kp);
+        Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate",
+            () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document), kp);
         Add("Создать КП из остатка…", CopyContract_Click, "Duplicate",
             () => Settled() && main.CanCopyStageRest(_contractId, _objectId), _doc.StageRest && _isKp);
         Add(_scopedReadNonce is null ? "Оформить как приложение (закупки, выдача, КС)…" :

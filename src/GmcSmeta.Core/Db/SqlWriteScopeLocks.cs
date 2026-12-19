@@ -64,7 +64,7 @@ public static class SqlWriteScopeLocks
     }
 
     internal static void AppendAcquisition(SqlCommand command, SqlWriteScopePlan plan, int lockTimeoutMs = 15000,
-        int? prefixCount = null)
+        int? prefixCount = null, SqlKpCopyCommand? kpCopy = null)
     {
         var connection = command.Connection;
         var transaction = command.Transaction;
@@ -75,8 +75,10 @@ public static class SqlWriteScopeLocks
         if (plan.Requests.Count > plan.RequestLimit) throw new ArgumentException("Scope plan exceeds the bounded SQL parameter budget.", nameof(plan));
         if (!ReferenceEquals(transaction.Connection, connection))
             throw new InvalidOperationException("Scope locks require the caller's active transaction on this connection.");
-        if (transaction.IsolationLevel != IsolationLevel.ReadCommitted)
-            throw new InvalidOperationException("Scope locks require READ COMMITTED; Snapshot is only for readback.");
+        if (transaction.IsolationLevel != IsolationLevel.ReadCommitted &&
+            (kpCopy is null || transaction.IsolationLevel != IsolationLevel.Serializable ||
+                prefixCount != ReservedExecutorRequests || !kpCopy.OwnsExecutionPlan(plan)))
+            throw new InvalidOperationException("Scope locks require READ COMMITTED; Serializable is reserved for the exact KP copy.");
         SqlWriteClientAdmission.RequireScopedPilot(connection);
 
         BindAcquisition(command, plan, lockTimeoutMs, prefixCount);

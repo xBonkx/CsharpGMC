@@ -1,0 +1,225 @@
+using System.Data;
+using System.Text;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+using Company = GmcSmeta.Core.Db.SqlServerWorkspace.NativeCompany;
+using Contract = GmcSmeta.Core.Db.SqlServerWorkspace.NewContractData;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Copy one existing standalone KP inside its owner. No legacy save
+/// or generic inverse. The optional kind must be explicitly installed.</summary>
+internal sealed class SqlKpCopyCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind = "fixture32_kp_copy";
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    internal sealed record Basis(SqlKpCopySourceSnapshot.Evidence Source, SqlEmptyKpCreateCommand.Basis Destination,
+        DocRow SourceDocument)
+    {
+        internal long ObjectId => Source.ObjectId;
+        internal long SourceId => Source.SourceId;
+        internal long? SourceCompanyId => SourceDocument.CompanyId;
+        internal string Name => Destination.Name;
+        internal IReadOnlyList<CompanyInfo> Companies => Destination.Companies;
+        internal SqlWriteFeedCursor Cursor => Source.Cursor;
+    }
+
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind => FixtureKind;
+    private readonly Basis basis;
+    private readonly Contract desired;
+    private readonly Company? selectedCompany;
+    private readonly long nextOrder;
+
+    internal static Task<Basis> CaptureAsync(string connection, string nonce, long objectId, long sourceId,
+        SqlWriteFeedCursor displayed, CancellationToken token = default)
+    {
+        if (objectId is <= 0 or > int.MaxValue || sourceId is <= 0 or > int.MaxValue || displayed.IsPartial)
+            throw Changed();
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            if (!cursor.IsCompletedContinuationOf(displayed) ||
+                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)) throw Changed();
+            if (!SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct).Contains(FixtureKind))
+                throw new SqlWriteDependencyException("Копирование ещё не включено для этой тестовой базы.");
+            var source = SqlKpCopySourceSnapshot.CaptureWithinSnapshot(conn, tx, nonce, objectId, sourceId, cursor, ct);
+            var destination = SqlEmptyKpCreateCommand.Read(conn, tx, objectId, cursor, locked: false, ct);
+            var document = Workspace.ReadDocumentMetadata(conn, (int)sourceId, ct, tx);
+            if (!IsStandalone(document, objectId, sourceId) ||
+                !destination.Members.Any(m => m.Id == sourceId && m.CompanyId == document!.CompanyId) ||
+                destination.Members.Count >= SqlEmptyKpCreateCommand.MaxMembers) throw Changed();
+            return new Basis(source, destination with { NativeCompanies = SqlServerWorkspace.ReadNativeCompanies(conn, tx, ct) },
+                document!);
+        }, token);
+    }
+
+    internal SqlKpCopyCommand(string nonce, Basis original, Contract input, Guid operation, Guid owner)
+    {
+        if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || original.Source.Nonce != nonce ||
+            original.Cursor.IsPartial || original.ObjectId is <= 0 or > int.MaxValue ||
+            original.SourceId is <= 0 or > int.MaxValue || !IsStandalone(original.SourceDocument, original.ObjectId, original.SourceId) ||
+            original.Destination.ObjectId != original.ObjectId || original.Destination.Cursor != original.Cursor ||
+            original.Destination.Form is not (null or "") ||
+            original.Destination.Members.Count >= SqlEmptyKpCreateCommand.MaxMembers ||
+            !original.Destination.Members.Any(m => m.Id == original.SourceId && m.CompanyId == original.SourceCompanyId) ||
+            input.Kind != "kp" || input.BaseContractId.HasValue || input.AgreementId.HasValue ||
+            !string.IsNullOrEmpty(input.AnnexNumber))
+            throw Changed();
+        FixtureNonce = nonce;
+        basis = original with { Destination = original.Destination with
+            { Members = Array.AsReadOnly(original.Destination.Members.ToArray()) } };
+        desired = SqlServerWorkspace.ValidateContract(input);
+        selectedCompany = desired.CompanyId is long selected
+            ? original.Destination.NativeCompanies.SingleOrDefault(c => c.Display.Id == selected)
+            : null; // Existing copy falls back to the source organization and native VAT.
+        if (desired.CompanyId.HasValue && selectedCompany is not { VatBits: not null } ||
+            selectedCompany?.Vat is double vat && !double.IsFinite(vat))
+            throw Changed();
+        nextOrder = checked((basis.Destination.Members.Max(m => m.Order) ?? 0L) + 1);
+        if (nextOrder is <= 0 or > int.MaxValue) throw Changed();
+        foreach (var value in new[] { desired.Name, desired.Number, desired.Date, basis.Name, selectedCompany?.Display.Name })
+            if (value is not null) _ = StrictUtf8.GetByteCount(value);
+        var target = new SqlWriteTarget(SqlWriteEntity.Object, basis.ObjectId, "kp_copy");
+        Intent = new(operation, owner, FixtureKind,
+            [new(target, SqlWriteValue.From(null), SqlWriteValue.From(operation.ToString("N")))],
+            [
+                new(new(SqlWriteEntity.Contract, basis.SourceId, "kp_copy_source"), SqlWriteValue.From(basis.Source.NativeDigest)),
+                new(new(SqlWriteEntity.Object, basis.ObjectId, "kp_copy_destination"), SqlWriteValue.From(
+                    SqlActSignatureCommand.Digest(new { basis.Name, basis.Destination.Form, basis.Destination.Members,
+                        Desired = desired, SelectedVat = selectedCompany?.VatBits, SelectedName = selectedCompany?.Display.Name })))
+            ], protocolEpoch: basis.Cursor.ProtocolEpoch);
+    }
+
+    internal bool OwnsIntent(SqlWriteIntent intent) => ReferenceEquals(Intent, intent);
+
+    internal bool OwnsExecutionPlan(SqlWriteScopePlan plan) =>
+        !plan.IsFinancialSelection && !plan.IsEstimateColorSelection &&
+        PrepareScope(Intent).WithExecutorPrefix(Intent.OperationId).Requests.SequenceEqual(plan.Requests);
+
+    private void RequireExact(SqlWriteIntent intent)
+    {
+        if (!OwnsIntent(intent)) throw new ArgumentException("Expected exact owned KP copy intent.", nameof(intent));
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+    {
+        RequireExact(intent);
+        return new([
+            new(new(SqlWriteEntity.Object, basis.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Object, basis.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.Structure), SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.Contract, basis.SourceId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared)
+        ]);
+    }
+
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireExact(intent);
+        if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default) ||
+            !SqlEmptyKpCreateCommand.MatchesMembership(basis.Destination, ReadMembership(conn, tx)))
+            throw Changed();
+        SqlKpCopySourceSnapshot.RequireUnchanged(conn, tx, FixtureNonce, basis.Source);
+        SqlEmptyKpCreateCommand.RequireSelectedCompany(conn, tx, selectedCompany);
+    }
+
+    private SqlEmptyKpCreateCommand.Basis ReadMembership(SqlConnection conn, SqlTransaction tx) =>
+        SqlEmptyKpCreateCommand.Read(conn, tx, basis.ObjectId, basis.Cursor, locked: true, default);
+
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        throw new InvalidOperationException("KP copy requires the exact protected post-journal execution.");
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        RequireExact(intent);
+        SqlWriteReceipt? receipt = null;
+        SqlServerWorkspace.CopyContractInTransaction(conn, tx, basis.SourceId, desired, withPositions: true, id =>
+        {
+            var maps = SqlKpCopyReceiptMap.Capture(conn, tx, basis.SourceId, id);
+            var payload = maps.Encode(Intent, FixtureNonce);
+            var target = Intent.Changes.Single();
+            receipt = new SqlWriteReceipt(Intent, [new(target.Target, target.Expected, target.Desired)])
+                { GeneratedIdentity = payload };
+            SqlWriteReceiptStore.RecordKpCopy(conn, tx, this, receipt);
+
+            // Source may be changed by this transaction's own triggers, before
+            // the graph INSERT or after the journal. Both phases must agree.
+            SqlKpCopySourceSnapshot.RequireUnchanged(conn, tx, FixtureNonce, basis.Source);
+            SqlEmptyKpCreateCommand.RequireSelectedCompany(conn, tx, selectedCompany);
+            var companyId = desired.CompanyId ?? basis.SourceCompanyId;
+            if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: true, default) ||
+                !SqlEmptyKpCreateCommand.MatchesMembership(basis.Destination, ReadMembership(conn, tx),
+                    new(id, nextOrder, companyId)) ||
+                !payload.AsSpan().SequenceEqual(SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, payload.Length, default)) ||
+                !payload.AsSpan().SequenceEqual(SqlKpCopyReceiptMap.Capture(conn, tx, basis.SourceId, id).Encode(Intent, FixtureNonce)))
+                throw Changed();
+        }, verifiedOrder: nextOrder, beforeStructure: () =>
+            SqlKpCopySourceSnapshot.RequireUnchanged(conn, tx, FixtureNonce, basis.Source));
+        // Existing header, graph and amount postimages run after the callback.
+        return receipt ?? throw Changed();
+    }
+
+    internal Task<SqlEmptyKpCreateCommand.PublishedResult> ReadConfirmedAsync(string connection, Guid owner,
+        SqlWriteExecutionResult result)
+    {
+        var ack = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        return SqlFeedSnapshot.RunOwnedSchema32Async<SqlEmptyKpCreateCommand.PublishedResult>(connection, FixtureNonce,
+            (conn, tx, token) =>
+            {
+                var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, basis.Cursor);
+                if (!cursor.IsCompletedContinuationOf(basis.Cursor)) throw Changed();
+                var stored = SqlKpCopyReceiptMap.ReadStored(conn, tx, Intent, token);
+                if (ack.GeneratedIdentity is { } known && !known.AsSpan().SequenceEqual(stored)) throw Changed();
+                var map = SqlKpCopyReceiptMap.Decode(stored, Intent, FixtureNonce, basis.SourceId);
+                var id = map.TargetId;
+                if (!HasExpectedTarget(conn, tx, basis.ObjectId, id, beforeCommit: false, token))
+                    return new(id, true, cursor);
+                return new(id, false, cursor,
+                    Workspace.ReadScopedObjectNavigation(conn, tx, (int)basis.ObjectId, (int)id, cursor, token));
+            }, default);
+    }
+
+    // Native stage_no NULL differs from the display value zero. Recheck
+    // this same narrow identity both after the provisional journal and during
+    // publication. Later edits to ordinary positions or amounts should not
+    // block viewing; reset-field parity belongs only to the initial write.
+    private static bool HasExpectedTarget(SqlConnection conn, SqlTransaction tx, long objectId, long id,
+        bool beforeCommit, CancellationToken token)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            tx.IsolationLevel != (beforeCommit ? IsolationLevel.Serializable : IsolationLevel.Snapshot))
+            throw Changed();
+        using var cmd = new SqlCommand("""
+            SELECT CONVERT(bit, CASE WHEN EXISTS(
+                SELECT 1 FROM dbo.contracts c WITH (FORCESEEK)
+                JOIN dbo.objects o WITH (FORCESEEK) ON o.id=c.object_id
+                WHERE c.id=@target AND o.id=@object AND o.archived=0
+                    AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')
+                    AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_rest=0
+                    AND c.base_contract_id IS NULL AND c.agreement_id IS NULL AND c.locked=0
+                    AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
+                    AND c.kp_phase COLLATE Latin1_General_100_BIN2=N'volumes'
+                    AND DATALENGTH(c.kp_phase)=DATALENGTH(N'volumes')
+                    AND NOT
+            """ + "\n" + SqlServerWorkspace.KpArchiveExistsInSnapshotSql +
+            (beforeCommit ? " AND c.declared_material IS NULL AND c.declared_total IS NULL AND c.pnr_cost IS NULL" +
+                " AND c.consumables_cost IS NULL AND c.other_cost IS NULL AND c.reserve_cost IS NULL" : "") +
+            ") THEN 1 ELSE 0 END);", conn, tx);
+        cmd.Parameters.Add("@target", SqlDbType.BigInt).Value = id;
+        cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
+    }
+
+    private static bool IsStandalone(DocRow? document, long objectId, long id) =>
+        document is { Kind: "kp", IsStage: false, StageRest: false, StageNo: 0, BaseContractId: null, IsKpArchived: false,
+                LegalIdentity: { AgreementId: null, AnnexNumber: "" } } &&
+        document.Id == id && document.ObjectId == objectId;
+
+    private static SqlWriteDependencyException Changed() =>
+        new("Не подтверждены источник, состав объекта или результат копирования КП.");
+}

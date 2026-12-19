@@ -119,6 +119,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(kpApplication.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlEmptyDopCreateCommand emptyDop)
                 return (SqlWriteJournalResult.Recorded(emptyDop.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlKpCopyCommand kpCopy)
+                return (SqlWriteJournalResult.Recorded(kpCopy.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlEmptyKpCreateCommand emptyKp)
                 return (SqlWriteJournalResult.Recorded(emptyKp.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)
@@ -238,7 +240,7 @@ public static class SqlWriteExecutor
                 materialNote.VerifyTerminalMaterialNote(conn, tx, receipt);
             return (SqlWriteJournalResult.Recorded(receipt), false);
         }, reconciling: false, requiredKinds: (adapter as SqlMixedCellWriteCommand)?.RequiredKinds,
-            schema32FixtureNonce: prepared.FixtureNonce);
+            schema32FixtureNonce: prepared.FixtureNonce, kpCopy: adapter as SqlKpCopyCommand);
     }
 
     public static SqlWriteExecutionResult Reconcile(string connectionString, SqlWriteIntent intent) =>
@@ -273,9 +275,11 @@ public static class SqlWriteExecutor
     }
 
     private static SqlWriteExecutionResult Run(string connectionString, SqlWriteIntent intent, SqlWriteScopePlan plan,
-        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null, string? schema32FixtureNonce = null)
+        Func<SqlConnection, SqlTransaction, SqlWriteJournalResult, (SqlWriteJournalResult Journal, bool AlreadyRecorded)> work, bool reconciling, IReadOnlyList<string>? requiredKinds = null, string? schema32FixtureNonce = null, SqlKpCopyCommand? kpCopy = null)
     {
         SqlWriteClientAdmission.RequireScopedPilot(connectionString);
+        if (kpCopy is not null && (reconciling || !kpCopy.OwnsIntent(intent) || kpCopy.FixtureNonce != schema32FixtureNonce))
+            throw new InvalidOperationException("The exact KP copy execution is required.");
         if (schema32FixtureNonce is not null)
             SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, schema32FixtureNonce);
 
@@ -290,11 +294,11 @@ public static class SqlWriteExecutor
         {
             conn = schema32FixtureNonce is null ? SqlServerDatabase.Open(connectionString) :
                 SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, schema32FixtureNonce);
-            tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+            tx = conn.BeginTransaction(kpCopy is null ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable);
             if (schema32FixtureNonce is not null)
                 SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, schema32FixtureNonce);
             var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling,
-                requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce,
+                requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce, kpCopy: kpCopy,
                 noMatchingTerminalObserved: () => priorOutcomeUnknown = false);
             var outcome = work(conn, tx, prior);
             if (outcome.Journal.State == SqlWriteJournalState.NotRecorded)

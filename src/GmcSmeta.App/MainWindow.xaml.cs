@@ -631,8 +631,16 @@ public partial class MainWindow : Window
         EditSqlServerContractProperties(doc, true, revision);
     }
 
-    internal void CopyCurrentDocument(DocRow doc, string revision) =>
+    internal void CopyCurrentDocument(DocRow doc, string revision)
+    {
+        if (ScopedShellNonce is { } nonce)
+        {
+            if (CanOfferOwnedKpCopy(doc)) _ = RunOwnedKpCopyAsync(doc, nonce);
+            else StatusText.Text = "Для копии откройте обычное КП и завершите текущую правку или сверку (F5).";
+            return; // S-01 never copies a document via the legacy writer.
+        }
         NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id, expectedRevision: revision);
+    }
 
     internal void CreateDopAgreement(DocRow doc, string revision)
     {
@@ -1430,8 +1438,13 @@ public partial class MainWindow : Window
                 };
                 menu.Items.Add(make);
                 var copy = ContextMenuIcons.Create(doc.StageRest ? "Создать КП из остатка…" : "Создать копию КП (вариант)…", "Duplicate",
-                    activeWrite);
-                copy.Click += (_, _) => RunDocumentWrite(() => NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id));
+                    menuNonce is null ? activeWrite : CanOfferOwnedKpCopy(doc));
+                copy.Click += (_, _) =>
+                {
+                    if (menuNonce is null) RunDocumentWrite(() => NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id));
+                    else if (ValidDocumentTarget() && CanOfferOwnedKpCopy(doc))
+                        _ = RunOwnedKpCopyAsync(doc, menuNonce);
+                };
                 menu.Items.Add(copy);
                 if (!compactKp)
                 {

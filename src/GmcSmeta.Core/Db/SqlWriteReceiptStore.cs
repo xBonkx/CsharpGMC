@@ -47,9 +47,9 @@ public static class SqlWriteReceiptStore
         "THEN HASHBYTES('SHA2_256',notification) END AS notification_hash " +
         "FROM dbo.gmc_write_operations WHERE operation_id=@operation; ";
 
-    internal static void AppendLookup(SqlCommand command, SqlWriteIntent intent)
+    internal static void AppendLookup(SqlCommand command, SqlWriteIntent intent, SqlKpCopyCommand? kpCopy = null)
     {
-        Validate(command.Connection!, command.Transaction!, intent);
+        Validate(command.Connection!, command.Transaction!, intent, kpCopy);
         BindLookup(command, intent);
     }
 
@@ -137,6 +137,21 @@ public static class SqlWriteReceiptStore
     public static void Record(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent, SqlWriteReceipt receipt)
     {
         Validate(connection, transaction, intent);
+        RecordExact(connection, transaction, intent, receipt);
+    }
+
+    internal static void RecordKpCopy(SqlConnection connection, SqlTransaction transaction, SqlKpCopyCommand kpCopy,
+        SqlWriteReceipt receipt)
+    {
+        if (transaction.IsolationLevel != IsolationLevel.Serializable)
+            throw new InvalidOperationException("The exact KP copy transaction is required.");
+        Validate(connection, transaction, kpCopy.Intent, kpCopy);
+        RecordExact(connection, transaction, kpCopy.Intent, receipt);
+    }
+
+    private static void RecordExact(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent,
+        SqlWriteReceipt receipt)
+    {
         ArgumentNullException.ThrowIfNull(receipt);
         if (receipt.OperationId != intent.OperationId || receipt.ClientSessionId != intent.ClientSessionId ||
             receipt.RequestFingerprint != intent.RequestFingerprint)
@@ -235,13 +250,15 @@ public static class SqlWriteReceiptStore
         command.Parameters.Add("@operation", SqlDbType.UniqueIdentifier).Value = intent.OperationId;
     }
 
-    private static void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
+    private static void Validate(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent,
+        SqlKpCopyCommand? kpCopy = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentNullException.ThrowIfNull(intent);
         if (!ReferenceEquals(transaction.Connection, connection)) throw new InvalidOperationException("Active caller transaction required.");
-        if (transaction.IsolationLevel != IsolationLevel.ReadCommitted)
+        if (transaction.IsolationLevel != IsolationLevel.ReadCommitted &&
+            (kpCopy is null || transaction.IsolationLevel != IsolationLevel.Serializable || !kpCopy.OwnsIntent(intent)))
             throw new InvalidOperationException("Journal reconciliation requires READ COMMITTED, never a stale Snapshot transaction.");
         SqlWriteClientAdmission.RequireScopedPilot(connection);
     }

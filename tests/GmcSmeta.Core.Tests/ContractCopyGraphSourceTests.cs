@@ -202,7 +202,15 @@ public sealed class ContractCopyGraphSourceTests
     [InlineData("work_price")]
     [InlineData("work_sell")]
     [InlineData("work_cost")]
-    public void WholeContractCopyBindsEachNativeAmountBeforeTriggers(string field)
+    [InlineData("num")]
+    [InlineData("basis")]
+    [InlineData("name")]
+    [InlineData("unit")]
+    [InlineData("note")]
+    [InlineData("area_manual")]
+    [InlineData("cost_note")]
+    [InlineData("cost_color")]
+    public void WholeContractCopyBindsEachNativeFieldBeforeTriggers(string field)
     {
         var code = Read("SqlPositionCopy.cs");
         Assert.Contains($"CONVERT(varbinary(max),inserted.{field})", code);
@@ -264,7 +272,7 @@ public sealed class ContractCopyGraphSourceTests
     }
 
     [Fact]
-    public void ContractCopyEntryConfirmsOnlyRemappedAreaMetadataBeforeCommit()
+    public void ContractCopyEntryConfirmsNativeAndRemappedAreaMetadataBeforeCommit()
     {
         var ui = Read("../../GmcSmeta.App/MainWindow.SqlServer.cs");
         Assert.Contains("SqlServerWorkspace.CopyContract(captured.Connection, sourceId, data, revision)", ui);
@@ -284,15 +292,18 @@ public sealed class ContractCopyGraphSourceTests
 
         var contractProof = code.Split("internal static void VerifyContractMap(")[1]
             .Split("private static void CopyCore(")[0];
-        Assert.Contains("k.dst_extra_remapped=1 AND EXISTS(", contractProof);
+        Assert.Contains("CASE WHEN k.dst_extra_remapped=1 THEN k.src_extra ELSE k.dst_extra END", contractProof);
         Assert.Contains("SELECT DATALENGTH(k.dst_extra),k.dst_extra", contractProof);
         Assert.Contains("EXCEPT SELECT DATALENGTH(d.extra_json),CONVERT(varbinary(max),d.extra_json)", contractProof);
 
         var batch = code.Split("private static void InsertBatch(")[1];
-        Assert.Contains("remapExtra is null ? \"\" : \",dst_extra_remapped,dst_extra\"", batch);
-        Assert.Contains("var remapped = remapExtra(row.Extra)", batch);
-        Assert.Contains("string.Equals(row.Extra, remapped, StringComparison.Ordinal)", batch);
-        Assert.Contains("\",0,NULL\" : \",1,CONVERT(varbinary(max),inserted.extra_json)\"", batch);
+        Assert.Contains("var extraColumns = wholeContract ?", batch);
+        Assert.Contains("dst_extra_remapped,dst_extra,src_extra", batch);
+        Assert.Contains("var remapped = remapExtra(originalExtra)", batch);
+        Assert.Contains("!string.Equals(originalExtra, remapped, StringComparison.Ordinal)", batch);
+        Assert.Contains("var extra = \"p.extra_json\"", batch);
+        Assert.Contains(",0,CONVERT(varbinary(max),inserted.extra_json),NULL", batch);
+        Assert.Contains(",1,CONVERT(varbinary(max),inserted.extra_json),CONVERT(varbinary(max),{sourceExtra})", batch);
         Assert.Contains(".Value = remapped;", batch);
         Assert.Contains("inserted.formulas){extraOutput},inserted.catalog_item_id", batch);
         Assert.Contains("[order]{extraColumns},formula,catalog_item_id,source_row{nativeColumns} FROM @made;", batch);
