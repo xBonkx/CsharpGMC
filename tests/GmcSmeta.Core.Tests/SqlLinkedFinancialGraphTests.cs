@@ -5,6 +5,32 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlLinkedFinancialGraphTests
 {
+    [Theory]
+    [InlineData("work_cost", "-3*1.25", -3.75)]
+    [InlineData("work_sell", "0", 0d)]
+    [InlineData("work_sell", "", null)]
+    public void CompanySummaryWorkKeepsOtherCellsAndOwnInverse(string field, string input, double? desired)
+    {
+        var original = CompanyRootQuantity();
+        var cells = original.Graph.Cells.ToDictionary(p => p.Key, p => p.Value);
+        cells[P("work_cost")] = SqlWriteValue.From(7d);
+        cells[P("work_sell")] = SqlWriteValue.From(9d);
+        original = original with { Graph = new(1, cells) };
+        Assert.True(SqlFinancialGraphCommand.SupportsSummaryWork(original, 3, field));
+        var session = Guid.NewGuid();
+        var command = SqlFinancialGraphCommand.CreateSummaryWork(original, 3, field, input, Guid.NewGuid(), session);
+        Assert.Equal(SqlWriteValue.From(desired), command.ExpectedGraph.Cells[P(field)]);
+        Assert.All(cells.Where(p => p.Key != P(field)), p => Assert.Equal(p.Value, command.ExpectedGraph.Cells[p.Key]));
+        SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand cmd) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent, cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, undo.ExpectedGraph));
+        Assert.True(SqlLinkedFinancialGraph.Same(command.ExpectedGraph, redo.ExpectedGraph));
+        Assert.False(SqlFinancialGraphCommand.SupportsSummaryWork(original with { Identity = original.Identity with { Locked = true } }, 3, field));
+        Assert.False(SqlFinancialGraphCommand.SupportsSummaryWork(original, 3, "work_price"));
+        Assert.Throws<ArgumentException>(() => SqlFinancialGraphCommand.CreateSummaryWork(original, 3, field, "invalid", Guid.NewGuid(), session));
+    }
     private static SqlWriteTarget P(string field) => new(SqlWriteEntity.Position, 3, field);
     private static SqlWriteTarget L(string field) => new(SqlWriteEntity.ActLine, 5, field);
     private static SqlLinkedFinancialGraph.Snapshot Original(object? linePrice = null, long actOwner = 1) => new(1,

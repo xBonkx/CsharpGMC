@@ -186,7 +186,12 @@ public partial class EstimateView
         {
             if (next.Source is not null && Equals(Source, next.Source) &&
                 ReferenceEquals(Parent, next.Parent) && Num == next.Num && SystemLabel == next.SystemLabel)
+            {
+                // Equal values can come from a new authoritative Snapshot.
+                // Keep its exact source instance for the inline editor's owner proof.
+                Source = next.Source;
                 return;
+            }
             Source = next.Source;
             GridPresentationPatch.Apply(this, next, PresentationProperties,
                 property => PropertyChanged?.Invoke(this, new(property)),

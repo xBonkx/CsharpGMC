@@ -1,0 +1,47 @@
+{
+  "base_main": "ebc1ba4cc5866c7c2271c844fc7729f9936b385d",
+  "ids": [
+    "R24",
+    "R27"
+  ],
+  "solution_build": {
+    "configuration": "Release",
+    "exit_code": 0,
+    "warnings": 426,
+    "errors": 0
+  },
+  "core_tests": {
+    "passed": 88,
+    "failed_preexisting": 4,
+    "baseline_source_tests": {
+      "passed": 9,
+      "failed": 4,
+      "same_failures": true
+    }
+  },
+  "materials_equal_snapshot_red": "Materials retained the source of a previous Snapshot",
+  "materials_equal_snapshot_green": true,
+  "restricted_background_runtime": {
+    "passed": true,
+    "materials_native_editors": [
+      "name",
+      "unit",
+      "qty",
+      "price",
+      "purchase_price"
+    ],
+    "materials_price_save_and_undo": true,
+    "summary_sql_save_readback_own_undo": [
+      "work_cost",
+      "work_sell"
+    ]
+  },
+  "not_performed": [
+    "new installed client manual mouse acceptance",
+    "two-client conflict",
+    "unknown COMMIT recovery",
+    "full suite",
+    "release or installation"
+  ],
+  "whole_s01_done": false
+}

@@ -1055,8 +1055,24 @@ public partial class EstimateView
         return operand;
     }
 
+    private ScopedFinancialBasis? ScopedSummarySingleWorkBasis(SummaryRow row, string column, EstimateDocument estimate)
+    {
+        if (column is not ("w_ucost" or "w_usell") || _summaryMode != "kp" || estimate.Locked ||
+            row.Kind != "pos" || row.IsTransport || row.HasKids || row.MemberIds is not [var id] ||
+            id != row.PositionId || !ScopedSummaryInputReady(estimate) ||
+            _scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, _scopedSummaryCursor) ||
+            _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
+            _scopedSummaryNumbers?.Numbers.ContainsKey((id, ScopedSummaryNumericField(column)!)) == true ||
+            !SqlFinancialGraphCommand.SupportsSummaryWork(basis.Original, id, ScopedSummaryNumericField(column)!)) return null;
+        var cells = basis.Original.Graph.Cells;
+        bool Match(string field, object? value) => cells.TryGetValue(new(SqlWriteEntity.Position, id, field), out var native) &&
+            native.MatchesNative(value);
+        return Match("system_id", row.SystemId) && Match("name", row.Name) && Match("unit", row.Unit) ? basis : null;
+    }
+
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
+        if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
         if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null ||
             ScopedSummarySinglePlanOriginal(row, column, estimate) is not null) return true;
@@ -1313,7 +1329,8 @@ public partial class EstimateView
     {
         var ids = edit.MemberIds;
         var session = _scopedSession;
-        var field = edit.SinglePlanOriginal is null ? "price" : "purchase_price";
+        var field = edit.Field is "w_ucost" or "w_usell" ? ScopedSummaryNumericField(edit.Field)! :
+            edit.SinglePlanOriginal is null ? "price" : "purchase_price";
         var recovery = _cellRecovery.Begin(ids, field, input, edit.Row.Name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
@@ -1329,7 +1346,9 @@ public partial class EstimateView
             var position = ids.Single();
             var prepared = await Task.Run(() =>
             {
-                var command = edit.SinglePlanOriginal is { } operand
+                var command = field is "work_cost" or "work_sell"
+                    ? SqlFinancialGraphCommand.CreateSummaryWork(basis.Original, ids.Single(), field, input, Guid.NewGuid(), session)
+                    : edit.SinglePlanOriginal is { } operand
                     ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(basis.Original, operand,
                         input, Guid.NewGuid(), session)
                     : SqlFinancialGraphCommand.CreateCells(basis.Original, "price",
@@ -1375,7 +1394,7 @@ public partial class EstimateView
             if (column is ("w_ucost" or "w_usell") && _scopedSummaryFinancial is { } basis &&
                 FinancialBasisCurrent(basis, _scopedSummaryCursor) && basis.Original.Identity is
                     { Kind: "kp", Locked: false, StageOf: null, CompanyId: > 0 })
-                return "СМР за единицу для этого КП пока недоступны в новой Сводной.";
+                return "Недоступен исходный снимок цены СМР этой строки. Обновите Сводную.";
         }
         return "Ячейка недоступна: проверьте актуальность сводной, тип строки и блокировку сметы.";
     }
@@ -1414,7 +1433,8 @@ public partial class EstimateView
                 _scopedSummaryArticles is { LegalOwner: null, StageGroup: false } ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
             singlePlan is null
-                ? _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) : null
+                ? _estimate is { } estimate ? ScopedSummarySingleSaleBasis(row, column, estimate) ??
+                    ScopedSummarySingleWorkBasis(row, column, estimate) : null
                 : _scopedSummaryFinancial, singlePlan, costTabIdentity)
         {
             CompanyQuantityBasis = _estimate is { } current ? ScopedSummaryCompanyQuantityBasis(row, column, current) : null,

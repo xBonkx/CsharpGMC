@@ -46,6 +46,7 @@ public sealed class ScopedSummaryPriceRefusalTests
         var factory = submit.IndexOf("SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase", StringComparison.Ordinal);
         var recheck = submit.IndexOf("Сводная изменилась во время подготовки цены", StringComparison.Ordinal);
         Assert.True(worker >= 0 && worker < factory && factory < recheck);
-        Assert.Contains("""var field = edit.SinglePlanOriginal is null ? "price" : "purchase_price";""", submit);
+        Assert.Contains("""edit.SinglePlanOriginal is null ? "price" : "purchase_price";""", submit);
+        Assert.Contains("SqlFinancialGraphCommand.CreateSummaryWork", submit);
     }
 }

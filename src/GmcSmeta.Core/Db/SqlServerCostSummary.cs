@@ -302,27 +302,8 @@ public static partial class SqlServerCostSummary
             {
                 // Work cost/sell are internal per-position planning values in the Python
                 // reference. Keep the existing direct-write semantics, now in one transaction.
-                using var update = new SqlCommand(
-                    $"UPDATE p SET [{field}]=@v FROM dbo.positions p " +
-                    "JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.id=@id AND sy.contract_id=@contract " +
-                    "AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0",
-                    conn, tx);
-                update.Parameters.Add("@v", SqlDbType.Float).Value =
-                    edit.Value is null ? DBNull.Value : (object)(double)edit.Value.Value;
-                update.Parameters.Add("@id", SqlDbType.BigInt).Value = edit.Id;
-                update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                if (SqlDmlCount.Execute(update) != 1)
+                if (!WriteSummaryWorkCore(conn, tx, contractId, edit.Id, field, edit.Trimmed, edit.Value))
                     return SqlServerDatabase.SaveResult.Fail("Позиция не принадлежит этому договору.", revision);
-                using var log = new SqlCommand(
-                    "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-                    "VALUES (@ts,@user,N'position',@id,N'update',@details,@contract,NULL)", conn, tx);
-                log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
-                log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
-                log.Parameters.Add("@id", SqlDbType.BigInt).Value = edit.Id;
-                log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
-                    $"Себестоимость: {field} = {edit.Trimmed}";
-                log.ExecuteNonQuery();
                 changed = true;
             }
             else
@@ -368,6 +349,34 @@ public static partial class SqlServerCostSummary
         revisionTrace?.CommitConfirmed();
         revisionTrace?.Checkpoint("commit_ack");
         return receipt;
+    }
+
+    internal static bool WriteSummaryWorkCore(SqlConnection conn, SqlTransaction tx, int contractId,
+        long positionId, string field, string input, decimal? value)
+    {
+        if (field is not ("work_cost" or "work_sell")) throw new ArgumentOutOfRangeException(nameof(field));
+        using var update = new SqlCommand(
+            $"UPDATE p SET [{field}]=@v FROM dbo.positions p " +
+            "JOIN dbo.systems sy ON sy.id=p.system_id WHERE p.id=@id AND sy.contract_id=@contract " +
+            "AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0",
+            conn, tx);
+        update.Parameters.Add("@v", SqlDbType.Float).Value =
+            value is null ? DBNull.Value : (object)(double)value.Value;
+        update.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
+        update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        if (SqlDmlCount.Execute(update) != 1)
+            return false;
+        using var log = new SqlCommand(
+            "INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
+            "VALUES (@ts,@user,N'position',@id,N'update',@details,@contract,NULL)", conn, tx);
+        log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
+        log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+        log.Parameters.Add("@id", SqlDbType.BigInt).Value = positionId;
+        log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
+            $"Себестоимость: {field} = {input}";
+        log.ExecuteNonQuery();
+        return true;
     }
 
     internal static bool SummaryDocumentWritable(SqlConnection conn, SqlTransaction tx, int contractId, string field)

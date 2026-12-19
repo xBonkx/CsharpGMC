@@ -52,7 +52,20 @@ internal static class MaterialsVisibleRowsChecks
         CheckSparsePredicateRefresh();
         CheckAcceptedSearchMemo();
         CheckDetachedInitialVisibility();
+        CheckEqualSnapshotSource();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    internal static void CheckEqualSnapshotSource()
+    {
+        var source = new CostMaterialsPosition(7, 2, null, "А", "м", 1, 2, null, null, "", "", "", false);
+        var fresh = source with { };
+        var row = new Row { PositionId = 7, Source = source, Name = "А", Unit = "м" };
+        var notifications = 0;
+        row.PropertyChanged += (_, _) => notifications++;
+        row.ApplyPresentation(new Row { PositionId = 7, Source = fresh, Name = "А", Unit = "м" });
+        if (!ReferenceEquals(row.Source, fresh) || notifications != 0)
+            throw new Exception("An equal reread must refresh source ownership without repainting the row.");
     }
 
     private static void CheckSupplierIdentityView()
