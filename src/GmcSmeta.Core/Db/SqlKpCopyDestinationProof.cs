@@ -1,0 +1,108 @@
+using System.Data;
+using System.Data.Common;
+using System.Security.Cryptography;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+// Full native witness of the new KP only. Do not compare it to source data after
+// commit. No business or history JSON is kept in the journal: typed IDs and a digest.
+internal static class SqlKpCopyDestinationProof
+{
+    internal static string Read(SqlConnection conn, SqlTransaction tx, long owner, SqlKpCopyReceiptMap map)
+    {
+        if (!ReferenceEquals(tx.Connection,conn) || tx.IsolationLevel!=IsolationLevel.Serializable)
+            throw Changed();
+        using var cmd=new SqlCommand("""
+            SELECT c.id AS witness_id,c.* FROM dbo.contracts c WITH (FORCESEEK) WHERE c.id=@target AND c.object_id=@owner;
+            SELECT bounded.* FROM (
+              SELECT TOP(@systems) s.id AS witness_id,s.* FROM dbo.systems s WITH (FORCESEEK) WHERE s.contract_id=@target
+            ) bounded ORDER BY bounded.witness_id;
+            SELECT bounded.* FROM (
+              SELECT TOP(@positions) p.id AS witness_id,p.* FROM (
+                  SELECT TOP(@systems) id FROM dbo.systems WITH (FORCESEEK) WHERE contract_id=@target
+              ) sy JOIN dbo.positions p WITH (FORCESEEK) ON p.system_id=sy.id
+            ) bounded ORDER BY bounded.witness_id OPTION (FORCE ORDER, LOOP JOIN);
+            """,conn,tx) { CommandTimeout=30 };
+        cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner;
+        cmd.Parameters.Add("@target",SqlDbType.BigInt).Value=map.TargetId;
+        cmd.Parameters.Add("@systems",SqlDbType.Int).Value=SqlKpCopySourceSnapshot.MaxSystems+1;
+        cmd.Parameters.Add("@positions",SqlDbType.Int).Value=SqlKpCopySourceSnapshot.MaxPositions+1;
+        using var reader=cmd.ExecuteReader(CommandBehavior.SequentialAccess);
+        try { return ReadDigest(reader,map,default); }
+        catch
+        {
+            // Reject oversized or incompatible evidence without draining the LOB.
+            try { cmd.Cancel(); }
+            catch(Exception ex) when(ex is SqlException or InvalidOperationException) { }
+            throw;
+        }
+    }
+
+    internal static string ReadDigest(DbDataReader reader,SqlKpCopyReceiptMap map,CancellationToken token)
+    {
+        using var sha=SHA256.Create();
+        using var stream=new CryptoStream(Stream.Null,sha,CryptoStreamMode.Write);
+        using var writer=new BinaryWriter(stream);
+        writer.Write(1); // destination witness version
+        long remaining=SqlKpCopySourceSnapshot.MaxNativeTextBytes;
+        ReadTable([map.TargetId]);
+        if(!reader.NextResult()) throw Changed();
+        ReadTable(map.Sections.Select(x=>x.Target).Order().ToArray());
+        if(!reader.NextResult()) throw Changed();
+        ReadTable(map.Positions.Select(x=>x.Target).Order().ToArray());
+        if(reader.NextResult()) throw Changed();
+        writer.Flush();
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(sha.Hash!);
+
+        void ReadTable(long[] ids)
+        {
+            if(reader.FieldCount is <2 or >128 || reader.GetName(0)!="witness_id" || reader.GetFieldType(0)!=typeof(long))
+                throw Changed();
+            writer.Write(ids.Length);
+            writer.Write(reader.FieldCount);
+            for(var i=0;i<reader.FieldCount;i++)
+            {
+                writer.Write(reader.GetName(i));
+                writer.Write(reader.GetDataTypeName(i));
+            }
+            foreach(var id in ids)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!reader.Read() || reader.IsDBNull(0) || reader.GetInt64(0)!=id) throw Changed();
+                writer.Write(id);
+                for(var i=1;i<reader.FieldCount;i++)
+                {
+                    if(reader.GetFieldType(i)==typeof(string))
+                    {
+                        using var text=reader.IsDBNull(i)?null:reader.GetTextReader(i);
+                        using var bounded=text is null?null:new BudgetText(text,CountText);
+                        SqlNativeValueWitness.WriteTextEvidence(writer,bounded,token);
+                    }
+                    else if(reader.GetFieldType(i)==typeof(byte[])) throw Changed();
+                    else SqlNativeValueWitness.WriteEvidence(writer,reader,i,token);
+                }
+            }
+            if(reader.Read()) throw Changed();
+        }
+        void CountText(int chars)
+        {
+            remaining-=2L*chars;
+            if(remaining<0) throw Changed();
+        }
+    }
+
+    private sealed class BudgetText(TextReader source,Action<int> count) : TextReader
+    {
+        public override int Read(char[] buffer,int index,int length)
+        {
+            var n=source.Read(buffer,index,length);
+            count(n);
+            return n;
+        }
+    }
+
+    internal static SqlWriteDependencyException Changed() =>
+        new("Копия КП изменилась или её полный состав не подтверждён. Ничего не удалено.");
+}

@@ -9,7 +9,7 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>Copy one existing standalone KP inside its owner. No legacy save
 /// or generic inverse. The optional kind must be explicitly installed.</summary>
-internal sealed class SqlKpCopyCommand : ISqlWriteAdapter
+internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_kp_copy";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -107,6 +107,7 @@ internal sealed class SqlKpCopyCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         RequireExact(intent);
+        if (inverse is not null) return UndoScope(inverse.Map.TargetId);
         return new([
             new(new(SqlWriteEntity.Object, basis.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object, basis.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
@@ -120,6 +121,7 @@ internal sealed class SqlKpCopyCommand : ISqlWriteAdapter
     public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireExact(intent);
+        if (inverse is not null) return; // the terminal route proves the inverse immediately before DML
         if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default) ||
             !SqlEmptyKpCreateCommand.MatchesMembership(basis.Destination, ReadMembership(conn, tx)))
             throw Changed();
@@ -136,10 +138,12 @@ internal sealed class SqlKpCopyCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireExact(intent);
+        if (inverse is not null) return ApplyUndo(conn,tx,intent,inverse);
         SqlWriteReceipt? receipt = null;
         SqlServerWorkspace.CopyContractInTransaction(conn, tx, basis.SourceId, desired, withPositions: true, id =>
         {
-            var maps = SqlKpCopyReceiptMap.Capture(conn, tx, basis.SourceId, id);
+            var ids = SqlKpCopyReceiptMap.Capture(conn, tx, basis.SourceId, id);
+            var maps = ids.WithDestinationProof(SqlKpCopyDestinationProof.Read(conn,tx,basis.ObjectId,ids));
             var payload = maps.Encode(Intent, FixtureNonce);
             var target = Intent.Changes.Single();
             receipt = new SqlWriteReceipt(Intent, [new(target.Target, target.Expected, target.Desired)])
@@ -155,7 +159,8 @@ internal sealed class SqlKpCopyCommand : ISqlWriteAdapter
                 !SqlEmptyKpCreateCommand.MatchesMembership(basis.Destination, ReadMembership(conn, tx),
                     new(id, nextOrder, companyId)) ||
                 !payload.AsSpan().SequenceEqual(SqlWriteGeneratedIds.ReadPayload(conn, tx, Intent, payload.Length, default)) ||
-                !payload.AsSpan().SequenceEqual(SqlKpCopyReceiptMap.Capture(conn, tx, basis.SourceId, id).Encode(Intent, FixtureNonce)))
+                !payload.AsSpan().SequenceEqual(SqlKpCopyReceiptMap.Capture(conn, tx, basis.SourceId, id)
+                    .WithDestinationProof(SqlKpCopyDestinationProof.Read(conn,tx,basis.ObjectId,maps)).Encode(Intent, FixtureNonce)))
                 throw Changed();
         }, verifiedOrder: nextOrder, beforeStructure: () =>
             SqlKpCopySourceSnapshot.RequireUnchanged(conn, tx, FixtureNonce, basis.Source));
@@ -166,6 +171,7 @@ internal sealed class SqlKpCopyCommand : ISqlWriteAdapter
     internal Task<SqlEmptyKpCreateCommand.PublishedResult> ReadConfirmedAsync(string connection, Guid owner,
         SqlWriteExecutionResult result)
     {
+        if (inverse is not null) throw new InvalidOperationException("The own Undo uses its own receipt.");
         var ack = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
         return SqlFeedSnapshot.RunOwnedSchema32Async<SqlEmptyKpCreateCommand.PublishedResult>(connection, FixtureNonce,
             (conn, tx, token) =>

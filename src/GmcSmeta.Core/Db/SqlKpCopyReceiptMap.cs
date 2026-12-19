@@ -9,15 +9,19 @@ namespace GmcSmeta.Core.Db;
 internal sealed class SqlKpCopyReceiptMap
 {
     private const int Version = 1;
+    private const int DestinationVersion = 2;
+    private const int DigestBytes = 32;
     private const int FixedBytes = 4 + 16 + 16 + 16 + 32 + 16 + 8 + 8 + 4 + 4;
-    private const int MaxBytes = FixedBytes + (SqlKpCopySourceSnapshot.MaxSystems + SqlKpCopySourceSnapshot.MaxPositions) * 16;
+    private const int MaxBytes = FixedBytes + (SqlKpCopySourceSnapshot.MaxSystems + SqlKpCopySourceSnapshot.MaxPositions) * 16 + DigestBytes;
     internal readonly record struct Edge(long Source, long Target);
     internal long SourceId { get; }
     internal long TargetId { get; }
+    internal string? DestinationDigest { get; }
     internal IReadOnlyList<Edge> Sections { get; }
     internal IReadOnlyList<Edge> Positions { get; }
 
-    internal SqlKpCopyReceiptMap(long source, long target, IEnumerable<Edge> sections, IEnumerable<Edge> positions)
+    internal SqlKpCopyReceiptMap(long source, long target, IEnumerable<Edge> sections, IEnumerable<Edge> positions,
+        string? destinationDigest = null)
     {
         if (source is <= 0 or > int.MaxValue || target is <= 0 or > int.MaxValue || source == target)
             throw Invalid();
@@ -25,8 +29,13 @@ internal sealed class SqlKpCopyReceiptMap
         TargetId = target;
         Sections = Freeze(sections, SqlKpCopySourceSnapshot.MaxSystems);
         Positions = Freeze(positions, SqlKpCopySourceSnapshot.MaxPositions);
+        if (destinationDigest is not null && (destinationDigest.Length != DigestBytes * 2 ||
+            destinationDigest.Any(c => c is not (>= '0' and <= '9' or >= 'A' and <= 'F')))) throw Invalid();
+        DestinationDigest = destinationDigest;
         if (Sections.Count == 0 && Positions.Count != 0) throw Invalid();
     }
+
+    internal SqlKpCopyReceiptMap WithDestinationProof(string digest) => new(SourceId, TargetId, Sections, Positions, digest);
 
     private static IReadOnlyList<Edge> Freeze(IEnumerable<Edge> edges, int limit)
     {
@@ -74,13 +83,14 @@ internal sealed class SqlKpCopyReceiptMap
         var epoch = RequireIdentity(intent, nonce, out var owner);
         using var stream = new MemoryStream(FixedBytes + (Sections.Count + Positions.Count) * 16);
         using var writer = new BinaryWriter(stream);
-        SqlWriteBinaryCodec.WriteJournalIdentity(writer, Version, intent.OperationId, intent.ClientSessionId,
+        SqlWriteBinaryCodec.WriteJournalIdentity(writer, DestinationDigest is null ? Version : DestinationVersion, intent.OperationId, intent.ClientSessionId,
             epoch, intent.RequestFingerprint);
         SqlWriteBinaryCodec.WriteGuid(writer, owner);
         writer.Write(SourceId);
         writer.Write(TargetId);
         Write(Sections);
         Write(Positions);
+        if (DestinationDigest is not null) writer.Write(Convert.FromHexString(DestinationDigest));
         writer.Flush();
         return stream.ToArray();
 
@@ -101,15 +111,19 @@ internal sealed class SqlKpCopyReceiptMap
         if (payload.Length is < FixedBytes or > MaxBytes) throw Invalid();
         using var stream = new MemoryStream(payload, writable: false);
         using var reader = new BinaryReader(stream);
-        if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, Version, intent.OperationId, intent.ClientSessionId,
+        var version = reader.ReadInt32();
+        if (version is not (Version or DestinationVersion)) throw Invalid();
+        stream.Position = 0;
+        if (!SqlWriteBinaryCodec.MatchesJournalIdentity(reader, version, intent.OperationId, intent.ClientSessionId,
                 epoch, intent.RequestFingerprint) || SqlWriteBinaryCodec.ReadGuid(reader) != owner ||
             reader.ReadInt64() != expectedSource)
             throw Invalid();
         var target = reader.ReadInt64();
         var sections = Read(SqlKpCopySourceSnapshot.MaxSystems);
         var positions = Read(SqlKpCopySourceSnapshot.MaxPositions);
-        if (stream.Position != stream.Length) throw Invalid();
-        return new(expectedSource, target, sections, positions);
+        if (stream.Length - stream.Position != (version == DestinationVersion ? DigestBytes : 0)) throw Invalid();
+        return new(expectedSource, target, sections, positions,
+            version == DestinationVersion ? Convert.ToHexString(reader.ReadBytes(DigestBytes)) : null);
 
         Edge[] Read(int max)
         {
@@ -132,8 +146,17 @@ internal sealed class SqlKpCopyReceiptMap
     internal static byte[] ReadStored(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, CancellationToken token)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        return ReadPayload(conn, tx, intent, token);
+    }
+
+    internal static byte[] ReadForUndo(SqlConnection conn, SqlTransaction tx, SqlWriteIntent forward) =>
+        ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Serializable &&
+        forward.Kind==SqlKpCopyCommand.FixtureKind ? ReadPayload(conn,tx,forward,default) : throw Invalid();
+
+    private static byte[] ReadPayload(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, CancellationToken token)
+    {
         if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token)) throw Invalid();
-        // Both reads use the same admitted Snapshot; the size is checked before
+        // Both reads stay in the same admitted Snapshot/Serializable transaction. Check size before
         // allocating or transporting the LOB on lost-response reconciliation.
         using var cmd = new SqlCommand("""
             SELECT DATALENGTH(generated_identity) FROM dbo.gmc_write_operations
