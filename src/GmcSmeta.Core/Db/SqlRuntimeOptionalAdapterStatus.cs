@@ -1,0 +1,117 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>Metadata-only inspection of three proposed, independent capability extensions.</summary>
+internal static class SqlRuntimeOptionalAdapterStatus
+{
+    internal sealed record Capability(string Kind, bool RequiresGeneratedIdentity);
+    internal sealed record Entry(string Kind, string Status, string Reason, bool TypedAdapterRegistered);
+
+    internal static IReadOnlyList<Capability> Kinds { get; } = Array.AsReadOnly<Capability>(
+    [
+        new("fixture32_kp_copy", true),
+        new("fixture32_kp_rate_transfer", false),
+        new("fixture32_area_by_system", true)
+    ]);
+
+    internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
+    {
+        if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) ||
+            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(epoch))
+            throw new InvalidOperationException("Use the existing exact deployment and epoch (N format).");
+        return (deployment, Guid.ParseExact(epoch, "N"));
+    }
+
+    internal static Entry[] Read(SqlRuntimeInstallTarget target, string deployment, Guid epoch)
+    {
+        if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
+            throw new InvalidOperationException("Use the existing exact deployment and epoch (N format).");
+        // Same target/Windows/verified-TLS policy as other administrative inspections.
+        using var conn = new SqlConnection(target.ConnectionString);
+        conn.Open();
+        target.RequireIdentity(conn);
+        try
+        {
+            return ReadSnapshot(conn, target, deployment, epoch);
+        }
+        catch (SqlException error) when (error.Number is 207 or 208 or 3952)
+        {
+            // Missing/malformed protocol catalog or Snapshot OFF. No repair and no fallback.
+            return Kinds.Select(kind => new Entry(kind.Kind, "INCOMPATIBLE", "SNAPSHOT_OR_PROTOCOL_METADATA_UNAVAILABLE",
+                SqlWriteProtocolAdmission.IsFixture32Kind(kind.Kind))).ToArray();
+        }
+    }
+
+    private static Entry[] ReadSnapshot(SqlConnection conn, SqlRuntimeInstallTarget target, string deployment, Guid epoch)
+    {
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        target.RequireIdentity(conn, tx);
+
+        var installation = SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn, tx, deployment, epoch);
+        var generated = false;
+        if (installation)
+        {
+            using var slot = new SqlCommand(SqlWriteGeneratedIds.FixtureColumnProbeSql + """
+                SELECT CASE WHEN EXISTS(
+                    SELECT 1 FROM sys.columns
+                    WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U')
+                      AND DATALENGTH(name)=DATALENGTH(N'generated_identity')
+                      AND CONVERT(varbinary(256),name)=CONVERT(varbinary(256),N'generated_identity')
+                      AND default_object_id=0) THEN 1 ELSE 0 END;
+                """, conn, tx) { CommandTimeout = 5 };
+            using var reader = slot.ExecuteReader();
+            generated = reader.Read() && reader.GetInt32(0) == 1 &&
+                reader.NextResult() && reader.Read() && reader.GetInt32(0) == 1;
+        }
+
+        var entries = new Entry[Kinds.Count];
+        for (var index = 0; index < entries.Length; index++)
+        {
+            var capability = Kinds[index];
+            var registered = SqlWriteProtocolAdmission.IsFixture32Kind(capability.Kind);
+            int state = -1;
+            if (installation)
+            {
+                using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
+                BindAdapterProbe(cmd, capability);
+                state = cmd.ExecuteScalar() is int exact ? exact : -1;
+            }
+            entries[index] = Classify(capability, installation, state, registered, generated);
+        }
+        tx.Commit(); // closes the read-only Snapshot; nothing was installed/enabled.
+        return entries;
+    }
+
+    internal static void BindAdapterProbe(SqlCommand command, Capability capability)
+    {
+        if (!Kinds.Contains(capability))
+            throw new ArgumentException("Expected a reviewed optional kind.", nameof(capability));
+        const string exact = "DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)";
+        command.CommandText = $"""
+            SELECT CASE
+              WHEN (SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE kind COLLATE Latin1_General_100_CI_AI=@kind)=0 THEN 0
+              WHEN (SELECT COUNT(*) FROM dbo.gmc_write_adapters WHERE kind COLLATE Latin1_General_100_CI_AI=@kind)<>1 THEN -1
+              WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE {exact} AND protocol_version=2 AND enabled=1) THEN 1
+              WHEN EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE {exact} AND protocol_version=2 AND enabled=0) THEN 2
+              ELSE -1 END;
+            """;
+        command.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = capability.Kind;
+    }
+
+    internal static Entry Classify(Capability capability, bool installation, int state, bool registered, bool generated)
+    {
+        if (!installation) return new(capability.Kind, "INCOMPATIBLE", "DEPLOYMENT_OR_MANIFEST_NOT_VERIFIED", registered);
+        return state switch
+        {
+            0 => new(capability.Kind, "MISSING", "ADAPTER_ROW_MISSING", registered),
+            2 => new(capability.Kind, "INCOMPATIBLE", "ADAPTER_DISABLED", registered),
+            not 1 => new(capability.Kind, "INCOMPATIBLE", "ADAPTER_METADATA_INVALID", registered),
+            _ when !registered => new(capability.Kind, "INCOMPATIBLE", "TYPED_ADAPTER_NOT_REGISTERED", false),
+            _ when capability.RequiresGeneratedIdentity && !generated =>
+                new(capability.Kind, "INCOMPATIBLE", "GENERATED_ID_SLOT_NOT_VERIFIED", true),
+            _ => new(capability.Kind, "READY", "METADATA_ONLY", true)
+        };
+    }
+}

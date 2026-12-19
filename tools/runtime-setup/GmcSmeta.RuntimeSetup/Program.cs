@@ -8,12 +8,24 @@ using Microsoft.Data.SqlClient;
 try
 {
     var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application", _, _, _];
-    if (!upgrade && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application <approved target json> <deployment> <epoch>");
+    var optionalStatus = args is ["--optional-kinds-status", _, _, _];
+    if (!upgrade && !optionalStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--optional-kinds-status <approved target json> <deployment> <epoch>");
+    var optionalBinding = optionalStatus ? SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
         ?? throw new InvalidOperationException("Missing configuration.");
     var target = new SqlRuntimeInstallTarget(config.ConnectionString, config.Server, config.Database, config.DatabaseGuid);
+    if (optionalStatus)
+    {
+        var entries = SqlRuntimeOptionalAdapterStatus.Read(target, optionalBinding.Deployment!, optionalBinding.Epoch);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            Scope = "DATABASE_METADATA_ONLY", RuntimeStartupVerified = false,
+            Kinds = entries
+        }));
+        return entries.Any(x => x.Status == "INCOMPATIBLE") ? 1 : 0;
+    }
     using var conn = new SqlConnection(target.ConnectionString);
     conn.Open(); target.RequireIdentity(conn);
     if (args[0] == "--object-create-status")
@@ -152,7 +164,8 @@ catch (Exception ex)
 {
     // Metadata/preflight messages contain no business rows or connection strings.
     // Raw SQL errors may contain unexpected input; retain them locally, no console dump.
-    if (ex is SqlException sql) Console.Error.WriteLine("SQL installation rejected: " + sql.Number);
+    if (ex is SqlException sql)
+        Console.Error.WriteLine((args is ["--optional-kinds-status", ..] ? "SQL inspection rejected: " : "SQL installation rejected: ") + sql.Number);
     else Console.Error.WriteLine(ex.Message);
     return 1;
 }

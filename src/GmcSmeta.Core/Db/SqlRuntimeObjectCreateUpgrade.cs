@@ -53,6 +53,13 @@ internal static class SqlRuntimeObjectCreateUpgrade
 
     private static void RequireExactInstallation(SqlConnection conn, SqlTransaction tx, string deployment, Guid epoch)
     {
+        if (!HasExactInstallation(conn, tx, deployment, epoch) || !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default))
+            throw new InvalidOperationException("Installed S-01 deployment, exact manifest, guards or journal did not match.");
+    }
+
+    // Shared proof for a metadata-only Snapshot or the existing explicit migration transaction.
+    internal static bool HasExactInstallation(SqlConnection conn, SqlTransaction tx, string deployment, Guid epoch)
+    {
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
         var registry = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(cmd);
         cmd.CommandText = """
@@ -69,7 +76,6 @@ internal static class SqlRuntimeObjectCreateUpgrade
             ") THEN 1 ELSE 0 END;";
         cmd.Parameters.Add("@deployment", SqlDbType.NVarChar, 32).Value = deployment;
         cmd.Parameters.Add("@epoch", SqlDbType.UniqueIdentifier).Value = epoch;
-        if (!Equals(cmd.ExecuteScalar(), 1) || !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default))
-            throw new InvalidOperationException("Installed S-01 deployment, exact manifest, guards or journal did not match.");
+        return Equals(cmd.ExecuteScalar(), 1);
     }
 }
