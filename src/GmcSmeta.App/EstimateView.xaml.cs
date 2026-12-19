@@ -53,6 +53,18 @@ public partial class EstimateView : UserControl
     private static bool HasGridEdit(DataGrid? grid) =>
         grid is not null && GridEditInteraction.HasLayoutBlockingEdit(grid);
 
+    // A tree document switch must not commit a live editor in any of the four cost tabs.
+    internal bool HasDocumentSwitchInput => HasUnsettledCacheWrites ||
+        (_visibleEstimateMode switch
+        {
+            "estimate" => EstimateGrid,
+            "materials" => MaterialsGrid,
+            "summary" => SummaryGrid,
+            "totals" => TotalsGrid,
+            _ => null
+        }) is { IsVisible: true } grid &&
+        GridEditInteraction.EditingCellContent(grid) is not null;
+
     private bool CanReadSettledEstimate => !CacheReadOrWriteInProgress && !HasUnsettledCacheWrites &&
         !HasActiveEstimateEdit() && !HasNestedCacheActivity;
     internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;

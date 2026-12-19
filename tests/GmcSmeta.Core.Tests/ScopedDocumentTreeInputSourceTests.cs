@@ -34,9 +34,34 @@ public sealed class ScopedDocumentTreeInputSourceTests
         Assert.Contains("NewFocus: TreeViewItem", preview);
         Assert.Contains("editing.MatchesDocumentIdentity", preview);
         Assert.Contains("editing.HasUnsettledCacheWrites", preview);
-        Assert.Contains("GridEditInteraction.EditingCellContent(editing.EstimateGrid)", preview);
+        Assert.Contains("editing.HasDocumentSwitchInput", preview);
+        Assert.DoesNotContain("editing.EstimateGrid", preview);
         Assert.Contains("e.Handled = true", preview);
         foreach (var action in new[] { "Focus()", "CommitEdit(", "CancelEdit(", "OpenEstimate(", "IsSelected =", "BeginInvoke(", "RequestRefresh(" })
             Assert.DoesNotContain(action, preview);
+    }
+
+    [Fact]
+    public void PreviewCoversOrdinaryContractsAndEveryCostTab()
+    {
+        var code = Source("MainWindow.xaml.cs");
+        var preview = code[code.IndexOf("private void NavigationTree_PreviewDocumentInput", StringComparison.Ordinal)..];
+        preview = preview[..preview.IndexOf("private void NavigationTree_SelectedItemChanged", StringComparison.Ordinal)];
+        Assert.DoesNotContain("CurrentMode != NavigationMode.Kp", preview);
+        Assert.Contains("doc.Kind is \"kp\" or \"main\" or \"dop\"", preview);
+        Assert.Contains("IsStage: false, StageRest: false, IsKpArchived: false", preview);
+        Assert.Contains("затем выберите другой документ.", preview);
+        Assert.DoesNotContain("затем выберите другой КП.", preview);
+
+        var editor = Source("EstimateView.xaml.cs");
+        var helper = editor.IndexOf("internal bool HasDocumentSwitchInput", StringComparison.Ordinal);
+        Assert.True(helper >= 0);
+        var body = editor[helper..];
+        body = body[..body.IndexOf(";", StringComparison.Ordinal)];
+        Assert.Contains("HasUnsettledCacheWrites", body);
+        foreach (var grid in new[] { "EstimateGrid", "MaterialsGrid", "SummaryGrid", "TotalsGrid" })
+            Assert.Contains(grid, body);
+        Assert.Contains("GridEditInteraction.EditingCellContent(grid) is not null", body);
+        Assert.Contains("is { IsVisible: true } grid", body);
     }
 }
