@@ -1,0 +1,119 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class MaterialsPrewarmSourceTests
+{
+    [Fact]
+    public void PreparedMaterialsAreScheduledOnlyForASettledScopedEstimate()
+    {
+        var prewarm = Source("EstimateView.Materials.Prewarm.cs");
+        var schedule = prewarm[prewarm.IndexOf("private void ScheduleMaterialsPrewarm()", StringComparison.Ordinal)..
+            prewarm.IndexOf("private bool CanPrewarmMaterials", StringComparison.Ordinal)];
+        // The publication tail calls this while its own read is still active: only stable facts
+        // are checked here and the settled gate in the idle callback, never synchronously.
+        Assert.Contains("if (_materialsPrewarmScheduled || !_isKp || _detached || _scopedReadNonce is null) return;", schedule);
+        var hop = schedule.IndexOf("Dispatcher.InvokeAsync(", StringComparison.Ordinal);
+        Assert.True(hop >= 0 && schedule[..hop].IndexOf("CanPrewarmMaterials", StringComparison.Ordinal) < 0,
+            "The settled gate must not be evaluated at the schedule point");
+        // The idle callback re-checks: user input always wins over the preparation.
+        Assert.Contains("if (CanPrewarmMaterials) _ = LoadMaterialsAsync(prewarm: true);", schedule);
+        Assert.Contains("}, DispatcherPriority.ApplicationIdle);", schedule);
+        Assert.Equal(1, prewarm.Split("LoadMaterialsAsync").Length - 1);
+
+        var gate = prewarm[prewarm.IndexOf("private bool CanPrewarmMaterials", StringComparison.Ordinal)..
+            prewarm.IndexOf("private bool MaterialsPreparedCurrent", StringComparison.Ordinal)];
+        foreach (var guard in new[]
+        {
+            "_isKp && !_detached && IsLoaded && IsVisible && _scopedReadNonce is not null",
+            "_visibleEstimateMode == \"estimate\" && EstimateTablePanel.IsVisible",
+            "_scopedCursor is { IsPartial: false }", "!_inlineStagesOn",
+            "!_materialsLoading && !_materialsBusy && _costTabSavingMode is null",
+            "!_reloadTimer.IsEnabled && !_refreshing && !_reloadAfterAttach && !_serverConflict",
+            "Volatile.Read(ref _pendingWrites) == 0 && !_saveAwaitingReadback && !_cellSaveQueue.Blocked",
+            "CanReadSettledEstimate && !HasCellRecovery && !HasActiveCostGridEdit()", "!MaterialsPreparedCurrent"
+        })
+            Assert.Contains(guard, gate);
+
+        var layout = prewarm[prewarm.IndexOf("private void LayoutPreparedMaterials()", StringComparison.Ordinal)..];
+        Assert.Contains("!EstimateTablePanel.IsVisible || panel.Visibility != Visibility.Collapsed) return;", layout);
+        Assert.Contains("panel.Visibility = Visibility.Hidden;", layout);
+        Assert.Contains("panel.UpdateLayout();", layout);
+    }
+
+    [Fact]
+    public void PrewarmReadsTheSameOwnedSnapshotAndLaysOutOnlyWhileTheEstimateIsShown()
+    {
+        var materials = Source("EstimateView.Materials.cs");
+        var load = materials[materials.IndexOf("private async Task LoadMaterialsAsync(bool force = false", StringComparison.Ordinal)..
+            materials.IndexOf("private void MaterialsPrepareCache()", StringComparison.Ordinal)];
+        // A prepared tab is left to the explicit open; the legacy route never prepares one.
+        Assert.Contains("if (prewarm && MaterialsPreparedCurrent) return;", load);
+        Assert.Contains("if (prewarm && readNonce is null) return;", load);
+        Assert.Contains("bool OwnerMode() => _visibleEstimateMode == \"materials\" || prewarm && _visibleEstimateMode == \"estimate\";",
+            load);
+        // One owned read for the explicit open and the preparation alike.
+        Assert.Equal(1, load.Split("RunOwnedSchema32Async").Length - 1);
+        Assert.Equal(1, load.Split("ReadScopedMaterialsSnapshot(").Length - 1);
+        var idle = load.IndexOf("await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);", StringComparison.Ordinal);
+        var publish = load.IndexOf("pricePreviewReadback, prewarm);", StringComparison.Ordinal);
+        Assert.True(idle >= 0 && publish > idle);
+        Assert.Contains("_detached || !OwnerMode() || expected != _serverRevision", load[(idle + 1)..publish]);
+        Assert.Contains("!ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor)", load[(idle + 1)..publish]);
+        Assert.Contains("Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;", load[(idle + 1)..publish]);
+        var tail = load[(publish + 1)..];
+        Assert.Contains("if (prewarm && _visibleEstimateMode == \"estimate\") LayoutPreparedMaterials();", tail);
+
+        var feed = Source("EstimateView.ScopedMaterialsFeed.cs");
+        Assert.Contains("long pricePreviewReadback = 0, bool prewarm = false)", feed);
+        Assert.Contains("(_visibleEstimateMode == \"materials\" || prewarm && _visibleEstimateMode == \"estimate\") &&", feed);
+
+        var view = Source("EstimateView.xaml.cs");
+        // Two schedule points only: the settled publication of an estimate and the return to its tab.
+        Assert.Equal(2, view.Split("ScheduleMaterialsPrewarm();").Length - 1);
+        var modeSwitch = view.IndexOf("if (_visibleEstimateMode == \"estimate\") ScheduleMaterialsPrewarm();", StringComparison.Ordinal);
+        var published = view.LastIndexOf("ScheduleMaterialsPrewarm();", StringComparison.Ordinal);
+        Assert.True(modeSwitch >= 0 && published > modeSwitch, "The publication tail is the second schedule point");
+        Assert.Contains("ScheduleCellRecoveryReport();", view[(published - 160)..published]);
+        Assert.Contains("UpdateUndoButtons();", view[(published - 80)..published]);
+        // Leaving the tab still collapses it; the hidden layout is never shown by the mode switch.
+        Assert.Contains("MaterialsPanel.Visibility = _visibleEstimateMode == \"materials\" ? Visibility.Visible : Visibility.Collapsed;",
+            view);
+    }
+
+    [Fact]
+    public void OfflineHarnessRunsThePrewarmLayoutAndGateChecksWithoutSql()
+    {
+        const string directory = "tests/GmcSmeta.App.Checks/";
+        var program = File(Path.Combine(directory, "Program.cs"));
+        Assert.Contains("if (args is [\"--materials-prewarm-check\"])", program);
+        var offline = program[program.IndexOf("private static void RunOfflineChecks()", StringComparison.Ordinal)..];
+        Assert.Contains("MaterialsPrewarmChecks.Run();", offline);
+        var check = File(Path.Combine(directory, "MaterialsPrewarmChecks.cs"));
+        // The user profile and the server stay untouched: an isolated settings folder, and the
+        // owned read stops at fixture admission for the imitated binding.
+        Assert.Contains("EstimateUiSettings.CheckProfileDirectory = profile;", check);
+        Assert.Contains("Initial Catalog=GmcSmeta_MaterialsPrewarm;", check);
+        Assert.Contains("page.RetentionCostMode(\"materials\");", check);
+        Assert.Contains("Call(\"LayoutPreparedMaterials\");", check);
+        Assert.Contains("ReferenceEquals(grid.ItemContainerGenerator.ContainerFromItem(pair.Item), pair.Row)", check);
+        // The regression of the schedule point: the publication tail runs while its read is active.
+        Assert.Contains("SetFlag(\"_refreshing\", true);", check);
+        Assert.Contains("Call(\"ScheduleMaterialsPrewarm\");", check);
+        Assert.Contains("\"The preparation scheduled by a publication must start once the estimate settles\"", check);
+    }
+
+    private static string File(string path)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Path.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        return System.IO.File.ReadAllText(Path.Combine(root!.FullName, path));
+    }
+
+    private static string Source(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Path.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name))) root = root.Parent;
+        Assert.NotNull(root);
+        return System.IO.File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+    }
+}

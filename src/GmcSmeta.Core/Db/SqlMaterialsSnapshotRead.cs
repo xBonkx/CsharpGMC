@@ -1,0 +1,178 @@
+using System.Data;
+using System.Data.Common;
+using System.Globalization;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+/// <summary>
+/// Один SQL-пакет снимка вкладки «Материалы» (S-01): таблица (системы, позиции, закуп,
+/// поставщик, транспорт), операнды массовой наценки и связанный финансовый граф читают
+/// позиции один раз. Проверки прежних раздельных чтений сохранены: таблица декодируется тем же
+/// кодом, наценка получает те же пятнадцать колонок операнда, порядок/состав выбора, бюджеты
+/// и предикаты владельца, граф собирается прежним разбором со своими лимитами.
+/// </summary>
+internal static class SqlMaterialsSnapshotRead
+{
+    /// <summary>Операнды массовой наценки, захваченные вместе с показанной таблицей.</summary>
+    internal sealed class Markup(IReadOnlyDictionary<long, SqlMaterialMarkupOriginal> originals,
+        long[] fullRootMembership, string selectionDigest)
+    {
+        internal IReadOnlyDictionary<long, SqlMaterialMarkupOriginal> Originals { get; } = originals;
+        internal long[] FullRootMembership { get; } = fullRootMembership;
+        internal string SelectionDigest { get; } = selectionDigest;
+    }
+
+    internal sealed class Result(CostMaterialsData data)
+    {
+        internal CostMaterialsData Data { get; } = data;
+        /// <summary>null — предикаты или границы выбора наценки не выполнены; наценка недоступна, как прежде.</summary>
+        internal Markup? Markup { get; init; }
+        /// <summary>Граф входил в пакет. Graph null — он не уложился в прежние лимиты native-данных.</summary>
+        internal bool GraphRequested { get; init; }
+        internal SqlLinkedFinancialGraph.Snapshot? Graph { get; init; }
+    }
+
+    private readonly record struct DocumentRow(decimal TransportAmount, decimal? TransportCost,
+        string NoteJson, bool Locked, bool MarkupOwner);
+
+    // Строка документа: транспорт и блокировка таблицы, затем предикаты владельца наценки —
+    // объект не в архиве, протокол записи v2, схема 32, КП не в архиве.
+    private const string DocumentSql = """
+        SELECT c.transport_amount,c.transport_cost,c.transport_note,c.locked,
+               CASE WHEN o.archived=0 THEN 1 ELSE 0 END,
+               CASE WHEN pm.epoch IS NOT NULL THEN 1 ELSE 0 END,
+               CASE WHEN EXISTS(SELECT 1 FROM dbo.meta WHERE [key]=N'schema_version' AND [value]=N'32') THEN 1 ELSE 0 END,
+               CASE WHEN EXISTS(SELECT 1 FROM dbo.meta km WHERE km.[key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL) THEN 1 ELSE 0 END
+        FROM dbo.contracts c
+        LEFT JOIN dbo.objects o ON o.id=c.object_id
+        LEFT JOIN dbo.gmc_write_protocol pm ON pm.id=1 AND pm.protocol_version=2
+        WHERE c.id=@owner;
+        """;
+
+    // Позиции всех владельцев графа в порядке p.id. Первые пятнадцать колонок — в точности
+    // родной запрос операндов наценки (SqlMaterialMarkupOriginal), затем native-колонки графа
+    // и колонки таблицы. Предикаты родного запроса проверяются в Capture.
+    internal const string PositionsSql = """
+        SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.price,c.name,sy.name,c.form,
+               p.purchase_price,p.formulas,pr.id,pr.cost_price,p.id,
+               p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.work_price,p.work_sell,p.work_cost,
+               sup.name,p.cost_color,p.cost_note,p.extra_json,p.[order],sy.[order],sy.contract_id
+        FROM dbo.positions p
+        JOIN dbo.systems sy ON sy.id=p.system_id
+        JOIN @owners o ON o.id=sy.contract_id
+        JOIN dbo.contracts c ON c.id=sy.contract_id
+        LEFT JOIN dbo.gmc_write_protocol pm ON pm.id=1 AND pm.protocol_version=2
+        LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
+        LEFT JOIN dbo.suppliers sup ON sup.id=pr.supplier_id
+        ORDER BY p.id;
+        """;
+
+    private const string SystemsSql = """
+        SELECT id, name, parent_id FROM dbo.systems WHERE contract_id=@owner ORDER BY [order], id;
+        """;
+
+    private const int OutOfKp = 17;
+    private const int PositionOrder = 26;
+    private const int SystemOrder = 27;
+    private const int ContractId = 28;
+    // Native graph cells of a position row, id first, in the order of the plain graph statement.
+    internal static readonly int[] PositionGraphOrdinals = [14, 3, 4, 1, 15, 16, 17, 18, 6, 10, 11, 19, 20, 21];
+    internal static readonly SqlServerCostSummary.MaterialsPositionOrdinals PositionOrdinals = new(
+        Id: 14, SystemId: 1, ParentId: 16, Name: 3, Unit: 4, Qty: 18, Price: 6, Plan: 10, Fact: 13,
+        Supplier: 22, CostColor: 23, CostNote: 24, ExtraJson: 25, ProcurementId: 12);
+
+    /// <summary>
+    /// Читается в снимке владельца (owned Snapshot). Без <paramref name="graphAndMarkup"/>
+    /// (неполный курсор или отключённый адаптер цен) наценка и граф недоступны и вместе, поэтому
+    /// остаётся один прежний пакет таблицы.
+    /// </summary>
+    internal static Result Read(SqlConnection conn, SqlTransaction tx, int contractId, CancellationToken token,
+        bool captureProcurementIdentity, bool graphAndMarkup)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        if (!graphAndMarkup)
+            return new(SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contractId, token, captureProcurementIdentity));
+        using var read = new SqlCommand(DocumentSql + "\n" + SqlLinkedFinancialGraph.BatchSql(PositionsSql, SystemsSql), conn, tx);
+        read.Parameters.Add("@owner", SqlDbType.BigInt).Value = contractId;
+        using var cancellation = SqlReadCancellation.Register(read, token);
+        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(read, token);
+        return Read(r, contractId, captureProcurementIdentity, token);
+    }
+
+    /// <summary>Разбор уже выполняющегося пакета приведённой формы; SQL здесь не выполняется.</summary>
+    internal static Result Read(DbDataReader r, int contractId, bool captureProcurementIdentity, CancellationToken token)
+    {
+        var owner = (long)contractId;
+        var document = default(DocumentRow);
+        var systems = new List<(long Id, string Name, bool IsSub, long? ParentId)>();
+        var positions = new List<(long? SystemOrder, long SystemId, long? Order, CostMaterialsPosition Position)>();
+        var roots = new List<SqlMaterialMarkupOriginal.RootCoordinate>();
+        var operands = new Dictionary<long, SqlMaterialMarkupOriginal>();
+        var operandReader = new SqlMaterialMarkupOriginal.OperandReader(owner);
+        var markupLost = false;
+        static bool Flag(IDataRecord row, int i) => !row.IsDBNull(i) && SqlFlag.Read(row, i);
+        static long? Order(IDataRecord row, int ordinal) => row.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(row, ordinal);
+        if (r.Read())
+            document = new(
+                r.IsDBNull(0) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(0), CultureInfo.InvariantCulture)),
+                r.IsDBNull(1) ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture)),
+                r.IsDBNull(2) ? "" : r.GetString(2),
+                Flag(r, 3),
+                Flag(r, 4) && Flag(r, 5) && Flag(r, 6) && !Flag(r, 7));
+        token.ThrowIfCancellationRequested();
+        if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
+        var graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals));
+        token.ThrowIfCancellationRequested();
+        if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
+        while (r.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            systems.Add((SqlInteger.ReadInt64(r, 0), r.IsDBNull(1) ? "" : r.GetString(1), !r.IsDBNull(2),
+                r.IsDBNull(2) ? null : SqlInteger.ReadInt64(r, 2)));
+        }
+        token.ThrowIfCancellationRequested();
+
+        // Каждая строка позиций пакета: таблица и выбор наценки — только строки открытого
+        // документа, входящие в КП; граф получает все строки прежним разбором.
+        void Capture(DbDataReader row)
+        {
+            token.ThrowIfCancellationRequested();
+            if (SqlInteger.ReadInt64(row, ContractId) != owner || Flag(row, OutOfKp)) return;
+            var position = SqlServerCostSummary.ReadMaterialsPosition(row, PositionOrdinals, captureProcurementIdentity);
+            positions.Add((Order(row, SystemOrder), position.SystemId, Order(row, PositionOrder), position));
+            if (position.ParentId is not null) return;
+            // NULL имени/единицы остаётся NULL для дайджеста выбора.
+            roots.Add(new(position.Id, position.SystemId,
+                row.IsDBNull(3) ? null : row.GetString(3), row.IsDBNull(4) ? null : row.GetString(4)));
+            if (!document.MarkupOwner || markupLost) return;
+            try { operands.Add(position.Id, operandReader.Read(row, position.Id)); }
+            catch (SqlWriteDependencyException) { markupLost = true; }
+        }
+
+        var markup = default(Markup);
+        // Прежний допуск: от 1 до MaxOwnedPositions корневых строк, точный состав и дайджест.
+        if (document.MarkupOwner && !markupLost && roots.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions)
+        {
+            try
+            {
+                var membership = SqlMaterialMarkupOriginal.Membership(roots, out var digest);
+                var originals = new Dictionary<long, SqlMaterialMarkupOriginal>(membership.Length);
+                foreach (var id in membership)
+                {
+                    if (!operands.TryGetValue(id, out var operand))
+                        throw new SqlWriteDependencyException("Material selection changed ownership or membership.");
+                    originals.Add(id, operand);
+                }
+                markup = new(originals, membership, digest);
+            }
+            catch (SqlWriteDependencyException) { markup = null; }
+        }
+        // Тот же порядок, что и ORDER BY sy.[order], sy.id, p.[order], p.id пакета таблицы.
+        var ordered = positions.OrderBy(p => p.SystemOrder).ThenBy(p => p.SystemId).ThenBy(p => p.Order).ThenBy(p => p.Position.Id)
+            .Select(p => p.Position).ToArray();
+        return new(new CostMaterialsData(systems, ordered, document.TransportAmount, document.TransportCost, document.Locked)
+            { TransportNoteJson = document.NoteJson })
+        { Markup = markup, Graph = graph, GraphRequested = true };
+    }
+}

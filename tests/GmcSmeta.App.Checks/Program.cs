@@ -39,6 +39,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--materials-prewarm-check"])
+        {
+            var app = CreateApplication();
+            try { MaterialsPrewarmChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--tab-sql-readonly-check", var configPath, var exportPath])
             return TabSqlReadChecks.Run(configPath, exportPath);
         if (args is ["--ks-embedded-check"])
@@ -840,6 +847,7 @@ internal static class Program
         ScrollViewerInsetChecks.Run(null, writeEvidence: false);
         PaneModeMarginChecks.Run(null, writeEvidence: false);
         LazyEstimateMaterialsChecks.Run();
+        MaterialsPrewarmChecks.Run();
         LazyEstimateSummaryChecks.Run();
         CheckKsReferenceHighlights();
         KsRowNotificationChecks.Run();

@@ -25,7 +25,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("_serverRevision == revision && _materialsRevision == initialRevision", poll);
         Assert.Contains("!token.IsCancellationRequested && CanPollScopedMaterials(foreground)", poll);
         var prepare = poll.IndexOf("var prepared = await", StringComparison.Ordinal);
-        var publish = poll.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision)", StringComparison.Ordinal);
+        var publish = poll.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision,", StringComparison.Ordinal);
         Assert.True(prepare >= 0 && publish > prepare && poll[prepare..publish].Contains("if (!Current()"));
     }
 
@@ -50,8 +50,14 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint)", route);
         Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", route);
         Assert.Contains("token), checkpoint.HistoryLost)", route);
-        Assert.Contains("Markup = ReadScopedMaterialsMarkup(conn, tx, contract, data, cursor, enabledKinds, token)", route);
-        Assert.Contains("Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token)", route);
+        // Таблица, операнды наценки и граф читают позиции одним пакетом; без допуска графа
+        // наценка тоже недоступна, поэтому отдельного legacy-чтения не появляется.
+        Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,", route);
+        Assert.Contains("graphAndMarkup: financial)", route);
+        Assert.Contains("Markup = ReadScopedMaterialsMarkup(common, data, cursor)", route);
+        Assert.Contains("Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)", route);
+        Assert.DoesNotContain("SqlMaterialMarkupOriginal.ReadCurrent(", route);
+        Assert.DoesNotContain("ReadRootMembership(", route);
         Assert.Contains("var probeKinds = _materialsFeedKinds;", route);
         var revoke=route.IndexOf("_scopedMaterialsCursor = null;",StringComparison.Ordinal);
         Assert.True(revoke>=0);
@@ -61,7 +67,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.DoesNotContain("LoadMaterialsAsync", normalPoll);
         Assert.Equal(1, route.Split("await LoadMaterialsAsync(force: true, supplierRetry: pending)", StringSplitOptions.None).Length - 1);
         Assert.Contains("if (!Current() || _materialsMode != options.Mode || _materialsSort != options.Sort || options.OrderVersion != _materialsOrderVersion) return;", route);
-        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches);", Source("EstimateView.Materials.cs"));
+        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,", Source("EstimateView.Materials.cs"));
         Assert.Contains("!_materialsProjection.IsPending && !_materialsSearchProjection.IsPending", route);
         Assert.Contains("ReferenceEquals(previous, _materialsData)", route);
         Assert.Contains("ReferenceEquals(observed, _materialsFeedObserved)", route);
@@ -79,7 +85,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.Contains("ReferenceEquals(ordered.Data, previous)", route);
         Assert.Contains("MaterialsProjection.TryReuseEqualReadback(previous, snapshot.Data, token)", route);
         var equalBranch = route[route.IndexOf("if (prepared is null)", StringComparison.Ordinal)..
-            route.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision)", StringComparison.Ordinal)];
+            route.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision,", StringComparison.Ordinal)];
         Assert.Contains("PublishScopedMaterialsEvidence(snapshot);", equalBranch);
         Assert.Contains("UpdateUndoButtons();", equalBranch[equalBranch.IndexOf("_materialsRevision = revision;", StringComparison.Ordinal)..]);
         Assert.DoesNotContain("MaterialsRebuild", equalBranch);
@@ -185,7 +191,7 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.True(failedBinding > evidence);
         Assert.Contains("if (!PublicationCurrent()) return;", publication[failedBinding..]);
 
-        var changed = route.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision)", StringComparison.Ordinal);
+        var changed = route.IndexOf("else PublishScopedMaterialsSnapshot(snapshot, prepared, revision,", StringComparison.Ordinal);
         Assert.True(changed >= 0);
         var unchanged = route.IndexOf("_materialsFeedBasis = _scopedMaterialsCursor;", changed, StringComparison.Ordinal);
         Assert.True(unchanged > changed);

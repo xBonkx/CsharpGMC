@@ -11,15 +11,22 @@ public partial class EstimateView
     private ScopedFinancialBasis? _scopedSummaryFinancial;
     private ScopedFinancialBasis? _scopedMaterialsFinancial;
 
+    // `shared`: the Materials Snapshot batch already read the positions and the graph with
+    // them. A graph that exceeded its limits withholds the basis exactly as the former
+    // separate read did; the table of that batch does not depend on it.
     private static ScopedFinancialBasis? ReadScopedFinancialBasis(SqlConnection connection, SqlTransaction transaction,
-        string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token, bool allowNumberedMainPrice = false, bool estimateCells = false)
+        string nonce, int contract, SqlWriteFeedCursor cursor, IReadOnlySet<string> kinds, CancellationToken token, bool allowNumberedMainPrice = false, bool estimateCells = false,
+        SqlMaterialsSnapshotRead.Result? shared = null)
     {
         if (cursor.IsPartial || !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
         token.ThrowIfCancellationRequested();
         try
         {
-            var original = SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, allowNumberedMainPrice, estimateCells);
+            var original = shared is { } read
+                ? read.Graph is { } graph ? SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, graph: graph) : null
+                : SqlFinancialGraphOriginal.Capture(connection, transaction, contract, nonce, allowNumberedMainPrice, estimateCells);
             token.ThrowIfCancellationRequested();
+            if (original is null) return null;
             if (original.Identity.ProtocolEpoch != cursor.ProtocolEpoch)
                 throw new SqlWriteDependencyException("Изменилось поколение финансового снимка.");
             return new(cursor, original);

@@ -145,28 +145,10 @@ public static partial class SqlServerCostSummary
 
         var positions = new List<CostMaterialsPosition>();
         Next();
+        while (r.Read())
         {
-            string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
-            decimal? Dec(int i) => r.IsDBNull(i)
-                ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
-            while (r.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                var name = Text(3);
-                positions.Add(new CostMaterialsPosition(
-                    SqlInteger.ReadInt64(r, 0),
-                    SqlInteger.ReadInt64(r, 1),
-                    r.IsDBNull(2) ? null : SqlInteger.ReadInt64(r, 2),
-                    name, Text(4),
-                    r.IsDBNull(5) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture)),
-                    r.IsDBNull(6) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(6), CultureInfo.InvariantCulture)),
-                    Dec(7), Dec(8), Text(9), Text(10), Text(11),
-                    EstimateStatistics.IsWorkName(name))
-                {
-                    IsAreaSummary = Area.IsSummary(Text(12)),
-                    NativeProcurementId = captureProcurementIdentity && !r.IsDBNull(13) ? SqlInteger.ReadInt64(r, 13) : null,
-                });
-            }
+            token.ThrowIfCancellationRequested();
+            positions.Add(ReadMaterialsPosition(r, BatchPositionOrdinals, captureProcurementIdentity));
         }
 
         decimal transportAmount = 0m;
@@ -193,6 +175,37 @@ public static partial class SqlServerCostSummary
         return new CostMaterialsData(systems, positions, transportAmount, transportCost, locked)
         {
             TransportNoteJson = noteJson,
+        };
+    }
+
+    // Column positions of one table row. The legacy batch and the shared Materials
+    // snapshot batch (SqlMaterialsSnapshotRead) name the same native columns differently.
+    internal readonly record struct MaterialsPositionOrdinals(int Id, int SystemId, int ParentId, int Name, int Unit,
+        int Qty, int Price, int Plan, int Fact, int Supplier, int CostColor, int CostNote, int ExtraJson, int ProcurementId);
+
+    private static readonly MaterialsPositionOrdinals BatchPositionOrdinals = new(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+
+    // One decoder for every Materials table read: the same native values, ordering is the caller's SQL.
+    internal static CostMaterialsPosition ReadMaterialsPosition(IDataRecord r, in MaterialsPositionOrdinals o,
+        bool captureProcurementIdentity)
+    {
+        string Text(int i) => r.IsDBNull(i) ? "" : r.GetString(i);
+        decimal? Dec(int i) => r.IsDBNull(i)
+            ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
+        var name = Text(o.Name);
+        return new CostMaterialsPosition(
+            SqlInteger.ReadInt64(r, o.Id),
+            SqlInteger.ReadInt64(r, o.SystemId),
+            r.IsDBNull(o.ParentId) ? null : SqlInteger.ReadInt64(r, o.ParentId),
+            name, Text(o.Unit),
+            r.IsDBNull(o.Qty) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(o.Qty), CultureInfo.InvariantCulture)),
+            r.IsDBNull(o.Price) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(o.Price), CultureInfo.InvariantCulture)),
+            Dec(o.Plan), Dec(o.Fact), Text(o.Supplier), Text(o.CostColor), Text(o.CostNote),
+            EstimateStatistics.IsWorkName(name))
+        {
+            IsAreaSummary = Area.IsSummary(Text(o.ExtraJson)),
+            NativeProcurementId = captureProcurementIdentity && !r.IsDBNull(o.ProcurementId)
+                ? SqlInteger.ReadInt64(r, o.ProcurementId) : null,
         };
     }
 

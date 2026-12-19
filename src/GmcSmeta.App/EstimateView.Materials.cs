@@ -744,11 +744,16 @@ public partial class EstimateView
         _materialsLoadRequest.Cancel();
     }
 
-    private async Task LoadMaterialsAsync(bool force = false, MaterialsSupplierPublication? supplierRetry = null)
+    // `prewarm` prepares the same owned Snapshot while the estimate tab is still shown
+    // (EstimateView.Materials.Prewarm.cs). The explicit open then only revalidates the journal.
+    private async Task LoadMaterialsAsync(bool force = false, MaterialsSupplierPublication? supplierRetry = null,
+        bool prewarm = false)
     {
         if (_estimate is null || MaterialsPanel is null || (_detached && !_materialsBusy)) return;
         if (_materialsLoading || _costTabSavingMode == "materials") return;
-        if (MaterialsView is null && _visibleEstimateMode != "materials") return;
+        if (MaterialsView is null && _visibleEstimateMode != "materials" && !prewarm) return;
+        // A prepared tab is left to the explicit open (its journal poll); prepare only a stale one.
+        if (prewarm && MaterialsPreparedCurrent) return;
         if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;
         if (!force && supplierRetry is null && _materialsData is not null &&
             _materialsRevision == _serverRevision && _materialsPendingOrder is not { IsDisplayed: true } &&
@@ -763,8 +768,10 @@ public partial class EstimateView
         var readNonce = _scopedReadNonce;
         var retryOwner = supplierRetry is null ? null : _scopedCursor;
         var retryVisit = _materialsFeedVisit;
-        if (readNonce is not null && (_visibleEstimateMode != "materials" ||
-            _scopedCursor is not { IsPartial: false })) return;
+        // A prewarm may finish after the user opened the tab; it may not start in any other mode.
+        bool OwnerMode() => _visibleEstimateMode == "materials" || prewarm && _visibleEstimateMode == "estimate";
+        if (readNonce is not null && (!OwnerMode() || _scopedCursor is not { IsPartial: false })) return;
+        if (prewarm && readNonce is null) return;
         // A foreground request supersedes a pending idle Materials observation.
         if (readNonce is not null && ReferenceEquals(_scopedEstimatePollOwner, MaterialsPanel))
             _scopedEstimatePollCancellation?.Cancel();
@@ -814,8 +821,14 @@ public partial class EstimateView
                         supplierPublication is not null && scoped.Suppliers is { } suppliers &&
                         supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent,
                             scoped.Cursor.ProtocolEpoch, supplierPublication.Receipt, token)), token);
+                // A prewarm binds rows only while the estimate is idle; its SQL read is complete.
+                if (prewarm && _visibleEstimateMode == "estimate")
+                {
+                    try { await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle); }
+                    catch (OperationCanceledException) { return; }
+                }
                 if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
-                    _detached || _visibleEstimateMode != "materials" || expected != _serverRevision ||
+                    _detached || !OwnerMode() || expected != _serverRevision ||
                     _scopedReadNonce != nonce || visit != _materialsFeedVisit ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
                     !ReferenceEquals(materialsBasis, _materialsFeedBasis) ||
@@ -824,7 +837,8 @@ public partial class EstimateView
                     (supplierPublication is not null && _scopedConfirmedReadback?.Receipt.OperationId == supplierPublication.Receipt.OperationId) ||
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
                 PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,
-                    pricePreviewReadback);
+                    pricePreviewReadback, prewarm);
+                if (prewarm && _visibleEstimateMode == "estimate") LayoutPreparedMaterials();
                 return;
             }
             if (_scopedReadNonce is not null) return;

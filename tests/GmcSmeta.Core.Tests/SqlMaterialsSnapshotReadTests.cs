@@ -1,0 +1,409 @@
+using System.Collections;
+using System.Data;
+using System.Data.Common;
+using System.Globalization;
+using System.Text;
+using GmcSmeta.Core.Db;
+using Xunit;
+
+namespace GmcSmeta.Core.Tests;
+
+/// <summary>
+/// The Materials Snapshot batch decodes the table, the bulk-markup operands and the linked
+/// financial graph from one positions read. These checks run the production decoders over a
+/// scripted reader with the same native rows; they need no SQL Server.
+/// </summary>
+public sealed class SqlMaterialsSnapshotReadTests
+{
+    private static readonly Guid Epoch = Guid.Parse("9d5b1c2a-3f4e-4a6b-8c7d-0e1f2a3b4c5d");
+    private const long Owner = 1, StageContract = 2, Object = 100;
+
+    private sealed record Sec(long Id, long Contract, string Name, long Order, long? Parent = null);
+
+    private sealed record Pos(long Id, long SystemId, long SystemOrder, long? Order, long? ParentId, string Name, string Unit,
+        double Qty, double Price, double? PurchasePrice = null, string Formulas = "", bool OutOfKp = false,
+        long? ProcurementId = null, double? Fact = null, string? Supplier = null, long? CatalogId = null,
+        string CostColor = "", string CostNote = "", string ExtraJson = "", long? StageSrc = null, long Contract = Owner);
+
+    private static readonly Sec[] Sections =
+    [
+        new(10, Owner, "Система А", 2),
+        new(11, Owner, "Подраздел Б", 1, 10),
+        new(20, StageContract, "Этап", 1),
+    ];
+
+    // p.id order differs from the table order on purpose: the batch arrives ordered by id.
+    private static readonly Pos[] Positions =
+    [
+        new(101, 10, 2, 2, null, "Уголок 50", "кг", 10, 500, 300, ProcurementId: 7, Fact: 280,
+            Supplier: "Металл-снаб", CatalogId: 55, CostColor: "#FFF3B0", CostNote: "срочно"),
+        new(102, 10, 2, 1, 101, "Комплектующая", "шт", 2, 100),
+        new(103, 11, 1, 1, null, "Вне КП", "шт", 1, 10, OutOfKp: true),
+        new(104, 11, 1, 1, null, "Труба", "м", 20, 250, 150, Formulas: "{\"price\":\"=100*2.5\"}"),
+        new(105, 10, 2, 1, null, "Болт", "шт", 5, 20),
+        new(106, 20, 1, 1, null, "Позиция этапа", "шт", 1, 40, Contract: StageContract, StageSrc: 101),
+        new(107, 11, 1, null, null, "Гайка", "шт", 5, 10),
+    ];
+
+    // Systems by [order], id; positions by sy.[order], sy.id, p.[order] (NULL first), p.id.
+    private static readonly long[] TableOrder = [107, 104, 102, 105, 101];
+
+    private static readonly string[] DocumentColumns =
+        ["transport_amount", "transport_cost", "transport_note", "locked", "a", "b", "c", "d"];
+    private static readonly string[] TableSystemColumns = ["id", "name", "parent_id"];
+    private static readonly string[] GraphContractColumns =
+        ["id", "name", "object_id", "kind", "stage_of", "stage_rest", "stage_sum", "locked", "form",
+         "smr_mode", "smr_percent", "smr_amount", "transport_amount", "pnr_amount", "material_tag_id"];
+    private static readonly string[] GraphSystemColumns = ["id", "name", "contract_id", "stage_sys_src", "smr_amount"];
+    private static readonly string[] GraphPositionColumns =
+        ["id", "name", "unit", "system_id", "stage_src", "parent_id", "out_of_kp", "qty", "price", "purchase_price",
+         "formulas", "work_price", "work_sell", "work_cost"];
+    private static readonly string[] GraphActColumns = ["id", "contract_id", "signed", "smr_amount"];
+    private static readonly string[] GraphActLineColumns = ["id", "act_id", "position_id", "price", "qty", "work_price"];
+    private static readonly string[] GraphObjectColumns = ["id", "archived"];
+    private static readonly string[] GraphTagColumns = ["id", "key", "rules"];
+    private static readonly string[] MaterialsPositionColumns =
+        ["epoch", "system_id", "object_id", "name", "unit", "catalog_item_id", "price", "name", "name", "form",
+         "purchase_price", "formulas", "id", "cost_price", "id", "stage_src", "parent_id", "out_of_kp", "qty",
+         "work_price", "work_sell", "work_cost", "name", "cost_color", "cost_note", "extra_json", "order", "order", "contract_id"];
+
+    private static object?[] GraphContract(long id) =>
+        [id, id == Owner ? "КП" : "Этап", Object, "kp", id == Owner ? null : (long?)Owner, false, null, false, "",
+            "pos", 0d, 0d, id == Owner ? 12000.5 : 0d, 0d, null];
+    private static object?[] GraphPosition(Pos p) =>
+        [p.Id, p.Name, p.Unit, p.SystemId, p.StageSrc, p.ParentId, p.OutOfKp, p.Qty, p.Price, p.PurchasePrice, p.Formulas, null, null, null];
+    private static object?[] MaterialsPosition(Pos p) =>
+        [Epoch, p.SystemId, Object, p.Name, p.Unit, p.CatalogId, p.Price, "КП №1", Sections.Single(s => s.Id == p.SystemId).Name, "",
+         p.PurchasePrice, p.Formulas, p.ProcurementId, p.Fact, p.Id,
+         p.StageSrc, p.ParentId, p.OutOfKp, p.Qty, null, null, null,
+         p.Supplier ?? "", p.CostColor, p.CostNote, p.ExtraJson, p.Order, p.SystemOrder, p.Contract];
+
+    // transport, transport cost, transport note, locked; then the markup owner predicates:
+    // object not archived, write protocol v2, schema 32, KP not archived.
+    private static object?[] Document(bool archived = false, bool protocol = true, bool schema32 = true, bool kpArchived = false) =>
+        [12000.5, null, "{\"sup\":[\"Транспорт\"]}", false, !archived, protocol, schema32, kpArchived];
+
+    private static ScriptedReader Graph(Pos[] positions, long[] contracts) => ScriptedReader.Of(
+        (GraphContractColumns, contracts.Select(GraphContract).ToArray()),
+        (GraphSystemColumns, Sections.Select(s => (object?[])[s.Id, s.Name, s.Contract, null, null]).ToArray()),
+        (GraphPositionColumns, positions.Select(GraphPosition).ToArray()), (GraphActColumns, []),
+        (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []));
+
+    // The batch of SqlMaterialsSnapshotRead: document row, the seven graph result sets with
+    // the extended positions statement, then the table systems.
+    private static ScriptedReader Batch(Pos[] positions, object?[] document, long[]? contracts = null) => ScriptedReader.Of(
+        (DocumentColumns, [document]),
+        (GraphContractColumns, (contracts ?? [Owner, StageContract]).Select(GraphContract).ToArray()),
+        (GraphSystemColumns, Sections.Select(s => (object?[])[s.Id, s.Name, s.Contract, null, null]).ToArray()),
+        (MaterialsPositionColumns, positions.Select(MaterialsPosition).ToArray()),
+        (GraphActColumns, []), (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []),
+        (TableSystemColumns, Sections.Where(s => s.Contract == Owner).OrderBy(s => s.Order).ThenBy(s => s.Id)
+            .Select(s => (object?[])[s.Id, s.Name, s.Parent]).ToArray()));
+
+    private static SqlMaterialsSnapshotRead.Result Read(Pos[]? positions = null, object?[]? document = null,
+        bool captureProcurementIdentity = true) =>
+        SqlMaterialsSnapshotRead.Read(Batch(positions ?? Positions, document ?? Document()), (int)Owner,
+            captureProcurementIdentity, CancellationToken.None);
+
+    private static object?[] LegacyPosition(Pos p) =>
+        [p.Id, p.SystemId, p.ParentId, p.Name, p.Unit, p.Qty, p.Price, p.PurchasePrice, p.Fact, p.Supplier ?? "",
+         p.CostColor, p.CostNote, p.ExtraJson, p.ProcurementId];
+
+    private static string Native(string column)
+    {
+        var dot = column.IndexOf('.');
+        return (dot < 0 ? column : column[(dot + 1)..]).Replace("[", "").Replace("]", "");
+    }
+
+    private static string[] SelectList(string sql)
+    {
+        var start = sql.IndexOf("SELECT ", StringComparison.Ordinal) + "SELECT ".Length;
+        var end = sql.IndexOf("FROM ", start, StringComparison.Ordinal);
+        return sql[start..end].Split(',').Select(c => Native(c.Trim())).ToArray();
+    }
+
+    [Fact]
+    public void BatchDecodesTheSameGraphAsThePlainRead()
+    {
+        var plain = SqlLinkedFinancialGraph.Read(Owner, Graph(Positions, [Owner, StageContract]), null);
+        var shared = Read();
+
+        Assert.NotNull(plain);
+        Assert.True(shared.GraphRequested);
+        Assert.NotNull(shared.Graph);
+        Assert.True(SqlLinkedFinancialGraph.Same(plain, shared.Graph!));
+        Assert.Equal(plain.Cells.Count, shared.Graph.Cells.Count);
+        // The same insertion order: id order and plain statement column order.
+        Assert.Equal(plain.Cells.Keys.ToArray(), shared.Graph.Cells.Keys.ToArray());
+        // Cells of the caller's extra columns never enter the graph.
+        Assert.DoesNotContain(shared.Graph.Cells, c => c.Key.Entity == SqlWriteEntity.Position &&
+            c.Key.Field is ("cost_color" or "cost_note" or "extra_json" or "order" or "contract_id" or "catalog_item_id" or "cost_price"));
+    }
+
+    [Fact]
+    public void BatchDecodesTheLegacyTableRowsInTheTableOrder()
+    {
+        var data = Read().Data;
+
+        Assert.Equal(TableOrder, data.Positions.Select(p => p.Id).ToArray());
+        Assert.Equal(new (long, string, bool, long?)[] { (11, "Подраздел Б", true, 10), (10, "Система А", false, null) },
+            data.Systems.Select(s => (s.Id, s.Name, s.IsSub, s.ParentId)).ToArray());
+        Assert.Equal(12000.5m, data.TransportAmount);
+        Assert.Null(data.TransportCost);
+        Assert.Equal("{\"sup\":[\"Транспорт\"]}", data.TransportNoteJson);
+        Assert.False(data.Locked);
+
+        // The same native values as the legacy batch row: one table decoder serves both shapes.
+        var legacy = ScriptedReader.Of(("id,system_id,parent_id,name,unit,qty,price,purchase_price,cost_price,supplier,cost_color,cost_note,extra_json,procurement_id"
+            .Split(','), TableOrder.Select(id => LegacyPosition(Positions.Single(p => p.Id == id))).ToArray()));
+        var expected = new List<CostMaterialsPosition>();
+        var ordinals = new SqlServerCostSummary.MaterialsPositionOrdinals(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+        while (legacy.Read()) expected.Add(SqlServerCostSummary.ReadMaterialsPosition(legacy, ordinals, true));
+        Assert.Equal(expected, data.Positions);
+        Assert.Equal(7L, data.Positions.Single(p => p.Id == 101).NativeProcurementId);
+        Assert.All(data.Positions.Where(p => p.Id != 101), p => Assert.Null(p.NativeProcurementId));
+    }
+
+    [Fact]
+    public void ProcurementIdentityIsCapturedOnlyOnRequest()
+    {
+        var position = Read(captureProcurementIdentity: false).Data.Positions.Single(p => p.Id == 101);
+
+        Assert.Null(position.NativeProcurementId);
+        Assert.Equal(280m, position.Fact);
+        Assert.Equal("Металл-снаб", position.Supplier);
+    }
+
+    [Fact]
+    public void BatchCapturesTheNativeMarkupOperandsAndSelection()
+    {
+        var markup = Read().Markup;
+
+        Assert.NotNull(markup);
+        Assert.Equal(new long[] { 101, 104, 105, 107 }, markup.FullRootMembership);
+        Assert.Equal(markup.FullRootMembership, markup.Originals.Keys.Order().ToArray());
+
+        var pipe = markup.Originals[104];
+        Assert.Equal(Epoch, pipe.Sale.ProtocolEpoch);
+        Assert.Equal(Owner, pipe.Sale.ContractId);
+        Assert.Equal(104L, pipe.PositionId);
+        Assert.Equal(11L, pipe.Sale.Identity.SystemId);
+        Assert.Equal(Object, pipe.Sale.Identity.ObjectId);
+        Assert.Equal("Труба", pipe.Sale.Identity.Name.Value);
+        Assert.Equal("м", pipe.Sale.Identity.Unit.Value);
+        Assert.Null(pipe.Sale.Identity.CatalogId.Value);
+        Assert.Equal(250d, pipe.Sale.Price.Value);
+        Assert.Equal(150d, pipe.Plan.Price.Value);
+        Assert.Equal("{\"price\":\"=100*2.5\"}", pipe.Sale.Formulas.Value);
+        Assert.Null(pipe.ProcurementId);
+        Assert.Null(pipe.Fact.Value);
+
+        var corner = markup.Originals[101];
+        Assert.Equal(55L, corner.Sale.Identity.CatalogId.Value);
+        Assert.Equal(7L, corner.ProcurementId);
+        Assert.Equal(280d, corner.Fact.Value);
+        Assert.Equal(300d, corner.Plan.Price.Value);
+        Assert.Equal(SqlPositionNumericField.SalePrice, corner.Sale.Field);
+        Assert.Equal(SqlPositionNumericField.PurchasePrice, corner.Plan.Field);
+
+        // The former membership query's digest: (id, system, null flag + name, null flag + unit) in id order.
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
+        foreach (var p in Positions.Where(p => p.Contract == Owner && p.ParentId is null && !p.OutOfKp).OrderBy(p => p.Id))
+        {
+            writer.Write(p.Id); writer.Write(p.SystemId);
+            writer.Write(true); writer.Write(p.Name);
+            writer.Write(true); writer.Write(p.Unit);
+        }
+        writer.Flush();
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(buffer.ToArray())), markup.SelectionDigest);
+    }
+
+    [Theory]
+    [InlineData(true, true, true, false)]   // archived object
+    [InlineData(false, false, true, false)] // no write protocol v2 row
+    [InlineData(false, true, false, false)] // not schema 32
+    [InlineData(false, true, true, true)]   // KP archived
+    public void MarkupOwnerPredicatesWithholdOnlyTheMarkup(bool archived, bool protocol, bool schema32, bool kpArchived)
+    {
+        var result = Read(document: Document(archived, protocol, schema32, kpArchived));
+
+        Assert.Null(result.Markup);
+        Assert.NotNull(result.Graph);
+        Assert.Equal(TableOrder, result.Data.Positions.Select(p => p.Id).ToArray());
+    }
+
+    [Fact]
+    public void GraphLimitWithholdsTheGraphButNotTheTable()
+    {
+        var oversized = Positions.Select(p => p.Id == 105 ? p with { Formulas = new string('=', SqlWriteBinaryCodec.MaxTextLength + 1) } : p).ToArray();
+
+        // Alone the same row still fails the caller, exactly as before.
+        Assert.Throws<SqlWriteDependencyException>(() => SqlLinkedFinancialGraph.Read(Owner, Graph(oversized, [Owner, StageContract]), null));
+
+        var result = Read(oversized);
+        Assert.Null(result.Graph);
+        Assert.True(result.GraphRequested);
+        Assert.Equal(TableOrder, result.Data.Positions.Select(p => p.Id).ToArray());
+        Assert.Null(result.Markup);
+    }
+
+    [Fact]
+    public void TooManyRootsWithholdTheMarkup()
+    {
+        var count = SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1;
+        var roots = Enumerable.Range(1, count).Select(i => new Pos(i, 10, 1, i, null, "П" + i, "шт", 1, 10)).ToArray();
+
+        var result = Read(roots);
+
+        Assert.Null(result.Markup);
+        Assert.Equal(count, result.Data.Positions.Count);
+        Assert.NotNull(result.Graph);
+    }
+
+    [Fact]
+    public void MissingOwnerWithholdsTheGraphAndLeavesTheReaderOnTheLastGraphSet()
+    {
+        var reader = Batch(Positions, Document(), [StageContract]);
+        // The document row is consumed by the caller before the graph result sets.
+        Assert.True(reader.Read());
+        Assert.True(reader.NextResult());
+        var rows = 0;
+
+        var graph = SqlLinkedFinancialGraph.Read(Owner, reader,
+            new(_ => rows++, SqlMaterialsSnapshotRead.PositionGraphOrdinals));
+
+        Assert.Null(graph);
+        Assert.Equal(Positions.Length, rows);
+        Assert.True(reader.NextResult());
+        Assert.Equal("id", reader.GetName(0));
+    }
+
+    [Fact]
+    public void SharedRowsAreDeliveredWhenTheGraphIsNotRequested()
+    {
+        var rows = 0;
+
+        var graph = SqlLinkedFinancialGraph.Read(Owner, Graph(Positions, [Owner, StageContract]), new(_ => rows++, null));
+
+        Assert.Null(graph);
+        Assert.Equal(Positions.Length, rows);
+    }
+
+    [Fact]
+    public void PositionColumnsKeepTheNativeOperandAndGraphContracts()
+    {
+        var columns = SelectList(SqlMaterialsSnapshotRead.PositionsSql);
+        var operands = SelectList(SqlMaterialMarkupOriginal.MaterialOperandSql(snapshotRead: false));
+
+        // The first fifteen columns are the native bulk-markup operand statement: one decoder
+        // and the same identity constructor read both.
+        Assert.Equal(operands, columns.Take(SqlMaterialMarkupOriginal.OperandColumns).ToArray());
+        Assert.Equal(SqlMaterialMarkupOriginal.OperandColumns, operands.Length);
+        // Native graph cells keep the plain statement's names and order.
+        Assert.Equal(GraphPositionColumns, SqlMaterialsSnapshotRead.PositionGraphOrdinals.Select(i => columns[i]).ToArray());
+
+        var o = SqlMaterialsSnapshotRead.PositionOrdinals;
+        Assert.Equal("id", columns[o.Id]);
+        Assert.Equal("system_id", columns[o.SystemId]);
+        Assert.Equal("parent_id", columns[o.ParentId]);
+        Assert.Equal("name", columns[o.Name]);
+        Assert.Equal("unit", columns[o.Unit]);
+        Assert.Equal("qty", columns[o.Qty]);
+        Assert.Equal("price", columns[o.Price]);
+        Assert.Equal("purchase_price", columns[o.Plan]);
+        Assert.Equal("cost_price", columns[o.Fact]);
+        Assert.Equal("cost_color", columns[o.CostColor]);
+        Assert.Equal("cost_note", columns[o.CostNote]);
+        Assert.Equal("extra_json", columns[o.ExtraJson]);
+        Assert.Equal("id", columns[o.ProcurementId]);
+        Assert.Equal(MaterialsPositionColumns, columns);
+    }
+
+    [Fact]
+    public void BatchSqlKeepsThePlainGraphStatementsAroundTheCallersPositions()
+    {
+        const string positions = "SELECT caller";
+        const string appended = "SELECT appended";
+        var sql = SqlLinkedFinancialGraph.BatchSql(positions, appended);
+
+        var at = -1;
+        foreach (var statement in new[] { "DECLARE @owners", "SELECT c.id,c.name,c.object_id", "SELECT s.id,s.name,s.contract_id",
+                     positions, "SELECT a.id,a.contract_id,a.signed", "SELECT l.id,l.act_id,l.position_id",
+                     "SELECT o.id,o.archived", "SELECT t.id,t.[key],t.rules", appended })
+        {
+            var next = sql.IndexOf(statement, at + 1, StringComparison.Ordinal);
+            Assert.True(next > at, statement);
+            at = next;
+        }
+        Assert.EndsWith(appended, sql, StringComparison.Ordinal);
+        Assert.Contains("stage_of=@owner", sql, StringComparison.Ordinal);
+    }
+}
+
+/// <summary>Result sets of one batch in order; a column's type follows its first non-null value.</summary>
+internal sealed class ScriptedReader((string[] Names, object?[][] Rows)[] sets) : DbDataReader
+{
+    private int set;
+    private int row = -1;
+    private object?[] Current => sets[set].Rows[row];
+
+    public static ScriptedReader Of(params (string[] Names, object?[][] Rows)[] sets) => new(sets);
+
+    public override bool Read() => ++row < sets[set].Rows.Length;
+    public override bool NextResult()
+    {
+        if (set + 1 >= sets.Length) return false;
+        set++;
+        row = -1;
+        return true;
+    }
+    public override int FieldCount => sets[set].Names.Length;
+    public override string GetName(int ordinal) => sets[set].Names[ordinal];
+    public override int GetOrdinal(string name)
+    {
+        var index = Array.FindIndex(sets[set].Names, n => n == name);
+        return index >= 0 ? index : throw new IndexOutOfRangeException();
+    }
+    public override Type GetFieldType(int ordinal) =>
+        sets[set].Rows.Select(r => r[ordinal]).FirstOrDefault(v => v is not null)?.GetType() ?? typeof(object);
+    public override string GetDataTypeName(int ordinal) => GetFieldType(ordinal).Name;
+    public override bool IsDBNull(int ordinal) => Current[ordinal] is null;
+    public override object GetValue(int ordinal) => Current[ordinal] ?? DBNull.Value;
+    public override int GetValues(object[] values)
+    {
+        Array.Copy(Current, values, Current.Length);
+        return Current.Length;
+    }
+    public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length)
+    {
+        var text = (string)Current[ordinal]!;
+        if (buffer is null) return text.Length;
+        var count = Math.Min(length, text.Length - (int)dataOffset);
+        text.AsSpan((int)dataOffset, count).CopyTo(buffer.AsSpan(bufferOffset));
+        return count;
+    }
+    public override string GetString(int ordinal) => (string)Current[ordinal]!;
+    public override bool GetBoolean(int ordinal) => (bool)Current[ordinal]!;
+    public override double GetDouble(int ordinal) => Convert.ToDouble(Current[ordinal], CultureInfo.InvariantCulture);
+    public override long GetInt64(int ordinal) => Convert.ToInt64(Current[ordinal], CultureInfo.InvariantCulture);
+    public override int GetInt32(int ordinal) => Convert.ToInt32(Current[ordinal], CultureInfo.InvariantCulture);
+    public override Guid GetGuid(int ordinal) => (Guid)Current[ordinal]!;
+
+    public override int Depth => 0;
+    public override bool HasRows => sets[set].Rows.Length > 0;
+    public override bool IsClosed => false;
+    public override int RecordsAffected => -1;
+    public override object this[int ordinal] => GetValue(ordinal);
+    public override object this[string name] => GetValue(GetOrdinal(name));
+    public override byte GetByte(int ordinal) => throw new NotSupportedException();
+    public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+    public override char GetChar(int ordinal) => throw new NotSupportedException();
+    public override DateTime GetDateTime(int ordinal) => throw new NotSupportedException();
+    public override decimal GetDecimal(int ordinal) => throw new NotSupportedException();
+    public override IEnumerator GetEnumerator() => throw new NotSupportedException();
+    public override float GetFloat(int ordinal) => throw new NotSupportedException();
+    public override short GetInt16(int ordinal) => throw new NotSupportedException();
+    public override Stream GetStream(int ordinal) => throw new NotSupportedException();
+    public override TextReader GetTextReader(int ordinal) => throw new NotSupportedException();
+}

@@ -1,0 +1,192 @@
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App.Checks;
+
+/// <summary>
+/// The prepared Materials tab is laid out once while hidden: the explicit open keeps the bound rows
+/// and their containers and leaves the estimate frame in place. Only a settled scoped estimate
+/// schedules the preparation. No SQL: the estimate is a synthetic document and the owned read
+/// refuses the imitated binding at fixture admission, before any connection.
+/// </summary>
+internal static class MaterialsPrewarmChecks
+{
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    internal static void Run()
+    {
+        // A shown editor reads and saves its WPF preferences: keep them out of the user profile
+        // for this check only; the other checks keep their own settings source.
+        var profile = Path.Combine(Path.GetTempPath(), "gmc-materials-prewarm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(profile);
+        var previousProfile = EstimateUiSettings.CheckProfileDirectory;
+        EstimateUiSettings.CheckProfileDirectory = profile;
+        var window = new Window
+        {
+            Width = 1280, Height = 800, ShowActivated = false, ShowInTaskbar = false,
+            Left = -10000, Top = -10000, WindowStartupLocation = WindowStartupLocation.Manual
+        };
+        try
+        {
+            var connection = "Data Source=.;Initial Catalog=GmcSmeta_MaterialsPrewarm;Integrated Security=true;TrustServerCertificate=true";
+            var page = new EstimateView(new SqlConnection(connection),
+                new DocRow(1, 1, "kp", "КП", "", "", "", "", false, 0, 0, 0, 0), connection);
+            window.Content = page;
+            window.Show();
+            Settle(page);
+            window.UpdateLayout();
+
+            var type = typeof(EstimateView);
+            var panel = (Border)page.FindName("MaterialsPanel");
+            var frame = (FrameworkElement)page.FindName("EstimateTablePanel");
+            var estimate = (DataGrid)page.FindName("EstimateGrid");
+            void Call(string method) => type.GetMethod(method, Private)!.Invoke(page, null);
+            var realized = 0;
+
+            type.GetMethod("EnsureMaterialsView", Private)!.Invoke(page, null);
+            var grid = (DataGrid)((EstimateMaterialsPanel)panel.Child).FindName("MaterialsGrid");
+            int Rows() => GridViewportOffsets.RealizedRows(grid).Count();
+            CostMaterialsPosition Position(long id, long system, long? parent) =>
+                new(id, system, parent, "Позиция " + id, "шт", 2, 150.50m, 120m, null, "Север", "", "", false);
+            var positions = (from system in Enumerable.Range(1, 4)
+                             from index in Enumerable.Range(1, 40)
+                             from parent in new long?[] { null, system * 1000L + index }
+                             select Position(parent is null ? system * 1000L + index : system * 1000L + 500 + index,
+                                 system, parent)).ToArray();
+            var systems = Enumerable.Range(1, 4).Select(system => ((long)system, "Система " + system, false, (long?)null)).ToArray();
+            type.GetField("_materialsData", Private)!.SetValue(page, new CostMaterialsData(systems, positions, 0m, null, false));
+            Call("MaterialsPrepareCache");
+            type.GetMethod("MaterialsRebuild", Private)!.Invoke(page, [false]);
+            var rows = (System.Collections.ObjectModel.ObservableCollection<EstimateView.MaterialsRow>)grid.ItemsSource;
+            Require(rows.Count == positions.Length + systems.Length, "The same «как в КП» rows must be bound as at an explicit open");
+            Require(panel.Visibility == Visibility.Collapsed && !panel.IsVisible && (realized = Rows()) == 0 && grid.ActualHeight == 0,
+                "A collapsed tab must not measure the grid or realize a row");
+
+            // The hidden layout belongs to the estimate tab only.
+            page.RetentionCostMode("summary");
+            Call("LayoutPreparedMaterials");
+            Require(panel.Visibility == Visibility.Collapsed && Rows() == 0, "Another tab must not lay out the Materials rows");
+            page.RetentionCostMode("estimate");
+            window.UpdateLayout();
+            var frameHeight = frame.ActualHeight;
+            var estimateHeight = estimate.ActualHeight;
+
+            Call("LayoutPreparedMaterials");
+            Require(panel.Visibility == Visibility.Hidden && !panel.IsVisible && grid.ActualHeight > 0,
+                "The prepared tab must be laid out but stay hidden");
+            Require(frame.IsVisible && estimate.IsVisible && frame.ActualHeight == frameHeight && estimate.ActualHeight == estimateHeight,
+                "The hidden tab must not change the estimate frame");
+            realized = Rows();
+            var hiddenHeight = grid.ActualHeight;
+            Require(realized > 0 && realized < rows.Count, $"Only the viewport rows are realized ({Rows()} of {rows.Count})");
+            var containers = GridViewportOffsets.RealizedRows(grid).Select(row => (row.Item, Row: row)).ToArray();
+
+            // The explicit open: no read, no rebuild, no new container for the prepared rows.
+            page.RetentionCostMode("materials");
+            window.UpdateLayout();
+            Require(panel.Visibility == Visibility.Visible && panel.IsVisible && !frame.IsVisible,
+                "The open must only switch the tab visibility");
+            Require(ReferenceEquals(grid.ItemsSource, rows) && grid.Items.Count == rows.Count,
+                "The open must keep the prepared rows");
+            // The open tab has no estimate tools or footer, so its frame is taller: only the rows
+            // of that difference are realized on the click, in the same frame as the rest.
+            var opened = Rows();
+            Require(opened >= realized && containers.All(pair => ReferenceEquals(grid.ItemContainerGenerator.ContainerFromItem(pair.Item), pair.Row)),
+                $"The open must keep the containers realized by the hidden layout (rows {opened} after vs {realized} before; " +
+                $"grid height {grid.ActualHeight:0} after vs {hiddenHeight:0} before)");
+            page.RetentionCostMode("summary");
+            Require(panel.Visibility == Visibility.Collapsed && ReferenceEquals(grid.ItemsSource, rows),
+                "Leaving the tab collapses it and keeps the rows bound");
+            page.RetentionCostMode("estimate");
+
+            // The preparation gate. A started preparation shows only as its load version: the
+            // owned read refuses the imitated binding at fixture admission, before any connection.
+            int Version() => (int)type.GetField("_materialsLoadVersion", Private)!.GetValue(page)!;
+            bool Flag(string name) => (bool)type.GetField(name, Private)!.GetValue(page)!;
+            void SetFlag(string name, bool value) => type.GetField(name, Private)!.SetValue(page, value);
+            bool Settled() => !Flag("_refreshing") && !Flag("_reloadAfterAttach") && !Flag("_materialsLoading") &&
+                !((DispatcherTimer)type.GetField("_reloadTimer", Private)!.GetValue(page)!).IsEnabled &&
+                type.GetField("_reloadCancellation", Private)!.GetValue(page) is null;
+            var document = new EstimateDocument(1, "КП", "", "", "", "", 22m, false, false, "", 0, 0, [], [],
+                new ContractTotals(1, "kp", "", 22m, 0m, 0m, 0m, 0m, 0m, 0));
+            type.GetField("_estimate", Private)!.SetValue(page, document);
+            Program.PumpUntil(Settled, "the editor read without a server to settle");
+
+            var version = Version();
+            Call("ScheduleMaterialsPrewarm");
+            Settle(page);
+            Require(Version() == version, "A legacy editor must not prepare the Materials tab");
+
+            type.GetField("_scopedReadNonce", Private)!.SetValue(page, "0123456789abcdef0123456789abcdef");
+            type.GetField("_scopedCursor", Private)!.SetValue(page, new SqlWriteFeedCursor(Guid.NewGuid(), 1, 1, 1));
+            var gate = type.GetProperty("CanPrewarmMaterials", Private)!;
+            Require((bool)gate.GetValue(page)!, "A settled scoped estimate must allow the preparation");
+
+            // The publication tail schedules while its own read is still counted as active.
+            SetFlag("_refreshing", true);
+            Require(!(bool)gate.GetValue(page)!, "A publishing read must not allow the preparation");
+            Call("ScheduleMaterialsPrewarm");
+            SetFlag("_refreshing", false);
+            Settle(page);
+            Require(Version() == version + 1 && Settled(), "The preparation scheduled by a publication must start once the estimate settles");
+
+            version = Version();
+            Call("ScheduleMaterialsPrewarm");
+            Call("ScheduleMaterialsPrewarm");
+            Settle(page);
+            Require(Version() == version + 1, "Repeated requests must not stack preparations");
+
+            // Another tab is opened without its own read (no estimate): a publication there
+            // prepares nothing, the return to the estimate prepares the stale tab.
+            version = Version();
+            type.GetField("_estimate", Private)!.SetValue(page, null);
+            page.RetentionCostMode("summary");
+            type.GetField("_estimate", Private)!.SetValue(page, document);
+            Call("ScheduleMaterialsPrewarm");
+            Settle(page);
+            Require(Version() == version, "Another tab must not prepare the Materials rows");
+            page.RetentionCostMode("estimate");
+            Settle(page);
+            Require(Version() == version + 1, "Returning to the estimate must prepare the stale tab");
+
+            version = Version();
+            SetFlag("_serverConflict", true);
+            Call("ScheduleMaterialsPrewarm");
+            Settle(page);
+            Require(Version() == version, "A server conflict must not prepare the tab");
+            SetFlag("_serverConflict", false);
+
+            // A prepared tab is current: no second read for it.
+            type.GetField("_scopedMaterialsCursor", Private)!.SetValue(page, type.GetField("_scopedCursor", Private)!.GetValue(page));
+            type.GetField("_serverRevision", Private)!.SetValue(page, "rev-1");
+            type.GetField("_materialsRevision", Private)!.SetValue(page, "rev-1");
+            Call("ScheduleMaterialsPrewarm");
+            Settle(page);
+            Require(Version() == version, "A prepared tab must not be read again");
+
+            Console.WriteLine($"PASS Materials prewarm: hidden layout of {realized} of {rows.Count} rows keeps the estimate frame; " +
+                $"the open keeps their containers and realizes {opened - realized} more for its taller frame; " +
+                "a publication schedules, its read, another tab, a conflict and a prepared tab do not prepare; no SQL");
+        }
+        finally
+        {
+            window.Close();
+            EstimateUiSettings.CheckProfileDirectory = previousProfile;
+            Directory.Delete(profile, recursive: true);
+        }
+    }
+
+    private static void Settle(FrameworkElement element) => element.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

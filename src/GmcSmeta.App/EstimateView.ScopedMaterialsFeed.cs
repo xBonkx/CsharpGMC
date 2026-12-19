@@ -34,9 +34,13 @@ public partial class EstimateView
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
-        var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contract, token,
-            captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind) ||
-                enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind));
+        var financial = !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind);
+        // Таблица, операнды наценки и финансовый граф читают позиции одним пакетом; без допуска
+        // графа наценка недоступна так же, как прежде, и остаётся один пакет таблицы.
+        var common = SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,
+            captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind),
+            graphAndMarkup: financial);
+        var data = common.Data;
         SqlTotalsArticleOriginal? articles = null;
         try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contract, kind, token,
             includeTransportNote: true, stageGroupHint: stageGroupHint.IsPhysicalStage || stageGroupHint.MoneyFromStages); }
@@ -48,14 +52,14 @@ public partial class EstimateView
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
         {
             Palette = ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage),
-            Markup = ReadScopedMaterialsMarkup(conn, tx, contract, data, cursor, enabledKinds, token),
-            Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token)
+            Markup = ReadScopedMaterialsMarkup(common, data, cursor),
+            Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token, shared: common)
         };
     }
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
         string localRevision, MaterialsSupplierPublication? supplierPublication = null,
-        bool supplierMatches = false, long pricePreviewReadback = 0)
+        bool supplierMatches = false, long pricePreviewReadback = 0, bool prewarm = false)
     {
         var visit = _materialsFeedVisit;
         var load = _materialsLoadVersion;
@@ -63,7 +67,9 @@ public partial class EstimateView
         var owner = _scopedCursor;
         var displayed = _scopedMaterialsCursor;
         var observed = _materialsFeedObserved;
-        bool PublicationCurrent() => !_detached && _visibleEstimateMode == "materials" &&
+        // A prewarm publishes to the still-hidden tab while the estimate is shown.
+        bool PublicationCurrent() => !_detached &&
+            (_visibleEstimateMode == "materials" || prewarm && _visibleEstimateMode == "estimate") &&
             _materialsFeedVisit == visit && _materialsLoadVersion == load &&
             localRevision == _serverRevision &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&

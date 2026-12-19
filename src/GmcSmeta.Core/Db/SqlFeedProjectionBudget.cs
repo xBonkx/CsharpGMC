@@ -27,7 +27,7 @@ internal sealed class SqlFeedProjectionBudget
         if (!reader.IsDBNull(ordinal)) Charge(reader.GetChars(ordinal, 0, null, 0, 0));
     }
 
-    internal void ChargeIdentity(SqlDataReader reader)
+    internal void ChargeIdentity(IDataRecord reader)
     {
         // Shared position identity: name, unit, contract/system names, form.
         Charge(reader, 3);

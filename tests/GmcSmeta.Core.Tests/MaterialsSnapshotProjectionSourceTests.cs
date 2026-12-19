@@ -79,7 +79,7 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.True(capture>=0 && snapshot>capture);
         var feed=Read("EstimateView.ScopedMaterialsFeed.cs","GmcSmeta.App");
         var helper=feed[feed.IndexOf("private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureMaterialsRecoveryCheckpoint(",StringComparison.Ordinal)..
-            feed.IndexOf("private bool CanPollScopedMaterials()",StringComparison.Ordinal)];
+            feed.IndexOf("private bool CanPollScopedMaterials(bool foreground = false)",StringComparison.Ordinal)];
         var displayedFloor=helper.IndexOf("var newestDisplay = SqlFeedSnapshot.RequireRecoveryBasis(owner, materialsBasis);",StringComparison.Ordinal);
         var observedFloor=helper.IndexOf("var newest = SqlFeedSnapshot.RequireRecoveryBasis(newestDisplay, observed);",StringComparison.Ordinal);
         var earliest=helper.IndexOf("var oldestDisplay = materialsBasis is not null && materialsBasis.Version < owner.Version",StringComparison.Ordinal);
@@ -87,16 +87,33 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.True(displayedFloor>=0 && observedFloor>displayedFloor && earliest>observedFloor && checkpoint>earliest);
         Assert.Contains("? materialsBasis : owner;",helper[earliest..checkpoint]);
         Assert.Contains("displayed: oldestDisplay, probeCursor: newest);",helper[checkpoint..]);
-        Assert.Contains("MaterialsDataInSnapshot(conn, tx, contract, token,",feed);
-        Assert.Contains("captureProcurementIdentity: enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)",feed);
+        // The owned read is one position read for the table, the markup operands and the graph.
+        Assert.Contains("var financial = !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind);",feed);
+        Assert.Contains("SqlMaterialsSnapshotRead.Read(conn, tx, contract, token,",feed);
+        Assert.Contains("captureProcurementIdentity: financial || enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)",feed);
+        Assert.Contains("graphAndMarkup: financial)",feed);
         Assert.Contains("ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,",feed);
-        Assert.Contains("materialNoteFallback), articles, enabledKinds",feed);
+        Assert.Contains("token), checkpoint.HistoryLost",feed);
+        Assert.Contains("Markup = ReadScopedMaterialsMarkup(common, data, cursor)",feed);
+        Assert.Contains("shared: common)",feed);
+        var common=Read("Db/SqlMaterialsSnapshotRead.cs");
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)",common);
+        Assert.Contains("if (!graphAndMarkup)",common);
+        Assert.Contains("MaterialsDataInSnapshot(conn, tx, contractId, token, captureProcurementIdentity)",common);
+        Assert.Contains("new SqlCommand(DocumentSql + \"\\n\" + SqlLinkedFinancialGraph.BatchSql(PositionsSql, SystemsSql), conn, tx)",common);
+        Assert.Contains("graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals));",common);
+        Assert.Contains("new SqlMaterialMarkupOriginal.OperandReader(owner)",common);
+        Assert.Contains("SqlMaterialMarkupOriginal.Membership(roots, out var digest)",common);
+        Assert.Contains("SqlServerCostSummary.ReadMaterialsPosition(row, PositionOrdinals, captureProcurementIdentity)",common);
+        Assert.DoesNotContain("RevisionAsync",common);
+        Assert.DoesNotContain("ReadCurrent(",common);
         Assert.Contains("!ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor)",branch);
         Assert.Contains("!ReferenceEquals(materialsBasis, _materialsFeedBasis) ||",branch);
         Assert.Contains("!ReferenceEquals(observed, _materialsFeedObserved) ||",branch);
         Assert.Contains("!ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||",branch);
         Assert.Contains("HasGridEdit(MaterialsGrid)",branch);
-        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches)",branch);
+        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,",branch);
+        Assert.Contains("pricePreviewReadback, prewarm);",branch);
         Assert.Contains("_scopedReadNonce != nonce || visit != _materialsFeedVisit",branch);
         Assert.Contains("owner is not { IsPartial: false }",branch);
         Assert.Contains("if (_scopedReadNonce is not null) return;",branch);
@@ -114,7 +131,10 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("var sql = captureProcurementIdentity ? MaterialsReadBatchSql.Replace(",db);
         Assert.Contains("StringComparison.Ordinal) : MaterialsReadBatchSql",db);
         Assert.Contains("new SqlCommand(sql, conn, tx)",db);
-        Assert.Contains("captureProcurementIdentity && !r.IsDBNull(13)",db);
+        // One table decoder for the legacy batch row and the shared Materials batch row.
+        Assert.Contains("positions.Add(ReadMaterialsPosition(r, BatchPositionOrdinals, captureProcurementIdentity));",db);
+        Assert.Contains("new(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)",db);
+        Assert.Contains("captureProcurementIdentity && !r.IsDBNull(o.ProcurementId)",db);
     }
 
     [Fact]

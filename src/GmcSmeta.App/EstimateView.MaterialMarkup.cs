@@ -14,26 +14,16 @@ public partial class EstimateView
         string SelectionDigest);
     private ScopedMaterialsMarkupBasis? _scopedMaterialsMarkup;
 
-    private static ScopedMaterialsMarkupBasis? ReadScopedMaterialsMarkup(SqlConnection connection,
-        SqlTransaction transaction, int contract, CostMaterialsData data, SqlWriteFeedCursor cursor,
-        IReadOnlySet<string> enabledKinds, CancellationToken token)
+    // Operands and root membership come from the same Snapshot batch as the shown table
+    // (SqlMaterialsSnapshotRead), already bounded by the native operand reader.
+    private static ScopedMaterialsMarkupBasis? ReadScopedMaterialsMarkup(SqlMaterialsSnapshotRead.Result common,
+        CostMaterialsData data, SqlWriteFeedCursor cursor)
     {
-        if (cursor.IsPartial || !enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return null;
-        var ids = data.Positions.Where(row => row.ParentId is null)
-            .Select(row => row.Id).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
-        if (ids.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions) return null;
-        token.ThrowIfCancellationRequested();
-        try
-        {
-            var rows = SqlMaterialMarkupOriginal.ReadCurrent(connection, transaction, contract, ids, snapshotRead: true);
-            if (rows.Any(row => row.Sale.ProtocolEpoch != cursor.ProtocolEpoch)) return null;
-            token.ThrowIfCancellationRequested();
-            var membership = data.Positions.Where(row => row.ParentId is null).Select(row => row.Id).Order().ToArray();
-            var nativeMembership = SqlMaterialMarkupOriginal.ReadRootMembership(connection, transaction, contract, out var digest);
-            if (membership.Length > SqlPurchasePriceKeyCommand.MaxOwnedPositions || !membership.SequenceEqual(nativeMembership)) return null;
-            return new(cursor, rows.ToDictionary(row => row.PositionId), membership, digest);
-        }
-        catch (SqlWriteDependencyException) { return null; }
+        var markup = common.Markup;
+        if (markup is null || markup.Originals.Values.Any(row => row.Sale.ProtocolEpoch != cursor.ProtocolEpoch)) return null;
+        var membership = data.Positions.Where(row => row.ParentId is null).Select(row => row.Id).Order().ToArray();
+        if (membership.Length > SqlPurchasePriceKeyCommand.MaxOwnedPositions || !membership.SequenceEqual(markup.FullRootMembership)) return null;
+        return new(cursor, markup.Originals, membership, markup.SelectionDigest);
     }
 
     private bool MatchesScopedMaterialsMarkup(long id, ScopedMaterialsMarkupBasis basis)

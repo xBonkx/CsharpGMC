@@ -211,12 +211,12 @@ public sealed class MaterialsSupplierActionSourceTests
 
         Assert.Contains("MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent", load);
         Assert.Contains("ReferenceEquals(supplierPublication, _materialsSupplierPublication)", load);
-        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches)", load);
+        Assert.Contains("PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,", load);
         Assert.Contains("MaterialSupplierTransition: not null } } ? null", history);
         Assert.Contains("_materialsSupplierPublication = new(procurement, receipt)", history);
         Assert.Contains($"_materialsSupplierPublication is not null &&{Environment.NewLine}            adapter is SqlProcurementFieldCommand {{ MaterialSupplierTransition: not null }}", history);
         var idle = feed[feed.IndexOf("if (_materialsSupplierPublication is { } pending)", StringComparison.Ordinal)..
-            feed.IndexOf("if (!CanPollScopedMaterials()", StringComparison.Ordinal)];
+            feed.IndexOf("if (!CanPollScopedMaterials(foreground)", StringComparison.Ordinal)];
         Assert.Contains("!_materialsLoading && !_materialsBusy && _costTabSavingMode is null", idle);
         Assert.Contains("_scopedConfirmedReadback is null && !_saveAwaitingReadback", idle);
         Assert.Contains("await LoadMaterialsAsync(force: true, supplierRetry: pending)", idle);

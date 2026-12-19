@@ -811,6 +811,8 @@ public partial class EstimateView : UserControl
         if (_visibleEstimateMode == "summary" && _estimate is not null) _ = LoadCostSummaryAsync();
         if (_visibleEstimateMode == "totals" && _estimate is not null) _ = LoadCostTotalsAsync();
         if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
+        // Возврат к смете достраивает устаревшую подготовку «Материалов».
+        if (_visibleEstimateMode == "estimate") ScheduleMaterialsPrewarm();
         // The "Итоги" page does not reset the user's independent
         // bottom-footer visibility preference (kp_editor.toggle_totals).
     }
@@ -1536,6 +1538,7 @@ public partial class EstimateView : UserControl
                 if (!identityChanged && PriceReadbackNotice.Text.Length != 0) PriceReadbackNotice.Text = "";
                 ScheduleCellRecoveryReport();
                 UpdateUndoButtons();
+                ScheduleMaterialsPrewarm();
                 if (EstimateEditorPolicy.CloseDisposition(Volatile.Read(ref _pendingWrites),
                         _cellSaveQueue.PendingCount + ScopedQueuePending,
                         _cellSaveQueue.Blocked || ScopedQueueBlocked, _saveAwaitingReadback,

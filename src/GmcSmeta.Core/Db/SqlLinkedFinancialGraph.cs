@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Data;
+using System.Data.Common;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -20,69 +21,132 @@ internal static partial class SqlLinkedFinancialGraph
         }
     }
 
+    // One statement per result set, in decode order. BatchSql lets a caller supply
+    // a wider positions statement and append its own result sets after the graph.
+    private const string OwnersSql = """
+        DECLARE @owners TABLE(id BIGINT PRIMARY KEY);
+        INSERT @owners SELECT id FROM dbo.contracts WHERE id=@owner OR stage_of=@owner;
+        """;
+    private const string ContractsSql = """
+        SELECT c.id,c.name,c.object_id,c.kind,c.stage_of,c.stage_rest,c.stage_sum,c.locked,c.form,
+            c.smr_mode,c.smr_percent,c.smr_amount,c.transport_amount,c.pnr_amount,t.id AS material_tag_id
+        FROM dbo.contracts c JOIN @owners o ON o.id=c.id LEFT JOIN dbo.tags t ON t.[key]=c.form ORDER BY c.id;
+        """;
+    private const string SystemsSql = """
+        SELECT s.id,s.name,s.contract_id,s.stage_sys_src,s.smr_amount
+        FROM dbo.systems s JOIN @owners o ON o.id=s.contract_id ORDER BY s.id;
+        """;
+    private const string ActsSql = """
+        SELECT a.id,a.contract_id,a.signed,a.smr_amount FROM dbo.acts a
+        WHERE a.contract_id IN (SELECT id FROM @owners)
+            OR EXISTS (SELECT 1 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
+            JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id WHERE l.act_id=a.id)
+        ORDER BY a.id;
+        """;
+    private const string ActLinesSql = """
+        SELECT l.id,l.act_id,l.position_id,l.price,l.qty,l.work_price
+        FROM dbo.act_lines l WHERE l.act_id IN (SELECT id FROM dbo.acts WHERE contract_id IN (SELECT id FROM @owners))
+            OR EXISTS (SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+                JOIN @owners o ON o.id=s.contract_id WHERE p.id=l.position_id) ORDER BY l.id;
+        """;
+    private const string ObjectsSql = """
+        SELECT o.id,o.archived FROM dbo.objects o WHERE o.id IN
+            (SELECT c.object_id FROM dbo.contracts c JOIN @owners x ON x.id=c.id) ORDER BY o.id;
+        """;
+    private const string TagsSql = """
+        SELECT t.id,t.[key],t.rules FROM dbo.tags t WHERE t.[key] IN
+            (SELECT c.form FROM dbo.contracts c JOIN @owners x ON x.id=c.id) ORDER BY t.id;
+        """;
+    private static readonly SqlWriteEntity[] Entities = [SqlWriteEntity.Contract, SqlWriteEntity.System, SqlWriteEntity.Position,
+        SqlWriteEntity.Act, SqlWriteEntity.ActLine, SqlWriteEntity.Object, SqlWriteEntity.Tag];
+
+    // The graph statements around a caller's positions statement. Every parameter is @owner.
+    internal static string BatchSql(string positionsSql, string appended = "") =>
+        OwnersSql + "\n" + ContractsSql + "\n" + SystemsSql + "\n" + positionsSql + "\n" +
+        ActsSql + "\n" + ActLinesSql + "\n" + ObjectsSql + "\n" + TagsSql + appended;
+
+    private static readonly string Sql = BatchSql("""
+        SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost
+        FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
+        JOIN @owners o ON o.id=s.contract_id ORDER BY p.id;
+        """);
+
     internal static Snapshot Read(SqlConnection conn, SqlTransaction tx, long ownerId)
     {
-        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
-        long nativeBytes = 0;
-        using var cmd = new SqlCommand("""
-            DECLARE @owners TABLE(id BIGINT PRIMARY KEY);
-            INSERT @owners SELECT id FROM dbo.contracts WHERE id=@owner OR stage_of=@owner;
-            SELECT c.id,c.name,c.object_id,c.kind,c.stage_of,c.stage_rest,c.stage_sum,c.locked,c.form,
-                c.smr_mode,c.smr_percent,c.smr_amount,c.transport_amount,c.pnr_amount,t.id AS material_tag_id
-            FROM dbo.contracts c JOIN @owners o ON o.id=c.id LEFT JOIN dbo.tags t ON t.[key]=c.form ORDER BY c.id;
-            SELECT s.id,s.name,s.contract_id,s.stage_sys_src,s.smr_amount
-            FROM dbo.systems s JOIN @owners o ON o.id=s.contract_id ORDER BY s.id;
-            SELECT p.id,p.name,p.unit,p.system_id,p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.price,p.purchase_price,p.formulas,p.work_price,p.work_sell,p.work_cost
-            FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-            JOIN @owners o ON o.id=s.contract_id ORDER BY p.id;
-            SELECT a.id,a.contract_id,a.signed,a.smr_amount FROM dbo.acts a
-            WHERE a.contract_id IN (SELECT id FROM @owners)
-                OR EXISTS (SELECT 1 FROM dbo.act_lines l JOIN dbo.positions p ON p.id=l.position_id
-                JOIN dbo.systems s ON s.id=p.system_id JOIN @owners o ON o.id=s.contract_id WHERE l.act_id=a.id)
-            ORDER BY a.id;
-            SELECT l.id,l.act_id,l.position_id,l.price,l.qty,l.work_price
-            FROM dbo.act_lines l WHERE l.act_id IN (SELECT id FROM dbo.acts WHERE contract_id IN (SELECT id FROM @owners))
-                OR EXISTS (SELECT 1 FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id
-                    JOIN @owners o ON o.id=s.contract_id WHERE p.id=l.position_id) ORDER BY l.id;
-            SELECT o.id,o.archived FROM dbo.objects o WHERE o.id IN
-                (SELECT c.object_id FROM dbo.contracts c JOIN @owners x ON x.id=c.id) ORDER BY o.id;
-            SELECT t.id,t.[key],t.rules FROM dbo.tags t WHERE t.[key] IN
-                (SELECT c.form FROM dbo.contracts c JOIN @owners x ON x.id=c.id) ORDER BY t.id;
-            """, conn, tx);
+        using var cmd = new SqlCommand(Sql, conn, tx);
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = ownerId;
         using var reader = cmd.ExecuteReader();
-        var entities = new[] { SqlWriteEntity.Contract, SqlWriteEntity.System, SqlWriteEntity.Position,
-            SqlWriteEntity.Act, SqlWriteEntity.ActLine, SqlWriteEntity.Object, SqlWriteEntity.Tag };
-        foreach (var entity in entities)
+        return Read(ownerId, reader, null) ?? throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
+    }
+
+    /// <summary>
+    /// A caller-owned batch from <see cref="BatchSql"/>. Its positions result set carries
+    /// the caller's own columns; <see cref="PositionCellOrdinals"/> names the native graph
+    /// columns among them (id first, plain statement order), or is null when the caller takes
+    /// only the rows and no graph. <see cref="PositionRow"/> receives every position row.
+    /// </summary>
+    internal sealed class SharedBatch(Action<DbDataReader>? positionRow, int[]? positionCellOrdinals)
+    {
+        internal Action<DbDataReader>? PositionRow { get; } = positionRow;
+        internal int[]? PositionCellOrdinals { get; } = positionCellOrdinals;
+    }
+
+    /// <summary>
+    /// Decodes the graph result sets of an open batch and leaves the reader on its last
+    /// graph result set. Alone, every graph limit still fails the caller. Inside a shared
+    /// batch an exhausted graph limit only withholds the graph: the caller's rows, which do
+    /// not depend on it, are still delivered in full.
+    /// </summary>
+    internal static Snapshot? Read(long ownerId, DbDataReader reader, SharedBatch? shared)
+    {
+        // A shared batch without position ordinals wants only its rows: never return a
+        // graph that would silently lack every position cell.
+        var capture = shared is null || shared.PositionCellOrdinals is not null;
+        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        long nativeBytes = 0;
+        var lost = false;
+        foreach (var entity in Entities)
         {
+            var ordinals = entity == SqlWriteEntity.Position ? shared?.PositionCellOrdinals : null;
             while (reader.Read())
             {
-                var id = SqlInteger.ReadInt64(reader, 0);
-                // Bound native evidence, including dependencies, before allocating a receipt.
-                if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
-                for (var i = 1; i < reader.FieldCount; i++)
+                if (entity == SqlWriteEntity.Position && shared?.PositionRow is { } row) row(reader);
+                if (!capture) continue;
+                if (lost) continue;
+                try
                 {
-                    var target = new SqlWriteTarget(entity, id, reader.GetName(i));
-                    // Reject an oversized native LOB before allocating it. The
-                    // cumulative bound counts the actual canonical evidence,
-                    // rather than an estimate that rejects 10,001 ordinary rows.
-                    if (!reader.IsDBNull(i) && reader.GetFieldType(i) == typeof(string))
+                    var id = SqlInteger.ReadInt64(reader, ordinals?[0] ?? 0);
+                    // Bound native evidence, including dependencies, before allocating a receipt.
+                    if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
+                    var count = ordinals?.Length ?? reader.FieldCount;
+                    for (var k = 1; k < count; k++)
                     {
-                        var length = reader.GetChars(i, 0, null, 0, 0);
-                        if (length > SqlWriteBinaryCodec.MaxTextLength || length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - nativeBytes)
-                            throw new SqlWriteDependencyException("Связанный финансовый текст превышает допустимый размер.");
+                        var i = ordinals?[k] ?? k;
+                        var target = new SqlWriteTarget(entity, id, reader.GetName(i));
+                        // Reject an oversized native LOB before allocating it. The
+                        // cumulative bound counts the actual canonical evidence,
+                        // rather than an estimate that rejects 10,001 ordinary rows.
+                        if (!reader.IsDBNull(i) && reader.GetFieldType(i) == typeof(string))
+                        {
+                            var length = reader.GetChars(i, 0, null, 0, 0);
+                            if (length > SqlWriteBinaryCodec.MaxTextLength || length * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - nativeBytes)
+                                throw new SqlWriteDependencyException("Связанный финансовый текст превышает допустимый размер.");
+                        }
+                        var value = SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i));
+                        nativeBytes += SqlWriteBinaryCodec.TargetSize(target) + SqlWriteBinaryCodec.ScalarSize(value);
+                        if (nativeBytes > SqlWriteBinaryCodec.MaxPayloadBytes)
+                            throw new SqlWriteDependencyException("Связанный финансовый граф превышает допустимый размер.");
+                        cells.Add(target, value);
                     }
-                    var value = SqlWriteValue.From(reader.IsDBNull(i) ? null : reader.GetValue(i));
-                    nativeBytes += SqlWriteBinaryCodec.TargetSize(target) + SqlWriteBinaryCodec.ScalarSize(value);
-                    if (nativeBytes > SqlWriteBinaryCodec.MaxPayloadBytes)
-                        throw new SqlWriteDependencyException("Связанный финансовый граф превышает допустимый размер.");
-                    cells.Add(target, value);
+                }
+                catch (SqlWriteDependencyException) when (shared is not null)
+                {
+                    lost = true;
                 }
             }
-            if (entity != entities[^1] && !reader.NextResult()) throw new InvalidDataException("Неполный финансовый граф.");
+            if (entity != Entities[^1] && !reader.NextResult()) throw new InvalidDataException("Неполный финансовый граф.");
         }
-        if (!cells.ContainsKey(new(SqlWriteEntity.Contract, ownerId, "object_id")))
-            throw new SqlWriteDependencyException("Владелец финансового графа удалён.");
+        if (!capture || lost || !cells.ContainsKey(new(SqlWriteEntity.Contract, ownerId, "object_id"))) return null;
         return new(ownerId, cells);
     }
 

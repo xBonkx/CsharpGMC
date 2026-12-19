@@ -26,27 +26,41 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
             """, connection, transaction);
         command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         using var reader = command.ExecuteReader();
-        var ids = new List<long>();
+        var roots = new List<RootCoordinate>();
+        while (reader.Read())
+            roots.Add(new(SqlInteger.ReadInt64(reader, 0), SqlInteger.ReadInt64(reader, 1),
+                reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+        return Membership(roots, out selectionDigest);
+    }
+
+    /// <summary>One native root coordinate; a SQL NULL name or unit stays null for the digest.</summary>
+    internal readonly record struct RootCoordinate(long Id, long SystemId, string? Name, string? Unit);
+
+    // The same bounded selection digest for a native membership query and for roots
+    // already read inside the caller's Materials Snapshot batch.
+    internal static long[] Membership(IReadOnlyList<RootCoordinate> roots, out string selectionDigest)
+    {
         using var buffer = new MemoryStream();
         using var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
-        while (reader.Read())
+        foreach (var root in roots)
         {
-            var id = SqlInteger.ReadInt64(reader, 0);
-            ids.Add(id);
-            writer.Write(id); writer.Write(SqlInteger.ReadInt64(reader, 1));
-            for (var ordinal = 2; ordinal <= 3; ordinal++)
-            {
-                writer.Write(!reader.IsDBNull(ordinal));
-                if (!reader.IsDBNull(ordinal)) writer.Write(reader.GetString(ordinal));
-            }
+            writer.Write(root.Id); writer.Write(root.SystemId);
+            writer.Write(root.Name is not null);
+            if (root.Name is not null) writer.Write(root.Name);
+            writer.Write(root.Unit is not null);
+            if (root.Unit is not null) writer.Write(root.Unit);
             if (buffer.Length > SqlWriteBinaryCodec.MaxPayloadBytes)
                 throw new SqlWriteDependencyException("Material selection coordinate budget exceeded.");
         }
-        if (ids.Count > SqlPurchasePriceKeyCommand.MaxOwnedPositions) throw new SqlWriteDependencyException("Material membership exceeds the atomic budget.");
+        if (roots.Count > SqlPurchasePriceKeyCommand.MaxOwnedPositions) throw new SqlWriteDependencyException("Material membership exceeds the atomic budget.");
         writer.Flush();
         selectionDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(buffer.ToArray()));
-        return ids.ToArray();
+        return roots.Select(root => root.Id).ToArray();
     }
+
+    // Columns 0..OperandColumns-1 of the native operand statement. The shared Materials batch
+    // (SqlMaterialsSnapshotRead) starts its positions row with exactly these columns.
+    internal const int OperandColumns = 15;
 
     private const string MaterialOperandsCommand = """
             SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.price,
@@ -82,30 +96,43 @@ internal sealed record SqlMaterialMarkupOriginal(SqlPurchasePriceOriginal Sale,
         using var command = new SqlCommand(MaterialOperandSql(snapshotRead), connection, transaction);
         command.Parameters.Add("@targets", SqlDbType.Xml).Value = xml;
         command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        var operands = new OperandReader(contractId);
         var result = new List<SqlMaterialMarkupOriginal>(ids.Count);
-        long bytes = 0;
-        var textBudget = new SqlFeedProjectionBudget();
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
             if (result.Count >= ids.Count) throw new SqlWriteDependencyException("Duplicate material procurement membership.");
             if (SqlInteger.ReadInt64(reader, 14) != ids[result.Count])
                 throw new SqlWriteDependencyException("Material selection changed order or membership.");
+            result.Add(operands.Read(reader, ids[result.Count]));
+        }
+        if (result.Count != ids.Count) throw new SqlWriteDependencyException("Material selection changed ownership or membership.");
+        return result;
+    }
+
+    // Cumulative text/formula budgets of one operand selection. The native operand
+    // query above and the shared Materials batch (SqlMaterialsSnapshotRead) expose the
+    // same fifteen columns, so both decode a row here with the same identity constructor.
+    internal sealed class OperandReader(long contractId)
+    {
+        private long bytes;
+        private readonly SqlFeedProjectionBudget textBudget = new();
+
+        internal SqlMaterialMarkupOriginal Read(IDataRecord reader, long positionId)
+        {
             textBudget.ChargeIdentity(reader);
             var formulaLength = reader.IsDBNull(11) ? 0 : reader.GetChars(11, 0, null, 0, 0);
             if (formulaLength > SqlWriteBinaryCodec.MaxTextLength || formulaLength * 2 > SqlWriteBinaryCodec.MaxPayloadBytes - bytes)
                 throw new SqlWriteDependencyException("Material formula budget exceeded.");
             bytes += formulaLength * 2;
             textBudget.Charge(formulaLength);
-            var identity = new SqlNoteWriteBaseline(reader, contractId, ids[result.Count], schema32Fixture: true);
+            var identity = new SqlNoteWriteBaseline(reader, contractId, positionId, schema32Fixture: true);
             var formulas = SqlWriteValue.From(reader.IsDBNull(11) ? null : reader.GetString(11));
             SqlWriteValue Number(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal));
-            result.Add(new(new(identity, Number(6), formulas, SqlPositionNumericField.SalePrice),
+            return new(new(identity, Number(6), formulas, SqlPositionNumericField.SalePrice),
                 new(identity, Number(10), formulas, SqlPositionNumericField.PurchasePrice),
-                reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12), Number(13)));
+                reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader, 12), Number(13));
         }
-        if (result.Count != ids.Count) throw new SqlWriteDependencyException("Material selection changed ownership or membership.");
-        return result;
     }
 
     internal static decimal? Decimal(SqlWriteValue value) => value.Value switch

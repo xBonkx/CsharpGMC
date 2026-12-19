@@ -38,7 +38,9 @@ public sealed class SqlNoteWriteBaseline
 
     internal static bool IsEstimateScalarField(string field) => field is "note" or "cost_color" or "basis" or "cost_note";
 
-    internal SqlNoteWriteBaseline(SqlDataReader reader, long contractId, long positionId, bool schema32Fixture = false,
+    // Takes the native row as IDataRecord: the same ordinals arrive from a plain query
+    // and from a caller's shared Snapshot batch (SqlMaterialsSnapshotRead).
+    internal SqlNoteWriteBaseline(IDataRecord reader, long contractId, long positionId, bool schema32Fixture = false,
         string field = "note", int valueOrdinal = 6, int? parentOrdinal = null, bool estimateScalarOnly = false,
         SqlSectionIdentity? noteOwner = null, long? stageSourceId = null, bool componentNumeric = false,
         SqlWriteValue? verifiedValue = null)
@@ -275,6 +277,6 @@ public sealed class SqlNoteWriteBaseline
             throw new ArgumentException("The submitted intent does not belong to this original note baseline.", nameof(intent));
     }
 
-    private static SqlWriteValue Value(SqlDataReader reader, int ordinal) =>
+    private static SqlWriteValue Value(IDataRecord reader, int ordinal) =>
         SqlWriteValue.From(reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal));
 }
