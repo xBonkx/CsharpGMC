@@ -143,6 +143,10 @@ public partial class MainWindow
         if (!SameShell()) throw new SqlWriteDependencyException("Вернитесь в исходное подключение S-01.");
         var command = pending.Command;
         var id = checked((int)command.Original.State.Id);
+        var generation = _estimateOpenGeneration;
+        var dataGeneration = _navigationDataGeneration;
+        var mode = CurrentMode;
+        var page = PageHost.Content;
         var outcome = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent));
         if (SqlWriteReceipt.IsConfirmedNonApplication(_objectArchiveSession, command.Intent, outcome, journalOnly: true))
@@ -154,11 +158,9 @@ public partial class MainWindow
         _ = SqlWriteReceipt.RequireConfirmed(_objectArchiveSession, command.Intent, outcome);
         _objectArchivePending = pending with { Confirmed = outcome };
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение сменилось до чтения результата.");
-        var generation = _estimateOpenGeneration;
-        var dataGeneration = _navigationDataGeneration;
-        var mode = CurrentMode;
         bool SameTarget() => SameShell() && generation == _estimateOpenGeneration &&
-            dataGeneration == _navigationDataGeneration && mode == CurrentMode;
+            dataGeneration == _navigationDataGeneration && mode == CurrentMode &&
+            ReferenceEquals(page, PageHost.Content);
         var displayed = RequireScopedShellCursor();
         var loaded = await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection, pending.Nonce, (conn, tx, token) =>
         {

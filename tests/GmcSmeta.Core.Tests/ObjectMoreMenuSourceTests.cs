@@ -31,6 +31,28 @@ public sealed class ObjectMoreMenuSourceTests
     }
 
     [Fact]
+    public void ObjectArchiveRecoveryCapturesOwnerBeforeReconciliation()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.ObjectArchive.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "MainWindow.ObjectArchive.cs"))
+            .ReplaceLineEndings("\n");
+        var finish = source[source.IndexOf("private async Task FinishOwnedObjectArchiveAsync()", StringComparison.Ordinal)..];
+        var capture = finish.IndexOf("var generation = _estimateOpenGeneration;", StringComparison.Ordinal);
+        var captureMode = finish.IndexOf("var mode = CurrentMode;", capture, StringComparison.Ordinal);
+        var capturePage = finish.IndexOf("var page = PageHost.Content;", captureMode, StringComparison.Ordinal);
+        var reconcile = finish.IndexOf("ReconcileOwnedSchema32(pending.Connection", capturePage, StringComparison.Ordinal);
+        Assert.True(capture >= 0 && captureMode > capture && capturePage > captureMode && reconcile > capturePage);
+        var guard = finish.IndexOf("bool SameTarget() => SameShell() && generation == _estimateOpenGeneration &&", reconcile, StringComparison.Ordinal);
+        Assert.True(guard > reconcile);
+        Assert.Contains("ReferenceEquals(page, PageHost.Content)", finish[guard..]);
+        var read = finish.IndexOf("var loaded = await SqlFeedSnapshot.RunOwnedSchema32Async", guard, StringComparison.Ordinal);
+        Assert.True(read > guard);
+    }
+
+    [Fact]
     public void ObjectMenuChecksContextAndShowsYearOnlyForArchive()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
