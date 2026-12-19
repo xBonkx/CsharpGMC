@@ -435,6 +435,7 @@ public sealed class CatalogWindow : Window
     private SqlWriteFeedCursor? _catalogObservedCursor;
     private readonly Func<bool> _catalogRouteCurrent;
     private readonly Func<SqlWriteFeedCursor?>? _liveCatalogCursor;
+    internal (SqlServerWorkspaceNavigation.CatalogEntry Item, SqlWriteFeedCursor Cursor, decimal Quantity)? EstimatePick { get; private set; }
 
     private bool PageInvalidationCurrent(int generation) =>
         !_closed && generation == _request && _catalogRouteCurrent();
@@ -463,8 +464,10 @@ public sealed class CatalogWindow : Window
 
     internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool>? routeCurrent,
         SqlWriteFeedCursor? displayed = null, Func<SqlWriteFeedCursor?>? liveCatalogCursor = null,
-        string? readOnlyHint = null)
+        string? readOnlyHint = null, bool pickOneForEstimate = false)
     {
+        if (pickOneForEstimate && (ownedNonce is null || routeCurrent is null))
+            throw new ArgumentException("Для выбора позиции нужен точный снимок владельца S-01.");
         if (ownedNonce is not null && liveCatalogCursor is null)
             throw new ArgumentNullException(nameof(liveCatalogCursor));
         _connectionString = connectionString;
@@ -506,6 +509,15 @@ public sealed class CatalogWindow : Window
         var footer = WorkspaceWindowUi.Buttons(
             WorkspaceWindowUi.Button("Обновить", async (_, _) => await ReloadAsync()),
             WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
+        if (pickOneForEstimate)
+        {
+            var quantity = new TextBox { Text = "1", MinWidth = 72, Margin = new Thickness(8,0,8,0),
+                VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Количество новой строки" };
+            System.Windows.Automation.AutomationProperties.SetName(quantity, "Количество");
+            var pick = WorkspaceWindowUi.Button("Выбрать одну позицию", (_, _) => SelectForEstimate(quantity.Text));
+            footer.Children.Insert(0,pick);
+            footer.Children.Insert(0,quantity);
+        }
         footer.Margin = LayoutSpacing.Get("LayoutCompactFooterGap");
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
 
@@ -581,6 +593,26 @@ public sealed class CatalogWindow : Window
 
     private SqlServerWorkspaceNavigation.CatalogEntry? Selected =>
         _items.SelectedItem as SqlServerWorkspaceNavigation.CatalogEntry;
+
+    private void SelectForEstimate(string input)
+    {
+        if (_closed || _catalogNonce is null || !_catalogRouteCurrent() || _delay.IsEnabled ||
+            Selected is not { } entry || _catalogCursor is not { IsPartial:false } shown ||
+            _catalogPage is not { } page || !page.Rows.Any(row => ReferenceEquals(row,entry)))
+            return;
+        try
+        {
+            if (!shown.IsCompletedContinuationOf(RequireCatalogReadFloor(shown)))
+                throw new SqlWriteDependencyException("Справочник изменился. Обновите список.");
+            if (GmcSmeta.Core.NumberText.Parse(input) is not decimal quantity || quantity <= 0m)
+                throw new ArgumentException("Укажите количество больше нуля.");
+            if (!_catalogRouteCurrent() || !ReferenceEquals(entry,Selected) || !ReferenceEquals(page,_catalogPage))
+                return;
+            EstimatePick=(entry,shown,quantity);
+            DialogResult=true;
+        }
+        catch (Exception ex) { if (!_closed && _catalogRouteCurrent()) WorkspaceWindowUi.Error(this,ex,Title); }
+    }
 
     private SqlWriteFeedCursor RequireCatalogReadFloor(SqlWriteFeedCursor? retained)
     {

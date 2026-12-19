@@ -26,9 +26,9 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     }
 
     private SqlRootPositionInsertCommand(string nonce,Original original,Guid operation,Guid session,Reverse? reverse=null,
-        long? afterId=null,long? parentPositionId=null)
+        long? afterId=null,long? parentPositionId=null,SqlCatalogRootInsert? catalog=null)
     {
-        FixtureNonce=nonce; this.original=original; this.reverse=reverse;
+        FixtureNonce=nonce; this.original=original; this.reverse=reverse; this.catalog=catalog;
         this.afterId=afterId; this.parentPositionId=parentPositionId;
         var members=Members(original);
         SqlSectionOrderOriginal.RequireTree(members,SqlPositionOrderOriginal.MaxPositions,minEntries:0);
@@ -68,7 +68,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.System,original.SystemId,"name"),SqlWriteValue.From(original.Name)),
                 new(new(SqlWriteEntity.System,original.SystemId,"root_creation_after"),SqlWriteValue.From(afterId)),
                 new(new(SqlWriteEntity.System,original.SystemId,"root_creation_parent"),SqlWriteValue.From(parentPositionId))
-            ]).Concat(reverseEvidence).Concat(protectedEvidence).Concat(members.SelectMany(e=>new SqlWriteExpectation[] {
+            ]).Concat(reverseEvidence).Concat(protectedEvidence).Concat(CatalogDependencies()).Concat(members.SelectMany(e=>new SqlWriteExpectation[] {
                 new(new(SqlWriteEntity.Position,e.Id,"system_id"),SqlWriteValue.From(original.SystemId)),
                 new(new(SqlWriteEntity.Position,e.Id,"parent_id"),SqlWriteValue.From(e.ParentId)),
                 new(new(SqlWriteEntity.Position,e.Id,"stage_src"),SqlWriteValue.From(e.StageSource)),
@@ -78,7 +78,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         scope=new(original.Identity.IdentityScopes().Concat([
             new(new(SqlWriteEntity.Contract,original.Identity.ContractId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
-            new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)]));
+            new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)]).Concat(CatalogScopes()));
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contract,long system,
@@ -179,13 +179,16 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
+        if(catalog is not null && !record)
+            throw new InvalidOperationException("Catalog insertion requires its protected journal receipt.");
         if(reverse is { Delete:true } removal) return RemoveExactOwnRoot(conn,tx,intent,removal,record);
         if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false),original))
             throw new SqlWriteDependencyException("The displayed section membership or native order changed.");
         if(reverse is { } redo && ReadRemovedId(conn,tx,redo.ConfirmedOperation)!=redo.PositionId)
             throw new SqlWriteDependencyException("The own removal witness changed.");
+        RequireCurrentCatalogPick(conn,tx,exclude:null);
         var item=SqlServerDatabase.ApplyAddPosition(conn,tx,original.Identity.ContractId,
-            original.SystemId,afterId,parentPositionId,false,intent.OperationId);
+            original.SystemId,afterId,parentPositionId,false,intent.OperationId,catalog);
         if(item.Error is not null) throw new SqlWriteDependencyException(item.Error);
         if(item.SystemId!=original.SystemId || item.Order!=insertionOrder || item.PositionId is <=0 or >int.MaxValue)
             throw new InvalidDataException("Inserted root did not match its own native receipt.");
@@ -197,6 +200,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         if(ReadCreatedId(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(intent),requireProtected:record && original.RequiresProtectedIdentity,
             emitted:record?receipt.GeneratedIdentity:null)!=item.PositionId)
             throw new InvalidDataException("Inserted root did not match its own native receipt.");
+        RequireCurrentCatalogPick(conn,tx,exclude:item.PositionId);
         return receipt;
     }
 
@@ -241,7 +245,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             JOIN dbo.positions p {(lockForRemoval ? "WITH (UPDLOCK,HOLDLOCK)" : "")}
               ON p.id=l.entity_id AND p.system_id=@system
             WHERE
-            """ + " " + BlankPositionMatchesSql + "\n" + """
+            """ + " " + (catalog is null ? BlankPositionMatchesSql : CatalogPositionMatchesSql) + "\n" + """
               AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer
                     WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>l.id);
             """ + (readProtected?"\n"+SqlWriteGeneratedIds.ReadPayloadSql:""),conn,tx);
@@ -251,6 +255,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@parent",SqlDbType.BigInt).Value=(object?)parentPositionId??DBNull.Value;
         cmd.Parameters.Add("@order",SqlDbType.Int).Value=insertionOrder;
         cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(source.OperationId);
+        if(catalog is not null) BindCatalogInsert(cmd,catalog);
         if(readProtected) SqlWriteGeneratedIds.BindPayloadRead(cmd,source,SqlWriteGeneratedIds.PayloadBytes(1));
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         long id;
@@ -289,7 +294,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         // separate payload; native recovery and the locked inverse recheck it.
         if(receipt.GeneratedIdentity is { } payload)
             VerifyProtectedCreatedId(identity,payload,null,createdId);
-        return new(FixtureNonce,original,operation,owner,new(identity,createdId,Delete:true),afterId,parentPositionId);
+        return new(FixtureNonce,original,operation,owner,new(identity,createdId,Delete:true),afterId,parentPositionId,catalog);
     }
 
     internal SqlRootPositionInsertCommand CreateRedo(Guid owner,SqlWriteExecutionResult result,Guid operation)
@@ -298,7 +303,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             operation==removal.ConfirmedOperation)
             throw new ArgumentException("Expected a confirmed own root removal and a fresh operation.");
         _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        return new(FixtureNonce,original,operation,owner,new(new SqlWriteGeneratedIds.RequestIdentity(Intent),removal.PositionId,Delete:false),afterId,parentPositionId);
+        return new(FixtureNonce,original,operation,owner,new(new SqlWriteGeneratedIds.RequestIdentity(Intent),removal.PositionId,Delete:false),afterId,parentPositionId,catalog);
     }
 
     private SqlWriteReceipt RemoveExactOwnRoot(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,Reverse removal,bool record)

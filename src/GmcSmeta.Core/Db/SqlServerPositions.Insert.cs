@@ -11,8 +11,10 @@ public static partial class SqlServerDatabase
     // The returned native IDs and order identify the inserted row; not a durable receipt.
     internal static (long PositionId, long SystemId, int Order, string? Error) ApplyAddPosition(
         SqlConnection conn, SqlTransaction tx, long contractId, long systemId, long? afterId,
-        long? parentId, bool createFirstSection, Guid? operation = null)
+        long? parentId, bool createFirstSection, Guid? operation = null, SqlCatalogRootInsert? catalog = null)
     {
+        if (catalog is not null && (operation is null || createFirstSection || parentId is not null))
+            return (0, 0, 0, "Добавление из справочника требует существующий раздел и защищённую операцию.");
         if (operation is not null && createFirstSection)
             return (0, 0, 0, "Scoped-вставка требует существующий раздел.");
         if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
@@ -118,7 +120,9 @@ public static partial class SqlServerDatabase
             "purchase_price,note,extra_json,source_row,[order],out_of_kp,formulas,stage_src,area_manual," +
             "work_price,cost_note,cost_color,work_sell,work_cost) " +
             (exactId ? "OUTPUT INSERTED.id INTO @created " : "OUTPUT INSERTED.id ") +
-            "VALUES (@system,@parent,NULL,N'',N'',N'',N'шт',1,0,NULL,N'',N'',NULL,@at,0,N''," +
+            (catalog is null
+                ? "VALUES (@system,@parent,NULL,N'',N'',N'',N'шт',1,0,NULL,N'',N'',NULL,@at,0,N'',"
+                : "VALUES (@system,@parent,@catalog,N'',N'',@name,@unit,@qty,@price,@purchase,N'',N'',NULL,@at,0,N'',") +
             "NULL,NULL,NULL,N'',N'',NULL,NULL)" +
             (exactId ? "; SELECT id FROM @created;" : ""), conn, tx))
         {
@@ -126,6 +130,7 @@ public static partial class SqlServerDatabase
             insert.Parameters.Add("@parent", SqlDbType.BigInt).Value =
                 parentId is null ? DBNull.Value : (object)parentId.Value;
             insert.Parameters.Add("@at", SqlDbType.Int).Value = nextOrder;
+            if (catalog is not null) SqlRootPositionInsertCommand.BindCatalogInsert(insert,catalog);
             if (!exactId) id = SqlInteger.RequireInt64(insert.ExecuteScalar());
             else
             {

@@ -845,7 +845,8 @@ public partial class EstimateView : UserControl
         Add("Копию системы («П2 как П1»)…", CopySection_Click,
             CopySourceSystem(row) is not null, glyph: "Copy");
         Group("Готовые позиции");
-        Add(_scopedReadNonce is null ? "Из справочника…" : "Справочник (просмотр)…", AddFromCatalog_Click,
+        Add(_scopedReadNonce is null || HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
+            AddFromCatalog_Click,
             shortcut: "Ctrl+K", glyph: "Book", scopedGuard: CanOpenScopedCatalogFromEstimate);
         Add("Строки из Excel (скопированные)", PasteRows_Click, shortcut: "Ctrl+V", glyph: "Download");
         Add("Загрузить строки из файла Excel…", ImportFile_Click, glyph: "Upload");
@@ -1657,8 +1658,10 @@ public partial class EstimateView : UserControl
         AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem;
         var scopedCatalog = _scopedReadNonce is not null;
         CatalogAddButton.IsEnabled = enabled || visible && scopedCatalog && ScopedCatalogBrowseOwnerReady();
-        CatalogAddButton.Content = scopedCatalog ? "Справочник (просмотр)" : "Из справочника";
-        CatalogAddButton.ToolTip = scopedCatalog ? ScopedCatalogInsertUnavailable : "Добавить позиции из справочника (Ctrl+K)";
+        CatalogAddButton.Content = scopedCatalog && !HasScopedCatalogInsertCapability ? "Справочник (просмотр)" : "Из справочника";
+        CatalogAddButton.ToolTip = scopedCatalog
+            ? HasScopedCatalogInsertCapability ? "Выбрать одну позицию для текущего раздела (Ctrl+K)" : ScopedCatalogInsertUnavailable
+            : "Добавить позиции из справочника (Ctrl+K)";
         ToolTipService.SetShowOnDisabled(CatalogAddButton, scopedCatalog);
     }
 
