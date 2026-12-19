@@ -25,3 +25,6 @@ TestResults/
 _shots/
 /_screen_now.png
 /outputs/
+
+# UI poke campaign reports (tools/local-qa/Invoke-UiPoke.ps1)
+/ui-poke-*/
