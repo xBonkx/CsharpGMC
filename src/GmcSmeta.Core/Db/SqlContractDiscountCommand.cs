@@ -15,6 +15,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     public string Kind=>FixtureKind;
+    internal bool IsStandaloneKp => original.Standalone is not null;
 
     internal sealed record ActRate(long Id,bool Signed,bool Override,long ManualCents,double Rate)
     {
@@ -28,7 +29,12 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         string AgreementVersion,long? BaseId,double Rate,ActRate[] Acts,string FinancialDigest)
     {
         public DependentMoney Money { get; init; }
+        // Internal evidence is represented by FinancialDigest on the wire;
+        // the existing legal command's intent encoding must not change.
+        internal StandaloneBasis? Standalone { get; init; }
     }
+    internal sealed record StandaloneOwner(long? CompanyId,string? Number,string? AnnexNumber,string Form);
+    internal sealed record StandaloneBasis(StandaloneOwner Owner,ContractTotals Totals);
     private readonly Original original;
     private readonly decimal percent;
     private readonly SqlWriteScopePlan scope;
@@ -41,6 +47,9 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         // Freeze the exact membership at submission. A later UI refresh
         // cannot replace the original array behind an already prepared command.
         original=original with { Acts=original.Acts.ToArray() };
+        if (original.Standalone is { } standalone && (original.AgreementId != 0 || original.BaseId is not null ||
+            original.Acts.Length != 0 || standalone.Totals.Id != original.ContractId || standalone.Totals.Kind != "kp"))
+            throw new SqlWriteDependencyException("Нет самостоятельного исходного КП для итоговой скидки.");
         FixtureNonce=nonce; this.original=original; this.percent=percent;
         var desired=(double)percent;
         var changes=new List<SqlWriteChange>
@@ -59,15 +68,17 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         {
             new(new(SqlWriteEntity.Object,original.ObjectId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Object,original.ObjectId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
-            new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.Contract,original.ContractId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
         };
+        if (original.Standalone is null)
+            requests.AddRange([
+                new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
+                new(new(SqlWriteEntity.Agreement,original.AgreementId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Shared)]);
         if(original.BaseId is long baseId)
             requests.AddRange([
                 new(new(SqlWriteEntity.Contract,baseId,SqlWriteScopeRole.State),SqlWriteLockMode.Shared),
@@ -190,6 +201,71 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             SqlActSignatureCommand.Digest(new { totals,rulesSnapshot,Acts=acts })) { Money=native.Money };
     }
 
+    // Existing document scope fences conversion, stage/act creation, and
+    // other writers. Lock the exact row on the write path, not unindexed ranges.
+    internal static string StandaloneKpSql(bool write) => """
+        SELECT pm.epoch,c.object_id,c.company_id,c.number,c.annex_number,c.form,
+               c.discount_percent,c.smr_amount,c.transport_amount,c.pnr_amount,o.name,t.rules
+        FROM dbo.contracts c
+        """ + (write ? " WITH(UPDLOCK,HOLDLOCK) " : " ") + """
+        JOIN dbo.objects o ON o.id=c.object_id
+        CROSS JOIN dbo.gmc_write_protocol pm
+        LEFT JOIN dbo.tags t ON t.[key]=c.form
+        WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
+          AND c.kind=N'kp' AND c.locked=0 AND o.archived=0 AND c.stage_rest=0
+          AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_sum IS NULL
+          AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
+          AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
+          AND (DATALENGTH(c.form)=0 OR (c.form COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.form)=4))
+          AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=@archive AND m.[value] IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links m WHERE m.document_id=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.stage_of=c.id)
+          AND NOT EXISTS(SELECT 1 FROM dbo.acts a WHERE a.contract_id=c.id)
+          AND (
+        """ + SqlWriteProtocolAdmission.Fixture32SchemaPredicate + ");";
+
+    private static Original ReadStandaloneKp(SqlConnection conn,SqlTransaction tx,long contract,
+        bool write,CancellationToken token=default,ContractTotals? displayedTotals=null)
+    {
+        SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contract,token);
+        using var cmd=new SqlCommand(StandaloneKpSql(write),conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contract;
+        cmd.Parameters.Add("@archive",SqlDbType.NVarChar,512).Value="gmc_kp_archived:"+contract.ToString(CultureInfo.InvariantCulture);
+        Guid epoch;
+        long objectId;
+        double rate;
+        DependentMoney money;
+        StandaloneOwner owner;
+        using (var cancellation=SqlReadCancellation.Register(cmd,token))
+        using (var reader=SqlReadCancellation.ExecuteReader(cmd,token))
+        {
+            if (!reader.Read() || reader.IsDBNull(6))
+                throw new SqlWriteDependencyException("Не подтверждены самостоятельное КП или исходная ставка.");
+            string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+            epoch=reader.GetGuid(0);
+            objectId=SqlInteger.ReadInt64(reader,1);
+            owner=new(reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader,2),Text(3),Text(4),reader.GetString(5));
+            rate=reader.GetDouble(6);
+            money=ReadMoney(reader,7);
+            var rules=Text(11);
+            if (!double.IsFinite(rate) || rate is <0 or >100 ||
+                !DiscountPolicy.SupportsDiscount(KsFinancialPolicy.HasRule(rules,"vat_top"),
+                    KsFinancialPolicy.HasRule(rules,"ks_dns"),owner.Form,Text(10)) ||
+                reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Итоговая скидка недоступна для этой формы КП.");
+        }
+        // The editor already calculated these totals in this same Snapshot.
+        // On the write path prove them independently with the shared totals reader.
+        var totals=displayedTotals ?? Totals.ReadOneWithRules(conn,checked((int)contract),token,tx,32).Totals;
+        if (totals is null || totals.Id!=contract || totals.Kind!="kp" ||
+            totals.Form!=owner.Form || totals.DiscountPercent!=AsDecimal(rate))
+            throw new SqlWriteDependencyException("Нет точного финансового снимка КП.");
+        var standalone=new StandaloneBasis(owner,totals);
+        return new(epoch,contract,objectId,0,"",null,rate,[],SqlActSignatureCommand.Digest(standalone))
+            { Money=money, Standalone=standalone };
+    }
+
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contract,
         CancellationToken token=default)=>SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -201,14 +277,31 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     // display and this original share one transaction/cursor, so a later write
     // can be rejected if the document changed while the dialog was open.
     internal static Original CaptureInSnapshot(SqlConnection conn,SqlTransaction tx,long contract,
-        CancellationToken token=default)=>Read(conn,tx,contract,token);
+        CancellationToken token=default,ContractTotals? displayedStandaloneTotals=null)=>
+        displayedStandaloneTotals is null ? Read(conn,tx,contract,token)
+            : ReadStandaloneKp(conn,tx,contract,write:false,token,displayedStandaloneTotals);
 
     internal static SqlContractDiscountCommand CreateOwnedSchema32(string nonce,Original original,decimal percent,
         Guid operation,Guid session)=>new(nonce,original,percent,operation,session);
 
-    // A contract-rate change is a structural financial confirmation, not
-    // a cell inverse: reopening or creating acts can change its affected set.
-    // Reversal requires a fresh reviewed confirmation of that set.
+    // Legal rates can propagate into a different act set later; that route
+    // remains a structural confirmation without a local inverse. A verified
+    // standalone КП has no acts and can reverse exactly its own single rate.
+    internal bool CanReverseStandalone(Guid session,SqlWriteExecutionResult result,Original displayed) =>
+        original.Standalone is not null && displayed.Standalone is not null &&
+        SqlWriteReceipt.IsConfirmed(session,Intent,result) && MatchesReadback(displayed,result.Receipt!) &&
+        result.Receipt!.Changes.Single() is { Before.Value: double } change && !change.Before.Equals(change.After);
+
+    internal SqlContractDiscountCommand CreateStandaloneInverse(Guid session,SqlWriteExecutionResult result,
+        Original displayed,Guid operation)
+    {
+        if (operation==Intent.OperationId || !CanReverseStandalone(session,result,displayed))
+            throw new SqlWriteDependencyException("Изменились скидка или владелец КП. Отмена недоступна.");
+        // Preserve the currently displayed peer prices and amounts. Only the
+        // old rate comes from the own receipt; all other proof is current.
+        return new(FixtureNonce,displayed,AsDecimal((double)result.Receipt!.Changes[0].Before.Value!),operation,session);
+    }
+
     private void RequireIntent(SqlWriteIntent intent)
     {
         if(intent.RequestFingerprint!=Intent.RequestFingerprint) throw new ArgumentException("Exact contract discount intent required.");
@@ -225,8 +318,11 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool recordBeforeNativeProof)
     {
         RequireIntent(intent);
-        var current=Read(conn,tx,original.ContractId);
-        if(current with { Acts=original.Acts }!=original || !current.Acts.SequenceEqual(original.Acts))
+        var current=original.Standalone is not null ? ReadStandaloneKp(conn,tx,original.ContractId,write:true)
+            : Read(conn,tx,original.ContractId);
+        if(current with { Acts=original.Acts }!=original || !current.Acts.SequenceEqual(original.Acts) ||
+            (original.Standalone is not null && (!SameNativeMoney(current.Money,original.Money) ||
+                !SqlWriteValue.From(current.Rate).Equals(SqlWriteValue.From(original.Rate)))))
             throw new SqlWriteDependencyException("Скидка, суммы или состав КС изменились после подтверждения.");
         if(SqlServerActs.ApplyContractDiscount(conn,tx,current.ContractId,AsDecimal(current.Rate),percent,
             current.Acts.Count(a=>a.Inherits)) is { } error)
@@ -236,12 +332,44 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         if(recordBeforeNativeProof)
             SqlWriteReceiptStore.Record(conn,tx,intent,new SqlWriteReceipt(intent,intent.Changes.Select(change=>
                 new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired))));
+        if (current.Standalone is not null)
+        {
+            var persisted=ReadStandaloneKp(conn,tx,current.ContractId,write:true);
+            RequireStandalonePersisted(current,percent,persisted);
+            var change=intent.Changes.Single();
+            return new(intent,[new(change.Target,change.Expected,SqlWriteValue.From(persisted.Rate))]);
+        }
         var (rate,after,money)=ReadRates(conn,tx,current.ContractId,default);
         RequirePersistedRates(current,(double)percent,rate,after,money);
         var afterById=after.ToDictionary(a=>a.Id);
         return new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,
             SqlWriteValue.From(change.Target.Entity==SqlWriteEntity.Contract?rate:afterById[change.Target.Id].Rate))));
     }
+
+    internal static void RequireStandalonePersisted(Original current,decimal desired,Original persisted)
+    {
+        if (current.Standalone is not { } basis || persisted.Standalone is not { } after ||
+            current.ContractId!=persisted.ContractId || current.ObjectId!=persisted.ObjectId ||
+            current.Epoch!=persisted.Epoch || basis.Owner!=after.Owner ||
+            persisted.AgreementId!=0 || persisted.BaseId is not null ||
+            !SameNativeMoney(current.Money,persisted.Money) ||
+            !SqlWriteValue.From(persisted.Rate).Equals(SqlWriteValue.From((double)desired)))
+            throw new InvalidDataException("Ставка или владелец самостоятельного КП не подтверждены.");
+        RequirePersistedRates(current,(double)desired,persisted.Rate,persisted.Acts,persisted.Money);
+        // Supported standalone forms have VAT included, so net is the exact
+        // basis before discount. Compare all remaining totals unchanged.
+        var before=basis.Totals;
+        var payable=DiscountPolicy.Payable(before.Net,desired);
+        if (after.Totals!=(before with
+            { Total=payable,Vat=Money.VatIncluded(payable,before.VatRate),
+                DiscountAmount=DiscountPolicy.Amount(before.Net,desired),DiscountPercent=desired }))
+            throw new InvalidDataException("Итоги самостоятельного КП после скидки не подтверждены.");
+    }
+
+    private static bool SameNativeMoney(DependentMoney a,DependentMoney b) =>
+        SqlWriteValue.From(a.Smr).Equals(SqlWriteValue.From(b.Smr)) &&
+        SqlWriteValue.From(a.Transport).Equals(SqlWriteValue.From(b.Transport)) &&
+        SqlWriteValue.From(a.Pnr).Equals(SqlWriteValue.From(b.Pnr));
 
     // A later authoritative Snapshot is not the original COMMIT receipt.
     // Compare its owner and the exact submitted rate targets, not unrelated
@@ -250,7 +378,8 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     {
         if(observed.Epoch!=original.Epoch || observed.ContractId!=original.ContractId ||
             observed.ObjectId!=original.ObjectId || observed.AgreementId!=original.AgreementId ||
-            observed.BaseId!=original.BaseId ||
+            observed.BaseId!=original.BaseId || observed.Standalone?.Owner!=original.Standalone?.Owner ||
+            (original.Standalone is not null && observed.Acts.Length!=0) ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
             receipt.RequestFingerprint!=Intent.RequestFingerprint ||
             receipt.Changes.Count!=Intent.Changes.Count) return false;

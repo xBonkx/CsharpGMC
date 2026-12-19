@@ -1,0 +1,136 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class StandaloneKpDiscountTests
+{
+    private static SqlContractDiscountCommand.Original Basis()
+    {
+        var totals = new ContractTotals(7, "kp", "", 20m, 900m, 100m, 1000m, 1000m,
+            Money.VatIncluded(1000m, 20m), 3);
+        return new(Guid.NewGuid(), 7, 13, 0, "", null, 0d, [], "original finance")
+        {
+            Money = new(100d, 0d, null),
+            Standalone = new(new(null, "КП-1", null, ""), totals)
+        };
+    }
+
+    private static SqlContractDiscountCommand.Original After(SqlContractDiscountCommand.Original basis) =>
+        basis with { Rate = 12.5d, Standalone = basis.Standalone! with
+        { Totals = basis.Standalone.Totals with { Total = 875m, Vat = Money.VatIncluded(875m, 20m),
+            DiscountAmount = 125m, DiscountPercent = 12.5m } } };
+
+    private static SqlContractDiscountCommand Create(SqlContractDiscountCommand.Original basis, decimal value) =>
+        SqlContractDiscountCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"), basis, value,
+            Guid.NewGuid(), Guid.NewGuid());
+
+    [Fact]
+    public void StandaloneUsesTheSameWriterWithOneExactTargetWithoutDummyAgreement()
+    {
+        var basis = Basis();
+        var command = Create(basis, 12.5m);
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Contract, 7, "discount_percent"), change.Target);
+        Assert.Equal(SqlWriteValue.From(0d), change.Expected);
+        Assert.Equal(SqlWriteValue.From(12.5d), change.Desired);
+        var scope = command.PrepareScope(command.Intent).Requests;
+        Assert.DoesNotContain(scope, request => request.Key.Resource.Contains("/Agreement/"));
+        Assert.Contains(scope, request => request.Key == new SqlWriteScopeKey(SqlWriteEntity.Contract, 7,
+            SqlWriteScopeRole.Membership));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { AgreementId = 111 }, 12.5m));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { BaseId = 11 }, 12.5m));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { Acts = [new(10, true, false, -1, 0d)] }, 12.5m));
+    }
+
+    [Fact]
+    public void LastReadProvesZeroAndDiscountedTotalWithoutChangingNativeMoneyOrOwner()
+    {
+        var basis = Basis();
+        var after = After(basis);
+        SqlContractDiscountCommand.RequireStandalonePersisted(basis, 12.5m, after);
+        SqlContractDiscountCommand.RequireStandalonePersisted(after, 0m, basis);
+        SqlContractDiscountCommand.RequireStandalonePersisted(basis, 0m, basis); // no-op proof
+        Assert.Throws<InvalidDataException>(() => SqlContractDiscountCommand.RequireStandalonePersisted(
+            basis, 12.5m, after with { Money = after.Money with { Pnr = 0d } }));
+        Assert.Throws<InvalidDataException>(() => SqlContractDiscountCommand.RequireStandalonePersisted(
+            basis, 12.5m, after with { ObjectId = 17 }));
+        Assert.Throws<InvalidDataException>(() => SqlContractDiscountCommand.RequireStandalonePersisted(
+            basis, 12.5m, after with { Acts = [new(10, true, false, -1, 0d)] }));
+        Assert.Throws<InvalidDataException>(() => SqlContractDiscountCommand.RequireStandalonePersisted(
+            basis, 12.5m, after with { Standalone = after.Standalone! with
+            { Totals = after.Standalone.Totals with { Total = 875.01m } } }));
+    }
+
+    [Fact]
+    public void OwnReceiptAcceptsALaterPriceEditButNotAChangedOwnerOrRate()
+    {
+        var basis = Basis();
+        var command = Create(basis, 12.5m);
+        var after = After(basis);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(change =>
+            new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired)));
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.True(command.MatchesReadback(after with { Standalone = after.Standalone! with
+            { Totals = after.Standalone.Totals with { Materials = 910m } } }, receipt));
+        Assert.False(command.MatchesReadback(after with { Rate = 12.4d }, receipt));
+        Assert.False(command.MatchesReadback(after with { Standalone = after.Standalone! with
+            { Owner = after.Standalone.Owner with { AnnexNumber = "" } } }, receipt));
+    }
+
+    [Fact]
+    public void UndoAndRedoUseOnlyTheOwnRateAndPreservePeerAmounts()
+    {
+        var before = Basis();
+        var forward = Create(before, 12.5m);
+        var receipt = Confirmed(forward);
+        var after = After(before);
+        var peerTotals = after.Standalone!.Totals with
+        { Materials = 1100m, Net = 1200m, Total = 1050m, DiscountAmount = 150m };
+        after = after with { Standalone = after.Standalone with { Totals = peerTotals } };
+        var session = forward.Intent.ClientSessionId;
+        var undo = forward.CreateStandaloneInverse(session, receipt, after, Guid.NewGuid());
+        var reverse = Assert.Single(undo.Intent.Changes);
+        Assert.Equal(SqlWriteValue.From(12.5d), reverse.Expected);
+        Assert.Equal(SqlWriteValue.From(0d), reverse.Desired);
+        var undone = after with { Rate = 0d, Standalone = after.Standalone! with
+        { Totals = peerTotals with { Total = 1200m, DiscountPercent = 0m, DiscountAmount = 0m } } };
+        var redo = undo.CreateStandaloneInverse(session, Confirmed(undo), undone, Guid.NewGuid());
+        Assert.Equal(SqlWriteValue.From(12.5d), Assert.Single(redo.Intent.Changes).Desired);
+        Assert.Throws<SqlWriteDependencyException>(() => forward.CreateStandaloneInverse(Guid.NewGuid(), receipt, after, Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(() => forward.CreateStandaloneInverse(session, receipt,
+            after with { Rate = 10d }, Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(() => forward.CreateStandaloneInverse(session, receipt,
+            after with { Standalone = null, AgreementId = 7 }, Guid.NewGuid()));
+        var noOp = Create(before, 0m);
+        Assert.False(noOp.CanReverseStandalone(noOp.Intent.ClientSessionId, Confirmed(noOp), before));
+
+        static SqlWriteExecutionResult Confirmed(SqlContractDiscountCommand command) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new(command.Intent,
+                command.Intent.Changes.Select(change => new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
+    }
+
+    [Fact]
+    public void OrdinaryKpJoinsTheMenuSnapshotPathButDoesNotAdmitPartialOwners()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        string App(string file) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+
+        Assert.Contains("Discount_Click(DiscountOwnerCurrent)", App("EstimateView.DocumentActions.cs"));
+        Assert.Contains("totalOnly:scoped", App("EstimateView.Cells.cs"));
+        var scoped = App("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("metadata.Kind == \"kp\" ? document.Totals : null", scoped);
+        Assert.Contains("(original.Standalone is not null) == _isKp", scoped);
+        Assert.Contains("standalone.Totals == estimate.Totals", scoped);
+        Assert.Contains("discount.CreateStandaloneInverse(_scopedSession, previous.Result, basis", scoped);
+        Assert.Contains("prepared.Adapter is SqlContractDiscountCommand { IsStandaloneKp: true }", scoped);
+        var sql = SqlContractDiscountCommand.StandaloneKpSql(write: true);
+        foreach (var gate in new[] { "c.locked=0", "o.archived=0", "c.stage_rest=0", "c.stage_of IS NULL",
+            "c.agreement_id IS NULL", "c.base_contract_id IS NULL", "d.base_contract_id=c.id", "d.stage_of=c.id",
+            "a.contract_id=c.id", "agreement_migration_links", "WITH(UPDLOCK,HOLDLOCK)" })
+            Assert.Contains(gate, sql);
+        Assert.DoesNotContain("meta.rev", sql);
+    }
+}

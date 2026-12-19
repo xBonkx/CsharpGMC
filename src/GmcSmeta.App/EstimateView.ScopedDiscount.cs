@@ -138,8 +138,14 @@ public partial class EstimateView
             var metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)
                 ?? throw new InvalidOperationException("Документ удалён или недоступен.");
             SqlContractDiscountCommand.Original? discount = null;
-            try { discount = SqlContractDiscountCommand.CaptureInSnapshot(conn, tx, _contractId, ct); }
-            catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
+            if (metadata.Kind != "kp" || !document.MoneyFromStages && document.SupportsFinalDiscount &&
+                enabled.Contains(SqlContractDiscountCommand.FixtureKind))
+                try
+                {
+                    discount = SqlContractDiscountCommand.CaptureInSnapshot(conn, tx, _contractId, ct,
+                        metadata.Kind == "kp" ? document.Totals : null);
+                }
+                catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
             SqlTotalsArticleOriginal? articles = null;
             SqlSmrModeOriginal? mode = null;
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
@@ -324,7 +330,9 @@ public partial class EstimateView
         ScopedEstimateReady(estimate) && CanTransferDocument && !estimate.Locked && estimate.SupportsFinalDiscount &&
         _scopedFeedKinds?.Contains(SqlContractDiscountCommand.FixtureKind) == true &&
         _scopedDiscountOriginal is { } original && original.ContractId == _contractId && original.ObjectId == _objectId &&
-        original.Epoch == _scopedCursor?.ProtocolEpoch && original.Rate == (double)estimate.Totals.DiscountPercent;
+        original.Epoch == _scopedCursor?.ProtocolEpoch && original.Rate == (double)estimate.Totals.DiscountPercent &&
+        (original.Standalone is not null) == _isKp && (original.Standalone is not { } standalone ||
+            !estimate.MoneyFromStages && standalone.Totals == estimate.Totals);
 
     private bool ScopedArticleAvailable(SqlTotalsArticleOriginal? original, SqlTotalsArticle article)
     {
@@ -445,6 +453,9 @@ public partial class EstimateView
         if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
         if (IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
+        if (adapter is SqlContractDiscountCommand discount &&
+            (!ScopedDiscountReady(estimate) || _scopedDiscountOriginal is not { } basis ||
+                !discount.CanReverseStandalone(_scopedSession, steps[^1].Result, basis))) return false;
         if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true } &&
             !ClipboardPriceHistoryPublished(steps[^1])) return false;
         if (_materialsSupplierPublication is not null &&
@@ -493,6 +504,29 @@ public partial class EstimateView
         var previous = (undo ? _scopedUndo : _scopedRedo)[^1];
         try
         {
+            if (previous.Command.Adapter is SqlContractDiscountCommand discount)
+            {
+                if (_scopedDiscountOriginal is not { } basis ||
+                    Window.GetWindow(this) is not MainWindow main || !main.IsCurrentEstimatePage(_contractId, _objectId, this))
+                    return;
+                var steps = undo ? _scopedUndo : _scopedRedo;
+                var snapshot = _estimate;
+                var document = _doc;
+                var visit = _scopedEstimateVisit;
+                var cursor = _scopedCursor;
+                bool Current() => !_detached && IsLoaded && IsVisible && IsEnabled && DocumentHeaderLayout.IsVisible &&
+                    visit == _scopedEstimateVisit && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc) &&
+                    ReferenceEquals(basis, _scopedDiscountOriginal) && ReferenceEquals(cursor, _scopedCursor) &&
+                    _scopedFeedKinds?.Contains(discount.Kind) == true &&
+                    ReferenceEquals(main, Window.GetWindow(this)) && main.IsCurrentEstimatePage(_contractId, _objectId, this) &&
+                    steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
+                    ReferenceEquals(steps[^1].Result, previous.Result);
+                var inverse = discount.CreateStandaloneInverse(_scopedSession, previous.Result, basis, Guid.NewGuid());
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent, inverse), undo ? "Отмена скидки" : "Повтор скидки",
+                    "discount_percent", inverse.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
+                    ownerBeforeAdmission: Current);
+                return;
+            }
             if (previous.Command.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } palette)
             {
                 var snapshot = _estimate;
@@ -689,6 +723,7 @@ public partial class EstimateView
         // moving a step to another stack; an acknowledged write is still saved.
         if (!(prepared.Adapter is SqlEstimateIdentityCommand or SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
                 ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
+                prepared.Adapter is SqlContractDiscountCommand { IsStandaloneKp: true } ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
             ClearScopedEstimateHistory();
