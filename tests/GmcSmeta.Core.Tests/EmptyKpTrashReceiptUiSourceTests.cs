@@ -27,6 +27,27 @@ public sealed class EmptyKpTrashReceiptUiSourceTests
         Assert.Contains("этот номер в столбце «№ записи»", move);
     }
 
+    [Fact]
+    public void RecoveryUsesOwnerStateCapturedBeforeTheUnknownWrite()
+    {
+        var move = Source("MainWindow.EmptyKpTrash.cs").ReplaceLineEndings("\n");
+        Assert.Contains("long Visit, long Generation, object? Page, NavigationMode Mode", move);
+        var submit = move.IndexOf("if (ticket.HasQueueAdmission && _openDocumentId == doc.Id) ShowEmptyPage();", StringComparison.Ordinal);
+        var capture = move.IndexOf("if (ticket.HasQueueAdmission)\n                    pending = _emptyKpTrashPending = pending with", submit, StringComparison.Ordinal);
+        var awaitCompletion = move.IndexOf("ack = await completion;", capture, StringComparison.Ordinal);
+        Assert.True(submit >= 0 && capture > submit && awaitCompletion > capture);
+        var finish = move[move.IndexOf("private async Task FinishEmptyKpTrashAsync", StringComparison.Ordinal)..];
+        var reconcile = finish.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)", StringComparison.Ordinal);
+        var owner = finish.IndexOf("var visit = pending.Visit;", StringComparison.Ordinal);
+        var compare = finish.IndexOf("visit != _estimateOpenGeneration || generation != _navigationDataGeneration", StringComparison.Ordinal);
+        Assert.True(reconcile >= 0 && compare > reconcile);
+        Assert.DoesNotContain("var visit = _estimateOpenGeneration;", finish);
+        Assert.DoesNotContain("var page = PageHost.Content;", finish);
+        Assert.True(owner >= 0);
+        Assert.Contains("var page = pending.Page;", finish);
+        Assert.Contains("var mode = pending.Mode;", finish);
+    }
+
     private static string Source(string name)
     {
         var path = Path.Combine("src", "GmcSmeta.App", name);

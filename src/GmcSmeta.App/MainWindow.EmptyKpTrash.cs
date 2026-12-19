@@ -15,6 +15,7 @@ public partial class MainWindow
     private PendingEmptyKpTrash? _emptyKpTrashPending;
 
     private sealed record PendingEmptyKpTrash(string Connection, string Nonce, TrashCommand Command,
+        long Visit, long Generation, object? Page, NavigationMode Mode,
         SqlWriteExecutionResult? Confirmed = null);
 
     internal static string EmptyKpTrashUnavailable => TrashCommand.NotRegistered;
@@ -94,7 +95,8 @@ public partial class MainWindow
 
             var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_emptyKpTrashSession,
                 basis.Cursor.ProtocolEpoch, input => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, input))));
-            var pending = new PendingEmptyKpTrash(connection, nonce, command);
+            var pending = new PendingEmptyKpTrash(connection, nonce, command,
+                _estimateOpenGeneration, _navigationDataGeneration, PageHost.Content, CurrentMode);
             OrderedWriteGate.Ticket? ticket = null;
             ContractCellSaveQueue.Receipt ack;
             try
@@ -104,6 +106,14 @@ public partial class MainWindow
                 ticket = _shellTrashOrder.Reserve();
                 var completion = queue.EnqueueScoped(prepared, ticket);
                 if (ticket.HasQueueAdmission && _openDocumentId == doc.Id) ShowEmptyPage();
+                if (ticket.HasQueueAdmission)
+                    pending = _emptyKpTrashPending = pending with
+                    {
+                        Visit = _estimateOpenGeneration,
+                        Generation = _navigationDataGeneration,
+                        Page = PageHost.Content,
+                        Mode = CurrentMode
+                    };
                 ack = await completion;
             }
             catch
@@ -176,10 +186,10 @@ public partial class MainWindow
         _ = SqlWriteReceipt.RequireConfirmed(_emptyKpTrashSession, command.Intent, result);
         _emptyKpTrashPending = pending with { Confirmed = result };
         if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось после подтверждения.");
-        var visit = _estimateOpenGeneration;
-        var generation = _navigationDataGeneration;
-        var page = PageHost.Content;
-        var mode = CurrentMode;
+        var visit = pending.Visit;
+        var generation = pending.Generation;
+        var page = pending.Page;
+        var mode = pending.Mode;
         var shown = RequireScopedShellCursor();
         var basis = command.Basis;
         (long Entry, Workspace.ScopedObjectNavigation Navigation) loaded;
