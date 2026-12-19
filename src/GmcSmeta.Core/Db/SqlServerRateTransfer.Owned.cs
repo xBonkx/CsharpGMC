@@ -68,6 +68,14 @@ public static partial class SqlServerRateTransfer
         };
     }
 
+    // The chooser and the authoritative pair use exactly the same document
+    // shape. A company on an ordinary KP is allowed; it is native evidence.
+    internal static string OwnedOrdinaryRateDocumentPredicate(bool hold) =>
+        "c.kind=N'kp' AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0" +
+        " AND c.agreement_id IS NULL AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0" +
+        " AND NOT " + (hold ? SqlServerWorkspace.KpArchiveExistsForContractSql :
+            SqlServerWorkspace.KpArchiveExistsInSnapshotSql);
+
     internal static Task<OwnedOriginal> CaptureOwnedAsync(string connectionString, string nonce,
         int sourceId, int targetId, bool includeMaterials, CancellationToken token = default,
         SqlWriteFeedCursor? displayed = null)
@@ -84,22 +92,32 @@ public static partial class SqlServerRateTransfer
         int sourceId, int targetId, bool materials, CancellationToken token)
     {
         var hold = tx.IsolationLevel != IsolationLevel.Snapshot;
-        const string guardSql = """
-            SELECT c.id,c.object_id FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
-            WHERE (c.id=@source OR (c.id=@target AND ISNULL(c.locked,0)=0
-                AND ISNULL(c.stage_rest,0)=0 AND ISNULL(o.archived,0)=0))
-                AND c.kind=N'kp' AND c.stage_of IS NULL ORDER BY c.id
+        const string pairSql = """
+            SELECT c.id,c.object_id,c.company_id FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
+            WHERE (c.id=@source OR (c.id=@target AND ISNULL(c.locked,0)=0))
             """;
+        var guardSql = (hold ? HoldRateTables(pairSql) : pairSql) +
+            " AND " + OwnedOrdinaryRateDocumentPredicate(hold) + " ORDER BY c.id;";
         long sourceObject = 0, targetObject = 0;
-        using (var guard = new SqlCommand(hold ? HoldRateTables(guardSql) : guardSql, conn, tx))
+        long? sourceCompany = null, targetCompany = null;
+        using (var guard = new SqlCommand(guardSql, conn, tx))
         {
             AddPair(guard, sourceId, targetId);
             using var cancel = SqlReadCancellation.Register(guard, token);
             using var reader = SqlReadCancellation.ExecuteReader(guard, token);
             while (reader.Read())
             {
-                if (SqlInteger.ReadInt32(reader, 0) == sourceId) sourceObject = SqlInteger.ReadInt64(reader, 1);
-                else targetObject = SqlInteger.ReadInt64(reader, 1);
+                var company = reader.IsDBNull(2) ? (long?)null : SqlInteger.ReadInt64(reader, 2);
+                if (SqlInteger.ReadInt32(reader, 0) == sourceId)
+                {
+                    sourceObject = SqlInteger.ReadInt64(reader, 1);
+                    sourceCompany = company;
+                }
+                else
+                {
+                    targetObject = SqlInteger.ReadInt64(reader, 1);
+                    targetCompany = company;
+                }
             }
         }
         if (sourceObject <= 0 || targetObject <= 0)
@@ -132,6 +150,6 @@ public static partial class SqlServerRateTransfer
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)
             throw new SqlWriteDependencyException("Перенос требует полный набор строк и однозначную запись поставщика для каждой строки.");
         var preview = ReadTransfer(conn, tx, sourceId, targetId, materials, 32, token, hold, skipTotals: true);
-        return new(nonce, epoch, preview, materials, rows, sourceObject, targetObject);
+        return new(nonce, epoch, preview, materials, rows, sourceObject, targetObject, sourceCompany, targetCompany);
     }
 }

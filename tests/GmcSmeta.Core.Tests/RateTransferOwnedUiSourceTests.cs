@@ -17,6 +17,31 @@ public sealed class RateTransferOwnedUiSourceTests
     }
 
     [Fact]
+    public void OwnedSourcePickerChecksTheSelectedObjectAndInvalidatesLatePreviews()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.ScopedRateTransfer.cs");
+        Assert.Contains("SqlServerRateTransfer.OwnedOrdinaryRateDocumentPredicate(hold: false)", route);
+        var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
+        Assert.Contains("++_previewGeneration", dialog);
+        var capture = dialog.IndexOf("await owned.Capture(sourceId, materials)", StringComparison.Ordinal);
+        var stale = dialog.IndexOf("generation != _previewGeneration", capture, StringComparison.Ordinal);
+        var source = dialog.IndexOf("original.SourceObject != source.ObjectId", capture, StringComparison.Ordinal);
+        var publish = dialog.IndexOf("_ownedOriginal = original", capture, StringComparison.Ordinal);
+        Assert.True(capture >= 0 && stale > capture && source > stale && publish > source);
+    }
+
+    [Fact]
+    public void PreparingAnOwnedTransferDoesNotBlockTheDispatcherOrSubmitAReplacedPreview()
+    {
+        var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
+        var route = dialog[dialog.IndexOf("private async Task SubmitOwnedAsync(", StringComparison.Ordinal)..];
+        var prepare = route.IndexOf("await Task.Run(prepare)", StringComparison.Ordinal);
+        var recheck = route.IndexOf("!ReferenceEquals(_ownedOriginal, reviewed)", StringComparison.Ordinal);
+        var submit = route.IndexOf("await owned.Submit(command)", StringComparison.Ordinal);
+        Assert.True(prepare >= 0 && recheck > prepare && submit > recheck);
+    }
+
+    [Fact]
     public void ReadbackAndInverseUseExistingScopedOwnerAndReceipt()
     {
         var host = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");

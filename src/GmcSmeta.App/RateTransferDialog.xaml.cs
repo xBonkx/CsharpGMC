@@ -46,6 +46,7 @@ public partial class RateTransferDialog : Window
         Func<SqlServerRateTransfer.OwnedCommand, Task> Submit);
     private readonly OwnedSession? _owned;
     private SqlServerRateTransfer.OwnedOriginal? _ownedOriginal;
+    private int _previewGeneration;
     private bool _applying;
     public bool WriteAttempted { get; private set; }
     private readonly List<(int Id, int ObjectId, string Title)> _docs = new();
@@ -151,6 +152,7 @@ public partial class RateTransferDialog : Window
 
     private void Invalidate()
     {
+        ++_previewGeneration;
         _data = null;
         _ownedOriginal = null;
         _revision = "";
@@ -235,13 +237,20 @@ public partial class RateTransferDialog : Window
         }
         var fields = _fields.ToArray();
         var materials = MaterialsCheck.IsChecked == true;
+        var generation = _previewGeneration;
+        var source = _docs.SingleOrDefault(doc => doc.Id == sourceId);
+        if (source.Id != sourceId || source.ObjectId <= 0)
+        {
+            InfoText.Text = "Источник отсутствует в списке. Обновите список КП.";
+            return;
+        }
         _applying = true;
         IsEnabled = false;
         try
         {
             var original = await owned.Capture(sourceId, materials);
-            if (!owned.Ready() || (SourceCombo.SelectedItem as ComboItem)?.Id != sourceId ||
-                !_fields.SequenceEqual(fields) || original.Data.Source.Id != sourceId ||
+            if (!owned.Ready() || generation != _previewGeneration || (SourceCombo.SelectedItem as ComboItem)?.Id != sourceId ||
+                !_fields.SequenceEqual(fields) || original.Data.Source.Id != sourceId || original.SourceObject != source.ObjectId ||
                 original.Data.Target.Id != _targetId || original.TargetObject != _targetObject)
                 throw new SqlWriteDependencyException("Изменился источник или получатель. Повторите предпросмотр.");
             _ownedOriginal = original;
@@ -290,7 +299,10 @@ public partial class RateTransferDialog : Window
         var count = _rows.Sum(r => r.Changes.Length);
         ApplyButton.IsEnabled = _rows.Any(r => r.HasChanges);
         if (_data is null)
-            InfoText.Text = "Выберите источник и проверьте совпадения.";
+            InfoText.Text = _owned is not null && SourceCombo.Items.Count == 1
+                ? _docs.Count == 0 ? "Других обычных КП для переноса не найдено."
+                    : "Нет подходящих КП в этом списке. Очистите поиск или включите «Все объекты»."
+                : "Выберите источник и проверьте совпадения.";
         else
         {
             var all = _rows;
@@ -432,17 +444,9 @@ public partial class RateTransferDialog : Window
         if (_owned is { } owned)
         {
             if (reviewed is null) return;
-            SqlServerRateTransfer.OwnedCommand command;
-            try
-            {
-                command = reviewed.Prepare(fields, overwrite, manual, excluded, allowZero, Guid.NewGuid(), owned.Session);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
-            {
-                InfoText.Text = ex.Message;
-                return;
-            }
-            await SubmitOwnedAsync(owned, command);
+            var generation = _previewGeneration;
+            await SubmitOwnedAsync(owned, reviewed, generation, () =>
+                reviewed.Prepare(fields, overwrite, manual, excluded, allowZero, Guid.NewGuid(), owned.Session));
             return;
         }
         _applying = true;
@@ -471,19 +475,32 @@ public partial class RateTransferDialog : Window
         DialogResult = true;
     }
 
-    private async Task SubmitOwnedAsync(OwnedSession owned, SqlServerRateTransfer.OwnedCommand command)
+    private async Task SubmitOwnedAsync(OwnedSession owned, SqlServerRateTransfer.OwnedOriginal reviewed,
+        int generation, Func<SqlServerRateTransfer.OwnedCommand> prepare)
     {
         _applying = true;
         IsEnabled = false;
         Exception? failure = null;
         try
         {
+            // Frozen inputs are used only on the worker. Before asking the
+            // common owner to reserve FIFO, confirm it is still this preview.
+            var command = await Task.Run(prepare);
+            if (!owned.Ready() || generation != _previewGeneration || !ReferenceEquals(_ownedOriginal, reviewed))
+            {
+                InfoText.Text = "Изменились КП или предпросмотр. Перенос не отправлен.";
+                return;
+            }
             WriteAttempted = true;
             await owned.Submit(command);
             // The queue owner, not this modal, displays saved/rejected/unknown
             // and controls the authoritative readback and history.
         }
-        catch (Exception ex) { failure = ex; }
+        catch (Exception ex)
+        {
+            if (!WriteAttempted) { InfoText.Text = ex.Message; return; }
+            failure = ex;
+        }
         finally { _applying = false; IsEnabled = true; }
         if (failure is not null)
         {

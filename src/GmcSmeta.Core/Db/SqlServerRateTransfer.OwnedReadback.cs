@@ -21,6 +21,7 @@ public static partial class SqlServerRateTransfer
             using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.TargetObject;
+            cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = (object?)original.TargetCompany ?? DBNull.Value;
             var names = ids.Select((id, i) =>
             {
                 var name = "@pos" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -32,9 +33,13 @@ public static partial class SqlServerRateTransfer
                     pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src
                 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 JOIN dbo.contracts c ON c.id=sy.contract_id AND c.object_id=@object
+                JOIN dbo.objects o ON o.id=c.object_id
                 LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
-                WHERE sy.contract_id=@contract AND p.id IN (
-                """ + string.Join(",", names) + ")";
+                WHERE sy.contract_id=@contract AND ISNULL(c.locked,0)=0
+                    AND (c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL))
+                    AND
+                """ + " " + OwnedOrdinaryRateDocumentPredicate(hold: false) + " AND p.id IN (" +
+                    string.Join(",", names) + ")";
             var rows = new Dictionary<long, NativeRateRow>();
             using var cancel = SqlReadCancellation.Register(cmd, token);
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);

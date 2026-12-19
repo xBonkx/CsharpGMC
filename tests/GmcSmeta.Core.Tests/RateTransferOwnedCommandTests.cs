@@ -75,6 +75,37 @@ public sealed class RateTransferOwnedCommandTests
     }
 
     [Fact]
+    public void CompanyBearingOrdinaryPairUsesExactNativeOwnersWithoutRequiringSameCompany()
+    {
+        var baseline = Example(122);
+        SqlServerRateTransfer.OwnedOriginal Pair(long? sourceCompany, long? targetCompany) =>
+            new(baseline.Nonce, baseline.Epoch, baseline.Data, baseline.Materials, baseline.Rows.Values,
+                baseline.SourceObject, baseline.TargetObject, sourceCompany, targetCompany);
+        var original = Pair(19, 23);
+        var command = Plan(original, Guid.NewGuid());
+        command.RequireCurrent(Pair(19, 23));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireCurrent(Pair(null, 23)));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireCurrent(Pair(19, 24)));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireResult(original, Pair(19, 24)));
+    }
+
+    [Fact]
+    public void OrdinaryPairExcludesRestAndArchiveButDoesNotRequireMissingCompany()
+    {
+        var snapshot = SqlServerRateTransfer.OwnedOrdinaryRateDocumentPredicate(hold: false);
+        var locked = SqlServerRateTransfer.OwnedOrdinaryRateDocumentPredicate(hold: true);
+        Assert.Contains("c.kind=N'kp'", snapshot);
+        Assert.Contains("c.stage_of IS NULL", snapshot);
+        Assert.Contains("ISNULL(c.stage_rest,0)=0", snapshot);
+        Assert.Contains("ISNULL(o.archived,0)=0", snapshot);
+        Assert.Contains("c.agreement_id IS NULL", snapshot);
+        Assert.Contains("gmc_kp_archived:", snapshot);
+        Assert.DoesNotContain("company_id", snapshot);
+        Assert.DoesNotContain("HOLDLOCK", snapshot);
+        Assert.Equal(snapshot.Replace("dbo.meta AS km", "dbo.meta AS km WITH (HOLDLOCK)"), locked);
+    }
+
+    [Fact]
     public void TerminalProofRejectsAnUnrelatedWriteOrTriggerChangingAnyTransferredValue()
     {
         var original = Example(122);

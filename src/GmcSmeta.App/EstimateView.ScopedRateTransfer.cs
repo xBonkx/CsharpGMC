@@ -65,8 +65,9 @@ public partial class EstimateView
             using var cmd = new SqlCommand("""
                 SELECT c.id,c.object_id,o.name,c.number,c.[date],c.name FROM dbo.contracts c
                 JOIN dbo.objects o ON o.id=c.object_id
-                WHERE c.kind=N'kp' AND c.stage_of IS NULL AND c.id<>@target ORDER BY o.name,c.[date] DESC,c.id DESC
-                """, conn, tx);
+                WHERE c.id<>@target AND
+                """ + " " + SqlServerRateTransfer.OwnedOrdinaryRateDocumentPredicate(hold: false) +
+                " ORDER BY o.name,c.[date] DESC,c.id DESC;", conn, tx);
             cmd.Parameters.Add("@target", SqlDbType.BigInt).Value = target;
             using var cancel = SqlReadCancellation.Register(cmd, ct);
             using var r = SqlReadCancellation.ExecuteReader(cmd, ct);

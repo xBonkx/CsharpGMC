@@ -15,10 +15,12 @@ public static partial class SqlServerRateTransfer
         internal TransferData Data { get; }
         internal readonly bool Materials;
         internal readonly long SourceObject, TargetObject;
+        internal readonly long? SourceCompany, TargetCompany;
         internal readonly IReadOnlyDictionary<long, NativeRateRow> Rows;
 
         internal OwnedOriginal(string nonce, Guid epoch, TransferData data, bool materials,
-            IEnumerable<NativeRateRow> native, long sourceObject, long targetObject)
+            IEnumerable<NativeRateRow> native, long sourceObject, long targetObject,
+            long? sourceCompany = null, long? targetCompany = null)
         {
             Nonce = nonce;
             Epoch = epoch;
@@ -26,6 +28,8 @@ public static partial class SqlServerRateTransfer
             Materials = materials;
             SourceObject = sourceObject;
             TargetObject = targetObject;
+            SourceCompany = sourceCompany;
+            TargetCompany = targetCompany;
             Rows = new System.Collections.ObjectModel.ReadOnlyDictionary<long, NativeRateRow>(native.ToDictionary(row => row.Id));
             static RateDocument Freeze(RateDocument doc) => doc with { Rows = Array.AsReadOnly(doc.Rows.ToArray()) };
         }
@@ -75,6 +79,7 @@ public static partial class SqlServerRateTransfer
             // Identity of the complete reviewed original, not only the values being replaced.
             var proof = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
                 new { Data.Source, Data.Target, Protection = Data.ProtectedPrices.Order(), SourceObject, TargetObject,
+                    SourceCompany, TargetCompany,
                     Native = Rows.Values.OrderBy(r => r.Id) }, new JsonSerializerOptions { IncludeFields = true })));
             var witness = new SqlWriteExpectation(new(SqlWriteEntity.Contract, Data.Target.Id, "rate_transfer_original"),
                 SqlWriteValue.From(proof));
@@ -139,6 +144,7 @@ public static partial class SqlServerRateTransfer
         internal void RequireCurrent(OwnedOriginal current)
         {
             if (current.SourceObject != original.SourceObject || current.TargetObject != original.TargetObject ||
+                current.SourceCompany != original.SourceCompany || current.TargetCompany != original.TargetCompany ||
                 !history && (!current.Data.Equals(original.Data) || !SameNative(original.Rows, current.Rows)))
                 throw new SqlWriteDependencyException("КП изменились после предпросмотра. Сначала сверьте перенос.");
             var membership = current.Data.Target.Rows.Select(r => (long)r.Id).ToHashSet();
@@ -198,6 +204,7 @@ public static partial class SqlServerRateTransfer
             var beforeShape = new TransferData(Shape(before.Data.Source), Shape(before.Data.Target), before.Data.ProtectedPrices);
             var afterShape = new TransferData(Shape(after.Data.Source), Shape(after.Data.Target), after.Data.ProtectedPrices);
             if (before.SourceObject != after.SourceObject || before.TargetObject != after.TargetObject ||
+                before.SourceCompany != after.SourceCompany || before.TargetCompany != after.TargetCompany ||
                 !beforeShape.Equals(afterShape) || before.Rows.Count != after.Rows.Count)
                 throw new SqlWriteDependencyException("Проверка результата переноса не пройдена: изменилась структура КП.");
             var mutations = Intent.Changes.ToDictionary(c => (writtenRows[c.Target], c.Target.Field), c => c.Desired);
