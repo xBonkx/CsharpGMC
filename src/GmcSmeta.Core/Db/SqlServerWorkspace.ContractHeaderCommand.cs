@@ -136,6 +136,29 @@ public static partial class SqlServerWorkspace
             return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes, selected);
         }
 
+        internal bool IsKpPhaseChange => Intent.Changes is [{ Target.Field: "kp_phase" }];
+
+        internal static SqlContractHeaderCommand? CreateKpPhase(string nonce, Basis basis, string phase,
+            Guid operation, Guid session)
+        {
+            if (phase is null || phase.Length != 0 && !KpWorkflowPhases.ContainsKey(phase))
+                throw new ArgumentException("Неизвестный этап подготовки КП.", nameof(phase));
+            if (basis.Identity.DocumentKind != "kp" || basis.Row.Display.Kind != "kp" ||
+                basis.Row.Display.Locked || basis.Row.Display.StageOf.HasValue ||
+                basis.Row.Display.BaseContractId.HasValue || basis.Controls is not { } controls)
+                throw new SqlWriteDependencyException("Изменить этап подготовки можно только у самостоятельного неподписанного КП.");
+            if ((controls.KpPhase ?? "") == phase) return null;
+            return new(nonce, basis, operation, session,
+                [new(Target(basis.Id, "kp_phase"), SqlWriteValue.From(controls.KpPhase), SqlWriteValue.From(phase))],
+                selected: null);
+        }
+
+        internal static bool MatchesNativeControls(NativeControls? before, NativeControls? after, SqlWriteIntent intent)
+        {
+            if (intent.Changes is not [{ Target.Field: "kp_phase" } phase]) return after == before;
+            return before is not null && after == (before with { KpPhase = (string?)phase.Desired.Value });
+        }
+
         internal SqlContractHeaderCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation) =>
             new(FixtureNonce, original, SqlWriteUndoStep.FromConfirmed(session, Intent, result)
                 .CreateInverse(operation, FixtureKind), selectedCompany);
@@ -285,6 +308,8 @@ public static partial class SqlServerWorkspace
             "note" => SqlWriteValue.From(basis.Row.Note),
             "company_id" => SqlWriteValue.From(basis.Identity.CompanyId),
             "vat_rate" => SqlWriteValue.From(basis.Identity.VatRate),
+            "kp_phase" => SqlWriteValue.From((basis.Controls ??
+                throw new SqlWriteDependencyException("Нет исходного этапа подготовки КП.")).KpPhase),
             _ => throw new ArgumentException("Unexpected contract header field.", nameof(field))
         };
 
@@ -384,8 +409,10 @@ public static partial class SqlServerWorkspace
             WriteContractHeaderFields(conn, tx, original.Id,
                 intent.Changes.ToDictionary(c => c.Target.Field, c => c.Desired.Value, StringComparer.Ordinal));
             Log(conn, tx, "contract", original.Id, "update",
-                string.Join("; ", intent.Changes.Select(c =>
-                    $"{c.Target.Field}: «{c.Expected.Value ?? ""}» → «{c.Desired.Value ?? ""}»")),
+                IsKpPhaseChange
+                    ? $"Подготовка КП: {PhaseTitle((string?)intent.Changes[0].Expected.Value)} → {PhaseTitle((string?)intent.Changes[0].Desired.Value)}"
+                    : string.Join("; ", intent.Changes.Select(c =>
+                        $"{c.Target.Field}: «{c.Expected.Value ?? ""}» → «{c.Desired.Value ?? ""}»")),
                 original.Id, original.Identity.ObjectId);
             // The journal payload is provisional until the exact native readback
             // also sees any effects of the journal's INSERT triggers.
@@ -395,7 +422,7 @@ public static partial class SqlServerWorkspace
                 SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default);
             RequireSelectedCompany(conn, tx, desired);
-            if (!after.Identity.SameNative(desired) || after.Controls != before.Controls ||
+            if (!after.Identity.SameNative(desired) || !MatchesNativeControls(before.Controls, after.Controls, intent) ||
                 (number && !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)) ||
                 !SameUnchangedDisplay(before.Row.Display with { Number = desired.Number, Date = desired.Date,
                     CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display) ||

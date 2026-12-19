@@ -527,7 +527,7 @@ public sealed class SqlContractHeaderCommandTests
         var publish = source.IndexOf("return receipt;", StringComparison.Ordinal);
         Assert.True(audit >= 0 && audit < journal && journal < proof && proof < publish);
         Assert.DoesNotContain("Read(conn, tx,", source[audit..journal]);
-        Assert.Contains("!after.Identity.SameNative(desired) || after.Controls != before.Controls", source[proof..publish]);
+        Assert.Contains("!after.Identity.SameNative(desired) || !MatchesNativeControls(before.Controls, after.Controls, intent)", source[proof..publish]);
         Assert.Contains("!SameUnchangedDisplay(before.Row.Display with { Number = desired.Number, Date = desired.Date,", source[proof..publish]);
         Assert.Contains("CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display)", source[proof..publish]);
         Assert.Contains("!NumberHasNoIncoming(conn, tx, original.Id, write: true, default)", source[proof..publish]);
@@ -619,6 +619,90 @@ public sealed class SqlContractHeaderCommandTests
         Assert.NotEqual(controls, controls with { KpPhase = "" });
         var zero = controls with { StageSum = SqlWriteValue.From(0d) };
         Assert.NotEqual(zero, zero with { StageSum = SqlWriteValue.From(BitConverter.Int64BitsToDouble(long.MinValue)) });
+    }
+
+    private static Command.Basis PhaseBasis(string? phase)
+    {
+        var n = SqlWriteValue.From(null);
+        return Original() with
+        {
+            Controls = new(null, null, null, null, n, n, n, n, n, n, n, n, phase, null, null, n, n, n, null, n)
+        };
+    }
+
+    [Theory]
+    [InlineData(null, "volumes")]
+    [InlineData("", "review")]
+    [InlineData("prices", "")]
+    [InlineData("ready", "sent")]
+    public void Kp_phase_is_an_exact_independent_header_field_with_native_inverse(string? before, string after)
+    {
+        var basis = PhaseBasis(before);
+        var command = Command.CreateKpPhase(Guid.NewGuid().ToString("N"), basis, after, Guid.NewGuid(), Guid.NewGuid())!;
+        Assert.True(command.IsKpPhaseChange);
+        Assert.Equal(Command.FixtureKind, command.Kind);
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("kp_phase", change.Target.Field);
+        Assert.Equal(SqlWriteValue.From(before), change.Expected);
+        Assert.Equal(SqlWriteValue.From(after), change.Desired);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        var current = basis with { Controls = basis.Controls! with { KpPhase = after } };
+        Assert.True(command.MatchesReadback(current, receipt));
+        Assert.False(command.MatchesReadback(basis, receipt));
+        Assert.False(command.MatchesReadback(current with { Identity = current.Identity with { CompanyId = 12 } }, receipt));
+        Assert.True(Command.MatchesNativeControls(basis.Controls, current.Controls, command.Intent));
+        Assert.False(Command.MatchesNativeControls(basis.Controls,
+            current.Controls! with { PnrCost = SqlWriteValue.From(0d) }, command.Intent));
+
+        var undo = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        var inverse = Assert.Single(undo.Intent.Changes);
+        Assert.Equal(change.Desired, inverse.Expected);
+        Assert.Equal(change.Expected, inverse.Desired);
+        Assert.True(Command.MatchesNativeControls(current.Controls, basis.Controls, undo.Intent));
+    }
+
+    [Fact]
+    public void Kp_phase_rejects_noncanonical_values_missing_native_evidence_and_other_owners()
+    {
+        Command? CreatePhase(Command.Basis basis, string phase) =>
+            Command.CreateKpPhase(Guid.NewGuid().ToString("N"), basis, phase, Guid.NewGuid(), Guid.NewGuid());
+        var basis = PhaseBasis(null);
+        Assert.Null(CreatePhase(basis, "")); // same visible state, no NULL -> empty rewrite
+        Assert.Throws<ArgumentException>(() => CreatePhase(basis, " Ready "));
+        Assert.Throws<SqlWriteDependencyException>(() => CreatePhase(basis with { Controls = null }, "ready"));
+        Assert.Throws<SqlWriteDependencyException>(() => CreatePhase(basis with
+        {
+            Identity = basis.Identity with { DocumentKind = "dop" },
+        }, "ready"));
+        foreach (var display in new[]
+        {
+            basis.Row.Display with { Locked = true },
+            basis.Row.Display with { StageOf = 22 },
+            basis.Row.Display with { BaseContractId = 22 }
+        })
+            Assert.Throws<SqlWriteDependencyException>(() => CreatePhase(basis with
+                { Row = basis.Row with { Display = display } }, "ready"));
+    }
+
+    [Fact]
+    public void Kp_phase_menu_mounts_only_a_confirmed_snapshot_and_pins_owner_before_fifo()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var header = File.ReadAllText(Path.Combine(app, "EstimateView.Header.cs"));
+        var scoped = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedContractHeader.cs"));
+        var click = header[header.IndexOf("private async void Phase_Click", StringComparison.Ordinal)..
+            header.IndexOf("private static void OpenKpPhaseMenu", StringComparison.Ordinal)];
+        Assert.True(click.IndexOf("await OpenScopedKpPhaseAsync", StringComparison.Ordinal) <
+            click.IndexOf("CanChangeHeader(snapshot", StringComparison.Ordinal));
+        var owned = scoped[scoped.IndexOf("private async Task OpenScopedKpPhaseAsync", StringComparison.Ordinal)..];
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", owned);
+        Assert.Contains("HeaderOnly(fresh) != HeaderOnly(document)", owned);
+        Assert.Contains("basis.Controls?.KpPhase", owned);
+        Assert.Contains("ContractHeaderCommand.CreateKpPhase", owned);
+        Assert.Contains("ownerBeforeAdmission: OwnerBeforeAdmission", owned);
+        Assert.DoesNotContain("SetKpPhase(", owned);
+        Assert.DoesNotContain("meta.rev", owned);
     }
 
     [Fact]

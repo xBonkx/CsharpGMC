@@ -126,28 +126,38 @@ public partial class EstimateView
         _ => ("Этап подготовки не указан", "?", 0x94A3B8),
     };
 
-    private void Phase_Click(object sender, RoutedEventArgs e)
+    private async void Phase_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || _estimate is not { } snapshot || !_isKp ||
             _doc.IsStage || _doc.StageRest) return;
+        if (_scopedReadNonce is not null)
+        {
+            await OpenScopedKpPhaseAsync(button, snapshot);
+            return;
+        }
         var revision = _serverRevision;
         if (!CanChangeHeader(snapshot, revision, allowLocked: false)) return;
+        OpenKpPhaseMenu(button, snapshot.KpPhase, phase => SaveKpPhaseAsync(snapshot, revision, phase));
+    }
+
+    private static void OpenKpPhaseMenu(Button button, string displayed, Func<string, Task> save)
+    {
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        foreach (var phaseKey in new[] { "volumes", "prices", "review", "ready", "sent" })
+        foreach (var phaseKey in SqlServerWorkspace.KpWorkflowPhases.Keys)
         {
             var (title, number, _) = PhaseInfo(phaseKey);
             var item = new MenuItem
             {
                 Header = $"{number}. {title}",
                 IsCheckable = true,
-                IsChecked = snapshot.KpPhase == phaseKey
+                IsChecked = displayed == phaseKey
             };
-            item.Click += async (_, _) => await SaveKpPhaseAsync(snapshot, revision, phaseKey);
+            item.Click += async (_, _) => await save(phaseKey);
             menu.Items.Add(item);
         }
         menu.Items.Add(new Separator());
-        var none = new MenuItem { Header = "Этап не указан" };
-        none.Click += async (_, _) => await SaveKpPhaseAsync(snapshot, revision, "");
+        var none = new MenuItem { Header = "Этап не указан", IsCheckable = true, IsChecked = displayed.Length == 0 };
+        none.Click += async (_, _) => await save("");
         menu.Items.Add(none);
         menu.IsOpen = true;
     }

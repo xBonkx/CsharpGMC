@@ -691,7 +691,7 @@ public partial class EstimateView
         var source = direction < 0 ? _scopedUndo : _scopedRedo;
         var historyOwnerCurrent = direction == 0 || (historySource is not null &&
             source.Count != 0 && ReferenceEquals(source[^1].Command, historySource));
-        if (direction == 0 && prepared.Adapter is ContractHeaderCommand) _scopedContractHeaderDraft = null;
+        if (direction == 0 && prepared.Adapter is ContractHeaderCommand { IsKpPhaseChange: false }) _scopedContractHeaderDraft = null;
         if (cellBurst)
         {
             _scopedCellReadbackEpoch = prepared.Intent.ProtocolEpoch;

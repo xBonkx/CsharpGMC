@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using ContractHeaderCommand = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractHeaderCommand;
@@ -148,6 +149,67 @@ public partial class EstimateView
             EstimateTablePanel.IsVisibleChanged -= LostEstimate;
             _scopedContractHeaderOpening = false;
         }
+    }
+
+    private async Task OpenScopedKpPhaseAsync(Button button, EstimateDocument snapshot)
+    {
+        if (_scopedContractHeaderOpening) return;
+        if (!CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
+            _scopedCursor is not { } cursor || Window.GetWindow(this) is not MainWindow main)
+        {
+            SetStatus("Изменение этапа подготовки недоступно: проверьте, что КП открыто, не подписано и данные обновлены.", true);
+            return;
+        }
+
+        var document = _doc;
+        var connection = _sqlConnectionString;
+        var session = _scopedSession;
+        var visit = _scopedEstimateVisit;
+        var id = _contractId;
+        bool OwnerBeforeAdmission() => document.Kind == "kp" && ReferenceEquals(document, _doc) &&
+            ReferenceEquals(snapshot, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
+            ReferenceEquals(main, Window.GetWindow(this)) && _contractId == id &&
+            _scopedEstimateVisit == visit && _sqlConnectionString == connection &&
+            _scopedReadNonce == nonce && _scopedSession == session && button.IsVisible &&
+            ScopedContractHeaderLifecycleCurrent(snapshot);
+        bool Current() => OwnerBeforeAdmission() && ScopedEstimateReady(snapshot) && CanTransferDocument;
+
+        _scopedContractHeaderOpening = true;
+        try
+        {
+            var floor = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor) ?? cursor;
+            var basis = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
+            {
+                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, token, displayed: floor);
+                if (checkpoint.Cursor.IsPartial || !checkpoint.Cursor.IsCompletedContinuationOf(floor) ||
+                    !checkpoint.EnabledKinds.Contains(ContractHeaderCommand.FixtureKind) ||
+                    Workspace.ReadDocumentMetadata(conn, id, token, tx) is not { } fresh ||
+                    HeaderOnly(fresh) != HeaderOnly(document))
+                    throw new SqlWriteDependencyException("КП изменилось. Обновите вкладку и выберите этап заново.");
+                return ContractHeaderCommand.ReadInSnapshot(conn, tx, id, document.ObjectId,
+                    checkpoint.Cursor.ProtocolEpoch, token);
+            }, CancellationToken.None);
+            if (!Current()) return;
+            if ((basis.Controls?.KpPhase ?? "") != snapshot.KpPhase)
+                throw new SqlWriteDependencyException("Этап подготовки уже изменился. Обновите КП.");
+            OpenKpPhaseMenu(button, snapshot.KpPhase, async phase =>
+            {
+                if (_scopedContractHeaderOpening) return;
+                _scopedContractHeaderOpening = true;
+                try
+                {
+                    if (!Current()) throw new SqlWriteDependencyException("КП изменилось. Откройте меню этапа заново.");
+                    var command = ContractHeaderCommand.CreateKpPhase(nonce, basis, phase, Guid.NewGuid(), session);
+                    if (command is null) return;
+                    await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                        "Этап подготовки", "kp_phase", phase, ownerBeforeAdmission: OwnerBeforeAdmission);
+                }
+                catch (Exception ex) { if (OwnerBeforeAdmission()) SetStatus(ex.Message, true); }
+                finally { _scopedContractHeaderOpening = false; }
+            });
+        }
+        catch (Exception ex) { if (OwnerBeforeAdmission()) SetStatus(ex.Message, true); }
+        finally { _scopedContractHeaderOpening = false; }
     }
 
     private static DocRow HeaderOnly(DocRow row) =>
