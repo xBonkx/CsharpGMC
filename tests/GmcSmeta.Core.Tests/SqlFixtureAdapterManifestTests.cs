@@ -51,7 +51,13 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("b9a9f12a925b9e6b6aab9aa6627b89e6f3b9efd3d8c6d4734f5442c865889ec8",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(56, command.Parameters.Count); // 44 keys, one count, eleven named extensions
+        Assert.Equal(58, command.Parameters.Count); // 44 keys, one count, thirteen named extensions
+        Assert.Equal(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind, command.Parameters["@manifestKpApplicationKind"].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestKpApplicationKind)", sql);
+        Assert.DoesNotContain(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind, prior);
+        Assert.Equal(SqlEmptyDopCreateCommand.FixtureKind, command.Parameters["@manifestEmptyDopCreateKind"].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestEmptyDopCreateKind)", sql);
+        Assert.DoesNotContain(SqlEmptyDopCreateCommand.FixtureKind, prior);
         var extensionParameter = command.Parameters["@manifestLinkedNoteKind"];
         Assert.Equal(System.Data.SqlDbType.NVarChar, extensionParameter.SqlDbType);
         Assert.Equal(64, extensionParameter.Size);

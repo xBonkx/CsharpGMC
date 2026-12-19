@@ -827,7 +827,7 @@ public static partial class SqlServerWorkspace
         else CheckRevision(conn, tx, expectedRevision);
         if (original is not null && original.Revision != expectedRevision)
             throw new DBConcurrencyException("Свойства этого документа изменились. Откройте их заново.");
-        if (!ApplyContractProperties(conn, tx, id, value, original)) return false;
+        if (!ApplyContractProperties(conn, tx, id, value, original, out _)) return false;
         BumpRevision(conn, tx);
         tx.Commit();
         return true;
@@ -858,8 +858,9 @@ public static partial class SqlServerWorkspace
     // The caller supplies admission, a transaction and normalized values. Keep
     // dependency checks, DML and audit in this transaction; no protocol or commit.
     private static bool ApplyContractProperties(SqlConnection conn, SqlTransaction tx, long id,
-        ContractProperties value, ContractHeaderScope? original)
+        ContractProperties value, ContractHeaderScope? original, out WorkspaceAuditEvidence? audit, bool captureAudit = false)
     {
+        audit = null;
         RequireKpActive(conn, tx, id);
 
         var current = ReadContractPropertiesRow(conn, tx, id, lockForWrite: true);
@@ -977,7 +978,7 @@ public static partial class SqlServerWorkspace
             SqlServerAgreements.AttachNewDocument(conn, tx, id, requestedLegal,
                 validateNewAnnex: old.Kind != "main" && value.Kind == "main" ||
                     linkChanged && value.Kind == "dop");
-        Log(conn, tx, "contract", id, "update", string.Join("; ", details), id, old.ObjectId);
+        audit = Log(conn, tx, "contract", id, "update", string.Join("; ", details), id, old.ObjectId, captureExact: captureAudit);
         return true;
     }
 

@@ -195,6 +195,74 @@ public sealed class ContractCopyGraphSourceTests
         Assert.Contains("EXCEPT SELECT s.contract_id,d.contract_id,s.parent_id,d.parent_id", proofSection);
     }
 
+    [Theory]
+    [InlineData("qty")]
+    [InlineData("price")]
+    [InlineData("purchase_price")]
+    [InlineData("work_price")]
+    [InlineData("work_sell")]
+    [InlineData("work_cost")]
+    public void WholeContractCopyBindsEachNativeAmountBeforeTriggers(string field)
+    {
+        var code = Read("SqlPositionCopy.cs");
+        Assert.Contains($"CONVERT(varbinary(max),inserted.{field})", code);
+        Assert.Contains($"{field}_native varbinary(max) NULL", code);
+        Assert.Contains($"k.{field}_native", code);
+        Assert.Contains($"CONVERT(varbinary(max),s.{field})", code);
+        Assert.Contains($"CONVERT(varbinary(max),d.{field})", code);
+        var section = code.Split("internal static void VerifySectionMap(")[1]
+            .Split("internal static void VerifyContractMap(")[0];
+        Assert.DoesNotContain($"k.{field}_native", section);
+    }
+
+    [Theory]
+    [InlineData("", "", false)]
+    [InlineData("qty", "d", true)]
+    [InlineData("price", "s", true)]
+    [InlineData("purchase_price", "d", true)]
+    [InlineData("work_price", "d", true)]
+    [InlineData("work_sell", "sd", true)]
+    [InlineData("work_cost", "sd", true)]
+    public void TerminalNativeMoneyProjectionRejectsInjectedDrift(string field, string side, bool rejected)
+    {
+        var code = Read("SqlPositionCopy.cs").Split("internal static void VerifyContractMap(")[1]
+            .Split("private static void CopyCore(")[0];
+        var comparison = System.Text.RegularExpressions.Regex.Match(code,
+            @"(?s)SELECT k\.qty_native,.*?CONVERT\(varbinary\(max\),d\.work_cost\)");
+        Assert.True(comparison.Success, "Terminal proof does not compare the two rows with the saved pre-trigger bytes.");
+
+        // Supply already-converted SQL-native blobs. Run the exact SELECT/EXCEPT
+        // witness projection in memory, replacing only SQL Server's byte conversion.
+        var sqliteComparison = System.Text.RegularExpressions.Regex.Replace(comparison.Value,
+            @"CONVERT\(varbinary\(max\),([sd]\.\w+)\)", "$1");
+        string[] fields = ["qty", "price", "purchase_price", "work_price", "work_sell", "work_cost"];
+        static string Parameters(string alias, int count) =>
+            string.Join(',', Enumerable.Range(0, count).Select(i => $"@{alias}{i}"));
+        using var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"WITH k({string.Join(',', fields.Select(f => f + "_native"))}) AS (SELECT {Parameters("k", fields.Length)})," +
+            $"s({string.Join(',', fields)}) AS (SELECT {Parameters("s", fields.Length)})," +
+            $"d({string.Join(',', fields)}) AS (SELECT {Parameters("d", fields.Length)}) " +
+            $"SELECT EXISTS({sqliteComparison}) FROM k CROSS JOIN s CROSS JOIN d;";
+        for (var index = 0; index < fields.Length; index++)
+        {
+            var name = fields[index];
+            var value = index + 0.125d;
+            object original = name == "purchase_price" ? DBNull.Value : BitConverter.GetBytes(value);
+            object drift = name switch
+            {
+                "purchase_price" => BitConverter.GetBytes(0d),
+                "work_price" => DBNull.Value,
+                _ => BitConverter.GetBytes(double.BitIncrement(value))
+            };
+            cmd.Parameters.AddWithValue($"@k{index}", original);
+            cmd.Parameters.AddWithValue($"@s{index}", name == field && side.Contains('s') ? drift : original);
+            cmd.Parameters.AddWithValue($"@d{index}", name == field && side.Contains('d') ? drift : original);
+        }
+        Assert.Equal(rejected ? 1L : 0L, SqlInteger.RequireInt64(cmd.ExecuteScalar()));
+    }
+
     [Fact]
     public void ContractCopyEntryConfirmsOnlyRemappedAreaMetadataBeforeCommit()
     {
@@ -227,7 +295,7 @@ public sealed class ContractCopyGraphSourceTests
         Assert.Contains("\",0,NULL\" : \",1,CONVERT(varbinary(max),inserted.extra_json)\"", batch);
         Assert.Contains(".Value = remapped;", batch);
         Assert.Contains("inserted.formulas){extraOutput},inserted.catalog_item_id", batch);
-        Assert.Contains("[order]{extraColumns},formula,catalog_item_id,source_row FROM @made;", batch);
+        Assert.Contains("[order]{extraColumns},formula,catalog_item_id,source_row{nativeColumns} FROM @made;", batch);
         Assert.Contains("IF @@ROWCOUNT<>1 THROW", batch);
     }
 

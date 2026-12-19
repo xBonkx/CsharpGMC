@@ -28,7 +28,9 @@ internal static class SqlPositionCopy
             CREATE TABLE #cross_copy_positions(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,
                 src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,
                 [order] bigint NOT NULL,formula varbinary(max) NULL,catalog_item_id bigint NULL,source_row bigint NULL,
-                dst_extra_remapped bit NULL,dst_extra varbinary(max) NULL);
+                dst_extra_remapped bit NULL,dst_extra varbinary(max) NULL,
+                qty_native varbinary(max) NULL,price_native varbinary(max) NULL,purchase_price_native varbinary(max) NULL,
+                work_price_native varbinary(max) NULL,work_sell_native varbinary(max) NULL,work_cost_native varbinary(max) NULL);
             """, conn, tx);
         stage.ExecuteNonQuery();
     }
@@ -146,6 +148,15 @@ internal static class SqlPositionCopy
                             DATALENGTH(s.formulas),CONVERT(varbinary(max),s.formulas),
                             DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas),ISNULL(s.out_of_kp,0),d.out_of_kp,
                             s.catalog_item_id,d.catalog_item_id,s.source_row,d.source_row)
+                    -- Compare both live rows to physical OUTPUT, not to one another:
+                    -- a later trigger may alter both values in exactly the same way.
+                    OR EXISTS(
+                        SELECT k.qty_native,k.price_native,k.purchase_price_native,k.work_price_native,k.work_sell_native,k.work_cost_native,
+                            k.qty_native,k.price_native,k.purchase_price_native,k.work_price_native,k.work_sell_native,k.work_cost_native
+                        EXCEPT SELECT CONVERT(varbinary(max),s.qty),CONVERT(varbinary(max),s.price),CONVERT(varbinary(max),s.purchase_price),
+                            CONVERT(varbinary(max),s.work_price),CONVERT(varbinary(max),s.work_sell),CONVERT(varbinary(max),s.work_cost),
+                            CONVERT(varbinary(max),d.qty),CONVERT(varbinary(max),d.price),CONVERT(varbinary(max),d.purchase_price),
+                            CONVERT(varbinary(max),d.work_price),CONVERT(varbinary(max),d.work_sell),CONVERT(varbinary(max),d.work_cost))
                     OR (k.dst_extra_remapped=1 AND EXISTS(
                         SELECT DATALENGTH(k.dst_extra),k.dst_extra
                         EXCEPT SELECT DATALENGTH(d.extra_json),CONVERT(varbinary(max),d.extra_json))))
@@ -227,7 +238,8 @@ internal static class SqlPositionCopy
         var ordered = Ordered();
         var made = crossMap ?? new Dictionary<long, long>();
         foreach (var chunk in ordered.Chunk(BatchSize))
-            InsertBatch(connection, transaction, systems, chunk, made, remapExtra, cross is not null || wholeContract);
+            InsertBatch(connection, transaction, systems, chunk, made, remapExtra,
+                cross: cross is not null || wholeContract, wholeContract: wholeContract);
     }
 
     private static IEnumerable<Source> Interleave(IEnumerable<Source> roots, ILookup<long, Source> children)
@@ -240,13 +252,20 @@ internal static class SqlPositionCopy
     }
 
     private static void InsertBatch(SqlConnection connection, SqlTransaction transaction, IReadOnlyDictionary<long, long> systems,
-        IReadOnlyList<Source> rows, Dictionary<long, long> made, Func<string, string>? remapExtra, bool cross)
+        IReadOnlyList<Source> rows, Dictionary<long, long> made, Func<string, string>? remapExtra, bool cross, bool wholeContract)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
         var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE");
         var extraColumns = remapExtra is null ? "" : ",dst_extra_remapped,dst_extra";
         var extraDeclaration = remapExtra is null ? "" : ",dst_extra_remapped bit NOT NULL,dst_extra varbinary(max) NULL";
-        if (cross) sql.Append($",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL{extraDeclaration},catalog_item_id bigint NULL,source_row bigint NULL");
+        var nativeColumns = wholeContract ? ",qty_native,price_native,purchase_price_native,work_price_native,work_sell_native,work_cost_native" : "";
+        var nativeDeclaration = wholeContract
+            ? ",qty_native varbinary(max) NULL,price_native varbinary(max) NULL,purchase_price_native varbinary(max) NULL," +
+              "work_price_native varbinary(max) NULL,work_sell_native varbinary(max) NULL,work_cost_native varbinary(max) NULL" : "";
+        var nativeOutput = wholeContract
+            ? ",CONVERT(varbinary(max),inserted.qty),CONVERT(varbinary(max),inserted.price),CONVERT(varbinary(max),inserted.purchase_price)," +
+              "CONVERT(varbinary(max),inserted.work_price),CONVERT(varbinary(max),inserted.work_sell),CONVERT(varbinary(max),inserted.work_cost)" : "";
+        if (cross) sql.Append($",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL{extraDeclaration},catalog_item_id bigint NULL,source_row bigint NULL{nativeDeclaration}");
         sql.Append(");");
         var expected = new HashSet<long>();
         var earlier = new HashSet<long>();
@@ -305,7 +324,7 @@ internal static class SqlPositionCopy
             // The keyed physical OUTPUT is the same map used to link children.
             // Expand its witness for cross-document and whole-contract copy; no extra per-row reads.
             var output = cross
-                ? $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas){extraOutput},inserted.catalog_item_id,inserted.source_row INTO @made"
+                ? $"OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id,{originalParent},inserted.parent_id,inserted.[order],CONVERT(varbinary(max),inserted.formulas){extraOutput},inserted.catalog_item_id,inserted.source_row{nativeOutput} INTO @made"
                 : $"OUTPUT {source},inserted.id INTO @made(src,dst)";
             sql.Append($"""
                 INSERT dbo.positions(system_id,parent_id,catalog_item_id,num,basis,name,unit,qty,price,
@@ -322,7 +341,7 @@ internal static class SqlPositionCopy
             earlier.Add(row.Id);
         }
         if (cross)
-            sql.Append($"INSERT #cross_copy_positions(src,dst,src_system,dst_system,src_parent,dst_parent,[order]{extraColumns},formula,catalog_item_id,source_row) SELECT src,dst,src_system,dst_system,src_parent,dst_parent,[order]{extraColumns},formula,catalog_item_id,source_row FROM @made;");
+            sql.Append($"INSERT #cross_copy_positions(src,dst,src_system,dst_system,src_parent,dst_parent,[order]{extraColumns},formula,catalog_item_id,source_row{nativeColumns}) SELECT src,dst,src_system,dst_system,src_parent,dst_parent,[order]{extraColumns},formula,catalog_item_id,source_row{nativeColumns} FROM @made;");
         sql.Append("SELECT src,dst FROM @made;");
         command.CommandText = sql.ToString();
         using var result = command.ExecuteReader();

@@ -115,6 +115,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(excelCreate.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlObjectCreateCommand objectCreate)
                 return (SqlWriteJournalResult.Recorded(objectCreate.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlKpApplicationCommand kpApplication)
+                return (SqlWriteJournalResult.Recorded(kpApplication.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlEmptyDopCreateCommand emptyDop)
+                return (SqlWriteJournalResult.Recorded(emptyDop.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlEmptyKpCreateCommand emptyKp)
                 return (SqlWriteJournalResult.Recorded(emptyKp.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)

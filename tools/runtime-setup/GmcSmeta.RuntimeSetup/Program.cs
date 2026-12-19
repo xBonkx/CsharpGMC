@@ -7,9 +7,9 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
-    var upgrade = args is ["--enable-object-create", _, _, _];
+    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application", _, _, _];
     if (!upgrade && args is not ["--inspect" or "--install" or "--status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status <approved target json> OR --enable-object-create <approved target json> <deployment> <epoch>");
+        throw new InvalidOperationException("Usage: --inspect|--install|--status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application <approved target json> <deployment> <epoch>");
     var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
         ?? throw new InvalidOperationException("Missing configuration.");
@@ -23,10 +23,18 @@ try
             throw new InvalidOperationException("Use the existing exact deployment and epoch (N format).");
         var backupPath = Backup(conn, target, Guid.NewGuid().ToString("N"));
         using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
-        var added = SqlRuntimeObjectCreateUpgrade.Enable(conn, tx, target, args[2], upgradeEpoch);
+        var operation = args[0];
+        var added = operation == "--enable-object-create"
+            ? SqlRuntimeObjectCreateUpgrade.Enable(conn, tx, target, args[2], upgradeEpoch)
+            : SqlRuntimeObjectCreateUpgrade.EnableDocumentAction(conn, tx, target, args[2], upgradeEpoch,
+                kpApplication: operation == "--enable-kp-application");
         tx.Commit();
-        Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "OBJECT_CREATE_ENABLED" : "OBJECT_CREATE_ALREADY_ENABLED",
-            target.Database, Backup = backupPath }));
+        if (operation == "--enable-object-create")
+            Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "OBJECT_CREATE_ENABLED" : "OBJECT_CREATE_ALREADY_ENABLED",
+                target.Database, Backup = backupPath }));
+        else
+            Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "ADAPTER_ENABLED" : "ADAPTER_ALREADY_ENABLED",
+                Operation = operation, target.Database, Backup = backupPath }));
         return 0;
     }
     if(args[0]=="--status")

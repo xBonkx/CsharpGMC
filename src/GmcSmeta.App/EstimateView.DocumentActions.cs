@@ -72,8 +72,11 @@ public partial class EstimateView
         Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate", () => Write(true), kp);
         Add("Создать КП из остатка…", CopyContract_Click, "Duplicate",
             () => Settled() && main.CanCopyStageRest(_contractId, _objectId), _doc.StageRest && _isKp);
-        Add("Оформить как приложение (закупки, выдача, КС)…", MakeContract_Click, "Check", () => Write(false), kp);
-        Add("Создать допсоглашение к этому приложению…", CreateDop_Click, "FilePlus", () => Write(true), annex);
+        Add(_scopedReadNonce is null ? "Оформить как приложение (закупки, выдача, КС)…" :
+            "Оформить как приложение к существующему договору…", MakeContract_Click, "Check",
+            () => _scopedReadNonce is null ? Write(false) : Current() && main.CanOfferOwnedKpApplication(document), kp);
+        Add("Создать допсоглашение к этому приложению…", CreateDop_Click, "FilePlus",
+            () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedEmptyDop(document), annex);
         Add("Перенести в другой договор / группу…", MoveContract_Click, null, () => Write(true), annex);
         Add("Этапы — вычесть приложения из КП (режим вкл / выкл)", ToggleInlineStages_Click, "Layers",
             () => Settled() && !_inlineStageCommandBusy && _inlineStagesOn == stageMode, kp);

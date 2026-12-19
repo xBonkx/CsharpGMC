@@ -85,7 +85,7 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
             return basis with { NativeCompanies = SqlServerWorkspace.ReadNativeCompanies(conn, tx, token) };
         }, default);
 
-    private static Basis Read(SqlConnection conn, SqlTransaction tx, long id, SqlWriteFeedCursor cursor,
+    internal static Basis Read(SqlConnection conn, SqlTransaction tx, long id, SqlWriteFeedCursor cursor,
         bool locked, CancellationToken token)
     {
         // A rev-free membership check must not silently use a table scan to
@@ -189,8 +189,9 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
         return receipt;
     }
 
-    private static void RequireEmptyAndAudit(SqlConnection conn, SqlTransaction tx, long id,
-        SqlServerWorkspace.WorkspaceAuditEvidence audit)
+    internal static void RequireEmptyAndAudit(SqlConnection conn, SqlTransaction tx, long id,
+        SqlServerWorkspace.WorkspaceAuditEvidence audit,
+        string failure = "Созданное КП больше не является пустым обычным КП.")
     {
         // Positions of this document are owned through systems; no system
         // means no position. Refuse changes made by either audit trigger.
@@ -217,7 +218,7 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@timestamp", SqlDbType.DateTime2).Value = audit.Timestamp;
         using var reader = cmd.ExecuteReader();
         if (!reader.Read() || !SqlFlag.Read(reader, 0) || reader.Read() || !reader.NextResult())
-            throw new SqlWriteDependencyException("Созданное КП больше не является пустым обычным КП.");
+            throw new SqlWriteDependencyException(failure);
         SqlServerWorkspace.RequireExactWorkspaceAudit(reader, audit);
     }
 

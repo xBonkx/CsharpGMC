@@ -3,11 +3,23 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>One opt-in manifest extension for an already installed local test runtime.</summary>
+/// <summary>One named opt-in manifest extension for an already installed local test runtime.</summary>
 internal static class SqlRuntimeObjectCreateUpgrade
 {
     internal static bool Enable(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
-        string deployment, Guid epoch)
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind, null);
+
+    internal static bool EnableDocumentAction(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch, bool kpApplication) =>
+        EnableKind(conn, tx, target, deployment, epoch,
+            kpApplication ? SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind : SqlEmptyDopCreateCommand.FixtureKind,
+            kpApplication
+                ? (c, t) => SqlServerWorkspace.SqlKpApplicationCommand.ReviewedIndexes(c, t, default)
+                : (c, t) => SqlExcelCreateCommand.ReviewedLegalShape(c, t, default, ds: true));
+
+    private static bool EnableKind(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch, string exactKind, Func<SqlConnection, SqlTransaction, bool>? reviewedShape)
     {
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted ||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
@@ -16,11 +28,13 @@ internal static class SqlRuntimeObjectCreateUpgrade
         SqlRuntimeInstaller.RequireIdle(conn, tx);
         SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
         RequireExactInstallation(conn, tx, deployment, epoch);
+        if (reviewedShape?.Invoke(conn, tx) == false)
+            throw new InvalidOperationException("Не подтверждены адресные индексы для этой операции; манифест не изменён.");
         using var cmd = new SqlCommand("""
             SELECT protocol_version,enabled FROM dbo.gmc_write_adapters WITH(UPDLOCK,HOLDLOCK)
             WHERE DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind);
             """, conn, tx);
-        cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind;
+        cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = exactKind;
         using (var reader = cmd.ExecuteReader())
         {
             if (reader.Read())

@@ -6,7 +6,10 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlExcelCreateCommand
 {
-    internal sealed record LegalChoice(ExcelImportLegalTarget Target, CompanyInfo Company, string Native);
+    internal sealed record LegalChoice(ExcelImportLegalTarget Target, CompanyInfo Company, string Native)
+    {
+        internal double? NativeVat { get; init; }
+    }
     internal sealed record LegalBase(DocRow Document, string Native);
 
     // Reuse the leading indexes installed for the reviewed owned legal
@@ -34,7 +37,7 @@ internal sealed partial class SqlExcelCreateCommand
         ) THEN 1 ELSE 0 END;
         """;
 
-    private static bool ReviewedLegalShape(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool ds = false)
+    internal static bool ReviewedLegalShape(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool ds = false)
     {
         if (!SqlServerAgreements.Enabled(conn, tx, token)) return false;
         using var cmd = new SqlCommand(LegalIndexes, conn, tx);
@@ -43,7 +46,7 @@ internal sealed partial class SqlExcelCreateCommand
         return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
     }
 
-    private static LegalChoice[] ReadLegal(SqlConnection conn, SqlTransaction tx, long objectId, long? agreementId,
+    internal static LegalChoice[] ReadLegal(SqlConnection conn, SqlTransaction tx, long objectId, long? agreementId,
         bool locked, CancellationToken token)
     {
         var selection = agreementId is null ? " WITH (FORCESEEK(IX_s1_subject_agreement_owner(object_id))) " :
@@ -82,7 +85,7 @@ internal sealed partial class SqlExcelCreateCommand
                 reader.IsDBNull(2) ? "" : reader.GetString(2), companyId, false);
             var directory = new CompanyInfo(companyId, reader.IsDBNull(4) ? "" : reader.GetString(4),
                 reader.IsDBNull(5) ? 22m : Convert.ToDecimal(values[5], System.Globalization.CultureInfo.InvariantCulture));
-            rows.Add(new(target, directory, native));
+            rows.Add(new(target, directory, native) { NativeVat = values[5] is double exactVat ? exactVat : null });
         }
         if (reader.NextResult()) throw new DBConcurrencyException("Неоднозначные реквизиты импорта Excel.");
         return rows.ToArray();
@@ -99,10 +102,11 @@ internal sealed partial class SqlExcelCreateCommand
 
     // Only the first ordinary child is admitted. Prove the same isolated
     // parent before and after the journal from bounded, leading-key probes.
-    private static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
-        long objectId, long? parent, long? generated, CancellationToken token)
+    internal static Dictionary<long, string> ReadDsBases(SqlConnection conn, SqlTransaction tx,
+        long objectId, long? parent, long? generated, CancellationToken token,
+        bool lockExactParent = true, bool requireUnlocked = false)
     {
-        bool locked = parent.HasValue;
+        bool locked = parent.HasValue && lockExactParent;
         var hold = locked ? ",HOLDLOCK" : "";
         var root = locked ? " WITH (HOLDLOCK) " : " WITH (FORCESEEK(IX_s1_subject_object_docs(object_id))) ";
         using var cmd = new SqlCommand($$"""
@@ -113,7 +117,8 @@ internal sealed partial class SqlExcelCreateCommand
               AND CONVERT(varbinary(32),c.kind)=0x6D00610069006E00 AND DATALENGTH(c.kind)=8
               AND c.agreement_id IS NOT NULL AND c.company_id IS NOT NULL
               AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL
-              {{(locked ? "AND c.id=@parent" : "")}}
+              {{(parent.HasValue ? "AND c.id=@parent" : "")}}
+              {{(requireUnlocked ? "AND c.locked=0" : "")}}
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_base(base_contract_id)){{hold}})
                     WHERE base_contract_id=c.id AND (@added IS NULL OR id<>@added))
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts WITH(FORCESEEK(IX_s1_subject_stage(stage_of)){{hold}})
@@ -200,23 +205,27 @@ internal sealed partial class SqlExcelCreateCommand
     internal static bool MatchesLegal(LegalChoice expected, IReadOnlyList<LegalChoice> actual) =>
         actual.Count == 1 && actual[0] == expected;
 
-    private const string LegalMembership = """
-        SELECT TOP(10001) id,object_id FROM dbo.contracts
-        WITH (FORCESEEK(IX_s1_subject_member(agreement_id)), HOLDLOCK)
-        WHERE agreement_id=@agreement ORDER BY id;
-        """;
+    private long[] ReadLegalMembers(SqlConnection conn, SqlTransaction tx, long? generated = null) =>
+        ReadLegalMembers(conn,tx,original.ObjectId,legal!.Target.Id,true,generated,default);
 
-    private long[] ReadLegalMembers(SqlConnection conn, SqlTransaction tx, long? generated = null)
+    internal static long[] ReadLegalMembers(SqlConnection conn, SqlTransaction tx, long objectId, long agreementId,
+        bool locked, long? generated, CancellationToken token)
     {
-        using var cmd = new SqlCommand(LegalMembership, conn, tx);
-        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = legal!.Target.Id;
-        using var reader = cmd.ExecuteReader();
+        var hint = locked ? ", HOLDLOCK" : "";
+        using var cmd = new SqlCommand($$"""
+            SELECT TOP(10001) id,object_id FROM dbo.contracts
+            WITH (FORCESEEK(IX_s1_subject_member(agreement_id)){{hint}})
+            WHERE agreement_id=@agreement ORDER BY id;
+            """, conn, tx);
+        cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = agreementId;
+        using var cancel = SqlReadCancellation.Register(cmd,token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd,token);
         var members = new List<long>();
         var sawGenerated = false;
         while (reader.Read())
         {
             var id = SqlInteger.ReadInt64(reader, 0);
-            if (SqlInteger.ReadInt64(reader, 1) != original.ObjectId || members.Count == 10000)
+            if (SqlInteger.ReadInt64(reader, 1) != objectId || members.Count == 10000)
                 throw new SqlWriteDependencyException("Не подтверждён состав выбранного юридического договора Excel.");
             if (id == generated) sawGenerated = true;
             else members.Add(id);

@@ -619,14 +619,32 @@ public partial class MainWindow : Window
     internal void OpenContractProperties(DocRow doc, string revision) =>
         EditSqlServerContractProperties(doc, false, revision);
 
-    internal void MakeCurrentDocumentContract(DocRow doc, string revision) =>
+    internal void MakeCurrentDocumentContract(DocRow doc, string revision)
+    {
+        if (ScopedShellNonce is not null)
+        {
+            if (CanOfferOwnedKpApplication(doc)) _ = RunOwnedKpApplicationAsync(doc);
+            else MessageBox.Show(this, "Завершите запись и откройте обычное неподписанное КП.",
+                "Оформить как приложение", MessageBoxButton.OK, MessageBoxImage.Information);
+            return; // S-01 never changes this document through the legacy writer.
+        }
         EditSqlServerContractProperties(doc, true, revision);
+    }
 
     internal void CopyCurrentDocument(DocRow doc, string revision) =>
         NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id, expectedRevision: revision);
 
-    internal void CreateDopAgreement(DocRow doc, string revision) =>
+    internal void CreateDopAgreement(DocRow doc, string revision)
+    {
+        if (ScopedShellNonce is { } nonce)
+        {
+            if (CanOfferOwnedEmptyDop(doc)) _ = RunOwnedEmptyDopAsync(doc, nonce);
+            else MessageBox.Show(this, "Снова откройте обычное основное приложение и завершите текущую правку.",
+                "Создать допсоглашение", MessageBoxButton.OK, MessageBoxImage.Information);
+            return; // S-01 never creates an additional document through the legacy writer.
+        }
         NewContractFlow(doc.ObjectId, "dop", baseId: doc.Id, expectedRevision: revision);
+    }
 
     internal void DeleteCurrentDocument(DocRow doc, string revision) => DeleteSqlServerContractFlow(doc, revision);
 
@@ -1401,8 +1419,15 @@ public partial class MainWindow : Window
             if (doc.Kind == "kp" && !doc.IsKpArchived)
             {
                 var editable = activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest;
-                var make = ContextMenuIcons.Create("Оформить как приложение…", "Check", editable);
-                make.Click += (_, _) => RunDocumentWrite(() => EditContractProperties(doc, makeContract: true));
+                var make = ContextMenuIcons.Create(menuNonce is null ? "Оформить как приложение…" :
+                    "Оформить как приложение к существующему договору…", "Check",
+                    menuNonce is null ? editable : CanOfferOwnedKpApplication(doc));
+                make.Click += (_, _) =>
+                {
+                    if (menuNonce is null) RunDocumentWrite(() => EditContractProperties(doc, makeContract: true));
+                    else if (ValidDocumentTarget() && CanOfferOwnedKpApplication(doc))
+                        _ = RunOwnedKpApplicationAsync(doc);
+                };
                 menu.Items.Add(make);
                 var copy = ContextMenuIcons.Create(doc.StageRest ? "Создать КП из остатка…" : "Создать копию КП (вариант)…", "Duplicate",
                     activeWrite);
@@ -1422,8 +1447,14 @@ public partial class MainWindow : Window
             }
             else if (doc.Kind == "main")
             {
-                var dop = ContextMenuIcons.Create("Создать допсоглашение…", "FilePlus", activeWrite && !doc.IsStage);
-                dop.Click += (_, _) => RunDocumentWrite(() => NewContractFlow(doc.ObjectId, "dop", baseId: doc.Id));
+                var dop = ContextMenuIcons.Create("Создать допсоглашение…", "FilePlus",
+                    menuNonce is null ? activeWrite && !doc.IsStage : CanOfferOwnedEmptyDop(doc));
+                dop.Click += (_, _) =>
+                {
+                    if (menuNonce is null) RunDocumentWrite(() => NewContractFlow(doc.ObjectId, "dop", baseId: doc.Id));
+                    else if (ValidDocumentTarget() && CanOfferOwnedEmptyDop(doc))
+                        _ = RunOwnedEmptyDopAsync(doc, menuNonce);
+                };
                 menu.Items.Add(dop);
                 var move = ContextMenuIcons.Create("Перенести в другой договор / группу…", "FilePlus", activeWrite && !doc.IsStage);
                 move.Click += (_, _) => RunDocumentWrite(() => MoveCurrentContract(doc));
@@ -1620,6 +1651,11 @@ public partial class MainWindow : Window
         bool showActs = false)
     {
         if (_startupClosed || _serverConn is null || _sqlConnectionString is null) return;
+        if (KpApplicationAffects(contractId))
+        {
+            StatusText.Text = "Сначала сверьте оформление этого КП через F5.";
+            return;
+        }
         if (_kpArchivePending is { } archivePending && archivePending.Command.DocumentId == contractId &&
             archivePending.Nonce == ScopedShellNonce && archivePending.Connection == _sqlConnectionString)
         {
