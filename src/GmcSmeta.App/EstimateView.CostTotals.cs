@@ -183,6 +183,15 @@ public partial class EstimateView
         var visit = _totalsFeedVisit;
         // A visible scoped read must not enter the legacy snapshot path.
         if (nonce is not null && (_visibleEstimateMode != "totals" || displayed is not { IsPartial: false })) return;
+        var priorTotals = _costTotalsData;
+        var priorOriginal = _scopedTotalsGridOriginal;
+        var probeKinds = nonce is not null && displayed is not null && published is not null &&
+            priorTotals is not null && TotalsGrid?.ItemsSource is not null &&
+            !_totalsBindingIncomplete && !_totalsProjection.IsPending && _totalsPendingDisplay is null &&
+            !_serverConflict && !HasUnsettledCacheWrites && _totalsRevision == expected &&
+            ReferenceEquals(displayed, _totalsFeedOwner) && published.IsCompletedContinuationOf(displayed) &&
+            observedHistory?.IsCompletedContinuationOf(published) == true
+            ? _totalsFeedKinds : null;
         var publishedBaseline = nonce is null ? CapturePublishedCostBaseline(expected, false) : null;
         var ownRevision = _costTotalsData is not null && _totalsCellBaseline is not null &&
             _totalsCellBaselineRevision == _totalsRevision ? _totalsRevision : "";
@@ -206,14 +215,38 @@ public partial class EstimateView
             if (nonce is not null)
             {
                 if (!ScopedContextCurrent() || displayed is null) return;
-                _scopedTotalsGridOriginal = null;
+                if (probeKinds is null) _scopedTotalsGridOriginal = null;
                 UpdateUndoButtons();
                 if (!ScopedContextCurrent()) return;
                 await _totalsReadGate.WaitAsync(token);
-                SqlServerCostTotals.OwnedTotals financial;
-                try { financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token, observedHistory, published); }
+                SqlServerCostTotals.OwnedTotals? financial;
+                try
+                {
+                    if (probeKinds is not null)
+                    {
+                        var checkedTotals = await SqlServerCostTotals.PollOwnedTotalsAsync(connection, nonce, contract,
+                            displayed, observedHistory, probeKinds, token, published);
+                        if (!ScopedContextCurrent()) return;
+                        if (!checkedTotals.Checkpoint.Cursor.IsCompletedContinuationOf(displayed) ||
+                            !checkedTotals.Checkpoint.Cursor.IsCompletedContinuationOf(observedHistory!))
+                            throw new InvalidOperationException("Изменилось поколение S-01. Повторно откройте документ.");
+                        if (checkedTotals.Checkpoint.Unchanged && !HasUnsettledCacheWrites && !_serverConflict &&
+                            ReferenceEquals(priorTotals, _costTotalsData) &&
+                            ReferenceEquals(priorOriginal, _scopedTotalsGridOriginal) &&
+                            ReferenceEquals(published, _totalsPublishedCursor))
+                        {
+                            _totalsFeedObserved = checkedTotals.Checkpoint.Cursor;
+                            _totalsFeedKinds = checkedTotals.Checkpoint.EnabledKinds;
+                            _totalsRevision = expected;
+                            return;
+                        }
+                        financial = checkedTotals.Data;
+                    }
+                    else
+                        financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token, observedHistory, published);
+                }
                 finally { _totalsReadGate.Release(); }
-                if (!ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
+                if (financial is null || !ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
                 PublishScopedTotals(financial, displayed, expected);
                 return;
             }

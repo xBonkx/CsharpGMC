@@ -2,6 +2,7 @@ using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 using System.Windows.Controls;
+using System.Windows.Threading;
 
 namespace GmcSmeta.App;
 
@@ -226,10 +227,11 @@ public partial class EstimateView
             SetStatus(_saveError ?? "Ячейки записаны · ожидается сверка…", _saveError is not null);
             _reloadTimer.Stop();
             _reloadTimer.Start();
-            // The common reload defers while the next editor is active.
-            // Retain this burst until authoritative publication so an edit
-            // already started can still join the same exact context.
+            // Start the guarded readback after queued input/layout work, not
+            // after the retry timer. If another editor owns the grid, the
+            // ordinary timer still retries without interrupting that edit.
             if (_serverConflict) RunRequestedRefreshNow();
+            else _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
             ShowPendingKpPriceReadback();
         }
     }

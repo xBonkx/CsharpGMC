@@ -88,6 +88,25 @@ public sealed class SharedCostTabReadLifecycleSourceTests
     }
 
     [Fact]
+    public void TotalsReentryReusesRowsOnlyAfterOwnedUnchangedProbe()
+    {
+        var source = Read("EstimateView.CostTotals.cs");
+        var load = source[source.IndexOf("private async Task LoadCostTotalsAsync()", StringComparison.Ordinal)..
+            source.IndexOf("private void PublishScopedTotals(", StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(displayed, _totalsFeedOwner)", load);
+        Assert.Contains("!HasUnsettledCacheWrites", load);
+        var probe = load.IndexOf("await SqlServerCostTotals.PollOwnedTotalsAsync", StringComparison.Ordinal);
+        Assert.True(probe >= 0);
+        var unchanged = load.IndexOf("checkedTotals.Checkpoint.Unchanged", probe, StringComparison.Ordinal);
+        var admit = load.IndexOf("_totalsRevision = expected;", probe, StringComparison.Ordinal);
+        Assert.True(unchanged > probe && admit > unchanged);
+        Assert.Contains("!ScopedContextCurrent()", load[probe..admit]);
+        Assert.Contains("checkedTotals.Checkpoint.Cursor.IsCompletedContinuationOf(displayed)", load[probe..admit]);
+        Assert.DoesNotContain("TotalsShow(", load[probe..admit]);
+        Assert.Contains("CaptureOwnedTotalsAsync", load[admit..]);
+    }
+
+    [Fact]
     public void ScopedTotalsDoesNotReadOrPublishForRetiredDocumentOwner()
     {
         var source = Read("EstimateView.CostTotals.cs");

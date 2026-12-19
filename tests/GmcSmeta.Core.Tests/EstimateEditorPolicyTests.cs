@@ -77,6 +77,25 @@ public sealed class EstimateEditorPolicyTests
     }
 
     [Fact]
+    public void ScopedCellBurstSchedulesReadbackWithoutWaitingForRetryTimer()
+    {
+        var owner = Source("EstimateView.ScopedCells.cs");
+        var receipts = owner[owner.IndexOf("private async Task CollectScopedCellReceiptsAsync(", StringComparison.Ordinal)..];
+        receipts = receipts[..receipts.IndexOf("// WPF can retain a row transaction", StringComparison.Ordinal)];
+        var drained = receipts.IndexOf("await queue.WhenIdleAsync();", StringComparison.Ordinal);
+        var released = receipts.IndexOf("Interlocked.Decrement(ref _pendingWrites);", StringComparison.Ordinal);
+        var guardedRefresh = receipts.IndexOf("Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow))", StringComparison.Ordinal);
+        Assert.True(drained >= 0 && released > drained && guardedRefresh > released);
+        Assert.Contains("_reloadTimer.Start();", receipts);
+        var shell = Source("EstimateView.xaml.cs");
+        var refresh = shell[shell.IndexOf("private async void RefreshAfterSave(", StringComparison.Ordinal)..
+            shell.IndexOf("private async Task ReloadDocumentAsync(", StringComparison.Ordinal)];
+        Assert.Contains("Volatile.Read(ref _pendingWrites) > 0", refresh);
+        Assert.Contains("HasActiveCostGridEdit()", refresh);
+        Assert.Contains("TryFinishScopedEstimateEditorForReadback()", refresh);
+    }
+
+    [Fact]
     public void ScopedGridCellsUseExistingQueueAndNeverFallThroughToLegacy()
     {
         var grid = Source("EstimateView.Cells.cs");
