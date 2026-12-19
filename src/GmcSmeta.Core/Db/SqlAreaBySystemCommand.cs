@@ -91,12 +91,12 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     }
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
-        ApplyCore(conn, tx, intent, record: false);
+        throw new InvalidOperationException("Свёртка м² требует точного терминального журнала состава.");
 
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
-        ApplyCore(conn, tx, intent, record: true);
+        ApplyCore(conn, tx, intent);
 
-    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, bool record)
+    private SqlWriteReceipt ApplyCore(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         RequireIntent(intent);
         RequireCurrent(conn, tx, before);
@@ -112,7 +112,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
                 result.Rows != original.Groups.Sum(group => group.Rows.Count) || ids.Count != result.Groups)
                 throw new SqlWriteDependencyException("Изменился исходный состав свёртки м².");
             expected = original.ProjectCollapsed(ids);
-            if (record) created = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids);
+            created = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids);
         }
         else
         {
@@ -132,7 +132,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
 
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(x =>
             new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))) { GeneratedIdentity = created };
-        if (record) SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         RequireCurrent(conn, tx, expected);
         if (created is not null)
         {

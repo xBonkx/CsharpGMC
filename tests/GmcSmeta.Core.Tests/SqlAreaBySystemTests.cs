@@ -106,6 +106,10 @@ public sealed class SqlAreaBySystemTests
         var inverse = forward.PrepareOwnExpand(accepted, Guid.NewGuid(), owner);
         Assert.Equal("sys", Assert.Single(inverse.Intent.Changes).Expected.Value);
         Assert.Equal("", Assert.Single(inverse.Intent.Changes).Desired.Value);
+        // Without exact executor routing neither direction may use the
+        // generic adapter path, even if a database exposes a matching kind.
+        Assert.Throws<InvalidOperationException>(() => forward.Apply(null!, null!, forward.Intent));
+        Assert.Throws<InvalidOperationException>(() => inverse.Apply(null!, null!, inverse.Intent));
         var undoIntent = inverse.Intent;
         var undo = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
             new(undoIntent, undoIntent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))));
