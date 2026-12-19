@@ -61,6 +61,10 @@ public sealed class ScopedObjectCreateSourceTests
         Assert.Contains("return; // Recovery never opens the form", shell);
         Assert.Contains("Closing += ObjectCreateClosing", shell);
         var recovery = shell.Split("private async Task ResolveOwnedObjectCreateAsync")[1];
+        var reconcile = recovery.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32", StringComparison.Ordinal);
+        var guard = recovery.IndexOf("if (!SameShell()) throw new SqlWriteDependencyException", reconcile, StringComparison.Ordinal);
+        var settle = recovery.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_objectCreateSession, intent, result, journalOnly: true)", StringComparison.Ordinal);
+        Assert.True(reconcile >= 0 && guard > reconcile && settle > guard);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32", recovery);
         Assert.DoesNotContain("ExecutePrepared", recovery);
         Assert.Contains("ReadConfirmedAsync", recovery);

@@ -111,6 +111,8 @@ public partial class MainWindow
         var intent = pending.Command.Intent;
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, intent));
+        // Do not settle or publish a recovery result into another shell state.
+        if (!SameShell()) throw new SqlWriteDependencyException("Вернитесь в исходное подключение объекта.");
         if (SqlWriteReceipt.IsConfirmedNonApplication(_objectCreateSession, intent, result, journalOnly: true))
         {
             _objectCreatePending = null;
