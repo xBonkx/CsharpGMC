@@ -1,0 +1,116 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace GmcSmeta.Core.Db;
+
+// Detached preparation only. This is not a write adapter or authority to
+// dispatch the columns independently. A future adapter must recheck the full
+// native owner/row/dependency evidence, preserve the surrounding graph, and
+// prove these two writes together before COMMIT and in its own inverse.
+internal sealed class ScopedExcelQuantityBatchEvidence
+{
+    internal const int MaxSelected = 32;
+
+    internal sealed record Edit(int SourceOrdinal, ExcelExistingDbRow Existing,
+        SqlEstimateIdentityOriginal.Row NativeOriginal, SqlWriteValue NextQuantity, SqlWriteValue NextProvenance)
+    {
+        internal IReadOnlyList<SqlWriteChange> Changes =>
+        [
+            new(new(SqlWriteEntity.Position, Existing.Id, "qty"), NativeOriginal.Quantity, NextQuantity),
+            new(new(SqlWriteEntity.Position, Existing.Id, "extra_json"), NativeOriginal.Extra, NextProvenance)
+        ];
+    }
+
+    internal string Nonce { get; }
+    internal SqlSectionIdentity Owner { get; }
+    internal SqlWriteFeedCursor Cursor { get; }
+    internal string FileFingerprint { get; }
+    internal string PlanId { get; }
+    internal IReadOnlyList<Edit> Edits { get; }
+
+    private ScopedExcelQuantityBatchEvidence(string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
+        ExcelExistingUpdatePlan plan, Edit[] edits)
+    {
+        Nonce = nonce;
+        Owner = owner;
+        Cursor = cursor;
+        FileFingerprint = plan.FileSha256;
+        PlanId = plan.PlanId;
+        Edits = Array.AsReadOnly(edits);
+    }
+
+    internal static ScopedExcelQuantityBatchEvidence Prepare(ExcelExistingUpdatePlan plan, string checkedFingerprint,
+        SqlWriteFeedCursor cursor, SqlSectionIdentity expectedOwner, SqlEstimateIdentityOriginal native,
+        IEnumerable<int> selectedOrdinals, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(expectedOwner) ||
+            expectedOwner != native.Owner || expectedOwner.ProtocolEpoch != cursor.ProtocolEpoch || cursor.IsPartial ||
+            plan.ContractId != expectedOwner.ContractId || !plan.HasScopedOrdinaryQuantitySource(expectedOwner) ||
+            plan.Revision != SqlServerExcelExistingUpdate.ScopedSpecificationRevision(cursor) ||
+            !string.Equals(plan.FileSha256, checkedFingerprint, StringComparison.OrdinalIgnoreCase))
+            throw new SqlWriteDependencyException("Изменились версия Excel, исходный снимок или реквизиты КП.");
+
+        var requested = selectedOrdinals.Take(MaxSelected + 1).ToArray();
+        if (requested.Length is < 1 or > MaxSelected || requested.Any(i => i <= 0) ||
+            requested.Distinct().Count() != requested.Length)
+            throw new SqlWriteDependencyException("Выберите от 1 до 32 различных строк с изменением объёма.");
+        var selected = requested.ToHashSet();
+        var edits = new List<Edit>(selected.Count);
+        foreach (var difference in plan.Differences)
+        {
+            token.ThrowIfCancellationRequested();
+            if (difference.Kind is not (ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged))
+                throw new SqlWriteDependencyException("Требуется полное сопоставление без новых, отсутствующих или спорных строк.");
+            if (difference.Source is not { } source || !selected.Remove(source.Ordinal)) continue;
+            if (difference is not { Kind: ExcelExistingChangeKind.Changed, SafeToApply: true, SafeForBulk: true,
+                    CanConfirmLegacySource: false, Existing: { IsImported: true, HasChildren: false,
+                        HasDependencies: false, HasSignedAct: false, AreaMember: false, ParentId: null } old } ||
+                source.ParentOrdinal is not null || source.ParentName.Length != 0 || old.ParentName.Length != 0 ||
+                (source.StableId is not null && source.StableId != old.Id) ||
+                source.SectionPath != old.SectionPath || source.Unit != old.Unit ||
+                source.Name != ExcelSourceIdentity.MatchName(old.ExtraJson, old.Name) ||
+                !native.Rows.TryGetValue(old.Id, out var raw) || !NativeMatches(raw, old))
+                throw new SqlWriteDependencyException("Исходная строка не подтверждена: зависимость, ручная правка или иной состав.");
+            var next = (double)source.Quantity;
+            if (source.Quantity is < 0 or > NumberText.MaxNumber ||
+                Convert.ToDecimal(next, CultureInfo.InvariantCulture) != source.Quantity ||
+                raw.Quantity.Equals(SqlWriteValue.From(next)))
+                throw new SqlWriteDependencyException("Новое количество не представимо без потери точности либо не изменилось.");
+
+            edits.Add(new(source.Ordinal, old, raw, SqlWriteValue.From(next),
+                SqlWriteValue.From(ExcelSourceIdentity.Applied(old.ExtraJson, source.Name, source.Quantity))));
+        }
+        token.ThrowIfCancellationRequested();
+        if (selected.Count != 0 || edits.Count != requested.Length ||
+            edits.Select(edit => edit.Existing.Id).Distinct().Count() != edits.Count)
+            throw new SqlWriteDependencyException("Выбор не соответствует уникальным позициям текущего КП.");
+        return new(native.Nonce, expectedOwner, cursor, plan, edits.OrderBy(edit => edit.Existing.Id).ToArray());
+    }
+
+    private static bool NativeMatches(SqlEstimateIdentityOriginal.Row raw, ExcelExistingDbRow old)
+    {
+        if (raw.System != old.SystemId || raw.Parent is not null || raw.StageSource is not null ||
+            raw.SourceOwner is not null || raw.Outside != false || raw.Manual.Value is not null ||
+            !raw.Name.MatchesNative(old.Name) || !raw.Unit.MatchesNative(old.Unit) ||
+            !raw.Extra.MatchesNative(old.ExtraJson) ||
+            raw.Formulas.Value is not (null or "" or "{}") ||
+            !string.Equals(raw.Formulas.Value as string ?? "", old.Formulas, StringComparison.Ordinal) ||
+            raw.Quantity.Value is not double quantity || !double.IsFinite(quantity) ||
+            old.Quantity is < 0 or > NumberText.MaxNumber ||
+            BitConverter.DoubleToInt64Bits(quantity) != BitConverter.DoubleToInt64Bits((double)old.Quantity))
+            return false;
+        // Already-confirmed import provenance only. Do not repair malformed or
+        // repeated keys by passing them through JSON serialization.
+        try
+        {
+            using var doc = JsonDocument.Parse(old.ExtraJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || ExcelSourceIdentity.FirstName(old.ExtraJson) is null)
+                return false;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            return doc.RootElement.EnumerateObject().All(property => names.Add(property.Name));
+        }
+        catch (JsonException) { return false; }
+    }
+}

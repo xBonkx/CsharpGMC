@@ -1,0 +1,96 @@
+using System.Windows;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private bool _scopedRateTransferOpen;
+
+    private bool CanOpenScopedRateTransfer() => !_scopedRateTransferOpen && ScopedRateTransferReady();
+
+    private bool ScopedRateTransferAdmitted() =>
+        SqlWriteProtocolAdmission.IsFixture32Kind(SqlServerRateTransfer.OwnedCommand.FixtureKind) &&
+        _scopedFeedKinds?.Contains(SqlServerRateTransfer.OwnedCommand.FixtureKind) == true;
+
+    private bool ScopedRateTransferReady() =>
+        _estimate is { Locked: false, MoneyFromStages: false } snapshot && ScopedEstimateReady(snapshot) &&
+        CanTransferDocument && SqlServerRateTransfer.IsOwnedOrdinaryRateKp(_doc) &&
+        DocumentHeaderLayout.IsVisible && !_inlineStagesOn &&
+        _scopedCursor is { } cursor && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+        ScopedRateTransferAdmitted() &&
+        !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+        Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
+
+    private void OpenScopedRateTransfer(EstimateDocument snapshot)
+    {
+        if (!CanOpenScopedRateTransfer() || _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
+            Window.GetWindow(this) is not MainWindow main) return;
+        var sourceConnection = _sqlConnectionString;
+        var doc = _doc;
+        var visit = _scopedEstimateVisit;
+        var stageVisit = _inlineStagesVersion;
+        var session = _scopedSession;
+        bool Owner() => !_detached && IsLoaded && IsVisible && IsEnabled && !_inlineStagesOn &&
+            DocumentHeaderLayout.IsVisible && _scopedEstimateVisit == visit && _inlineStagesVersion == stageVisit &&
+            _scopedReadNonce == nonce && _sqlConnectionString == sourceConnection && _scopedSession == session &&
+            ReferenceEquals(snapshot, _estimate) && ReferenceEquals(doc, _doc) && ReferenceEquals(cursor, _scopedCursor) &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+            ScopedRateTransferAdmitted() &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            ReferenceEquals(main, Window.GetWindow(this)) && main.IsCurrentEstimatePage(doc.Id, doc.ObjectId, this);
+        bool Ready() => Owner() && ScopedRateTransferReady();
+        _scopedRateTransferOpen = true;
+        try
+        {
+            var sources = main.CaptureScopedRateDonors(doc, this);
+            if (!Ready()) return;
+            if (sources.Count == 0)
+            {
+                SetStatus("В текущем объекте нет второго обычного КП для переноса цены.", false);
+                return;
+            }
+            bool SourceCurrent(int id) => sources.TryGetValue(id, out var source) &&
+                main.ScopedRateDonorCurrent(doc, source, this);
+            var dialog = new RateTransferDialog(doc.Id, doc.ObjectId, snapshot.Title,
+                sources.Values.Select(source => (source.Id, source.ObjectId, source.Title)).ToArray(),
+                new RateTransferDialog.OwnedSession(session, Ready, SourceCurrent,
+                    (source, materials) => SqlServerRateTransfer.CaptureOwnedAsync(sourceConnection, nonce,
+                        source, doc.Id, materials, displayed: cursor, requiredObjectId: doc.ObjectId),
+                    command => SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                        "Перенос цены клиента", "rate_transfer", "Проверенная строка (не повторять автоматически).",
+                        ownerBeforeAdmission: () => Owner() && SourceCurrent(command.SourceId)))) { Owner = main };
+            dialog.ShowDialog();
+        }
+        catch (Exception ex) { if (Owner()) SetStatus("Перенос расценок: " + ex.Message, true); }
+        finally { _scopedRateTransferOpen = false; }
+    }
+
+    private async Task<bool> TryRunScopedRateTransferHistoryAsync(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
+    {
+        if (previous.Command.Adapter is not SqlServerRateTransfer.OwnedCommand command) return false;
+        var snapshot = _estimate;
+        var doc = _doc;
+        var visit = _scopedEstimateVisit;
+        var cursor = _scopedCursor;
+        var visitStages = _inlineStagesVersion;
+        var main = Window.GetWindow(this) as MainWindow;
+        var steps = undo ? _scopedUndo : _scopedRedo;
+        bool Owner() => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
+            ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
+            !_inlineStagesOn && _inlineStagesVersion == visitStages && DocumentHeaderLayout.IsVisible &&
+            ReferenceEquals(snapshot, _estimate) && snapshot is { Locked: false, MoneyFromStages: false } &&
+            ReferenceEquals(doc, _doc) && SqlServerRateTransfer.IsOwnedOrdinaryRateKp(doc) &&
+            ReferenceEquals(cursor, _scopedCursor) && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+            ScopedRateTransferAdmitted() && !_detached && IsLoaded && IsVisible && IsEnabled &&
+            main is not null && ReferenceEquals(main, Window.GetWindow(this)) &&
+            main.IsCurrentEstimatePage(doc.Id, doc.ObjectId, this) && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+        if (!Owner()) return true;
+        var inverse = command.CreateInverse(Guid.NewGuid(), _scopedSession, previous.Result);
+        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent, inverse), undo ? "Отмена переноса расценок" : "Повтор переноса расценок",
+            "rate_transfer", "Точная операция истории (не повторять автоматически).", undo ? -1 : 1, ownerBeforeAdmission: Owner);
+        return true;
+    }
+}

@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls.Primitives;
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using System.Windows.Controls;
 using GmcSmeta.App;
@@ -78,6 +79,67 @@ internal static class RateTransferDialogChecks
             Require(combo.Items.Count == 3 && !check.IsEnabled, "Clearing empty search restores list without phantom selection");
             CheckSelectedReviewActions(dialog);
             Console.WriteLine($"RATE-CRASH-01: real WPF dialog selection x100, preview invalidation, object filters, search/clear/no-match PASS (no SQL; loaded={dialog.IsLoaded}).");
+        }
+        finally { dialog.Close(); }
+        CheckOwnedPreviewAndHandoff(showOnIsolatedDesktop);
+    }
+
+    private static void CheckOwnedPreviewAndHandoff(bool show)
+    {
+        static RateRow Row(int id, decimal? price) => new(id, id, "Клапан", "", "шт", ["Вентиляция"],
+            "", null, "", null, 1, [null, null, null, price], "");
+        var from = new RateDocument(1, "Источник", 1, (false, 0), 0, [Row(11, 150)]);
+        var to = new RateDocument(99, "Приёмник", 99, (false, 0), 0, [Row(21, null)]);
+        var reviewed = new SqlServerRateTransfer.OwnedOriginal("11111111111111111111111111111111",
+            Guid.NewGuid(), new(from, to, ImmutableHashSet<int>.Empty), true,
+            [new(1, 11, null, null, null, 150, null, null, null, null, null),
+             new(99, 21, null, null, null, null, null, null, null, null, null)], 10, 10);
+        var ready = true;
+        var captures = 0;
+        var submits = 0;
+        var session = Guid.NewGuid();
+        var dialog = new RateTransferDialog(99, 10, "Приёмник", [(1, 10, "Источник")],
+            new(session, () => ready, id => ready && id == 1, (id, material) =>
+            {
+                Require(id == 1 && material, "Review must capture the selected source and material customer price");
+                captures++;
+                return Task.FromResult(reviewed);
+            },
+            command =>
+            {
+                Require(command.Intent.ClientSessionId == session && command.Intent.Changes is
+                    [{ Target: { Id: 21, Field: "price" } }], "One scoped intent includes only the approved customer price");
+                submits++;
+                return Task.CompletedTask;
+            }));
+        var combo = (ComboBox)dialog.FindName("SourceCombo");
+        var check = (Button)dialog.FindName("CheckButton");
+        var apply = (Button)dialog.FindName("ApplyButton");
+        try
+        {
+            combo.SelectedIndex = 1;
+            ready = false;
+            check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(captures == 0 && !apply.IsEnabled, "Stale owner must not load a scoped preview");
+            ready = true;
+            check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var grid = (DataGrid)dialog.FindName("PreviewGrid");
+            Require(captures == 1 && !apply.IsEnabled, "Preview must wait for one explicit recipient row selection");
+            grid.SelectedIndex = 0;
+            Require(apply.IsEnabled, "Selected ordinary material price enables Apply without legacy revision");
+            combo.SelectedIndex = 0;
+            Require(!apply.IsEnabled && submits == 0, "Changing the source invalidates the owned manifest");
+            if (!show) return;
+            combo.SelectedIndex = 1;
+            dialog.ShowInTaskbar = false;
+            dialog.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                grid.SelectedIndex = 0;
+                apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            }));
+            _ = dialog.ShowDialog();
+            Require(submits == 1 && captures == 2, "Owned dialog must hand off exactly once");
         }
         finally { dialog.Close(); }
     }

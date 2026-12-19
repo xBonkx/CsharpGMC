@@ -68,7 +68,7 @@ public static partial class SqlServerDatabase
     internal static AreaTransformResult CollapseAreaInTransaction(SqlConnection conn, SqlTransaction tx,
         long contractId, bool wholeContract, string revision, long objectId, string title,
         bool rectangularOnly = false, SqlExcelAreaWitness? excelWitness = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Action<long>? onCreatedSummary = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var rows = ReadCollapsePositions(conn, tx, contractId, excelWitness is not null, out var orders);
@@ -110,6 +110,7 @@ public static partial class SqlServerDatabase
                 if (orders is not null && newSummary.Order != orders.NextSummary(destination))
                     throw new DBConcurrencyException("Изменился исходный порядок позиций нового раздела Excel.");
                 summaries.Add(key, newSummary);
+                onCreatedSummary?.Invoke(newSummary.Id);
                 summary = newSummary;
             }
             else if (AreaReferenced(conn, tx, summary.Id))
@@ -325,27 +326,12 @@ public static partial class SqlServerDatabase
             foreach (var child in children)
             {
                 // The preceding serializable read already validated dependencies.
-                using var restore = new SqlCommand(
-                    "UPDATE dbo.positions SET system_id=@home,parent_id=NULL,[order]=@order," +
-                    "extra_json=@extra WHERE id=@id AND parent_id=@summary", conn, tx);
-                restore.Parameters.Add("@home", SqlDbType.BigInt).Value = child.Home;
-                restore.Parameters.Add("@order", SqlDbType.Int).Value = child.Order;
-                restore.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value =
-                    AreaCollapsePlan.RestoredMetadata(child.Json);
-                restore.Parameters.Add("@id", SqlDbType.BigInt).Value = child.Id;
-                restore.Parameters.Add("@summary", SqlDbType.BigInt).Value = summary.Id;
-                if (SqlDmlCount.Execute(restore) != 1)
-                    throw new DBConcurrencyException("Комплектующая исчезла во время разворачивания.");
+                RestoreAreaChild(conn, tx, summary.Id, child.Id, child.Home, child.Order,
+                    AreaCollapsePlan.RestoredMetadata(child.Json));
                 originSystems.Add(child.Home);
                 restored++;
             }
-            using (var delete = new SqlCommand(
-                "DELETE FROM dbo.positions WHERE id=@id AND parent_id IS NULL", conn, tx))
-            {
-                delete.Parameters.Add("@id", SqlDbType.BigInt).Value = summary.Id;
-                if (SqlDmlCount.Execute(delete) != 1)
-                    throw new DBConcurrencyException("Сводная строка была изменена.");
-            }
+            DeleteAreaSummary(conn, tx, summary.Id);
             originSystems.Add(summary.SystemId);
         }
 
@@ -385,6 +371,37 @@ public static partial class SqlServerDatabase
         AreaLog(conn, tx, contractId, objectId,
             $"{title}: м² развёрнуто обратно — {restored} строк");
         return new AreaTransformResult(true, restored, summaries.Count, 0, 0, null, revision);
+    }
+
+    private static void RestoreAreaChild(SqlConnection conn, SqlTransaction tx, long summary,
+        long id, long home, int order, string? metadata)
+    {
+        using var restore = new SqlCommand(
+            "UPDATE dbo.positions SET system_id=@home,parent_id=NULL,[order]=@order," +
+            "extra_json=@extra WHERE id=@id AND parent_id=@summary", conn, tx);
+        restore.Parameters.Add("@home", SqlDbType.BigInt).Value = home;
+        restore.Parameters.Add("@order", SqlDbType.Int).Value = order;
+        restore.Parameters.Add("@extra", SqlDbType.NVarChar, -1).Value = (object?)metadata ?? DBNull.Value;
+        restore.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
+        restore.Parameters.Add("@summary", SqlDbType.BigInt).Value = summary;
+        if (SqlDmlCount.Execute(restore) != 1)
+            throw new DBConcurrencyException("Комплектующая исчезла во время разворачивания.");
+    }
+
+    private static void DeleteAreaSummary(SqlConnection conn, SqlTransaction tx, long summary, bool requireOwnedUnreferenced = false)
+    {
+        var sql = "DELETE FROM dbo.positions WHERE id=@id AND parent_id IS NULL";
+        if (requireOwnedUnreferenced)
+            sql += " AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=@id) " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.positions stage WHERE stage.stage_src=@id) " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=@id) " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=@id) " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=@id) " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=@id)";
+        using var delete = new SqlCommand(sql, conn, tx);
+        delete.Parameters.Add("@id", SqlDbType.BigInt).Value = summary;
+        if (SqlDmlCount.Execute(delete) != 1)
+            throw new DBConcurrencyException("Сводная строка была изменена.");
     }
 
     internal const string AreaExpandCleanupSql = """

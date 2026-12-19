@@ -1,0 +1,39 @@
+using System.Text.Json;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerTrash
+{
+    // Use the ordinary independently-restorable snapshot, never the discard
+    // preview, which deliberately drops data that the trash cannot restore.
+    internal static Dictionary<string, object?> CaptureEmptyKpPayload(SqlConnection conn, SqlTransaction tx,
+        long document, long owner)
+    {
+        var dump = BuildContractDump(conn, tx, document, allowStage: false, expectedObjectId: owner);
+        RequireEmptyKpPayload(JsonSerializer.SerializeToElement(dump, JsonOptions), document, owner);
+        return dump;
+    }
+
+    internal static void RequireEmptyKpPayload(JsonElement snapshot, long document, long owner)
+    {
+        TrashRestoreSafety.ValidateSnapshot(snapshot, "contract");
+        var root = snapshot.GetProperty("contracts")[0];
+        if (root.GetProperty("id").GetInt64() != document || root.GetProperty("object_id").GetInt64() != owner ||
+            snapshot.EnumerateObject().Any(section => section.Name != "contracts" && section.Value.GetArrayLength() != 0))
+            throw new SqlWriteDependencyException("В корзину доступно только пустое КП без связанных документов и данных.");
+    }
+
+    internal static string EmptyKpPayloadDigest(Dictionary<string, object?> dump)
+    {
+        using var source = new StringReader(JsonSerializer.Serialize(dump, JsonOptions));
+        return DigestPayload(source);
+    }
+
+    internal static long KeepEmptyKpPayload(SqlConnection conn, SqlTransaction tx, long document, long owner,
+        string title, string objectName, Dictionary<string, object?> dump)
+    {
+        RequireEmptyKpPayload(JsonSerializer.SerializeToElement(dump, JsonOptions), document, owner);
+        return Store(conn, tx, "contract", title, objectName, dump).Id;
+    }
+}

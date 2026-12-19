@@ -40,6 +40,9 @@ public sealed class ExcelExistingComposition
         _sections = sections.ToDictionary(section => section.Id);
     }
 
+    internal bool BelongsToOrdinaryOwner(SqlSectionIdentity owner) =>
+        ContractId == owner.ContractId && ObjectId == owner.ObjectId && AreaMode.Length == 0;
+
     internal bool Matches(ExcelExistingComposition? current, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -147,6 +150,10 @@ public sealed class ExcelExistingUpdatePlan
         PlanId = planId;
         Differences = differences;
     }
+
+    internal bool HasScopedOrdinaryQuantitySource(SqlSectionIdentity owner) =>
+        !_contractLocked && _manualMappings.Count == 0 && DocumentBaseline is null &&
+        _composition?.BelongsToOrdinaryOwner(owner) == true;
 
     internal bool MatchesSourceComposition(IReadOnlyList<ExcelExistingDbRow> rows,
         IReadOnlyCollection<string> insertionSystems, CancellationToken token,

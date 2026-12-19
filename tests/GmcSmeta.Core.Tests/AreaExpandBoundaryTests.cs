@@ -83,7 +83,9 @@ public sealed class AreaExpandBoundaryTests
         Assert.DoesNotContain("tx.Commit(", core);
         Assert.DoesNotContain("DocumentWriteReceipt(", core);
         Assert.DoesNotContain("Open(connectionString)", core);
+        Assert.Contains("RestoreAreaChild(conn, tx,", core);
         Assert.Contains("SqlDmlCount.Execute(restore)", core);
+        Assert.Contains("DeleteAreaSummary(conn, tx, summary.Id);", core);
         Assert.Contains("SqlDmlCount.Execute(delete)", core);
         Assert.Contains("new SqlCommand(AreaExpandCleanupSql, conn, tx)", core);
         Assert.Contains("if (SqlFlag.Read(r, 3)) cleanupCandidates.Add(systemId)", core);

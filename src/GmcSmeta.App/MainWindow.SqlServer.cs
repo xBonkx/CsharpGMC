@@ -704,6 +704,8 @@ public partial class MainWindow
             _startupClosed) return;
         if (PageHost.Content is EstimateView editing && !editing.CanTransferDocument)
             throw new InvalidOperationException("Сначала завершите текущие правки и сверку.");
+        if (KpCopyUndoAffects(restored.Id))
+            throw new InvalidOperationException("Сначала сверьте отмену копии КП через F5.");
         if (_shellTrashPending is { } pending && TrashAffectsContract(pending.Command.Adapter, restored.Id))
             throw new InvalidOperationException("Сначала сверьте операцию корзины через F5.");
         if (_estimateCache.TryGetValue(restored.Id, out var cached) && !cached.CanTransferDocument)

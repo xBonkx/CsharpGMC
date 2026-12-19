@@ -1,0 +1,137 @@
+using System.Collections.Immutable;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class RateTransferOwnedCommandTests
+{
+    private static RateRow Row(int id, decimal?[] prices, bool supplier = false) =>
+        new(id, id, "Клапан", "", "шт", ["Вентиляция"], "", null, "", null,
+            1, prices.ToImmutableArray(), "") { Supplier = supplier ? "Поставщик" : "", SupplierId = supplier ? 9 : null };
+
+    private static SqlServerRateTransfer.OwnedOriginal Example()
+    {
+        var source = new RateDocument(1, "Источник", 1, (false, 0), 0, [Row(11, [5, 6, 40, 100], true)]);
+        var target = new RateDocument(2, "Получатель", 2, (false, 0), 0, [Row(22, [null, 8, 41, null])]);
+        return new("11111111111111111111111111111111", Guid.NewGuid(), new(source, target, []), true,
+            [new(1, 11, 5, 6, 40, 100, null, 111, 9, null, null),
+             new(2, 22, null, 8, 41.00000000000001d, null, "{\"qty\":\"2+2\"}", 122, null, null, null)], 101, 101, 19, 23);
+    }
+
+    private static SqlServerRateTransfer.OwnedCommand Plan(SqlServerRateTransfer.OwnedOriginal original, Guid session) =>
+        original.PrepareSingleCustomerPrice(11, 22, false, Guid.NewGuid(), session);
+
+    [Fact]
+    public void PreviewRefusesNativeOwnerAndRateDriftAndInverseRequiresOwnReceipt()
+    {
+        var original = Example();
+        var session = Guid.NewGuid();
+        var command = Plan(original, session);
+        command.RequireCurrent(original);
+        SqlServerRateTransfer.OwnedOriginal Change(long targetCompany, SqlServerRateTransfer.NativeRateRow source) =>
+            new(original.Nonce, original.Epoch, original.Data, true, [source, original.Rows[22]], 101, 101, 19, targetCompany);
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireCurrent(Change(24, original.Rows[11])));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireCurrent(Change(23, original.Rows[11] with { Price = Math.BitIncrement(100d) })));
+        var write = Assert.Single(command.Intent.Changes);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(write.Target, write.Expected, write.Desired)]);
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), Guid.NewGuid(), result));
+        Assert.Null(Assert.Single(command.CreateInverse(Guid.NewGuid(), session, result).Intent.Changes).Desired.Value);
+    }
+
+    [Fact]
+    public void MissingOrMismatchedOptInCannotOpenSqlThroughTheGenericOrTypedWriter()
+    {
+        var command = Plan(Example(), Guid.NewGuid());
+        Assert.DoesNotContain(command.Kind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.Throws<InvalidOperationException>(() => command.Apply(null!, null!, command.Intent));
+        if (!SqlWriteProtocolAdmission.IsFixture32Kind(command.Kind))
+            Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.Prepare(command.Intent, command));
+        var scope = command.PrepareScope(command.Intent);
+        var unregistered = new SqlWritePreparedCommand(command.Intent, command, scope,
+            scope.WithExecutorPrefix(command.Intent.OperationId), "22222222222222222222222222222222");
+        var refused = Assert.Throws<InvalidOperationException>(() =>
+            SqlWriteExecutor.ExecutePrepared("InvalidTestKeyword=NoNetwork", unregistered));
+        Assert.Contains("отдельно установленного допуска", refused.Message);
+    }
+
+    [Fact]
+    public void OrdinaryPairExcludesRestAndArchiveButDoesNotRequireMissingCompany()
+    {
+        var snapshot = SqlServerRateTransfer.OwnedOrdinaryRateDocumentPredicate(hold: false);
+        var locked = SqlServerRateTransfer.OwnedOrdinaryRateDocumentPredicate(hold: true);
+        Assert.Contains("c.kind=N'kp'", snapshot);
+        Assert.Contains("c.stage_of IS NULL", snapshot);
+        Assert.Contains("c.stage_rest=0", snapshot);
+        Assert.Contains("o.archived=0", snapshot);
+        Assert.Contains("DATALENGTH(c.kind)=DATALENGTH(N'kp')", snapshot);
+        Assert.Contains("agreement_migration_links", snapshot);
+        Assert.Contains("c.agreement_id IS NULL", snapshot);
+        Assert.Contains("gmc_kp_archived:", snapshot);
+        Assert.DoesNotContain("company_id", snapshot);
+        Assert.DoesNotContain("HOLDLOCK", snapshot);
+        Assert.Equal(snapshot.Replace("dbo.meta AS km", "dbo.meta AS km WITH (HOLDLOCK)")
+            .Replace("dbo.agreement_migration_links AS map", "dbo.agreement_migration_links AS map WITH (HOLDLOCK)"), locked);
+    }
+
+    [Fact]
+    public void TerminalProofRejectsAnUnrelatedWriteOrTriggerChangingAnyTransferredValue()
+    {
+        var original = Example();
+        var command = Plan(original, Guid.NewGuid());
+        var expected = original.Rows[22] with { Price = 100d };
+        SqlServerRateTransfer.OwnedOriginal Readback(SqlServerRateTransfer.NativeRateRow source, SqlServerRateTransfer.NativeRateRow target) =>
+            new(original.Nonce, original.Epoch, original.Data, true, [source, target], 101, 101, 19, 23);
+        var applied = Assert.Single(command.RequireResult(original, Readback(original.Rows[11], expected)));
+        Assert.Null(applied.Before.Value);
+        Assert.Equal(100d, applied.After.Value);
+        var receipt = new SqlWriteReceipt(command.Intent, [applied]);
+        Assert.True(command.MatchesTargetReadbackRows(receipt, new Dictionary<long, SqlServerRateTransfer.NativeRateRow> { [22] = expected }));
+        Assert.False(command.MatchesTargetReadbackRows(receipt, new Dictionary<long, SqlServerRateTransfer.NativeRateRow> { [22] = expected with { Price = 101d } }));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireResult(original,
+            Readback(original.Rows[11], expected with { Formulas = "{}" })));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireResult(original,
+            Readback(original.Rows[11] with { WorkCost = 8d }, expected)));
+    }
+
+    [Fact]
+    public void SingleCustomerPriceCopiesExactlyOneRateIntoExplicitlyConfirmedZero()
+    {
+        var baseline = Example();
+        var target = baseline.Data.Target with { Rows = [Row(22, [null, 8, 41, 0])] };
+        var original = new SqlServerRateTransfer.OwnedOriginal(baseline.Nonce, baseline.Epoch,
+            new(baseline.Data.Source, target, []), true,
+            [baseline.Rows[11], baseline.Rows[22] with { Price = 0d, Formulas = "{ \"qty\": \"2+2\" }" }],
+            101, 101);
+        var session = Guid.NewGuid();
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            original.PrepareSingleCustomerPrice(11, 22, false, Guid.NewGuid(), session));
+        var command = original.PrepareSingleCustomerPrice(11, 22, true, Guid.NewGuid(), session);
+        var write = Assert.Single(command.Intent.Changes);
+        Assert.Equal("price", write.Target.Field);
+        Assert.Equal(0d, write.Expected.Value);
+        Assert.Equal(100d, write.Desired.Value);
+        Assert.Equal(22L, write.Target.Id);
+        command.RequireCurrent(original);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(write.Target, write.Expected, write.Desired)]);
+        var inverse = command.CreateInverse(Guid.NewGuid(), session, new(SqlWriteExecutionState.ConfirmedApplied, receipt));
+        Assert.Equal(0d, Assert.Single(inverse.Intent.Changes).Desired.Value);
+
+        SqlServerRateTransfer.OwnedOriginal Alter(long donorObject, string formula, double price, bool protectedPrice = false) =>
+            new(original.Nonce, original.Epoch,
+                new(original.Data.Source, original.Data.Target, protectedPrice ? [22] : []), true,
+                [original.Rows[11], original.Rows[22] with { Price = price, Formulas = formula }], donorObject, 101);
+        Assert.Throws<SqlWriteDependencyException>(() => Alter(102, "{}", 0d)
+            .PrepareSingleCustomerPrice(11, 22, true, Guid.NewGuid(), session));
+        Assert.Throws<SqlWriteDependencyException>(() => Alter(101, "{\"price\":null}", 0d)
+            .PrepareSingleCustomerPrice(11, 22, true, Guid.NewGuid(), session));
+        Assert.Throws<SqlWriteDependencyException>(() => Alter(101, "{}", 0d, protectedPrice: true)
+            .PrepareSingleCustomerPrice(11, 22, true, Guid.NewGuid(), session));
+        Assert.Throws<SqlWriteDependencyException>(() => Alter(101, "{}", 5d)
+            .PrepareSingleCustomerPrice(11, 22, true, Guid.NewGuid(), session));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            inverse.RequireCurrent(Alter(101, "{\"price\":\"10*10\"}", 100d)));
+    }
+
+}

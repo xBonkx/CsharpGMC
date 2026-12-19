@@ -627,8 +627,16 @@ public partial class MainWindow : Window
         EditSqlServerContractProperties(doc, true, revision);
     }
 
-    internal void CopyCurrentDocument(DocRow doc, string revision) =>
+    internal void CopyCurrentDocument(DocRow doc, string revision)
+    {
+        if (ScopedShellNonce is { } nonce)
+        {
+            if (CanOfferOwnedKpCopy(doc)) _ = RunOwnedKpCopyAsync(doc, nonce);
+            else StatusText.Text = "Копирование недоступно: откройте обычное КП, завершите правки и проверьте допуск.";
+            return; // S-01 never copies a document via the legacy writer.
+        }
         NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id, expectedRevision: revision);
+    }
 
     internal void CreateDopAgreement(DocRow doc, string revision)
     {
@@ -1427,9 +1435,24 @@ public partial class MainWindow : Window
                 };
                 menu.Items.Add(make);
                 var copy = ContextMenuIcons.Create(doc.StageRest ? "Создать КП из остатка…" : "Создать копию КП (вариант)…", "Duplicate",
-                    activeWrite);
-                copy.Click += (_, _) => RunDocumentWrite(() => NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id));
+                    menuNonce is null ? activeWrite : CanOfferOwnedKpCopy(doc));
+                copy.Click += (_, _) =>
+                {
+                    if (menuNonce is null) RunDocumentWrite(() => NewContractFlow(doc.ObjectId, doc.Kind, copyFrom: doc.Id));
+                    else if (ValidDocumentTarget() && CanOfferOwnedKpCopy(doc))
+                        _ = RunOwnedKpCopyAsync(doc, menuNonce);
+                };
                 menu.Items.Add(copy);
+                if (menuNonce is not null && CanOfferOwnedKpCopyUndo(doc))
+                {
+                    var undoCopy = ContextMenuIcons.Create("Отменить создание этой копии КП…", "Undo");
+                    undoCopy.Click += (_, _) =>
+                    {
+                        if (ValidDocumentTarget() && CanOfferOwnedKpCopyUndo(doc))
+                            _ = RunOwnedKpCopyUndoAsync(doc);
+                    };
+                    menu.Items.Add(undoCopy);
+                }
                 if (!compactKp)
                 {
                     var scopedStages = ScopedShellNonce is not null && parent is { Archived: false };
@@ -1532,17 +1555,29 @@ public partial class MainWindow : Window
             if (!doc.IsKpArchived)
             {
                 menu.Items.Add(new Separator());
-                var delete = ContextMenuIcons.Create(
-                    doc.Kind switch { "main" => "Удалить приложение…", "dop" => "Удалить допсоглашение…", _ => "Удалить КП…" },
-                    "Trash", ScopedShellNonce is null && activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest &&
-                        !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
-                if (ScopedShellNonce is not null)
+                if (menuNonce is not null && IsEmptyKpTrashCandidate(doc))
                 {
-                    delete.ToolTip = ScopedDocumentDeleteUnavailable;
-                    ToolTipService.SetShowOnDisabled(delete, true);
+                    var transfer = ContextMenuIcons.Create("Перенести пустое КП в корзину…", "Trash",
+                        CanOfferOwnedEmptyKpTrash(doc), danger: true);
+                    transfer.ToolTip = EmptyKpTrashUnavailable;
+                    ToolTipService.SetShowOnDisabled(transfer, true);
+                    transfer.Click += (_, _) => RunDocumentCommand(() => _ = RunOwnedEmptyKpTrashAsync(doc));
+                    menu.Items.Add(transfer);
                 }
-                delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
-                menu.Items.Add(delete);
+                else
+                {
+                    var delete = ContextMenuIcons.Create(
+                        doc.Kind switch { "main" => "Удалить приложение…", "dop" => "Удалить допсоглашение…", _ => "Удалить КП…" },
+                        "Trash", ScopedShellNonce is null && activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest &&
+                            !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
+                    if (ScopedShellNonce is not null)
+                    {
+                        delete.ToolTip = ScopedDocumentDeleteUnavailable;
+                        ToolTipService.SetShowOnDisabled(delete, true);
+                    }
+                    delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
+                    menu.Items.Add(delete);
+                }
             }
         }
 
@@ -1576,7 +1611,12 @@ public partial class MainWindow : Window
     /// </summary>
     private void OpenTrash()
     {
-        if (_shellTrashBusy) return;
+        if (_emptyKpTrashBusy || _shellTrashBusy) return;
+        if (_emptyKpTrashPending is not null)
+        {
+            _ = RecoverEmptyKpTrashAsync();
+            return;
+        }
         if (_shellTrashPending is not null)
         {
             if (ScopedShellNonce is { } recoveryNonce)
@@ -1653,6 +1693,11 @@ public partial class MainWindow : Window
         bool showActs = false)
     {
         if (_startupClosed || _serverConn is null || _sqlConnectionString is null) return;
+        if (EmptyKpTrashAffects(contractId))
+        {
+            StatusText.Text = "Сначала сверьте перенос этого КП в корзину через F5.";
+            return;
+        }
         if (KpApplicationAffects(contractId))
         {
             StatusText.Text = "Сначала сверьте оформление этого КП через F5.";

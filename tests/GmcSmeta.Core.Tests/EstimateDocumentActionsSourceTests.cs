@@ -49,7 +49,8 @@ public sealed class EstimateDocumentActionsSourceTests
     public void ScopedDocumentDeletionExplainsUnavailableTrashTransferAndCannotFallBack()
     {
         var menu = Source("EstimateView.DocumentActions.cs");
-        var entry = menu[menu.IndexOf("Add(\"Удалить документ…", StringComparison.Ordinal)..];
+        var entry = menu[menu.IndexOf("Add(\"Удалить документ…", StringComparison.Ordinal)..
+            menu.IndexOf("Add(\"Перенести пустое КП в корзину…", StringComparison.Ordinal)];
         Assert.Contains("_scopedReadNonce is null && ordinary && Write(false)", entry);
         Assert.Contains("disabledReason: _scopedReadNonce is null ? null : () => MainWindow.ScopedDocumentDeleteUnavailable", entry);
         Assert.Contains("ToolTipService.SetShowOnDisabled(item, true)", menu);
@@ -65,6 +66,34 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.True(guard >= 0 && read > guard);
         Assert.Contains("StatusText.Text = ScopedDocumentDeleteUnavailable", flow[guard..read]);
         Assert.Contains("return;", flow[guard..read]);
+    }
+
+    [Fact]
+    public void EmptyKpTrashRechecksOwnerAfterDefaultNoAndReconcilesWithoutAnotherWrite()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs");
+        Assert.Contains("RunOwnedEmptyKpTrashAsync(document)", menu);
+        Assert.Contains("CanOfferOwnedEmptyKpTrash(document)", menu);
+        Assert.Contains("RunOwnedEmptyKpTrashAsync(doc)", Source("MainWindow.xaml.cs"));
+        Assert.Contains("RecoverEmptyKpTrashAsync()", Source("MainWindow.Navigation.cs"));
+        var flow = Source("MainWindow.EmptyKpTrash.cs");
+        Assert.Contains("TrashCommand.ClientCanPrepare &&", flow);
+        Assert.Contains("Positions: 0", flow);
+        Assert.Contains("ReferenceEquals(PageHost.Content, page) && DocumentLocallyCurrent(doc)", flow);
+        var confirm = flow.IndexOf("MessageBoxResult.No", StringComparison.Ordinal);
+        var follow = flow.IndexOf("if (!ReviewCurrent())", confirm, StringComparison.Ordinal);
+        var reserve = flow.IndexOf("_shellTrashOrder.Reserve()", StringComparison.Ordinal);
+        var enqueue = flow.IndexOf("queue.EnqueueScoped", StringComparison.Ordinal);
+        Assert.True(confirm >= 0 && confirm < follow && follow < reserve && reserve < enqueue);
+        var finish = flow[flow.IndexOf("private async Task FinishEmptyKpTrashAsync", StringComparison.Ordinal)..];
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)", finish);
+        Assert.DoesNotContain("ExecutePrepared", finish);
+        Assert.DoesNotContain("EnqueueScoped", finish);
+        var receipt = finish.IndexOf("RequireConfirmed", StringComparison.Ordinal);
+        var readback = finish.IndexOf("ReadConfirmedEntry", StringComparison.Ordinal);
+        var publish = finish.IndexOf("PublishScopedObjectRows", StringComparison.Ordinal);
+        var display = finish.IndexOf("Запись №", StringComparison.Ordinal);
+        Assert.True(receipt >= 0 && receipt < readback && readback < publish && publish < display);
     }
 
     [Fact]

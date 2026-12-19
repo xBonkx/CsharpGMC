@@ -16,6 +16,9 @@ public static partial class SqlServerExcelExistingUpdate
         owner is { Schema32Fixture: true, ContractId: > 0 and <= int.MaxValue, ObjectId: > 0, Kind: "kp",
             Locked: false, StageOf: null, AgreementId: null, BaseContractId: null };
 
+    internal static string ScopedSpecificationRevision(SqlWriteFeedCursor cursor) =>
+        "s01-preview:" + cursor.ProtocolEpoch.ToString("N") + "/" + cursor.Version.ToString(CultureInfo.InvariantCulture);
+
     internal static Task<ScopedSpecificationPreview> CompareOwnedSpecificationAsync(string connection, string nonce,
         SqlWriteFeedCursor displayed, SqlSectionIdentity expected, string file, string fingerprint,
         ExcelImportBlock block, CancellationToken token)
@@ -47,7 +50,7 @@ public static partial class SqlServerExcelExistingUpdate
             // No update plan or legacy revision leaves the read-only route.
             var source = ExcelExistingUpdatePlan.Flatten([block], ct);
             var plan = ExcelExistingUpdatePlan.Build(expected.ContractId,
-                "s01-preview:" + cursor.ProtocolEpoch.ToString("N") + "/" + cursor.Version.ToString(CultureInfo.InvariantCulture),
+                ScopedSpecificationRevision(cursor),
                 fingerprint, origin.Projection.Rows, source, origin.Projection.InsertionSystems,
                 token: ct, additionBlocker: origin.Projection.AdditionIssue,
                 composition: new ExcelExistingComposition(expected.ContractId, origin.ObjectId, origin.AreaMode,

@@ -15,6 +15,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         Require(intent);
+        if (excelQuantity is not null) return ApplyExcelQuantityAndRecord(conn, tx, intent);
         using (var slot = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql, conn, tx)) slot.ExecuteNonQuery();
         var prior = previous is { } history ? ReadProof(conn, tx, history, default) : null;
         var catalogKeys = new Dictionary<long, SqlWriteValue>();
@@ -245,6 +246,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         if (contract != original.Owner.ContractId) return null;
         var proof = ReadProof(conn, tx, new(Intent), token);
         RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
+        if (excelQuantity is not null)
+        {
+            RequireExcelQuantityTargets(conn, tx, token);
+            VerifyExcelQuantityAudit(conn, tx, token);
+        }
         return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
     }
 

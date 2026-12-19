@@ -381,7 +381,10 @@ public partial class MainWindow
     // synchronous post-write reload path, and never publish an obsolete result.
     private async void RefreshWorkspaceNavigation()
     {
+        if (_emptyKpTrashBusy) return;
+        if (_emptyKpTrashPending is not null) { await RecoverEmptyKpTrashAsync(); return; }
         if (HasKpApplicationToSettle) { await RecoverKpApplicationAsync(); return; }
+        if (HasKpCopyToSettle) { await RecoverOwnedKpCopyAsync(); return; }
         if (_objectArchiveBusy) return;
         if (_objectArchivePending is not null) { await RecoverOwnedObjectArchiveAsync(); return; }
         if (_kpArchiveBusy || _shellTrashBusy) return;
