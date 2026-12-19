@@ -709,6 +709,41 @@ public partial class EstimateView
         }
     }
 
+    private bool IsVisibleSmrModeHistory(SqlWritePreparedCommand command) =>
+        _visibleEstimateMode == "estimate" && _doc is { Kind: "kp", IsStage: false } &&
+        _scopedModeOriginal is not null && command.Adapter is SqlSmrModeCommand &&
+        command.Intent.AtomicGroupId is null &&
+        command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract, Field: "smr_mode" } }];
+
+    private bool SmrModeHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
+        IsVisibleSmrModeHistory(step.Command) && !_detached && IsLoaded && IsVisible && IsEnabled &&
+        EstimateTablePanel.IsVisible && !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
+        !string.IsNullOrEmpty(_publishedEstimateRevision) && _publishedEstimateRevision == _serverRevision &&
+        Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0 && _reloadCancellation is null &&
+        _scopedModeOriginal is { } mode && mode.ContractId == _contractId &&
+        _scopedArticleOriginal is { } articles && articles.ContractId == _contractId &&
+        _scopedCursor is { IsPartial: false } cursor && mode.ProtocolEpoch == cursor.ProtocolEpoch &&
+        _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+        _scopedFeedKinds?.Contains(step.Command.Adapter.Kind) == true &&
+        step.Command.Adapter is SqlSmrModeCommand modeCommand && modeCommand.MatchesReadbackOwner(articles) &&
+        step.Result.Receipt?.Changes is [var change] && change.Target.Id == mode.ContractId &&
+        change.Target.Field == "smr_mode" && change.After.Equals(articles.SmrMode) &&
+        change.Before.Equals(SqlWriteValue.From(mode.Snapshot.CurrentMode));
+
+    private Func<bool> CaptureSmrModeHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
+    {
+        var steps = undo ? _scopedUndo : _scopedRedo;
+        var original = _scopedModeOriginal;
+        var document = _estimate;
+        var visit = _scopedEstimateVisit;
+        return () => SmrModeHistoryPublished(step) && visit == _scopedEstimateVisit &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(original, _scopedModeOriginal) &&
+            steps.Count != 0 && ReferenceEquals(steps[^1].Command, step.Command) &&
+            ReferenceEquals(steps[^1].Result, step.Result) &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+    }
+
     // ---------------------------------------------------------------- режим СМР (_save_smr_mode)
     private bool _smrComboSilent;
 

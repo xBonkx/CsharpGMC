@@ -1,5 +1,6 @@
 using ContractHeaderCommand = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractHeaderCommand;
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -400,9 +401,27 @@ public partial class EstimateView
             if (!ScopedEstimateReady(estimate) || _scopedModeOriginal is not { } original ||
                 original.ProtocolEpoch != _scopedCursor?.ProtocolEpoch || original.ContractId != _contractId)
                 throw new InvalidOperationException("Режим недоступен: обновите документ S-01.");
+            var document = _estimate;
+            var cursor = _scopedCursor;
+            var nonce = _scopedReadNonce;
+            var session = _scopedSession;
+            var visit = _scopedEstimateVisit;
+            bool Current() => !_detached && IsLoaded && IsVisible && IsEnabled &&
+                TotalsFooterPanel.IsVisible && _visibleEstimateMode == "estimate" &&
+                !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
+                visit == _scopedEstimateVisit && ReferenceEquals(document, _estimate) &&
+                ReferenceEquals(estimate, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
+                nonce == _scopedReadNonce && session == _scopedSession &&
+                ReferenceEquals(original, _scopedModeOriginal) && cursor is { IsPartial: false } &&
+                _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+                _scopedFeedKinds?.Contains(SqlSmrModeCommand.FixtureKind) == true &&
+                original.ContractId == _contractId && _publishedEstimateRevision == _serverRevision &&
+                !estimate.Locked && !estimate.MoneyFromStages && SmrModeCombo.IsEnabled &&
+                SmrModeCombo.SelectedItem is ComboBoxItem { Tag: string selected } && selected == mode;
             var command = SqlSmrModeCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, mode);
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Режим СМР", "smr_mode", mode);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Режим СМР", "smr_mode", mode,
+                ownerBeforeAdmission: Current);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
         finally { if (_estimate is { } current) SetSmrControls(current); }
@@ -423,6 +442,7 @@ public partial class EstimateView
         if (IsVisibleMaterialsSaleHistory(steps[^1].Command) && !MaterialsSaleHistoryPublished(steps[^1])) return false;
         if (IsVisibleTotalsTransportHistory(steps[^1].Command) && !TotalsTransportHistoryPublished(steps[^1])) return false;
         if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
+        if (IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
         if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true } &&
             !ClipboardPriceHistoryPublished(steps[^1])) return false;
@@ -541,6 +561,8 @@ public partial class EstimateView
                 numericOwner = CaptureTotalsTransportHistoryOwner(undo, previous);
             if (IsVisibleHeaderTotalsHistory(previous.Command))
                 numericOwner = CaptureHeaderTotalsHistoryOwner(undo, previous);
+            if (IsVisibleSmrModeHistory(previous.Command))
+                numericOwner = CaptureSmrModeHistoryOwner(undo, previous);
             if (previous.Command.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true })
                 numericOwner = CaptureClipboardPriceHistoryOwner(undo, previous);
             else if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&

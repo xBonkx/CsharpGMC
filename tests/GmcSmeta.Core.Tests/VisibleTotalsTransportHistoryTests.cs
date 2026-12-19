@@ -81,6 +81,32 @@ public sealed class VisibleTotalsTransportHistoryTests
     }
 
     [Fact]
+    public void PlainKpSmrModeSwitchCapturesVisitAndVerifiesOwnHistoryBeforeUndo()
+    {
+        var header = App("EstimateView.Header.cs");
+        var route = App("EstimateView.ScopedDiscount.cs");
+        foreach (var headerFence in new[] { "IsVisibleSmrModeHistory(SqlWritePreparedCommand command)",
+            "_scopedModeOriginal is not null && command.Adapter is SqlSmrModeCommand",
+            "Target: { Entity: SqlWriteEntity.Contract, Field: \"smr_mode\" }",
+            "IsVisibleSmrModeHistory(step.Command) && !_detached", "EstimateTablePanel.IsVisible",
+            "mode.ProtocolEpoch == cursor.ProtocolEpoch", "_scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true",
+            "_scopedFeedKinds?.Contains(step.Command.Adapter.Kind) == true",
+            "modeCommand.MatchesReadbackOwner(articles)",
+            "change.After.Equals(articles.SmrMode)",
+            "change.Before.Equals(SqlWriteValue.From(mode.Snapshot.CurrentMode))",
+            "ReferenceEquals(steps[^1].Result, step.Result)" })
+            Assert.Contains(headerFence, header);
+        foreach (var routeFence in new[] { "IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])",
+            "if (IsVisibleSmrModeHistory(previous.Command))",
+            "numericOwner = CaptureSmrModeHistoryOwner(undo, previous);",
+            "ReferenceEquals(original, _scopedModeOriginal) && cursor is { IsPartial: false }",
+            "visit == _scopedEstimateVisit && ReferenceEquals(document, _estimate)",
+            "SmrModeCombo.SelectedItem is ComboBoxItem { Tag: string selected } && selected == mode;",
+            "ownerBeforeAdmission: Current" })
+            Assert.Contains(routeFence, route);
+    }
+
+    [Fact]
     public void JournalConfirmedManualSmrPercentInvertsOnlyItsNativeValue()
     {
         var owner = Guid.NewGuid();
