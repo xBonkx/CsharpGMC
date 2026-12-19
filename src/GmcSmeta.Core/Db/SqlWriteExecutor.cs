@@ -165,6 +165,7 @@ public static class SqlWriteExecutor
                 SqlPurchasePriceKeyCommand { RequiresOwnedMaterialsJournalProof: true } or
                 SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true } or
                 SqlPurchasePriceKeyCommand { RequiresOwnedSummarySaleJournalProof: true } or
+                SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true } or
                 SqlPurchasePriceKeyCommand { RequiresOwnedFormulaCreationJournalProof: true } or
                 SqlPurchasePriceKeyCommand { RequiresOwnedAreaClearJournalProof: true })
                 return (SqlWriteJournalResult.Recorded(((SqlPurchasePriceKeyCommand)adapter)

@@ -118,7 +118,16 @@ internal static class SqlPurchasePriceWriteSql
             throw new SqlWriteDependencyException("Exact standalone Materials planned markup requires terminal journal proof.");
         var materialFact = intent.Expectations.SingleOrDefault(e =>
             e.Target.Entity == SqlWriteEntity.Procurement && e.Target.Field == "cost_price");
-        if (recordTerminalGroup && !clipboardPrice && !directMaterialsPrice && materialPlan is null && materialFact is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !summarySaleGroup && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
+        // Match the exact membership policy used by logical-key validation.
+        // Raw purchase-price candidates intentionally retain their narrower legacy contract.
+        var requireInEstimate = !hasFormula || intent.Expectations.Any(e =>
+            e.Target.Entity == SqlWriteEntity.Position && e.Target.Field == "out_of_kp" &&
+            Equals(e.Expected.Value, false));
+        var summaryWorkDirect = recordTerminalGroup && logicalKey && requireInEstimate && !markup &&
+            field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) &&
+            intent.AtomicGroupId is null && terminalGroup is null && edits.Count == 1 &&
+            edits[0].Original.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false };
+        if (recordTerminalGroup && !clipboardPrice && !directMaterialsPrice && materialPlan is null && materialFact is null && !directFormulaJournalProof && !directAreaClearJournalProof && !estimatePriceLike && !materialsSaleClear && !materialsSaleGroup && !summarySaleGroup && !summaryWorkDirect && !(field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true) &&
             !(field is (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell) && terminalGroup?.IsOwnedSummarySupplierWorkCost == true))
             throw new ArgumentException("Exact owned numeric group is required to record here.");
         var exactBefore = hasFormula ? ExactBeforeTemplate.Replace("{{column}}", column) :
@@ -146,11 +155,6 @@ internal static class SqlPurchasePriceWriteSql
             exactBefore += " AND CONVERT(binary(8),p.purchase_price)=CONVERT(binary(8),@mp_cost) " +
                 (materialFact is null ? SqlPlainPositionRead.MaterialPlanMarkupProcurementAbsent : "");
         }
-        // Match the exact membership policy used by logical-key validation.
-        // Raw purchase-price candidates intentionally retain their narrower legacy contract.
-        var requireInEstimate = !hasFormula || intent.Expectations.Any(e =>
-            e.Target.Entity == SqlWriteEntity.Position && e.Target.Field == "out_of_kp" &&
-            Equals(e.Expected.Value, false));
         if (summarySaleGroup && !requireInEstimate)
             throw new ArgumentException("Exact owned Summary membership required.");
         if (clipboardPrice && (!requireInEstimate || materialPlan is not null || materialFact is not null))
@@ -250,7 +254,7 @@ internal static class SqlPurchasePriceWriteSql
         var verifyUnchangedMaterialsPurchase = recordTerminalGroup &&
             field == SqlPositionNumericField.PurchasePrice && terminalGroup?.IsOwnedMaterials == true;
         var terminalInput = recordTerminalGroup && (directMaterialsPrice || changedCount > 0 || verifyUnchangedSummary || verifyUnchangedEstimatePrice
-            || verifyUnchangedMaterialsPurchase || materialsSaleClear || materialsSaleGroup || summarySaleGroup || clipboardPrice || materialPlan is not null ||
+            || verifyUnchangedMaterialsPurchase || materialsSaleClear || materialsSaleGroup || summarySaleGroup || summaryWorkDirect || clipboardPrice || materialPlan is not null ||
             materialFact is not null || directFormulaJournalProof)
             ? sql.ToString() : null;
         if (changedCount > 0)
@@ -318,7 +322,7 @@ internal static class SqlPurchasePriceWriteSql
             sql.Append(" WHERE 1=1 ").Append(terminalGroup.SummarySupplierHasInvoiceFact
                 ? SqlPlainPositionRead.SummarySupplierWorkSellWithFactReceiptEligibility
                 : SqlPlainPositionRead.SummarySupplierWorkCostReceiptEligibility);
-        else if (summarySaleGroup || directEstimateRoot || clipboardPrice)
+        else if (summarySaleGroup || summaryWorkDirect || directEstimateRoot || clipboardPrice)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility);
         else if (directMaterialsPrice)
             sql.Append(" WHERE 1=1 ").Append(SqlPlainPositionRead.PlainOwnedRootMarkerReceiptEligibility);
@@ -333,11 +337,11 @@ internal static class SqlPurchasePriceWriteSql
         // Reuse the existing membership decoder after the last write. For
         // journal-owning routes, this query belongs in the post-journal batch.
         var verifyTerminalGroup = terminalGroup is not null && changedCount > 0 ||
-            verifyUnchangedSummary || verifyUnchangedEstimatePrice || verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySaleGroup;
+            verifyUnchangedSummary || verifyUnchangedEstimatePrice || verifyUnchangedMaterialsPurchase || materialsSaleGroup || summarySaleGroup || summaryWorkDirect;
         var finalRead = terminalInput is not null ? sql.ToString(finalReadStart, sql.Length - finalReadStart) : null;
-        var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null;
+        var groupInBusinessBatch = verifyTerminalGroup && terminalInput is null && terminalGroup is not null;
         if (groupInBusinessBatch) sql.AppendLine(terminalGroup!.BindCurrent(cmd));
-        var preimageOnly = directMaterialsPrice || directEstimateRoot || directAreaClearJournalProof || materialFact is not null || componentFormulaJournalProof || summarySaleGroup || clipboardPrice;
+        var preimageOnly = directMaterialsPrice || directEstimateRoot || directAreaClearJournalProof || materialFact is not null || componentFormulaJournalProof || summarySaleGroup || summaryWorkDirect || clipboardPrice;
         var exactPreimageFormula = directMaterialsPrice || directEstimateRoot || materialFact is not null || componentFormulaJournalProof || summarySaleGroup && hasFormula || clipboardPrice;
         if (preimageOnly)
         {
@@ -356,7 +360,7 @@ internal static class SqlPurchasePriceWriteSql
             {
                 InvalidDataException WrongPreimage() => new(directMaterialsPrice ? "Unexpected Materials root price preimage." :
                     directEstimateRoot ? "Unexpected estimate numeric preimage." :
-                    summarySaleGroup ? "Unexpected Summary price preimage." :
+                    summarySaleGroup || summaryWorkDirect ? "Unexpected Summary price preimage." :
                     clipboardPrice ? "Unexpected clipboard price preimage." :
                     componentFormulaJournalProof ? "Unexpected component numeric preimage." :
                     exactPreimageFormula ? "Unexpected materials fact-markup preimage." : "Unexpected manual-area preimage.");

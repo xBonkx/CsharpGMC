@@ -782,6 +782,11 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
         RequiresInEstimate && Intent.AtomicGroupId is not null &&
         displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
+    internal bool RequiresOwnedSummaryWorkJournalProof =>
+        FixtureNonce is not null && Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
+        RequiresInEstimate && Intent.AtomicGroupId is null && displayGroup is null &&
+        !markup && !materialsSaleClear && originals.Length == 1 &&
+        originals[0].Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false };
 
     internal bool RequiresOwnedFormulaCreationJournalProof { get; }
     internal bool RequiresOwnedAreaClearJournalProof { get; }
@@ -789,7 +794,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent) =>
         IsOwnedSummarySupplierWorkCost
             ? throw new InvalidOperationException("Exact scoped supplier work scalar requires terminal journal proof.")
-            : RequiresOwnedEstimatePriceLikeJournalProof || RequiresOwnedSummarySaleJournalProof || RequiresOwnedClipboardPriceJournalProof
+            : RequiresOwnedEstimatePriceLikeJournalProof || RequiresOwnedSummarySaleJournalProof ||
+                RequiresOwnedSummaryWorkJournalProof || RequiresOwnedClipboardPriceJournalProof
                 ? throw new InvalidOperationException("Exact scoped price group requires terminal journal proof.")
                 : RequiresOwnedFormulaCreationJournalProof || RequiresOwnedAreaClearJournalProof
                     ? throw new InvalidOperationException("Exact scoped formula or manual area write requires terminal journal proof.")
@@ -807,7 +813,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal SqlWriteReceipt ApplyAndRecordOwnedPurchaseGroup(SqlConnection connection, SqlTransaction transaction, SqlWriteIntent intent)
     {
         if (!RequiresOwnedMaterialsJournalProof && !RequiresOwnedEstimatePriceLikeJournalProof &&
-            !RequiresOwnedSummarySaleJournalProof && !RequiresOwnedFormulaCreationJournalProof && !RequiresOwnedAreaClearJournalProof &&
+            !RequiresOwnedSummarySaleJournalProof && !RequiresOwnedSummaryWorkJournalProof &&
+            !RequiresOwnedFormulaCreationJournalProof && !RequiresOwnedAreaClearJournalProof &&
             !RequiresOwnedClipboardPriceJournalProof)
             throw new InvalidOperationException("Exact owned numeric journal route required.");
         return ApplyCore(connection, transaction, intent, record: true);

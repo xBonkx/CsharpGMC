@@ -93,6 +93,23 @@ public sealed class SummarySystemPriceJournalProofTests
     }
 
     [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost)]
+    [InlineData(SqlPositionNumericField.WorkSell)]
+    public void DirectSummaryWorkPriceRequiresTerminalJournalProof(SqlPositionNumericField field)
+    {
+        var native = Row(15, 44.25d, false);
+        var cell = new SqlScopedNumericCell(native.Identity, field, native.Value, SqlWriteValue.From(null));
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogical(Guid.NewGuid().ToString("N"), cell,
+            Guid.NewGuid(), Guid.NewGuid(), "55", requireInEstimate: true);
+        Assert.False(command.RequiresOwnedSummarySaleJournalProof);
+        Assert.True(command.RequiresOwnedSummaryWorkJournalProof);
+        Assert.Throws<InvalidOperationException>(() => command.Apply(null!, null!, command.Intent));
+        var undo = command.CreateInverse(command.Intent.ClientSessionId, Confirm(command), Guid.NewGuid());
+        Assert.True(undo.RequiresOwnedSummaryWorkJournalProof);
+        Assert.Throws<InvalidOperationException>(() => undo.Apply(null!, null!, undo.Intent));
+    }
+
+    [Theory]
     [InlineData(SqlCostGroupMode.Same,"save")]
     [InlineData(SqlCostGroupMode.System,"save")]
     [InlineData(SqlCostGroupMode.System,"unchanged")]
