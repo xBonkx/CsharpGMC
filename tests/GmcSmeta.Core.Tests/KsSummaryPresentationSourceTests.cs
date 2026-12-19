@@ -4,6 +4,28 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class KsSummaryPresentationSourceTests
 {
+    [Theory]
+    [InlineData("_summaryCancellation is not null", "Дождитесь загрузки сводной")]
+    [InlineData("!CanExportOwnedProgress(_ownedProgressCursor)", "refreshMessage")]
+    [InlineData("!CoversProgressFloor(cursor, boundOwner.Cursor, recheck: true)", "refreshMessage")]
+    public void BlockedVisibleExportExplainsHowToRetryWithoutOpeningAFile(string guard, string message)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        var path = Path.Combine("src", "GmcSmeta.App", "ContractActsWorkspace.Export.cs");
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, path))) root = root.Parent;
+        Assert.NotNull(root);
+        var code = File.ReadAllText(Path.Combine(root!.FullName, path));
+        var click = code.IndexOf("private async void SummaryExport_Click", StringComparison.Ordinal);
+        var dialog = code.IndexOf("ContractDocumentSave.Destination", click, StringComparison.Ordinal);
+        var start = code[click..dialog];
+        var condition = start.IndexOf(guard, StringComparison.Ordinal);
+        Assert.True(condition >= 0);
+        var denial = start[condition..].Split("return;", 2)[0];
+        Assert.Contains("ExplainSummaryExportBlock(", denial);
+        Assert.Contains(message, denial);
+        if (message == "refreshMessage") Assert.Contains("Не удалось подтвердить актуальность сводной", start);
+    }
+
     [Fact]
     public void SummaryKeepsAllDataWithSeparateCompactAndDetailedColumnProfiles()
     {

@@ -33,6 +33,46 @@ public sealed class NewContractExcelImportSourceTests
     }
 
     [Fact]
+    public void ObjectPageMoreOffersExcelWithoutAnArchiveOrLegacyWritePath()
+    {
+        var card = ReadShellSource("MainWindow.ObjectCards.cs");
+        var import = ReadShellSource("MainWindow.ExcelImport.cs");
+        Assert.Contains("CanOfferObjectExcelImport(o, mode)", card);
+        Assert.Contains("CanOfferObjectExcelImport(ObjectRow obj, NavigationMode mode)", import);
+        Assert.Contains("_serverConn is not null && !obj.Archived", import);
+        Assert.Contains("SqlWritesEnabled || ScopedShellNonce is not null && mode != NavigationMode.Archive", import);
+    }
+
+    [Fact]
+    public void ObjectPageMoreExcelRechecksContextAndUsesTheExactCardObject()
+    {
+        var code = ReadShellSource("MainWindow.xaml.cs");
+        var start = code.IndexOf("private void ObjectMore_Click(", StringComparison.Ordinal);
+        var end = code.IndexOf("private (string Connection, string Revision, NavigationMode Mode)? CaptureObjectMutation(", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var menu = code[start..end];
+        Assert.Contains("CanImport(obj)", menu);
+        Assert.Contains("if (CanImport(current)) _ = ImportExcelForObjectAsync(current.Id);", menu);
+        Assert.Contains("visit == _estimateOpenGeneration && nonce == ScopedShellNonce", menu);
+        Assert.Contains("ReferenceEquals(server, _serverConn)", menu);
+        Assert.Contains("ReferenceEquals(PageHost.Content, ObjectPage)", menu);
+        Assert.Contains("Equals(fresh, obj)", menu);
+        Assert.Contains("CanOfferObjectExcelImport(target, mode)", menu);
+        Assert.Contains("!_excelCreateBusy", menu);
+        Assert.Contains("}, writes: false);", menu);
+        Assert.Contains("delete.Click += (_, _) => Run(DeleteSqlServerObjectFlow);", menu);
+    }
+
+    private static string ReadShellSource(string name)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", name)))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+    }
+
+    [Fact]
     public void WholeGraphProofRechecksNativeLegalBasisAfterFinalDml()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

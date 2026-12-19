@@ -554,8 +554,24 @@ public partial class EstimateView
         if (transport is not null || IsPlainTotalsAmount(row, column))
         {
             if (transport is null || !ReferenceEquals(transport, _totalsTransportInput) ||
-                !ReferenceEquals(transport.Row, row) || !ReferenceEquals(transport.Column, e.Column) || !transport.Current())
+                !ReferenceEquals(transport.Row, row) || !ReferenceEquals(transport.Column, e.Column) ||
+                !ReferenceEquals(e.Column.GetCellContent(row), e.EditingElement) || !transport.Current())
             { e.Cancel = true; return; }
+            if (sender is DataGrid grid)
+            {
+                // A same-row move ends the cell but not WPF's row transaction.
+                var visit = _totalsFeedVisit;
+                var source = grid.ItemsSource;
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+                {
+                    if (!e.Cancel && !_detached && visit == _totalsFeedVisit &&
+                        ReferenceEquals(grid, TotalsGrid) && ReferenceEquals(source, grid.ItemsSource) &&
+                        ReferenceEquals(transport, _totalsTransportInput) &&
+                        grid.Items is System.ComponentModel.IEditableCollectionView view &&
+                        ReferenceEquals(view.CurrentEditItem, row))
+                        GridEditInteraction.FinishIdleRowEdit(grid);
+                }));
+            }
         }
         var text = editor.Text.Trim().Replace("₽", "").Trim();
         if (!row.CanEdit(column) || !CanEditTotalsArticle(row.Key, column)) { e.Cancel = true; return; }

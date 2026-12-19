@@ -36,6 +36,7 @@ public partial class ActsEditorView
     private sealed record ScopedConfirmedAct(ScopedPending Pending,SqlWriteReceipt Receipt,
         long CreatedActId,long CreatedPositionId);
     private ScopedPending? _scopedPending;
+    private bool _scopedExtraQuantityPreparing;
     // Confirmed SQL, unverified local history. This is read evidence, never a write to replay.
     private ScopedConfirmedAct? _scopedHistoryReadback;
     private ScopedConfirmedAct? ScopedHistoryReadbackFor(long requested) =>
@@ -389,13 +390,25 @@ public partial class ActsEditorView
         { e.Cancel=true; return; }
         if(row.OutOfKp)
         {
-            if(!ScopedExtraQuantityRowAvailable(row) || CaptureScopedReadTarget() is not { } target || _sheet is not { } sheet)
+            if(_scopedExtraQuantityPreparing || !ScopedExtraQuantityRowAvailable(row) || _sheet is not { } sheet ||
+                Window.GetWindow(this) is not {IsLoaded:true} owner)
             { e.Cancel=true; return; }
+            // CellEditEnding still owns the WPF edit. Pin the displayed context
+            // here, then obtain the normal guarded read target after the commit.
             var input=box.Text;
+            var generation=_actLoadGeneration;
+            var attachment=_exportAttachmentGeneration;
+            var cursor=ScopedReadCursor;
+            var inputs=_scopedInputs;
+            var source=ActGrid.ItemsSource;
+            bool SameView()=>owner.IsLoaded && ReferenceEquals(Window.GetWindow(this),owner) &&
+                KsReadRevisionPolicy.IsSameGeneration(generation,attachment,_actLoadGeneration,_exportAttachmentGeneration) &&
+                ReferenceEquals(_sheet,sheet) && ReferenceEquals(ScopedReadCursor,cursor) &&
+                ReferenceEquals(_scopedInputs,inputs) && ReferenceEquals(ActGrid.ItemsSource,source);
             box.Text=row.Now;
             DetachQuantityEditor();
             _moveAfter=0;
-            ScopedWriteCompletion=CommitScopedExtraQuantityAsync(target,sheet,row,input);
+            ScopedWriteCompletion=CommitScopedExtraQuantityAsync(sheet,row,input,SameView);
             return;
         }
         if(_scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true)
@@ -423,20 +436,24 @@ public partial class ActsEditorView
         }
     }
 
-    private async Task CommitScopedExtraQuantityAsync(ActCommandTarget target,
-        SqlServerActs.ActSheetData sheet,KsRowVm row,string input)
+    private async Task CommitScopedExtraQuantityAsync(SqlServerActs.ActSheetData sheet,KsRowVm row,string input,Func<bool> SameView)
     {
+        _scopedExtraQuantityPreparing=true;
         try
         {
+            await Task.Yield();
+            // A cell-only commit can leave this same row's WPF transaction
+            // open. Never complete another row or re-commit an active cell.
+            if(!SameView() || (ActGrid.Items is IEditableCollectionView {IsEditingItem:true} edit &&
+                (!ReferenceEquals(edit.CurrentEditItem,row) || !GridEditInteraction.FinishIdleRowEdit(ActGrid))) ||
+                !ScopedExtraQuantityRowAvailable(row) || !SameView() || CaptureScopedReadTarget() is not { } target)
+                throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
             var parsed=ActQuantityInput.Parse(input,RefNumbers());
             if(parsed.Quantity==row.NowValue &&
                 parsed.Formula==(sheet.Positions.Single(p=>p.PositionId==row.PositionId).LineFormula??"")) return;
-            // Finish WPF's current edit before the asynchronous capture. Do
-            // not retain an editor that may belong to a newer cell afterward.
             var displayedGraph=_scopedInputs?.FormulaGraph;
             var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0 ||
                 displayedGraph is {HasManualFinancialSettings:true} or {AllowExtraFinancialMetadata:true} or {AllowChildStage:true};
-            await Task.Yield();
             // A linked input (or any existing linked extra) needs the same
             // complete graph as an ordinary source edit. Capture only the
             // explicit extra witness not already present in the ordinary load.
@@ -444,12 +461,12 @@ public partial class ActsEditorView
                 sheet.Positions.Any(p=>p.LineFormula?.Contains('@')==true);
             if((linked || graphOnly) && displayedGraph is not null)
             {
-                if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+                if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target) || !SameView() ||
                     !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph))
                     throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
                 var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
                     target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,[row.PositionId]);
-                if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+                if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target) || !SameView() ||
                     !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
                     GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput())
                     throw new InvalidOperationException("Появился новый ввод или изменился контекст; объём доппозиции не отправлен.");
@@ -470,7 +487,8 @@ public partial class ActsEditorView
                 parsed.Quantity<=0.000001m ? row.PositionId : null,captureFormulaEffects:parsed.Quantity<=0.000001m,
                 deletionInputFormula:parsed.Formula.Contains('@')?parsed.Formula:"",
                 positiveQuantityTarget:parsed.Quantity>0.000001m ? row.PositionId : null);
-            if(!ScopedExtraRowAvailable(row) || GridEditInteraction.HasPendingEdit(ActGrid) ||
+            if(!ScopedExtraRowAvailable(row) || !IsCurrentReadCommand(target) || !SameView() ||
+                GridEditInteraction.HasPendingEdit(ActGrid) ||
                 ScopedChargeHasPendingInput())
                 throw new InvalidOperationException("Появился новый ввод; объём доппозиции не отправлен.");
             var command=SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId,
@@ -482,6 +500,7 @@ public partial class ActsEditorView
             SetStatus("Объём доппозиции не сохранён: "+ex.Message,true);
             ShowActRecoveryText(row.Name+": "+input+"\n"+ex.Message);
         }
+        finally { _scopedExtraQuantityPreparing=false; }
     }
 
     private SqlWritePreparedCommand PrepareScopedQuantities(IReadOnlyList<(long PositionId,decimal Qty)> edits) =>

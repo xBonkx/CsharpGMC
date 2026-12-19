@@ -20,6 +20,10 @@ public partial class MainWindow
         (SqlWritesEnabled || ScopedShellNonce is not null && (_excelCreatePending is not null ||
             CurrentMode != NavigationMode.Archive && CommandObject() is { Archived: false }));
 
+    private bool CanOfferObjectExcelImport(ObjectRow obj, NavigationMode mode) =>
+        !_startupClosed && _serverConn is not null && !obj.Archived &&
+        (SqlWritesEnabled || ScopedShellNonce is not null && mode != NavigationMode.Archive);
+
     private void ImportExcel_CanExecute(object sender, CanExecuteRoutedEventArgs e) =>
         e.CanExecute = CanOpenExcelImport;
 

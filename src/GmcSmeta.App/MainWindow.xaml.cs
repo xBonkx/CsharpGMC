@@ -648,7 +648,14 @@ public partial class MainWindow : Window
             (CurrentMode == NavigationMode.Archive && !obj.Archived)) return;
         var connection = _sqlConnectionString;
         var mode = CurrentMode;
+        var server = _serverConn;
+        var nonce = ScopedShellNonce;
+        var visit = _estimateOpenGeneration;
         var menu = new ContextMenu();
+
+        bool CanImport(ObjectRow target) =>
+            !_excelCreateBusy && visit == _estimateOpenGeneration && nonce == ScopedShellNonce &&
+            ReferenceEquals(server, _serverConn) && CanOfferObjectExcelImport(target, mode);
 
         void Run(Action<ObjectRow> action, bool writes = true)
         {
@@ -665,8 +672,11 @@ public partial class MainWindow : Window
             action(fresh);
         }
 
-        var import = ContextMenuIcons.Create("Загрузить КП / смету из Excel…", "Upload", SqlWritesEnabled && !obj.Archived);
-        import.Click += (_, _) => Run(current => _ = ImportExcelForObjectAsync(current.Id));
+        var import = ContextMenuIcons.Create("Загрузить КП / смету из Excel…", "Upload", CanImport(obj));
+        import.Click += (_, _) => Run(current =>
+        {
+            if (CanImport(current)) _ = ImportExcelForObjectAsync(current.Id);
+        }, writes: false);
         menu.Items.Add(import);
         if (WorkspaceModules.PassportsAvailable && mode != NavigationMode.Contracts)
         {

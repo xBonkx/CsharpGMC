@@ -52,7 +52,10 @@ public partial class EstimateView
     private TotalsTransportInput? CaptureTotalsTransportInput(DataGrid grid, TotalsRow row, DataGridColumn column)
     {
         if (PlainTotalsArticle(row, column.SortMemberPath) is not { } article ||
-            _scopedTotalsGridOriginal is not { } original) return null;
+            _scopedTotalsGridOriginal is not { } original ||
+            !ReferenceEquals(row, grid.CurrentCell.Item) || !ReferenceEquals(column, grid.CurrentCell.Column) ||
+            VisualAncestor<DataGridCell>(column.GetCellContent(row)) is not { } cell) return null;
+        var source = grid.ItemsSource;
         var document = _estimate;
         var cursor = _scopedCursor;
         var nonce = _scopedReadNonce;
@@ -71,7 +74,11 @@ public partial class EstimateView
             nonce == _scopedReadNonce && session == _scopedSession && original.ContractId == _contractId &&
             ReferenceEquals(original, _scopedTotalsGridOriginal) && _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
             ReferenceEquals(grid, TotalsGrid) && grid.Items.Contains(row) &&
-            ReferenceEquals(row, grid.CurrentCell.Item) && ReferenceEquals(column, grid.CurrentCell.Column));
+            // WPF can select the destination before it raises CellEditEnding on this cell.
+            ReferenceEquals(source, grid.ItemsSource) && cell.IsEditing && ReferenceEquals(cell.DataContext, row) &&
+            ReferenceEquals(cell.Column, column) && ReferenceEquals(VisualAncestor<DataGrid>(cell), grid) &&
+            cell.Content is System.Windows.FrameworkElement editor && _totalsTransportInput is { } input &&
+            ReferenceEquals(editor.Tag, input));
     }
 
     private Task TotalsCommitAsync(string key, string column, string field, decimal? value, string input,
@@ -82,10 +89,13 @@ public partial class EstimateView
         {
             try
             {
+                var grid = TotalsGrid!;
+                var destination = grid.CurrentCell;
                 var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, transport.Original,
                     Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
                 return SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), [], "Итоги", field, input,
-                    ownerBeforeAdmission: () => ReferenceEquals(transport, _totalsTransportInput) && transport.Current());
+                    ownerBeforeAdmission: () => ReferenceEquals(transport, _totalsTransportInput) && transport.Current() &&
+                        grid.CurrentCell.Equals(destination));
             }
             catch (Exception ex)
             {

@@ -309,7 +309,7 @@ public partial class MainWindow
         ObjectPropertiesButton.IsEnabled = SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive ||
             ScopedShellNonce is not null && (_objectHeaderPending is not null ||
                 !o.Archived && mode == NavigationMode.Kp);
-        ObjectMoreButton.IsEnabled = (SqlWritesEnabled || CanOfferOwnedObjectArchive(o)) &&
+        ObjectMoreButton.IsEnabled = (SqlWritesEnabled || CanOfferOwnedObjectArchive(o) || CanOfferObjectExcelImport(o, mode)) &&
             (mode != NavigationMode.Archive || o.Archived);
         ObjectRenameButton.IsEnabled = (SqlWritesEnabled || ScopedShellNonce is not null) &&
             !o.Archived && mode != NavigationMode.Archive;

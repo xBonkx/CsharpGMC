@@ -61,11 +61,12 @@ public partial class ActsEditorView : UserControl
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => HasWorkspaceActivity(includeGridEdit: true);
     private bool HasWorkspaceActivity(bool includeGridEdit) => ActWritePending || _loadingAct || _exportInProgress ||
+        _scopedExtraQuantityPreparing ||
         (includeGridEdit && ActGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) ||
         ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
-    // Only the explicit recovery path may read while an owned write or charge draft is unresolved.
-    private bool ScopedActReadBlocked => _scopedReadNonce is not null &&
+    // Only the explicit recovery path may read while an owned write or draft is unresolved.
+    private bool ScopedActReadBlocked => _scopedExtraQuantityPreparing || _scopedReadNonce is not null &&
         (_scopedPending is not null || ScopedChargeHasPendingInput());
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>
@@ -136,7 +137,7 @@ public partial class ActsEditorView : UserControl
     {
         // A retained owned editor must never be rebound through a legacy route.
         if (_scopedReadNonce is not null && scopedReadNonce is null ||
-            ActWritePending || _actLoadRequired || _scopedPending is not null || ScopedChargeHasPendingInput())
+            ActWritePending || _actLoadRequired || ScopedActReadBlocked)
             return Task.CompletedTask;
         RememberActViewport();
         var sameDocument = _contractId == contractId && _connectionString == connectionString &&
@@ -795,7 +796,7 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
-            e.Cancel = !ScopedCanSubmit || e.Row.Item is not KsRowVm scopedRow || scopedRow.IsSection ||
+            e.Cancel = _scopedExtraQuantityPreparing || !ScopedCanSubmit || e.Row.Item is not KsRowVm scopedRow || scopedRow.IsSection ||
                 e.Column.Header?.ToString()!="В этом акте" ||
                 (_scopedInputs?.Quantities.ContainsKey(scopedRow.PositionId)!=true && !ScopedExtraQuantityRowAvailable(scopedRow));
             return;

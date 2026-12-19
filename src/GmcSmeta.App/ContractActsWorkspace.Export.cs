@@ -26,12 +26,24 @@ public partial class ContractActsWorkspace
         (_ownedProgressObserved is not { } observed || CoversProgressFloor(cursor, observed, recheck)) &&
         (EmbeddedEditor.ScopedReadCursor is not { } editor || CoversProgressFloor(cursor, editor, recheck));
 
+    private void ExplainSummaryExportBlock(string reason) =>
+        MessageBox.Show(Window.GetWindow(this), reason, "Сводная в Excel", MessageBoxButton.OK, MessageBoxImage.Information);
+
     private async void SummaryExport_Click(object sender, RoutedEventArgs e)
     {
-        if (_summaryExportCancellation is not null || _summaryCancellation is not null ||
-            !IsVisible || SummaryPage.Visibility != Visibility.Visible ||
-            (_ownedKs2Nonce is null ? string.IsNullOrWhiteSpace(_summaryRevision) :
-                !CanExportOwnedProgress(_ownedProgressCursor))) return;
+        const string refreshMessage = "Не удалось подтвердить актуальность сводной. Дождитесь обновления или откройте «Сводную» заново.";
+        if (_summaryExportCancellation is not null || !IsVisible || SummaryPage.Visibility != Visibility.Visible) return;
+        if (_summaryCancellation is not null)
+        {
+            ExplainSummaryExportBlock("Дождитесь загрузки сводной и повторите экспорт.");
+            return;
+        }
+        if (_ownedKs2Nonce is null ? string.IsNullOrWhiteSpace(_summaryRevision) :
+            !CanExportOwnedProgress(_ownedProgressCursor))
+        {
+            ExplainSummaryExportBlock(refreshMessage);
+            return;
+        }
         var summary = _summary;
         var totals = _totals;
         if (summary is null || totals is null || _summaryActs.Count == 0)
@@ -57,7 +69,11 @@ public partial class ContractActsWorkspace
         var boundOwner = nonce is null ? null : readOwner?.Invoke();
         if (nonce is not null && (owner is not { IsLoaded: true } || boundOwner is null ||
             boundOwner.Title != title || boundOwner.Document.Id != contract ||
-            !CoversProgressFloor(cursor, boundOwner.Cursor, recheck: true))) return;
+            !CoversProgressFloor(cursor, boundOwner.Cursor, recheck: true)))
+        {
+            ExplainSummaryExportBlock(refreshMessage);
+            return;
+        }
         using var cancellation = new CancellationTokenSource();
         _summaryExportCancellation = cancellation;
         var token = cancellation.Token;
