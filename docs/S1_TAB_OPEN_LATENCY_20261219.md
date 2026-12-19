@@ -156,3 +156,16 @@
 Размеры затронутых компонентов: EstimateView.ColumnLayout 333→335, GridViewportOffsets 88→110, SummaryColumnFit 379→379, SqlWriteProtocolAdmission 444→434, SqlWriteSchemaReview 673→577. В существующий App.Checks dispatcher Program 1509→1518 добавлены только ветки вызова двух отдельных диагностических классов; новая логика в него не помещалась. Рефакторинг harness вне объёма задачи.
 
 Context7: WPF `/dotnet/wpf` — DataGrid virtualizing rows/recycling и CanContentScroll; SQL `/microsoftdocs/sql-docs` — STATISTICS TIME отдельно показывает compile/execute, DMV cpu_time относится к request, sys.sql_modules/OBJECT_DEFINITION возвращают определения или NULL при недоступности. Для SQL 17 индексированных version docs нет, сервис вернул current docs. Это справка, не замена фактических SQL/WPF результатов. Python образец `python/smeta/ui/common.py:setup_columns` на локальном историческом `c405871849f275350dcc595c9a57b9e454fd4a61`: Interactive/default widths и явный resize; свежий upstream и визуальный паритет отдельно не проверены.
+
+# TAB-PERF-20261219 — повторная подготовка «Итогов» устранена
+
+Поручение владельца 19.12.2026: убрать находку «после полного чтения заново создаются строки представления и форматируются суммы, даже если отображение не изменилось». База правки: main `826fc49`.
+
+Причина: после каждого сохранения документа `SetDocument` → `InvalidateCostTotals` сбрасывает данные «Итогов» (строки таблицы остаются), затем `LoadCostTotalsAsync` читает их целиком и `PublishScopedTotals` → `TotalsShowCurrent` заново собирал ~10 строк, форматировал все суммы и выставлял плитки — даже когда цифры те же.
+
+Правка (минимальная, только S‑01 маршрут публикации):
+- `CostTotalsData.SameTotals` (`src/GmcSmeta.Core/Db/SqlServerCostTotals.cs`) — сравнение цифр по значению: равенство record сравнивает буфер строк по ссылке, а каждое чтение SQL создаёт новый буфер.
+- `EstimateView` помнит цифры, которые уже показаны строками и плитками (`_totalsShownData`), и `PublishScopedTotals` вызывает пересборку (`TotalsShow`) только когда чтение отличается: `TotalsRowsCurrent` сверяет цифры и, для редактируемых статей, входные данные от исходника записи (`TotalsArticleInputs` — общая проекция для строк и сверки: доступность статьи и сохранённая стоимость). Совпало — строки, плитки и привязки не трогаются, уведомлений нет.
+- Прерванная пересборка не оставляет «показанных» цифр, поэтому следующая публикация всегда пересобирает таблицу.
+
+Проверки: сборка App.Checks Release 0 ошибок; `App.Checks --totals-rows-check` PASS (реальная панель без SQL: равное чтение сохраняет экземпляры строк; изменённые цифры, устаревший вход статьи и прерванная пересборка пересобирают); адресный xUnit 46/46 PASS (новые `SameTotalsComparesFiguresNotLineBuffers`, `ScopedTotalsRebindsOnlyWhenTheReadDiffersFromTheBoundRows` и прежние проверки «Итогов»). Полный прогон, живой SQL/WPF и замер «до/после» не выполнялись: выигрыш — небольшая экономия CPU/памяти на потоке окна после каждого сохранения, числом не заявляется. Чтение SQL и гарантии S‑01 (FIFO, CAS, receipt, readback) не менялись.

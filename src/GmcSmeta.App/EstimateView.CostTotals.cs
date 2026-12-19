@@ -55,6 +55,9 @@ public partial class EstimateView
 
     // ------------------------------------------------------------------ state
     private CostTotalsData? _costTotalsData;
+    // Figures already held by the bound rows and tiles. Unlike the write
+    // original they outlive invalidation, exactly as those rows do.
+    private CostTotalsData? _totalsShownData;
     private CostSummaryData? _totalsSourceSummary;
     private string _totalsRevision = "";
     // Parent identity, last full financial snapshot, and latest no-change observation.
@@ -329,7 +332,10 @@ public partial class EstimateView
             _scopedTotalsGridOriginal = original = financial.Original;
             _costTotalsData = data = financial.Totals;
             _totalsSourceSummary = null;
-            TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);
+            // A read that reproduces the shown figures keeps the bound row
+            // instances and tiles as they are.
+            if (!TotalsRowsCurrent(data))
+                TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);
             if (!PublicationCurrent()) return;
             if (financial.HistoryLost) ClearScopedEstimateHistory();
             _totalsFeedOwner = owner;
@@ -441,6 +447,8 @@ public partial class EstimateView
 
     private void TotalsShowCurrent(CostTotalsData d, EstimateTotalsPanel view, bool preserveRows, Func<bool>? publicationCurrent)
     {
+        // Until the last tile is set, the rows may hold a mix of two reads.
+        _totalsShownData = null;
         var rows = new List<TotalsRow>();
         var (costSum, sellSum) = d.ArticleSubtotals();
 
@@ -455,16 +463,12 @@ public partial class EstimateView
                       "с самостоятельным итогом СМР"
                 : "";
             var (marginText, pctText, neg) = TotalsMargin(line.Cost, line.Sell);
-            var costEditable = line.CostEditable && CanEditTotalsArticle(line.Key, "cost");
-            var sellEditable = line.SellEditable && CanEditTotalsArticle(line.Key, "sell");
-            var storedCost = costEditable && _scopedReadNonce is not null && _scopedTotalsGridOriginal is { } original &&
-                SqlTotalsArticlePolicy.TryFind(TotalsField(line.Key, "cost"), out var article)
-                ? original.Value(article).Value as double? : null;
+            var (costEditable, sellEditable, costRaw) = TotalsArticleInputs(line);
             rows.Add(new TotalsRow
             {
                 Kind = "line", Key = line.Key, Name = line.Name, NameTip = nameTip,
                 CostText = TotalsMoney(line.Cost),
-                CostRaw = costEditable ? TotalsDisplayPolicy.CostEditText(line.Cost, storedCost) : "",
+                CostRaw = costRaw,
                 SellText = GmcSmeta.Core.Domain.TotalsDisplayPolicy.SellText(line.Sell),
                 SellRaw = sellEditable && line.Sell is decimal s ? NumberText.QtyText(s) : "",
                 SellTip = sellTip,
@@ -527,6 +531,38 @@ public partial class EstimateView
         if (publicationCurrent?.Invoke() == false) return;
         view.TotalsTileMarginValue.Foreground = marg < 0m
             ? CellRenderBrushes.Danger : CellRenderBrushes.Text;
+        _totalsShownData = d;
+    }
+
+    // The rows and tiles depend on the figures and, for the editable articles,
+    // on the write original. A read that reproduces both leaves the bound rows
+    // untouched: nothing is rebuilt, formatted or notified.
+    private bool TotalsRowsCurrent(CostTotalsData next)
+    {
+        if (_totalsShownData is not { } shown || !shown.SameTotals(next) || _totalsProjection.IsPending ||
+            TotalsGrid?.ItemsSource is not ObservableCollection<TotalsRow> source ||
+            source.Count != next.Lines.Count + (next.VatTop ? 3 : 1)) return false;
+        for (var i = 0; i < next.Lines.Count; i++)
+        {
+            var row = source[i];
+            var line = next.Lines[i];
+            var (costEditable, sellEditable, costRaw) = TotalsArticleInputs(line);
+            if (row.Key != line.Key || row.CostEditable != costEditable ||
+                row.SellEditable != sellEditable || row.CostRaw != costRaw) return false;
+        }
+        return true;
+    }
+
+    // The only line inputs that the write original contributes to a row.
+    private (bool CostEditable, bool SellEditable, string CostRaw) TotalsArticleInputs(CostTotalsLine line)
+    {
+        var costEditable = line.CostEditable && CanEditTotalsArticle(line.Key, "cost");
+        var sellEditable = line.SellEditable && CanEditTotalsArticle(line.Key, "sell");
+        var storedCost = costEditable && _scopedReadNonce is not null && _scopedTotalsGridOriginal is { } original &&
+            SqlTotalsArticlePolicy.TryFind(TotalsField(line.Key, "cost"), out var article)
+            ? original.Value(article).Value as double? : null;
+        return (costEditable, sellEditable,
+            costEditable ? TotalsDisplayPolicy.CostEditText(line.Cost, storedCost) : "");
     }
 
     private bool CanEditTotalsArticle(string key, string column) =>

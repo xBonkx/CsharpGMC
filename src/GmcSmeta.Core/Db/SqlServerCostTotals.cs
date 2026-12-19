@@ -50,6 +50,13 @@ public sealed record CostTotalsData(
         var gross = VatTop ? Money.Round2(net + vat) : net;
         return next with { Vat = vat, Total = DiscountPolicy.Payable(gross, DiscountPercent) };
     }
+
+    // Record equality compares the line buffer by reference, and every SQL
+    // read builds a new buffer. A repeated read matches by value instead.
+    public bool SameTotals(CostTotalsData? other) =>
+        other is not null && Lines.SequenceEqual(other.Lines) && NoCost == other.NoCost &&
+        VatTop == other.VatTop && VatRate == other.VatRate && Vat == other.Vat && Total == other.Total &&
+        Locked == other.Locked && SmrEditable == other.SmrEditable && DiscountPercent == other.DiscountPercent;
 }
 
 /// <summary>

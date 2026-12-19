@@ -107,6 +107,43 @@ public sealed class SharedCostTabReadLifecycleSourceTests
     }
 
     [Fact]
+    public void ScopedTotalsRebindsOnlyWhenTheReadDiffersFromTheBoundRows()
+    {
+        var source = Read("EstimateView.CostTotals.cs");
+        var publication = source[source.IndexOf("private void PublishScopedTotals(", StringComparison.Ordinal)..
+            source.IndexOf("private bool CanPollScopedTotals()", StringComparison.Ordinal)];
+        int admitted = publication.IndexOf("_costTotalsData = data = financial.Totals;", StringComparison.Ordinal);
+        int keep = publication.IndexOf("if (!TotalsRowsCurrent(data))", admitted, StringComparison.Ordinal);
+        int bind = publication.IndexOf("TotalsShow(preserveRows: true, publicationCurrent: PublicationCurrent);",
+            keep, StringComparison.Ordinal);
+        Assert.True(admitted >= 0 && keep > admitted && bind > keep);
+        // The article inputs are compared with the new write original in place.
+        Assert.True(publication.IndexOf("_scopedTotalsGridOriginal = original = financial.Original;", StringComparison.Ordinal) < admitted);
+
+        var current = source[source.IndexOf("private bool TotalsRowsCurrent(", StringComparison.Ordinal)..
+            source.IndexOf("private bool CanEditTotalsArticle(", StringComparison.Ordinal)];
+        // Equal figures alone are not enough: the rows also carry the article
+        // inputs of the write original, and a posted projection must still run.
+        Assert.Contains("_totalsShownData is not { } shown || !shown.SameTotals(next) || _totalsProjection.IsPending", current);
+        Assert.Contains("TotalsGrid?.ItemsSource is not ObservableCollection<TotalsRow> source", current);
+        Assert.Contains("row.Key != line.Key || row.CostEditable != costEditable ||", current);
+        Assert.Contains("row.SellEditable != sellEditable || row.CostRaw != costRaw) return false;", current);
+        // One projection of the original feeds both the bound rows and the comparison.
+        Assert.Equal(2, source.Split("TotalsArticleInputs(line)").Length - 1);
+
+        // Only TotalsShowCurrent writes what the rows hold: nothing before the
+        // first patch, the figures only after the last tile.
+        Assert.Equal(4, source.Split("_totalsShownData").Length - 1);
+        var show = source[source.IndexOf("private void TotalsShowCurrent(", StringComparison.Ordinal)..
+            source.IndexOf("private bool TotalsRowsCurrent(", StringComparison.Ordinal)];
+        int dropped = show.IndexOf("_totalsShownData = null;", StringComparison.Ordinal);
+        int patched = show.IndexOf("source[i].ApplyPresentation(rows[i]);", StringComparison.Ordinal);
+        int lastTile = show.IndexOf("view.TotalsTileMarginValue.Foreground", StringComparison.Ordinal);
+        int held = show.IndexOf("_totalsShownData = d;", StringComparison.Ordinal);
+        Assert.True(dropped >= 0 && patched > dropped && lastTile > patched && held > lastTile);
+    }
+
+    [Fact]
     public void ScopedTotalsDoesNotReadOrPublishForRetiredDocumentOwner()
     {
         var source = Read("EstimateView.CostTotals.cs");

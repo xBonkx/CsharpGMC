@@ -47,6 +47,38 @@ public sealed class EstimateTotalsProjectionTests
             .PreviewLine("trans", "cost", null).ArticleSubtotals());
     }
 
+    [Fact]
+    public void SameTotalsComparesFiguresNotLineBuffers()
+    {
+        CostTotalsData Figures(decimal work) => new(
+            new[] { new CostTotalsLine("mat", "Материалы", 80m, 100m, false, false),
+                new CostTotalsLine("smr", "СМР (монтаж)", work, 50m, false, true),
+                new CostTotalsLine("pnr", "ПНР (пусконаладка)", null, 7m, true, true) },
+            2, true, 20m, 31.40m, 188.40m, false, true) { DiscountPercent = 5m };
+        var shown = Figures(80m);
+        // The record ties equality to the line buffer, so a fresh read never equals it.
+        Assert.NotEqual(shown, Figures(80m));
+        Assert.True(shown.SameTotals(Figures(80.00m)));
+        Assert.False(shown.SameTotals(null));
+        foreach (var changed in new[]
+        {
+            Figures(81m), shown with { NoCost = 0 }, shown with { VatTop = false }, shown with { VatRate = 18m },
+            shown with { Vat = 30m }, shown with { Total = 189m }, shown with { Locked = true },
+            shown with { SmrEditable = false }, shown with { DiscountPercent = 4m },
+            shown with
+            {
+                Lines = shown.Lines.Select((line, index) => index == 0
+                    ? line with { Name = "Материалы и оборудование" } : line).ToArray()
+            },
+            shown with
+            {
+                Lines = shown.Lines.Select((line, index) => index == 2
+                    ? line with { CostEditable = false, Cost = 0.5m } : line).ToArray()
+            }
+        })
+            Assert.False(shown.SameTotals(changed));
+    }
+
     [Theory]
     [InlineData(false, "sum")]
     [InlineData(false, "percent")]

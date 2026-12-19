@@ -32,6 +32,13 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             finally { app.Shutdown(); }
         }
+        if (args is ["--totals-rows-check"])
+        {
+            var app = CreateApplication();
+            try { TotalsRowsCurrentChecks.Run(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--tab-sql-readonly-check", var configPath, var exportPath])
             return TabSqlReadChecks.Run(configPath, exportPath);
         if (args is ["--ks-embedded-check"])
@@ -811,6 +818,7 @@ internal static class Program
         KsVisualPolishChecks.Run();
         KsTreeDragChecks.Run();
         LazyEstimateTotalsChecks.Run();
+        TotalsRowsCurrentChecks.Run();
         EstimateFooterLayoutChecks.Run();
         FrameOwnershipChecks.Run(null, writeEvidence: false);
         ShadowLayoutChecks.Run(null, writeEvidence: false);
