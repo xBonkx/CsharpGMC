@@ -114,6 +114,22 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             if (index != chunk.Length || reader.NextResult()) throw new SqlWriteDependencyException("Неполный состав правки КП.");
         }
+        if (IsCostTabRootText)
+        {
+            // Even after the grid was displayed, another client can add a
+            // component, stage copy or act line. Check both the write and its
+            // journaled after-image in the caller's existing transaction.
+            var hold = writing ? " WITH(HOLDLOCK)" : "";
+            using var references = new SqlCommand(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.positions" + hold + " WHERE parent_id=@id)" +
+                " OR EXISTS(SELECT 1 FROM dbo.positions" + hold + " WHERE stage_src=@id)" +
+                " OR EXISTS(SELECT 1 FROM dbo.act_lines" + hold + " WHERE position_id=@id)" +
+                " THEN 1 ELSE 0 END;", conn, tx);
+            references.Parameters.Add("@id", SqlDbType.BigInt).Value = selected.Single();
+            using var cancellation = SqlReadCancellation.Register(references, token);
+            if ((int)references.ExecuteScalar()! != 0)
+                throw new SqlWriteDependencyException("Строка КП связана с комплектующей, этапом или актом.");
+        }
         // Parent membership is a range, not just the previously known IDs.
         // FORCESEEK refuses a missing usable index instead of taking a scan lock.
         foreach (var parent in summaryParents.Order())

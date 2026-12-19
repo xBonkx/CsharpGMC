@@ -25,7 +25,7 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         try
         {
-            var rows = SqlMaterialMarkupOriginal.ReadCurrent(connection, transaction, contract, ids);
+            var rows = SqlMaterialMarkupOriginal.ReadCurrent(connection, transaction, contract, ids, snapshotRead: true);
             if (rows.Any(row => row.Sale.ProtocolEpoch != cursor.ProtocolEpoch)) return null;
             token.ThrowIfCancellationRequested();
             var membership = data.Positions.Where(row => row.ParentId is null).Select(row => row.Id).Order().ToArray();
@@ -130,6 +130,18 @@ public partial class EstimateView
             token.ThrowIfCancellationRequested();
             if (!markup.MatchesMaterialMarkupHistoryReadback(connection, transaction, basis.Original, confirmed.Receipt))
                 return null;
+        }
+        if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand
+                { MaterialsPlannedPurchasePositionId: long id } plan })
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var rows = SqlMaterialMarkupOriginal.ReadCurrent(connection, transaction, contract, [id], snapshotRead: true);
+                token.ThrowIfCancellationRequested();
+                if (rows.Count != 1 || !plan.MatchesMaterialsPlannedPurchaseFact(rows[0])) return null;
+            }
+            catch (SqlWriteDependencyException) { return null; }
         }
         return basis;
     }

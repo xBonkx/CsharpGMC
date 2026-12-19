@@ -1,0 +1,86 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlFinancialGraphCommand
+{
+    internal long? MaterialsPlannedPurchasePositionId => materialsPlannedPurchase?.PositionId;
+
+    // The full financial graph knows the native price and its owner, but not
+    // whether that price is obscured by a current invoice. The exact operand
+    // comes from the same Materials Snapshot, never from display text.
+    internal static bool SupportsMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph, SqlMaterialMarkupOriginal row)
+    {
+        var owner = graph.Identity;
+        var plan = row.Plan;
+        var id = plan.PositionId;
+        if (owner is not { Kind: "kp", CompanyId: > 0, AgreementId: null, BaseContractId: null,
+            StageOf: null, AnnexNumber: "", Locked: false, Schema32Fixture: true } ||
+            graph.Graph.OwnerId != owner.ContractId || row.ProcurementId is <= 0 || row.Fact.Value is not null ||
+            plan.Field != SqlPositionNumericField.PurchasePrice || plan.Price.Value is double raw && !double.IsFinite(raw) ||
+            plan.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false } ||
+            !SqlPlainPositionRead.SameIdentity(row.Sale.Identity, plan.Identity) ||
+            plan.ContractId != owner.ContractId || plan.ProtocolEpoch != owner.ProtocolEpoch ||
+            plan.Identity.ObjectId != owner.ObjectId || !plan.Identity.Form.MatchesNative(owner.Form) ||
+            !TryGetEditorEvidence(graph,id,"purchase_price",out var native,out _) || !plan.Price.Equals(native))
+            return false;
+
+        bool Match(string field, object? value) =>
+            graph.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,id,field),out var cell) && cell.MatchesNative(value);
+        return Match("parent_id",null) && Match("stage_src",null) && Match("out_of_kp",false) &&
+            Match("system_id",plan.Identity.SystemId) && Match("name",plan.Identity.Name.Value) &&
+            Match("unit",plan.Identity.Unit.Value) && Match("formulas",plan.Formulas.Value) &&
+            !graph.Graph.Cells.Any(cell => cell.Key.Entity == SqlWriteEntity.Position &&
+                cell.Key.Field is "parent_id" or "stage_src" && cell.Value.MatchesNative(id));
+    }
+
+    internal static SqlFinancialGraphCommand CreateMaterialsPlannedPurchase(SqlFinancialGraphOriginal graph,
+        SqlMaterialMarkupOriginal row, string input, Guid operation, Guid session)
+    {
+        if (!SupportsMaterialsPlannedPurchase(graph,row))
+            throw new SqlWriteDependencyException("План закупа недоступен: изменились исходные данные или есть факт по счёту.");
+        return CreateCellsCore(graph,"purchase_price",new Dictionary<long,string> { [row.PositionId] = input },
+            operation,session,nullActPriceIsZero:true,materialsPlan:row);
+    }
+
+    internal bool MatchesMaterialsPlannedPurchaseFact(SqlMaterialMarkupOriginal? row) =>
+        materialsPlannedPurchase is { } basis && row is not null &&
+        basis.ProcurementId == row.ProcurementId && row.Fact.Value is null &&
+        SqlPlainPositionRead.SameIdentity(basis.Plan.Identity,row.Plan.Identity);
+
+    private static IEnumerable<SqlWriteExpectation> MaterialsPlannedPurchaseDependencies(SqlMaterialMarkupOriginal row)
+    {
+        // Absence and an existing procurement row with NULL cost are distinct.
+        yield return new(new(SqlWriteEntity.Position,row.PositionId,"material_plan_procurement_id"),
+            SqlWriteValue.From(row.ProcurementId));
+        if (row.ProcurementId is long procurement)
+            yield return new(new(SqlWriteEntity.Procurement,procurement,"cost_price"),row.Fact);
+    }
+
+    internal const string MaterialsPlannedPurchaseFactSql = """
+        SELECT TOP(2) id,cost_price
+        FROM dbo.procurement WITH (HOLDLOCK,FORCESEEK)
+        WHERE position_id=@id;
+        """;
+
+    private static void RequireMaterialsPlannedPurchaseFact(SqlConnection conn, SqlTransaction tx,
+        SqlMaterialMarkupOriginal row)
+    {
+        // Lock either the exact existing row or the missing position_id key
+        // range in the existing unique index, through the journal and COMMIT.
+        using var command = new SqlCommand(MaterialsPlannedPurchaseFactSql,conn,tx);
+        command.Parameters.Add("@id",SqlDbType.BigInt).Value=row.PositionId;
+        using var reader = command.ExecuteReader();
+        if (!IsExactMaterialsPlannedPurchaseFact(reader,row.ProcurementId))
+            throw new SqlWriteDependencyException("Изменился факт по счёту или строка закупки. План не сохранён.");
+    }
+
+    internal static bool IsExactMaterialsPlannedPurchaseFact(IDataReader reader, long? expectedProcurement)
+    {
+        if (!reader.Read()) return expectedProcurement is null && !reader.NextResult();
+        return expectedProcurement is > 0 && !reader.IsDBNull(0) &&
+            SqlInteger.ReadInt64(reader,0) == expectedProcurement && reader.IsDBNull(1) &&
+            !reader.Read() && !reader.NextResult();
+    }
+}

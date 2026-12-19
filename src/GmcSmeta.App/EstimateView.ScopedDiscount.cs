@@ -573,16 +573,24 @@ public partial class EstimateView
                 var window = Window.GetWindow(this);
                 var steps = undo ? _scopedUndo : _scopedRedo;
                 // The exact history step owns this inverse, regardless of the selected row.
+                var originMode = _visibleEstimateMode;
+                var originVisit = originMode == "summary" ? _summaryFeedVisit : _materialsFeedVisit;
+                bool CostTabCurrent() => _visibleEstimateMode == originMode &&
+                    (originMode == "summary" && originVisit == _summaryFeedVisit && SummaryPanel.IsVisible ||
+                     originMode == "materials" && originVisit == _materialsFeedVisit && MaterialsPanel.IsVisible);
                 identityOwner = () => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
                     ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
-                    !_inlineStagesOn && stageVisit == _inlineStagesVersion && _visibleEstimateMode == "estimate" &&
+                    !_inlineStagesOn && stageVisit == _inlineStagesVersion &&
+                    (_visibleEstimateMode == "estimate" || identityHistory.IsCostTabRootText && CostTabCurrent()) &&
                     ReferenceEquals(snapshot, _estimate) && snapshot is { Locked: false, MoneyFromStages: false } &&
                     ReferenceEquals(metadata, _doc) && metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
-                    ReferenceEquals(textCells, _scopedCells) &&
-                    textCells?.AdditionalText.ContainsKey((textHistoryTarget.Id, textHistoryTarget.Field)) == true &&
+                    (identityHistory.IsCostTabRootText ||
+                     ReferenceEquals(textCells, _scopedCells) &&
+                     textCells?.AdditionalText.ContainsKey((textHistoryTarget.Id, textHistoryTarget.Field)) == true) &&
                     ReferenceEquals(cursor, _scopedCursor) && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
                     _scopedFeedKinds?.Contains(identityHistory.Kind) == true && ScopedIdentityHandoffReady() &&
-                    !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+                    !_detached && IsLoaded && IsVisible && IsEnabled &&
+                    (EstimateTablePanel.IsVisible || identityHistory.IsCostTabRootText && CostTabCurrent()) &&
                     window is not null && ReferenceEquals(window, Window.GetWindow(this)) &&
                     _publishedEstimateRevision == _serverRevision && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
             }

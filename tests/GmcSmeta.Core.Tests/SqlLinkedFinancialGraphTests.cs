@@ -43,6 +43,98 @@ public sealed class SqlLinkedFinancialGraphTests
     }
 
     [Fact]
+    public void CompanyQuantityHasItsOwnScopeAndPreservesNativeValuesAndInverse()
+    {
+        var original=CompanyRootQuantity(native:null);
+        Assert.False(SqlFinancialGraphCommand.SupportsCell(original,3,"qty"));
+        Assert.True(SqlFinancialGraphCommand.SupportsDirectCompanyQuantity(original,3));
+        var session=Guid.NewGuid();
+        var command=SqlFinancialGraphCommand.CreateDirectCompanyQuantity(original,3,"3*1.25",Guid.NewGuid(),session);
+        Assert.Equal(17L,command.Intent.Expectations.Single(x=>x.Target.Field=="company_id").Expected.Value);
+        Assert.All(command.Intent.Changes,change=>Assert.True(
+            change.Target==P("qty") || change.Target==P("formulas")));
+        Assert.Equal(SqlWriteValue.From(3.75d),command.ExpectedGraph.Cells[P("qty")]);
+        Assert.Equal("=2*4",GmcSmeta.Core.Domain.EstimateCellFormula.Read(
+            (string)command.ExpectedGraph.Cells[P("formulas")].Value!,"purchase_price"));
+        Assert.True(command.MatchesReadback(original with { Graph=command.ExpectedGraph }));
+        Assert.False(command.MatchesReadback(original with { Graph=command.ExpectedGraph, IndependentCompanyQuantities=null }));
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+        var undo=command.CreateInverse(session,result,Guid.NewGuid());
+        Assert.Null(undo.ExpectedGraph.Cells[P("qty")].Value);
+        Assert.Equal(original.Graph.Cells[P("formulas")],undo.ExpectedGraph.Cells[P("formulas")]);
+    }
+
+    [Fact]
+    public void CompanyQuantityRefusesMissingWitnessOrProtectedOrDependentRow()
+    {
+        var original=CompanyRootQuantity();
+        foreach(var refused in new[]{
+            original with { IndependentCompanyQuantities=null },
+            original with { Identity=original.Identity with { Locked=true } },
+            original with { Identity=original.Identity with { StageOf=8L } },
+            original with { Identity=original.Identity with { AgreementId=23L } },
+            original with { Identity=original.Identity with { BaseContractId=23L } },
+            original with { Identity=original.Identity with { CompanyId=null } },
+            original with { Graph=LinkedRootQuantity().Graph },
+            WithCompanyQuantityCell(original,P("parent_id"),12L),
+            WithCompanyQuantityCell(original,P("stage_src"),13L),
+            WithCompanyQuantityCell(original,P("out_of_kp"),true),
+            WithCompanyQuantityCell(original,new(SqlWriteEntity.Position,4,"parent_id"),3L),
+            WithCompanyQuantityCell(original,new(SqlWriteEntity.Position,4,"stage_src"),3L),
+            WithCompanyQuantityCell(original,L("position_id"),3L)
+        })
+        {
+            Assert.False(SqlFinancialGraphCommand.SupportsDirectCompanyQuantity(refused,3));
+            Assert.Throws<SqlWriteDependencyException>(()=>
+                SqlFinancialGraphCommand.CreateDirectCompanyQuantity(refused,3,"9",Guid.NewGuid(),Guid.NewGuid()));
+        }
+        Assert.False(SqlFinancialGraphCommand.SupportsDirectCompanyQuantity(original,4));
+        Assert.Throws<ArgumentException>(()=>
+            SqlFinancialGraphCommand.CreateDirectCompanyQuantity(original,3,"",Guid.NewGuid(),Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void CompanyQuantityRechecksTheSameExactAbsencesUnderTheWriteTransaction()
+    {
+        var snapshot=SqlFinancialGraphCommand.DirectCompanyQuantitySql(lockAbsence:false);
+        var writer=SqlFinancialGraphCommand.DirectCompanyQuantitySql(lockAbsence:true);
+        Assert.DoesNotContain("HOLDLOCK",snapshot);
+        Assert.Contains("p WITH(UPDLOCK,HOLDLOCK)",writer);
+        foreach(var table in new[]{"contracts linked", "positions child", "act_lines al", "procurement pr",
+            "shipment_lines sl", "movements mv", "agreement_migration_links ml"})
+        {
+            Assert.Contains(table,snapshot);
+            Assert.Contains(table+" WITH(HOLDLOCK)",writer);
+        }
+        Assert.Contains("c.company_id=@company",writer);
+        Assert.Contains("p.id=@position",writer);
+        Assert.Contains("DATALENGTH(c.annex_number)=0",writer);
+        Assert.DoesNotContain("N'rev'",writer);
+    }
+
+    private static SqlFinancialGraphOriginal CompanyRootQuantity(double? native=6d)
+    {
+        var baseline=LinkedRootQuantity(native);
+        var cells=baseline.Graph.Cells.Where(x=> x.Key.Entity switch
+        {
+            SqlWriteEntity.Position=>x.Key.Id==3,
+            SqlWriteEntity.System=>true,
+            _=>false
+        }).ToDictionary(x=>x.Key,x=>x.Value);
+        cells[new(SqlWriteEntity.Contract,1,"stage_of")]=SqlWriteValue.From(null);
+        return new(baseline.FixtureNonce,baseline.Identity with { CompanyId=17L },new(1,cells))
+        { IndependentCompanyQuantities=new HashSet<long>{3L} };
+    }
+
+    private static SqlFinancialGraphOriginal WithCompanyQuantityCell(SqlFinancialGraphOriginal original, SqlWriteTarget target, object? value)
+    {
+        var cells=original.Graph.Cells.ToDictionary();
+        cells[target]=SqlWriteValue.From(value);
+        return original with { Graph=new(1,cells) };
+    }
+
+    [Fact]
     public void NumberedMainAdmitsOnlyDirectPriceAndKeepsExactAnnexInReceiptAndInverse()
     {
         var original=LinkedRootQuantity();

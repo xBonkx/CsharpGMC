@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -11,11 +12,15 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private int _summaryFeedVisit;
+    private IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? _scopedSummaryPlans;
 
     private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers,
         SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer, bool HistoryLost,
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers)
-    { internal ScopedFinancialBasis? Financial { get; init; } }
+    {
+        internal ScopedFinancialBasis? Financial { get; init; }
+        internal IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? Plans { get; init; }
+    }
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
         string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token)
@@ -105,8 +110,47 @@ public partial class EstimateView
         if (articles is not null && articles.ProtocolEpoch != cursor.ProtocolEpoch ||
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
+        var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token);
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers)
-        { Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token) };
+        {
+            Financial = financial,
+            Plans = ReadScopedSummaryPlans(conn, tx, summary, financial, numbers, token)
+        };
+    }
+
+    private static decimal? SummaryPlanDisplay(SqlWriteValue price) => price.Value switch
+    {
+        null => null,
+        double number when double.IsFinite(number) => Money.FromDouble(number),
+        _ => throw new SqlWriteDependencyException("Недоступен исходный плановый закуп Сводной.")
+    };
+
+    private static IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? ReadScopedSummaryPlans(
+        SqlConnection conn, SqlTransaction tx, CostSummaryData data, ScopedFinancialBasis? financial,
+        ScopedCells? numbers, CancellationToken token)
+    {
+        if (financial is not { Original.Identity: { Kind: "kp", Locked: false, StageOf: null } owner })
+            return null;
+        var candidates = data.Rows.Where(row => !row.Fact && !row.Kids &&
+                numbers?.Numbers.ContainsKey((row.Id, "purchase_price")) != true)
+            .Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
+        if (candidates.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions) return null;
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            var rows = SqlMaterialMarkupOriginal.ReadCurrent(conn, tx, owner.ContractId,
+                candidates.Select(row => row.Id).ToArray(), snapshotRead: true);
+            token.ThrowIfCancellationRequested();
+            return rows.Zip(candidates)
+                .Where(pair => pair.First.Plan.ProtocolEpoch == owner.ProtocolEpoch && pair.First.Fact.Value is null &&
+                    pair.First.Plan.Identity.SystemId == pair.Second.SystemId &&
+                    SummaryPlanDisplay(pair.First.Plan.Price) == pair.Second.Plan &&
+                    pair.Second.Plan == pair.Second.UCost &&
+                    SqlFinancialGraphCommand.SupportsMaterialsPlannedPurchase(financial.Original, pair.First))
+                .ToDictionary(pair => pair.First.PositionId, pair => pair.First);
+        }
+        catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException or FormatException or InvalidDataException)
+        { return null; } // the unchanged Summary is still readable
     }
 
     private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureSummaryRecoveryCheckpoint(
@@ -205,6 +249,7 @@ public partial class EstimateView
         _scopedSummaryOwner = owner;
         _scopedSummaryNumbers = owned?.Numbers;
         _scopedSummaryFinancial = owned?.Financial;
+        _scopedSummaryPlans = owned?.Plans;
         _scopedSummarySuppliers = owned?.Suppliers;
         _scopedSummaryArticles = owned?.Articles;
         _scopedSummaryTransfer = owned?.Transfer;
@@ -214,11 +259,12 @@ public partial class EstimateView
 
     private bool IsVisibleSummaryPriceHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "summary" &&
-        command.Adapter is SqlPurchasePriceKeyCommand
+        (command.Adapter is SqlFinancialGraphCommand { MaterialsPlannedPurchasePositionId: not null } ||
+         command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&
-        (number.RequiresOwnedSummarySaleJournalProof ||
-         command.Intent.AtomicGroupId is null && !number.PositionIds.Skip(1).Any());
+         (number.RequiresOwnedSummarySaleJournalProof ||
+          command.Intent.AtomicGroupId is null && !number.PositionIds.Skip(1).Any()));
 
     // The parent read confirms SQL, but does not publish the visibly retained
     // Summary rows. Do not query or replay to recover: both readers already exist.
@@ -226,7 +272,8 @@ public partial class EstimateView
     private bool SummaryPriceHistoryPublished =>
         SummaryDisplayCurrent && IsLoaded && IsVisible && IsEnabled && SummaryPanel.IsVisible &&
         _visibleEstimateMode == "summary" && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
-        _summaryDeferredRows is null && _costSummaryData is not null && _scopedSummaryNumbers is not null &&
+        _summaryDeferredRows is null && _costSummaryData is not null &&
+        (_scopedSummaryNumbers is not null || _scopedSummaryPlans is { Count: > 0 }) &&
         _scopedSummaryCursor is { } cursor && ReferenceEquals(cursor, _summaryFeedBasis) &&
         _summaryFeedObserved?.IsCompletedContinuationOf(cursor) == true &&
         _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true;
@@ -241,13 +288,20 @@ public partial class EstimateView
         var owner = _scopedCursor;
         var data = _costSummaryData;
         var load = _summaryLoadVersion;
+        var plans = _scopedSummaryPlans;
+        var financial = _scopedSummaryFinancial;
+        bool PlanCurrent() => previous.Command.Adapter is not SqlFinancialGraphCommand
+                { MaterialsPlannedPurchasePositionId: long position } plan ||
+            ReferenceEquals(plans, _scopedSummaryPlans) && ReferenceEquals(financial, _scopedSummaryFinancial) &&
+            FinancialBasisCurrent(financial, displayed) &&
+            plans?.TryGetValue(position, out var operand) == true && plan.MatchesMaterialsPlannedPurchaseFact(operand);
         // A new selection is not a new undo target. The step, publication and
         // visit must still be the ones the user saw before status callbacks.
         return () => SummaryPriceHistoryPublished && visit == _summaryFeedVisit && load == _summaryLoadVersion &&
             ReferenceEquals(displayed, _scopedSummaryCursor) && ReferenceEquals(observed, _summaryFeedObserved) &&
             ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(data, _costSummaryData) &&
             steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
-            ReferenceEquals(steps[^1].Result, previous.Result) && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            ReferenceEquals(steps[^1].Result, previous.Result) && !HasActiveEstimateEdit() && !HasNestedCacheActivity && PlanCurrent() &&
             // The refreshed Summary must still contain our exact receipt targets.
             // The writer rechecks the original full group, never the active filter.
             (previous.Command.Adapter is not SqlPurchasePriceKeyCommand { RequiresOwnedSummarySaleJournalProof: true } number ||
@@ -260,6 +314,7 @@ public partial class EstimateView
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryNumbers = null;
+        _scopedSummaryPlans = null;
         _scopedSummarySuppliers = null;
         _scopedSummaryArticles = null;
         _scopedSummaryTransfer = null;

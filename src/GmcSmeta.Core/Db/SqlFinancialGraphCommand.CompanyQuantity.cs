@@ -1,0 +1,121 @@
+using System.Data;
+using System.Text.Json;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlFinancialGraphCommand
+{
+    private static bool IsIndependentCompanyQuantityOwner(SqlSectionIdentity identity) =>
+        identity is { Kind: "kp", Locked: false, StageOf: null, Schema32Fixture: true,
+            AgreementId: null, BaseContractId: null, CompanyId: > 0, Form: "" or "kp", AnnexNumber: "" };
+
+    // Do not widen the existing stage-quantity or plain-position writer.
+    // Review only independent KP material rows with a company in their exact
+    // native owner. The same absence predicates run under locks before the
+    // write and after the journal (including inverse and no-op).
+    internal static string DirectCompanyQuantitySql(bool lockAbsence)
+    {
+        var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
+        var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
+        var position = lockAbsence ? "AND p.id=@position" : "";
+        return $"""
+            SELECT p.id,p.extra_json FROM dbo.positions p{rootHold}
+            JOIN dbo.systems sy{hold} ON sy.id=p.system_id
+            JOIN dbo.contracts c{hold} ON c.id=sy.contract_id
+            JOIN dbo.objects o{hold} ON o.id=c.object_id
+            WHERE c.id=@owner AND c.object_id=@object AND c.company_id=@company {position}
+              AND c.kind=N'kp' AND c.form IN(N'',N'kp') AND c.locked=0 AND o.archived=0
+              AND c.stage_of IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL
+              AND c.agreement_id IS NULL AND DATALENGTH(c.annex_number)=0
+              AND sy.stage_sys_src IS NULL AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
+              AND NOT EXISTS(SELECT 1 FROM dbo.meta km{hold} WHERE km.[key]=
+                  N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
+              AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml{hold} WHERE ml.document_id=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.contracts linked{hold} WHERE linked.stage_of=c.id OR linked.base_contract_id=c.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.parent_id=p.id OR child.stage_src=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al{hold} WHERE al.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl{hold} WHERE sl.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.movements mv{hold} WHERE mv.position_id=p.id);
+            """;
+    }
+
+    private static SqlCommand CompanyQuantityCommand(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity identity,long? position)
+    {
+        var cmd=new SqlCommand(DirectCompanyQuantitySql(lockAbsence:position is not null),conn,tx);
+        cmd.Parameters.Add("@owner",SqlDbType.BigInt).Value=identity.ContractId;
+        cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=identity.ObjectId;
+        cmd.Parameters.Add("@company",SqlDbType.BigInt).Value=identity.CompanyId!.Value;
+        if(position is long id) cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=id;
+        return cmd;
+    }
+
+    private static bool IsOrdinaryQuantityRow(SqlDataReader reader,SqlFeedProjectionBudget budget)
+    {
+        budget.Charge(reader,1);
+        if(reader.IsDBNull(1) || string.IsNullOrWhiteSpace(reader.GetString(1))) return true;
+        try
+        {
+            using var json=JsonDocument.Parse(reader.GetString(1));
+            return json.RootElement.ValueKind==JsonValueKind.Object &&
+                (!json.RootElement.TryGetProperty("m2",out var area) || area.ValueKind==JsonValueKind.Null);
+        }
+        catch(JsonException) { return false; }
+    }
+
+    internal static IReadOnlySet<long>? ReadIndependentCompanyQuantities(SqlConnection conn,SqlTransaction tx,
+        SqlSectionIdentity identity)
+    {
+        if(!IsIndependentCompanyQuantityOwner(identity)) return null;
+        var ids=new HashSet<long>();
+        var budget=new SqlFeedProjectionBudget();
+        using var cmd=CompanyQuantityCommand(conn,tx,identity,null);
+        using var reader=cmd.ExecuteReader();
+        try
+        {
+            while(reader.Read())
+            {
+                if(!IsOrdinaryQuantityRow(reader,budget)) continue;
+                if(!ids.Add(SqlInteger.ReadInt64(reader,0)) || ids.Count>SqlPurchasePriceKeyCommand.MaxOwnedPositions)
+                    return null;
+            }
+            return !reader.NextResult() ? ids : null;
+        }
+        catch(SqlWriteDependencyException) { return null; } // optional admission does not revoke unrelated prices
+    }
+
+    internal static bool SupportsDirectCompanyQuantity(SqlFinancialGraphOriginal o,long position)
+    {
+        if(position<=0 || !IsIndependentCompanyQuantityOwner(o.Identity) || o.Graph.OwnerId!=o.Identity.ContractId ||
+            o.IndependentCompanyQuantities?.Contains(position)!=true) return false;
+        bool Is(string field,object? value)=>o.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,field),out var cell) &&
+            cell.MatchesNative(value);
+        return Is("parent_id",null) && Is("stage_src",null) && Is("out_of_kp",false) &&
+            o.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position,position,"system_id"),out var system) &&
+            system.Value is long id && id>0 &&
+            o.Graph.Cells.TryGetValue(new(SqlWriteEntity.System,id,"contract_id"),out var owner) &&
+            owner.MatchesNative(o.Identity.ContractId) &&
+            !o.Graph.Cells.Any(p=>(p.Key.Entity,p.Key.Field) is
+                (SqlWriteEntity.Contract,"stage_of") && p.Value.MatchesNative(o.Identity.ContractId) ||
+                ((p.Key.Entity,p.Key.Field) is (SqlWriteEntity.Position,"parent_id" or "stage_src") or
+                    (SqlWriteEntity.ActLine,"position_id")) && p.Value.MatchesNative(position));
+    }
+
+    internal static SqlFinancialGraphCommand CreateDirectCompanyQuantity(SqlFinancialGraphOriginal o,long position,
+        string input,Guid operation,Guid session)
+    {
+        if(string.IsNullOrWhiteSpace(input)) throw new ArgumentException("Количество не может быть пустым.",nameof(input));
+        if(!SupportsDirectCompanyQuantity(o,position))
+            throw new SqlWriteDependencyException("Недоступно количество самостоятельной строки КП.");
+        void RequireSameIndependentRow(SqlConnection conn,SqlTransaction tx)
+        {
+            using var cmd=CompanyQuantityCommand(conn,tx,o.Identity,position);
+            using var reader=cmd.ExecuteReader();
+            if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=position ||
+                !IsOrdinaryQuantityRow(reader,new SqlFeedProjectionBudget()) || reader.Read() || reader.NextResult())
+                throw new SqlWriteDependencyException("Строка количества изменилась или получила зависимость.");
+        }
+        return CreateGraphRootQuantity(o,position,input,operation,session,RequireSameIndependentRow);
+    }
+}

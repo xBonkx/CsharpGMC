@@ -11,6 +11,8 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
     internal static readonly string NumberedMainPriceIdentitySql="SELECT "+SqlSectionOrderOriginal.OwnedIdentityColumns+" "+
         SqlSectionOrderOriginal.NumberedMainPriceIdentityFrom+" AND ("+SqlWriteProtocolAdmission.Fixture32SchemaPredicate+");";
 
+    internal IReadOnlySet<long>? IndependentCompanyQuantities { get; init; }
+
     internal bool IsNumberedMain => Identity.Kind == "main" && Identity.AnnexNumber.Length != 0;
 
     internal static SqlSectionIdentity ReadIdentity(SqlConnection conn,SqlTransaction tx,long owner,
@@ -28,7 +30,9 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
         if(tx.IsolationLevel!=System.Data.IsolationLevel.Snapshot) throw new SqlWriteDependencyException("Финансовый оригинал требует Snapshot отображения.");
         if(!Guid.TryParseExact(nonce,"N",out _)) throw new ArgumentException("Fixture nonce required.");
         var identity=ReadIdentity(conn,tx,owner,allowNumberedMainPrice);
-        return new(nonce,identity,SqlLinkedFinancialGraph.Read(conn,tx,owner));
+        var graph=SqlLinkedFinancialGraph.Read(conn,tx,owner);
+        return new(nonce,identity,graph)
+        { IndependentCompanyQuantities=SqlFinancialGraphCommand.ReadIndependentCompanyQuantities(conn,tx,identity) };
     }
 }
 
@@ -47,7 +51,9 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly Action<SqlConnection,SqlTransaction>? externalGuard;
     private readonly SqlWriteExpectation[] extraDependencies;
     private readonly long? estimateRootQuantity;
+    private readonly bool directCompanyQuantity;
     private readonly bool numberedMainPrice;
+    private readonly SqlMaterialMarkupOriginal? materialsPlannedPurchase;
     internal IEnumerable<long> PositionIds=>Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct();
     internal SqlLinkedFinancialGraph.Snapshot ExpectedGraph=>expected;
     internal SqlFinancialGraphOriginal Original=>original;
@@ -56,13 +62,16 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         Guid operation,Guid session,Action<SqlConnection,SqlTransaction,List<SqlServerStages.StageMoneyRefresh>>? forward,
         SqlCostGroupOriginal? group=null,bool inverse=false, Action<SqlConnection,SqlTransaction>? externalGuard=null,
         IEnumerable<SqlWriteExpectation>? extraDependencies=null,IReadOnlyList<SqlWriteChange>? witnesses=null,
-        long? estimateRootQuantity=null,IReadOnlyCollection<long>? summaryMarkupActWrites=null,bool numberedMainPrice=false)
+        long? estimateRootQuantity=null,IReadOnlyCollection<long>? summaryMarkupActWrites=null,bool numberedMainPrice=false,
+        SqlMaterialMarkupOriginal? materialsPlannedPurchase=null,bool directCompanyQuantity=false)
     {
+        this.materialsPlannedPurchase=materialsPlannedPurchase;
         if (original.IsNumberedMain && !numberedMainPrice)
             throw new SqlWriteDependencyException("Для приложения с номером доступна только цена одной строки.");
         this.numberedMainPrice=numberedMainPrice;
         this.original=original;this.expected=expected;this.forward=forward;this.group=group;this.inverse=inverse;this.externalGuard=externalGuard;this.extraDependencies=(extraDependencies??[]).ToArray();
         this.estimateRootQuantity=estimateRootQuantity;
+        this.directCompanyQuantity=directCompanyQuantity;
         var effectChanges=SqlLinkedFinancialGraph.Changes(original.Graph,expected);
         var effectTargets=effectChanges.Select(c=>c.Target).ToHashSet();
         var changes=effectChanges.Concat((witnesses??[]).Where(w=>!effectTargets.Contains(w.Target))).ToArray();
@@ -176,6 +185,12 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     {
         if (!SupportsCell(o, position, "qty"))
             throw new SqlWriteDependencyException("Недоступно количество исходной строки полного КП.");
+        return CreateGraphRootQuantity(o,position,input,operation,session);
+    }
+
+    private static SqlFinancialGraphCommand CreateGraphRootQuantity(SqlFinancialGraphOriginal o,long position,
+        string input,Guid operation,Guid session,Action<SqlConnection,SqlTransaction>? independentGuard=null)
+    {
         var target=new SqlWriteTarget(SqlWriteEntity.Position,position,"qty");
         var formulas=new SqlWriteTarget(SqlWriteEntity.Position,position,"formulas");
         var old=o.Graph.Cells[target];
@@ -210,15 +225,20 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             if(error is not null) throw new SqlWriteDependencyException(error);
             var saved=SqlServerDatabase.SaveCellCore(conn,tx,position,o.Identity.ContractId,"qty",input,numeric,trimmed,value,"",out _);
             if(!saved.Saved) throw new SqlWriteDependencyException(saved.Error??"Количество не сохранено.");
-        },externalGuard:RequireOrdinaryRoot,extraDependencies:
+        },externalGuard:independentGuard ?? RequireOrdinaryRoot,extraDependencies:
         [
             new(new(SqlWriteEntity.Position,position,"area_summary"),SqlWriteValue.From(false)),
             new(new(SqlWriteEntity.Contract,o.Identity.ContractId,"locked"),SqlWriteValue.From(false))
-        ],witnesses:direct,estimateRootQuantity:position);
+        ],witnesses:direct,estimateRootQuantity:position,directCompanyQuantity:independentGuard is not null);
     }
 
     internal static SqlFinancialGraphCommand CreateCells(SqlFinancialGraphOriginal o,string field,IReadOnlyDictionary<long,string> inputs,
-        Guid operation,Guid session,bool nullActPriceIsZero=true)
+        Guid operation,Guid session,bool nullActPriceIsZero=true) =>
+        CreateCellsCore(o,field,inputs,operation,session,nullActPriceIsZero);
+
+    private static SqlFinancialGraphCommand CreateCellsCore(SqlFinancialGraphOriginal o,string field,
+        IReadOnlyDictionary<long,string> inputs,Guid operation,Guid session,bool nullActPriceIsZero,
+        SqlMaterialMarkupOriginal? materialsPlan=null)
     {
         if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
         if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
@@ -249,7 +269,9 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
                 (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
                 (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToArray();
             if(linked.Length>0) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linked,money,scopedIds:true);
-        },witnesses:witnesses,numberedMainPrice:o.IsNumberedMain);
+        },externalGuard:materialsPlan is null ? null : (conn,tx) => RequireMaterialsPlannedPurchaseFact(conn,tx,materialsPlan),
+            extraDependencies:materialsPlan is null ? null : MaterialsPlannedPurchaseDependencies(materialsPlan),
+            witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan);
     }
 
     internal static SqlFinancialGraphCommand CreatePriceLike(SqlFinancialGraphOriginal o,PriceLikeBatchPlan.Plan plan,string field,
@@ -369,14 +391,16 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             _ = SqlWriteUndoStep.FromConfirmed(ownerSession,Intent,result);
         return new(original with {Graph=expected},original.Graph,operation,ownerSession,null,inverse:true,externalGuard:externalGuard,extraDependencies:extraDependencies,
             witnesses:Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)).ToArray(),
-            estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice);
+            estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
+            materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity);
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
     {
         SqlWriteReceipt.RequireConfirmed(ownerSession,Intent,result);return original with {Graph=expected};
     }
     internal bool MatchesReadback(SqlFinancialGraphOriginal current)=>current.Identity==original.Identity &&
-        current.FixtureNonce==FixtureNonce && SqlLinkedFinancialGraph.Same(expected,current.Graph);
+        current.FixtureNonce==FixtureNonce && SqlLinkedFinancialGraph.Same(expected,current.Graph) &&
+        (!directCompanyQuantity || estimateRootQuantity is long root && SupportsDirectCompanyQuantity(current,root));
 
     internal static SqlFinancialGraphCommand CreateMaterialMarkup(SqlFinancialGraphOriginal o,SqlPurchasePriceKeyCommand key)
     {

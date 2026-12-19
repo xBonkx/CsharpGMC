@@ -25,6 +25,7 @@ public partial class EstimateView
     {
         internal ScopedMaterialsMarkupBasis? Markup { get; init; }
         internal ScopedFinancialBasis? Financial { get; init; }
+        internal MaterialsPalette? Palette { get; init; }
     }
 
     private static ScopedMaterialsSnapshot ReadScopedMaterialsSnapshot(SqlConnection conn, SqlTransaction tx,
@@ -42,10 +43,11 @@ public partial class EstimateView
         catch (SqlWriteDependencyException) { /* unsupported documents stay read-only */ }
         var materialNoteFallback = !cursor.IsPartial && enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) &&
             MaterialsEditPolicy.AllowsOwnedNoteSnapshot(kind, stageGroupHint.IsPhysicalStage, stageGroupHint.MoneyFromStages);
-        return new ScopedMaterialsSnapshot(cursor, data, ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token,
-            materialNoteFallback), articles, enabledKinds,
+        var cells = ReadScopedMaterialsCells(conn, tx, nonce, contract, data, cursor, token, materialNoteFallback);
+        return new ScopedMaterialsSnapshot(cursor, data, cells, articles, enabledKinds,
             ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token), checkpoint.HistoryLost)
         {
+            Palette = ReadMaterialsPalette(conn, tx, contract, kind, data, cells, cursor, enabledKinds, token, stageGroupHint.IsPhysicalStage),
             Markup = ReadScopedMaterialsMarkup(conn, tx, contract, data, cursor, enabledKinds, token),
             Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token)
         };
@@ -117,6 +119,7 @@ public partial class EstimateView
         _materialsCellBaselineRevision = "";
         _scopedMaterialsCells = scoped.Cells;
         _scopedMaterialsMarkup = scoped.Markup;
+        _scopedMaterialsPalette = scoped.Palette;
         _scopedMaterialsFinancial = scoped.Financial;
         _scopedMaterialsSupplier = scoped.Suppliers;
         _scopedMaterialsInvoiceFact = scoped.Suppliers?.InvoiceFact;

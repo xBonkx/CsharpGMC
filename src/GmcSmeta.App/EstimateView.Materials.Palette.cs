@@ -1,0 +1,125 @@
+using System.Windows.Controls;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private sealed record MaterialsPalette(SqlWriteFeedCursor Cursor,
+        IReadOnlyDictionary<long, SqlNoteWriteBaseline> Originals);
+    private MaterialsPalette? _scopedMaterialsPalette;
+
+    // Keep the existing Materials palette originals and its signed/group
+    // policy untouched. Only missing ordinary unsigned rows use the same
+    // owner-aware scalar color read and writer as in the Estimate grid.
+    private static MaterialsPalette? ReadMaterialsPalette(SqlConnection conn, SqlTransaction tx,
+        int contract, string kind, CostMaterialsData data, ScopedCells? cells, SqlWriteFeedCursor cursor,
+        IReadOnlySet<string> enabledKinds, CancellationToken token, bool isPhysicalStage)
+    {
+        if (kind != "kp" || isPhysicalStage || data.Locked || cursor.IsPartial ||
+            !enabledKinds.Contains(SqlSchema32NoteCommand.CommandKind) ||
+            !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Note, token))
+            return null;
+        var ids = data.Positions.Where(p => p.ParentId is null && !p.Work && !p.IsAreaSummary &&
+                cells?.AdditionalText.ContainsKey((p.Id, "cost_color")) != true)
+            .Select(p => p.Id).Take(SqlFeedSnapshot.MaxLargeRows + 1).ToArray();
+        if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows) return null;
+        var budget = new SqlFeedProjectionBudget();
+        var originals = new Dictionary<long, SqlNoteWriteBaseline>();
+        var missingNotes = new HashSet<long>(); // never fetch customer notes for internal colors
+        try
+        {
+            foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+                foreach (var pair in SqlPlainPositionRead.ReadSchema32EstimateColors(conn, tx,
+                    chunk.Select(id => ((long)contract, id)).ToArray(), missingNotes, budget, token))
+                {
+                    var color = pair.Color;
+                    if (color.ProtocolEpoch != cursor.ProtocolEpoch || color.ContractId != contract ||
+                        color.NoteOwner is not { Kind: "kp", CompanyId: > 0, AgreementId: null,
+                            BaseContractId: null, StageOf: null, Locked: false } ||
+                        color.ParentId is not null || color.StageSourceId is not null)
+                        continue;
+                    if (!originals.TryAdd(color.PositionId, color)) return null;
+                }
+            return originals.Count == 0 ? null : new(cursor, originals);
+        }
+        catch (SqlWriteDependencyException) { return null; }
+    }
+
+    private bool MaterialsColorSelectionReady(long[] ids) =>
+        ScopedMaterialsSelection("cost_color", ids) is not null || CanUseMaterialsPalette(ids);
+
+    private bool CanUseMaterialsPalette(long[] ids) => CaptureMaterialsPaletteSelection(ids) is not null;
+
+    private (MaterialsPalette Palette, MaterialsRow[] Rows, SqlNoteWriteBaseline[] Originals)?
+        CaptureMaterialsPaletteSelection(long[] ids)
+    {
+        if (ids.Length != 1 || _estimate is not { Locked: false } document ||
+            !ScopedEstimateReady(document) || !ScopedInlineNoteReady ||
+            _scopedMaterialsPalette is not { } palette || !MaterialsPaletteCurrent(palette) ||
+            _materialsData is not { Locked: false })
+            return null;
+        var rows = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        if (rows.Length != 1 || rows[0] is not { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false,
+            Source: { ParentId: null, IsAreaSummary: false, Work: false } source } row ||
+            !GridSelectionScope.IsCurrentRow(MaterialsGrid, row) || row.PositionId != ids[0] || source.Id != ids[0] ||
+            !_materialsById.TryGetValue(source.Id, out var shown) || !ReferenceEquals(source, shown) ||
+            !palette.Originals.TryGetValue(source.Id, out var native) ||
+            native.ContractId != _contractId || native.SystemId != source.SystemId ||
+            !string.Equals(native.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) ||
+            !string.Equals(native.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) ||
+            !string.Equals(native.OriginalNote.Value as string ?? "", source.CostColor, StringComparison.Ordinal))
+            return null;
+        return (palette, rows, [native]);
+    }
+
+    private bool MaterialsPaletteCurrent(MaterialsPalette palette) =>
+        !_detached && _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible &&
+        _scopedMaterialsCursor is { IsPartial: false } cursor && ReferenceEquals(palette.Cursor, cursor) &&
+        _scopedCursor is { } owner && cursor.IsCompletedContinuationOf(owner) &&
+        _materialsFeedObserved?.IsCompletedContinuationOf(cursor) == true &&
+        _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) == true &&
+        ReferenceEquals(palette, _scopedMaterialsPalette) &&
+        _materialsRevision == _serverRevision && !_materialsLoading && !_materialsBusy &&
+        !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
+        !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending && !HasGridEdit(MaterialsGrid);
+
+    private async Task<bool> TrySetMaterialsPaletteAsync(long[] ids, string color)
+    {
+        if (_scopedReadNonce is not { } nonce || CaptureMaterialsPaletteSelection(ids) is not { } selected)
+            return false;
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var visit = _materialsFeedVisit;
+        var load = _materialsLoadVersion;
+        var grid = MaterialsGrid;
+        var items = grid.ItemsSource;
+        var snapshot = _materialsData;
+        var session = _scopedSession;
+        bool OwnerCurrent() => MaterialsPaletteCurrent(selected.Palette) && contract == _contractId &&
+            nonce == _scopedReadNonce && connection == _sqlConnectionString && session == _scopedSession &&
+            visit == _materialsFeedVisit && load == _materialsLoadVersion &&
+            ReferenceEquals(snapshot, _materialsData) &&
+            ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(items, grid.ItemsSource) &&
+            ContextMenuTarget.MenuScopeCurrent<MaterialsRow>(grid, selected.Rows, null);
+        try
+        {
+            await RunScopedPalettePreparationAsync(() =>
+            {
+                var command = SqlSchema32NoteCommand.CreateEstimateColor(nonce, selected.Originals,
+                    Guid.NewGuid(), session, color, Guid.NewGuid(), [], []);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }, OwnerCurrent, prepared => SubmitScopedCellAsync(prepared, ids, "Цвет материалов",
+                "cost_color", color, ownerBeforeAdmission: OwnerCurrent));
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, "cost_color", color, "Цвет материалов"),
+                false, ex.Message);
+            SetStatus(ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
+        return true;
+    }
+}

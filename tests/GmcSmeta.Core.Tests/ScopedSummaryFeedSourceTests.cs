@@ -8,7 +8,7 @@ public sealed class ScopedSummaryFeedSourceTests
         var grid = Source("EstimateView.CostSummary.cs");
         Assert.Contains("ScopedSummarySingleSaleBasis", grid);
         Assert.Contains("ReferenceEquals(edit.SingleSaleBasis, _scopedSummaryFinancial)", grid);
-        Assert.Contains("await Task.Run", grid[grid.IndexOf("private async Task SubmitScopedSummarySingleSaleAsync", StringComparison.Ordinal)..]);
+        Assert.Contains("await Task.Run", grid[grid.IndexOf("private async Task SubmitScopedSummarySinglePriceAsync", StringComparison.Ordinal)..]);
     }
 
     [Fact]
@@ -148,7 +148,7 @@ public sealed class ScopedSummaryFeedSourceTests
         Assert.Contains("checkpoint.EnabledKinds", summary);
         Assert.Contains("SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint", summary);
         Assert.Contains("return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers)", summary);
-        Assert.Contains("Financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token)", summary);
+        Assert.Contains("var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token);", summary);
         Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct)", summary);
         Assert.Contains("expectedEpoch: cursor.ProtocolEpoch", summary);
         Assert.Contains("SummaryUpdateTransferButton();", equalBranch);

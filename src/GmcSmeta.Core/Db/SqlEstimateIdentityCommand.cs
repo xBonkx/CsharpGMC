@@ -20,14 +20,17 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly IReadOnlyDictionary<long, Row> before;
     private readonly IReadOnlyDictionary<long, Row> after;
     private readonly string? groupKey;
+    internal bool IsCostTabRootText { get; }
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
 
     private SqlEstimateIdentityCommand(SqlEstimateIdentityOriginal original, string field, long[] selected,
         IReadOnlyDictionary<long, Row> before, IReadOnlyDictionary<long, Row> after, string? groupKey,
-        Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous = null)
+        Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous = null,
+        bool costTabRootText = false)
     {
         this.original = original; this.field = field; this.selected = selected;
         this.before = before; this.after = after; this.groupKey = groupKey; this.previous = previous;
+        IsCostTabRootText = costTabRootText;
         selectedIds = selected.ToHashSet();
         summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
             .Where(id => SqlEstimateIdentityOriginal.Summary(before[id])).ToHashSet();
@@ -37,6 +40,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             EvidenceFields(row.Id).Where(f => !OwnedFields(row.Id).Contains(f) &&
                 !(f == "catalog_item_id" && previous is not null && selectedIds.Contains(row.Id)))
                 .Select(f => new SqlWriteExpectation(Target(row.Id, f), Value(row, f)))));
+        if (IsCostTabRootText)
+            dependencies = dependencies.Append(new(Target(selected[0], "cost_tab_identity_leaf"), SqlWriteValue.From(true)));
         if (previous is { } history)
             dependencies = dependencies.Append(new(Target(selected[0], "identity_history_operation"), SqlWriteValue.From(history.OperationId.ToString("N"))))
                 .Append(new(Target(selected[0], "identity_history_fingerprint"), SqlWriteValue.From(history.RequestFingerprint)));
@@ -49,6 +54,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     {
         "name" => row.Name, "unit" => row.Unit, "catalog_item_id" => row.Catalog,
         "qty" => row.Quantity, "area_manual" => row.Manual, "extra_json" => row.Extra,
+        "formulas" => row.Formulas,
         "formula_qty" => SqlFormulaKeyEvidence.Read(row.Formulas, "qty"),
         "system_id" => SqlWriteValue.From(row.System), "parent_id" => SqlWriteValue.From(row.Parent),
         "stage_src" => SqlWriteValue.From(row.StageSource), "out_of_kp" => SqlWriteValue.From(row.Outside),
@@ -75,10 +81,31 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         }
         else if (selectedIds.Contains(id) && field == "area_manual") yield return "area_manual";
         if (selectedIds.Contains(id) && field == "qty") { yield return "qty"; yield return "formula_qty"; }
+        if (IsCostTabRootText) yield return "formulas";
     }
 
     internal static SqlEstimateIdentityCommand Create(SqlEstimateIdentityOriginal original, string field,
-        IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey = null)
+        IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey = null) =>
+        CreateCore(original, field, targets, input, operation, session, groupKey, costTabRootText: false);
+
+    internal static bool SupportsCostTabRootText(SqlEstimateIdentityOriginal original, long position, string field) =>
+        field is ("name" or "unit") &&
+        original.Owner is { Schema32Fixture: true, Kind: "kp", Locked: false, StageOf: null,
+            AgreementId: null, BaseContractId: null, AnnexNumber: "" } &&
+        original.Supports(position, field) &&
+        original.Rows[position] is { Parent: null, StageSource: null, SourceOwner: null } source &&
+        !SqlEstimateIdentityOriginal.Summary(source);
+
+    internal static SqlEstimateIdentityCommand CreateCostTabRootText(SqlEstimateIdentityOriginal original, long position,
+        string field, string input, Guid operation, Guid session)
+    {
+        if (!SupportsCostTabRootText(original, position, field) || original.Rows.Values.Any(row => row.Parent == position))
+            throw new SqlWriteDependencyException("Изменить название или единицу можно только у отдельной строки КП.");
+        return CreateCore(original, field, [position], input, operation, session, null, costTabRootText: true);
+    }
+
+    private static SqlEstimateIdentityCommand CreateCore(SqlEstimateIdentityOriginal original, string field,
+        IEnumerable<long> targets, string input, Guid operation, Guid session, string? groupKey, bool costTabRootText)
     {
         var selected = targets.Take(EstimateDragPlan.MaxPositions + 1).Order().ToArray();
         if (selected.Length is < 1 or > EstimateDragPlan.MaxPositions || selected.Distinct().Count() != selected.Length ||
@@ -140,7 +167,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             if (Math.Abs(old - quantity) > 0.0000005m)
                 next[parent] = next[parent] with { Quantity = SqlWriteValue.From((double)quantity) };
         }
-        return new(original, field, selected, rows, next, groupKey, operation, session);
+        return new(original, field, selected, rows, next, groupKey, operation, session, costTabRootText: costTabRootText);
     }
 
     internal SqlEstimateIdentityCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
@@ -148,7 +175,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         _ = SqlWriteUndoStep.FromConfirmed(session, Intent, result);
         // Group membership was an input to the forward gesture. Undo owns
         // its exact former members; it must never pick up the destination group.
-        return new(original, field, selected, after, before, null, operation, session, new(Intent));
+        return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText);
     }
 
     private void Require(SqlWriteIntent intent)

@@ -76,6 +76,43 @@ public sealed class SqlEstimateIdentityTests
         Assert.Throws<InvalidOperationException>(() => edit.CreateInverse(Guid.NewGuid(), Confirm(edit), Guid.NewGuid()));
     }
 
+    [Theory]
+    [InlineData("name", "Другое имя", " Старое имя ")]
+    [InlineData("unit", "компл.", null)]
+    public void CostTabRootTextUsesCompanyOwnershipAndExactCatalogInverse(string field, string input, string? old)
+    {
+        const string formulas = "{\"qty\":\"=2+3\",\"price\":\"=3*4\"}";
+        var owner = Owner() with { CompanyId = 19L };
+        var row = R(1, name: " Старое имя ", unit: null, formulas: formulas);
+        var original = new SqlEstimateIdentityOriginal(Nonce, owner, [row, R(2, name: input)]);
+        Assert.True(SqlEstimateIdentityCommand.SupportsCostTabRootText(original, 1, field));
+        var session = Guid.NewGuid();
+        var command = SqlEstimateIdentityCommand.CreateCostTabRootText(original, 1, field, " " + input + " ", Guid.NewGuid(), session);
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        var inverse = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.True(command.IsCostTabRootText && inverse.IsCostTabRootText);
+        var change = Assert.Single(prepared.Intent.Changes);
+        Assert.Equal(V(old), change.Expected);
+        Assert.Equal(V(input), change.Desired);
+        Assert.Equal(V(old), Assert.Single(inverse.Intent.Changes).Desired);
+        Assert.Contains(prepared.Intent.Expectations, x => x.Target.Field == "company_id" && x.Expected.MatchesNative(19L));
+        Assert.Contains(prepared.Intent.Expectations, x => x.Target.Field == "formulas" && x.Expected.MatchesNative(formulas));
+        Assert.Contains(prepared.Intent.Expectations, x => x.Target.Field == "catalog_item_id" && x.Expected.MatchesNative(71L));
+        var delta = new SqlEstimateIdentityCommand.CatalogDelta(71, 72);
+        Assert.Equal(delta, command.DecodeProof(command.EncodeProof(new Dictionary<long, SqlEstimateIdentityCommand.CatalogDelta>
+            { [1] = delta }), new(command.Intent))[1]);
+
+        var linked = new SqlEstimateIdentityOriginal(Nonce, owner, [row, R(2, parent: 1)]);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlEstimateIdentityCommand.CreateCostTabRootText(
+            linked, 1, field, input, Guid.NewGuid(), session));
+        Assert.False(SqlEstimateIdentityCommand.SupportsCostTabRootText(
+            new(Nonce, owner with { Locked = true }, [row]), 1, field));
+        Assert.False(SqlEstimateIdentityCommand.SupportsCostTabRootText(
+            new(Nonce, owner, [row with { StageSource = 2 }]), 1, field));
+        Assert.Throws<ArgumentException>(() => SqlEstimateIdentityCommand.CreateCostTabRootText(
+            original, 1, "unit", new string('м', 33), Guid.NewGuid(), session));
+    }
+
     [Fact]
     public void RootManualAreaAffectsOnlyTheOverrideAndUndoUsesCurrentQuantityForDisplay()
     {
