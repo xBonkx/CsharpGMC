@@ -58,7 +58,7 @@ public sealed class ProcurementRequestDialog : Window
     internal bool OnlyNew => _onlyNew.IsChecked == true;
     // Scoped owners prepare the exact complete intent before publishing Excel.
     // The delegate performs local validation only, never dispatch or SQL.
-    internal Func<string, bool, IReadOnlyList<long>, string, SqlWritePreparedCommand>? PrepareMarking { get; init; }
+    internal Func<string, bool, IReadOnlyList<long>, string, Task<SqlWritePreparedCommand>>? PrepareMarking { get; init; }
     internal SqlWritePreparedCommand? PreparedMarking { get; private set; }
 
     public ProcurementRequestDialog(
@@ -315,17 +315,6 @@ public sealed class ProcurementRequestDialog : Window
         var marked = mark
             ? rows.SelectMany(r => r.PositionIds).Distinct().ToArray()
             : Array.Empty<long>();
-        SqlWritePreparedCommand? prepared = null;
-        if (marked.Length != 0 && PrepareMarking is { } prepare)
-        {
-            try { prepared = prepare(supplier, OnlyNew, marked, number); }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, "Весь пакет отметки недоступен: " + ex.Message +
-                    "\nМожно снять «Отметить строки Заказано» и сохранить только Excel.", "Заявка");
-                return;
-            }
-        }
         var filename = $"Заявка №{number} {supplier} {_document.ObjectName} {day:dd.MM.yyyy}.xlsx";
         var author = Environment.UserName;
         XLWorkbook Render() => ProcurementRequestExcel.Create(_document, supplier, number, day,
@@ -339,17 +328,17 @@ public sealed class ProcurementRequestDialog : Window
                 (_merge.IsChecked == true) == options.Merge && (_withPrices.IsChecked == true) == withPrices &&
                 (_mark.IsChecked == true) == mark && CurrentNumber() == number && _due.Text.Trim() == due &&
                 _note.Text.Trim() == note && DateTime.Today == day;
-            await SaveOwnedWorkbookAsync(owned, options, filename, Render, SameCopy, marked, prepared);
+            await SaveOwnedWorkbookAsync(owned, options, filename, Render, SameCopy, marked, number);
             return;
         }
         var success = XlsxExport.SaveCreatedWorkbook(this, filename, Render);
         if (!success) return;
-        CompleteSave(marked, prepared);
+        CompleteSave(marked, null);
     }
 
     private async Task SaveOwnedWorkbookAsync(OwnedPublication owned, ProcurementRequestPlanner.SupplierWorkbookOptions options,
         string filename, Func<XLWorkbook> render, Func<bool> sameCopy, IReadOnlyList<long> marked,
-        SqlWritePreparedCommand? prepared)
+        string number)
     {
         using var cancellation = new CancellationTokenSource();
         _ownedSave = cancellation;
@@ -363,6 +352,24 @@ public sealed class ProcurementRequestDialog : Window
         {
             foreach (var input in inputs) input.IsEnabled = false;
             if (!IsCurrent()) return;
+            SqlWritePreparedCommand? prepared = null;
+            if (marked.Count != 0)
+            {
+                try
+                {
+                    if (PrepareMarking is not { } prepare)
+                        throw new InvalidOperationException("Для этой заявки не подключена запись статусов.");
+                    prepared = await prepare(options.Supplier, options.OnlyNew, marked, number);
+                }
+                catch (Exception ex)
+                {
+                    if (IsCurrent())
+                        MessageBox.Show(this, "Весь пакет отметки недоступен: " + ex.Message +
+                            "\nМожно снять «Отметить строки Заказано» и сохранить только Excel.", "Заявка");
+                    return;
+                }
+                if (!IsCurrent()) return;
+            }
             var path = ContractDocumentSave.Destination(this, "Сохранить в Excel", "Excel (*.xlsx)|*.xlsx",
                 ".xlsx", XlsxExport.SanitizeFileName(filename));
             if (path is null || !IsCurrent()) return;

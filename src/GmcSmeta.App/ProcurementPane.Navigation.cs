@@ -127,7 +127,8 @@ public partial class ProcurementPane
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
         SqlProcurementFieldOriginal[] suppliers = [];
         var hasSupplier = includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers);
-        if (!hasStage && !hasDue && !hasOrder && !hasSupplier) return false;
+        var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
+        if (!hasStage && !hasDue && !hasOrder && !hasSupplier && !canRequest) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
@@ -151,6 +152,14 @@ public partial class ProcurementPane
                     AssignScopedBuySupplier(selection);
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, "Building", enabled: hasSupplier);
+            MenuAction(menu, "Заявка поставщику…", async (_, _) =>
+            {
+                if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
+                    owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
+                    CurrentBuyingSelection(selection))
+                    await OpenScopedSupplierRequestAsync();
+                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+            }, "File", enabled: canRequest);
             menu.Items.Add(new Separator());
         }
 

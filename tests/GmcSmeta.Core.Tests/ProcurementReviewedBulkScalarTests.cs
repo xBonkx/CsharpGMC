@@ -26,6 +26,48 @@ public sealed class ProcurementReviewedBulkScalarTests
             : new(native, 10000 + id, field, SqlWriteValue.From(id == 1 ? null : new DateTime(2026, 12, 24)), null);
     }
 
+    [Fact]
+    public void SupplierRequestNeedsEveryReviewedPhysicalRowAndPreservesOwnInverse()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var rows = new long[]{1,2501}.Select(id => new SqlServerProcurement.BuyRow(id,"Раздел","Клапан","шт",2,3,
+            "none","","","","Поставщик","","старый","",null,null,"","",false,0,0,false,false,[],
+            SystemId:19) { ProcurementId=10000+id, RequestValues=new(SqlWriteValue.From(2d),
+                SqlWriteValue.From(0d),SqlWriteValue.From(0d),41,SqlWriteValue.From(null)) }).ToArray();
+        var originals = rows.SelectMany(row =>
+        {
+            var identity = Original(epoch,row.PositionId,SqlProcurementField.DueDate).Identity;
+            foreach (var (prop,value) in new[]{(nameof(identity.Name),row.Name),(nameof(identity.Unit),row.Unit)})
+                typeof(SqlNoteWriteBaseline).GetField($"<{prop}>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!
+                    .SetValue(identity,SqlWriteValue.From(value));
+            return new[]{
+                new SqlProcurementFieldOriginal(identity,row.ProcurementId!.Value,SqlProcurementField.OrderRef,
+                    SqlWriteValue.From(row.OrderRef),SqlWriteValue.From(row.Stage)),
+                new SqlProcurementFieldOriginal(identity,row.ProcurementId.Value,SqlProcurementField.Supplier,
+                    SqlWriteValue.From(41L),SqlWriteValue.From(row.Source),row.Supplier)
+            };
+        }).ToImmutableDictionary(o=>(o.PositionId,o.Field));
+        var basis = new SqlServerProcurement.ScopedBuySnapshot(new(rows,[],"",DateTime.Today),
+            new(epoch,15,5,6),originals,null,17,true,false)
+            { ReviewedRows=SqlServerProcurement.BuyEditScope.For(rows) };
+        SqlProcurementFieldCommand Prepare(SqlServerProcurement.ScopedBuySnapshot snapshot) =>
+            SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce,snapshot,rows,Guid.NewGuid(),session,Guid.NewGuid(),"27");
+        var command=Prepare(basis);
+        Assert.Equal(2,command.Intent.Changes.Count(c => c.Desired.Equals(SqlWriteValue.From("Заявка №27"))));
+        Assert.Equal(2,command.Intent.Changes.Count(c => c.Desired.Equals(SqlWriteValue.From("ordered"))));
+        var confirmed=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undo=command.CreateInverse(session,confirmed,Guid.NewGuid());
+        Assert.All(command.Intent.Changes,c=>Assert.Equal(c.Expected,Assert.Single(undo.Intent.Changes,u=>u.Target==c.Target).Desired));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(basis with {ReviewedRows=null}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(basis with {WriteScope=false}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(basis with {ReviewedRows=SqlServerProcurement.BuyEditScope.For([rows[0]])}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Prepare(basis with {ReviewedRows=SqlServerProcurement.BuyEditScope.For(
+            [rows[0], rows[1] with {ProcurementId=42000}])}));
+    }
+
     // Exercise the same local gate as ProcurementPane, without SQL or a new
     // budget. The unselected neighbor shares a section and contract with A/B.
     // These are logical overlaps; server wait behavior needs its own live proof.

@@ -19,9 +19,18 @@ public partial class ShipmentsPane
     private int EffectiveShipmentFilter =>
         Current?.Fixed == true && !IsEditingFixed ? 2 : _requestedRowFilter;
 
-    private void SyncShipmentFilter(bool hasShipment, bool editable)
+    // A draft's three views filter the rows already published from the same
+    // object snapshot. Browsing them must not grant write or fixed-edit rights.
+    private bool CanBrowseShipmentRows => IsEditable || _scopedNonce is not null &&
+        Current is { Fixed: false } draft && draft.Id == _shipmentId && ReadAdmissionCurrent;
+
+    private bool FilterOwnerCurrent => _scopedNonce is null ||
+        CanStartRead && Current?.Id == _shipmentId &&
+        ReferenceEquals(_objectSnapshot?.Cursor, _scopedShipmentCursor);
+
+    private void SyncShipmentFilter(bool hasShipment, bool canBrowse)
     {
-        RowFilter.IsEnabled = hasShipment && editable;
+        RowFilter.IsEnabled = hasShipment && canBrowse;
         var filter = hasShipment ? EffectiveShipmentFilter : 0;
         // These radios share the same logical Grid parent, not a window-wide
         // GroupName. Programmatic IsChecked changes do not invoke Click.
@@ -32,10 +41,10 @@ public partial class ShipmentsPane
 
     private void ShipmentSegment_Click(object sender, RoutedEventArgs e)
     {
-        if (_building || _quantityBusy || !IsEditable || HasShipmentGridEdit() ||
+        if (_building || _quantityBusy || !CanBrowseShipmentRows || !FilterOwnerCurrent || HasShipmentGridEdit() ||
             LinesGrid?.ItemsSource is not ListCollectionView { IsEditingItem: false })
         {
-            SyncShipmentFilter(Current is not null, IsEditable);
+            SyncShipmentFilter(Current is not null, CanBrowseShipmentRows);
             return;
         }
 

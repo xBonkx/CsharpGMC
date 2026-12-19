@@ -217,6 +217,16 @@ internal static class OwnedS01TabChecks
                     pane.IsLoaded && !pane.HasCacheActivity && Field(pane, "_objectSnapshot") is not null &&
                     Field(pane, "_scopedShipmentCursor") is SqlWriteFeedCursor { IsPartial: false } &&
                     Rows(Field(pane, "_rows"), 3), tab);
+                var shipments = (ShipmentsPane)Field(page, "_contractShipmentsPane")!;
+                var list = (RadioButton)shipments.FindName("RowFilterList");
+                if (!list.IsEnabled || ((Button)shipments.FindName("AddRowsButton")).IsEnabled)
+                    throw new InvalidOperationException("Draft shipment must permit browsing without issuing.");
+                list.IsChecked = true;
+                list.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                var lines = ((DataGrid)shipments.FindName("LinesGrid")).Items.OfType<ShipmentPreviewRow>().ToArray();
+                if (Field(shipments, "_requestedRowFilter") is not 2 || lines.Length != 3 ||
+                    lines.Any(row => !row.InShipment || row.CanChange))
+                    throw new InvalidOperationException("Expected the three recorded rows of the read-only fixture draft.");
                 break;
             case "ContractActs":
             case "ContractKsProgress":

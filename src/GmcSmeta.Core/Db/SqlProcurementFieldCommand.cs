@@ -240,8 +240,13 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         SqlServerProcurement.ScopedBuySnapshot basis, IReadOnlyList<SqlServerProcurement.BuyRow> rows,
         Guid operation, Guid session, Guid group, string requestNumber)
     {
-        if (!basis.ProjectionAdmitted || !basis.WriteScope)
-            throw new SqlWriteDependencyException("Заявка требует точного допустимого пакета закупок.");
+        // An oversized document may still carry a bounded, reviewed native
+        // subset. Never mark only the matching prefix of a supplier request.
+        if (!basis.WriteScope || rows.Count is < 1 or > MaxOwnedPositions ||
+            (!basis.ProjectionAdmitted && basis.ReviewedRows is null) ||
+            basis.ReviewedRows is { } reviewed && rows.Any(row =>
+                row.ProcurementId is not long id || !reviewed.Includes(row.PositionId, id)))
+            throw new SqlWriteDependencyException("Для отметки всей заявки подготовьте к редактированию все её позиции.");
         return CreateOwnedSupplierRequest(nonce, new ProcurementRequestPlanner.OwnedRequestOriginals(
             basis.ContractId, basis.Cursor, basis.Originals), rows, operation, session, group, requestNumber);
     }

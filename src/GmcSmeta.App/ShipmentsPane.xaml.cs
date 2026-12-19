@@ -259,7 +259,7 @@ public partial class ShipmentsPane : UserControl
         FixedCheck.IsEnabled = RecipientBox.IsEnabled = IssuedByBox.IsEnabled = false;
         AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = DeleteShipmentButton.IsEnabled = false;
         DocumentFilter.Visibility = Visibility.Collapsed;
-        SyncShipmentFilter(hasShipment: false, editable: false);
+        SyncShipmentFilter(hasShipment: false, canBrowse: false);
         if (!CurrentBind()) return;
         QtyColumn.IsReadOnly = true;
         NumberBox.Text = RecipientBox.Text = IssuedByBox.Text = "";
@@ -317,7 +317,7 @@ public partial class ShipmentsPane : UserControl
         // Keep the menu available for a posted shipment so it can explain the restriction.
         DeleteShipmentButton.IsEnabled = _snapshotCanWrite;
         FixedCheck.IsEnabled = _snapshotCanWrite && !IsEditingFixed && (current.Fixed || current.Lines > 0);
-        SyncShipmentFilter(hasShipment: true, editable: editable);
+        SyncShipmentFilter(hasShipment: true, canBrowse: CanBrowseShipmentRows);
         if (!CurrentBind()) return;
         StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = editable;
         var documents = snapshot.Object.Documents;
@@ -332,7 +332,7 @@ public partial class ShipmentsPane : UserControl
             DocumentFilter.SelectedItem = documentOptions.FirstOrDefault(d => d.Id == documentId) ?? documentOptions[0];
         }
         if (!CurrentBind()) return;
-        DocumentFilter.Visibility = editable && documents.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        DocumentFilter.Visibility = CanBrowseShipmentRows && documents.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         _rows = new ObservableCollection<ShipmentPreviewRow>(snapshot.Rows);
         _shipmentRowIndex = null;
         var view = new ListCollectionView(_rows);
@@ -703,6 +703,7 @@ public partial class ShipmentsPane : UserControl
 
     private void RefreshRowFilter()
     {
+        if (!FilterOwnerCurrent) return;
         if (!_building && !_quantityBusy && !HasShipmentGridEdit() &&
             LinesGrid?.ItemsSource is ListCollectionView { IsEditingItem: false } view)
         {

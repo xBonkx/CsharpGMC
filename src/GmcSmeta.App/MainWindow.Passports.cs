@@ -19,9 +19,16 @@ public partial class MainWindow
             OpenObjectTool("Исполнительная документация", (connection, obj) => new PtoWindow(connection, obj.Id));
     }
 
-    private void ObjectLetters_Click(object sender, RoutedEventArgs e) =>
+    private void ObjectLetters_Click(object sender, RoutedEventArgs e)
+    {
+        if (ScopedShellNonce is { } nonce)
+        {
+            OpenScopedObjectLetterHeaders(nonce);
+            return;
+        }
         OpenObjectTool("Письма объекта", (connection, obj) => new LettersWindow(
             connection, obj, _docs.Where(doc => doc.ObjectId == obj.Id).Select(doc => (long)doc.Id).ToHashSet()));
+    }
 
     private void ObjectAccess_Click(object sender, RoutedEventArgs e) =>
         OpenObjectTool("Допуск", (connection, obj) => new PeopleWindow(connection, obj.Id));

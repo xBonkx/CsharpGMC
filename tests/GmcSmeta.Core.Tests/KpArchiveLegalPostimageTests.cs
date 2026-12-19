@@ -6,6 +6,26 @@ namespace GmcSmeta.Core.Tests;
 public sealed class KpArchiveLegalPostimageTests
 {
     [Fact]
+    public void F5ReloadsTheSameArchivedPreviewWithoutOpeningAnEditor()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/MainWindow.Navigation.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var nav = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var refresh = nav[nav.IndexOf("private async void RefreshWorkspaceNavigation()", StringComparison.Ordinal)..];
+        var first = refresh.IndexOf("if (PageHost.Content is ArchivedKpPreview", StringComparison.Ordinal);
+        var last = refresh.IndexOf("if (editing is { } estimate", StringComparison.Ordinal);
+        Assert.True(first >= 0 && last > first, "F5 must handle the read-only KP preview before falling back to other pages.");
+        var route = refresh[first..last];
+        Assert.Contains("MatchesArchivedKpPreview(row, preview.Document)", route);
+        Assert.Contains("await ShowArchivedKpAsync(current, rebuildTree: changed);", route);
+        Assert.Contains("ShowEmptyPage();", route);
+        Assert.DoesNotContain("OpenEstimate(", route);
+        Assert.DoesNotContain("RunOwnedKpArchive", route);
+    }
+
+    [Fact]
     public void ArchiveVerifiesLegalHeaderInsideItsExistingAfterAuditProbe()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);

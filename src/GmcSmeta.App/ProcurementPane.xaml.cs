@@ -1207,7 +1207,7 @@ public partial class ProcurementPane : UserControl
         if (_scopedBuyNonce is not null)
         {
             e.Handled = true;
-            if (!CanStartScopedBuyCell || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
+            if ((!CanStartScopedBuyCell && !ScopedBuyReportReady) || GridEditInteraction.HasPendingEdit(BuyGrid)) return;
             var target = ContextMenuTarget.SelectCellRow<ProcurementPreviewRow>(BuyGrid, e);
             if (target is null || !CurrentBuyingRow(target)) return;
             var selected = GridSelectionScope.Rows(BuyGrid).OfType<ProcurementPreviewRow>().ToArray();

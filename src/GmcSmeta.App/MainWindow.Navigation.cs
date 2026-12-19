@@ -450,6 +450,24 @@ public partial class MainWindow
 
             if (nonce is not null) RetainScopedNavigationCursor(loaded.Cursor);
             var changed = ApplyNavigationData(loaded.Objects, loaded.Documents);
+            if (PageHost.Content is ArchivedKpPreview preview && _openDocumentId == preview.Document.Id)
+            {
+                if (!IsCurrent()) return;
+                var current = loaded.Documents.FirstOrDefault(row => MatchesArchivedKpPreview(row, preview.Document));
+                if (current is not null && loaded.Objects.Any(o => o.Id == current.ObjectId))
+                {
+                    StatusText.Text = $"Архив КП · {current.Title}";
+                    await ShowArchivedKpAsync(current, rebuildTree: changed);
+                }
+                else
+                {
+                    if (changed) RefreshNavigation();
+                    if (!IsCurrent() || !ReferenceEquals(PageHost.Content, preview)) return;
+                    ShowEmptyPage();
+                    StatusText.Text = "Архивное КП изменилось или больше не доступно в этой папке.";
+                }
+                return;
+            }
             if (editing is { } estimate && doc is not null)
             {
                 if (!estimate.MatchesDocumentIdentity(doc))

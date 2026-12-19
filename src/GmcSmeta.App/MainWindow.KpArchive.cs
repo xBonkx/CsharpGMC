@@ -252,7 +252,12 @@ public partial class MainWindow
 
     // The independently archived KP has a deliberately read-only preview:
     // no edit controls, undo, write queues or cost mutation paths are attached.
-    private async Task ShowArchivedKpAsync(DocRow doc)
+    private sealed class ArchivedKpPreview(DocRow document) : DockPanel
+    {
+        internal DocRow Document { get; } = document;
+    }
+
+    private async Task ShowArchivedKpAsync(DocRow doc, bool rebuildTree = false)
     {
         var nonce = ScopedShellNonce;
         if (_sqlConnectionString is not { } connection || !DocumentLocallyCurrent(doc) ||
@@ -265,7 +270,7 @@ public partial class MainWindow
         }
         ActivateDocumentsWorkspace();
         ResetPageSelection();
-        var panel = new DockPanel { Margin = LayoutSpacing.Get("LayoutAuxTabPageMargin") };
+        var panel = new ArchivedKpPreview(doc) { Margin = LayoutSpacing.Get("LayoutAuxTabPageMargin") };
         var header = new StackPanel { Margin = LayoutSpacing.Get("LayoutCompactSectionGap") };
         header.Children.Add(new TextBlock { Text = doc.Title, FontSize = (double)FindResource("UiSummaryTitleSize"),
             FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
@@ -311,7 +316,7 @@ public partial class MainWindow
         panel.Children.Add(grid);
         ShowPage(panel);
         _openDocumentId = doc.Id;
-        SynchronizeNavigation(doc);
+        SynchronizeNavigation(doc, rebuildTree);
         var generation = _estimateOpenGeneration;
         bool Current() => !_startupClosed && ScopedShellNonce == nonce && connection == _sqlConnectionString &&
             generation == _estimateOpenGeneration && _openDocumentId == doc.Id &&
@@ -356,9 +361,12 @@ public partial class MainWindow
     }
     private static void RequireArchivedKpPreview(DocRow? current, DocRow displayed)
     {
-        if (current is not { IsKpArchived: true } || current.Id != displayed.Id ||
-            current.ObjectId != displayed.ObjectId || current.StageOf != displayed.StageOf ||
-            current.StageRest != displayed.StageRest || current.KpArchivedOn != displayed.KpArchivedOn)
+        if (!MatchesArchivedKpPreview(current, displayed))
             throw new SqlWriteDependencyException("Состояние КП изменилось. Нажмите F5.");
     }
+
+    private static bool MatchesArchivedKpPreview(DocRow? current, DocRow displayed) =>
+        current is { IsKpArchived: true } && current.Id == displayed.Id &&
+        current.ObjectId == displayed.ObjectId && current.StageOf == displayed.StageOf &&
+        current.StageRest == displayed.StageRest && current.KpArchivedOn == displayed.KpArchivedOn;
 }

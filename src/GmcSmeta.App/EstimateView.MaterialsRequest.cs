@@ -75,10 +75,14 @@ public partial class EstimateView
                     if (!Current() || estimate.Locked || snapshot.RequestBasis is not { } basis ||
                         basis.ContractId != contract || !basis.Cursor.IsCompletedContinuationOf(displayed))
                         throw new SqlWriteDependencyException("Изменился контекст заявки или документ заблокирован.");
-                    var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, selectedSupplier, onlyNew, marked);
-                    var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
-                        Guid.NewGuid(), _scopedSession, Guid.NewGuid(), number);
-                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                    var session = _scopedSession;
+                    return Task.Run(() =>
+                    {
+                        var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, selectedSupplier, onlyNew, marked);
+                        var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
+                            Guid.NewGuid(), session, Guid.NewGuid(), number);
+                        return SqlWriteExecutor.Prepare(command.Intent, command);
+                    });
                 }
             };
             if (!CanExport() || dialog.ShowDialog() != true || !dialog.FileSaved) return;

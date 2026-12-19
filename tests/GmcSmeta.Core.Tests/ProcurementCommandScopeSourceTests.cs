@@ -620,6 +620,9 @@ public sealed class ProcurementCommandScopeSourceTests
     public void SupplierRequestReusesOwnedOrderWriterAndRejectsChangedSource()
     {
         var requests=Source("GmcSmeta.App/ProcurementPane.Requests.cs");
+        var nav=Source("GmcSmeta.App/ProcurementPane.Navigation.cs");
+        Assert.Contains("var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;",nav);
+        Assert.Contains("await OpenScopedSupplierRequestAsync();",nav);
         var start=requests.IndexOf("private async Task OpenScopedSupplierRequestAsync",StringComparison.Ordinal);
         var end=requests.IndexOf("private async void ProcurementToShop_Click",start,StringComparison.Ordinal);
         var route=requests[start..end];
@@ -633,8 +636,11 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("return SqlWriteExecutor.Prepare(command.Intent, command);",route);
         Assert.Contains("dialog.PreparedMarking is not { } prepared",route);
         var dialog=Source("GmcSmeta.App/ProcurementRequestDialog.cs");
-        var preflight=dialog.IndexOf("prepared = prepare(supplier, OnlyNew, marked, number)",StringComparison.Ordinal);
-        var file=dialog.IndexOf("XlsxExport.SaveCreatedWorkbook",StringComparison.Ordinal);
+        Assert.Contains("return Task.Run(() =>", route[route.IndexOf("PrepareMarking =",StringComparison.Ordinal)..verify]);
+        Assert.Contains("!SubmitScopedBuyPrepared(prepared, basis, reviewedEdit: true)",route);
+        var preflight=dialog.IndexOf("prepared = await prepare(options.Supplier, options.OnlyNew, marked, number)",StringComparison.Ordinal);
+        var file=dialog.IndexOf("ExportFilePublication.Stage(path", preflight, StringComparison.Ordinal);
+        Assert.Contains("if (!IsCurrent()) return;", dialog[preflight..file]);
         var publish=dialog.IndexOf("PreparedMarking = prepared;",StringComparison.Ordinal);
         Assert.True(preflight>=0 && file>preflight && publish>file);
         Assert.Contains("if (!success) return;",dialog);

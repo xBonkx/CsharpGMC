@@ -109,10 +109,14 @@ public partial class ProcurementPane
                 {
                     if (!IsCurrent())
                         throw new SqlWriteDependencyException("Изменился контекст закупок.");
-                    var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, supplier, onlyNew, marked);
-                    var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
-                        Guid.NewGuid(), _scopedBuySession, Guid.NewGuid(), number);
-                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                    var session = _scopedBuySession;
+                    return Task.Run(() =>
+                    {
+                        var rows = ProcurementRequestPlanner.RequireMarkedRequestRows(snapshot, supplier, onlyNew, marked);
+                        var command = SqlProcurementFieldCommand.CreateOwnedSupplierRequest(nonce, basis, rows,
+                            Guid.NewGuid(), session, Guid.NewGuid(), number);
+                        return SqlWriteExecutor.Prepare(command.Intent, command);
+                    });
                 }
             };
             if (!CanExport() || dialog.ShowDialog() != true || !dialog.FileSaved) return;
@@ -128,7 +132,7 @@ public partial class ProcurementPane
                 return;
             }
             if (dialog.PreparedMarking is not { } prepared ||
-                !SubmitScopedBuyPrepared(prepared, basis))
+                !SubmitScopedBuyPrepared(prepared, basis, reviewedEdit: true))
                 SetStatus("Excel сохранён, но статусы не изменены: контекст закупок изменился.");
         }
         catch (Exception ex)
