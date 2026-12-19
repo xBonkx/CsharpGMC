@@ -15,12 +15,21 @@ public static partial class SqlServerWorkspace
     }
 
     internal sealed record TransferNativeHeader(SqlWriteValue Number, SqlWriteValue Date, SqlWriteValue Company,
-        SqlWriteValue Vat, SqlWriteValue Form, SqlWriteValue Locked, SqlWriteValue LockedBy, SqlWriteValue LockedAt);
-
-    internal static TransferNativeHeader ReadTransferNativeHeader(DbDataReader row, int start)
+        SqlWriteValue Vat, SqlWriteValue Form, SqlWriteValue Locked, SqlWriteValue LockedBy, SqlWriteValue LockedAt)
     {
+        // Absent projection means pre-legal schema; a projected SQL NULL is native evidence, not absence.
+        internal SqlWriteValue? AnnexNumber { get; init; }
+    }
+
+    internal static TransferNativeHeader ReadTransferNativeHeader(DbDataReader row, int start, bool legalAnnex = false)
+    {
+        if (row.FieldCount != start + (legalAnnex ? 9 : 8))
+            throw new DataException("Неизвестный состав реквизитов приложения.");
         SqlWriteValue At(int offset) => SqlWriteValue.From(row.IsDBNull(start + offset) ? null : row.GetValue(start + offset));
-        return new(At(0), At(1), At(2), At(3), At(4), At(5), At(6), At(7));
+        return new(At(0), At(1), At(2), At(3), At(4), At(5), At(6), At(7))
+        {
+            AnnexNumber = legalAnnex ? At(8) : null
+        };
     }
 
     public sealed record ContractTransferSnapshot(long SourceId,string SourceName,string Revision,IReadOnlyList<long> DocumentIds)
@@ -33,7 +42,8 @@ public static partial class SqlServerWorkspace
     {
         // Only the writer and its terminal read need these unmodified scalars.
         // Leave the preview and pre-legal projection independent of agreement columns.
-        var header = captureNativeHeader ? ",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at" : "";
+        var header = captureNativeHeader ? ",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at" +
+            (readLegal ? ",annex_number" : "") : "";
         using var cmd=new SqlCommand(
             "SELECT id,object_id,kind,stage_of,base_contract_id,[order]" +
             (readLegal ? ",agreement_id" : "") + header + " FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) "+
@@ -47,7 +57,7 @@ public static partial class SqlServerWorkspace
             BaseContractId = r.IsDBNull(4) ? null : SqlInteger.ReadInt64(r, 4),
             Order = r.IsDBNull(5) ? null : SqlInteger.ReadInt32(r, 5),
             LegalId = !readLegal || r.IsDBNull(6) ? null : SqlInteger.ReadInt64(r, 6),
-            NativeHeader = captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6) : null
+            NativeHeader = captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6, readLegal) : null
         });
         if (validate) ValidateTransferGroup(contractId,result);
         return result;
@@ -179,7 +189,22 @@ public static partial class SqlServerWorkspace
         using var conn=SqlServerDatabase.Open(cs);
         using var tx=conn.BeginTransaction(IsolationLevel.Serializable);
         CheckRevision(conn,tx,expectedRevision);
-        var group=ReadTransferGroup(conn,tx,contractId, captureNativeHeader: true);
+        var applied = ApplyContractTransferInTransaction(conn, tx, contractId, sourceId, targetId, expectedIds);
+        BumpRevision(conn,tx);
+        VerifyTransferPostimage(conn, tx, applied.ContractId, applied.SourceId, applied.TargetId,
+            applied.SourceLegalId, applied.TargetLegalId, applied.Documents);
+        tx.Commit();
+    }
+
+    private sealed record AppliedContractTransfer(long ContractId, long SourceId, long TargetId,
+        long? SourceLegalId, long? TargetLegalId, IReadOnlyList<TransferDocument> Documents);
+
+    // One business mutation/audit body. The caller owns admission, its transaction and finally
+    // verifies the returned physical IDs and document images after its revision/journal write.
+    private static AppliedContractTransfer ApplyContractTransferInTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, long sourceId, long targetId, IReadOnlyList<long> expectedIds)
+    {
+        var group=ReadTransferGroup(conn,tx,contractId, readLegal: SqlServerAgreements.Enabled(conn,tx), captureNativeHeader: true);
         var ids=group.Select(d=>d.Id).ToHashSet();
         if(group[0].ObjectId!=sourceId||ids.Count!=expectedIds.Count||!ids.SetEquals(expectedIds))
             throw new DBConcurrencyException("Объект или состав документов изменился. Откройте перенос заново.");
@@ -235,8 +260,6 @@ public static partial class SqlServerWorkspace
             expectedPostimage.Add(doc with { ObjectId = targetId, Order = order, LegalId = targetLegal });
             Log(conn,tx,"contract",doc.Id,"move",$"Из «{source.Name}» в «{target.Name}»",doc.Id,targetId);
         }
-        BumpRevision(conn,tx);
-        VerifyTransferPostimage(conn, tx, contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage);
-        tx.Commit();
+        return new(contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage);
     }
 }

@@ -109,6 +109,24 @@ internal static class PilotFillWorkAcceptance
         }
         try { Reject(() => SqlServerCatalog.FillWorkFromCatalogWithRevision(cs, doc, true, p.Revision()), "late transaction failure"); }
         finally { using var c = p.Conn(); PilotRunner.Execute(c, "DROP TRIGGER dbo.fill_work_fault"); }
+        // A trigger on one fill can write another target under our own transaction/locks.
+        // Must reject both NULL -> 0 (same "empty" UI state) and NULL -> nonempty.
+        foreach (var intervening in new[] { 0, 77 })
+        {
+            using (var c = p.Conn())
+                PilotRunner.Execute(c, $"CREATE TRIGGER dbo.fill_work_target_drift ON dbo.positions AFTER UPDATE AS BEGIN " +
+                    $"SET NOCOUNT ON; IF EXISTS(SELECT 1 FROM inserted WHERE id={empty}) " +
+                    $"UPDATE dbo.positions SET work_price={intervening} WHERE id={zero}; END");
+            try { Reject(() => SqlServerCatalog.FillWorkFromCatalogWithReceipt(cs, doc, true, p.Revision()), "later target changed"); }
+            finally { using var c = p.Conn(); PilotRunner.Execute(c, "DROP TRIGGER dbo.fill_work_target_drift"); }
+        }
+        // A late side effect can invalidate a previously written target even if every UPDATE matched.
+        using (var c = p.Conn())
+            PilotRunner.Execute(c, $"CREATE TRIGGER dbo.fill_work_receipt_drift ON dbo.meta AFTER UPDATE AS BEGIN " +
+                $"SET NOCOUNT ON; IF EXISTS(SELECT 1 FROM inserted WHERE [key]=N'rev') " +
+                $"UPDATE dbo.positions SET work_price=77 WHERE id={empty}; END");
+        try { Reject(() => SqlServerCatalog.FillWorkFromCatalogWithReceipt(cs, doc, true, p.Revision()), "receipt target differs"); }
+        finally { using var c = p.Conn(); PilotRunner.Execute(c, "DROP TRIGGER dbo.fill_work_receipt_drift"); }
         result = SqlServerCatalog.FillWorkFromCatalogWithRevision(cs, doc, true, p.Revision());
         PilotRunner.Check(result.Changed == 2 && result.Revision == p.Revision(), "Fresh read and recovery after fault");
         using (var c = p.Conn())

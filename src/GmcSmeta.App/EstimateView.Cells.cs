@@ -351,11 +351,11 @@ public partial class EstimateView
     };
 
     /// <summary>Скидка на всю смету (apply_discount): процент, СМР вместе, целые рубли.</summary>
-    private async void Discount_Click(object sender, RoutedEventArgs e)
+    private async void Discount_Click(Func<bool> ownerCurrent)
     {
-        if (_estimate is not {Locked:false} estimate) return;
+        if (!ownerCurrent() || _estimate is not {Locked:false} estimate) return;
         var scoped=_scopedReadNonce is not null;
-        var scopedReady=scoped && ScopedDiscountReady(estimate) && estimate.SupportsFinalDiscount;
+        var scopedReady=scoped && ScopedDiscountReady(estimate);
         if (scoped)
         {
             if (!scopedReady)
@@ -382,7 +382,7 @@ public partial class EstimateView
         {
             if (!result.OnTotal)
             { SetStatus("В режиме S-01 доступна только скидка на итог.",true); return; }
-            await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract);
+            await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract,ownerCurrent);
             return;
         }
         if(!CanChangeHeader(estimate, baselineRevision, false))

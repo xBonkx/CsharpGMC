@@ -346,6 +346,6 @@ public static class SqlServerAgreements
         files.Parameters.Add("@id",SqlDbType.BigInt).Value=source.Id;
         ValidateTransferDestination(count==0?0:1,files.ExecuteScalar() is not null);
         var print=source.Print with{ObjectId=targetObject};
-        return Save(conn,tx,source with{Id=0,ObjectId=targetObject,Print=print});
+        return Save(conn,tx,source with{Id=0,ObjectId=targetObject,Print=print},captureWithTrigger:true);
     }
 }

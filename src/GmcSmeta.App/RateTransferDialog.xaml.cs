@@ -11,8 +11,9 @@ using Microsoft.Data.SqlClient;
 namespace GmcSmeta.App;
 
 /// <summary>Строка предпросмотра переноса расценок (rate_transfer_dialog.PreviewModel).</summary>
-public sealed class RatePreviewRow : INotifyPropertyChanged
+public sealed class RatePreviewRow(TransferRow row) : INotifyPropertyChanged
 {
+    internal TransferRow Row { get; } = row;
     private bool _included;
     public bool Included { get => _included; set { _included = value; Changed(); IncludedChanged?.Invoke(this, value); } }
     public event Action<RatePreviewRow, bool>? IncludedChanged;
@@ -45,7 +46,6 @@ public partial class RateTransferDialog : Window
     private readonly List<(int Id, int ObjectId, string Title)> _docs = new();
     private TransferData? _data;
     private List<TransferRow> _rows = new();
-    private List<TransferRow> _shown = new();
     private readonly Dictionary<int, int> _manual = new();
     private readonly HashSet<int> _excluded = new();
     private readonly HashSet<int> _allowZero = new();
@@ -206,12 +206,11 @@ public partial class RateTransferDialog : Window
         var shown = OnlyReviewCheck.IsChecked == true
             ? allRows.Where(r => RateTransfer.NeedsReview(r.Status) || r.ZeroReview).ToList()
             : allRows;
-        _shown = shown;
         var items = new ObservableCollection<RatePreviewRow>();
         foreach (var row in shown)
         {
             var sourceId = row.Source.Id;
-            var item = new RatePreviewRow
+            var item = new RatePreviewRow(row)
             {
                 Included = !_excluded.Contains(sourceId),
                 SourceLabel = row.Source.SystemLabel + "\n" + row.Source.Name,
@@ -243,8 +242,7 @@ public partial class RateTransferDialog : Window
                 $"Не найдено: {all.Count(r => r.Status == "Не найдено")} · " +
                 $"На проверку: {all.Count(r => RateTransfer.NeedsReview(r.Status) || r.ZeroReview)}";
         }
-        ChooseButton.IsEnabled = false;
-        ZeroButton.IsEnabled = false;
+        UpdateReviewActions();
     }
 
     private static string Prices(RateRow row, int[] fields) =>
@@ -269,10 +267,18 @@ public partial class RateTransferDialog : Window
         }
     }
 
-    private TransferRow? SelectedRow()
+    // A sorted DataGrid displays a different order than MakePreview.
+    private TransferRow? SelectedRow() => (PreviewGrid.SelectedItem as RatePreviewRow)?.Row;
+
+    private void PreviewSelection_Changed(object sender, SelectionChangedEventArgs e) => UpdateReviewActions();
+
+    private void UpdateReviewActions()
     {
-        var index = PreviewGrid.SelectedIndex;
-        return index >= 0 && index < _shown.Count ? _shown[index] : null;
+        if (ChooseButton is null || ZeroButton is null) return;
+        var row = SelectedRow();
+        var canReview = _data is not null && row is not null && !_excluded.Contains(row.Source.Id);
+        ChooseButton.IsEnabled = canReview;
+        ZeroButton.IsEnabled = canReview && row!.ZeroReview;
     }
 
     /// <summary>Ручной выбор: среди совместимых строк сметы — по поиску, с сохранением пары.</summary>

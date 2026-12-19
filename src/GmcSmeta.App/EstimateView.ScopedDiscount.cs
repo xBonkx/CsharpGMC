@@ -321,9 +321,10 @@ public partial class EstimateView
         _reloadCancellation is null && !_refreshing;
 
     private bool ScopedDiscountReady(EstimateDocument estimate) =>
-        ScopedEstimateReady(estimate) && !estimate.Locked &&
-        _scopedDiscountOriginal is { } original && original.ContractId == _contractId &&
-        original.Rate == (double)estimate.Totals.DiscountPercent;
+        ScopedEstimateReady(estimate) && CanTransferDocument && !estimate.Locked && estimate.SupportsFinalDiscount &&
+        _scopedFeedKinds?.Contains(SqlContractDiscountCommand.FixtureKind) == true &&
+        _scopedDiscountOriginal is { } original && original.ContractId == _contractId && original.ObjectId == _objectId &&
+        original.Epoch == _scopedCursor?.ProtocolEpoch && original.Rate == (double)estimate.Totals.DiscountPercent;
 
     private bool ScopedArticleAvailable(SqlTotalsArticleOriginal? original, SqlTotalsArticle article)
     {
@@ -770,9 +771,9 @@ public partial class EstimateView
     }
 
     private async Task ApplyScopedDiscountAsync(EstimateDocument estimate,
-        EstimateDiscountInput.Preview result, string connectionString, int contractId)
+        EstimateDiscountInput.Preview result, string connectionString, int contractId, Func<bool> ownerCurrent)
     {
-        if (_scopedReadNonce is not { } nonce || _scopedDiscountOriginal is not { } original ||
+        if (!ownerCurrent() || _scopedReadNonce is not { } nonce || _scopedDiscountOriginal is not { } original ||
             _scopedCursor is not { } cursor || !result.OnTotal || !ScopedDiscountReady(estimate) ||
             contractId != _contractId || !string.Equals(connectionString, _sqlConnectionString, StringComparison.Ordinal))
         {
@@ -792,7 +793,8 @@ public partial class EstimateView
             var command = SqlContractDiscountCommand.CreateOwnedSchema32(nonce, original,
                 result.Percent, Guid.NewGuid(), _scopedSession);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Скидка",
-                "discount_percent", result.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                "discount_percent", result.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ownerBeforeAdmission: ownerCurrent);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }

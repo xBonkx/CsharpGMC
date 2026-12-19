@@ -224,6 +224,20 @@ public static partial class SqlServerDatabase
         var (objectId, title, reject) = AreaGuard(conn, tx, contractId);
         if (reject is not null) return AreaTransformResult.Fail(reject, revision);
 
+        var result = ExpandAreaInTransaction(conn, tx, contractId, onlySummaryId, revision, objectId, title);
+        if (!result.Saved) return result;
+        var next = result.Groups == 0 && !result.ModeChanged ? revision : BumpPositionRevision(conn, tx);
+        var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
+            expectedRevision, revision, next, before);
+        tx.Commit();
+        return result with { Revision = next, WriteReceipt = receipt };
+    }
+
+    // Same transaction boundary as CollapseAreaInTransaction. Rejects can follow
+    // earlier DML: the owner must roll back, never commit a non-Saved result.
+    internal static AreaTransformResult ExpandAreaInTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, long? onlySummaryId, string revision, long objectId, string title)
+    {
         var allSystems = new HashSet<long>();
         using (var systems = new SqlCommand(
             "SELECT id FROM dbo.systems WITH (HOLDLOCK) WHERE contract_id=@contract", conn, tx))
@@ -234,23 +248,26 @@ public static partial class SqlServerDatabase
                 allSystems.Add(SqlInteger.ReadInt64(r, 0));
         }
 
-        var summaries = new List<(long Id, long SystemId, string Key)>();
+        var summaries = new List<(long Id, long SystemId)>();
+        var cleanupCandidates = new HashSet<long>();
         using (var read = new SqlCommand(
-            "SELECT p.id,p.system_id,p.extra_json " +
+            "SELECT p.id,p.system_id,p.extra_json,CASE WHEN sy.name=@name THEN 1 ELSE 0 END " +
             "FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) " +
             "JOIN dbo.systems sy ON sy.id=p.system_id " +
             "WHERE sy.contract_id=@contract AND p.parent_id IS NULL", conn, tx))
         {
             read.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+            read.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = Area.AllSystems;
             using var r = read.ExecuteReader();
             while (r.Read())
             {
                 var id = SqlInteger.ReadInt64(r, 0);
                 if (onlySummaryId is not null && onlySummaryId != id) continue;
                 var key = AreaCollapsePlan.ExistingKey(r.IsDBNull(2) ? "" : r.GetString(2));
-                if (key.Length > 0)
-                    summaries.Add((id,
-                        SqlInteger.ReadInt64(r, 1), key));
+                if (key.Length == 0) continue;
+                var systemId = SqlInteger.ReadInt64(r, 1);
+                summaries.Add((id, systemId));
+                if (SqlFlag.Read(r, 3)) cleanupCandidates.Add(systemId);
             }
         }
         if (onlySummaryId is not null && summaries.Count == 0)
@@ -258,12 +275,8 @@ public static partial class SqlServerDatabase
         if (summaries.Count == 0)
         {
             var changed = SetAreaMode(conn, tx, contractId, "");
-            var nextRevision = changed ? BumpPositionRevision(conn, tx) : revision;
-            var receipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
-                expectedRevision, revision, nextRevision, before);
-            tx.Commit();
-            return new AreaTransformResult(true, 0, 0, 0, 0, null, nextRevision)
-                { ModeChanged = changed, WriteReceipt = receipt };
+            return new AreaTransformResult(true, 0, 0, 0, 0, null, revision)
+                { ModeChanged = changed };
         }
 
         var originSystems = new HashSet<long>();
@@ -321,7 +334,7 @@ public static partial class SqlServerDatabase
                     AreaCollapsePlan.RestoredMetadata(child.Json);
                 restore.Parameters.Add("@id", SqlDbType.BigInt).Value = child.Id;
                 restore.Parameters.Add("@summary", SqlDbType.BigInt).Value = summary.Id;
-                if (restore.ExecuteNonQuery() != 1)
+                if (SqlDmlCount.Execute(restore) != 1)
                     throw new DBConcurrencyException("Комплектующая исчезла во время разворачивания.");
                 originSystems.Add(child.Home);
                 restored++;
@@ -330,7 +343,7 @@ public static partial class SqlServerDatabase
                 "DELETE FROM dbo.positions WHERE id=@id AND parent_id IS NULL", conn, tx))
             {
                 delete.Parameters.Add("@id", SqlDbType.BigInt).Value = summary.Id;
-                if (delete.ExecuteNonQuery() != 1)
+                if (SqlDmlCount.Execute(delete) != 1)
                     throw new DBConcurrencyException("Сводная строка была изменена.");
             }
             originSystems.Add(summary.SystemId);
@@ -345,18 +358,17 @@ public static partial class SqlServerDatabase
                 "WITH ord AS (SELECT id,ROW_NUMBER() OVER (ORDER BY [order],id)-1 AS rn " +
                 "FROM dbo.positions WHERE system_id=@system) " +
                 "UPDATE p SET [order]=CONVERT(INT,ord.rn) " +
-                "FROM dbo.positions p JOIN ord ON ord.id=p.id", conn, tx);
+                "FROM dbo.positions p JOIN ord ON ord.id=p.id WHERE p.[order]<>ord.rn OR p.[order] IS NULL", conn, tx);
             renumber.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
             renumber.ExecuteNonQuery();
         }
 
-        // Remove the synthetic whole-KP area system only if truly unused.
-        using (var cleanup = new SqlCommand(
-            "DELETE FROM dbo.systems WHERE contract_id=@contract AND name=@name " +
-            "AND NOT EXISTS (SELECT 1 FROM dbo.positions WHERE system_id=dbo.systems.id) " +
-            "AND NOT EXISTS (SELECT 1 FROM dbo.systems child WHERE child.parent_id=dbo.systems.id)",
-            conn, tx))
+        // A by-system expansion never created a section. Whole-KP cleanup is
+        // restricted to sections that actually held one of the removed summaries.
+        foreach (var candidate in cleanupCandidates)
         {
+            using var cleanup = new SqlCommand(AreaExpandCleanupSql, conn, tx);
+            cleanup.Parameters.Add("@system", SqlDbType.BigInt).Value = candidate;
             cleanup.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
             cleanup.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = Area.AllSystems;
             cleanup.ExecuteNonQuery();
@@ -372,13 +384,15 @@ public static partial class SqlServerDatabase
 
         AreaLog(conn, tx, contractId, objectId,
             $"{title}: м² развёрнуто обратно — {restored} строк");
-        var next = BumpPositionRevision(conn, tx);
-        var finalReceipt = DocumentWriteReceipt(conn, tx, documentBaseline?.ContractId ?? 0,
-            expectedRevision, revision, next, before);
-        tx.Commit();
-        return new AreaTransformResult(true, restored, summaries.Count, 0, 0, null, next)
-            { WriteReceipt = finalReceipt };
+        return new AreaTransformResult(true, restored, summaries.Count, 0, 0, null, revision);
     }
+
+    internal const string AreaExpandCleanupSql = """
+        DELETE FROM dbo.systems WHERE id=@system AND contract_id=@contract AND name=@name
+          AND EXISTS (SELECT 1 FROM dbo.contracts c WHERE c.id=@contract AND c.m2_mode IN ('all','all_rect'))
+          AND NOT EXISTS (SELECT 1 FROM dbo.positions WHERE system_id=dbo.systems.id)
+          AND NOT EXISTS (SELECT 1 FROM dbo.systems child WHERE child.parent_id=dbo.systems.id)
+        """;
 
     private sealed record AreaSummaryRow(long Id, decimal Qty,
         decimal Price, decimal? Purchase, int? Order = null);

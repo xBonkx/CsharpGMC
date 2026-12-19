@@ -51,7 +51,7 @@ public sealed class SqlServerAreaTransformValidationTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerDatabase.AreaCollapse.cs"));
         Assert.Equal(2, source.Split("before = RequireDocumentBaseline(conn, tx", StringSplitOptions.None).Length - 1);
-        Assert.Equal(3, source.Split("DocumentWriteReceipt(conn, tx", StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, source.Split("DocumentWriteReceipt(conn, tx", StringSplitOptions.None).Length - 1);
         Assert.Contains("SELECT p.id,p.extra_json,p.system_id,", source);
         Assert.Contains("SqlFlag.Read(r, 3)", source);
         Assert.Contains("SqlFlag.Read(r, 4)", source);

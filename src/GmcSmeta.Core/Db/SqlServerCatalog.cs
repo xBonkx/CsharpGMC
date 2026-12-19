@@ -246,7 +246,7 @@ public static class SqlServerCatalog
         // Return only the latest positive historical value for catalog IDs
         // present in this document. Keep the existing latest-id precedence
         // across ALL documents, but don't transfer their entire price history.
-        var lastWork = new Dictionary<long, double>();
+        var lastWork = new Dictionary<long, FillWorkRatePlan.Source>();
         using (var history = new SqlCommand("""
             WITH wanted AS (
                 SELECT DISTINCT p.catalog_item_id
@@ -258,7 +258,7 @@ public static class SqlServerCatalog
                 WHERE p.work_price>0
                 GROUP BY p.catalog_item_id
             )
-            SELECT l.catalog_item_id,p.work_price
+            SELECT l.catalog_item_id,p.id,p.work_price
             FROM latest l JOIN dbo.positions p ON p.id=l.position_id
             """, conn, tx))
         {
@@ -267,14 +267,13 @@ public static class SqlServerCatalog
             while (r.Read())
             {
                 var catalogId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
-                lastWork.Add(catalogId, Convert.ToDouble(r.GetValue(1), CultureInfo.InvariantCulture));
+                lastWork.Add(catalogId, new(Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture),
+                    Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture)));
             }
         }
 
         // Строки документа в порядке показа; первая строка с тем же именем/единицей приоритетна.
-        var byName = new Dictionary<string, double>(StringComparer.Ordinal);
-        var rows = new List<(long Id, string Key, long? CatalogId, double Work, bool IsEstimateLine,
-                             string SystemName, string PositionName)>();
+        var rows = new List<FillWorkRatePlan.Row>();
         using (var read = new SqlCommand(
             "SELECT p.id, p.name, p.unit, p.catalog_item_id, p.work_price, p.parent_id, p.out_of_kp, sy.name " +
             "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
@@ -287,9 +286,8 @@ public static class SqlServerCatalog
                 var key = Catalog.Key(
                     r.IsDBNull(1) ? "" : r.GetString(1),
                     r.IsDBNull(2) ? "" : r.GetString(2));
-                var work = r.IsDBNull(4) ? 0d : Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture);
-                if (work != 0d) byName.TryAdd(key, work);
-                rows.Add((
+                double? work = r.IsDBNull(4) ? null : Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture);
+                rows.Add(new(
                     Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture), key,
                     r.IsDBNull(3) ? null : Convert.ToInt64(r.GetValue(3), CultureInfo.InvariantCulture),
                     work,
@@ -300,19 +298,14 @@ public static class SqlServerCatalog
         }
 
         var touchedActs = new HashSet<long>();
+        var written = captureReceipt ? new Dictionary<long, (double Work, string Formulas)>() : null;
         var processed = 0;
         var changed = 0;
-        foreach (var row in rows)
+        foreach (var choice in FillWorkRatePlan.Select(rows, lastWork, onlyEmpty))
         {
-            if (!row.IsEstimateLine) continue;
-            if (onlyEmpty && row.Work != 0d) continue;
-            double value = 0d;
-            if (byName.TryGetValue(row.Key, out var fromDocument)) value = fromDocument;
-            else if (row.CatalogId is long catalogId && lastWork.TryGetValue(catalogId, out var fromCatalog))
-                value = fromCatalog;
-            if (value == 0d) continue;
-
-            if (Math.Abs(row.Work - value) > 0.0000001)
+            var row = choice.Target;
+            var value = choice.Donor.Work;
+            if (choice.ChangesValue)
             {
                 // Формула work_price устаревает при любой записи значения (update_position).
                 string? oldFormulas;
@@ -333,14 +326,20 @@ public static class SqlServerCatalog
                     throw new InvalidOperationException("Нельзя безопасно обновить формулы позиции: " + ex.Message);
                 }
                 formulas.Remove("work_price");
+                var nextFormulas = formulas.ToJsonString();
                 using (var update = new SqlCommand(
-                    "UPDATE dbo.positions SET work_price=@v, formulas=@formulas WHERE id=@id", conn, tx))
+                    "UPDATE dbo.positions SET work_price=@v, formulas=@formulas WHERE id=@id " +
+                    "AND parent_id IS NULL AND ISNULL(out_of_kp,0)=0 " +
+                    "AND system_id IN (SELECT id FROM dbo.systems WHERE contract_id=@contract) " +
+                    "AND ((work_price IS NULL AND @old IS NULL) OR CONVERT(binary(8),work_price)=CONVERT(binary(8),@old))", conn, tx))
                 {
+                    update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+                    update.Parameters.Add("@old", SqlDbType.Float).Value = (object?)row.Work ?? DBNull.Value;
                     update.Parameters.Add("@v", SqlDbType.Float).Value = value;
-                    update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = formulas.ToJsonString();
+                    update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = nextFormulas;
                     update.Parameters.Add("@id", SqlDbType.BigInt).Value = row.Id;
                     if (update.ExecuteNonQuery() != 1)
-                        throw new DBConcurrencyException("Позиция исчезла при заполнении цен работ.");
+                        throw new DBConcurrencyException("Позиция или её цена изменилась во время заполнения цен работ.");
                 }
                 using (var acts = new SqlCommand(
                     "UPDATE dbo.act_lines SET work_price=@v WHERE position_id=@id " +
@@ -355,8 +354,9 @@ public static class SqlServerCatalog
                     touchedActs.Add(actId);
                 LogPosition(conn, tx, row.Id,
                     $"{title} / {row.SystemName} / {row.PositionName}: work_price: " +
-                    $"«{row.Work.ToString("R", CultureInfo.InvariantCulture)}» → " +
+                    $"«{(row.Work ?? 0d).ToString("R", CultureInfo.InvariantCulture)}» → " +
                     $"«{value.ToString("R", CultureInfo.InvariantCulture)}»", contractId);
+                written?.Add(row.Id, (value, nextFormulas));
                 changed++;
             }
             // builder.fill_work_from_catalog увеличивает счётчик даже при совпавшей цене.
@@ -368,6 +368,9 @@ public static class SqlServerCatalog
             ? SqlServerDatabase.DocumentWriteReceipt(conn, tx, checked((int)contractId),
                 expectedRevision, expectedRevision, revision, before)
             : null;
+        if (written is { Count: > 0 } &&
+            (receipt?.CellAfter is not { } after || !FillWorkRatePlan.MatchesReceipt(rows, written, after.Rows("positions"))))
+            throw new DBConcurrencyException("Контрольное чтение цен работ не совпало с результатом заполнения.");
         var result = new FillWorkReceipt(processed, changed, revision, receipt);
         tx.Commit();
         return result;

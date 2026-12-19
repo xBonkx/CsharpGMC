@@ -83,7 +83,15 @@ public partial class EstimateView
         Add("Сравнить с другим документом…", CompareDocs_Click, "List", Settled);
         Group("Цены");
         Add("Скопировать расценки", TransferRates_Click, "Download", () => Write(false), kp);
-        Add("Скидка на всю смету…", Discount_Click, "Download", () => ordinary && Write(false));
+        var discountNonce = _scopedReadNonce;
+        var discountVisit = _scopedEstimateVisit;
+        var discountOriginal = _scopedDiscountOriginal;
+        bool DiscountOwnerCurrent() => Current() && discountNonce == _scopedReadNonce &&
+            (discountNonce is null || DocumentHeaderLayout.IsVisible &&
+                discountVisit == _scopedEstimateVisit && ReferenceEquals(discountOriginal, _scopedDiscountOriginal));
+        Add("Скидка на всю смету…", (_, _) => Discount_Click(DiscountOwnerCurrent), "Download",
+            () => ordinary && DiscountOwnerCurrent() &&
+                (discountNonce is null ? CanChangeHeader(snapshot, revision, false) : ScopedDiscountReady(snapshot)));
         Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && Write(false));
         Group("Изменения проекта (спецификация)");
         // In scoped mode the legacy add toolbar stays disabled.

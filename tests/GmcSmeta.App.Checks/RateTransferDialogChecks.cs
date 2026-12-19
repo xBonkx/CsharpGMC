@@ -1,4 +1,9 @@
+using System.Collections.Immutable;
+using System.ComponentModel;
 using System.Reflection;
+using System.Windows;
+using System.Windows.Controls.Primitives;
+using GmcSmeta.Core.Domain;
 using System.Windows.Controls;
 using GmcSmeta.App;
 
@@ -71,9 +76,36 @@ internal static class RateTransferDialogChecks
             Require(combo.Items.Count == 1 && !check.IsEnabled && !apply.IsEnabled, "No matches clears selection and preview");
             search.Clear();
             Require(combo.Items.Count == 3 && !check.IsEnabled, "Clearing empty search restores list without phantom selection");
+            CheckSelectedReviewActions(dialog);
             Console.WriteLine($"RATE-CRASH-01: real WPF dialog selection x100, preview invalidation, object filters, search/clear/no-match PASS (no SQL; loaded={dialog.IsLoaded}).");
         }
         finally { dialog.Close(); }
+    }
+
+    private static void CheckSelectedReviewActions(RateTransferDialog dialog)
+    {
+        static RateRow Row(int id, string name, decimal? price) => new(id, id, name, "", "шт", ["Вентиляция"],
+            "", null, "", null, 1, [null, null, null, price], "");
+        var from = new RateDocument(1, "Источник", 1, (false, 0), 0, [Row(11, "Б", 150), Row(12, "А", 100)]);
+        var to = new RateDocument(2, "Получатель", 2, (false, 0), 0, [Row(21, "Б", null), Row(22, "А", 0)]);
+        Field("_data").SetValue(dialog, new TransferData(from, to, ImmutableHashSet<int>.Empty));
+        Field("_fields").SetValue(dialog, new[] { RateFields.Price });
+        typeof(RateTransferDialog).GetMethod("RefreshRows", Private)!.Invoke(dialog, null);
+        var grid = (DataGrid)dialog.FindName("PreviewGrid");
+        var choose = (Button)dialog.FindName("ChooseButton");
+        var zero = (Button)dialog.FindName("ZeroButton");
+        Require(!choose.IsEnabled && !zero.IsEnabled, "No actions without selection");
+        grid.Items.SortDescriptions.Add(new SortDescription(nameof(RatePreviewRow.SourceLabel),
+            ListSortDirection.Ascending));
+        grid.SelectedIndex = 0;
+        Require(((RatePreviewRow)grid.SelectedItem).SourceLabel.EndsWith("А", StringComparison.Ordinal)
+            && choose.IsEnabled && zero.IsEnabled, "Sorted selection allows the reviewed zero row");
+        zero.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Require(((HashSet<int>)Field("_allowZero").GetValue(dialog)!).SetEquals([12]),
+            "Confirm only the selected source row, not the pre-sort index");
+        ((CheckBox)dialog.FindName("OnlyReviewCheck")).IsChecked = true;
+        Require(grid.Items.Count == 0 && !choose.IsEnabled && !zero.IsEnabled,
+            "Filtering the confirmed row clears both actions");
     }
 
     private static FieldInfo Field(string name) => typeof(RateTransferDialog).GetField(name, Private)

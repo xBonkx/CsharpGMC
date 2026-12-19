@@ -17,14 +17,45 @@ public static class SqlServerRateTransfer
     public static TransferData ReadTransfer(string connectionString, int sourceId, int targetId,
         bool includeMaterials)
     {
+        RequireDistinctDocuments(sourceId, targetId);
+        using var conn = SqlServerDatabase.Open(connectionString);
+        return ReadTransfer(conn, null, sourceId, targetId, includeMaterials, null, default);
+    }
+
+    // One identity-checked read-only Snapshot for both documents and their dependencies.
+    // This is a preview, not authorization to write the resulting differences.
+    internal static Task<TransferData> ReadTransferOwnedAsync(string connectionString, string nonce,
+        int sourceId, int targetId, bool includeMaterials, CancellationToken token = default)
+    {
+        RequireDistinctDocuments(sourceId, targetId);
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+            ReadTransfer(conn, tx, sourceId, targetId, includeMaterials, 32, ct), token);
+    }
+
+    private static void RequireDistinctDocuments(int sourceId, int targetId)
+    {
         if (sourceId == targetId)
             throw new InvalidOperationException("Выберите другое КП как источник.");
-        using var conn = SqlServerDatabase.Open(connectionString);
+    }
+
+    internal const string ProtectedStagePricesSql = """
+        SELECT DISTINCT src.id FROM dbo.positions src
+        JOIN dbo.systems rootSystem ON rootSystem.id=src.system_id
+        JOIN dbo.positions allocated ON allocated.stage_src=src.id
+        JOIN dbo.systems stageSystem ON stageSystem.id=allocated.system_id
+        JOIN dbo.contracts stageDoc ON stageDoc.id=stageSystem.contract_id
+        WHERE rootSystem.contract_id=@id AND stageDoc.stage_of IS NOT NULL AND stageDoc.stage_sum IS NULL
+        """;
+
+    private static TransferData ReadTransfer(SqlConnection conn, SqlTransaction? tx,
+        int sourceId, int targetId, bool includeMaterials, int? schema, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         RateDocument? source = null, target = null;
-        var rules = TagRules.Load(conn);
+        var rules = TagRules.Load(conn, token, tx);
         foreach (var id in new[] { sourceId, targetId })
         {
-            var (document, kind, locked, stageOf) = ReadDocument(conn, rules, id);
+            var (document, kind, locked, stageOf) = ReadDocument(conn, tx, rules, id, schema, token);
             if (document is null || kind != "kp")
                 throw new InvalidOperationException("Одно из КП больше недоступно.");
             if (id == targetId)
@@ -46,22 +77,19 @@ public static class SqlServerRateTransfer
                 "JOIN dbo.acts a ON a.id=al.act_id " +
                 "JOIN dbo.positions p ON p.id=al.position_id " +
                 "JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@id AND a.signed=0", conn))
+                "WHERE sy.contract_id=@id AND a.signed=0", conn, tx))
             {
                 read.Parameters.Add("@id", SqlDbType.BigInt).Value = targetId;
-                using var r = read.ExecuteReader();
+                using var cancellation = SqlReadCancellation.Register(read, token);
+                using var r = SqlReadCancellation.ExecuteReader(read, token);
                 while (r.Read()) ids.Add(SqlInteger.ReadInt32(r, 0));
             }
             using (var read = new SqlCommand(
-                "SELECT DISTINCT p.stage_src FROM dbo.positions p " +
-                "JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "JOIN dbo.positions s2 ON s2.id=p.stage_src " +
-                "JOIN dbo.systems s2sy ON s2sy.id=s2.system_id " +
-                "JOIN dbo.contracts sc ON sc.id=s2sy.contract_id " +
-                "WHERE sy.contract_id=@id AND sc.stage_of IS NOT NULL AND sc.stage_sum IS NULL", conn))
+                ProtectedStagePricesSql, conn, tx))
             {
                 read.Parameters.Add("@id", SqlDbType.BigInt).Value = targetId;
-                using var r = read.ExecuteReader();
+                using var cancellation = SqlReadCancellation.Register(read, token);
+                using var r = SqlReadCancellation.ExecuteReader(read, token);
                 while (r.Read())
                 {
                     if (!r.IsDBNull(0)) ids.Add(SqlInteger.ReadInt32(r, 0));
@@ -247,7 +275,7 @@ public static class SqlServerRateTransfer
     // ---------------------------------------------------------------- чтение документа
 
     private static (RateDocument?, string Kind, bool Locked, int? StageOf) ReadDocument(
-        SqlConnection conn, TagRules rules, int id)
+        SqlConnection conn, SqlTransaction? tx, TagRules rules, int id, int? schema, CancellationToken token)
     {
         string kind = "", form = "", objectName = "", number = "", date = "", name = "";
         bool locked = false;
@@ -255,10 +283,11 @@ public static class SqlServerRateTransfer
         decimal vatRate;
         using (var head = new SqlCommand(
             "SELECT c.kind,c.locked,c.stage_of,c.form,c.vat_rate,c.number,c.[date],c.name,o.name " +
-            "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn))
+            "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id WHERE c.id=@id", conn, tx))
         {
             head.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            using var r = head.ExecuteReader();
+            using var cancellation = SqlReadCancellation.Register(head, token);
+            using var r = SqlReadCancellation.ExecuteReader(head, token);
             if (!r.Read()) return (null, "", false, null);
             kind = r.GetString(0);
             locked = SqlFlag.Read(r, 1);
@@ -274,10 +303,11 @@ public static class SqlServerRateTransfer
 
         var systems = new Dictionary<int, (int? ParentId, string Name)>();
         using (var read = new SqlCommand(
-            "SELECT id,parent_id,name FROM dbo.systems WHERE contract_id=@id ORDER BY [order],id", conn))
+            "SELECT id,parent_id,name FROM dbo.systems WHERE contract_id=@id ORDER BY [order],id", conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            using var r = read.ExecuteReader();
+            using var cancellation = SqlReadCancellation.Register(read, token);
+            using var r = SqlReadCancellation.ExecuteReader(read, token);
             while (r.Read())
                 systems[SqlInteger.ReadInt32(r, 0)] = (
                     r.IsDBNull(1) ? null : SqlInteger.ReadInt32(r, 1),
@@ -291,10 +321,11 @@ public static class SqlServerRateTransfer
             "p.qty, p.work_cost, p.work_sell, p.purchase_price, p.price, p.formulas, p.out_of_kp, p.stage_src, sp.name, pr.supplier_id " +
             "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
             "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id LEFT JOIN dbo.suppliers sp ON sp.id=pr.supplier_id " +
-            "WHERE sy.contract_id=@id ORDER BY p.id", conn))
+            "WHERE sy.contract_id=@id ORDER BY p.id", conn, tx))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
-            using var r = read.ExecuteReader();
+            using var cancellation = SqlReadCancellation.Register(read, token);
+            using var r = SqlReadCancellation.ExecuteReader(read, token);
             decimal? Dec(int i) => r.IsDBNull(i) ? null : Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
             while (r.Read())
             {
@@ -341,7 +372,7 @@ public static class SqlServerRateTransfer
         var vatTop = rules.Has(form, "vat_top");
         var document = new RateDocument(id, title, stageOf ?? id, (vatTop, vatRate), 0m, rows);
         // СМР документа — проверенный расчёт Totals (Contract.stats()["smr"] эталона).
-        var totals = Totals.ReadOne(conn, id);
+        var totals = Totals.ReadOneWithRules(conn, id, token, tx, schema).Totals;
         return (totals is null ? document : document with { Smr = totals.Smr }, kind, locked, stageOf);
     }
 }

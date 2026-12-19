@@ -3,6 +3,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -32,7 +33,7 @@ public partial class EstimateView
 
     private void TransformArea(bool whole, bool rectangularOnly = false)
     {
-        if (!CanTransformArea) return;
+        if (!CanTransformArea || _estimate is not { } snapshot) return;
         var revision = _serverRevision;
         var subject = whole ? "на всё КП" : "по системам";
         var scope = rectangularOnly ? "прямоугольные воздуховоды и фасонку" : "воздуховоды, фасонку и изоляцию";
@@ -46,12 +47,12 @@ public partial class EstimateView
             "При ошибке SQL отменит все изменения.",
             "Сворачивание в м²", MessageBoxButton.YesNo, MessageBoxImage.Warning,
             MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (revision == _serverRevision) _ = ExecuteAreaTransformAsync(whole, null, false, revision, rectangularOnly);
+        _ = ExecuteAreaTransformAsync(snapshot, whole, null, false, revision, rectangularOnly);
     }
 
     private void ExpandArea(long? only)
     {
-        if (!CanTransformArea) return;
+        if (!CanTransformArea || _estimate is not { } snapshot) return;
         var revision = _serverRevision;
         if (MessageBox.Show(Window.GetWindow(this),
             "Вернуть вложенные позиции в исходные системы и порядок? " +
@@ -59,12 +60,12 @@ public partial class EstimateView
             "При связанных актах и выдачах операция полностью отменится.",
             "Развернуть м²", MessageBoxButton.YesNo, MessageBoxImage.Question,
             MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (revision == _serverRevision) _ = ExecuteAreaTransformAsync(false, only, true, revision);
+        _ = ExecuteAreaTransformAsync(snapshot, false, only, true, revision);
     }
 
-    private async Task ExecuteAreaTransformAsync(bool whole, long? only, bool expand, string revision, bool rectangularOnly = false)
+    private async Task ExecuteAreaTransformAsync(EstimateDocument snapshot, bool whole, long? only, bool expand, string revision, bool rectangularOnly = false)
     {
-        if (!CanTransformArea || revision != _serverRevision || _estimate is not { } snapshot) return;
+        if (!CanTransformArea || !CommandWriteCurrent(snapshot, revision)) return;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         Interlocked.Increment(ref _pendingWrites);

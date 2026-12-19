@@ -60,6 +60,7 @@ public sealed class TransferData
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
+        IncludeFields = true, // Vat is a ValueTuple: both the regime and the rate affect the reviewed prices.
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never,
     };
 }

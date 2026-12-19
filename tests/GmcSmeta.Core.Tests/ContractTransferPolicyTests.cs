@@ -60,6 +60,18 @@ public sealed class ContractTransferPolicyTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
         var writer = source.Split("public static void TransferContract(", StringSplitOptions.None)[1];
+        var apply = writer.IndexOf("ApplyContractTransferInTransaction(", StringComparison.Ordinal);
+        Assert.InRange(apply, writer.IndexOf("CheckRevision(conn,tx,expectedRevision);", StringComparison.Ordinal) + 1,
+            writer.IndexOf("BumpRevision(conn,tx);", StringComparison.Ordinal) - 1);
+        var body = source.Split("private static AppliedContractTransfer ApplyContractTransferInTransaction(", StringSplitOptions.None)[1];
+        Assert.DoesNotContain("CheckRevision(", body);
+        Assert.DoesNotContain("BumpRevision(", body);
+        Assert.DoesNotContain("tx.Commit(", body);
+        Assert.Contains("return new(contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage);", body);
+        var legal = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerAgreements.cs"))
+            .Split("internal static long TransferTarget(", StringSplitOptions.None)[1];
+        Assert.Contains("ValidateTransferDestination(", legal);
+        Assert.Contains("Id=0,ObjectId=targetObject,Print=print},captureWithTrigger:true", legal);
         var proof = writer.IndexOf("VerifyTransferPostimage(", StringComparison.Ordinal);
         Assert.InRange(proof, writer.IndexOf("BumpRevision(conn,tx);", StringComparison.Ordinal) + 1,
             writer.IndexOf("tx.Commit();", StringComparison.Ordinal) - 1);
@@ -77,9 +89,10 @@ public sealed class ContractTransferPolicyTests
             root = root.Parent;
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
-        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId, captureNativeHeader: true);", source);
+        Assert.Contains("var group=ReadTransferGroup(conn,tx,contractId, readLegal: SqlServerAgreements.Enabled(conn,tx), captureNativeHeader: true);", source);
         Assert.Contains("readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true", source);
-        Assert.Contains("captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6) : null", source);
+        Assert.Contains("(readLegal ? \",annex_number\" : \"\")", source);
+        Assert.Contains("captureNativeHeader ? ReadTransferNativeHeader(r, readLegal ? 7 : 6, readLegal) : null", source);
         Assert.Contains(",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at", source);
         var preview = source.Split("public static ContractTransferSnapshot DescribeContractTransfer(", StringSplitOptions.None)[1]
             .Split("internal static void RequireTransferDocumentPostimage(", StringSplitOptions.None)[0];
@@ -155,6 +168,33 @@ public sealed class ContractTransferPolicyTests
             Assert.True(reader.Read());
             return ReadTransferNativeHeader(reader, start);
         }
+    }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("", null)]
+    [InlineData("01 ", "01")]
+    [InlineData("а", "А")]
+    public void MoveRejectsChangedLegalAnnexNumberAfterBusinessAudit(string? before, string? after)
+    {
+        TransferNativeHeader Header(string? annex)
+        {
+            using var table = new DataTable();
+            for (int i = 0; i < 16; ++i) table.Columns.Add($"f{i}", typeof(string));
+            var values = Enumerable.Repeat<object>(DBNull.Value, 16).ToArray();
+            values[^1] = (object?)annex ?? DBNull.Value;
+            table.Rows.Add(values);
+            using var reader = table.CreateDataReader();
+            Assert.True(reader.Read());
+            Assert.Throws<DataException>(() => ReadTransferNativeHeader(reader, 7, legalAnnex: false));
+            return ReadTransferNativeHeader(reader, 7, legalAnnex: true);
+        }
+
+        var moved = new TransferDocument(10, 4, "main", null)
+            { LegalId = 78L, Order = 20, NativeHeader = Header(before) };
+        RequireTransferDocumentPostimage([moved], [moved with { NativeHeader = Header(before) }]);
+        Assert.Throws<DBConcurrencyException>(() => RequireTransferDocumentPostimage(
+            [moved], [moved with { NativeHeader = Header(after) }]));
     }
 
     [Fact]

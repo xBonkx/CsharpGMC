@@ -898,12 +898,12 @@ internal static class SqlSchema32NumericChecks
         }
         var sameSale=MakeSameSale(sameSaleOriginal,"53.25");
         var sameSaleAck=Applied(sameSale);
-        Check(sameSale.RequiresOwnedSummarySameSaleJournalProof && sameSale.PositionIds.SequenceEqual([sameSaleVisible]) &&
+        Check(sameSale.RequiresOwnedSummarySaleJournalProof && sameSale.PositionIds.SequenceEqual([sameSaleVisible]) &&
             sameSaleAck.Receipt!.Changes.All(c=>c.Target.Id==sameSaleVisible),"Summary sale receipt includes a hidden target.");
         Value(sameSaleVisible,SqlPositionNumericField.SalePrice,53.25d);
         Check(Read(sameSaleHidden,SqlPositionNumericField.SalePrice).Price.Equals(sameSaleHiddenPrice),"Summary sale overwrote a hidden price.");
         var saleNoOp=MakeSameSale(SqlScopedNumericCell.From(Read(sameSaleVisible,SqlPositionNumericField.SalePrice)),"53.25");
-        Check(saleNoOp.RequiresOwnedSummarySameSaleJournalProof &&
+        Check(saleNoOp.RequiresOwnedSummarySaleJournalProof &&
             Applied(saleNoOp).Receipt!.Changes.All(c=>c.Before.Equals(c.After)),"Summary sale no-op lost terminal evidence.");
         var sameSalePeerQty=Make(Read(sameSaleVisible,SqlPositionNumericField.Quantity),"8.625",peer);
         var sameSalePeerQtyAck=Applied(sameSalePeerQty);
@@ -914,7 +914,7 @@ internal static class SqlSchema32NumericChecks
             var ownSaleInverse=sameSale.CreateInverse(session,sameSaleAck,Guid.NewGuid());
             var ownUnchangedMembersAck=Applied(ownSaleInverse);
             var priceAfterOwnInverse=SqlScopedNumericCell.From(Read(sameSaleVisible,SqlPositionNumericField.SalePrice));
-            Check(ownSaleInverse.RequiresOwnedSummarySameSaleJournalProof && priceAfterOwnInverse.Value.Equals(sameSaleOriginal.Value) &&
+            Check(ownSaleInverse.RequiresOwnedSummarySaleJournalProof && priceAfterOwnInverse.Value.Equals(sameSaleOriginal.Value) &&
                 priceAfterOwnInverse.FormulaEvidence.Equals(sameSaleOriginal.FormulaEvidence),"Summary sale Undo lost the native original or formula.");
             Value(sameSaleVisible,SqlPositionNumericField.Quantity,8.625d);
             Value(sameSaleHidden,SqlPositionNumericField.SalePrice,71.25d);

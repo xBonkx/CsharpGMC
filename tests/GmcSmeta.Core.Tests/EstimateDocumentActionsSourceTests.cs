@@ -46,6 +46,32 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void WholeEstimateDiscountMenuUsesOnlyTheBoundOwnerAndAdmittedTotalRoute()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs");
+        var entry = menu[menu.IndexOf("Add(\"Скидка на всю смету…", StringComparison.Ordinal)..
+            menu.IndexOf("Add(\"Цены работ из справочника", StringComparison.Ordinal)];
+        Assert.Contains("Discount_Click(DiscountOwnerCurrent)", entry);
+        Assert.Contains("ordinary && DiscountOwnerCurrent()", entry);
+        Assert.Contains("discountNonce is null ? CanChangeHeader(snapshot, revision, false) : ScopedDiscountReady(snapshot)", entry);
+        Assert.Contains("DiscountOwnerCurrent() => Current() && discountNonce == _scopedReadNonce", menu);
+        Assert.Contains("discountVisit == _scopedEstimateVisit && ReferenceEquals(discountOriginal, _scopedDiscountOriginal)", menu);
+        var scoped = Source("EstimateView.ScopedDiscount.cs");
+        var ready = scoped[scoped.IndexOf("private bool ScopedDiscountReady", StringComparison.Ordinal)..
+            scoped.IndexOf("private bool ScopedArticleAvailable", StringComparison.Ordinal)];
+        foreach (var gate in new[] { "ScopedEstimateReady(estimate)", "!estimate.Locked", "estimate.SupportsFinalDiscount",
+            "Contains(SqlContractDiscountCommand.FixtureKind)", "original.Epoch == _scopedCursor?.ProtocolEpoch",
+            "original.ContractId == _contractId", "original.ObjectId == _objectId" })
+            Assert.Contains(gate, ready);
+        var apply = scoped[scoped.IndexOf("private async Task ApplyScopedDiscountAsync", StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task SubmitScopedEstimateAsync", StringComparison.Ordinal)];
+        Assert.Contains("!ownerCurrent()", apply);
+        Assert.Contains("!result.OnTotal", apply);
+        Assert.Contains("ownerBeforeAdmission: ownerCurrent", apply);
+        Assert.DoesNotContain("SqlServerEditorOps.ApplyDiscount", apply);
+    }
+
+    [Fact]
     public void DocumentActionsDoNotDuplicateRefreshOrContractCardTools()
     {
         var menu = Source("EstimateView.DocumentActions.cs");
@@ -103,8 +129,9 @@ public sealed class EstimateDocumentActionsSourceTests
     public void ModalChangesNeverUseARevisionReadAfterConfirmation()
     {
         var area = Source("EstimateView.AreaCollapse.cs");
-        Assert.Contains("ExecuteAreaTransformAsync(whole, null, false, revision, rectangularOnly)", area);
-        Assert.Contains("revision != _serverRevision", area);
+        Assert.Contains("ExecuteAreaTransformAsync(snapshot, whole, null, false, revision, rectangularOnly)", area);
+        Assert.Contains("CommandWriteCurrent(snapshot, revision)", area);
+        Assert.Contains("var revision = _serverRevision;", area[..area.IndexOf("MessageBox.Show", StringComparison.Ordinal)]);
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("baselineRevision != _serverRevision", cells);
         Assert.Contains("SaveContractDiscount(targetConnection,targetContract,result.Percent,baselineRevision)", cells);
@@ -182,7 +209,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("ReferenceEquals(estimate, _estimate)", scoped);
         var cells = Source("EstimateView.Cells.cs");
         Assert.Contains("var scoped=_scopedReadNonce is not null;", cells);
-        Assert.Contains("await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract);", cells);
+        Assert.Contains("await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract,ownerCurrent);", cells);
         Assert.Contains("totalOnly:scoped", cells);
         Assert.Contains("SqlTotalsArticleCommand.CreateOwnedSchema32", scoped);
         Assert.Contains("SqlSmrModeCommand.CreateOwnedSchema32", scoped);
