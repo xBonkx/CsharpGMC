@@ -12,6 +12,7 @@ public partial class MainWindow
 {
     private readonly Guid _excelCreateSession = Guid.NewGuid();
     private sealed record PendingExcelCreate(string Connection, string Nonce, SqlExcelCreateCommand Command,
+        long Visit, long DataGeneration, object? Page, NavigationMode Mode,
         SqlWriteExecutionResult? Confirmed = null);
     private PendingExcelCreate? _excelCreatePending;
     private bool _excelCreateBusy;
@@ -249,6 +250,13 @@ public partial class MainWindow
         var server = _serverConn;
         var mode = CurrentMode;
         var page = PageHost.Content;
+        if (_excelCreatePending is { } existingOwner)
+        {
+            generation = existingOwner.Visit;
+            dataGeneration = existingOwner.DataGeneration;
+            mode = existingOwner.Mode;
+            page = existingOwner.Page;
+        }
         bool PublicationCurrent() => !_startupClosed && nonce == ScopedShellNonce && connection == _sqlConnectionString &&
             generation == _estimateOpenGeneration && dataGeneration == _navigationDataGeneration &&
             mode == CurrentMode && ReferenceEquals(server, _serverConn) && ReferenceEquals(page, PageHost.Content);
@@ -293,7 +301,8 @@ public partial class MainWindow
                 // Below there are no WPF setters before reservation/admission.
                 var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_excelCreateSession, basis.Cursor.ProtocolEpoch,
                     submission => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, submission))));
-                var submitted = new PendingExcelCreate(connection, nonce, command);
+                var submitted = new PendingExcelCreate(connection, nonce, command,
+                    generation, dataGeneration, page, mode);
                 _excelCreatePending = submitted;
                 OrderedWriteGate.Ticket? ticket = null;
                 try
@@ -320,7 +329,6 @@ public partial class MainWindow
 
             layoutDisabled = true;
             RootLayout.IsEnabled = false;
-            if (!PublicationCurrent()) return;
             var pending = _excelCreatePending!;
             var outcome = pending.Confirmed ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(connection, nonce, pending.Command.Intent));
@@ -333,7 +341,12 @@ public partial class MainWindow
             _excelCreatePending = pending with { Confirmed = outcome };
             var read = await pending.Command.ReadConfirmedAsync(connection, _excelCreateSession, outcome);
             _excelCreatePending = null;
-            if (!PublicationCurrent()) return;
+            if (!PublicationCurrent())
+            {
+                if (!_startupClosed)
+                    StatusText.Text = "Импорт Excel подтверждён журналом. Открытая страница изменилась; обновите список (F5).";
+                return;
+            }
             if (!read.Superseded) publishObject = checked((int)pending.Command.Intent.Changes.Single().Target.Id);
             publishedStatus = read.Superseded
                 ? "Импорт подтверждён, но документы уже изменены или перемещены. Обновите список."

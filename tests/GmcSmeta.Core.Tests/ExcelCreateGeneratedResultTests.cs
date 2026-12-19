@@ -178,6 +178,33 @@ public sealed class ExcelCreateGeneratedResultTests
     }
 
     [Fact]
+    public void RecoveryUsesOwnerCapturedBeforeTheUnknownCreate()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "MainWindow.ExcelImport.cs"))
+            .ReplaceLineEndings("\n");
+        Assert.Contains("long Visit, long DataGeneration, object? Page, NavigationMode Mode", source);
+        var recovery = source.IndexOf("if (_excelCreatePending is { } existingOwner)", StringComparison.Ordinal);
+        Assert.True(recovery >= 0);
+        var acquire = source.IndexOf("generation = existingOwner.Visit;", recovery, StringComparison.Ordinal);
+        var publication = source.IndexOf("bool PublicationCurrent()", acquire, StringComparison.Ordinal);
+        Assert.True(acquire > recovery && publication > acquire);
+        var submit = source.IndexOf("var submitted = new PendingExcelCreate(connection, nonce, command,", StringComparison.Ordinal);
+        Assert.True(submit > publication);
+        Assert.Contains("generation, dataGeneration, page, mode);", source[submit..]);
+        var reconcile = source.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32(connection, nonce, pending.Command.Intent)", StringComparison.Ordinal);
+        Assert.True(reconcile > submit);
+        var publish = source.IndexOf("var read = await pending.Command.ReadConfirmedAsync", reconcile, StringComparison.Ordinal);
+        Assert.True(publish > reconcile);
+        var afterRead = source[publish..];
+        Assert.Contains("_excelCreatePending = null;\n            if (!PublicationCurrent())", afterRead);
+        Assert.Contains("Импорт Excel подтверждён журналом. Открытая страница изменилась; обновите список (F5).", afterRead);
+        Assert.DoesNotContain("layoutDisabled = true;\n            RootLayout.IsEnabled = false;\n            if (!PublicationCurrent()) return;", source);
+    }
+
+    [Fact]
     public void ContractIdMayEqualObjectIdAndRecoveryPreservesInputOrder()
     {
         var intent = Intent();
