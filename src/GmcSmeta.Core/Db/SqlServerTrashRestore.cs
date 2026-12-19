@@ -213,7 +213,7 @@ public static partial class SqlServerTrash
         return record;
     }
 
-    internal sealed record StageRestoreRecord(TrashEntry Entry, JsonDocument Document, string Digest) : IDisposable
+    internal sealed record StageRestoreRecord(TrashEntry Entry, JsonDocument Document, string Digest, string PayloadDigest) : IDisposable
     {
         public void Dispose() => Document.Dispose();
     }
@@ -274,7 +274,7 @@ public static partial class SqlServerTrash
             {
                 entry.Id, entry.Kind, entry.Title, entry.ObjectName, entry.Rows,
                 entry.DeletedAt, entry.DeletedBy, PayloadDigest = digest
-            }));
+            }), digest);
         }
         catch { document?.Dispose(); throw; }
     }

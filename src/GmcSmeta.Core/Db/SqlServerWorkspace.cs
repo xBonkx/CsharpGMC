@@ -391,7 +391,7 @@ public static partial class SqlServerWorkspace
     // The caller owns authorization, selected-input validation and its one
     // transaction. Its revision/journal write runs before both terminal proofs.
     internal static long CopyContractInTransaction(SqlConnection conn, SqlTransaction tx, long sourceId,
-        NewContractData v, bool withPositions, Action<long> afterCopy)
+        NewContractData v, bool withPositions, Action<long> afterCopy, long? verifiedOrder = null, Action? beforeStructure = null)
     {
         ArgumentNullException.ThrowIfNull(afterCopy);
         // Existing copy reads rely on serializable range protection; owned
@@ -415,6 +415,10 @@ public static partial class SqlServerWorkspace
             ? rate : src.VatRate;
 
         string phase = v.Kind == "kp" ? "volumes" : "";
+        // Scoped owner already proved its bounded physical destination membership.
+        // Keep the old MAX on the unchanged legacy caller only.
+        var orderSql = verifiedOrder.HasValue ? "@verifiedOrder"
+            : "(SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=@obj)";
         long? createdAgreementId;
         using (var insert = new SqlCommand(
             @"DECLARE @created table(id bigint NOT NULL,created_order bigint NOT NULL,created_bytes varbinary(max) NOT NULL);
@@ -426,12 +430,14 @@ public static partial class SqlServerWorkspace
               OUTPUT INSERTED.id,INSERTED.[order],CONVERT(varbinary(max),INSERTED.created_at) INTO @created
               VALUES (@obj,@kind,@name,@ksPart,@number,@date,@vat,@smrAmount,
                       @transportAmount,N'',N'',
-                      (SELECT COALESCE(MAX([order]),0)+1 FROM dbo.contracts WHERE object_id=@obj),
+                      " + orderSql + @",
                       SYSDATETIME(),@company,@base,@smrMode,@smrPercent,N'',@phase,
                       0,@form,@m2Mode,@pnrAmount,@transportNote,@transportCost,0,N'');
               SELECT id,created_order,created_bytes FROM @created;", conn, tx))
         {
             insert.Parameters.Add("@obj", SqlDbType.BigInt).Value = src.ObjectId;
+            if (verifiedOrder is long order)
+                insert.Parameters.Add("@verifiedOrder", SqlDbType.BigInt).Value = order;
             insert.Parameters.Add("@kind", SqlDbType.NVarChar, 16).Value = v.Kind;
             insert.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = v.Name;
             insert.Parameters.Add("@ksPart", SqlDbType.NVarChar, 255).Value = src.KsSitePart;
@@ -455,7 +461,7 @@ public static partial class SqlServerWorkspace
             using (var created = insert.ExecuteReader())
                 createdEvidence = ReadCreatedContractEvidence(created);
             long id = createdEvidence.Id;
-            if (id == sourceId)
+            if (id == sourceId || verifiedOrder.HasValue && createdEvidence.Order != verifiedOrder.Value)
                 throw new DBConcurrencyException("Неоднозначный ID скопированного договора.");
 
             var agreementId = SqlServerAgreements.AttachNewDocument(conn, tx, id,
@@ -477,6 +483,7 @@ public static partial class SqlServerWorkspace
                 if(discount.ExecuteNonQuery()!=1)
                     throw new DBConcurrencyException("Не удалось скопировать итоговую скидку договора.");
             }
+            beforeStructure?.Invoke();
             SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
             if (withPositions)
                 CopyStructure(conn, tx, sourceId, id);
@@ -541,7 +548,9 @@ public static partial class SqlServerWorkspace
                 SqlInteger.ReadInt64(actual, 0) != created.Id || SqlInteger.ReadInt64(actual, 1) != src.ObjectId ||
                 SqlInteger.ReadInt64(actual, 2) != created.Order || Text(3) != v.Kind || Text(4) != v.Name ||
                 Text(5) != v.Number || Text(6) != v.Date || OptionalId(7) != company ||
-                OptionalId(8) != v.BaseContractId || Number(9) != vat || Text(10) != src.Form ||
+                OptionalId(8) != v.BaseContractId ||
+                (verifiedOrder.HasValue ? !MatchesScopedCopyVat(actual.GetValue(9), vat) : Number(9) != vat) ||
+                Text(10) != src.Form ||
                 Text(11) != src.KsSitePart || Text(12) != src.SmrMode || Number(13) != src.SmrPercent ||
                 Number(14) != src.SmrAmount || Number(15) != src.TransportAmount || Text(16) != src.M2Mode ||
                 Number(17) != src.PnrAmount || Text(18) != src.TransportNote || OptionalNumber(19) != src.TransportCost ||
@@ -552,6 +561,11 @@ public static partial class SqlServerWorkspace
                 throw new DBConcurrencyException("Не подтверждены реквизиты или связи скопированного договора.");
         }
     }
+
+    // The reviewed S-01 copy must certify the native FLOAT stored after
+    // the journal, rather than a decimal conversion or numeric equality.
+    internal static bool MatchesScopedCopyVat(object? actual, double expected) =>
+        actual is double native && BitConverter.DoubleToInt64Bits(native) == BitConverter.DoubleToInt64Bits(expected);
 
     // ---------------------------------------------------------------- внутреннее копирование
 

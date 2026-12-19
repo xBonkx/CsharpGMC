@@ -48,15 +48,15 @@ public static partial class SqlServerRateTransfer
         """;
 
     private static TransferData ReadTransfer(SqlConnection conn, SqlTransaction? tx,
-        int sourceId, int targetId, bool includeMaterials, int? schema, CancellationToken token, bool hold = false, bool skipTotals = false)
+        int sourceId, int targetId, bool includeMaterials, int? schema, CancellationToken token, bool hold = false, bool ownedSinglePrice = false)
     {
         token.ThrowIfCancellationRequested();
         RateDocument? source = null, target = null;
         var rules = hold ? ReadOwnedRules(conn, tx!, sourceId, targetId) : TagRules.Load(conn, token, tx);
         foreach (var id in new[] { sourceId, targetId })
         {
-            var (document, kind, locked, stageOf) = hold || skipTotals
-                ? ReadDocument(conn, tx, rules, id, schema, token, hold, skipTotals)
+            var (document, kind, locked, stageOf) = hold || ownedSinglePrice
+                ? ReadDocument(conn, tx, rules, id, schema, token, hold, ownedSinglePrice)
                 : ReadDocument(conn, tx, rules, id, schema, token);
             if (document is null || kind != "kp")
                 throw new InvalidOperationException("Одно из КП больше недоступно.");
@@ -252,10 +252,21 @@ public static partial class SqlServerRateTransfer
     private static decimal list0(decimal? changed, decimal? current) =>
         changed ?? current ?? 0m;
 
+    // A customer's rate is matched on position/system identity, not supplier
+    // captions. Keep the procurement ID slot, but no supplier-table lookup.
+    internal static string RatePositionsSql(bool includeSupplierName) =>
+        "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.basis, p.catalog_item_id, " +
+        "p.qty, p.work_cost, p.work_sell, p.purchase_price, p.price, p.formulas, p.out_of_kp, p.stage_src, " +
+        (includeSupplierName ? "sp.name" : "NULL AS supplier_name") + ", pr.supplier_id " +
+        "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
+        "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
+        (includeSupplierName ? "LEFT JOIN dbo.suppliers sp ON sp.id=pr.supplier_id " : "") +
+        "WHERE sy.contract_id=@id ORDER BY p.id";
+
     // ---------------------------------------------------------------- чтение документа
 
     private static (RateDocument?, string Kind, bool Locked, int? StageOf) ReadDocument(
-        SqlConnection conn, SqlTransaction? tx, TagRules rules, int id, int? schema, CancellationToken token, bool hold = false, bool skipTotals = false)
+        SqlConnection conn, SqlTransaction? tx, TagRules rules, int id, int? schema, CancellationToken token, bool hold = false, bool ownedSinglePrice = false)
     {
         string kind = "", form = "", objectName = "", number = "", date = "", name = "";
         bool locked = false;
@@ -296,12 +307,7 @@ public static partial class SqlServerRateTransfer
 
         // Все строки системы сначала в память: владельцы комплектующих ищутся по parent_id.
         var all = new List<(RateRow Row, int SystemId, int? ParentId, bool OutOfKp)>();
-        using (var read = ReadCommand(
-            "SELECT p.id, p.system_id, p.parent_id, p.num, p.name, p.unit, p.basis, p.catalog_item_id, " +
-            "p.qty, p.work_cost, p.work_sell, p.purchase_price, p.price, p.formulas, p.out_of_kp, p.stage_src, sp.name, pr.supplier_id " +
-            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id LEFT JOIN dbo.suppliers sp ON sp.id=pr.supplier_id " +
-            "WHERE sy.contract_id=@id ORDER BY p.id"))
+        using (var read = ReadCommand(RatePositionsSql(includeSupplierName: !ownedSinglePrice)))
         {
             read.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
             using var cancellation = SqlReadCancellation.Register(read, token);
@@ -352,7 +358,7 @@ public static partial class SqlServerRateTransfer
         var vatTop = rules.Has(form, "vat_top");
         var document = new RateDocument(id, title, stageOf ?? id, (vatTop, vatRate), 0m, rows);
         // СМР документа — проверенный расчёт Totals (Contract.stats()["smr"] эталона).
-        var totals = skipTotals ? null : Totals.ReadOneWithRules(conn, id, token, tx, schema).Totals;
+        var totals = ownedSinglePrice ? null : Totals.ReadOneWithRules(conn, id, token, tx, schema).Totals;
         return (totals is null ? document : document with { Smr = totals.Smr }, kind, locked, stageOf);
 
         SqlCommand ReadCommand(string sql) => new(hold ? HoldRateTables(sql) : sql, conn, tx);

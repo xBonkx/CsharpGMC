@@ -1,0 +1,243 @@
+using System.Data;
+using System.IO;
+using System.Windows;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private sealed record AreaHistoryProbe(SqlAreaBySystemCommand Command, SqlWriteExecutionResult Result);
+
+    private sealed record ScopedAreaPublication(EstimateDocument Displayed, SqlWriteFeedCursor Cursor, string Nonce,
+        SqlAreaBySystemCommand.Original? Original, Guid? CanUndo, Guid? CanRedo, SqlWriteExecutionResult? PendingResult,
+        string? ScopeRefusal = null);
+
+    private ScopedAreaPublication? _scopedPublishedArea;
+
+    private AreaHistoryProbe? CaptureScopedAreaHistoryProbe(bool undo)
+    {
+        var source = undo ? _scopedUndo : _scopedRedo;
+        return source.Count != 0 && source[^1].Command.Adapter is SqlAreaBySystemCommand command
+            ? new(command, source[^1].Result) : null;
+    }
+
+    // Called inside the very Snapshot which read the estimate, before it can
+    // be published. Never assemble command originals from another modal read.
+    private static ScopedAreaPublication? ReadScopedAreaProjection(SqlConnection conn, SqlTransaction tx, string nonce,
+        EstimateDocument document, SqlWriteFeedCursor cursor, IReadOnlySet<string> enabled, bool ordinaryKp,
+        (SqlWritePreparedCommand Command, SqlWriteReceipt Receipt, bool HistoryOwnerCurrent)? pending,
+        AreaHistoryProbe? undo, AreaHistoryProbe? redo, CancellationToken token)
+    {
+        if (!ordinaryKp || cursor.IsPartial || document.Locked || document.MoneyFromStages ||
+            !enabled.Contains(SqlAreaBySystemCommand.FixtureKind)) return null;
+
+        SqlAreaBySystemCommand.Inspection inspection;
+        try
+        {
+            if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
+                return new(document, cursor, nonce, null, null, null, null, "Не подтверждён защищённый журнал свёртки м².");
+            inspection = SqlAreaBySystemCommand.Original.ReadOwned(conn, tx, document.ContractId, token);
+            if (inspection.Identity.ProtocolEpoch != cursor.ProtocolEpoch) return null;
+        }
+        catch (SqlWriteDependencyException ex)
+        {
+            // Expected scoped refusals are synthesized by the domain probe, not raw SQL errors.
+            return new(document, cursor, nonce, null, null, null, null, ex.Message);
+        }
+        catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return null; }
+
+        SqlAreaBySystemCommand.Original? original = null;
+        try { original = new SqlAreaBySystemCommand.Original(inspection.Identity, inspection.Image); }
+        catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { /* ineligible for a first collapse */ }
+
+        SqlWriteExecutionResult? pendingResult = null;
+        if (pending is { Command.Adapter: SqlAreaBySystemCommand command } live &&
+            command.FixtureNonce == nonce && command.Intent.ProtocolEpoch == cursor.ProtocolEpoch)
+        {
+            try
+            {
+                var confirmed = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, live.Receipt);
+                // Reconciliation supplies only the ordinary receipt; reattach
+                // generated IDs from the existing immutable journal slot.
+                var hydrated = command.AttachCommittedIds(conn, tx, confirmed, token);
+                if (command.MatchesReadback(inspection, hydrated)) pendingResult = hydrated;
+            }
+            catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { /* confirmed but no longer publishable */ }
+        }
+
+        Guid? VerifyHistoryProbe(AreaHistoryProbe? probe)
+        {
+            if (probe is not { Command: { } candidate, Result: { } recorded } || candidate.FixtureNonce != nonce ||
+                candidate.Intent.ProtocolEpoch != cursor.ProtocolEpoch) return null;
+            try
+            {
+                if (pending?.Command.Intent.OperationId == candidate.Intent.OperationId)
+                    return pendingResult?.Receipt?.OperationId;
+                return candidate.MatchesReadback(inspection, recorded) ? candidate.Intent.OperationId : null;
+            }
+            catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return null; }
+        }
+
+        return new(document, cursor, nonce, original, VerifyHistoryProbe(undo), VerifyHistoryProbe(redo), pendingResult);
+    }
+
+    private static bool AreaExpectedOwnerRefusal(Exception ex) =>
+        ex is SqlWriteDependencyException or InvalidDataException or DBConcurrencyException or
+            OverflowException or FormatException or ArgumentException or System.Text.Json.JsonException;
+
+    private void PublishScopedAreaReadback(ScopedAreaPublication? area) =>
+        _scopedPublishedArea = area is not null && ReferenceEquals(area.Displayed, _estimate) &&
+            ReferenceEquals(area.Cursor, _scopedCursor) && area.Nonce == _scopedReadNonce ? area : null;
+
+    private bool SettleScopedAreaReadback(SqlWritePreparedCommand pending, bool historyOwnerCurrent, bool scopedContinuation)
+    {
+        if (!scopedContinuation || _scopedPublishedArea is not { } area ||
+            area.Cursor.ProtocolEpoch != pending.Intent.ProtocolEpoch ||
+            area.PendingResult is not { } hydrated ||
+            !SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Intent, hydrated)) return false;
+
+        // Only enrich the already tracked step. Reload cannot invent Undo or
+        // put back a step retired while navigation/recovery was underway.
+        if (historyOwnerCurrent)
+        {
+            HydrateTop(_scopedUndo);
+            HydrateTop(_scopedRedo);
+        }
+        _expandedAreaSummaries.Clear();
+        return true;
+
+        void HydrateTop(List<(SqlWritePreparedCommand Command, SqlWriteExecutionResult Result)> history)
+        {
+            if (history.Count == 0) return;
+            var last = history[^1];
+            if (ReferenceEquals(last.Command, pending)) history[^1] = (last.Command, hydrated);
+        }
+    }
+
+    private bool ScopedAreaOwnerCurrent(ScopedAreaPublication area, EstimateDocument snapshot) =>
+        ReferenceEquals(area, _scopedPublishedArea) && ReferenceEquals(area.Displayed, snapshot) &&
+        ReferenceEquals(snapshot, _estimate) && ReferenceEquals(area.Cursor, _scopedCursor) &&
+        area.Nonce == _scopedReadNonce && snapshot.ContractId == _contractId && !snapshot.Locked &&
+        !_detached && IsLoaded && IsVisible && IsEnabled && !_serverConflict &&
+        _saveError is null && !_saveAwaitingReadback && !_refreshing && _reloadCancellation is null &&
+        _publishedEstimateRevision == _serverRevision && EstimateWriteStateCurrent() &&
+        _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+        !_inlineStagesOn && _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible &&
+        DocumentHeaderLayout.IsVisible && !HasActiveEstimateEdit() && !HasNestedCacheActivity && !HasCellRecovery &&
+        _scopedFeedCursor?.IsCompletedContinuationOf(area.Cursor) == true &&
+        _scopedFeedKinds?.Contains(SqlAreaBySystemCommand.FixtureKind) == true &&
+        Window.GetWindow(this) is MainWindow shell && shell.IsCurrentEstimatePage(_contractId, _objectId, this);
+
+    private Func<bool> CaptureScopedAreaOwner(ScopedAreaPublication area, EstimateDocument snapshot)
+    {
+        var document = _doc;
+        var visit = _scopedEstimateVisit;
+        var stageVisit = _inlineStagesVersion;
+        var shell = Window.GetWindow(this);
+        return () => visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion &&
+            ReferenceEquals(document, _doc) && ReferenceEquals(shell, Window.GetWindow(this)) &&
+            ScopedAreaOwnerCurrent(area, snapshot);
+    }
+
+    private string ScopedAreaUnavailableReason(EstimateDocument snapshot, bool undo)
+    {
+        if (_scopedFeedKinds?.Contains(SqlAreaBySystemCommand.FixtureKind) != true)
+            return "Для сворачивания м² по системам нет допуска в текущем подключении S-01.";
+        if (_scopedPublishedArea is { ScopeRefusal: { } reason } area && ScopedAreaOwnerCurrent(area, snapshot))
+            return reason;
+        return undo
+            ? "Развернуть можно только своё подтверждённое сворачивание, пока состав КП не изменился."
+            : "Нужно обычное неподписанное КП без формул, связей и готовых групп м². Если данные менялись, нажмите F5.";
+    }
+
+    private bool CanStartScopedAreaBySystem(EstimateDocument snapshot) =>
+        _scopedPublishedArea is { Original: { } original } area &&
+        original.Identity.ObjectId == _objectId && ScopedAreaOwnerCurrent(area, snapshot) &&
+        ScopedEstimateReady(snapshot) && CanTransferDocument;
+
+    private bool OwnAreaHistoryStepCurrent(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
+    {
+        var history = undo ? _scopedUndo : _scopedRedo;
+        return _estimate is { } snapshot && _scopedPublishedArea is { } area &&
+            ScopedAreaOwnerCurrent(area, snapshot) && history.Count != 0 &&
+            ReferenceEquals(history[^1].Command, step.Command) && ReferenceEquals(history[^1].Result, step.Result) &&
+            (undo ? area.CanUndo : area.CanRedo) == step.Command.Intent.OperationId &&
+            SqlWriteReceipt.IsConfirmed(_scopedSession, step.Command.Intent, step.Result);
+    }
+
+    private bool CanExpandOwnScopedArea(EstimateDocument snapshot) =>
+        ReferenceEquals(snapshot, _estimate) && ScopedHistoryReady(undo: true) &&
+        _scopedUndo[^1].Command.Adapter is SqlAreaBySystemCommand;
+
+    private async Task CollapseScopedAreaBySystemAsync()
+    {
+        if (_estimate is not { } snapshot || !CanStartScopedAreaBySystem(snapshot) ||
+            _scopedPublishedArea is not { Original: { } original } area) return;
+        var owner = CaptureScopedAreaOwner(area, snapshot);
+        if (MessageBox.Show(Window.GetWindow(this),
+            $"Свернуть воздуховоды, фасонку и изоляцию в м² по системам?\n\n" +
+            $"Исходные позиции останутся вложенными: {original.Groups.Sum(group => group.Rows.Count)} строк " +
+            $"в {original.Groups.Count} группах. Свернуть можно только показанный состав КП.",
+            "Сворачивание в м²", MessageBoxButton.YesNo, MessageBoxImage.Question,
+            MessageBoxResult.No) != MessageBoxResult.Yes) return;
+
+        if (!owner() || !CanStartScopedAreaBySystem(snapshot)) return;
+        try
+        {
+            var session = _scopedSession;
+            var prepared = await Task.Run(() =>
+            {
+                var command = SqlAreaBySystemCommand.Prepare(area.Nonce, original, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            if (session != _scopedSession || !owner() || !CanStartScopedAreaBySystem(snapshot)) return;
+            await SubmitScopedEstimateAsync(prepared, "Сворачивание м²", "m2_mode", "По системам",
+                ownerBeforeAdmission: owner);
+        }
+        catch (Exception ex) { if (owner()) SetStatus(ex.Message, true); }
+    }
+
+    private async Task ExpandOwnScopedAreaAsync()
+    {
+        if (_estimate is not { } snapshot || !CanExpandOwnScopedArea(snapshot) ||
+            _scopedPublishedArea is not { } area) return;
+        var previous = _scopedUndo[^1];
+        var owner = CaptureScopedAreaOwner(area, snapshot);
+        if (MessageBox.Show(Window.GetWindow(this),
+            "Вернуть исходные строки последнего собственного сворачивания? Чужие группы м² не удаляются.",
+            "Развернуть м²", MessageBoxButton.YesNo, MessageBoxImage.Question,
+            MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!owner() || !OwnAreaHistoryStepCurrent(true, previous)) return;
+        try { await TryRunScopedAreaHistoryAsync(true, previous, owner); }
+        catch (Exception ex) { if (owner()) SetStatus(ex.Message, true); }
+    }
+
+    private async Task<bool> TryRunScopedAreaHistoryAsync(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous, Func<bool>? modalOwner = null)
+    {
+        if (previous.Command.Adapter is not SqlAreaBySystemCommand areaCommand) return false;
+        if (!ScopedHistoryReady(undo) || !OwnAreaHistoryStepCurrent(undo, previous) ||
+            _estimate is not { } snapshot || _scopedPublishedArea is not { } area)
+            throw new SqlWriteDependencyException("Состав или история м² изменились. Обновите КП.");
+        var Current = modalOwner ?? CaptureScopedAreaOwner(area, snapshot);
+        bool Handoff() => Current() && OwnAreaHistoryStepCurrent(undo, previous);
+        if (!Handoff()) return true;
+        var session = _scopedSession;
+        var prepared = await Task.Run(() =>
+        {
+            var command = undo
+                ? areaCommand.PrepareOwnExpand(previous.Result, Guid.NewGuid(), session)
+                : areaCommand.PrepareOwnRedo(previous.Result, Guid.NewGuid(), session);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        });
+        if (session != _scopedSession || !Handoff() || !ScopedHistoryReady(undo)) return true;
+        await SubmitScopedEstimateAsync(prepared,
+            undo ? "Разворачивание м²" : "Повтор сворачивания м²", "m2_mode",
+            undo ? "Исходные строки" : "По системам", undo ? -1 : 1, ownerBeforeAdmission: Handoff);
+        return true;
+    }
+}

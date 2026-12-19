@@ -9,7 +9,7 @@ internal static class SqlWritePreparation
 {
     internal static SqlWriteJournalResult Read(SqlConnection connection, SqlTransaction transaction,
         SqlWriteScopePlan plan, SqlWriteIntent intent, bool admitMissing, IReadOnlyList<string>? requiredKinds = null,
-        string? schema32FixtureNonce = null, Action? noMatchingTerminalObserved = null)
+        string? schema32FixtureNonce = null, Action? noMatchingTerminalObserved = null, SqlKpCopyCommand? kpCopy = null)
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction, CommandTimeout = 30 };
         // The canonical first two locks are the exact operation and shared
@@ -21,8 +21,11 @@ internal static class SqlWritePreparation
             (!admitMissing && plan.Requests.Count != prefixCount))
             throw new ArgumentException("Exact operation/protocol prefix required.", nameof(plan));
         var hasDomain = plan.Requests.Count > prefixCount;
-        SqlWriteScopeLocks.AppendAcquisition(command, plan, prefixCount: prefixCount);
-        SqlWriteReceiptStore.AppendLookup(command, intent);
+        if (kpCopy is not null && (!admitMissing || transaction.IsolationLevel != IsolationLevel.Serializable ||
+            !kpCopy.OwnsIntent(intent) || kpCopy.FixtureNonce != schema32FixtureNonce))
+            throw new InvalidOperationException("The exact KP copy preparation is required.");
+        SqlWriteScopeLocks.AppendAcquisition(command, plan, prefixCount: prefixCount, kpCopy: kpCopy);
+        SqlWriteReceiptStore.AppendLookup(command, intent, kpCopy);
         // @@ROWCOUNT is from the immediately preceding journal SELECT (unique operation PK).
         // No intervening statement may reset it. Existing terminal evidence remains readable
         // after adapter disable/epoch change; missing evidence must pass the appropriate guard.
@@ -36,6 +39,8 @@ internal static class SqlWritePreparation
             {
                 SqlWriteProtocolAdmission.AppendRequireFixture32Schema(command);
                 SqlRuntimeAdmission.AppendWriteAdmission(command);
+                if (SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(intent.Kind))
+                    SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(command, intent.Kind);
             }
             else SqlWriteProtocolAdmission.AppendRequireSchema28RuntimePrincipal(command);
         }

@@ -31,19 +31,12 @@ public static partial class SqlServerRateTransfer
 
     private const int MaxReadRows = 5000;
 
-    // Fixed templates only. Hold source/target row and key range locks through
-    // COMMIT, including matching competitors or protections that don't yet exist.
-    private static string HoldRateTables(string sql) =>
-        System.Text.RegularExpressions.Regex.Replace(sql,
-            @"\bdbo\.\w+(?: (?:rootSystem|stageSystem|stageDoc|allocated|src|sy|sp|pr|al|a|c|o|p)(?=\s|$))?",
-            "$0 WITH (HOLDLOCK)");
-
     private static TagRules ReadOwnedRules(SqlConnection conn, SqlTransaction tx, int sourceId, int targetId)
     {
-        using var cmd = new SqlCommand("""
-            SELECT t.[key], t.rules FROM dbo.tags t WITH (HOLDLOCK)
-            WHERE t.[key] IN (SELECT c.form FROM dbo.contracts c WITH (HOLDLOCK) WHERE c.id IN (@source,@target))
-            """, conn, tx);
+        using var cmd = new SqlCommand(HoldRateTables("""
+            SELECT t.[key], t.rules FROM dbo.tags t
+            WHERE t.[key] IN (SELECT c.form FROM dbo.contracts c WHERE c.id IN (@source,@target))
+            """), conn, tx);
         AddPair(cmd, sourceId, targetId);
         using var reader = cmd.ExecuteReader();
         return TagRules.Read(reader);
@@ -70,14 +63,16 @@ public static partial class SqlServerRateTransfer
 
     // The chooser and the authoritative pair use exactly the same document
     // shape. A company on an ordinary KP is allowed; it is native evidence.
-    internal static string OwnedOrdinaryRateDocumentPredicate(bool hold) =>
-        "c.kind=N'kp' AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')" +
-        " AND c.stage_of IS NULL AND c.stage_rest=0 AND o.archived=0" +
-        " AND c.agreement_id IS NULL AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0" +
-        " AND NOT " + (hold ? SqlServerWorkspace.KpArchiveExistsForContractSql :
-            SqlServerWorkspace.KpArchiveExistsInSnapshotSql) +
-        " AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links AS map" + (hold ? " WITH (HOLDLOCK)" : "") +
-        " WHERE map.document_id=c.id)";
+    internal static string OwnedOrdinaryRateDocumentPredicate(bool hold)
+    {
+        var predicate =
+            "c.kind=N'kp' AND c.kind COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.kind)=DATALENGTH(N'kp')" +
+            " AND c.stage_of IS NULL AND c.stage_rest=0 AND o.archived=0" +
+            " AND c.agreement_id IS NULL AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0" +
+            " AND NOT " + SqlServerWorkspace.KpArchiveExistsInSnapshotSql +
+            " AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links AS map WHERE map.document_id=c.id)";
+        return hold ? HoldRateTables(predicate) : predicate;
+    }
 
     internal static bool IsOwnedOrdinaryRateKp(DocRow doc) => doc is
     {
@@ -94,6 +89,7 @@ public static partial class SqlServerRateTransfer
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             var epoch = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed).ProtocolEpoch;
+            RequireOwnedRateIndexedRanges(conn, tx, ct);
             return ReadOwned(conn, tx, nonce, epoch, sourceId, targetId, includeMaterials, ct, requiredObjectId);
         }, token);
     }
@@ -104,7 +100,7 @@ public static partial class SqlServerRateTransfer
         var hold = tx.IsolationLevel != IsolationLevel.Snapshot;
         const string pairSql = """
             SELECT c.id,c.object_id,c.company_id FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id
-            WHERE (c.id=@source OR (c.id=@target AND ISNULL(c.locked,0)=0))
+            WHERE c.id IN (@source,@target) AND (c.id<>@target OR ISNULL(c.locked,0)=0)
             """;
         var guardSql = (hold ? HoldRateTables(pairSql) : pairSql) +
             " AND " + OwnedOrdinaryRateDocumentPredicate(hold) + " ORDER BY c.id;";
@@ -160,7 +156,7 @@ public static partial class SqlServerRateTransfer
         }
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)
             throw new SqlWriteDependencyException("Перенос требует полный набор строк и однозначную запись поставщика для каждой строки.");
-        var preview = ReadTransfer(conn, tx, sourceId, targetId, materials, 32, token, hold, skipTotals: true);
+        var preview = ReadTransfer(conn, tx, sourceId, targetId, materials, 32, token, hold, ownedSinglePrice: true);
         return new(nonce, epoch, preview, materials, rows, sourceObject, targetObject, sourceCompany, targetCompany);
     }
 }

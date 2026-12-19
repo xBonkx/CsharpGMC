@@ -3,17 +3,22 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-/// <summary>Metadata-only inspection of three proposed, independent capability extensions.</summary>
+/// <summary>Metadata-only inspection of four proposed, independent capability extensions.</summary>
 internal static class SqlRuntimeOptionalAdapterStatus
 {
     internal sealed record Capability(string Kind, bool RequiresGeneratedIdentity);
     internal sealed record Entry(string Kind, string Status, string Reason, bool TypedAdapterRegistered);
 
+    // Administrative status is not authority to execute an operation. The
+    // normal client verifies its own runtime admission and enabled server row.
+    internal const string LiveActivation = "REQUIRES_ADMITTED_RUNTIME_CAPABILITY";
+
     internal static IReadOnlyList<Capability> Kinds { get; } = Array.AsReadOnly<Capability>(
     [
         new("fixture32_kp_copy", true),
         new("fixture32_kp_rate_transfer", false),
-        new("fixture32_area_by_system", true)
+        new("fixture32_area_by_system", true),
+        new("fixture32_empty_kp_to_trash", true)
     ]);
 
     internal static (string Deployment, Guid Epoch) ParseBinding(string deployment, string epoch)
@@ -53,17 +58,9 @@ internal static class SqlRuntimeOptionalAdapterStatus
         var generated = false;
         if (installation)
         {
-            using var slot = new SqlCommand(SqlWriteGeneratedIds.FixtureColumnProbeSql + """
-                SELECT CASE WHEN EXISTS(
-                    SELECT 1 FROM sys.columns
-                    WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U')
-                      AND DATALENGTH(name)=DATALENGTH(N'generated_identity')
-                      AND CONVERT(varbinary(256),name)=CONVERT(varbinary(256),N'generated_identity')
-                      AND default_object_id=0) THEN 1 ELSE 0 END;
-                """, conn, tx) { CommandTimeout = 5 };
-            using var reader = slot.ExecuteReader();
-            generated = reader.Read() && reader.GetInt32(0) == 1 &&
-                reader.NextResult() && reader.Read() && reader.GetInt32(0) == 1;
+            using var slot = new SqlCommand("SELECT CASE WHEN (" + SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate +
+                ") THEN 1 ELSE 0 END;", conn, tx) { CommandTimeout = 5 };
+            generated = Equals(slot.ExecuteScalar(), 1);
         }
 
         var entries = new Entry[Kinds.Count];

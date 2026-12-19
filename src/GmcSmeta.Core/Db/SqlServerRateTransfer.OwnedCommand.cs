@@ -128,7 +128,7 @@ public static partial class SqlServerRateTransfer
             RequireIntent(intent);
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, FixtureNonce);
             SqlWriteProtocolAdmission.RequireEpoch(conn, tx, intent);
-            RequireCurrent(ReadCurrent(conn, tx));
+            // ApplyAndRecord proves indexed ranges and exact originals together before taking business locks.
         }
 
         internal void RequireCurrent(OwnedOriginal current)
@@ -158,6 +158,7 @@ public static partial class SqlServerRateTransfer
         internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
         {
             RequireIntent(intent);
+            RequireOwnedRateIndexedRanges(conn, tx, default);
             var current = ReadCurrent(conn, tx);
             RequireCurrent(current);
             UpdatePrice(conn, tx);
@@ -206,7 +207,8 @@ public static partial class SqlServerRateTransfer
         private void UpdatePrice(SqlConnection conn, SqlTransaction tx)
         {
             using var cmd = new SqlCommand("""
-                UPDATE p SET price=@price FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
+                UPDATE p WITH (ROWLOCK) SET price=@price FROM dbo.positions p
+                JOIN dbo.systems sy WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON sy.id=p.system_id
                 WHERE p.id=@position AND sy.contract_id=@contract;
                 IF @@ROWCOUNT<>1 THROW 51007,N'Строка переноса больше не принадлежит КП',1;
                 """, conn, tx);

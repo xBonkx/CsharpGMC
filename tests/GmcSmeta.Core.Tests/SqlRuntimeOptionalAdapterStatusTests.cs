@@ -7,16 +7,86 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlRuntimeOptionalAdapterStatusTests
 {
     [Fact]
-    public void OptionalKindsDoNotChangeDefaultManifestOrIncludeTrash()
+    public void PreflightReportsFourKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
-        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system" },
+        Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
-        Assert.Equal(new[] { true, false, true },
+        Assert.Equal(new[] { true, false, true, true },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.RequiresGeneratedIdentity));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.RuntimeInstallKinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.Fixture32Kinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
+        Assert.All(SqlRuntimeOptionalAdapterStatus.Kinds, item =>
+            Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(item.Kind)));
+        Assert.Equal("REQUIRES_ADMITTED_RUNTIME_CAPABILITY", SqlRuntimeOptionalAdapterStatus.LiveActivation);
+    }
+
+    [Theory]
+    [InlineData("fixture32_kp_rate_transfer", "@manifestStandardRateTransferKind")]
+    [InlineData("fixture32_kp_copy", "@manifestKpCopyKind")]
+    [InlineData("fixture32_area_by_system", "@manifestAreaBySystemKind")]
+    [InlineData("fixture32_empty_kp_to_trash", "@manifestEmptyKpTrashKind")]
+    public void StandardRuntimeManifestAcceptsOnlyExactProtectedExtensions(string kind, string parameter)
+    {
+        using var runtime = new SqlCommand();
+        var predicate = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(runtime);
+        Assert.Equal(kind, runtime.Parameters[parameter].Value);
+        Assert.Contains("protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" + parameter + ")", predicate);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter + ")", predicate);
+        Assert.Contains("(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=", predicate);
+        Assert.Equal(57, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
+        using var fixture = new SqlCommand();
+        var fixturePredicate = SqlWriteProtocolAdmission.BindAdapterManifest(
+            fixture, SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(), requireDisabled: false);
+        Assert.DoesNotContain(parameter, fixturePredicate);
+    }
+
+    [Theory]
+    [InlineData("fixture32_kp_copy")]
+    [InlineData("fixture32_area_by_system")]
+    [InlineData("fixture32_empty_kp_to_trash")]
+    public void GeneratedIdCommandsRejectGenericAdaptersAndUseExactEnabledKind(string kind)
+    {
+        Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(kind, new GenericAdapter(kind)));
+        var nonce = Guid.NewGuid().ToString("N");
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), kind,
+            [new(new(SqlWriteEntity.Position, 10, "example"), SqlWriteValue.From(null), SqlWriteValue.From("x"))],
+            protocolEpoch: Guid.NewGuid());
+        using var normal = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolAdmission.AppendEnter(normal, intent));
+        using var command = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendEnter(command, intent, schema32FixtureNonce: nonce);
+        Assert.Contains("WHERE kind=@kind AND protocol_version=2 AND enabled=1 AND DATALENGTH(kind)=DATALENGTH(@kind)", command.CommandText);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)", command.CommandText);
+        Assert.Contains("max_length=-1 AND is_nullable=1 AND is_computed=0", command.CommandText);
+        Assert.Contains("default_object_id=0", command.CommandText);
+    }
+
+    [Fact]
+    public void MissingGeneratedOperationFenceRequiresTheSameProtectedCapability()
+    {
+        using var command = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(command, "fixture32_kp_copy");
+        Assert.Equal("fixture32_kp_copy", command.Parameters["@generatedFenceKind"].Value);
+        Assert.Contains("protocol_version=2 AND enabled=1", command.CommandText);
+        Assert.Contains("DATALENGTH(@generatedFenceKind)", command.CommandText);
+        Assert.Contains("CONVERT(varbinary(128),@generatedFenceKind)", command.CommandText);
+        Assert.Contains(SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate, command.CommandText);
+        Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate, command.CommandText);
+        using var invalid = new SqlCommand();
+        Assert.Throws<ArgumentException>(() =>
+            SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(invalid, "fixture32_kp_rate_transfer"));
+        Assert.Empty(invalid.Parameters);
+    }
+
+    private sealed class GenericAdapter(string kind) : ISqlWriteAdapter
+    {
+        public string Kind => kind;
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) => throw new NotSupportedException();
+        public void Validate(SqlConnection cn, SqlTransaction tx, SqlWriteIntent intent) => throw new NotSupportedException();
+        public SqlWriteReceipt Apply(SqlConnection cn, SqlTransaction tx, SqlWriteIntent intent) => throw new NotSupportedException();
     }
 
     [Theory]

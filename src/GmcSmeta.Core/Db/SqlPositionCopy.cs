@@ -10,7 +10,7 @@ namespace GmcSmeta.Core.Db;
 /// including a child whose parent was inserted earlier in the same provider command.</summary>
 internal static class SqlPositionCopy
 {
-    private sealed record Source(long Id, long? Parent, bool Outside, long System, string Extra);
+    private sealed record Source(long Id, long? Parent, bool Outside, long System, string? Extra);
     internal const int BatchSize = 128;
 
     internal static void CopyContract(SqlConnection connection, SqlTransaction transaction, long sourceContract,
@@ -28,9 +28,11 @@ internal static class SqlPositionCopy
             CREATE TABLE #cross_copy_positions(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE,
                 src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,
                 [order] bigint NOT NULL,formula varbinary(max) NULL,catalog_item_id bigint NULL,source_row bigint NULL,
-                dst_extra_remapped bit NULL,dst_extra varbinary(max) NULL,
+                dst_extra_remapped bit NULL,dst_extra varbinary(max) NULL,src_extra varbinary(max) NULL,
                 qty_native varbinary(max) NULL,price_native varbinary(max) NULL,purchase_price_native varbinary(max) NULL,
-                work_price_native varbinary(max) NULL,work_sell_native varbinary(max) NULL,work_cost_native varbinary(max) NULL);
+                work_price_native varbinary(max) NULL,work_sell_native varbinary(max) NULL,work_cost_native varbinary(max) NULL,
+                num_native varbinary(max) NULL,basis_native varbinary(max) NULL,name_native varbinary(max) NULL,unit_native varbinary(max) NULL,
+                note_native varbinary(max) NULL,area_manual_native varbinary(max) NULL,cost_note_native varbinary(max) NULL,cost_color_native varbinary(max) NULL);
             """, conn, tx);
         stage.ExecuteNonQuery();
     }
@@ -157,9 +159,32 @@ internal static class SqlPositionCopy
                             CONVERT(varbinary(max),s.work_price),CONVERT(varbinary(max),s.work_sell),CONVERT(varbinary(max),s.work_cost),
                             CONVERT(varbinary(max),d.qty),CONVERT(varbinary(max),d.price),CONVERT(varbinary(max),d.purchase_price),
                             CONVERT(varbinary(max),d.work_price),CONVERT(varbinary(max),d.work_sell),CONVERT(varbinary(max),d.work_cost))
-                    OR (k.dst_extra_remapped=1 AND EXISTS(
+                    -- Separate lengths preserve trailing zero bytes under SQL binary comparison.
+                    OR EXISTS(
+                        SELECT DATALENGTH(k.num_native),k.num_native,DATALENGTH(k.basis_native),k.basis_native,
+                            DATALENGTH(k.name_native),k.name_native,DATALENGTH(k.unit_native),k.unit_native,
+                            DATALENGTH(k.note_native),k.note_native,DATALENGTH(k.area_manual_native),k.area_manual_native,
+                            DATALENGTH(k.cost_note_native),k.cost_note_native,DATALENGTH(k.cost_color_native),k.cost_color_native,
+                            DATALENGTH(k.num_native),k.num_native,DATALENGTH(k.basis_native),k.basis_native,
+                            DATALENGTH(k.name_native),k.name_native,DATALENGTH(k.unit_native),k.unit_native,
+                            DATALENGTH(k.note_native),k.note_native,DATALENGTH(k.area_manual_native),k.area_manual_native,
+                            DATALENGTH(k.cost_note_native),k.cost_note_native,DATALENGTH(k.cost_color_native),k.cost_color_native
+                        EXCEPT SELECT DATALENGTH(s.num),CONVERT(varbinary(max),s.num),DATALENGTH(s.basis),CONVERT(varbinary(max),s.basis),
+                            DATALENGTH(s.name),CONVERT(varbinary(max),s.name),DATALENGTH(s.unit),CONVERT(varbinary(max),s.unit),
+                            DATALENGTH(s.note),CONVERT(varbinary(max),s.note),DATALENGTH(s.area_manual),CONVERT(varbinary(max),s.area_manual),
+                            DATALENGTH(s.cost_note),CONVERT(varbinary(max),s.cost_note),DATALENGTH(s.cost_color),CONVERT(varbinary(max),s.cost_color),
+                            DATALENGTH(d.num),CONVERT(varbinary(max),d.num),DATALENGTH(d.basis),CONVERT(varbinary(max),d.basis),
+                            DATALENGTH(d.name),CONVERT(varbinary(max),d.name),DATALENGTH(d.unit),CONVERT(varbinary(max),d.unit),
+                            DATALENGTH(d.note),CONVERT(varbinary(max),d.note),DATALENGTH(d.area_manual),CONVERT(varbinary(max),d.area_manual),
+                            DATALENGTH(d.cost_note),CONVERT(varbinary(max),d.cost_note),DATALENGTH(d.cost_color),CONVERT(varbinary(max),d.cost_color))
+                    OR k.dst_extra_remapped IS NULL
+                    OR EXISTS(
                         SELECT DATALENGTH(k.dst_extra),k.dst_extra
-                        EXCEPT SELECT DATALENGTH(d.extra_json),CONVERT(varbinary(max),d.extra_json))))
+                        EXCEPT SELECT DATALENGTH(d.extra_json),CONVERT(varbinary(max),d.extra_json))
+                    OR EXISTS(
+                        SELECT DATALENGTH(CASE WHEN k.dst_extra_remapped=1 THEN k.src_extra ELSE k.dst_extra END),
+                            CASE WHEN k.dst_extra_remapped=1 THEN k.src_extra ELSE k.dst_extra END
+                        EXCEPT SELECT DATALENGTH(s.extra_json),CONVERT(varbinary(max),s.extra_json)))
                OR EXISTS(SELECT 1 FROM #cross_copy_sections sy JOIN dbo.positions d ON d.system_id=sy.dst
                     LEFT JOIN #cross_copy_positions p ON p.dst=d.id WHERE p.dst IS NULL)
                OR EXISTS(SELECT 1 FROM #cross_copy_sections sy JOIN dbo.positions s ON s.system_id=sy.src
@@ -203,7 +228,7 @@ internal static class SqlPositionCopy
             using var reader = read.ExecuteReader();
             while (reader.Read()) rows.Add(new(SqlInteger.ReadInt64(reader, 0),
                 reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1), SqlFlag.Read(reader, 2),
-                SqlInteger.ReadInt64(reader, 3), remapExtra is null || reader.IsDBNull(4) ? "" : reader.GetString(4)));
+                SqlInteger.ReadInt64(reader, 3), remapExtra is null || reader.IsDBNull(4) ? null : reader.GetString(4)));
         }
         var roots = rows.Where(row => row.Parent is null).ToDictionary(row => row.Id);
         if (rows.Any(row => !systems.ContainsKey(row.System) || row.Parent is long parent &&
@@ -256,15 +281,24 @@ internal static class SqlPositionCopy
     {
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
         var sql = new StringBuilder("SET NOCOUNT ON; DECLARE @made TABLE(src bigint PRIMARY KEY,dst bigint NOT NULL UNIQUE");
-        var extraColumns = remapExtra is null ? "" : ",dst_extra_remapped,dst_extra";
-        var extraDeclaration = remapExtra is null ? "" : ",dst_extra_remapped bit NOT NULL,dst_extra varbinary(max) NULL";
-        var nativeColumns = wholeContract ? ",qty_native,price_native,purchase_price_native,work_price_native,work_sell_native,work_cost_native" : "";
+        // Keep the witness server-side in the existing temp map. Only a remapped
+        // area row needs two JSON images; untouched rows share one native image.
+        var extraColumns = wholeContract ? ",dst_extra_remapped,dst_extra,src_extra" : "";
+        var extraDeclaration = wholeContract
+            ? ",dst_extra_remapped bit NOT NULL,dst_extra varbinary(max) NULL,src_extra varbinary(max) NULL" : "";
+        var nativeColumns = wholeContract ? ",qty_native,price_native,purchase_price_native,work_price_native,work_sell_native,work_cost_native" +
+              ",num_native,basis_native,name_native,unit_native,note_native,area_manual_native,cost_note_native,cost_color_native" : "";
         var nativeDeclaration = wholeContract
             ? ",qty_native varbinary(max) NULL,price_native varbinary(max) NULL,purchase_price_native varbinary(max) NULL," +
-              "work_price_native varbinary(max) NULL,work_sell_native varbinary(max) NULL,work_cost_native varbinary(max) NULL" : "";
+              "work_price_native varbinary(max) NULL,work_sell_native varbinary(max) NULL,work_cost_native varbinary(max) NULL," +
+              "num_native varbinary(max) NULL,basis_native varbinary(max) NULL,name_native varbinary(max) NULL,unit_native varbinary(max) NULL," +
+              "note_native varbinary(max) NULL,area_manual_native varbinary(max) NULL,cost_note_native varbinary(max) NULL,cost_color_native varbinary(max) NULL" : "";
         var nativeOutput = wholeContract
             ? ",CONVERT(varbinary(max),inserted.qty),CONVERT(varbinary(max),inserted.price),CONVERT(varbinary(max),inserted.purchase_price)," +
-              "CONVERT(varbinary(max),inserted.work_price),CONVERT(varbinary(max),inserted.work_sell),CONVERT(varbinary(max),inserted.work_cost)" : "";
+              "CONVERT(varbinary(max),inserted.work_price),CONVERT(varbinary(max),inserted.work_sell),CONVERT(varbinary(max),inserted.work_cost)," +
+              "CONVERT(varbinary(max),inserted.num),CONVERT(varbinary(max),inserted.basis),CONVERT(varbinary(max),inserted.name)," +
+              "CONVERT(varbinary(max),inserted.unit),CONVERT(varbinary(max),inserted.note),CONVERT(varbinary(max),inserted.area_manual)," +
+              "CONVERT(varbinary(max),inserted.cost_note),CONVERT(varbinary(max),inserted.cost_color)" : "";
         if (cross) sql.Append($",src_system bigint NOT NULL,dst_system bigint NOT NULL,src_parent bigint NULL,dst_parent bigint NULL,[order] bigint NOT NULL,formula varbinary(max) NULL{extraDeclaration},catalog_item_id bigint NULL,source_row bigint NULL{nativeDeclaration}");
         sql.Append(");");
         var expected = new HashSet<long>();
@@ -310,16 +344,21 @@ internal static class SqlPositionCopy
                 else throw new DBConcurrencyException("Родитель не скопирован перед комплектующим.");
             }
             var extra = "p.extra_json";
-            var extraOutput = "";
-            if (remapExtra is not null)
+            var extraOutput = wholeContract ? ",0,CONVERT(varbinary(max),inserted.extra_json),NULL" : "";
+            if (wholeContract && remapExtra is not null)
             {
-                extra = "@extra" + suffix;
-                var remapped = remapExtra(row.Extra);
-                command.Parameters.Add(extra, SqlDbType.NVarChar, -1).Value = remapped;
-                // Only a changed location needs the additional target postimage.
-                // Keep untouched extra_json out of the temp LOB; keep NULL exact when it is witnessed.
-                extraOutput = string.Equals(row.Extra, remapped, StringComparison.Ordinal)
-                    ? ",0,NULL" : ",1,CONVERT(varbinary(max),inserted.extra_json)";
+                var originalExtra = row.Extra ?? "";
+                var remapped = remapExtra(originalExtra);
+                // Keep an untouched value in native SQL, including NULL, rather
+                // than writing the empty string used as the remapper's input.
+                if (!string.Equals(originalExtra, remapped, StringComparison.Ordinal))
+                {
+                    extra = "@extra" + suffix;
+                    var sourceExtra = "@extraBefore" + suffix;
+                    command.Parameters.Add(extra, SqlDbType.NVarChar, -1).Value = remapped;
+                    command.Parameters.Add(sourceExtra, SqlDbType.NVarChar, -1).Value = (object?)row.Extra ?? DBNull.Value;
+                    extraOutput = $",1,CONVERT(varbinary(max),inserted.extra_json),CONVERT(varbinary(max),{sourceExtra})";
+                }
             }
             // The keyed physical OUTPUT is the same map used to link children.
             // Expand its witness for cross-document and whole-contract copy; no extra per-row reads.

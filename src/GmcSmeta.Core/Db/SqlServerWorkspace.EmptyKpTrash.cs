@@ -1,0 +1,286 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerWorkspace
+{
+    // Reviewed candidate only. It is not a permanent-delete command, not a
+    // stage/annex delete, and must not be added to the default runtime manifest.
+    internal sealed class SqlEmptyKpTrashCommand : ISqlWriteAdapter
+    {
+        internal const string FixtureKind = "fixture32_empty_kp_to_trash";
+        internal const string NotRegistered = "Перенос пустого КП в корзину не допущен в этой установке S-01.";
+        internal sealed record Original(SqlWriteFeedCursor Cursor, long Id, long ObjectId,
+            string Title, string ObjectName, string Digest);
+
+        internal string FixtureNonce { get; }
+        internal SqlWriteIntent Intent { get; }
+        public string Kind => FixtureKind;
+        private readonly Original original;
+        internal Original Basis => original;
+        internal static bool ClientCanPrepare => SqlWriteProtocolAdmission.IsFixture32Kind(FixtureKind);
+
+        internal SqlEmptyKpTrashCommand(string nonce, Original original, Guid operation, Guid owner)
+        {
+            if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || original.Cursor.IsPartial ||
+                original.Id <= 0 || original.ObjectId <= 0 || string.IsNullOrWhiteSpace(original.Digest))
+                throw new ArgumentException("Exact ordinary empty KP snapshot required.");
+            FixtureNonce = nonce;
+            this.original = original;
+            var target = new SqlWriteTarget(SqlWriteEntity.Contract, original.Id, "exists");
+            Intent = new(operation, owner, FixtureKind,
+                [new(target, SqlWriteValue.From(true), SqlWriteValue.From(false))],
+                [new(new(SqlWriteEntity.Contract, original.Id, "trash_snapshot"),
+                    SqlWriteValue.From(SqlActSignatureCommand.Digest(original)))],
+                protocolEpoch: original.Cursor.ProtocolEpoch);
+        }
+
+        internal static bool HasRecoverableCapability(IReadOnlySet<string> enabledKinds, bool generatedSlot) =>
+            generatedSlot && enabledKinds.Contains(FixtureKind) &&
+            enabledKinds.Contains(SqlStandaloneTrashRestoreCommand.FixtureKind);
+
+        internal static Task<SqlWriteFeedCursor?> ProbeAvailabilityAsync(string connection, string nonce,
+            SqlWriteFeedCursor shown, long document, long owner, CancellationToken token = default)
+        {
+            if (!ClientCanPrepare || document <= 0 || owner <= 0)
+                return Task.FromResult<SqlWriteFeedCursor?>(null);
+            return SqlFeedSnapshot.RunOwnedSchema32Async<SqlWriteFeedCursor?>(connection, nonce, (conn, tx, ct) =>
+            {
+                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed: shown);
+                return checkpoint.Cursor.IsCompletedContinuationOf(shown) &&
+                    HasRecoverableCapability(checkpoint.EnabledKinds,
+                        SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)) &&
+                    HasShape(conn, tx, document, owner, forWrite: false, present: true, ct) ? checkpoint.Cursor : null;
+            }, token);
+        }
+
+        internal static Task<Original> CaptureAsync(string connection, string nonce, SqlWriteFeedCursor displayed,
+            long document, long owner, CancellationToken token = default)
+        {
+            if (!ClientCanPrepare) throw new SqlWriteDependencyException(NotRegistered);
+            return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+            {
+                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed: displayed);
+                if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed) ||
+                    !HasRecoverableCapability(checkpoint.EnabledKinds,
+                        SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, ct)))
+                    throw new SqlWriteDependencyException(NotRegistered);
+                return Capture(conn, tx, checkpoint.Cursor, document, owner, forWrite: false, ct).Original;
+            }, token);
+        }
+
+        private static (Original Original, Dictionary<string, object?> Dump) Capture(SqlConnection conn,
+            SqlTransaction tx, SqlWriteFeedCursor cursor, long document, long owner, bool forWrite,
+            CancellationToken token)
+        {
+            RequireShape(conn, tx, document, owner, forWrite, present: true, token);
+            SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, document);
+            var info = DescribeContractForDelete(conn, tx, document);
+            var dump = SqlServerTrash.CaptureEmptyKpPayload(conn, tx, document, owner);
+            token.ThrowIfCancellationRequested();
+            return (new(cursor, document, owner, info.Title, info.ObjectName, SqlServerTrash.EmptyKpPayloadDigest(dump)), dump);
+        }
+
+        // A permitted native cascade is safe only when this very same
+        // physical key was proven empty under its range lock. Do not trust
+        // an empty sys.foreign_keys result if catalog metadata is hidden.
+        private static readonly (string Table, string Column)[] RelatedKeys =
+        [
+            ("contracts", "stage_of"), ("contracts", "base_contract_id"),
+            ("agreement_migration_links", "document_id"), ("systems", "contract_id"),
+            ("acts", "contract_id"), ("smr_costs", "contract_id"),
+            ("attachments", "contract_id"), ("spec_revisions", "contract_id"),
+            ("price_history", "contract_id")
+        ];
+
+        private static readonly string SafeIncomingSchemaPredicate =
+            SqlWriteProtocolAdmission.MetadataVisiblePredicate +
+            " AND OBJECT_ID(N'dbo.contracts',N'U') IS NOT NULL AND NOT EXISTS (" +
+            """
+            SELECT 1 FROM sys.foreign_keys f
+            WHERE f.referenced_object_id=OBJECT_ID(N'dbo.contracts',N'U')
+              AND f.delete_referential_action<>0
+              AND NOT EXISTS(
+                  SELECT 1 FROM sys.foreign_key_columns fk
+                  JOIN sys.columns parent_col ON parent_col.object_id=fk.parent_object_id
+                      AND parent_col.column_id=fk.parent_column_id
+                  JOIN sys.columns ref_col ON ref_col.object_id=fk.referenced_object_id
+                      AND ref_col.column_id=fk.referenced_column_id
+                  JOIN (VALUES
+            """ + string.Join(",", RelatedKeys.Select(key => $"(OBJECT_ID(N'dbo.{key.Table}',N'U'),N'{key.Column}')")) + """
+                  ) incoming(table_id,column_name) ON incoming.table_id=fk.parent_object_id
+                      AND incoming.column_name=parent_col.name COLLATE Latin1_General_100_BIN2
+                  WHERE fk.constraint_object_id=f.object_id AND fk.constraint_column_id=1
+                    AND ref_col.name COLLATE Latin1_General_100_BIN2=N'id'
+                    AND NOT EXISTS(SELECT 1 FROM sys.foreign_key_columns more
+                       WHERE more.constraint_object_id=f.object_id AND more.constraint_column_id>1)
+              ))
+            """;
+
+        // Separate queries by leading key so the writer doesn't turn a single
+        // empty document into a table lock. Missing usable indexes fail closed.
+        internal static string ShapeSql(bool forWrite, bool present)
+        {
+            var hold = forWrite ? " WITH (HOLDLOCK,FORCESEEK)" : "";
+            var root = forWrite ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
+            string Missing(string table, string key) =>
+                " AND NOT EXISTS(SELECT 1 FROM dbo." + table + hold + " WHERE " + key + "=@id)";
+            var candidate = present
+                ? "EXISTS(SELECT 1 FROM dbo.contracts c" + root +
+                  " WHERE c.id=@id AND c.object_id=@owner AND c.locked=0 AND c.kind=N'kp'" +
+                  " AND c.stage_of IS NULL AND ISNULL(c.stage_rest,0)=0 AND c.agreement_id IS NULL" +
+                  " AND c.base_contract_id IS NULL AND c.stage_no IS NULL AND c.stage_sum IS NULL" +
+                  " AND DATALENGTH(c.annex_number)=0" +
+                  " AND NOT " + (forWrite ? KpArchiveExistsForContractSql : KpArchiveExistsInSnapshotSql) + ")"
+                : "NOT EXISTS(SELECT 1 FROM dbo.contracts" + hold + " WHERE id=@id)" +
+                  " AND NOT EXISTS(SELECT 1 FROM dbo.meta" + hold +
+                  " WHERE [key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),@id) AND [value] IS NOT NULL)";
+            return "SELECT CONVERT(bit,CASE WHEN " + SafeIncomingSchemaPredicate + " AND " + candidate +
+                " AND EXISTS(SELECT 1 FROM dbo.objects" + hold + " WHERE id=@owner AND archived=0)" +
+                string.Concat(RelatedKeys.Select(key => Missing(key.Table, key.Column))) +
+                " THEN 1 ELSE 0 END);";
+        }
+
+        private static bool HasShape(SqlConnection conn, SqlTransaction tx, long document, long owner,
+            bool forWrite, bool present, CancellationToken token)
+        {
+            using var cmd = new SqlCommand(ShapeSql(forWrite, present), conn, tx);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = document;
+            cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = owner;
+            return SqlReadCancellation.Scalar(cmd, token) is true;
+        }
+
+        private static void RequireShape(SqlConnection conn, SqlTransaction tx, long document, long owner,
+            bool forWrite, bool present, CancellationToken token)
+        {
+            if (!HasShape(conn, tx, document, owner, forWrite, present, token))
+                throw new SqlWriteDependencyException(present
+                    ? "Доступно только пустое неподписанное КП без связанных данных."
+                    : "Не подтверждено отсутствие исходного КП и его связей.");
+        }
+
+        private void RequireExact(SqlWriteIntent intent)
+        {
+            if (!ReferenceEquals(intent, Intent))
+                throw new ArgumentException("Exact reviewed trash request required.");
+        }
+
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+        {
+            RequireExact(intent);
+            return new(new[] {
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Object, original.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)
+            }.Concat(new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership,
+                             SqlWriteScopeRole.Structure, SqlWriteScopeRole.Aggregate }
+                .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, original.Id, role), SqlWriteLockMode.Exclusive))));
+        }
+
+        public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireExact(intent);
+
+        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            throw new InvalidOperationException("Перенос КП в корзину требует защищённой квитанции.");
+
+        private void RequireUnchanged(Original current)
+        {
+            if (current != original)
+                throw new SqlWriteDependencyException("КП изменилось после подтверждения. Обновите список.");
+        }
+
+        private static void RequireRestoreAdapter(SqlConnection conn, SqlTransaction tx)
+        {
+            // Held until commit, so a supported writer cannot disable the
+            // inverse operation between our last check and the move.
+            using var cmd = new SqlCommand("""
+                SELECT COUNT_BIG(*) FROM dbo.gmc_write_adapters WITH (HOLDLOCK)
+                WHERE kind=@kind AND protocol_version=2 AND enabled=1
+                  AND DATALENGTH(kind)=DATALENGTH(@kind)
+                  AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind);
+                """, conn, tx);
+            cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = SqlStandaloneTrashRestoreCommand.FixtureKind;
+            if (SqlInteger.RequireInt64(cmd.ExecuteScalar()) != 1)
+                throw new SqlWriteDependencyException("Восстановление из корзины не допущено на этом подключении S-01.");
+        }
+
+        internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+        {
+            RequireExact(intent);
+            if (!SqlWriteProtocolAdmission.IsFixture32Kind(Kind))
+                throw new SqlWriteDependencyException(NotRegistered);
+            if (!ReferenceEquals(conn, tx.Connection) || tx.IsolationLevel != IsolationLevel.ReadCommitted)
+                throw new InvalidOperationException("Expected the admitted S-01 write transaction.");
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, FixtureNonce);
+            SqlWriteProtocolAdmission.RequireEpoch(conn, tx, intent);
+            if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default))
+                throw new SqlWriteDependencyException("Не подтверждён журнал ID корзины.");
+            RequireRestoreAdapter(conn, tx);
+
+            var before = Capture(conn, tx, original.Cursor, original.Id, original.ObjectId, forWrite: true, default);
+            RequireUnchanged(before.Original);
+            var trashId = SqlServerTrash.KeepEmptyKpPayload(conn, tx, original.Id, original.ObjectId,
+                original.Title, original.ObjectName, before.Dump);
+            // The trash insert's triggers must not change the root or introduce
+            // data that this deliberately no-cascade command cannot restore.
+            RequireUnchanged(Capture(conn, tx, original.Cursor, original.Id, original.ObjectId,
+                forWrite: true, default).Original);
+            RequireSingleDeletion(conn, tx, "contracts", original.Id);
+            var audit = Log(conn, tx, "contract", original.Id, "delete",
+                FormattableString.Invariant($"{original.ObjectName}: {original.Title} | S1:{intent.OperationId:N}:trash:{trashId}"),
+                original.Id, original.ObjectId, captureExact: true)
+                ?? throw new DBConcurrencyException("Не подтверждена история переноса КП в корзину.");
+
+            var change = intent.Changes.Single();
+            var generated = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [trashId]);
+            var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
+                { GeneratedIdentity = generated };
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            RequireMoved(conn, tx, trashId, forWrite: true, default);
+            SqlServerTrash.RecheckEmptyKpRestoreDependencies(conn, tx, before.Dump);
+            RequireRestoreAdapter(conn, tx);
+            using (var verify = new SqlCommand("""
+                SELECT id,[user],entity,entity_id,action,details,contract_id,object_id
+                FROM dbo.change_log WHERE id=@audit AND ts=@timestamp;
+                """, conn, tx))
+            {
+                verify.Parameters.Add("@audit", SqlDbType.BigInt).Value = audit.AuditId;
+                verify.Parameters.Add("@timestamp", SqlDbType.DateTime2).Value = audit.Timestamp;
+                using var reader = verify.ExecuteReader();
+                RequireExactWorkspaceAudit(reader, audit);
+            }
+            if (DecodeTrashId(SqlWriteGeneratedIds.Read(conn, tx, intent, 1, default), generated) != trashId)
+                throw new SqlWriteDependencyException("Не подтверждён ID записи корзины.");
+            return receipt;
+        }
+
+        private void RequireMoved(SqlConnection conn, SqlTransaction tx, long trashId, bool forWrite, CancellationToken token)
+        {
+            RequireShape(conn, tx, original.Id, original.ObjectId, forWrite, present: false, token);
+            using var record = SqlServerTrash.ReadStageRestoreRecord(conn, tx, trashId, forWrite, token);
+            var entry = record.Entry;
+            if (entry.Kind != "contract" || entry.Title != original.Title || entry.ObjectName != original.ObjectName ||
+                entry.Rows != 0 || entry.DeletedAt is not DateTime deletedAt || deletedAt > DateTime.Now ||
+                entry.DaysLeft <= 0 || string.IsNullOrWhiteSpace(entry.DeletedBy) || record.PayloadDigest != original.Digest)
+                throw new SqlWriteDependencyException("Не подтверждён восстанавливаемый снимок КП.");
+            SqlServerTrash.RequireEmptyKpPayload(record.Document.RootElement, original.Id, original.ObjectId);
+        }
+
+        internal long DecodeTrashId(byte[]? stored, byte[]? acknowledged)
+        {
+            if (stored is null || acknowledged is not null && !acknowledged.AsSpan().SequenceEqual(stored))
+                throw new InvalidDataException("Не подтверждён собственный ID корзины.");
+            return SqlWriteGeneratedIds.Decode(stored, Intent, FixtureNonce, 1).Single();
+        }
+
+        internal long ReadConfirmedEntry(SqlConnection conn, SqlTransaction tx, Guid owner,
+            SqlWriteExecutionResult result, SqlWriteFeedCursor cursor, CancellationToken token)
+        {
+            var ack = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+            if (!cursor.IsCompletedContinuationOf(original.Cursor))
+                throw new SqlWriteDependencyException("Изменилось поколение истории корзины.");
+            var trashId = DecodeTrashId(SqlWriteGeneratedIds.Read(conn, tx, Intent, 1, token), ack.GeneratedIdentity);
+            RequireMoved(conn, tx, trashId, forWrite: false, token);
+            return trashId;
+        }
+    }
+}

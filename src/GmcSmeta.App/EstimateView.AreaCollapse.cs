@@ -16,8 +16,11 @@ public partial class EstimateView
         _estimate is { } snapshot && _isKp && !_doc.IsStage && !_doc.StageRest &&
         CanChangeHeader(snapshot, _serverRevision, false);
 
-    private void CollapseAreaSystem_Click(object sender, RoutedEventArgs e) =>
-        TransformArea(whole: false);
+    private void CollapseAreaSystem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scopedReadNonce is not null) _ = CollapseScopedAreaBySystemAsync();
+        else TransformArea(whole: false);
+    }
 
     private void CollapseAreaWhole_Click(object sender, RoutedEventArgs e) =>
         TransformArea(whole: true);
@@ -28,8 +31,11 @@ public partial class EstimateView
     private void CollapseAreaRectWhole_Click(object sender, RoutedEventArgs e) =>
         TransformArea(whole: true, rectangularOnly: true);
 
-    private void ExpandAreaAll_Click(object sender, RoutedEventArgs e) =>
-        ExpandArea(null);
+    private void ExpandAreaAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scopedReadNonce is not null) _ = ExpandOwnScopedAreaAsync();
+        else ExpandArea(null);
+    }
 
     private void TransformArea(bool whole, bool rectangularOnly = false)
     {

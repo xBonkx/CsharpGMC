@@ -75,8 +75,8 @@ public sealed class RateTransferOwnedCommandTests
         Assert.Contains("gmc_kp_archived:", snapshot);
         Assert.DoesNotContain("company_id", snapshot);
         Assert.DoesNotContain("HOLDLOCK", snapshot);
-        Assert.Equal(snapshot.Replace("dbo.meta AS km", "dbo.meta AS km WITH (HOLDLOCK)")
-            .Replace("dbo.agreement_migration_links AS map", "dbo.agreement_migration_links AS map WITH (HOLDLOCK)"), locked);
+        Assert.Equal(snapshot.Replace("dbo.meta AS km", "dbo.meta AS km WITH (ROWLOCK,HOLDLOCK,FORCESEEK)")
+            .Replace("dbo.agreement_migration_links AS map", "dbo.agreement_migration_links AS map WITH (ROWLOCK,HOLDLOCK,FORCESEEK)"), locked);
     }
 
     [Fact]

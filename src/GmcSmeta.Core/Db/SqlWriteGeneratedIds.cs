@@ -88,12 +88,17 @@ internal static class SqlWriteGeneratedIds
         FROM sys.columns
         WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations',N'U') AND name COLLATE Latin1_General_100_CI_AS=N'generated_identity'
         """;
-    private const string FixtureColumnExists = "EXISTS(SELECT 1 " + FixtureColumnLookup + """
+    private const string FixtureColumnNativeShape = """
          AND name COLLATE Latin1_General_100_BIN2=N'generated_identity'
          AND DATALENGTH(name)=DATALENGTH(N'generated_identity')
          AND system_type_id=TYPE_ID(N'varbinary') AND user_type_id=system_type_id
-         AND max_length=-1 AND is_nullable=1 AND is_computed=0)
+         AND max_length=-1 AND is_nullable=1 AND is_computed=0
         """;
+    private const string FixtureColumnExists = "EXISTS(SELECT 1 " + FixtureColumnLookup + FixtureColumnNativeShape + ")";
+    internal const string StandardGeneratedIdentitySlotPredicate =
+        "EXISTS(SELECT 1 " + FixtureColumnLookup + FixtureColumnNativeShape + " AND default_object_id=0)";
+    internal const string RequireStandardGeneratedIdentitySlotSql =
+        "IF NOT " + StandardGeneratedIdentitySlotPredicate + " THROW 51006,'Protected generated identity slot is not admitted',1; ";
     internal const string RequireFixtureColumnSql = "IF NOT " + FixtureColumnExists +
         " THROW 51006,'Generated identity slot is not installed for this fixture',1; ";
 

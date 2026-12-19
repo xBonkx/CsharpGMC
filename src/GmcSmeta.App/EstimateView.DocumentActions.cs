@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
@@ -9,6 +10,11 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private ContextMenu? _documentActionsMenu;
+
+    internal bool HasOwnedKpCopyCapability(string connection, string nonce, SqlWriteFeedCursor cursor) =>
+        CanOpenOwnedFiles(connection, nonce) && !_estimateReadbackPublicationPending &&
+        _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+        _scopedFeedKinds?.Contains(SqlKpCopyCommand.FixtureKind) == true;
 
     private void MoreActions_Click(object sender, RoutedEventArgs e)
     {
@@ -76,7 +82,9 @@ public partial class EstimateView
             LockToggle_Click, "Check", () => Current() && (_scopedReadNonce is null
                 ? Write(true) : CanStartScopedContractLock(snapshot)) && (!_isKp || snapshot.Locked),
             !_doc.StageRest && (!_isKp || snapshot.Locked));
-        Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate", () => Write(true), kp);
+        Add("Создать копию КП (вариант)…", CopyContract_Click, "Duplicate",
+            () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document), kp,
+            disabledReason: () => "Откройте обычное КП без незавершённых правок. Для копирования нужен допуск на этом подключении.");
         Add("Создать КП из остатка…", CopyContract_Click, "Duplicate",
             () => Settled() && main.CanCopyStageRest(_contractId, _objectId), _doc.StageRest && _isKp);
         Add(_scopedReadNonce is null ? "Оформить как приложение (закупки, выдача, КС)…" :
@@ -127,16 +135,35 @@ public partial class EstimateView
             }, "Upload", () => SpecificationMenuCurrent() && CanOpenSpecificationUpdate(), kp,
             disabledReason: SpecificationUpdateUnavailableReason);
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);
-        Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers", () => Write(false), kp);
+        Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedAreaBySystem(snapshot), kp,
+            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false));
         Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers", () => Write(false), kp);
         Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers", () => Write(false), kp);
         Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers", () => Write(false), kp);
-        Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo", () => Write(false), kp);
+        Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanExpandOwnScopedArea(snapshot), kp,
+            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: true));
         Group("Прочее");
         Add("История изменений документа…", ShowHistory_Click, "History", Current);
         Add("Сохранить ссылку на расчёт в папку…", SaveDocumentLink_Click, "Folder", Settled);
         menu.Items.Add(new Separator());
-        Add("Удалить документ…", DeleteContract_Click, "Trash", () => _scopedReadNonce is null && ordinary && Write(false),
+        if (_scopedReadNonce is not null && SqlRuntimeAdmission.Active && MainWindow.IsEmptyKpTrashCandidate(document))
+        {
+            var transfer = ContextMenuIcons.Create("Перенести пустое КП в корзину…", "Trash", false, danger: true);
+            transfer.ToolTip = MainWindow.EmptyKpTrashUnavailable;
+            ToolTipService.SetShowOnDisabled(transfer, true);
+            menu.Items.Add(transfer);
+            menu.Opened += async (_, _) => await main.EnableProbedEmptyKpTrashAsync(transfer, document,
+                () => menu.IsOpen && ReferenceEquals(_documentActionsMenu, menu) && Current());
+            transfer.Click += (_, _) =>
+            {
+                if (!transfer.IsEnabled || !Current() || !CanTransferDocument) return;
+                menu.IsOpen = false;
+                _ = main.RunOwnedEmptyKpTrashAsync(document);
+            };
+        }
+        else Add("Удалить документ…", DeleteContract_Click, "Trash", () => _scopedReadNonce is null && ordinary && Write(false),
             danger: true, disabledReason: _scopedReadNonce is null ? null : () => MainWindow.ScopedDocumentDeleteUnavailable);
 
         _documentActionsMenu = menu;

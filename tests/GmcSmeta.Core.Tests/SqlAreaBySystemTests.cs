@@ -1,0 +1,254 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlAreaBySystemTests
+{
+    private static readonly Guid Epoch = Guid.NewGuid();
+    private const string Nonce = "11223344556677889900aabbccddeeff";
+
+    private static Dictionary<string, object?> Row(long id, long system, int ordinal, string name, double qty,
+        string json = "", string formula = "")
+    {
+        var row = SqlServerDatabase.ProjectAreaSummary(id, system, ordinal,
+            new AreaCollapsePlan.Group(system, "dummy", name, []), new(1m, 1m, null));
+        row["qty"] = qty;
+        row["price"] = 15d;
+        row["unit"] = "м";
+        row["extra_json"] = json;
+        row["formulas"] = formula;
+        return row;
+    }
+
+    private static SqlAreaBySystemCommand.Original Basis(string formula = "", string mode = "")
+    {
+        var identity = new SqlSectionIdentity(1, 21, Epoch, "", "kp", null, null, null,
+            "", null, null, null, false, true);
+        var image = new UndoSnapshot(1, new()
+        {
+            ["contract"] = [new() { ["id"] = 1L, ["name"] = "КП", ["m2_mode"] = mode }],
+            ["systems"] =
+            [
+                new() { ["id"] = 10L, ["name"] = "П1" },
+                new() { ["id"] = 11L, ["name"] = "П2" },
+            ],
+            ["positions"] =
+            [
+                Row(17, 10, 4, "Воздуховод 200x100 b=0.5", 2d, " { \"custom\": 7 } ", formula),
+                Row(18, 11, 2, "Воздуховод 200x100 b=0.5", 3d),
+                Row(19, 10, 9, "Решётка", 1d),
+            ],
+        });
+        return new(identity, new(image, "context"));
+    }
+
+    [Fact]
+    public void Owned_area_read_admission_requires_physical_incoming_keys_and_existing_privileges()
+    {
+        var proof = SqlAreaBySystemCommand.Original.ReferencePrerequisiteSql;
+        foreach (var (table, key) in new[]
+        {
+            ("contracts","stage_of"), ("contracts","base_contract_id"), ("acts","contract_id"),
+            ("systems","contract_id"), ("positions","system_id"), ("positions","stage_src"),
+            ("positions","parent_id"), ("act_lines","position_id"), ("procurement","position_id"),
+            ("movements","position_id"), ("shipment_lines","position_id")
+        })
+            Assert.Contains($"(N'{table}',N'{key}')", proof);
+        Assert.Contains("ix.key_ordinal=1", proof);
+        Assert.Contains("i.has_filter=0", proof);
+        Assert.Contains("i.is_disabled=0", proof);
+        Assert.Contains("i.allow_row_locks=1", proof);
+        Assert.Contains("c.user_type_id=c.system_type_id", proof);
+        foreach (var (table, permission) in new[]
+        {
+            ("contracts","UPDATE"), ("positions","INSERT"), ("positions","UPDATE"), ("positions","DELETE"),
+            ("change_log","INSERT"), ("gmc_write_operations","INSERT"), ("gmc_write_operations","SELECT")
+        })
+            Assert.Contains($"(N'{table}',N'{permission}')", proof);
+        Assert.Contains("HAS_PERMS_BY_NAME", proof);
+        Assert.DoesNotContain("ALTER TABLE", proof);
+        Assert.DoesNotContain("GRANT ", proof);
+
+        var snapshot = SqlAreaBySystemCommand.Original.ExternalReferencesCommand(write: false);
+        var writer = SqlAreaBySystemCommand.Original.ExternalReferencesCommand(write: true);
+        Assert.Equal(snapshot, writer.Replace(" WITH (HOLDLOCK, FORCESEEK)", "", StringComparison.Ordinal));
+        Assert.DoesNotContain("HOLDLOCK", snapshot);
+        Assert.Contains("WHERE stage_of=@contract)", writer);
+        Assert.Contains("WHERE base_contract_id=@contract)", writer);
+        Assert.Contains("x.stage_src=p.id)", writer);
+        Assert.Contains("x.parent_id=p.id AND x.system_id<>p.system_id)", writer);
+        Assert.DoesNotContain("stage_of=@contract OR base_contract_id", writer);
+    }
+
+    [Fact]
+    public void Own_area_undo_never_assumes_hidden_cascade_or_unknown_foreign_keys_are_safe()
+    {
+        var proof = SqlAreaBySystemCommand.Original.ReferencePrerequisiteSql;
+        var fk = proof[proof.IndexOf("FROM sys.foreign_keys fk", StringComparison.Ordinal)..];
+        Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, proof);
+        Assert.Contains("fk.referenced_object_id=OBJECT_ID(N'dbo.positions',N'U')", fk);
+        Assert.Contains("fk.is_disabled=1 THEN N'FK_DISABLED'", proof);
+        Assert.Contains("fk.is_not_trusted=1 THEN N'FK_UNTRUSTED'", proof);
+        Assert.Contains("fk.is_not_for_replication=1 THEN N'FK_REPLICATION'", proof);
+        Assert.Contains("fk.delete_referential_action<>0", fk);
+        Assert.Contains("fkc.constraint_object_id=fk.object_id)<>1", fk);
+        Assert.Contains("t.schema_id=SCHEMA_ID(N'dbo')", fk);
+        Assert.Contains("fkc.constraint_object_id=fk.object_id AND r.name=N'id'", fk);
+        Assert.Contains("THEN 4 ELSE 0 END", proof);
+        var allowed = new (string Table, string Column)[]
+        {
+            ("positions","parent_id"), ("positions","stage_src"), ("act_lines","position_id"),
+            ("procurement","position_id"), ("movements","position_id"), ("shipment_lines","position_id")
+        };
+        foreach (var (table, column) in allowed)
+            Assert.Contains($"(N'{table}',N'{column}')", fk);
+        Assert.Equal(allowed.Length, System.Text.RegularExpressions.Regex.Matches(fk, @"\(N'\w+',N'\w+'\)").Count);
+    }
+
+    [Theory]
+    [InlineData(1, "FROM sys.indexes", "LEADING_INDEX")]
+    [InlineData(2, "HAS_PERMS_BY_NAME(N'dbo.'+needed.tbl", "PERMISSION")]
+    [InlineData(4, "FROM sys.foreign_keys", "FK_UNREVIEWED")]
+    public void DetailsReuseTheAdmissionPredicateAndStayBounded(int state, string marker, string reason)
+    {
+        var proof = SqlAreaBySystemCommand.Original.ReferencePrerequisiteSql;
+        var detail = Assert.IsType<string>(SqlAreaBySystemCommand.Original.ReferenceDetailsSql(state));
+        var start = detail.IndexOf("FROM (", StringComparison.Ordinal) + "FROM (".Length;
+        var end = detail.IndexOf(") AS x WHERE", StringComparison.Ordinal);
+        Assert.True(end > start);
+        Assert.Contains(detail[start..end], proof);
+        Assert.StartsWith("SELECT TOP (9)", detail);
+        Assert.Contains(marker, detail);
+        Assert.Contains(reason, detail);
+        Assert.Contains(SqlWriteProtocolAdmission.MetadataVisiblePredicate, detail);
+        Assert.DoesNotContain("ALTER TABLE", detail);
+        Assert.DoesNotContain("GRANT ", detail);
+        Assert.Null(SqlAreaBySystemCommand.Original.ReferenceDetailsSql(0));
+        Assert.Null(SqlAreaBySystemCommand.Original.ReferenceDetailsSql(3));
+    }
+
+    [Fact]
+    public void AreaBlockerNamesAnObjectButCannotIntroduceUserVisibleExtraLines()
+    {
+        var detail = SqlAreaBySystemCommand.Original.DescribeReferenceBlocker("dbo.positions", "parent_id", "LEADING_INDEX");
+        var refusal = Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlAreaBySystemCommand.Original.RequireReferencePrerequisiteResult(1, [detail]));
+        Assert.Contains("dbo.positions (parent_id)", refusal.Message);
+        var fk = SqlAreaBySystemCommand.Original.DescribeReferenceBlocker("dbo.special\nnotes", "FK_extra", "FK_DELETE_ACTION");
+        Assert.Contains("dbo.special notes (FK_extra)", fk);
+        Assert.DoesNotContain("\n", fk);
+        Assert.Contains("при удалении", fk);
+    }
+
+    [Theory]
+    [InlineData(1, "индексы")]
+    [InlineData(2, "прав")]
+    [InlineData(3, "видимость")]
+    [InlineData(4, "внешние ключи")]
+    [InlineData(5, "допуск")]
+    public void Missing_area_dependency_proofs_refuse_admission(int state, string reason)
+    {
+        SqlAreaBySystemCommand.Original.RequireReferencePrerequisiteResult(0);
+        Assert.Contains(reason, Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlAreaBySystemCommand.Original.RequireReferencePrerequisiteResult(state)).Message);
+    }
+
+    [Fact]
+    public void Missing_optional_area_registration_never_falls_back_to_another_protocol()
+    {
+        Assert.DoesNotContain(SqlAreaBySystemCommand.FixtureKind, SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.DoesNotContain(SqlAreaBySystemCommand.FixtureKind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        var command = SqlAreaBySystemCommand.Prepare(Guid.NewGuid().ToString("N"), Basis(),
+            Guid.NewGuid(), Guid.NewGuid());
+        if (!SqlWriteProtocolAdmission.IsFixture32Kind(command.Kind))
+            Assert.Throws<ArgumentException>(() => SqlWriteExecutor.Prepare(command.Intent, command));
+        else
+            Assert.NotNull(SqlWriteExecutor.Prepare(command.Intent, command).FixtureNonce);
+    }
+
+    [Fact]
+    public void OwnAreaCommandRecordsBeforeExactTerminalRead()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var file = Path.Combine(root!.FullName, "src/GmcSmeta.Core/Db/SqlAreaBySystemCommand.cs");
+        Assert.True(File.Exists(file), "The by-system command must adopt the scoped writer rather than the legacy wrapper.");
+        var cs = File.ReadAllText(file);
+        var apply = cs.Split("private SqlWriteReceipt ApplyCore(")[1];
+        var record = apply.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
+        Assert.True(record >= 0);
+        Assert.True(apply.IndexOf("RequireCurrent(conn, tx, expected)", StringComparison.Ordinal) > record);
+        Assert.DoesNotContain("BumpPositionRevision(", cs);
+        Assert.DoesNotContain("tx.Commit(", cs);
+    }
+
+    [Fact]
+    public void BySystemUsesOwnedChildrenAndPreservesNativeMetadataAndOtherRows()
+    {
+        var original = Basis();
+        var rows = original.ProjectCollapsed([30,31]).Snapshot.Rows("positions");
+        Assert.Equal(5, rows.Count);
+        Assert.Equal(30L, rows[0]["parent_id"]);
+        Assert.Equal(31L, rows[1]["parent_id"]);
+        Assert.Equal(10, rows[3]["order"]);
+        Assert.Equal(3, rows[4]["order"]);
+        Assert.Equal(10L, rows[3]["system_id"]);
+        Assert.Equal(11L, rows[4]["system_id"]);
+        Assert.Equal(1.2d, rows[3]["qty"]);
+        Assert.Equal(25d, rows[3]["price"]);
+        Assert.Null(rows[3]["purchase_price"]);
+        Assert.Contains("\"custom\":7", (string)rows[0]["extra_json"]!);
+        Assert.Equal(4, rows[0]["order"]);
+        Assert.Equal((10L,4), AreaCollapsePlan.OriginalLocation((string)rows[0]["extra_json"]!));
+        Assert.Same(original.Image.Snapshot.Rows("positions")[2], rows[2]);
+        Assert.Equal(" { \"custom\": 7 } ", original.Image.Snapshot.Rows("positions")[0]["extra_json"]);
+        Assert.Null(original.Image.Snapshot.Rows("positions")[0]["parent_id"]);
+    }
+
+    [Fact]
+    public void RejectsUnknownAndCollidingIdentitiesAndUnrepresentedDocumentModes()
+    {
+        var original = Basis();
+        Assert.Throws<InvalidDataException>(() => original.ProjectCollapsed([30]));
+        Assert.Throws<InvalidDataException>(() => original.ProjectCollapsed([30,30]));
+        Assert.Throws<InvalidDataException>(() => original.ProjectCollapsed([17,31]));
+        Assert.Throws<SqlWriteDependencyException>(() => Basis(formula: "{\"qty\":\"=2*3\"}"));
+        Assert.Throws<SqlWriteDependencyException>(() => Basis(mode: "sys"));
+    }
+
+    [Fact]
+    public void OnlyConfirmedSameSessionMayPrepareInverseAndReadbackRejectsTamper()
+    {
+        var original = Basis();
+        var owner = Guid.NewGuid();
+        var forward = SqlAreaBySystemCommand.Prepare(Nonce, original, Guid.NewGuid(), owner);
+        var intent = forward.Intent;
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
+        { GeneratedIdentity = SqlWriteGeneratedIds.Encode(intent, Nonce, [30,31]) };
+        var accepted = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        var inverse = forward.PrepareOwnExpand(accepted, Guid.NewGuid(), owner);
+        Assert.Equal("sys", Assert.Single(inverse.Intent.Changes).Expected.Value);
+        Assert.Equal("", Assert.Single(inverse.Intent.Changes).Desired.Value);
+        // Without exact executor routing neither direction may use the
+        // generic adapter path, even if a database exposes a matching kind.
+        Assert.Throws<InvalidOperationException>(() => forward.Apply(null!, null!, forward.Intent));
+        Assert.Throws<InvalidOperationException>(() => inverse.Apply(null!, null!, inverse.Intent));
+        var undoIntent = inverse.Intent;
+        var undo = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new(undoIntent, undoIntent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))));
+        Assert.Equal("sys", Assert.Single(inverse.PrepareOwnRedo(undo, Guid.NewGuid(), owner).Intent.Changes).Desired.Value);
+        Assert.Throws<ArgumentException>(() => forward.PrepareOwnExpand(accepted, intent.OperationId, owner));
+        Assert.Throws<ArgumentException>(() => inverse.PrepareOwnRedo(undo, undoIntent.OperationId, owner));
+        Assert.Throws<ArgumentException>(() => inverse.PrepareOwnRedo(undo, intent.OperationId, owner));
+        Assert.Throws<InvalidOperationException>(() => inverse.PrepareOwnRedo(undo, Guid.NewGuid(), Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => forward.PrepareOwnExpand(accepted, Guid.NewGuid(), Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => forward.PrepareOwnExpand(
+            new(SqlWriteExecutionState.Unconfirmed), Guid.NewGuid(), owner));
+
+        var projected = original.ProjectCollapsed([30,31]);
+        Assert.True(forward.MatchesReadback(new(original.Identity, projected), accepted));
+        projected.Snapshot.Rows("positions")[0]["extra_json"] = "{}";
+        Assert.False(forward.MatchesReadback(new(original.Identity, projected), accepted));
+    }
+}

@@ -96,7 +96,8 @@ public partial class EstimateView
         SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
-        Guid? RateTransferReadbackOperation = null);
+        Guid? RateTransferReadbackOperation = null,
+        ScopedAreaPublication? Area = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -107,6 +108,8 @@ public partial class EstimateView
     {
         var pendingReadback = _scopedConfirmedReadback;
         var pending = pendingReadback?.Command;
+        var areaUndo = CaptureScopedAreaHistoryProbe(undo: true);
+        var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
@@ -238,7 +241,7 @@ public partial class EstimateView
                 ? unit.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
                 ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct)
-                : pending is null or { Adapter: SqlSectionCreateCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
+                : pending is null or { Adapter: SqlSectionCreateCommand or SqlAreaBySystemCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
                     ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
@@ -317,7 +320,10 @@ public partial class EstimateView
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
-                IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback);
+                IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
+                Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
+                    ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
+                    pendingReadback, areaUndo, areaRedo, ct));
         }, token);
     }
 
@@ -457,6 +463,7 @@ public partial class EstimateView
         if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
         if (IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
+        if (adapter is SqlAreaBySystemCommand && !OwnAreaHistoryStepCurrent(undo, steps[^1])) return false;
         if (adapter is SqlContractDiscountCommand discount &&
             (!ScopedDiscountReady(estimate) || _scopedDiscountOriginal is not { } basis ||
                 !discount.CanReverseStandalone(_scopedSession, steps[^1].Result, basis))) return false;
@@ -563,6 +570,7 @@ public partial class EstimateView
                 return;
             }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
+            if (await TryRunScopedAreaHistoryAsync(undo, previous)) return;
             if (await TryRunScopedRateTransferHistoryAsync(undo, previous)) return;
             if (await TryRunScopedExcelQuantityHistoryAsync(undo, previous)) return;
             Func<bool>? identityOwner = null;
@@ -736,7 +744,7 @@ public partial class EstimateView
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
         if (!(prepared.Adapter is SqlEstimateIdentityCommand or SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlStageRenameCommand ||
+                ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlAreaBySystemCommand or SqlStageRenameCommand ||
                 prepared.Adapter is SqlContractDiscountCommand { IsStandaloneKp: true } ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
@@ -1042,6 +1050,7 @@ public partial class EstimateView
 
     private bool VerifyScopedFinancialReadback(EstimateLoad loaded, bool scopedContinuation)
     {
+        PublishScopedAreaReadback(loaded.Area);
         if (_scopedCellReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
@@ -1064,6 +1073,13 @@ public partial class EstimateView
                 return RejectScopedHistoryReadback("Записи этапов подтверждены журналом, но текущие данные отличаются. Обновите документ.");
         }
         if (_scopedConfirmedReadback is not { } pending) return true;
+        if (pending.Command.Adapter is SqlAreaBySystemCommand)
+        {
+            _scopedConfirmedReadback = null;
+            return SettleScopedAreaReadback(pending.Command, pending.HistoryOwnerCurrent, scopedContinuation) ||
+                RejectScopedHistoryReadback("Свёртка м² подтверждена журналом, но текущий состав отличается. Обновите КП.",
+                    clearHistory: pending.HistoryOwnerCurrent || !scopedContinuation);
+        }
         bool Matches(SqlWriteAppliedChange change)
         {
             if (pending.Command.Adapter is SqlSchema32NoteCommand { IsMaterialNote: true })

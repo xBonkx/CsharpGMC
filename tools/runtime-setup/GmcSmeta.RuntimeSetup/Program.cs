@@ -22,7 +22,7 @@ try
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             Scope = "DATABASE_METADATA_ONLY", RuntimeStartupVerified = false,
-            Kinds = entries
+            LiveActivation = SqlRuntimeOptionalAdapterStatus.LiveActivation, Kinds = entries
         }));
         return entries.Any(x => x.Status == "INCOMPATIBLE") ? 1 : 0;
     }

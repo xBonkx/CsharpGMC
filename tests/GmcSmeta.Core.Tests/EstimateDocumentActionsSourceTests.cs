@@ -68,6 +68,32 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void ScopedEmptyKpTrashChecksStoredCapabilityAndNeverReplaysAnUncertainWrite()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs");
+        Assert.Contains("EnableProbedEmptyKpTrashAsync(transfer, document", menu);
+        Assert.Contains("RunOwnedEmptyKpTrashAsync(document)", menu);
+        var tree = Source("MainWindow.xaml.cs");
+        Assert.Contains("EnableProbedEmptyKpTrashAsync(transfer, doc", tree);
+        Assert.Contains("RunOwnedEmptyKpTrashAsync(doc)", tree);
+        Assert.Contains("RecoverEmptyKpTrashAsync()", Source("MainWindow.Navigation.cs"));
+        var flow = Source("MainWindow.EmptyKpTrash.cs");
+        var probe = flow.IndexOf("await TrashCommand.ProbeAvailabilityAsync", StringComparison.Ordinal);
+        var enabled = flow.IndexOf("item.IsEnabled = true", StringComparison.Ordinal);
+        Assert.True(probe >= 0 && probe < enabled);
+        Assert.Contains("SqlRuntimeAdmission.Active && TrashCommand.ClientCanPrepare", flow);
+        var confirm = flow.IndexOf("MessageBoxResult.No", StringComparison.Ordinal);
+        var check = flow.IndexOf("if (!ReviewCurrent())", confirm, StringComparison.Ordinal);
+        var queue = flow.IndexOf("queue.EnqueueScoped", StringComparison.Ordinal);
+        Assert.True(confirm >= 0 && confirm < check && check < queue);
+        var finish = flow[flow.IndexOf("private async Task FinishEmptyKpTrashAsync", StringComparison.Ordinal)..];
+        Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)", finish);
+        Assert.DoesNotContain("ExecutePrepared", finish);
+        Assert.True(finish.IndexOf("ReadConfirmedEntry", StringComparison.Ordinal) <
+            finish.IndexOf("PublishScopedObjectRows", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void WholeEstimateDiscountMenuUsesOnlyTheBoundOwnerAndAdmittedTotalRoute()
     {
         var menu = Source("EstimateView.DocumentActions.cs");

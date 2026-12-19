@@ -117,7 +117,10 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
         return new(id, name, form, members.AsReadOnly(), [], cursor);
     }
 
-    private void RequireSelectedCompany(SqlConnection conn, SqlTransaction tx)
+    private void RequireSelectedCompany(SqlConnection conn, SqlTransaction tx) =>
+        RequireSelectedCompany(conn, tx, company);
+
+    internal static void RequireSelectedCompany(SqlConnection conn, SqlTransaction tx, Company? company)
     {
         if (company is null) return;
         using var cmd = new SqlCommand("SELECT name,vat_rate FROM dbo.companies WITH (HOLDLOCK) WHERE id=@id", conn, tx);
