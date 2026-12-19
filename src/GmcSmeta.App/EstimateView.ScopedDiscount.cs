@@ -794,12 +794,15 @@ public partial class EstimateView
     }
 
     // Only reconcile the original operation, never submit it again.
-    private async Task<bool> ReconcileScopedFinancialAsync(string nonce)
+    private async Task<bool> ReconcileScopedFinancialAsync(string nonce, long visit)
     {
         if (_scopedUnresolved is not { } pending) return true;
         var connectionString = _sqlConnectionString;
         var result = await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent));
+        // A recovery read must not publish history or release the pending guard
+        // into a detached or newer visit of this editor.
+        if (_detached || visit != _scopedEstimateVisit) return false;
         if (SqlWriteReceipt.IsConfirmed(_scopedSession, pending.Command.Intent, result))
         {
             RecordScopedFinancialHistory(pending.Command, result, pending.Direction, pending.StageBurst, pending.CellBurst,

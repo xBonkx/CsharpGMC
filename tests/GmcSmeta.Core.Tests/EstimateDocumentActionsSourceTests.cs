@@ -265,7 +265,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("mode.CreateInverse(_scopedSession", scoped);
         Assert.Contains("_cellRecovery.RecordFailure(recovery, unknown", scoped);
         Assert.Contains("else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result, journalOnly: true))", scoped);
-        Assert.Contains("await ReconcileScopedFinancialAsync(scopedNonce)", Source("EstimateView.xaml.cs"));
+        Assert.Contains("await ReconcileScopedFinancialAsync(scopedNonce, visit)", Source("EstimateView.xaml.cs"));
         var reload = Source("EstimateView.xaml.cs");
         Assert.Contains("loaded.ScopedCursor?.IsCompletedContinuationOf(_scopedCursor)", reload);
         Assert.Contains("if (!scopedContinuation)", reload);

@@ -3,6 +3,27 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedEstimateHistorySourceTests
 {
     [Fact]
+    public void FinancialRecoveryChecksVisitAndDetachBeforeHistoryOrPendingRelease()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/EstimateView.ScopedDiscount.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative))
+            .ReplaceLineEndings("\n");
+        var start = source.IndexOf("private async Task<bool> ReconcileScopedFinancialAsync(string nonce, long visit)", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("private void ResetScopedQueue()", start, StringComparison.Ordinal);
+        var route = source[start..end];
+        var awaitReconcile = route.IndexOf("ReconcileOwnedSchema32(connectionString, nonce, pending.Command.Intent)", StringComparison.Ordinal);
+        var owner = route.IndexOf("if (_detached || visit != _scopedEstimateVisit) return false;", StringComparison.Ordinal);
+        var history = route.IndexOf("RecordScopedFinancialHistory(pending.Command, result", StringComparison.Ordinal);
+        var release = route.IndexOf("_scopedUnresolved = null;", StringComparison.Ordinal);
+        Assert.True(awaitReconcile >= 0 && owner > awaitReconcile && history > owner && release > history);
+        var reload = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.xaml.cs"));
+        Assert.Contains("await ReconcileScopedFinancialAsync(scopedNonce, visit)", reload);
+    }
+
+    [Fact]
     public void DirectNumericInverseRechecksTheClickedHistoryStepBeforeFifoReservation()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

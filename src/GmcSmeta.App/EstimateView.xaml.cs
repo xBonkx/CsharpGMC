@@ -1188,7 +1188,7 @@ public partial class EstimateView : UserControl
             try
             {
                 var scopedNonce = _scopedReadNonce;
-                if (scopedNonce is not null && !await ReconcileScopedFinancialAsync(scopedNonce)) return;
+                if (scopedNonce is not null && !await ReconcileScopedFinancialAsync(scopedNonce, visit)) return;
                 token.ThrowIfCancellationRequested();
                 var scopedDisplayed = _scopedCursor;
                 var scopedObserved = _scopedFeedCursor;
