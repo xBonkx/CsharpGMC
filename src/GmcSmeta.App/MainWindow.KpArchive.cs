@@ -15,7 +15,9 @@ public partial class MainWindow
     private bool _kpArchiveCloseGuardInstalled;
     private PendingKpArchive? _kpArchivePending;
     private sealed record PendingKpArchive(string Connection, string Nonce,
-        SqlServerWorkspace.SqlKpArchiveCommand Command, SqlWriteExecutionResult? Confirmed = null);
+        SqlServerWorkspace.SqlKpArchiveCommand Command,
+        long Visit, long DataGeneration, object? Page, NavigationMode Mode,
+        SqlWriteExecutionResult? Confirmed = null);
 
     private async void RunOwnedKpArchive(DocRow doc, string nonce)
     {
@@ -64,7 +66,8 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("Контекст КП изменился перед записью.");
             layoutDisabled = true;
             RootLayout.IsEnabled = false;
-            var pending = new PendingKpArchive(connection, nonce, command);
+            var pending = new PendingKpArchive(connection, nonce, command,
+                _estimateOpenGeneration, _navigationDataGeneration, PageHost.Content, CurrentMode);
             var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_kpArchiveSession, command.Cursor.ProtocolEpoch,
                 input => Task.FromResult(SqlWriteExecutor.ExecutePrepared(connection, input))));
             OrderedWriteGate.Ticket? ticket = null;
@@ -79,6 +82,14 @@ public partial class MainWindow
                 if (_openDocumentId == doc.Id) ShowEmptyPage();
                 _estimateCache.Remove(doc.Id);
                 _estimateCacheOrder.Remove(doc.Id);
+                if (ticket.HasQueueAdmission)
+                    pending = _kpArchivePending = pending with
+                    {
+                        Visit = _estimateOpenGeneration,
+                        DataGeneration = _navigationDataGeneration,
+                        Page = PageHost.Content,
+                        Mode = CurrentMode
+                    };
                 ack = await completion;
             }
             catch
@@ -141,10 +152,10 @@ public partial class MainWindow
         _ = SqlWriteReceipt.RequireConfirmed(_kpArchiveSession, command.Intent, result);
         _kpArchivePending = pending with { Confirmed = result };
         if (!SameShell()) throw new SqlWriteDependencyException("Вернитесь в исходное подключение для чтения результата.");
-        var generation = _estimateOpenGeneration;
-        var dataGeneration = _navigationDataGeneration;
-        var mode = CurrentMode;
-        var ownerCard = ReferenceEquals(PageHost.Content, ObjectPage) && _selectedObject?.Id == command.ObjectId;
+        var generation = pending.Visit;
+        var dataGeneration = pending.DataGeneration;
+        var mode = pending.Mode;
+        var ownerCard = ReferenceEquals(pending.Page, ObjectPage) && _selectedObject?.Id == command.ObjectId;
         var displayed = RequireScopedShellCursor();
         var loaded = await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection, pending.Nonce, (conn, tx, ct) =>
         {
@@ -174,9 +185,16 @@ public partial class MainWindow
                 All: ((List<ObjectRow> Objects, List<DocRow> Documents)?)navigation,
                 Matches: command.IsPublishedMarker(conn, tx, current, _kpArchiveSession, result, ct));
         }, default);
-        if (!SameShell() || generation != _estimateOpenGeneration || dataGeneration != _navigationDataGeneration ||
-            mode != CurrentMode || !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
-            _openDocumentId == command.DocumentId && PageHost.Content is EstimateView { CanTransferDocument: false })
+        if (!SameShell()) throw new SqlWriteDependencyException("Подключение изменилось до публикации архива КП.");
+        if (generation != _estimateOpenGeneration || dataGeneration != _navigationDataGeneration ||
+            mode != CurrentMode || !ReferenceEquals(pending.Page, PageHost.Content) ||
+            !loaded.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
+        {
+            _kpArchivePending = null;
+            StatusText.Text = "Операция с архивом КП подтверждена журналом. Открытая страница изменилась; обновите список через F5.";
+            return;
+        }
+        if (_openDocumentId == command.DocumentId && PageHost.Content is EstimateView { CanTransferDocument: false })
             throw new SqlWriteDependencyException("Владелец навигации изменился во время чтения.");
         if (_openDocumentId == command.DocumentId) ShowEmptyPage();
         _estimateCache.Remove(command.DocumentId);

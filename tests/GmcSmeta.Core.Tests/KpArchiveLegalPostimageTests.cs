@@ -189,6 +189,37 @@ public sealed class KpArchiveLegalPostimageTests
     }
 
     [Fact]
+    public void OwnedArchiveRecoveryUsesOwnerCapturedAfterDetach()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        const string relative = "src/GmcSmeta.App/MainWindow.KpArchive.cs";
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var body = File.ReadAllText(Path.Combine(root!.FullName, relative)).ReplaceLineEndings("\n");
+        Assert.Contains("long Visit, long DataGeneration, object? Page, NavigationMode Mode", body);
+        var detach = body.IndexOf("if (_openDocumentId == doc.Id) ShowEmptyPage();", StringComparison.Ordinal);
+        var capture = body.IndexOf("if (ticket.HasQueueAdmission)\n                    pending = _kpArchivePending = pending with", detach, StringComparison.Ordinal);
+        var awaitCompletion = body.IndexOf("ack = await completion;", capture, StringComparison.Ordinal);
+        Assert.True(detach >= 0 && capture > detach && awaitCompletion > capture);
+        var finishStart = body.IndexOf("private async Task FinishOwnedKpArchiveAsync()", StringComparison.Ordinal);
+        var finishEnd = body.IndexOf("\n    private ", finishStart + 1, StringComparison.Ordinal);
+        Assert.True(finishStart >= 0 && finishEnd > finishStart);
+        var finish = body[finishStart..finishEnd];
+        Assert.Contains("var generation = pending.Visit;", finish);
+        Assert.Contains("var dataGeneration = pending.DataGeneration;", finish);
+        Assert.Contains("var mode = pending.Mode;", finish);
+        Assert.Contains("ReferenceEquals(pending.Page, ObjectPage)", finish);
+        Assert.DoesNotContain("var generation = _estimateOpenGeneration;", finish);
+        Assert.DoesNotContain("var mode = CurrentMode;", finish);
+        var reconcile = finish.IndexOf("ReconcileOwnedSchema32(pending.Connection", StringComparison.Ordinal);
+        var compare = finish.IndexOf("generation != _estimateOpenGeneration || dataGeneration != _navigationDataGeneration", reconcile, StringComparison.Ordinal);
+        var release = finish.IndexOf("_kpArchivePending = null;", compare, StringComparison.Ordinal);
+        var status = finish.IndexOf("Операция с архивом КП подтверждена журналом.", release, StringComparison.Ordinal);
+        Assert.True(compare > reconcile && release > compare && status > release);
+        Assert.Contains("ReferenceEquals(pending.Page, PageHost.Content)", finish[compare..release]);
+    }
+
+    [Fact]
     public void OwnedRestoreKeepsLegacyAdmissionAndProvesAnAbsentMarker()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
