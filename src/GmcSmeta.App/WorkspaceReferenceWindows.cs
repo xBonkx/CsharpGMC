@@ -886,6 +886,8 @@ public sealed class TagsWindow : Window
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
         if (!ReferenceEquals(_pendingTag, pending)) return;
+        // Do not settle or report a recovery result into another attempt or closed window.
+        RequireTagAttemptCurrent(pending);
         if (SqlWriteReceipt.IsConfirmedNonApplication(_tagSession, pending.Command.Intent, result, journalOnly: true))
         {
             _pendingTag = null;

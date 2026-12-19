@@ -217,6 +217,10 @@ public sealed class CarActiveWriteSafetyTests
         Assert.Contains("ack = await queue.EnqueueScoped(prepared, reservation);", scoped);
         Assert.Contains("await queue.SealScopedAndDrainAsync();", scoped);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(", scoped);
+        var carReconcile=scoped.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32(",StringComparison.Ordinal);
+        var carGuard=scoped.IndexOf("RequireCarAttemptCurrent(pending);",carReconcile,StringComparison.Ordinal);
+        var carNonApp=scoped.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result,",carGuard,StringComparison.Ordinal);
+        Assert.True(carReconcile>=0 && carGuard>carReconcile && carNonApp>carGuard);
         Assert.Contains("pending.Command.CaptureReadbackAsync(_scopedConnectionString, confirmed)", scoped);
         Assert.Contains("pending.Command.AssessReadback(fresh, confirmed)", scoped);
         Assert.Contains("ImportButton, PersonUpButton, PersonDownButton, PersonAddButton, PersonActiveButton,", scoped);

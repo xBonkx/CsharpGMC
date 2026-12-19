@@ -391,6 +391,8 @@ public partial class PeopleView
             SqlWriteExecutor.ReconcileOwnedSchema32(
                 _scopedConnectionString, _scopedNonce!, pending.Command.Intent));
         if (!ReferenceEquals(_pendingCarActive, pending)) return;
+        // Do not settle or report a recovery result into another attempt or closed window.
+        RequireCarAttemptCurrent(pending);
         if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedSession, pending.Command.Intent, result,
                 journalOnly: true))
         {

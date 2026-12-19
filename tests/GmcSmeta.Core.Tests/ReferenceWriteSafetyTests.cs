@@ -264,6 +264,10 @@ public sealed class ReferenceWriteSafetyTests
         Assert.True(ui.IndexOf("pending.Command.AssessReadback(fresh, result)",StringComparison.Ordinal) <
             ui.IndexOf("PublishTagRows(fresh.Rows",StringComparison.Ordinal));
         var settle=ui[ui.IndexOf("private async Task ResolveScopedTagAsync",StringComparison.Ordinal)..];
+        var recoveryReconcile=settle.IndexOf("ReconcileOwnedSchema32(",StringComparison.Ordinal);
+        var recoveryGuard=settle.IndexOf("RequireTagAttemptCurrent(pending);",recoveryReconcile,StringComparison.Ordinal);
+        var recoveryNonApp=settle.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_tagSession, pending.Command.Intent, result, journalOnly: true)",StringComparison.Ordinal);
+        Assert.True(recoveryReconcile>=0 && recoveryGuard>recoveryReconcile && recoveryNonApp>recoveryGuard);
         var publish=settle.IndexOf("PublishTagRows(fresh.Rows",StringComparison.Ordinal);
         Assert.True(publish>=0 && settle.IndexOf("_pendingTag = null;",publish,StringComparison.Ordinal)>publish);
         var capture=scoped[scoped.IndexOf("internal Task<Snapshot> CaptureReadbackAsync",StringComparison.Ordinal)..
