@@ -451,6 +451,7 @@ public partial class MainWindow : Window
 
     private void NavigationTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
+        CommandManager.InvalidateRequerySuggested();
         if (!_ready || _syncingNavigation || e.NewValue is not TreeViewItem node ||
             ReferenceEquals(node.Tag, NavigationPlaceholder)) return;
         if ((node.Tag is not DocRow selected || selected.Id != _openDocumentId) && !CanLeaveScopedEstimate())
@@ -552,6 +553,7 @@ public partial class MainWindow : Window
         PageHost.Content = page;
         PageHost.IsEnabled = true;
         EmptyPage.Visibility = page is null ? Visibility.Visible : Visibility.Collapsed;
+        CommandManager.InvalidateRequerySuggested();
         ScheduleEstimateCacheTrim();
     }
 

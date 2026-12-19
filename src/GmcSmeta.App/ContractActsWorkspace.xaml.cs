@@ -350,7 +350,7 @@ public partial class ContractActsWorkspace : UserControl
         var progress = mode == "progress";
         if (progress && _ownedKs2Nonce is not null)
         {
-            if (!EmbeddedEditor.TryCommitWorkspaceNavigation() ||
+            if (!EmbeddedEditor.TryCommitWorkspaceNavigation(commitQuantity: true) ||
                 EmbeddedEditor.ScopedReadCursor is not { IsPartial: false } cursor ||
                 (_ownedProgressEpoch is Guid expected && expected != cursor.ProtocolEpoch))
             {

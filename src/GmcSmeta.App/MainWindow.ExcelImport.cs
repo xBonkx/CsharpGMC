@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -15,13 +16,19 @@ public partial class MainWindow
     private PendingExcelCreate? _excelCreatePending;
     private bool _excelCreateBusy;
     private bool _excelCreateCloseGuardInstalled;
-    private bool CanOpenExcelImport => SqlWritesEnabled ||
-        (ScopedShellNonce is not null && (_excelCreatePending is not null ||
+    private bool CanOpenExcelImport => _ready && !_startupClosed && !_excelCreateBusy &&
+        (SqlWritesEnabled || ScopedShellNonce is not null && (_excelCreatePending is not null ||
             CurrentMode != NavigationMode.Archive && CommandObject() is { Archived: false }));
 
+    private void ImportExcel_CanExecute(object sender, CanExecuteRoutedEventArgs e) =>
+        e.CanExecute = CanOpenExcelImport;
+
     /// <summary>Импорт Excel из главного окна или карточки объекта.</summary>
-    private async void ImportExcelFromObject_Click(object sender, RoutedEventArgs e) =>
+    private async void ImportExcelFromObject_Click(object sender, RoutedEventArgs e)
+    {
+        if (!CanOpenExcelImport) return;
         await ImportExcelForObjectAsync(CommandObject() is { Archived: false } obj ? obj.Id : null);
+    }
 
     private async Task ImportExcelForObjectAsync(int? preferredObjectId)
     {
@@ -325,6 +332,7 @@ public partial class MainWindow
         {
             RootLayout.IsEnabled = enabled;
             _excelCreateBusy = false;
+            CommandManager.InvalidateRequerySuggested();
         }
         if (!PublicationCurrent()) return;
         if (publishedStatus is not null) StatusText.Text = publishedStatus;

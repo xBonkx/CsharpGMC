@@ -59,8 +59,9 @@ public partial class ActsEditorView : UserControl
     private long _exportAttachmentGeneration;
     private int _pendingActWrites;
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
-    internal bool HasCacheActivity => ActWritePending || _loadingAct || _exportInProgress ||
-        (ActGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) ||
+    internal bool HasCacheActivity => HasWorkspaceActivity(includeGridEdit: true);
+    private bool HasWorkspaceActivity(bool includeGridEdit) => ActWritePending || _loadingAct || _exportInProgress ||
+        (includeGridEdit && ActGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) ||
         ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
     // Only the explicit recovery path may read while an owned write or charge draft is unresolved.
@@ -117,9 +118,13 @@ public partial class ActsEditorView : UserControl
         return true;
     }
 
-    internal bool TryCommitWorkspaceNavigation()
+    internal bool TryCommitWorkspaceNavigation() => TryCommitWorkspaceNavigation(commitQuantity: false);
+
+    internal bool TryCommitWorkspaceNavigation(bool commitQuantity)
     {
-        if (!CanNavigateWorkspace) return false;
+        // Only an explicit switch to Summary may submit the active quantity editor.
+        // CellEditEnding validates/reserves the write. Never leave during its readback.
+        if (_building || _actLoadRequired || HasWorkspaceActivity(includeGridEdit: !commitQuantity)) return false;
         if (_sheet is not null &&
             (!GridEditInteraction.TryCommitEditor(ActGrid))) return false;
         return CanNavigateWorkspace;

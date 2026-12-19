@@ -13,6 +13,7 @@
              позиционирует развёрнутое окно с 8px «нахлёстом» за края — так он заполняет рабочую
              область ровно; ограничивать размер руками не нужно. -->
     <Window.Resources>
+        <RoutedCommand x:Key="ShellExcelImportCommand"/>
         <!-- Local single-line search: reserve icon space once, and let the text
              host measure its line at the current font scale instead of clipping it. -->
         <Style x:Key="SidebarSearch" TargetType="TextBox" BasedOn="{StaticResource PythonSearch}">
@@ -497,6 +498,9 @@
             <Setter Property="Padding" Value="6,0"/>
         </Style>
     </Window.Resources>
+    <Window.CommandBindings>
+        <CommandBinding Command="{StaticResource ShellExcelImportCommand}" CanExecute="ImportExcel_CanExecute" Executed="ImportExcelFromObject_Click"/>
+    </Window.CommandBindings>
     <DockPanel x:Name="RootLayout" Background="#F4F6FA">
         <!-- Status values remain available to diagnostics, but never reserve workspace height. -->
         <Grid Visibility="Collapsed">
@@ -566,8 +570,8 @@
                             <Button x:Name="SidebarImportButton" Style="{StaticResource PythonToolbarButton}"
                                     BorderBrush="#D0D7E2" Padding="14,6" MinHeight="{StaticResource LayoutSidebarActionMinHeight}"
                                     Content="Из Excel" ContentTemplate="{StaticResource IconLabelUpload}"
-                                    IsEnabled="{Binding IsEnabled, ElementName=NewObjectButton}"
-                                    ToolTip="Загрузить КП из Excel (Ctrl+I)" Click="ImportExcelFromObject_Click"/>
+                                    Command="{StaticResource ShellExcelImportCommand}"
+                                    ToolTip="Загрузить КП из Excel (Ctrl+I). В S-01 выберите существующий объект." ToolTipService.ShowOnDisabled="True"/>
                         </local:StretchPairPanel>
                         <Grid Margin="{StaticResource LayoutSidebarSectionGap}">
                             <TextBox x:Name="ObjectSearch" Style="{StaticResource SidebarSearch}"
@@ -683,9 +687,9 @@
                                    TextAlignment="Center" TextWrapping="Wrap"/>
                         <TextBlock x:Name="EmptyNavigationHint" Text="или создайте новый: соберите КП в конструкторе или загрузите готовое из Excel."
                                    Foreground="{StaticResource UiMutedTextBrush}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,5,0,14"/>
-                        <WrapPanel HorizontalAlignment="Center" IsEnabled="{Binding IsEnabled, ElementName=NewObjectButton}">
-                            <Button Content="Загрузить КП из Excel" ContentTemplate="{StaticResource IconLabelUpload}" Style="{StaticResource PythonToolbarButton}" Click="ImportExcelFromObject_Click" Margin="0,0,6,0"/>
-                            <Button x:Name="EmptyNewObjectButton" Content="Новый договор" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PrimaryButton}" Click="NewObject_Click"/>
+                        <WrapPanel HorizontalAlignment="Center">
+                            <Button Content="Загрузить КП из Excel" ContentTemplate="{StaticResource IconLabelUpload}" Style="{StaticResource PythonToolbarButton}" Command="{StaticResource ShellExcelImportCommand}" Margin="0,0,6,0"/>
+                            <Button x:Name="EmptyNewObjectButton" IsEnabled="{Binding IsEnabled, ElementName=NewObjectButton}" Content="Новый договор" ContentTemplate="{StaticResource IconLabelPlus}" Style="{StaticResource PrimaryButton}" Click="NewObject_Click"/>
                         </WrapPanel>
                     </StackPanel>
                 </Grid>

@@ -2,6 +2,36 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class NewContractExcelImportSourceTests
 {
+    [Theory]
+    [InlineData("Из Excel")]
+    [InlineData("Загрузить КП из Excel")]
+    public void ShellExcelButtonsUseTheImportCommandEvenWhenObjectCreationIsDisabled(string caption)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.xaml")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var markup = System.Xml.Linq.XDocument.Load(Path.Combine(app, "MainWindow.xaml"));
+        var button = Assert.Single(markup.Descendants().Where(n => n.Name.LocalName == "Button" && (string?)n.Attribute("Content") == caption));
+        Assert.DoesNotContain(button.AncestorsAndSelf(), node =>
+            ((string?)node.Attribute("IsEnabled"))?.Contains("NewObjectButton", StringComparison.Ordinal) == true);
+        var binding = Assert.Single(markup.Descendants().Where(n => n.Name.LocalName == "CommandBinding" &&
+            (string?)n.Attribute("Command") == (string?)button.Attribute("Command") &&
+            (string?)n.Attribute("Executed") == "ImportExcelFromObject_Click"));
+        Assert.Equal("ImportExcel_CanExecute", (string?)binding.Attribute("CanExecute"));
+        var import = File.ReadAllText(Path.Combine(app, "MainWindow.ExcelImport.cs"));
+        Assert.Contains("e.CanExecute = CanOpenExcelImport", import);
+        Assert.Contains("!CanOpenExcelImport", import); // also recheck before opening a file on click
+        Assert.Contains("CurrentMode != NavigationMode.Archive && CommandObject() is { Archived: false }", import);
+
+        // Independent create buttons still fail closed: removing the panel's old binding
+        // must not enable the second copy of «Новый договор» in a read-only shell.
+        var emptyCreate = Assert.Single(markup.Descendants().Where(n => n.Attributes().Any(a =>
+            a.Name.LocalName == "Name" && a.Value == "EmptyNewObjectButton")));
+        Assert.Equal("{Binding IsEnabled, ElementName=NewObjectButton}", (string?)emptyCreate.Attribute("IsEnabled"));
+    }
+
     [Fact]
     public void WholeGraphProofRechecksNativeLegalBasisAfterFinalDml()
     {
