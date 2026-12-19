@@ -1,3 +1,14 @@
+### 19.12.2026 — замер под другой учётной записью: профиль CPU и серверный снимок запросов
+
+**Задача и условия.** Домашний стенд S01: приложение работает под Windows login `GmcSmetaS01`, агент — под своей учётной записью без прав администратора; dotnet-trace не подключается к чужому процессу через diagnostic IPC. Нужно увидеть, куда уходит время первого открытия вкладки.
+
+**Как делать.** (1) dotnet-trace запускать из обёртки, которая уже работает под runtime login (так же, как `Launch-Application.ps1` ярлыка): `dotnet-trace collect --process-id <pid> --duration HH:MM:SS --format speedscope --output <имя>`; (2) срезы стека по потоку и окну времени — существующий `tools/f61-lab/GlmTools/TraceSlices` (`timeline`, `slice`, `callers`); speedscope-экспорт для простоев не годится, бездействие приписывается последнему стеку; (3) серверная сторона — `tools/local-qa/Measure-SqlRequests.ps1`: снимок `sys.dm_exec_requests` сессий runtime login каждые ~0,5 мс; статус `running` и server cpu ≈ elapsed показывают, что время уходит на сервере, а не в сети; (4) клики — `tools/local-qa/Measure-TabLatency.ps1`: 3 с тишины перед кликом, QPC-время клика в jsonl. Время клика и `MonotonicTicks` трасс `StartupTrace` — один и тот же QPC, окна сопоставляются напрямую.
+
+**Гарантии.** В БД ничего не пишется, прав под runtime login не добавляется, продукт не меняется.
+
+**Ограничения.** Под профильровщиком runtime приостанавливается ~540 раз/с — «до/после» мерить без трассы. При чередовании сессий счёт запросов по подряд идущим опросам ненадёжен, группировать по сессии. Файлы, созданные runtime login, агент удалить не может.
+
+**Проверено.** 19.12.2026 на домашнем стенде S01, сборка `732bfa68`: [S1_TAB_OPEN_LATENCY_20261219.md](S1_TAB_OPEN_LATENCY_20261219.md). На других стендах и в legacy-режиме не проверялось.
 ### 19.12.2026 — сохранённый КП, отдельное отображение ввода и договорные cell cores
 
 Для возврата/вкладок сначала переиспользовать готовый no-change маршрут: `ReloadDocumentAsync(allowUnchanged:true)` с retained navigation floor; `PollScopedMaterialsAsync`/`PollScopedSummaryAsync` для чистой опубликованной проекции. Explicit refresh, незавершённый write и COMMIT recovery требуют прежнего полного readback. Foreground ослабляет только idle mouse/focus условия, не блокировку действующего редактора или publication/receipt guards.
