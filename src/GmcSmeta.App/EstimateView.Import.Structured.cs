@@ -17,6 +17,47 @@ public partial class EstimateView
         original.Identity.ProtocolEpoch == cursor.ProtocolEpoch &&
         ScopedStructureContextReady(snapshot) && ScopedOrderViewReady;
 
+    private string ScopedExcelAppendUnavailableReason(EstimateDocument snapshot)
+    {
+        if (snapshot.Locked) return "КП заблокировано: добавлять строки Excel нельзя.";
+        if (_inlineStagesOn) return "Выключите режим этапов, чтобы добавить разделы Excel в КП.";
+        if (_scopedCursor is not { IsPartial: false } ||
+            _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind) != true)
+            return "Для этого сеанса добавление Excel не допущено. Обновите КП; если не поможет, проверьте настройки S-01.";
+        if (_scopedExcelAppendOriginal is null)
+            return "Импорт доступен для независимого черновика КП без связанных документов, актов, закупок и движений.";
+        if (!ScopedOrderViewReady)
+            return "Очистите поиск и фильтры, отключите группировку и верните порядок документа. Затем откройте «Действия» снова.";
+        return "Завершите редактирование и дождитесь сверки КП, затем повторите импорт.";
+    }
+
+    private sealed record ScopedExcelAppendInput(FileStream Workbook, SqlWritePreparedCommand Command) : IDisposable
+    {
+        public void Dispose() => Workbook.Dispose();
+    }
+
+    private static ScopedExcelAppendInput PrepareScopedExcelAppend(string nonce,
+        SqlExcelAppendCommand.Original original, string sourcePath, string parsedFingerprint,
+        IReadOnlyList<ExcelImportBlock> blocks, Guid owner)
+    {
+        // Use the very file whose selected blocks were previewed. Preserve the
+        // read-only handle through the synchronous FIFO handoff, not through COMMIT.
+        var workbook = File.Open(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (SqlServerExcelExistingUpdate.FileFingerprint(workbook, CancellationToken.None) != parsedFingerprint)
+                throw new SqlWriteDependencyException("Файл Excel изменился после предпросмотра.");
+            var command = SqlExcelAppendCommand.CreateOwnedSchema32(nonce, original, sourcePath,
+                blocks, Guid.NewGuid(), owner);
+            return new(workbook, SqlWriteExecutor.Prepare(command.Intent, command));
+        }
+        catch
+        {
+            workbook.Dispose();
+            throw;
+        }
+    }
+
     private async Task ImportStructuredExcelFile(string sourcePath, string revision, CellWriteBaseline? baseline,
         Func<bool> routeIdentityCurrent)
     {
@@ -57,7 +98,7 @@ public partial class EstimateView
                 "Импорт Excel", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var dialog = new ExcelAppendPreviewDialog(Window.GetWindow(this)!, parsed);
+        var dialog = new ExcelAppendPreviewDialog(Window.GetWindow(this)!, parsed, scoped: nonce is not null);
         if (dialog.ShowDialog() != true) return;
         var blocks = dialog.SelectedBlocks;
         if (blocks.Count == 0) return;
@@ -89,18 +130,29 @@ public partial class EstimateView
             try
             {
                 SetStatus("Проверка выбранного файла Excel…", false);
-                var command = await Task.Run(() =>
+                Task submit;
+                using (var input = await Task.Run(() =>
+                    PrepareScopedExcelAppend(nonce, original!, sourcePath, parsedFingerprint, blocks, owner)))
                 {
-                    if (SqlServerExcelExistingUpdate.FileFingerprint(sourcePath, CancellationToken.None) != parsedFingerprint)
-                        throw new SqlWriteDependencyException("Файл Excel изменился после предпросмотра.");
-                    return SqlExcelAppendCommand.CreateOwnedSchema32(nonce, original!, sourcePath,
-                        blocks, Guid.NewGuid(), owner);
-                });
-                if (!Current())
-                    throw new SqlWriteDependencyException("Исходная смета изменилась до записи Excel.");
-                // Common FIFO owns dispatch and COMMIT reconciliation.
-                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Добавление Excel", "excel_append_operation", Path.GetFileName(sourcePath));
+                    if (!Current())
+                        throw new SqlWriteDependencyException("Исходная смета изменилась до записи Excel.");
+                    // The shared writer increments pending before the final
+                    // callback; requiring the idle UI gate there rejects itself.
+                    bool HandoffCurrent() => routeIdentityCurrent() && ReferenceEquals(snapshot, _estimate) &&
+                        ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(original, _scopedExcelAppendOriginal) &&
+                        owner == _scopedSession && nonce == _scopedReadNonce &&
+                        revision == _serverRevision && revision == _publishedEstimateRevision &&
+                        original!.Identity == _scopedStructureIdentity && !snapshot.Locked &&
+                        _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind) == true &&
+                        _visibleEstimateMode == "estimate" && !_inlineStagesOn && !HasActiveEstimateEdit() &&
+                        EstimateWriteStateCurrent() && ScopedOrderViewReady && ScopedIdentityHandoffReady();
+                    // SubmitScopedEstimateAsync takes its FIFO ticket before
+                    // the first asynchronous wait. SQL receives detached data.
+                    submit = SubmitScopedEstimateAsync(input.Command,
+                        "Добавление Excel", "excel_append_operation", Path.GetFileName(sourcePath),
+                        ownerBeforeAdmission: HandoffCurrent);
+                }
+                await submit;
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
             return;
@@ -200,7 +252,7 @@ internal sealed class ExcelAppendPreviewDialog : Window
     public IReadOnlyList<ExcelImportBlock> SelectedBlocks =>
         _items.Where(x => x.Check.IsChecked == true).Select(x => x.Block).ToList();
 
-    public ExcelAppendPreviewDialog(Window owner, ExcelImportResult result)
+    public ExcelAppendPreviewDialog(Window owner, ExcelImportResult result, bool scoped = false)
     {
         Owner = owner;
         Title = "Добавить разделы из Excel — " + Path.GetFileName(result.FileName);
@@ -241,6 +293,7 @@ internal sealed class ExcelAppendPreviewDialog : Window
             var warning = "Будут добавлены новые разделы и позиции, без замены существующих.\n" +
                 "Суммы СМР, транспорта и параметры НДС текущего КП останутся прежними.\n" +
                 "Отдельные позиции работ сохранят свои цены.\n";
+            if (scoped) warning += "\nВ S-01 добавление разделов Excel не отменяется клавишами Ctrl+Z.\n";
             if (bad > 0) warning += $"\nВ {bad} блоках суммы не сходятся либо нет итогов.\n";
             if (MessageBox.Show(this, warning + "\nПродолжить?", "Подтверждение импорта",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)

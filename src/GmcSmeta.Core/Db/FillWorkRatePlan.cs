@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
 namespace GmcSmeta.Core.Db;
 
 // The ordered SQL input is the displayed document BEFORE any updates. Keep the donor identity
@@ -12,8 +15,23 @@ internal static class FillWorkRatePlan
         internal bool ChangesValue => Math.Abs((Target.Work ?? 0d) - Donor.Work) > 0.0000001;
     }
 
+    internal static string RemoveWorkFormula(string? original)
+    {
+        try
+        {
+            var formulas = string.IsNullOrWhiteSpace(original) ? new JsonObject() :
+                JsonNode.Parse(original) as JsonObject ?? throw new FormatException("Некорректный JSON формул.");
+            formulas.Remove("work_price");
+            return formulas.ToJsonString();
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        {
+            throw new InvalidOperationException("Нельзя безопасно обновить формулы позиции: " + ex.Message);
+        }
+    }
+
     internal static IEnumerable<Choice> Select(IReadOnlyList<Row> rows,
-        IReadOnlyDictionary<long, Source> latestPositiveByCatalog, bool onlyEmpty)
+        IReadOnlyDictionary<long, Source> latestPositiveByCatalog, bool onlyEmpty, bool preserveExplicitZero = false)
     {
         var firstByName = new Dictionary<string, Source>(StringComparer.Ordinal);
         foreach (var row in rows)
@@ -21,7 +39,10 @@ internal static class FillWorkRatePlan
 
         foreach (var row in rows)
         {
-            if (!row.IsEstimateLine || (onlyEmpty && (row.Work ?? 0d) != 0d)) continue;
+            // S-01 preserves deliberately entered zero; the legacy caller
+            // keeps its previous Python-compatible definition of empty.
+            if (!row.IsEstimateLine || (onlyEmpty &&
+                (preserveExplicitZero ? row.Work.HasValue : (row.Work ?? 0d) != 0d))) continue;
             if (firstByName.TryGetValue(row.Key, out var fromDocument)) yield return new(row, fromDocument);
             else if (row.CatalogId is long id && latestPositiveByCatalog.TryGetValue(id, out var fromCatalog))
                 yield return new(row, fromCatalog);

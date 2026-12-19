@@ -41,12 +41,17 @@ public partial class EstimateView
             menu.Items.Add(new MenuItem { Header = name, IsEnabled = false });
         }
         void Add(string caption, RoutedEventHandler handler, string? glyph,
-            Func<bool> allowed, bool visible = true, bool danger = false)
+            Func<bool> allowed, bool visible = true, bool danger = false, Func<string>? disabledReason = null)
         {
             if (!visible) return;
             var item = glyph is null ? new MenuItem { Header = caption }
                 : ContextMenuIcons.Create(caption, glyph, danger: danger);
             item.IsEnabled = allowed();
+            if (!item.IsEnabled && disabledReason is not null)
+            {
+                item.ToolTip = disabledReason();
+                ToolTipService.SetShowOnDisabled(item, true);
+            }
             item.Click += (s, args) =>
             {
                 if (!item.IsEnabled || !allowed())
@@ -92,12 +97,18 @@ public partial class EstimateView
         Add("Скидка на всю смету…", (_, _) => Discount_Click(DiscountOwnerCurrent), "Download",
             () => ordinary && DiscountOwnerCurrent() &&
                 (discountNonce is null ? CanChangeHeader(snapshot, revision, false) : ScopedDiscountReady(snapshot)));
-        Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && Write(false));
+        Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && (_scopedReadNonce is null
+            ? Write(false) : Current() && CanStartScopedFillWork(snapshot)));
         Group("Изменения проекта (спецификация)");
         // In scoped mode the legacy add toolbar stays disabled.
-        Add("Загрузить строки из файла Excel…", ImportFile_Click, "Upload",
-            () => Current() && CanStartScopedExcelAppend(snapshot),
-            kp && _scopedReadNonce is not null);
+        var excelNonce = _scopedReadNonce;
+        var excelVisit = _scopedEstimateVisit;
+        bool ExcelMenuCurrent() => Current() && excelNonce == _scopedReadNonce && excelVisit == _scopedEstimateVisit;
+        Add("Загрузить строки из файла Excel…", (s, args) =>
+            {
+                if (ExcelMenuCurrent()) ImportFile_Click(s, args);
+            }, "Upload", () => ExcelMenuCurrent() && CanStartScopedExcelAppend(snapshot),
+            kp && excelNonce is not null, disabledReason: () => ScopedExcelAppendUnavailableReason(snapshot));
         Add("Актуализировать из спецификации…", SpecificationUpdate_Click, "Upload",
             () => Current() && CanOpenSpecificationUpdate(), kp);
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);

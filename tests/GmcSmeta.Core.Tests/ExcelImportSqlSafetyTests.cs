@@ -126,6 +126,33 @@ public sealed class ExcelImportSqlSafetyTests
     }
 
     [Fact]
+    public void ScopedAppendBindsCompanyIdentityWithoutRequiringSelectedPosition()
+    {
+        var identity = new SqlSectionIdentity(42, 8, Guid.NewGuid(), "", "kp", 51,
+            null, null, "", null, "", null, false, true);
+        var original = new SqlExcelAppendCommand.Original(identity, new string('A', 64));
+        var section = new ExcelImportSection { Name = "Новый раздел" };
+        section.Positions.Add(new ExcelImportPosition { Name = "Строка", Quantity = 2m, SourceRow = 3 });
+        var block = new ExcelImportBlock { Sheet = "Лист", FirstRow = 2, LastRow = 3 };
+        block.Sections.Add(section);
+        var op = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        SqlExcelAppendCommand Prepare(SqlSectionIdentity owner) => SqlExcelAppendCommand.CreateOwnedSchema32(
+            nonce, original with { Identity = owner }, "book.xlsx", [block], op, session);
+
+        var command = Prepare(identity);
+        var company = Assert.Single(command.Intent.Expectations,
+            e => e.Target == new SqlWriteTarget(SqlWriteEntity.Contract, 42, "company_id"));
+        Assert.Equal(SqlWriteValue.From(51L), company.Expected);
+        Assert.DoesNotContain(command.Intent.Expectations, e => e.Target.Entity == SqlWriteEntity.Position);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Prepare(identity with { CompanyId = 52 }).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(identity with { StageOf = 43 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(identity with { AgreementId = 3 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(identity with { Locked = true }));
+    }
+
+    [Fact]
     public void ProtectedAppendRejectsReplacedMarkerEvenWhenItsGraphAndDigestAgree()
     {
         var identity = new SqlSectionIdentity(42, 8, Guid.NewGuid(), "", "kp", null,
@@ -215,7 +242,22 @@ public sealed class ExcelImportSqlSafetyTests
         var scoped = route.IndexOf("if (nonce is not null)", StringComparison.Ordinal);
         var legacy = route.IndexOf("SqlServerExcelAppend.Append(", StringComparison.Ordinal);
         Assert.True(scoped >= 0 && legacy > scoped);
-        Assert.Contains("SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command)", route[scoped..legacy]);
+        Assert.Contains("SubmitScopedEstimateAsync(input.Command", route[scoped..legacy]);
+        Assert.Contains("ownerBeforeAdmission: HandoffCurrent", route[scoped..legacy]);
+        var preparation = route.IndexOf("private static ScopedExcelAppendInput PrepareScopedExcelAppend", StringComparison.Ordinal);
+        var hold = route.IndexOf("FileAccess.Read, FileShare.Read", preparation, StringComparison.Ordinal);
+        var compare = route.IndexOf("FileFingerprint(workbook, CancellationToken.None) != parsedFingerprint", hold, StringComparison.Ordinal);
+        var prepare = route.IndexOf("SqlWriteExecutor.Prepare(command.Intent, command)", compare, StringComparison.Ordinal);
+        var confirm = route.IndexOf("if (dialog.ShowDialog() != true) return;", StringComparison.Ordinal);
+        var empty = route.IndexOf("if (blocks.Count == 0) return;", confirm, StringComparison.Ordinal);
+        var lease = route.IndexOf("using (var input = await Task.Run", empty, StringComparison.Ordinal);
+        var handoff = route.IndexOf("SubmitScopedEstimateAsync(input.Command", lease, StringComparison.Ordinal);
+        var awaitResult = route.IndexOf("await submit;", handoff, StringComparison.Ordinal);
+        Assert.True(preparation >= 0 && hold > preparation && compare > hold && prepare > compare &&
+            confirm > prepare && empty > confirm && lease > empty && handoff > lease && awaitResult > handoff);
+        Assert.Contains("routeIdentityCurrent()", route[lease..handoff]);
+        Assert.Contains("ScopedOrderViewReady && ScopedIdentityHandoffReady()", route[lease..handoff]);
+        Assert.Contains("не отменяется клавишами Ctrl+Z", route);
         Assert.Contains("return;", route[scoped..legacy]);
         var entry = Read("EstimateView.Import.cs");
         Assert.Contains("scoped mode never falls through", entry);
@@ -230,6 +272,13 @@ public sealed class ExcelImportSqlSafetyTests
         Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", entry[capture..commit]);
         Assert.Contains("ReferenceEquals(original, _scopedExcelAppendOriginal)", entry[capture..commit]);
         Assert.Contains("!RouteIdentityCurrent() || !CanStartScopedExcelAppend(snapshot)", entry[picker..scopedDispatch]);
+        Assert.Contains("visit == _scopedEstimateVisit", entry[capture..commit]);
+        Assert.Contains("ReferenceEquals(ownerWindow, Window.GetWindow(this))", entry[capture..commit]);
+        var menu = Read("EstimateView.DocumentActions.cs");
+        Assert.Contains("ToolTipService.SetShowOnDisabled(item, true)", menu);
+        Assert.Contains("disabledReason: () => ScopedExcelAppendUnavailableReason(snapshot)", menu);
+        Assert.Contains("if (ExcelMenuCurrent()) ImportFile_Click(s, args);", menu);
+        Assert.Contains("Очистите поиск и фильтры", route);
         Assert.Equal(2, entry.Split("ImportStructuredExcelFile(dialog.FileName, revision, baseline, RouteIdentityCurrent)").Length - 1);
         Assert.Contains("mode == MessageBoxResult.Cancel || !RouteIdentityCurrent()", entry);
         Assert.Contains("if (!RouteIdentityCurrent() || (_bulkInsertPreview is not null", entry);

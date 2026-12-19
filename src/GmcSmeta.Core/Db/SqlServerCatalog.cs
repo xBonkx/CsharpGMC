@@ -1,7 +1,5 @@
 using System.Data;
 using System.Globalization;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -243,65 +241,14 @@ public static class SqlServerCatalog
                 ?? throw new DBConcurrencyException("Не прочитан исходный снимок для отмены СМР.")
             : null;
 
-        // Return only the latest positive historical value for catalog IDs
-        // present in this document. Keep the existing latest-id precedence
-        // across ALL documents, but don't transfer their entire price history.
-        var lastWork = new Dictionary<long, FillWorkRatePlan.Source>();
-        using (var history = new SqlCommand("""
-            WITH wanted AS (
-                SELECT DISTINCT p.catalog_item_id
-                FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
-                WHERE sy.contract_id=@contract AND p.catalog_item_id IS NOT NULL
-            ), latest AS (
-                SELECT p.catalog_item_id, MAX(p.id) AS position_id
-                FROM dbo.positions p JOIN wanted w ON w.catalog_item_id=p.catalog_item_id
-                WHERE p.work_price>0
-                GROUP BY p.catalog_item_id
-            )
-            SELECT l.catalog_item_id,p.id,p.work_price
-            FROM latest l JOIN dbo.positions p ON p.id=l.position_id
-            """, conn, tx))
-        {
-            history.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            using var r = history.ExecuteReader();
-            while (r.Read())
-            {
-                var catalogId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
-                lastWork.Add(catalogId, new(Convert.ToInt64(r.GetValue(1), CultureInfo.InvariantCulture),
-                    Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture)));
-            }
-        }
-
-        // Строки документа в порядке показа; первая строка с тем же именем/единицей приоритетна.
-        var rows = new List<FillWorkRatePlan.Row>();
-        using (var read = new SqlCommand(
-            "SELECT p.id, p.name, p.unit, p.catalog_item_id, p.work_price, p.parent_id, p.out_of_kp, sy.name " +
-            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@id ORDER BY sy.[order], sy.id, p.[order], p.id", conn, tx))
-        {
-            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-            using var r = read.ExecuteReader();
-            while (r.Read())
-            {
-                var key = Catalog.Key(
-                    r.IsDBNull(1) ? "" : r.GetString(1),
-                    r.IsDBNull(2) ? "" : r.GetString(2));
-                double? work = r.IsDBNull(4) ? null : Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture);
-                rows.Add(new(
-                    Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture), key,
-                    r.IsDBNull(3) ? null : Convert.ToInt64(r.GetValue(3), CultureInfo.InvariantCulture),
-                    work,
-                    r.IsDBNull(5) && (r.IsDBNull(6) || !Convert.ToBoolean(r.GetValue(6), CultureInfo.InvariantCulture)),
-                    r.IsDBNull(7) ? "" : r.GetString(7),
-                    r.IsDBNull(1) ? "" : r.GetString(1)));
-            }
-        }
+        var source = SqlCatalogFillWorkSource.Read(conn, tx, contractId, legacy: true);
+        var rows = source.Rows;
 
         var touchedActs = new HashSet<long>();
         var written = captureReceipt ? new Dictionary<long, (double Work, string Formulas)>() : null;
         var processed = 0;
         var changed = 0;
-        foreach (var choice in FillWorkRatePlan.Select(rows, lastWork, onlyEmpty))
+        foreach (var choice in FillWorkRatePlan.Select(rows, source.Latest, onlyEmpty))
         {
             var row = choice.Target;
             var value = choice.Donor.Work;
@@ -315,32 +262,8 @@ public static class SqlServerCatalog
                     read.Parameters.Add("@id", SqlDbType.BigInt).Value = row.Id;
                     oldFormulas = Convert.ToString(read.ExecuteScalar(), CultureInfo.InvariantCulture);
                 }
-                JsonObject? formulas;
-                try
-                {
-                    formulas = string.IsNullOrWhiteSpace(oldFormulas) ? new JsonObject() :
-                        JsonNode.Parse(oldFormulas) as JsonObject ?? throw new FormatException("Некорректный JSON формул.");
-                }
-                catch (Exception ex) when (ex is JsonException or FormatException)
-                {
-                    throw new InvalidOperationException("Нельзя безопасно обновить формулы позиции: " + ex.Message);
-                }
-                formulas.Remove("work_price");
-                var nextFormulas = formulas.ToJsonString();
-                using (var update = new SqlCommand(
-                    "UPDATE dbo.positions SET work_price=@v, formulas=@formulas WHERE id=@id " +
-                    "AND parent_id IS NULL AND ISNULL(out_of_kp,0)=0 " +
-                    "AND system_id IN (SELECT id FROM dbo.systems WHERE contract_id=@contract) " +
-                    "AND ((work_price IS NULL AND @old IS NULL) OR CONVERT(binary(8),work_price)=CONVERT(binary(8),@old))", conn, tx))
-                {
-                    update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-                    update.Parameters.Add("@old", SqlDbType.Float).Value = (object?)row.Work ?? DBNull.Value;
-                    update.Parameters.Add("@v", SqlDbType.Float).Value = value;
-                    update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = nextFormulas;
-                    update.Parameters.Add("@id", SqlDbType.BigInt).Value = row.Id;
-                    if (update.ExecuteNonQuery() != 1)
-                        throw new DBConcurrencyException("Позиция или её цена изменилась во время заполнения цен работ.");
-                }
+                var nextFormulas = FillWorkRatePlan.RemoveWorkFormula(oldFormulas);
+                WriteFillWorkRow(conn, tx, contractId, row, value, nextFormulas);
                 using (var acts = new SqlCommand(
                     "UPDATE dbo.act_lines SET work_price=@v WHERE position_id=@id " +
                     "AND act_id IN (SELECT id FROM dbo.acts WHERE signed=0 AND contract_id=@contract)", conn, tx))
@@ -352,10 +275,7 @@ public static class SqlServerCatalog
                 }
                 foreach (var actId in SqlServerDatabase.TouchedUnsignedActs(conn, tx, row.Id, contractId))
                     touchedActs.Add(actId);
-                LogPosition(conn, tx, row.Id,
-                    $"{title} / {row.SystemName} / {row.PositionName}: work_price: " +
-                    $"«{(row.Work ?? 0d).ToString("R", CultureInfo.InvariantCulture)}» → " +
-                    $"«{value.ToString("R", CultureInfo.InvariantCulture)}»", contractId);
+                LogFillWork(conn, tx, contractId, title, row, value);
                 written?.Add(row.Id, (value, nextFormulas));
                 changed++;
             }
@@ -390,6 +310,36 @@ public static class SqlServerCatalog
         if (SqlDmlCount.Execute(cmd) != 1)
             throw new DBConcurrencyException("Запись журнала каталога не подтверждена.");
     }
+
+    internal static void WriteFillWorkRow(SqlConnection conn, SqlTransaction tx, long contractId,
+        FillWorkRatePlan.Row row, double value, string nextFormulas, bool compareOriginalFormula = false,
+        string? originalFormula = null)
+    {
+        using var update = new SqlCommand(
+            "UPDATE dbo.positions SET work_price=@v, formulas=@formulas WHERE id=@id " +
+            "AND parent_id IS NULL AND ISNULL(out_of_kp,0)=0 " +
+            "AND system_id IN (SELECT id FROM dbo.systems WHERE contract_id=@contract) " +
+            "AND ((work_price IS NULL AND @old IS NULL) OR CONVERT(binary(8),work_price)=CONVERT(binary(8),@old))", conn, tx);
+        if (compareOriginalFormula)
+        {
+            update.CommandText += " AND ((formulas IS NULL AND @oldFormula IS NULL) OR " +
+                "(DATALENGTH(formulas)=DATALENGTH(@oldFormula) AND CONVERT(varbinary(max),formulas)=CONVERT(varbinary(max),@oldFormula)))";
+            update.Parameters.Add("@oldFormula", SqlDbType.NVarChar, -1).Value = (object?)originalFormula ?? DBNull.Value;
+        }
+        update.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        update.Parameters.Add("@old", SqlDbType.Float).Value = (object?)row.Work ?? DBNull.Value;
+        update.Parameters.Add("@v", SqlDbType.Float).Value = value;
+        update.Parameters.Add("@formulas", SqlDbType.NVarChar, -1).Value = nextFormulas;
+        update.Parameters.Add("@id", SqlDbType.BigInt).Value = row.Id;
+        if (update.ExecuteNonQuery() != 1)
+            throw new DBConcurrencyException("Позиция или её цена изменилась во время заполнения цен работ.");
+    }
+
+    internal static void LogFillWork(SqlConnection conn, SqlTransaction tx, long contractId, string title,
+        FillWorkRatePlan.Row row, double value) => LogPosition(conn, tx, row.Id,
+        $"{title} / {row.SystemName} / {row.PositionName}: work_price: " +
+        $"«{(row.Work ?? 0d).ToString("R", CultureInfo.InvariantCulture)}» → " +
+        $"«{value.ToString("R", CultureInfo.InvariantCulture)}»", contractId);
 
     private static void LogPosition(SqlConnection conn, SqlTransaction tx, long positionId,
         string details, long contractId)

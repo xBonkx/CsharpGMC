@@ -110,6 +110,76 @@ public sealed class StandaloneKpDiscountTests
                 command.Intent.Changes.Select(change => new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("""{"num_manual":true,"basis":true,"round_rows":true}""")]
+    public void Registered_ordinary_company_form_uses_exact_tag_and_same_discount_writer(string rules)
+    {
+        var before = Basis();
+        var owner = before.Standalone!.Owner with { CompanyId = 29, Form = "customer" };
+        var policy = SqlContractDiscountCommand.RequireStandaloneForm(owner, 5, "customer", rules, "Тест КП");
+        Assert.Equal(new SqlContractDiscountCommand.StandaloneFormPolicy(5, "customer", rules, "Тест КП"), policy);
+        before = before with { Standalone = before.Standalone with
+        { Owner = owner, Totals = before.Standalone.Totals with { Form = owner.Form }, FormPolicy = policy } };
+        var command = Create(before, 12.5m);
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("discount_percent", change.Target.Field);
+        var after = After(before);
+        SqlContractDiscountCommand.RequireStandalonePersisted(before, 12.5m, after);
+
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        Assert.True(command.MatchesReadback(after, receipt));
+        var undo = command.CreateStandaloneInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), after, Guid.NewGuid());
+        Assert.Equal(0d, Assert.Single(undo.Intent.Changes).Desired.Value);
+
+        foreach (var changed in new[]
+        {
+            policy! with { TagId = 6 },
+            policy! with { Rules = "{\"basis\":false}" },
+            policy! with { ObjectName = "Другой объект" }
+        })
+        {
+            var replaced = after with { Standalone = after.Standalone! with { FormPolicy = changed } };
+            Assert.False(command.MatchesReadback(replaced, receipt));
+            Assert.Throws<InvalidDataException>(() =>
+                SqlContractDiscountCommand.RequireStandalonePersisted(before, 12.5m, replaced));
+        }
+        Assert.Throws<SqlWriteDependencyException>(() => Create(before with
+            { Standalone = before.Standalone! with { FormPolicy = null } }, 12.5m));
+    }
+
+    [Theory]
+    [InlineData("""{"vat_top":true}""")]
+    [InlineData("""{"ks_dns":true}""")]
+    [InlineData("""{"ds_per_act":true}""")]
+    [InlineData("""{"unknown":true}""")]
+    [InlineData("""{"basis":true,"basis":false}""")]
+    [InlineData("""{"basis":1}""")]
+    [InlineData("""{"round_rows":true""")]
+    public void Unreviewed_customer_tag_remains_read_only(string rules)
+    {
+        var owner = new SqlContractDiscountCommand.StandaloneOwner(18, "КП-1", "", "customer");
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            SqlContractDiscountCommand.RequireStandaloneForm(owner, 5, "customer", rules, "Тест КП"));
+    }
+
+    [Fact]
+    public void Customer_form_rejects_missing_case_only_and_unowned_tags_and_pins_exact_tag_during_commit()
+    {
+        var owner = new SqlContractDiscountCommand.StandaloneOwner(18, "КП-1", "", "customer");
+        foreach (var (company, tagId, key, name) in new (long?, long?, string?, string)[]
+        { (null, 5, "customer", "Тест КП"), (18, null, null, "Тест КП"), (18, 5, "Customer", "Тест КП"),
+          (18, 5, "customer ", "Тест КП"), (18, 5, "customer", "Днепровский") })
+            Assert.Throws<SqlWriteDependencyException>(() =>
+                SqlContractDiscountCommand.RequireStandaloneForm(owner with { CompanyId = company }, tagId, key, "{}", name));
+        var writeSql = SqlContractDiscountCommand.StandaloneKpSql(write: true);
+        Assert.Contains("LEFT JOIN dbo.tags t WITH(HOLDLOCK)", writeSql);
+        Assert.Contains("JOIN dbo.objects o WITH(HOLDLOCK)", writeSql);
+        Assert.DoesNotContain("WITH(HOLDLOCK)", SqlContractDiscountCommand.StandaloneKpSql(write: false));
+    }
+
     [Fact]
     public void OrdinaryKpJoinsTheMenuSnapshotPathButDoesNotAdmitPartialOwners()
     {

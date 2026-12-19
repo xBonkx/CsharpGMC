@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Text.Json;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -34,7 +35,41 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         internal StandaloneBasis? Standalone { get; init; }
     }
     internal sealed record StandaloneOwner(long? CompanyId,string? Number,string? AnnexNumber,string Form);
-    internal sealed record StandaloneBasis(StandaloneOwner Owner,ContractTotals Totals);
+    internal sealed record StandaloneFormPolicy(long TagId,string Key,string Rules,string? ObjectName);
+    internal sealed record StandaloneBasis(StandaloneOwner Owner,ContractTotals Totals)
+    {
+        internal StandaloneFormPolicy? FormPolicy { get; init; }
+    }
+
+    private static bool IsDefaultKpForm(string form) => form is "" or "kp";
+
+    // A customer tag is not a legal contract. Only the exact registered tag
+    // and ordinary VAT-inclusive policy belong to this standalone writer.
+    internal static StandaloneFormPolicy? RequireStandaloneForm(StandaloneOwner owner,long? tagId,
+        string? key,string? rules,string? objectName)
+    {
+        if (!DiscountPolicy.SupportsDiscount(KsFinancialPolicy.HasRule(rules,"vat_top"),
+                KsFinancialPolicy.HasRule(rules,"ks_dns"),owner.Form,objectName))
+            throw new SqlWriteDependencyException("Итоговая скидка недоступна для этой формы КП.");
+        if (IsDefaultKpForm(owner.Form)) return null;
+        if (owner.CompanyId is not > 0 || tagId is not > 0 || key is null || key != owner.Form || rules is null)
+            throw new SqlWriteDependencyException("Не подтверждена форма заказчика для итоговой скидки.");
+        try
+        {
+            if (rules.Length != 0)
+            {
+                using var json=JsonDocument.Parse(rules);
+                var seen=new HashSet<string>(StringComparer.Ordinal);
+                if (json.RootElement.ValueKind!=JsonValueKind.Object || json.RootElement.EnumerateObject().Any(rule =>
+                    !seen.Add(rule.Name) || rule.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                    rule.Value.ValueKind==JsonValueKind.True && rule.Name is not ("num_manual" or "basis" or "round_rows")))
+                    throw new SqlWriteDependencyException("У формы заказчика есть неподдерживаемые правила итоговой скидки.");
+            }
+        }
+        catch (JsonException)
+        { throw new SqlWriteDependencyException("Не подтверждены правила формы заказчика для итоговой скидки."); }
+        return new(tagId.Value,key,rules,objectName);
+    }
     private readonly Original original;
     private readonly decimal percent;
     private readonly SqlWriteScopePlan scope;
@@ -48,7 +83,10 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         // cannot replace the original array behind an already prepared command.
         original=original with { Acts=original.Acts.ToArray() };
         if (original.Standalone is { } standalone && (original.AgreementId != 0 || original.BaseId is not null ||
-            original.Acts.Length != 0 || standalone.Totals.Id != original.ContractId || standalone.Totals.Kind != "kp"))
+            original.Acts.Length != 0 || standalone.Totals.Id != original.ContractId || standalone.Totals.Kind != "kp" ||
+            (standalone.FormPolicy is { } policy
+                ? RequireStandaloneForm(standalone.Owner,policy.TagId,policy.Key,policy.Rules,policy.ObjectName) != policy
+                : !IsDefaultKpForm(standalone.Owner.Form))))
             throw new SqlWriteDependencyException("Нет самостоятельного исходного КП для итоговой скидки.");
         FixtureNonce=nonce; this.original=original; this.percent=percent;
         var desired=(double)percent;
@@ -205,18 +243,23 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     // other writers. Lock the exact row on the write path, not unindexed ranges.
     internal static string StandaloneKpSql(bool write) => """
         SELECT pm.epoch,c.object_id,c.company_id,c.number,c.annex_number,c.form,
-               c.discount_percent,c.smr_amount,c.transport_amount,c.pnr_amount,o.name,t.rules
+               c.discount_percent,c.smr_amount,c.transport_amount,c.pnr_amount,o.name,t.rules,t.id,t.[key]
         FROM dbo.contracts c
         """ + (write ? " WITH(UPDLOCK,HOLDLOCK) " : " ") + """
-        JOIN dbo.objects o ON o.id=c.object_id
+        JOIN dbo.objects o
+        """ + (write ? " WITH(HOLDLOCK) " : " ") + """
+        ON o.id=c.object_id
         CROSS JOIN dbo.gmc_write_protocol pm
-        LEFT JOIN dbo.tags t ON t.[key]=c.form
+        LEFT JOIN dbo.tags t
+        """ + (write ? " WITH(HOLDLOCK) " : " ") + """
+        ON t.[key]=c.form
         WHERE c.id=@id AND pm.id=1 AND pm.protocol_version=2
           AND c.kind=N'kp' AND c.locked=0 AND o.archived=0 AND c.stage_rest=0
           AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_sum IS NULL
           AND c.agreement_id IS NULL AND c.base_contract_id IS NULL
           AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
-          AND (DATALENGTH(c.form)=0 OR (c.form COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.form)=4))
+          AND (DATALENGTH(c.form)=0 OR (c.form COLLATE Latin1_General_100_BIN2=N'kp' AND DATALENGTH(c.form)=4)
+               OR (c.company_id>0 AND t.id IS NOT NULL))
           AND NOT EXISTS(SELECT 1 FROM dbo.meta m WHERE m.[key]=@archive AND m.[value] IS NOT NULL)
           AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links m WHERE m.document_id=c.id)
           AND NOT EXISTS(SELECT 1 FROM dbo.contracts d WHERE d.base_contract_id=c.id)
@@ -237,6 +280,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         double rate;
         DependentMoney money;
         StandaloneOwner owner;
+        StandaloneFormPolicy? formPolicy;
         using (var cancellation=SqlReadCancellation.Register(cmd,token))
         using (var reader=SqlReadCancellation.ExecuteReader(cmd,token))
         {
@@ -248,11 +292,9 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
             owner=new(reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader,2),Text(3),Text(4),reader.GetString(5));
             rate=reader.GetDouble(6);
             money=ReadMoney(reader,7);
-            var rules=Text(11);
-            if (!double.IsFinite(rate) || rate is <0 or >100 ||
-                !DiscountPolicy.SupportsDiscount(KsFinancialPolicy.HasRule(rules,"vat_top"),
-                    KsFinancialPolicy.HasRule(rules,"ks_dns"),owner.Form,Text(10)) ||
-                reader.Read() || reader.NextResult())
+            formPolicy=RequireStandaloneForm(owner,
+                reader.IsDBNull(12) ? null : SqlInteger.ReadInt64(reader,12),Text(13),Text(11),Text(10));
+            if (!double.IsFinite(rate) || rate is <0 or >100 || reader.Read() || reader.NextResult())
                 throw new SqlWriteDependencyException("Итоговая скидка недоступна для этой формы КП.");
         }
         // The editor already calculated these totals in this same Snapshot.
@@ -261,8 +303,10 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         if (totals is null || totals.Id!=contract || totals.Kind!="kp" ||
             totals.Form!=owner.Form || totals.DiscountPercent!=AsDecimal(rate))
             throw new SqlWriteDependencyException("Нет точного финансового снимка КП.");
-        var standalone=new StandaloneBasis(owner,totals);
-        return new(epoch,contract,objectId,0,"",null,rate,[],SqlActSignatureCommand.Digest(standalone))
+        var standalone=new StandaloneBasis(owner,totals) { FormPolicy=formPolicy };
+        var financialDigest=formPolicy is null ? SqlActSignatureCommand.Digest(standalone)
+            : SqlActSignatureCommand.Digest(new { owner,totals,formPolicy });
+        return new(epoch,contract,objectId,0,"",null,rate,[],financialDigest)
             { Money=money, Standalone=standalone };
     }
 
@@ -350,7 +394,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
     {
         if (current.Standalone is not { } basis || persisted.Standalone is not { } after ||
             current.ContractId!=persisted.ContractId || current.ObjectId!=persisted.ObjectId ||
-            current.Epoch!=persisted.Epoch || basis.Owner!=after.Owner ||
+            current.Epoch!=persisted.Epoch || basis.Owner!=after.Owner || basis.FormPolicy!=after.FormPolicy ||
             persisted.AgreementId!=0 || persisted.BaseId is not null ||
             !SameNativeMoney(current.Money,persisted.Money) ||
             !SqlWriteValue.From(persisted.Rate).Equals(SqlWriteValue.From((double)desired)))
@@ -379,6 +423,7 @@ internal sealed class SqlContractDiscountCommand : ISqlWriteAdapter
         if(observed.Epoch!=original.Epoch || observed.ContractId!=original.ContractId ||
             observed.ObjectId!=original.ObjectId || observed.AgreementId!=original.AgreementId ||
             observed.BaseId!=original.BaseId || observed.Standalone?.Owner!=original.Standalone?.Owner ||
+            observed.Standalone?.FormPolicy!=original.Standalone?.FormPolicy ||
             (original.Standalone is not null && observed.Acts.Length!=0) ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
             receipt.RequestFingerprint!=Intent.RequestFingerprint ||

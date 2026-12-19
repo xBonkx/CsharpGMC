@@ -27,19 +27,24 @@ public partial class EstimateView
         var cursor = _scopedCursor;
         var original = _scopedExcelAppendOriginal;
         var owner = _scopedSession;
+        var visit = _scopedEstimateVisit;
+        var ownerWindow = Window.GetWindow(this);
+        var metadata = _doc;
         // File pickers, CommitEdit and confirmation dialogs can pump the dispatcher.
         // Never let an old request select a new protocol, document or displayed baseline.
         bool RouteIdentityCurrent() => ReferenceEquals(snapshot, _estimate) &&
             revision == _serverRevision && connection == _sqlConnectionString && contract == _contractId &&
             nonce == _scopedReadNonce && (nonce is null ||
                 (ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(original, _scopedExcelAppendOriginal) &&
-                 owner == _scopedSession));
+                 owner == _scopedSession && visit == _scopedEstimateVisit && ReferenceEquals(metadata, _doc) &&
+                 ReferenceEquals(ownerWindow, Window.GetWindow(this)) && !_detached && IsLoaded && IsVisible &&
+                 EstimateTablePanel.IsVisible));
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !RouteIdentityCurrent()) return;
         if (nonce is not null)
         {
             if (!CanStartScopedExcelAppend(snapshot))
             {
-                SetStatus("Добавление Excel не допущено для текущего документа S-01.", true);
+                SetStatus(ScopedExcelAppendUnavailableReason(snapshot), true);
                 return;
             }
             var picker = new Microsoft.Win32.OpenFileDialog
