@@ -46,6 +46,28 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void ScopedDocumentDeletionExplainsUnavailableTrashTransferAndCannotFallBack()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs");
+        var entry = menu[menu.IndexOf("Add(\"Удалить документ…", StringComparison.Ordinal)..];
+        Assert.Contains("_scopedReadNonce is null && ordinary && Write(false)", entry);
+        Assert.Contains("disabledReason: _scopedReadNonce is null ? null : () => MainWindow.ScopedDocumentDeleteUnavailable", entry);
+        Assert.Contains("ToolTipService.SetShowOnDisabled(item, true)", menu);
+        var tree = Source("MainWindow.xaml.cs");
+        var delete = tree.IndexOf("DeleteSqlServerContractFlow(doc));", StringComparison.Ordinal);
+        Assert.Contains("ScopedShellNonce is null && activeWrite", tree[(delete - 640)..delete]);
+        Assert.Contains("delete.ToolTip = ScopedDocumentDeleteUnavailable", tree[(delete - 640)..delete]);
+
+        var deletion = Source("MainWindow.Deletion.cs");
+        var flow = deletion[deletion.IndexOf("private async void DeleteSqlServerContractFlow", StringComparison.Ordinal)..];
+        var guard = flow.IndexOf("if (ScopedShellNonce is not null)", StringComparison.Ordinal);
+        var read = flow.IndexOf("SqlServerWorkspace.PrepareContractDeleteWithDiscard", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && read > guard);
+        Assert.Contains("StatusText.Text = ScopedDocumentDeleteUnavailable", flow[guard..read]);
+        Assert.Contains("return;", flow[guard..read]);
+    }
+
+    [Fact]
     public void WholeEstimateDiscountMenuUsesOnlyTheBoundOwnerAndAdmittedTotalRoute()
     {
         var menu = Source("EstimateView.DocumentActions.cs");
@@ -339,8 +361,12 @@ public sealed class EstimateDocumentActionsSourceTests
         var header = Source("EstimateView.Header.cs");
         foreach (var method in new[] { "OpenContractProperties", "CopyCurrentDocument",
             "MakeCurrentDocumentContract", "CreateDopAgreement", "MoveCurrentContract",
-            "DeleteCurrentDocument", "CreateGmcsLink", "CompareCurrentDocument" })
+            "DeleteCurrentDocument", "CreateGmcsLink" })
             Assert.Contains($"main.{method}(_doc, _publishedEstimateRevision);", header);
+        var compare = header[header.IndexOf("private void CompareDocs_Click", StringComparison.Ordinal)..
+            header.IndexOf("private async void LockToggle_Click", StringComparison.Ordinal)];
+        Assert.Contains("var revision = _publishedEstimateRevision;", compare);
+        Assert.Contains("main.CompareCurrentDocument(doc, revision, OwnerCurrent);", compare);
         Assert.Contains("main.OpenEstimateObjectTool(this, _doc, _publishedEstimateRevision, orders: true)", header);
         var main = Source("MainWindow.xaml.cs");
         Assert.Contains("expectedRevision: revision", main);

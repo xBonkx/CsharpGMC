@@ -11,11 +11,24 @@ public partial class EstimateView
     private bool _scopedContractHeaderOpening;
     private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits, string? DateText, string? BasisDate, string? NumberText, string? BasisNumber)? _scopedContractHeaderDraft;
 
+    // The properties belong to the document header, not to an active
+    // estimate-grid editor. An ordinary KP keeps that header over its
+    // financial tabs; the visible panel owns this specific modal visit.
+    private FrameworkElement? ScopedContractHeaderPanel() => _visibleEstimateMode switch
+    {
+        "estimate" => EstimateTablePanel,
+        "materials" when _doc.Kind == "kp" => MaterialsPanel,
+        "summary" when _doc.Kind == "kp" => SummaryPanel,
+        "totals" when _doc.Kind == "kp" => TotalsPanel,
+        _ => null
+    };
+
     private bool ScopedContractHeaderLifecycleCurrent(EstimateDocument snapshot) =>
         !_detached && IsLoaded && IsVisible && IsEnabled &&
         _scopedReadNonce is not null && !snapshot.Locked &&
         _scopedCursor is { IsPartial: false } cursor && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
-        _scopedFeedKinds?.Contains(ContractHeaderCommand.FixtureKind) == true && _visibleEstimateMode == "estimate" &&
+        _scopedFeedKinds?.Contains(ContractHeaderCommand.FixtureKind) == true &&
+        DocumentHeaderLayout.IsVisible && ScopedContractHeaderPanel() is { IsVisible: true } &&
         _doc is { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } &&
         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
 
@@ -28,7 +41,12 @@ public partial class EstimateView
     private async Task EditScopedContractHeaderAsync(EstimateDocument snapshot)
     {
         if (!CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
-            _scopedCursor is not { } cursor || Window.GetWindow(this) is not MainWindow main) return;
+            _scopedCursor is not { } cursor || ScopedContractHeaderPanel() is not { IsVisible: true } ownerPanel ||
+            Window.GetWindow(this) is not MainWindow main)
+        {
+            SetStatus("Реквизиты недоступны: проверьте, что КП не подписано, данные обновлены и сохранение завершилось.", true);
+            return;
+        }
         var document = _doc;
         var connection = _sqlConnectionString;
         var session = _scopedSession;
@@ -46,13 +64,14 @@ public partial class EstimateView
         bool OwnerBeforeAdmission() => !cancellation.IsCancellationRequested &&
             ReferenceEquals(document, _doc) && ReferenceEquals(snapshot, _estimate) &&
             ReferenceEquals(main, Window.GetWindow(this)) && ReferenceEquals(cursor, _scopedCursor) &&
+            ReferenceEquals(ownerPanel, ScopedContractHeaderPanel()) &&
             _contractId == id && _objectId == objectId && visit == _scopedEstimateVisit &&
             _sqlConnectionString == connection && _scopedReadNonce == nonce && _scopedSession == session &&
             ScopedContractHeaderLifecycleCurrent(snapshot);
         bool Current() => OwnerBeforeAdmission() && ScopedEstimateReady(snapshot) && CanTransferDocument;
         _scopedContractHeaderOpening = true;
         Unloaded += LostPage;
-        EstimateTablePanel.IsVisibleChanged += LostEstimate;
+        ownerPanel.IsVisibleChanged += LostEstimate;
         try
         {
             var recovery = SqlFeedSnapshot.RequireRecoveryBasis(cursor, _scopedFeedCursor) ?? cursor;
@@ -133,11 +152,16 @@ public partial class EstimateView
                 changedDate ? dialog.DateBox.Text : null, basis.Identity.NativeDate,
                 changedNumber ? dialog.NumberBox.Text : null, basis.Identity.NativeNumber);
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
-            var command = ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: changedNumber ? value.Number : info.Number, Date: value.Date,
-                Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
-                Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
-            if (command is null) { _scopedContractHeaderDraft = null; return; }
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+            var prepared = await Task.Run(() =>
+            {
+                var command = ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: changedNumber ? value.Number : info.Number, Date: value.Date,
+                    Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
+                    Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
+                return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);
+            }, cancellation.Token);
+            if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
+            if (prepared is null) { _scopedContractHeaderDraft = null; return; }
+            await SubmitScopedEstimateAsync(prepared,
                 historicalDs ? "Организация и НДС ДС" : "Реквизиты КП", "header", value.Name,
                 ownerBeforeAdmission: OwnerBeforeAdmission);
         }
@@ -146,7 +170,7 @@ public partial class EstimateView
         finally
         {
             Unloaded -= LostPage;
-            EstimateTablePanel.IsVisibleChanged -= LostEstimate;
+            ownerPanel.IsVisibleChanged -= LostEstimate;
             _scopedContractHeaderOpening = false;
         }
     }
@@ -154,7 +178,7 @@ public partial class EstimateView
     private async Task OpenScopedKpPhaseAsync(Button button, EstimateDocument snapshot)
     {
         if (_scopedContractHeaderOpening) return;
-        if (!CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
+        if (_visibleEstimateMode != "estimate" || !CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { } cursor || Window.GetWindow(this) is not MainWindow main)
         {
             SetStatus("Изменение этапа подготовки недоступно: проверьте, что КП открыто, не подписано и данные обновлены.", true);

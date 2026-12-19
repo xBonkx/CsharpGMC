@@ -8,6 +8,9 @@ namespace GmcSmeta.App;
 
 public partial class MainWindow
 {
+    internal const string ScopedDocumentDeleteUnavailable =
+        "Удаление целого документа в корзину пока не подключено в режиме S-01.";
+
     private bool _workspaceDeletionBusy;
     private bool _workspaceDeletionUncertain;
 
@@ -119,6 +122,11 @@ public partial class MainWindow
 
     private async void DeleteSqlServerContractFlow(DocRow doc, string? expectedRevision = null)
     {
+        if (ScopedShellNonce is not null)
+        {
+            StatusText.Text = ScopedDocumentDeleteUnavailable;
+            return;
+        }
         if (!CanDeleteWorkspace || doc.IsKpArchived || doc.Locked || doc.IsStage || doc.StageRest ||
             _objects.FirstOrDefault(row => row.Id == doc.ObjectId && !row.Archived) is not { } parent ||
             CaptureObjectMutation(parent) is not { } captured || !CanStartDocumentMutation(doc)) return;

@@ -451,22 +451,18 @@ public partial class MainWindow : Window
 
     private void NavigationTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
+        ++_treeSelectionVersion;
+        if (_startupClosed || !_ready || _syncingNavigation || e.NewValue is not TreeViewItem node ||
+            ReferenceEquals(node.Tag, NavigationPlaceholder) ||
+            !ReferenceEquals(NavigationTree.SelectedItem, node)) return;
+        var owner = CaptureTreeSelectionOwner();
         CommandManager.InvalidateRequerySuggested();
-        if (!_ready || _syncingNavigation || e.NewValue is not TreeViewItem node ||
-            ReferenceEquals(node.Tag, NavigationPlaceholder)) return;
         if ((node.Tag is not DocRow selected || selected.Id != _openDocumentId) && !CanLeaveScopedEstimate())
         {
-            // WPF selected the destination before this callback. Keep the tree on the retained editor.
-            if (!ReferenceEquals(NavigationTree.SelectedItem, node)) return;
-            _syncingNavigation = true;
-            try
-            {
-                if (e.OldValue is TreeViewItem previous) previous.IsSelected = true;
-                else node.IsSelected = false;
-            }
-            finally { _syncingNavigation = false; }
+            QueueBlockedNavigationSelection(owner);
             return;
         }
+        if (!owner.Matches(CaptureTreeSelectionOwner())) return;
         if (node.Tag is DocRow doc) OpenEstimate(doc.Id);
         else if (node.Tag is ObjectRow obj) ShowObject(obj);
         else ShowEmptyPage();
@@ -648,7 +644,8 @@ public partial class MainWindow : Window
 
     internal void DeleteCurrentDocument(DocRow doc, string revision) => DeleteSqlServerContractFlow(doc, revision);
 
-    internal void CompareCurrentDocument(DocRow doc, string revision) => OpenCompare(doc, revision);
+    internal void CompareCurrentDocument(DocRow doc, string revision, Func<bool> actionOwnerCurrent) =>
+        OpenCompare(doc, revision, actionOwnerCurrent);
 
     /// <summary>Перечитать объекты и документы, перестроить дерево и выбрать объект — как refresh(("obj", id)) в Python.</summary>
     internal int SaveObjectProperties(ObjectProperties properties, int? id = null)
@@ -1537,8 +1534,13 @@ public partial class MainWindow : Window
                 menu.Items.Add(new Separator());
                 var delete = ContextMenuIcons.Create(
                     doc.Kind switch { "main" => "Удалить приложение…", "dop" => "Удалить допсоглашение…", _ => "Удалить КП…" },
-                    "Trash", activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest &&
+                    "Trash", ScopedShellNonce is null && activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest &&
                         !_workspaceDeletionBusy && !_workspaceDeletionUncertain, danger: true);
+                if (ScopedShellNonce is not null)
+                {
+                    delete.ToolTip = ScopedDocumentDeleteUnavailable;
+                    ToolTipService.SetShowOnDisabled(delete, true);
+                }
                 delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
                 menu.Items.Add(delete);
             }
@@ -1927,6 +1929,8 @@ public partial class MainWindow : Window
 
     private void SynchronizeNavigation(DocRow doc, bool rebuildTree = false)
     {
+        var wasSyncing = _syncingNavigation;
+        var wasReady = _ready;
         _syncingNavigation = true;
         try
         {
@@ -1936,11 +1940,15 @@ public partial class MainWindow : Window
             {
                 _ready = false;
                 (mode == NavigationMode.Archive ? ArchiveMode : mode == NavigationMode.Kp ? KpMode : ContractsMode).IsChecked = true;
-                _ready = true;
+                _ready = wasReady;
                 RememberNavigationMode();
                 rebuildTree = true;
             }
             if (rebuildTree) RefreshNavigation();
+            // The ordinary tree-click route has already selected this node.
+            // Reassigning it or requesting UIA scrolling here is redundant.
+            if (_documentNodes.TryGetValue(doc.Id, out var alreadySelected) &&
+                ReferenceEquals(NavigationTree.SelectedItem, alreadySelected) && alreadySelected.IsSelected) return;
             // A direct open, .gmcs link or global search may target a document
             // in a branch that has never been expanded in this session.
             if (_objectNodes.TryGetValue(doc.ObjectId, out var objectNode))
@@ -1949,12 +1957,13 @@ public partial class MainWindow : Window
             {
                 for (var parent = ItemsControl.ItemsControlFromItemContainer(node) as TreeViewItem;
                      parent is not null; parent = ItemsControl.ItemsControlFromItemContainer(parent) as TreeViewItem)
-                    parent.IsExpanded = true;
-                node.IsSelected = true;
-                node.BringIntoView();
+                    if (!parent.IsExpanded) parent.IsExpanded = true;
+                if (ReferenceEquals(NavigationTree.SelectedItem, node) && node.IsSelected) return;
+                if (!node.IsSelected) node.IsSelected = true;
+                if (ReferenceEquals(NavigationTree.SelectedItem, node) && node.IsVisible) node.BringIntoView();
             }
         }
-        finally { _ready = true; _syncingNavigation = false; }
+        finally { _ready = wasReady; _syncingNavigation = wasSyncing; }
     }
 
     protected override void OnClosed(EventArgs e)

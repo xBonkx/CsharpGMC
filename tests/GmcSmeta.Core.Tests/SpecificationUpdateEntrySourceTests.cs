@@ -45,6 +45,51 @@ public sealed class SpecificationUpdateEntrySourceTests
         return (terminal, commit);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(51L)]
+    public void ReadOnlyScopeAdmitsOnlyOrdinaryKpAndKeepsCompanyIdentity(long? company)
+    {
+        var owner = new GmcSmeta.Core.Db.SqlSectionIdentity(42, 8, Guid.NewGuid(), "", "kp", company,
+            null, null, "", null, "", null, false, true);
+        Assert.True(GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(owner));
+        Assert.False(GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(owner with { StageOf = 44 }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(owner with { Locked = true }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(owner with { AgreementId = 4 }));
+        Assert.False(GmcSmeta.Core.Db.SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(owner with { BaseContractId = 7 }));
+    }
+
+    [Fact]
+    public void ScopedSpecificationUsesPinnedReadOnlyComparisonAndNeverReturnsAWritePlan()
+    {
+        var entry = Source("GmcSmeta.App", "EstimateView.SpecificationUpdate.cs");
+        Assert.Contains("await OpenScopedSpecificationPreviewAsync(snapshot, owner, scopedNonce);\n            return;", entry);
+        Assert.Contains("identity.CompanyId == _doc.CompanyId", entry);
+        Assert.Contains("visit == _scopedEstimateVisit && session == _scopedSession", entry);
+        Assert.Contains("result.IsCompletedContinuationOf(displayed)", entry);
+
+        var window = Source("GmcSmeta.App", "ExcelExistingUpdatePreviewWindow.cs");
+        var scoped = window.IndexOf("if (scopedComparison is { } preview)", StringComparison.Ordinal);
+        var legacy = window.IndexOf("var result = await Task.Run", scoped, StringComparison.Ordinal);
+        var readOnly = window[scoped..legacy];
+        Assert.Contains("preview.Current(comparison.Cursor)", readOnly);
+        Assert.Contains("token.IsCancellationRequested", readOnly);
+        Assert.Contains("_grid.ItemsSource = comparison.Differences", readOnly);
+        Assert.DoesNotContain("PublishPlan(", readOnly);
+        Assert.DoesNotContain("DialogResult = true", readOnly);
+        Assert.Contains("safe.Visibility = clear.Visibility = _resolve.Visibility = _confirm.Visibility = Visibility.Collapsed", window);
+
+        var sql = Source("GmcSmeta.Core", Path.Combine("Db", "SqlServerExcelExistingUpdate.ScopedPreview.cs"));
+        Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", sql);
+        Assert.Contains("FileFingerprint(workbook, ct), fingerprint", sql);
+        Assert.Contains("if (actual != expected)", sql);
+        Assert.Contains("parent_system.contract_id<>@id", sql);
+        Assert.Contains("captureBaseline: false", sql);
+        Assert.DoesNotContain("LockRevision", sql);
+        Assert.DoesNotContain("BumpRevision", sql);
+        Assert.DoesNotContain("SqlWriteExecutor", sql);
+    }
+
     [Fact]
     public void ReconciliationIsSeparateAndScopedToTheOpenKp()
     {
@@ -52,8 +97,9 @@ public sealed class SpecificationUpdateEntrySourceTests
         var entry = Read("EstimateView.SpecificationUpdate.cs");
         Assert.Contains("AddSpecificationUpdateCommand(menu);", Read("EstimateView.xaml.cs"));
         var actions = Read("EstimateView.DocumentActions.cs");
-        Assert.Contains("Add(\"Актуализировать из спецификации…\", SpecificationUpdate_Click", actions);
-        Assert.Contains("() => Current() && CanOpenSpecificationUpdate(), kp)", actions);
+        Assert.Contains("Add(SpecificationUpdateCaption", actions);
+        Assert.Contains("() => SpecificationMenuCurrent() && CanOpenSpecificationUpdate(), kp", actions);
+        Assert.Contains("if (SpecificationMenuCurrent()) SpecificationUpdate_Click(s, args);", actions);
         Assert.DoesNotContain(", UpdateSpec_Click,", actions);
         var legacy = Read("EstimateView.SpecUpdate.cs");
         Assert.DoesNotContain("UpdateSpec_Click(", legacy);

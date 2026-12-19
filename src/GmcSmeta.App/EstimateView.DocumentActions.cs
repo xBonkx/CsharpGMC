@@ -66,9 +66,11 @@ public partial class EstimateView
         }
 
         Group("Документ");
+        var propertiesPanel = ScopedContractHeaderPanel();
         Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" : "Свойства: название, организация, примечание…",
             EditTitle_Click, "Edit", () => ordinary && (_scopedReadNonce is null
-                ? Write(false) : Current() && CanStartScopedContractHeader(snapshot)), ordinary);
+                ? Write(false) : Current() && ReferenceEquals(propertiesPanel, ScopedContractHeaderPanel()) &&
+                    CanStartScopedContractHeader(snapshot)), ordinary);
         Add("Название этапа…", EditTitle_Click, "Edit", () => Write(false), _doc.IsStage && !_doc.StageRest);
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
             LockToggle_Click, "Check", () => Current() && (_scopedReadNonce is null
@@ -85,7 +87,9 @@ public partial class EstimateView
         Add("Перенести в другой договор / группу…", MoveContract_Click, null, () => Write(true), annex);
         Add("Этапы — вычесть приложения из КП (режим вкл / выкл)", ToggleInlineStages_Click, "Layers",
             () => Settled() && !_inlineStageCommandBusy && _inlineStagesOn == stageMode, kp);
-        Add("Сравнить с другим документом…", CompareDocs_Click, "List", Settled);
+        Add("Сравнить с другим документом…", CompareDocs_Click, "List",
+            () => Settled() && (_scopedReadNonce is null || main.CanOfferOwnedKpComparison(document, this)),
+            disabledReason: () => "Для сравнения нужны два открытых для просмотра обычных КП одного объекта.");
         Group("Цены");
         Add("Скопировать расценки", TransferRates_Click, "Download", () => Write(false), kp);
         var discountNonce = _scopedReadNonce;
@@ -109,8 +113,15 @@ public partial class EstimateView
                 if (ExcelMenuCurrent()) ImportFile_Click(s, args);
             }, "Upload", () => ExcelMenuCurrent() && CanStartScopedExcelAppend(snapshot),
             kp && excelNonce is not null, disabledReason: () => ScopedExcelAppendUnavailableReason(snapshot));
-        Add("Актуализировать из спецификации…", SpecificationUpdate_Click, "Upload",
-            () => Current() && CanOpenSpecificationUpdate(), kp);
+        var specificationNonce = _scopedReadNonce;
+        var specificationVisit = _scopedEstimateVisit;
+        bool SpecificationMenuCurrent() => Current() && specificationNonce == _scopedReadNonce &&
+            specificationVisit == _scopedEstimateVisit;
+        Add(SpecificationUpdateCaption, (s, args) =>
+            {
+                if (SpecificationMenuCurrent()) SpecificationUpdate_Click(s, args);
+            }, "Upload", () => SpecificationMenuCurrent() && CanOpenSpecificationUpdate(), kp,
+            disabledReason: SpecificationUpdateUnavailableReason);
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);
         Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers", () => Write(false), kp);
         Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers", () => Write(false), kp);
@@ -121,7 +132,8 @@ public partial class EstimateView
         Add("История изменений документа…", ShowHistory_Click, "History", Current);
         Add("Сохранить ссылку на расчёт в папку…", SaveDocumentLink_Click, "Folder", Settled);
         menu.Items.Add(new Separator());
-        Add("Удалить документ…", DeleteContract_Click, "Trash", () => ordinary && Write(false), danger: true);
+        Add("Удалить документ…", DeleteContract_Click, "Trash", () => _scopedReadNonce is null && ordinary && Write(false),
+            danger: true, disabledReason: _scopedReadNonce is null ? null : () => MainWindow.ScopedDocumentDeleteUnavailable);
 
         _documentActionsMenu = menu;
         menu.Closed += (_, _) =>

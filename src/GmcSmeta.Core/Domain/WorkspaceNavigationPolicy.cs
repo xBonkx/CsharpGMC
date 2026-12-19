@@ -22,6 +22,18 @@ public static class WorkspaceNavigationPolicy
             : hasKp ? NavigationMode.Kp : NavigationMode.Contracts;
     }
 
+    // A renderer can briefly report a destination before the old editor
+    // permits leaving. Only the exact blocked selection may be restored.
+    internal readonly record struct TreeSelectionOwner(long SelectionVersion, long Visit, long DataGeneration,
+        NavigationMode Mode, int? DocumentId, object? Page, object? Node, string? Nonce, string? Connection)
+    {
+        internal bool Matches(TreeSelectionOwner current) =>
+            SelectionVersion == current.SelectionVersion && Visit == current.Visit &&
+            DataGeneration == current.DataGeneration && Mode == current.Mode && DocumentId == current.DocumentId &&
+            ReferenceEquals(Page, current.Page) && ReferenceEquals(Node, current.Node) &&
+            Nonce == current.Nonce && Connection == current.Connection;
+    }
+
     public static bool CanPublishData(long capturedGeneration, long currentGeneration,
         string capturedConnection, string? currentConnection, bool closed) =>
         !closed && capturedGeneration == currentGeneration &&

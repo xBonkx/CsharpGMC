@@ -477,6 +477,53 @@ public partial class EstimateView
         }
     }
 
+    private const string ScopedCatalogInsertUnavailable =
+        "Только просмотр. Добавление из справочника в КП в S-01 пока недоступно.";
+
+    private bool ScopedCatalogBrowseOwnerReady() =>
+        _scopedReadNonce is not null && _scopedCursor is { IsPartial: false } &&
+        !_detached && IsLoaded && _estimate is { Locked: false } &&
+        _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+        Window.GetWindow(this) is MainWindow shell && shell.IsCurrentEstimatePage(_contractId, _objectId, this);
+
+    private bool CanOpenScopedCatalogFromEstimate() =>
+        ScopedCatalogBrowseOwnerReady() && _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible;
+
+    private void OpenScopedCatalogFromEstimate()
+    {
+        if (!CanOpenScopedCatalogFromEstimate() || _scopedReadNonce is not { } nonce ||
+            _scopedCursor is not { IsPartial: false } displayed || Window.GetWindow(this) is not MainWindow shell)
+        {
+            SetStatus(ScopedCatalogInsertUnavailable, true);
+            return;
+        }
+
+        var connection = _sqlConnectionString;
+        var visit = _scopedEstimateVisit;
+        var contract = _contractId;
+        var objectId = _objectId;
+        var document = _doc;
+        bool Current() => CanOpenScopedCatalogFromEstimate() && ReferenceEquals(Window.GetWindow(this), shell) &&
+            visit == _scopedEstimateVisit && nonce == _scopedReadNonce && connection == _sqlConnectionString &&
+            contract == _contractId && objectId == _objectId && ReferenceEquals(document, _doc) &&
+            _scopedCursor is { IsPartial: false } live && live.IsCompletedContinuationOf(displayed);
+        if (!Current()) return;
+
+        try
+        {
+            // Use the already admitted SQL Snapshot browse/history window. In
+            // this mode it has no mutation or selection-to-insert path.
+            var catalog = new CatalogWindow(connection, nonce, Current, displayed,
+                () => Current() ? _scopedCursor : null, readOnlyHint: ScopedCatalogInsertUnavailable)
+            {
+                Owner = shell,
+                Title = "Из справочника — просмотр"
+            };
+            if (Current()) catalog.ShowDialog();
+        }
+        catch (Exception ex) { if (Current()) SetStatus(ex.Message, true); }
+    }
+
     /// <summary>
     /// Ctrl+K / «Из справочника…»: отметить номенклатуру с количеством и вставить
     /// позиции под выбранной строкой (kp_editor.add_from_catalog). Цена и закуп
@@ -486,6 +533,13 @@ public partial class EstimateView
     {
         if (_estimate?.Locked == true)
             return;
+        if (_scopedReadNonce is not null)
+        {
+            // Ctrl+K shares this handler. Do not commit the edited cell or
+            // open the legacy picker for a scoped read-only visit.
+            OpenScopedCatalogFromEstimate();
+            return;
+        }
         if (_serverConflict)
         {
             SetStatus("Сначала обнови смету: серверная ревизия изменилась.", true);

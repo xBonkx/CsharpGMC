@@ -14,8 +14,8 @@ public sealed class CompareReadLifecycleTests
         var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "CompareDialog.xaml.cs"));
         var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCompare.cs"));
         Assert.Contains("proved = await SqlServerCompare.ProveOwnedExportAsync", ui);
-        Assert.Contains("selectedPair.A, selectedPair.B, res, cursor, kinds, token", ui);
-        Assert.Contains("ReadOwnedPair(conn, tx, objectId, idA, idB, ct)", core);
+        Assert.Contains("selectedPair.A, selectedPair.B, res, cursor, kinds, token, _ordinaryOwnedKpOnly", ui);
+        Assert.Contains("ReadOwnedPair(conn, tx, objectId, idA, idB, ct, ordinaryKpOnly)", core);
         Assert.Contains("SqlKpExportProjection.SameComparison(rendered,", core);
     }
 
@@ -70,7 +70,7 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token)", source);
         Assert.Contains("SqlServerCompare.CompareOwnedSchema32(_connectionString, nonce, _objectId,", source);
-        Assert.Contains("a.Id, b.Id, displayed, token)", source);
+        Assert.Contains("a.Id, b.Id, displayed, token, _ordinaryOwnedKpOnly)", source);
         Assert.Contains("live?.IsCompletedContinuationOf(displayed) == true", source);
         Assert.Contains("snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())", source);
         Assert.Contains("_displayedCursor = snapshot.Cursor;", source);
@@ -158,7 +158,7 @@ public sealed class CompareReadLifecycleTests
         var probe = ui.IndexOf("await SqlServerCompare.ProveOwnedExportAsync(_connectionString, nonce, _objectId,", stage, StringComparison.Ordinal);
         var proof = ui.IndexOf("!proved.IsCompletedContinuationOf(_scopedCursor?.Invoke())", probe, StringComparison.Ordinal);
         Assert.True(probe > stage && proof > probe && proof < fence);
-        Assert.Contains("selectedPair.A, selectedPair.B, res, cursor, kinds, token", ui);
+        Assert.Contains("selectedPair.A, selectedPair.B, res, cursor, kinds, token, _ordinaryOwnedKpOnly", ui);
         Assert.Contains("ReferenceEquals(cursor, _displayedCursor)", ui);
         Assert.Contains("ReferenceEquals(kinds, _displayedKinds)", ui);
         Assert.Contains("_displayedKinds = snapshot.Kinds;", ui);

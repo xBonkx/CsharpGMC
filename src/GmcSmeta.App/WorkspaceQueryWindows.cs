@@ -462,7 +462,8 @@ public sealed class CatalogWindow : Window
     public CatalogWindow(string connectionString) : this(connectionString,null,null) { }
 
     internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool>? routeCurrent,
-        SqlWriteFeedCursor? displayed = null, Func<SqlWriteFeedCursor?>? liveCatalogCursor = null)
+        SqlWriteFeedCursor? displayed = null, Func<SqlWriteFeedCursor?>? liveCatalogCursor = null,
+        string? readOnlyHint = null)
     {
         if (ownedNonce is not null && liveCatalogCursor is null)
             throw new ArgumentNullException(nameof(liveCatalogCursor));
@@ -487,7 +488,7 @@ public sealed class CatalogWindow : Window
         root.Children.Add(heading);
         var hint = WorkspaceWindowUi.Hint(_catalogNonce is null
             ? "Наполняется из КП. Цена — последняя записанная; история содержит источник и дату."
-            : "Только просмотр: цены и их история. Изменение справочника в режиме S-01 не допущено.");
+            : readOnlyHint ?? "Только просмотр: цены и их история. Изменение справочника в режиме S-01 не допущено.");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
         var search = ReferenceWindowUi.Search(_filter,"Поиск: несколько слов в любом порядке, например «клапан 500 250»");
         DockPanel.SetDock(search, Dock.Top); search.Margin = LayoutSpacing.Get("LayoutCompactSectionGap");

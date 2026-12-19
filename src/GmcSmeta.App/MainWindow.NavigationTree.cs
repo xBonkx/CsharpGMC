@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 
@@ -9,6 +10,38 @@ public partial class MainWindow
 {
     private readonly Dictionary<NavigationMode, HashSet<string>> _knownNavigationNodes = new();
     private Dictionary<int, NavigationObject> _navigationGroups = new();
+
+    private long _treeSelectionVersion;
+
+    private WorkspaceNavigationPolicy.TreeSelectionOwner CaptureTreeSelectionOwner() =>
+        new(_treeSelectionVersion, _estimateOpenGeneration, _navigationDataGeneration, CurrentMode,
+            _openDocumentId, PageHost.Content, NavigationTree.SelectedItem, ScopedShellNonce, _sqlConnectionString);
+
+    private void QueueBlockedNavigationSelection(WorkspaceNavigationPolicy.TreeSelectionOwner owner)
+    {
+        // Do not change TreeView selection inside SelectedItemChanged. WPF
+        // raises selection and automation notifications while that stack is live.
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (_startupClosed || !_ready || _syncingNavigation || !owner.Matches(CaptureTreeSelectionOwner()) ||
+                owner.Node is not TreeViewItem rejected || !rejected.IsSelected) return;
+
+            // OldValue can itself be another rejected destination. Restore
+            // the document that actually owns the editor, not a stale node.
+            var wasSyncing = _syncingNavigation;
+            _syncingNavigation = true;
+            try
+            {
+                if (owner.DocumentId is int id && _documentNodes.TryGetValue(id, out var retained))
+                {
+                    if (!ReferenceEquals(retained, rejected) && !retained.IsSelected)
+                        retained.IsSelected = true;
+                }
+                else rejected.IsSelected = false;
+            }
+            finally { _syncingNavigation = wasSyncing; }
+        }));
+    }
 
     private void RefreshNavigation()
     {

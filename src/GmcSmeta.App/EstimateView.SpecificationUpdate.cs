@@ -13,7 +13,24 @@ public partial class EstimateView
     private bool CanOpenSpecificationUpdate() =>
         _isKp && !_doc.IsStage && !_doc.StageRest &&
         !_specificationUpdateOpening && CanTransferDocument &&
-        CanAppendImport(_serverRevision);
+        (_scopedReadNonce is null ? CanAppendImport(_serverRevision) :
+            _estimate is { } snapshot && CanCompareScopedSpecification(snapshot));
+
+    private string SpecificationUpdateCaption => _scopedReadNonce is null
+        ? "Актуализировать из спецификации…" : "Сравнить со спецификацией Excel… (только просмотр)";
+
+    private string SpecificationUpdateUnavailableReason() => _scopedReadNonce is null
+        ? "Завершите редактирование и обновите КП."
+        : _scopedStructureIdentity is null
+            ? "Сравнение доступно только для обычного открытого КП без этапов, связанных документов и блокировки."
+            : "Завершите редактирование и дождитесь сверки КП, затем повторите сравнение.";
+
+    private bool CanCompareScopedSpecification(EstimateDocument snapshot) =>
+        ScopedEstimateReady(snapshot) && _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible &&
+        !_inlineStagesOn && EstimateWriteStateCurrent() && !HasActiveEstimateEdit() && !_doc.IsKpArchived &&
+        _scopedStructureIdentity is { } identity && identity.ContractId == _contractId &&
+        identity.ObjectId == _objectId && identity.CompanyId == _doc.CompanyId &&
+        SqlServerExcelExistingUpdate.SupportsScopedSpecificationPreview(identity);
 
     // Independent of the selected row: reconciliation concerns the whole open KP.
     private void AddSpecificationUpdateCommand(ContextMenu menu)
@@ -21,9 +38,14 @@ public partial class EstimateView
         if (!_isKp || _doc.IsStage || _doc.StageRest) return;
         var item = new MenuItem
         {
-            Header = "Актуализировать из спецификации…",
+            Header = SpecificationUpdateCaption,
             IsEnabled = CanOpenSpecificationUpdate()
         };
+        if (!item.IsEnabled)
+        {
+            item.ToolTip = SpecificationUpdateUnavailableReason();
+            ToolTipService.SetShowOnDisabled(item, true);
+        }
         item.Click += SpecificationUpdate_Click;
         menu.Items.Add(item);
     }
@@ -32,6 +54,12 @@ public partial class EstimateView
     {
         if (!CanOpenSpecificationUpdate() || _estimate is not { } snapshot ||
             Window.GetWindow(this) is not MainWindow owner) return;
+
+        if (_scopedReadNonce is { } scopedNonce)
+        {
+            await OpenScopedSpecificationPreviewAsync(snapshot, owner, scopedNonce);
+            return; // Scoped comparison must never enter the legacy mutation path.
+        }
 
         var document = _doc;
         var connection = _sqlConnectionString;
@@ -117,6 +145,58 @@ public partial class EstimateView
             if (owner.IsLoaded)
                 MessageBox.Show(owner, ex.Message, "Актуализация из спецификации",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { _specificationUpdateOpening = false; }
+    }
+
+    private async Task OpenScopedSpecificationPreviewAsync(EstimateDocument snapshot, MainWindow owner, string nonce)
+    {
+        if (_scopedStructureIdentity is not { } identity || _scopedCursor is not { } displayed ||
+            !CanCompareScopedSpecification(snapshot)) return;
+        var document = _doc;
+        var connection = _sqlConnectionString;
+        var visit = _scopedEstimateVisit;
+        var session = _scopedSession;
+        bool Current(SqlWriteFeedCursor? result = null) =>
+            nonce == _scopedReadNonce && visit == _scopedEstimateVisit && session == _scopedSession &&
+            connection == _sqlConnectionString && ReferenceEquals(document, _doc) &&
+            ReferenceEquals(displayed, _scopedCursor) && ReferenceEquals(identity, _scopedStructureIdentity) &&
+            ReferenceEquals(owner, Window.GetWindow(this)) && owner.IsCurrentEstimatePage(_contractId, _objectId, this) &&
+            CanCompareScopedSpecification(snapshot) && (result is null || result.IsCompletedContinuationOf(displayed));
+
+        _specificationUpdateOpening = true;
+        try
+        {
+            if (!Current()) return;
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Сравнить КП со спецификацией Excel (только просмотр)",
+                Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
+                CheckFileExists = true
+            };
+            if (picker.ShowDialog(owner) != true || !Current()) return;
+            var path = picker.FileName;
+            SetStatus("Чтение спецификации…", false);
+            var (fingerprint, imported) = await Task.Run(
+                () => ExcelWorkbookReader.ReadWithFingerprint(path, CancellationToken.None));
+            if (!Current()) return;
+            if (imported.Blocks.Count == 0)
+                throw new InvalidOperationException("В файле не найдено спецификаций. " + string.Join("; ", imported.Notes));
+            var comparison = new ExcelExistingUpdatePreviewWindow.ScopedComparison(
+                (block, token) => SqlServerExcelExistingUpdate.CompareOwnedSpecificationAsync(
+                    connection, nonce, displayed, identity, path, fingerprint, block, token), Current);
+            var preview = new ExcelExistingUpdatePreviewWindow(owner, imported, [document],
+                document.ObjectId, connection, path, fingerprint, comparison);
+            preview.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            if (Current())
+            {
+                SetStatus("Сравнение не выполнено: " + ex.Message, true);
+                MessageBox.Show(owner, ex.Message, "Сравнение со спецификацией",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
         finally { _specificationUpdateOpening = false; }
     }

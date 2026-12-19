@@ -549,21 +549,35 @@ public partial class MainWindow
         }
     }
 
+    internal bool CanOfferOwnedKpComparison(DocRow doc, EstimateView page) =>
+        ScopedShellNonce is not null && CurrentMode != NavigationMode.Archive &&
+        IsCurrentEstimatePage(doc.Id, doc.ObjectId, page) && DocumentLocallyCurrent(doc) &&
+        SqlServerCompare.IsOrdinaryKp(doc) && _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
+        _docs.Any(d => d.Id != doc.Id && d.ObjectId == doc.ObjectId && SqlServerCompare.IsOrdinaryKp(d));
+
     /// <summary>Сравнить документ с другим КП/договором объекта (compare_view).</summary>
-    private void OpenCompare(DocRow doc, string? expectedRevision = null)
+    private void OpenCompare(DocRow doc, string? expectedRevision = null, Func<bool>? actionOwnerCurrent = null)
     {
         try
         {
             if (_serverConn is null || _sqlConnectionString is not { } connection) return;
             var route = CaptureDocumentFileRoute(connection);
             if (route is null || !DocumentFileRouteCurrent(route)) return;
+            var ordinaryKpOnly = route.Nonce is not null && actionOwnerCurrent is not null;
+            var mode = CurrentMode;
+            bool OwnerCurrent() => DocumentFileRouteCurrent(route) && (!ordinaryKpOnly ||
+                mode == CurrentMode && actionOwnerCurrent?.Invoke() == true && route.ScopedOwner is { } page &&
+                CanOfferOwnedKpComparison(doc, page));
+            if (!OwnerCurrent()) return;
             if (route.Nonce is not null)
             {
-                if (!DocumentLocallyCurrent(doc) || !CanStartDocumentMutation(doc)) return;
+                if (!DocumentLocallyCurrent(doc) || !ordinaryKpOnly && !CanStartDocumentMutation(doc)) return;
             }
             else if (expectedRevision is not null && !DocumentMatchesServer(doc, expectedRevision))
                 throw new InvalidOperationException("Документ изменился. Обновите смету.");
-            var docs = _docs.Where(d => d.ObjectId == doc.ObjectId)
+            bool AllowedDocument(DocRow candidate) => candidate.ObjectId == doc.ObjectId &&
+                (!ordinaryKpOnly || SqlServerCompare.IsOrdinaryKp(candidate));
+            var docs = _docs.Where(AllowedDocument)
                 .OrderBy(d => d.Order).ThenBy(d => d.Id)
                 .Select(d => (Id: (int)d.Id, d.Title)).ToList();
             if (docs.Count < 2)
@@ -571,13 +585,21 @@ public partial class MainWindow
                 StatusText.Text = "В объекте один документ — сравнивать не с чем.";
                 return;
             }
-            bool SelectionCurrent(int a, int b) => DocumentFileRouteCurrent(route) &&
-                a != b && _docs.Any(d => d.Id == a && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d)) &&
-                _docs.Any(d => d.Id == b && d.ObjectId == doc.ObjectId && CanStartDocumentMutation(d));
+            bool SelectionCurrent(int a, int b) => OwnerCurrent() && a != b &&
+                docs.Any(d => d.Id == a) && docs.Any(d => d.Id == b) &&
+                _docs.Any(d => d.Id == a && AllowedDocument(d) && (ordinaryKpOnly || CanStartDocumentMutation(d))) &&
+                _docs.Any(d => d.Id == b && AllowedDocument(d) && (ordinaryKpOnly || CanStartDocumentMutation(d)));
             var dialog = new CompareDialog(connection, doc.Id, docs, route.Nonce, doc.ObjectId,
                 route.Cursor, route.Nonce is null ? null : SelectionCurrent,
-                route.Nonce is null ? null : () => ScopedShellCursor) { Owner = this };
-            dialog.ShowDialog();
+                route.Nonce is null ? null : () => ScopedShellCursor, ordinaryKpOnly) { Owner = this };
+            if (ordinaryKpOnly && route.ScopedOwner is { } scopedOwner)
+            {
+                void RetireComparison(object sender, RoutedEventArgs args) => dialog.Close();
+                scopedOwner.Unloaded += RetireComparison;
+                try { if (OwnerCurrent()) dialog.ShowDialog(); }
+                finally { scopedOwner.Unloaded -= RetireComparison; }
+            }
+            else dialog.ShowDialog();
         }
         catch (Exception ex)
         {

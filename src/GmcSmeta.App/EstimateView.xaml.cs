@@ -845,7 +845,8 @@ public partial class EstimateView : UserControl
         Add("Копию системы («П2 как П1»)…", CopySection_Click,
             CopySourceSystem(row) is not null, glyph: "Copy");
         Group("Готовые позиции");
-        Add("Из справочника…", AddFromCatalog_Click, shortcut: "Ctrl+K", glyph: "Book");
+        Add(_scopedReadNonce is null ? "Из справочника…" : "Справочник (просмотр)…", AddFromCatalog_Click,
+            shortcut: "Ctrl+K", glyph: "Book", scopedGuard: CanOpenScopedCatalogFromEstimate);
         Add("Строки из Excel (скопированные)", PasteRows_Click, shortcut: "Ctrl+V", glyph: "Download");
         Add("Загрузить строки из файла Excel…", ImportFile_Click, glyph: "Upload");
         AddSpecificationUpdateCommand(menu);
@@ -1654,7 +1655,11 @@ public partial class EstimateView : UserControl
             _scopedFeedKinds?.Contains(SqlSectionCreateCommand.FixtureKind) == true;
         AddRowButton.IsEnabled = enabled || scopedRow;
         AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem;
-        CatalogAddButton.IsEnabled = enabled;
+        var scopedCatalog = _scopedReadNonce is not null;
+        CatalogAddButton.IsEnabled = enabled || visible && scopedCatalog && ScopedCatalogBrowseOwnerReady();
+        CatalogAddButton.Content = scopedCatalog ? "Справочник (просмотр)" : "Из справочника";
+        CatalogAddButton.ToolTip = scopedCatalog ? ScopedCatalogInsertUnavailable : "Добавить позиции из справочника (Ctrl+K)";
+        ToolTipService.SetShowOnDisabled(CatalogAddButton, scopedCatalog);
     }
 
     private void ApplyPurchaseVisibility(EstimateDocument? est)

@@ -18,6 +18,7 @@ public partial class CompareDialog : Window
     private readonly int _currentId;
     private readonly string? _scopedNonce;
     private readonly int _objectId;
+    private readonly bool _ordinaryOwnedKpOnly;
     private SqlWriteFeedCursor? _displayedCursor;
     private IReadOnlySet<string>? _displayedKinds;
     private readonly Func<SqlWriteFeedCursor?>? _scopedCursor;
@@ -43,7 +44,7 @@ public partial class CompareDialog : Window
 
     internal CompareDialog(string connectionString, int contractId, IReadOnlyList<(int Id, string Title)> docs,
         string? nonce, int objectId, SqlWriteFeedCursor? displayedCursor, Func<int, int, bool>? scopedSelectionCurrent,
-        Func<SqlWriteFeedCursor?>? scopedCursor)
+        Func<SqlWriteFeedCursor?>? scopedCursor, bool ordinaryOwnedKpOnly = false)
     {
         if (nonce is not null)
         {
@@ -54,6 +55,7 @@ public partial class CompareDialog : Window
         }
         _scopedNonce = nonce;
         _objectId = objectId;
+        _ordinaryOwnedKpOnly = ordinaryOwnedKpOnly;
         _displayedCursor = displayedCursor;
         _scopedSelectionCurrent = scopedSelectionCurrent;
         _scopedCursor = scopedCursor;
@@ -175,7 +177,7 @@ public partial class CompareDialog : Window
                 {
                     var (result, cursor, kinds) = _scopedNonce is { } nonce
                         ? SqlServerCompare.CompareOwnedSchema32(_connectionString, nonce, _objectId,
-                            a.Id, b.Id, displayed, token)
+                            a.Id, b.Id, displayed, token, _ordinaryOwnedKpOnly)
                         : (SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token), (SqlWriteFeedCursor?)null, (IReadOnlySet<string>?)null);
                     return (Result: result, Display: CompareDisplayProjection.Build(result, token), Cursor: cursor, Kinds: kinds);
                 }
@@ -355,7 +357,7 @@ public partial class CompareDialog : Window
                 // from that exact basis before authorizing publication.
                 if (pair is not { } selectedPair) return;
                 proved = await SqlServerCompare.ProveOwnedExportAsync(_connectionString, nonce, _objectId,
-                    selectedPair.A, selectedPair.B, res, cursor, kinds, token);
+                    selectedPair.A, selectedPair.B, res, cursor, kinds, token, _ordinaryOwnedKpOnly);
                 if (!CurrentOwnedBasis() || token.IsCancellationRequested ||
                     !_displayReady || !proved.IsCompletedContinuationOf(_scopedCursor?.Invoke())) return;
             }

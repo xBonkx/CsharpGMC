@@ -383,8 +383,15 @@ public partial class EstimateView
 
     private void CompareDocs_Click(object sender, RoutedEventArgs e)
     {
-        if (Window.GetWindow(this) is MainWindow main && _doc is not null)
-            main.CompareCurrentDocument(_doc, _publishedEstimateRevision);
+        if (Window.GetWindow(this) is not MainWindow main || _doc is not { } doc || _estimate is not { } snapshot)
+            return;
+        var mode = _visibleEstimateMode;
+        var visit = _scopedEstimateVisit;
+        var revision = _publishedEstimateRevision;
+        bool OwnerCurrent() => !_detached && IsLoaded && mode == _visibleEstimateMode && visit == _scopedEstimateVisit &&
+            ReferenceEquals(doc, _doc) && ReferenceEquals(snapshot, _estimate) && revision == _publishedEstimateRevision &&
+            main.IsCurrentEstimatePage(doc.Id, doc.ObjectId, this);
+        main.CompareCurrentDocument(doc, revision, OwnerCurrent);
     }
 
     // ---------------------------------------------------------------- блокировка (toggle_lock)

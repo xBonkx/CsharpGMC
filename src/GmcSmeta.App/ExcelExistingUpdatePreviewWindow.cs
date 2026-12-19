@@ -11,6 +11,10 @@ namespace GmcSmeta.App;
 /// <summary>Explicit, non-destructive diff approval. The window never writes to SQL Server.</summary>
 internal sealed class ExcelExistingUpdatePreviewWindow : Window
 {
+    internal sealed record ScopedComparison(
+        Func<ExcelImportBlock, CancellationToken, Task<SqlServerExcelExistingUpdate.ScopedSpecificationPreview>> Read,
+        Func<SqlWriteFeedCursor?, bool> Current);
+
     private sealed record ContractChoice(long Id, string Label)
     {
         public override string ToString() => Label;
@@ -65,14 +69,16 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     public ExcelExistingUpdatePlan? Plan { get; private set; }
 
     public ExcelExistingUpdatePreviewWindow(Window owner, ExcelImportResult imported,
-        IEnumerable<DocRow> docs, long? objectId, string connectionString, string filePath, string parsedFingerprint)
+        IEnumerable<DocRow> docs, long? objectId, string connectionString, string filePath, string parsedFingerprint,
+        ScopedComparison? scopedComparison = null)
     {
         Owner = owner;
         _connectionString = connectionString;
         _filePath = filePath;
         _parsedFingerprint = parsedFingerprint;
         _hasMissingFormulaCache = HasMissingFormulaCache(imported);
-        Title = "Безопасное обновление существующей сметы из Excel";
+        Title = scopedComparison is null ? "Безопасное обновление существующей сметы из Excel" :
+            "Сравнение КП со спецификацией Excel (только просмотр)";
         Width = 1330;
         Height = 760;
         MinWidth = 960;
@@ -96,7 +102,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         var header = new StackPanel { Margin = LayoutSpacing.Get("LayoutFormGroupSeparatorGap") };
         DockPanel.SetDock(header, Dock.Top);
         layout.Children.Add(header);
-        header.Children.Add(WorkspaceWindowUi.Heading("Обновить из спецификации"));
+        header.Children.Add(WorkspaceWindowUi.Heading(scopedComparison is null
+            ? "Обновить из спецификации" : "Сравнить со спецификацией"));
         header.Children.Add(WorkspaceWindowUi.Hint("Файл: " + Path.GetFileName(filePath)));
         header.Children.Add(new TextBlock
         {
@@ -121,7 +128,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                 Foreground = Brushes.DarkGoldenrod, Margin = LayoutSpacing.Get("LayoutCompactFooterGap")
             });
         header.Children.Add(_summary);
-        _summary.Text = "Выбери документ и блок Excel, затем нажми «Сравнить». Никаких изменений до подтверждения.";
+        _summary.Text = scopedComparison is null
+            ? "Выбери документ и блок Excel, затем нажми «Сравнить». Никаких изменений до подтверждения."
+            : "Выберите блок Excel и нажмите «Сравнить». Применение изменений в S-01 пока не подключено.";
 
         var footer = new WrapPanel { Margin = LayoutSpacing.Get("LayoutFormFooterGap"), HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(footer, Dock.Bottom);
@@ -218,6 +227,13 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         _blocks.TabIndex = 1;
         _compare.TabIndex = 2;
         _grid.TabIndex = 3;
+        if (scopedComparison is not null)
+        {
+            _grid.IsReadOnly = true;
+            _grid.Columns[1].Visibility = Visibility.Collapsed; // Apply checkboxes
+            safe.Visibility = clear.Visibility = _resolve.Visibility = _confirm.Visibility = Visibility.Collapsed;
+            cancel.Content = "Закрыть";
+        }
         _resolve.TabIndex = 6;
         _confirm.TabIndex = 7;
         Loaded += (_, _) => _contracts.Focus();
@@ -236,6 +252,30 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             var token = cancellation.Token;
             try
             {
+                if (scopedComparison is { } preview)
+                {
+                    if (!preview.Current(null))
+                    {
+                        _summary.Text = "Исходное КП изменилось. Закройте окно и откройте сравнение заново.";
+                        return;
+                    }
+                    var comparison = await preview.Read(block.Block, token);
+                    if (_closed || token.IsCancellationRequested ||
+                        !ReferenceEquals(_contracts.SelectedItem, contract) ||
+                        !ReferenceEquals(_blocks.SelectedItem, block)) return;
+                    if (!preview.Current(comparison.Cursor))
+                    {
+                        _summary.Text = "Исходное КП изменилось. Результат сравнения не показан.";
+                        return;
+                    }
+                    // Do not assign Plan: the read-only route cannot return
+                    // approval, mapping choices or a plan for a legacy write.
+                    _grid.ItemsSource = comparison.Differences;
+                    _summary.Text = comparison.Summary + ". Только сравнение: КП не изменено.";
+                    if (_hasMissingFormulaCache)
+                        _summary.Text += " В файле формулы без сохранённых результатов; выводы по ним нельзя использовать.";
+                    return;
+                }
                 var result = await Task.Run(() =>
                 {
                     var plan = SqlServerExcelExistingUpdate.Prepare(
