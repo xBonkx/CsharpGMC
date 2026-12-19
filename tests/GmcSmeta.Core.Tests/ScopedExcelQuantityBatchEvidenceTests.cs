@@ -1,0 +1,217 @@
+using System.Text.Json;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedExcelQuantityBatchEvidenceTests
+{
+    private static readonly string Hash = new('a', 64);
+    private static readonly Guid Epoch = Guid.NewGuid();
+    private static readonly SqlWriteFeedCursor Cursor = new(Epoch, 20, 1, 5);
+    private static readonly SqlSectionIdentity Owner = new(42, 8, Epoch, "", "kp", 51, null,
+        null, "", null, "КП", null, false, true);
+    private static readonly string Nonce = Guid.NewGuid().ToString("N");
+
+    private static ExcelExistingDbRow Existing(long id = 1, string source = "Труба") =>
+        new(id, 7, null, "Раздел", "", "1", "Моя маркировка", "м", 2m, 100m, 20m, 10m, "Примечание",
+            "", 3, ExcelSourceIdentity.Initial("{\"keep\":{\"id\":12}}", source, 2m), false, false, true);
+
+    private static ExcelExistingSourceRow Incoming(ExcelExistingDbRow old, int ordinal = 1, string name = "Труба") =>
+        new(ordinal, null, old.SectionPath, old.ParentName, old.Number, name, old.Unit, 3m, 999m, 200m, 0m,
+            "Не заменять ручное примечание", 5 + ordinal, old.Id);
+
+    private static SqlEstimateIdentityOriginal.Row Raw(ExcelExistingDbRow old) =>
+        new(old.Id, old.SystemId, old.ParentId, null, false, SqlWriteValue.From(old.Name), SqlWriteValue.From(old.Unit),
+            SqlWriteValue.From(9L), SqlWriteValue.From((double)old.Quantity), SqlWriteValue.From(null),
+            SqlWriteValue.From(old.ExtraJson), SqlWriteValue.From(null));
+
+    private static ExcelExistingUpdatePlan Plan(ExcelExistingDbRow[] existing, ExcelExistingSourceRow[] incoming,
+        long objectId = 8, string areaMode = "", IReadOnlyDictionary<int, long>? map = null) =>
+        ExcelExistingUpdatePlan.Build(42, SqlServerExcelExistingUpdate.ScopedSpecificationRevision(Cursor),
+            Hash, existing, incoming, ["Раздел"], explicitMappings: map,
+            composition: new(42, objectId, areaMode, [new(7, null, "Раздел", null)]));
+
+    private static ScopedExcelQuantityBatchEvidence Prepare(ExcelExistingUpdatePlan plan,
+        SqlEstimateIdentityOriginal.Row[] rows, int[] selected, SqlSectionIdentity? nativeOwner = null,
+        SqlWriteFeedCursor? cursor = null, string? hash = null, CancellationToken token = default) =>
+        ScopedExcelQuantityBatchEvidence.Prepare(plan, hash ?? Hash, cursor ?? Cursor, Owner,
+            new(Nonce, nativeOwner ?? Owner, rows), selected, token);
+
+    [Fact]
+    public void CompanyKpPreparesQuantityTogetherWithExcelProvenanceAndPreservesCustomFields()
+    {
+        var old = Existing();
+        var staged = Prepare(Plan([old], [Incoming(old)]), [Raw(old)], [1]);
+        Assert.Equal(51, staged.Owner.CompanyId);
+        Assert.Equal(Hash, staged.FileFingerprint);
+        var edit = Assert.Single(staged.Edits);
+        Assert.Equal(new[] { "qty", "extra_json" }, edit.Changes.Select(x => x.Target.Field));
+        Assert.Equal(2d, edit.Changes[0].Expected.Value);
+        Assert.Equal(3d, edit.Changes[0].Desired.Value);
+        Assert.Equal(old.ExtraJson, edit.Changes[1].Expected.Value);
+        using var updated = JsonDocument.Parse(Assert.IsType<string>(edit.NextProvenance.Value));
+        Assert.Equal("3", updated.RootElement.GetProperty("excel_imported_qty").GetString());
+        Assert.Equal("Труба", updated.RootElement.GetProperty("src").GetString());
+        Assert.Equal(12, updated.RootElement.GetProperty("keep").GetProperty("id").GetInt32());
+        Assert.Equal("Моя маркировка", edit.NativeOriginal.Name.Value);
+    }
+
+    [Fact]
+    public void MultipleSelectionsStayOneImmutableCanonicalPackageAndNeverSilentlyDropRows()
+    {
+        var first = Existing();
+        var second = Existing(2, "Хомут");
+        var plan = Plan([first, second], [Incoming(second, 1, "Хомут"), Incoming(first, 2)]);
+        var selected = new[] { 1, 2 };
+        var staged = Prepare(plan, [Raw(second), Raw(first)], selected);
+        selected[0] = 50;
+        Assert.Equal(new long[] { 1, 2 }, staged.Edits.Select(edit => edit.Existing.Id));
+        Assert.Equal(new[] { 2, 1 }, staged.Edits.Select(edit => edit.SourceOrdinal));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, [Raw(first), Raw(second)], [1, 1]));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, [Raw(first)], [1, 2]));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, [Raw(first), Raw(second)], []));
+    }
+
+    [Fact]
+    public void AppliedSubsetCannotPickAdditionalRowsOrChangeFrozenEvidence()
+    {
+        var first = Existing();
+        var second = Existing(2, "Хомут");
+        var plan = Plan([first, second], [Incoming(second, 1, "Хомут"), Incoming(first, 2)]);
+        var whole = Prepare(plan, [Raw(second), Raw(first)], [1, 2]);
+        var selected = whole.SelectOrdinals([2]);
+        Assert.Equal(1, Assert.Single(selected.Edits).Existing.Id);
+        Assert.Equal(whole.Owner, selected.Owner);
+        Assert.Same(whole.Cursor, selected.Cursor);
+        Assert.Equal(whole.Nonce, selected.Nonce);
+        Assert.Equal(whole.PlanId, selected.PlanId);
+        Assert.Equal(whole.FileFingerprint, selected.FileFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => whole.SelectOrdinals([2, 2]));
+        Assert.Throws<SqlWriteDependencyException>(() => whole.SelectOrdinals([3]));
+        Assert.Throws<SqlWriteDependencyException>(() => whole.SelectOrdinals([]));
+    }
+
+    [Fact]
+    public void CompanyObjectCursorFileManualMappingAndAreaDriftAllReject()
+    {
+        var old = Existing();
+        var raw = Raw(old);
+        var input = Incoming(old);
+        var plan = Plan([old], [input]);
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, [raw], [1], nativeOwner: Owner with { CompanyId = 6 }));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Plan([old], [input], objectId: 99), [raw], [1]));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, [raw], [1],
+            cursor: new SqlWriteFeedCursor(Epoch, 21, 1, 5)));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, [raw], [1], hash: new string('b', 64)));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Plan([old], [input], areaMode: "rect"), [raw], [1]));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(Plan([old], [input], map: new Dictionary<int, long> { [1] = old.Id }), [raw], [1]));
+    }
+
+    [Fact]
+    public void DependenciesFormulaOrAdjacentNativeFloatCannotSlipThroughRoundedPreview()
+    {
+        var old = Existing();
+        var input = Incoming(old);
+        var plan = Plan([old], [input]);
+        var raw = Raw(old);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(plan, [raw with { Quantity = SqlWriteValue.From(Math.BitIncrement(2d)) }], [1]));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(plan, [raw with { Formulas = SqlWriteValue.From("{\"qty\":\"1+1\"}") }], [1]));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(plan, [raw with { StageSource = 4 }], [1]));
+        var blocked = old with { HasDependencies = true };
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Plan([blocked], [input]), [Raw(blocked)], [1]));
+        var signed = old with { HasSignedAct = true };
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Plan([signed], [input]), [Raw(signed)], [1]));
+        var area = old with { AreaMember = true };
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Plan([area], [input]), [Raw(area)], [1]));
+    }
+
+    [Fact]
+    public void AddDeleteOrUnconfirmedSourceRefusesTheWholeBatch()
+    {
+        var old = Existing();
+        var second = Existing(2, "Хомут");
+        var input = Incoming(old);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(Plan([old, second], [input]), [Raw(old), Raw(second)], [1]));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(Plan([old], [input, Incoming(second, 2, "Хомут") with { StableId = null }]), [Raw(old)], [1]));
+        var missingProvenance = old with { ExtraJson = "{\"excel_imported_qty\":\"2\"}" };
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(Plan([missingProvenance], [Incoming(missingProvenance, name: "Моя маркировка")]),
+                [Raw(missingProvenance)], [1]));
+        Assert.Throws<OperationCanceledException>(() => Prepare(Plan([old], [input]), [Raw(old)], [1],
+            token: new CancellationToken(true)));
+    }
+
+    [Fact]
+    public void TypedWriterBindsBothColumnsInOneScopeAndInverseRestoresBothForSameSession()
+    {
+        var old = Existing();
+        var prepared = Prepare(Plan([old], [Incoming(old)]), [Raw(old)], [1]);
+        var session = Guid.NewGuid();
+        var writer = SqlEstimateIdentityCommand.CreateExcelQuantityBatch(prepared, Guid.NewGuid(), session);
+        Assert.Equal(SqlPurchasePriceKeyCommand.FixtureKind, writer.Kind);
+        Assert.Equal(Nonce, writer.Nonce);
+        Assert.Equal(2, writer.Intent.Changes.Count);
+        Assert.Contains(writer.Intent.Expectations,
+            e => e.Target.Field == "excel_quantity_file" && e.Expected.MatchesNative(Hash));
+        Assert.Contains(writer.Intent.Expectations,
+            e => e.Target.Field == "company_id" && e.Expected.MatchesNative(51L));
+        foreach (var target in writer.Intent.Changes.Select(x => x.Target))
+        {
+            Assert.True(writer.PrepareScope(writer.Intent).TryGetMode(
+                new(SqlWriteEntity.Position, target.Id, SqlWriteScopeRole.Field, target.Field), out var mode));
+            Assert.Equal(SqlWriteLockMode.Exclusive, mode);
+        }
+        Assert.True(writer.PrepareScope(writer.Intent).TryGetMode(
+            new(SqlWriteEntity.Contract, 42, SqlWriteScopeRole.Membership), out var membership));
+        Assert.Equal(SqlWriteLockMode.Exclusive, membership);
+        static SqlWriteExecutionResult Confirm(SqlEstimateIdentityCommand step) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(step.Intent,
+                step.Intent.Changes.Select(change => new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
+        Assert.Throws<InvalidOperationException>(() => writer.CreateInverse(Guid.NewGuid(), Confirm(writer), Guid.NewGuid()));
+        var undo = writer.CreateInverse(session, Confirm(writer), Guid.NewGuid());
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(writer.Intent.Changes.Select(c => new SqlWriteChange(c.Target, c.Desired, c.Expected)), undo.Intent.Changes);
+        Assert.Equal(writer.Intent.Changes, redo.Intent.Changes);
+    }
+
+    [Fact]
+    public void TypedWriterGuardsDependenciesBeforeDmlAndRechecksBothValuesAfterJournal()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Excel.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        var recheck = source.IndexOf("RequireCurrent(conn, tx, before", StringComparison.Ordinal);
+        var targets = source.IndexOf("RequireExcelQuantityTargets(conn, tx, default)", recheck, StringComparison.Ordinal);
+        var before = source.IndexOf("var preserved = ReadExcelPreservedDigest", targets, StringComparison.Ordinal);
+        var update = source.IndexOf("WriteExcelQuantityPairs(conn, tx)", before, StringComparison.Ordinal);
+        var journal = source.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", update, StringComparison.Ordinal);
+        var terminal = source.IndexOf("RequireCurrent(conn, tx, after", journal, StringComparison.Ordinal);
+        var after = source.IndexOf("ReadExcelPreservedDigest(conn, tx)", terminal, StringComparison.Ordinal);
+        var proven = source.IndexOf("return receipt;", after, StringComparison.Ordinal);
+        Assert.True(recheck >= 0 && targets > recheck && before > targets && update > before &&
+            journal > update && terminal > journal && after > terminal && proven > after);
+        Assert.Contains("UPDATE p SET qty=w.new_qty,extra_json=w.new_extra", source);
+        Assert.Contains("DATALENGTH(p.extra_json)=DATALENGTH(w.old_extra)", source);
+        Assert.Contains("RequireExcelIndexedRanges(conn, tx, default)", source);
+        Assert.Contains("i.has_filter=0 AND i.allow_row_locks=1", source);
+        Assert.Contains("k.key_ordinal=1", source);
+        Assert.Contains("WITH(ROWLOCK,HOLDLOCK,FORCESEEK)", source);
+        Assert.DoesNotContain("stage_of=@contract OR c.base_contract_id=@contract", source);
+        Assert.DoesNotContain("parent_id=p.id OR child.stage_src=p.id", source);
+        Assert.Contains("TOP(@limit)", source);
+        foreach (var dependency in new[] { "stage_of=@contract", "dbo.acts", "parent_id=p.id", "stage_src=p.id",
+                     "dbo.act_lines", "dbo.procurement", "dbo.movements", "dbo.shipment_lines" })
+            Assert.Contains(dependency, source);
+        Assert.DoesNotContain("BeginTransaction", source);
+        Assert.DoesNotContain("BumpRevision", source);
+        Assert.DoesNotContain("Commit(", source);
+    }
+}

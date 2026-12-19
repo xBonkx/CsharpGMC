@@ -17,7 +17,7 @@ public partial class EstimateView
             _estimate is { } snapshot && CanCompareScopedSpecification(snapshot));
 
     private string SpecificationUpdateCaption => _scopedReadNonce is null
-        ? "Актуализировать из спецификации…" : "Сравнить со спецификацией Excel… (только просмотр)";
+        ? "Актуализировать из спецификации…" : "Сравнить и обновить объёмы из Excel…";
 
     private string SpecificationUpdateUnavailableReason() => _scopedReadNonce is null
         ? "Завершите редактирование и обновите КП."
@@ -58,7 +58,7 @@ public partial class EstimateView
         if (_scopedReadNonce is { } scopedNonce)
         {
             await OpenScopedSpecificationPreviewAsync(snapshot, owner, scopedNonce);
-            return; // Scoped comparison must never enter the legacy mutation path.
+            return; // S-01 preview and typed apply never enter the legacy mutation path.
         }
 
         var document = _doc;
@@ -157,20 +157,24 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var visit = _scopedEstimateVisit;
         var session = _scopedSession;
-        bool Current(SqlWriteFeedCursor? result = null) =>
+        bool OwnerCurrent() =>
             nonce == _scopedReadNonce && visit == _scopedEstimateVisit && session == _scopedSession &&
             connection == _sqlConnectionString && ReferenceEquals(document, _doc) &&
             ReferenceEquals(displayed, _scopedCursor) && ReferenceEquals(identity, _scopedStructureIdentity) &&
             ReferenceEquals(owner, Window.GetWindow(this)) && owner.IsCurrentEstimatePage(_contractId, _objectId, this) &&
-            CanCompareScopedSpecification(snapshot) && (result is null || result.IsCompletedContinuationOf(displayed));
+            !_detached && IsLoaded && IsVisible && IsEnabled;
+        bool Current(SqlWriteFeedCursor? result = null) =>
+            OwnerCurrent() && CanCompareScopedSpecification(snapshot) &&
+            (result is null || result.IsCompletedContinuationOf(displayed));
 
         _specificationUpdateOpening = true;
+        var handedToWriter = false;
         try
         {
             if (!Current()) return;
             var picker = new Microsoft.Win32.OpenFileDialog
             {
-                Title = "Сравнить КП со спецификацией Excel (только просмотр)",
+                Title = "Сравнить КП со спецификацией Excel",
                 Filter = "Excel (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls",
                 CheckFileExists = true
             };
@@ -187,10 +191,37 @@ public partial class EstimateView
                     connection, nonce, displayed, identity, path, fingerprint, block, token), Current);
             var preview = new ExcelExistingUpdatePreviewWindow(owner, imported, [document],
                 document.ObjectId, connection, path, fingerprint, comparison);
-            preview.ShowDialog();
+            if (preview.ShowDialog() != true ||
+                preview.ApprovedScopedRows is not { Comparison.ApplyEvidence: { } evidence } approved ||
+                !Current(approved.Comparison.Cursor))
+                return;
+            SetStatus("Проверка выбранных объёмов Excel…", false);
+            // Keep the checked workbook pinned until FIFO dispatch and exact
+            // receipt handling return; a changed file can never be reused.
+            using var input = await Task.Run(() => SqlServerExcelExistingUpdate.PrepareScopedSpecificationWriteAsync(
+                connection, path, evidence, approved.SelectedOrdinals, session, CancellationToken.None));
+            if (!Current(approved.Comparison.Cursor))
+                throw new SqlWriteDependencyException("КП или сравнение изменились. Запись не отправлена.");
+            bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
+                EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+                !snapshot.Locked && EstimateWriteStateCurrent() && !HasActiveEstimateEdit() &&
+                _publishedEstimateRevision == _serverRevision &&
+                _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true;
+            handedToWriter = true;
+            await SubmitScopedEstimateAsync(input.Command, "Объёмы из Excel", "excel_spec_quantity",
+                System.IO.Path.GetFileName(path),
+                recoveryPositions: evidence.Edits.Where(edit => approved.SelectedOrdinals.Contains(edit.SourceOrdinal))
+                    .Select(edit => edit.Existing.Id).ToArray(),
+                ownerBeforeAdmission: HandoffCurrent);
         }
         catch (Exception ex)
         {
+            if (handedToWriter)
+            {
+                if (OwnerCurrent())
+                    SetStatus("Результат записи Excel не подтверждён. Сначала выполните сверку КП (F5).", true);
+                return; // A possible COMMIT is never reported as a cancellation or retried.
+            }
             if (Current())
             {
                 SetStatus("Сравнение не выполнено: " + ex.Message, true);
@@ -199,5 +230,45 @@ public partial class EstimateView
             }
         }
         finally { _specificationUpdateOpening = false; }
+    }
+
+    private async Task<bool> TryRunScopedExcelQuantityHistoryAsync(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
+    {
+        if (previous.Command.Adapter is not SqlEstimateIdentityCommand { IsExcelQuantityBatch: true } command)
+            return false;
+        if (_estimate is not { } snapshot || _scopedCursor is not { IsPartial: false } cursor ||
+            Window.GetWindow(this) is not MainWindow owner || !CanCompareScopedSpecification(snapshot))
+            throw new SqlWriteDependencyException("Вернитесь в исходное КП и дождитесь сверки, чтобы отменить или повторить импорт Excel.");
+
+        var document = _doc;
+        var visit = _scopedEstimateVisit;
+        var stageVisit = _inlineStagesVersion;
+        var session = _scopedSession;
+        var nonce = _scopedReadNonce;
+        var connection = _sqlConnectionString;
+        var steps = undo ? _scopedUndo : _scopedRedo;
+        bool OwnerCurrent() => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
+            ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
+            stageVisit == _inlineStagesVersion && session == _scopedSession && nonce == _scopedReadNonce &&
+            connection == _sqlConnectionString && ReferenceEquals(document, _doc) && ReferenceEquals(snapshot, _estimate) &&
+            ReferenceEquals(cursor, _scopedCursor) && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+            ReferenceEquals(owner, Window.GetWindow(this)) && owner.IsCurrentEstimatePage(_contractId, _objectId, this);
+        bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() && !_detached && IsLoaded && IsVisible &&
+            IsEnabled && !_inlineStagesOn && EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
+            !snapshot.Locked && !document.IsKpArchived && _publishedEstimateRevision == _serverRevision &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity && _scopedFeedKinds?.Contains(command.Kind) == true;
+        var prepared = await Task.Run(() =>
+        {
+            var inverse = command.CreateInverse(session, previous.Result, Guid.NewGuid());
+            return SqlWriteExecutor.Prepare(inverse.Intent, inverse);
+        });
+        if (!OwnerCurrent() || !CanCompareScopedSpecification(snapshot))
+            throw new SqlWriteDependencyException("КП или история Excel изменились. Команда не отправлена.");
+        await SubmitScopedEstimateAsync(prepared, undo ? "Отмена объёмов Excel" : "Повтор объёмов Excel",
+            "excel_spec_quantity", "Подтверждённая операция Excel", undo ? -1 : 1,
+            recoveryPositions: prepared.Intent.Changes.Select(change => change.Target.Id).Distinct().ToArray(),
+            ownerBeforeAdmission: HandoffCurrent);
+        return true;
     }
 }

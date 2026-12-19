@@ -564,6 +564,7 @@ public partial class EstimateView
             }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             if (await TryRunScopedRateTransferHistoryAsync(undo, previous)) return;
+            if (await TryRunScopedExcelQuantityHistoryAsync(undo, previous)) return;
             Func<bool>? identityOwner = null;
             if (previous.Command.Adapter is SqlEstimateIdentityCommand identityHistory &&
                 previous.Command.Intent.AtomicGroupId is null &&

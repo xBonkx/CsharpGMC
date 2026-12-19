@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.IO;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -10,11 +11,15 @@ public static partial class SqlServerExcelExistingUpdate
     private const int ScopedPreviewLimit = 20_000;
 
     internal sealed record ScopedSpecificationPreview(IReadOnlyList<ExcelExistingDifference> Differences,
-        string Summary, SqlWriteFeedCursor Cursor);
+        string Summary, SqlWriteFeedCursor Cursor, ScopedExcelQuantityBatchEvidence? ApplyEvidence,
+        string ApplyUnavailableReason);
 
     internal static bool SupportsScopedSpecificationPreview(SqlSectionIdentity owner) =>
         owner is { Schema32Fixture: true, ContractId: > 0 and <= int.MaxValue, ObjectId: > 0, Kind: "kp",
             Locked: false, StageOf: null, AgreementId: null, BaseContractId: null };
+
+    internal static string ScopedSpecificationRevision(SqlWriteFeedCursor cursor) =>
+        "s01-preview:" + cursor.ProtocolEpoch.ToString("N") + "/" + cursor.Version.ToString(CultureInfo.InvariantCulture);
 
     internal static Task<ScopedSpecificationPreview> CompareOwnedSpecificationAsync(string connection, string nonce,
         SqlWriteFeedCursor displayed, SqlSectionIdentity expected, string file, string fingerprint,
@@ -43,18 +48,97 @@ public static partial class SqlServerExcelExistingUpdate
             if (origin.ObjectId != expected.ObjectId || origin.Protected || origin.AreaMode.Length != 0)
                 throw new SqlWriteDependencyException("Сравнение доступно для обычного КП без этапов и свёртки м².");
 
-            // This identifier is deliberately only for the detached matcher.
-            // No update plan or legacy revision leaves the read-only route.
+            // Never return the legacy plan. Carry only the exact, immutable
+            // S-01 evidence for an independently preflighted batch.
             var source = ExcelExistingUpdatePlan.Flatten([block], ct);
             var plan = ExcelExistingUpdatePlan.Build(expected.ContractId,
-                "s01-preview:" + cursor.ProtocolEpoch.ToString("N") + "/" + cursor.Version.ToString(CultureInfo.InvariantCulture),
+                ScopedSpecificationRevision(cursor),
                 fingerprint, origin.Projection.Rows, source, origin.Projection.InsertionSystems,
                 token: ct, additionBlocker: origin.Projection.AdditionIssue,
                 composition: new ExcelExistingComposition(expected.ContractId, origin.ObjectId, origin.AreaMode,
                     origin.Projection.NativeSections));
             var summary = string.Join("  |  ", plan.Differences.GroupBy(x => x.Kind).Select(g => $"{g.Key}: {g.Count()}"));
-            return new ScopedSpecificationPreview(plan.Differences, summary, cursor);
+            var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan,
+                origin.Projection.NativeSections.Count + origin.Projection.Rows.Count + 1, ct);
+            if (apply is not null)
+            {
+                var eligible = apply.Edits.Select(edit => edit.SourceOrdinal).ToHashSet();
+                foreach (var difference in plan.Differences)
+                    difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
+            }
+            return new ScopedSpecificationPreview(plan.Differences, summary, cursor, apply, reason);
         }, token);
+    }
+
+    private static (ScopedExcelQuantityBatchEvidence? Evidence, string Reason) PrepareSpecificationPreviewApply(
+        SqlConnection conn, SqlTransaction tx, string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
+        ExcelExistingUpdatePlan plan, int preservedCount, CancellationToken token)
+    {
+        if (plan.Differences.Any(row => row.Kind is not (ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged)))
+            return (null, "Запись недоступна: есть новые, отсутствующие или спорные строки. Подготовьте блок с точными соответствиями.");
+        var candidates = plan.Differences.Where(row => row is { Kind: ExcelExistingChangeKind.Changed, SafeForBulk: true, CanConfirmLegacySource: false, Source: not null })
+            .Select(row => row.Source!.Ordinal).Take(ScopedExcelQuantityBatchEvidence.MaxSelected + 1).ToArray();
+        if (candidates.Length == 0)
+            return (null, "Нет подтверждённых изменений объёма. Ручные объёмы и связанные строки не заменяются.");
+        if (candidates.Length > ScopedExcelQuantityBatchEvidence.MaxSelected || preservedCount > SqlEstimateIdentityCommand.MaxExcelPreservedRows)
+            return (null, "Для записи нужен блок до 32 изменённых строк и КП в пределах проверяемого состава.");
+        if (!CanApplySpecificationRows(conn, tx, token))
+            return (null, "Для этой базы не включена подтверждаемая запись объёмов Excel. Сравнение доступно.");
+        try
+        {
+            var native = SqlEstimateIdentityOriginal.Capture(conn, tx, nonce, owner, token);
+            var candidate = ScopedExcelQuantityBatchEvidence.Prepare(plan, plan.FileSha256, cursor, owner, native, candidates, token);
+            SqlEstimateIdentityCommand.CreateExcelQuantityBatch(candidate, Guid.NewGuid(), Guid.NewGuid())
+                .RequireExcelQuantitySnapshot(conn, tx, token);
+            return (candidate, "");
+        }
+        catch (SqlWriteDependencyException error) { return (null, error.Message); }
+        catch (SqlException error) when (error.Number == 51007)
+        {
+            return (null, "Запись недоступна: обнаружены связанные документы, закупки, акты или движения.");
+        }
+        catch (SqlException error) when (error.Number == 8622)
+        {
+            return (null, "SQL Server не смог построить адресную проверку для записи Excel. Сравнение доступно.");
+        }
+    }
+
+    private static bool CanApplySpecificationRows(SqlConnection conn, SqlTransaction tx, CancellationToken token) =>
+        SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, token).Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+        SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token);
+
+    internal sealed record ScopedSpecificationWriteInput(FileStream Workbook, SqlWritePreparedCommand Command) : IDisposable
+    {
+        public void Dispose() => Workbook.Dispose();
+    }
+
+    internal static async Task<ScopedSpecificationWriteInput> PrepareScopedSpecificationWriteAsync(string connection,
+        string file, ScopedExcelQuantityBatchEvidence evidence, IReadOnlyCollection<int> selected, Guid session, CancellationToken token)
+    {
+        // Return the worker's read-only handle to the caller, which holds it
+        // through FIFO receipt handling. Dispose it here if preparation fails.
+        var workbook = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (!string.Equals(FileFingerprint(workbook, token), evidence.FileFingerprint, StringComparison.OrdinalIgnoreCase))
+                throw new SqlWriteDependencyException("Файл Excel изменился после подтверждения. Сравните заново.");
+            var subset = evidence.SelectOrdinals(selected);
+            var prepared = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, evidence.Nonce, (conn, tx, ct) =>
+            {
+                var current = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, evidence.Cursor);
+                if (current.Version != evidence.Cursor.Version || !CanApplySpecificationRows(conn, tx, ct))
+                    throw new SqlWriteDependencyException("Снимок или допуск S-01 изменился после сравнения. Сравните заново.");
+                var command = SqlEstimateIdentityCommand.CreateExcelQuantityBatch(subset, Guid.NewGuid(), session);
+                command.RequireExcelQuantitySnapshot(conn, tx, ct);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }, token).ConfigureAwait(false);
+            return new(workbook, prepared);
+        }
+        catch
+        {
+            workbook.Dispose();
+            throw;
+        }
     }
 
     private static void GuardScopedSpecificationPreview(SqlConnection conn, SqlTransaction tx, long id, CancellationToken token)

@@ -22,14 +22,16 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly string? groupKey;
     internal bool IsCostTabRootText { get; }
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
+    private readonly ScopedExcelQuantityBatchEvidence? excelQuantity;
 
     private SqlEstimateIdentityCommand(SqlEstimateIdentityOriginal original, string field, long[] selected,
         IReadOnlyDictionary<long, Row> before, IReadOnlyDictionary<long, Row> after, string? groupKey,
         Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous = null,
-        bool costTabRootText = false)
+        bool costTabRootText = false, ScopedExcelQuantityBatchEvidence? excelQuantity = null)
     {
         this.original = original; this.field = field; this.selected = selected;
         this.before = before; this.after = after; this.groupKey = groupKey; this.previous = previous;
+        this.excelQuantity = excelQuantity;
         IsCostTabRootText = costTabRootText;
         selectedIds = selected.ToHashSet();
         summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
@@ -42,6 +44,11 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
                 .Select(f => new SqlWriteExpectation(Target(row.Id, f), Value(row, f)))));
         if (IsCostTabRootText)
             dependencies = dependencies.Append(new(Target(selected[0], "cost_tab_identity_leaf"), SqlWriteValue.From(true)));
+        if (excelQuantity is { } excel)
+            dependencies = dependencies.Append(new(new(SqlWriteEntity.Contract, original.Owner.ContractId, "excel_quantity_file"),
+                    SqlWriteValue.From(excel.FileFingerprint)))
+                .Append(new(new(SqlWriteEntity.Contract, original.Owner.ContractId, "excel_quantity_plan"),
+                    SqlWriteValue.From(excel.PlanId)));
         if (previous is { } history)
             dependencies = dependencies.Append(new(Target(selected[0], "identity_history_operation"), SqlWriteValue.From(history.OperationId.ToString("N"))))
                 .Append(new(Target(selected[0], "identity_history_fingerprint"), SqlWriteValue.From(history.RequestFingerprint)));
@@ -64,6 +71,12 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
 
     private IEnumerable<string> OwnedFields(long id)
     {
+        if (excelQuantity is not null)
+        {
+            yield return "qty";
+            yield return "extra_json";
+            yield break;
+        }
         if (selectedIds.Contains(id)) yield return field;
         if (selectedIds.Contains(id) && field == "qty") yield return "formula_qty";
         if (!(selectedIds.Contains(id) && field == "qty") && !before[id].Quantity.Equals(after[id].Quantity)) yield return "qty";
@@ -73,6 +86,14 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     {
         foreach (var f in new[] { "system_id", "parent_id", "stage_src", "stage_source_owner", "out_of_kp", "name", "unit", "extra_json" })
             yield return f;
+        if (excelQuantity is not null)
+        {
+            yield return "catalog_item_id";
+            yield return "area_manual";
+            yield return "formulas";
+            yield return "qty";
+            yield break;
+        }
         if (selectedIds.Contains(id) && field is ("name" or "unit")) yield return "catalog_item_id";
         // Only a summary calculation depends on sibling quantities/overrides.
         if (before[id].Parent is long parent && summaryParents.Contains(parent) || summaryParents.Contains(id))
@@ -175,7 +196,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         _ = SqlWriteUndoStep.FromConfirmed(session, Intent, result);
         // Group membership was an input to the forward gesture. Undo owns
         // its exact former members; it must never pick up the destination group.
-        return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText);
+        return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity);
     }
 
     private void Require(SqlWriteIntent intent)
@@ -194,7 +215,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             new(SqlWriteEntity.Contract, original.Owner.ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive) } : [];
         var formulaLocks = field == "qty" ? selected.Select(id =>
             SqlPlainPositionRead.FieldScope(Target(id, "formulas"), SqlWriteLockMode.Exclusive)) : [];
-        return new(original.Owner.IdentityScopes(false).Concat(fields).Concat(membership).Concat(formulaLocks).Concat(
+        return new(original.Owner.IdentityScopes(exclusiveContract: excelQuantity is not null).Concat(fields).Concat(membership).Concat(formulaLocks).Concat(
             before.Keys.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }
                 .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, id, role),
                     selectedIds.Contains(id) && field is ("name" or "unit") && role is (SqlWriteScopeRole.Identity or SqlWriteScopeRole.Membership)

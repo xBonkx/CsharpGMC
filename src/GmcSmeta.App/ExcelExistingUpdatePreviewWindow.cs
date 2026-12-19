@@ -15,6 +15,13 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         Func<ExcelImportBlock, CancellationToken, Task<SqlServerExcelExistingUpdate.ScopedSpecificationPreview>> Read,
         Func<SqlWriteFeedCursor?, bool> Current);
 
+    internal sealed record ScopedApproval(SqlServerExcelExistingUpdate.ScopedSpecificationPreview Comparison,
+        IReadOnlyList<int> SelectedOrdinals);
+
+    private readonly ScopedComparison? _scopedComparison;
+    private SqlServerExcelExistingUpdate.ScopedSpecificationPreview? _scopedResult;
+    internal ScopedApproval? ApprovedScopedRows { get; private set; }
+
     private sealed record ContractChoice(long Id, string Label)
     {
         public override string ToString() => Label;
@@ -73,12 +80,13 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         ScopedComparison? scopedComparison = null)
     {
         Owner = owner;
+        _scopedComparison = scopedComparison;
         _connectionString = connectionString;
         _filePath = filePath;
         _parsedFingerprint = parsedFingerprint;
         _hasMissingFormulaCache = HasMissingFormulaCache(imported);
         Title = scopedComparison is null ? "Безопасное обновление существующей сметы из Excel" :
-            "Сравнение КП со спецификацией Excel (только просмотр)";
+            "Сравнение КП со спецификацией Excel (S-01)";
         Width = 1330;
         Height = 760;
         MinWidth = 960;
@@ -130,7 +138,7 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         header.Children.Add(_summary);
         _summary.Text = scopedComparison is null
             ? "Выбери документ и блок Excel, затем нажми «Сравнить». Никаких изменений до подтверждения."
-            : "Выберите блок Excel и нажмите «Сравнить». Применение изменений в S-01 пока не подключено.";
+            : "Выберите блок Excel и нажмите «Сравнить». Запись доступна только для подтверждённого изменения объёмов.";
 
         var footer = new WrapPanel { Margin = LayoutSpacing.Get("LayoutFormFooterGap"), HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(footer, Dock.Bottom);
@@ -138,7 +146,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 8, MinWidth = 100, Margin = LayoutSpacing.Get("LayoutDialogTrailingActionGap") };
         cancel.Click += (_, _) => { DialogResult = false; };
         WorkspaceWindowUi.StyleButton(cancel);
-        _confirm.Click += Confirm;
+        if (scopedComparison is null) _confirm.Click += Confirm;
+        else _confirm.Click += ConfirmScopedRows;
         var safe = new Button { Content = "Выбрать безопасные", TabIndex = 4, MinWidth = 155 };
         safe.Click += (_, _) => ChooseSafe(true);
         footer.Children.Add(safe);
@@ -171,7 +180,8 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
             Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
         });
         check.SetBinding(CheckBox.IsEnabledProperty,
-            new Binding(nameof(ExcelExistingDifference.SafeToApply)));
+            new Binding(scopedComparison is null ? nameof(ExcelExistingDifference.SafeToApply) :
+                nameof(ExcelExistingDifference.ScopedApplyAllowed)));
         template.VisualTree = check;
         _grid.Columns.Add(new DataGridTemplateColumn
         {
@@ -230,9 +240,13 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         if (scopedComparison is not null)
         {
             _grid.IsReadOnly = true;
-            _grid.Columns[1].Visibility = Visibility.Collapsed; // Apply checkboxes
-            safe.Visibility = clear.Visibility = _resolve.Visibility = _confirm.Visibility = Visibility.Collapsed;
+            _grid.Columns[1].Visibility = Visibility.Collapsed; // Until the owned batch has passed preflight.
+            safe.Visibility = clear.Visibility = _resolve.Visibility = Visibility.Collapsed;
             cancel.Content = "Закрыть";
+            _confirm.Content = "Применить объёмы";
+            ToolTipService.SetShowOnDisabled(_confirm, true);
+            _grid.AddHandler(CheckBox.ClickEvent, new RoutedEventHandler((_, _) => UpdateScopedConfirm()), true);
+            UpdateScopedConfirm();
         }
         _resolve.TabIndex = 6;
         _confirm.TabIndex = 7;
@@ -268,12 +282,14 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
                         _summary.Text = "Исходное КП изменилось. Результат сравнения не показан.";
                         return;
                     }
-                    // Do not assign Plan: the read-only route cannot return
-                    // approval, mapping choices or a plan for a legacy write.
+                    // A scoped selection can never populate legacy Plan.
+                    _scopedResult = comparison;
                     _grid.ItemsSource = comparison.Differences;
-                    _summary.Text = comparison.Summary + ". Только сравнение: КП не изменено.";
+                    _summary.Text = comparison.Summary + ". КП не изменено. " +
+                        (comparison.ApplyEvidence is null ? comparison.ApplyUnavailableReason :
+                            "Отметьте строки для изменения объёма. Цены, поставщики и текст сметы не меняются.");
                     if (_hasMissingFormulaCache)
-                        _summary.Text += " В файле формулы без сохранённых результатов; выводы по ним нельзя использовать.";
+                        _summary.Text += " Запись недоступна: в файле формулы без сохранённых результатов.";
                     return;
                 }
                 var result = await Task.Run(() =>
@@ -329,7 +345,9 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
         _busy = busy;
         _compare.IsEnabled = _contracts.IsEnabled = _blocks.IsEnabled = _grid.IsEnabled = !busy;
         _resolve.IsEnabled = !busy && Plan is not null;
-        _confirm.IsEnabled = !busy && _hasSafeChanges && !_hasMissingFormulaCache;
+        if (_scopedComparison is null)
+            _confirm.IsEnabled = !busy && _hasSafeChanges && !_hasMissingFormulaCache;
+        else UpdateScopedConfirm();
     }
 
     private void PublishPlan(ExcelExistingUpdatePlan plan, bool hasSafe)
@@ -343,10 +361,59 @@ internal sealed class ExcelExistingUpdatePreviewWindow : Window
     private void ResetPlan()
     {
         Plan = null;
+        _scopedResult = null;
+        ApprovedScopedRows = null;
         _hasSafeChanges = false;
         _grid.ItemsSource = null;
         _confirm.IsEnabled = false;
         _resolve.IsEnabled = false;
+        if (_scopedComparison is not null) UpdateScopedConfirm();
+    }
+
+    private static int[] SelectedScopedOrdinals(SqlServerExcelExistingUpdate.ScopedSpecificationPreview result) =>
+        result.Differences.Where(row => row.Apply && row.ScopedApplyAllowed && row.Source is not null)
+            .Select(row => row.Source!.Ordinal).Order().ToArray();
+
+    private void UpdateScopedConfirm()
+    {
+        if (_scopedComparison is null) return;
+        var result = _scopedResult;
+        var reason = _hasMissingFormulaCache ? "В файле формулы без сохранённых результатов." :
+            result is null ? "Сначала выполните сравнение." :
+            result.ApplyEvidence is null ? result.ApplyUnavailableReason :
+            !_scopedComparison.Current(result.Cursor) ? "КП изменилось после сравнения." : null;
+        var count = reason is null ? SelectedScopedOrdinals(result!).Length : 0;
+        var available = reason is null && !_busy;
+        _grid.IsReadOnly = !available;
+        _grid.Columns[1].Visibility = reason is not null ? Visibility.Collapsed : Visibility.Visible;
+        _confirm.IsEnabled = available && count is >= 1 and <= ScopedExcelQuantityBatchEvidence.MaxSelected;
+        _confirm.ToolTip = reason ?? (_busy ? "Сравнение ещё выполняется." :
+            count is >= 1 and <= ScopedExcelQuantityBatchEvidence.MaxSelected ? null : "Отметьте от 1 до 32 подтверждённых строк.");
+    }
+
+    private void ConfirmScopedRows(object sender, RoutedEventArgs e)
+    {
+        if (_closed || _busy || _hasMissingFormulaCache || !_confirm.IsEnabled ||
+            _scopedComparison is not { } scope || _scopedResult is not { ApplyEvidence: not null } result ||
+            !scope.Current(result.Cursor) || !CommitGrid()) return;
+        var ordinals = SelectedScopedOrdinals(result);
+        if (ordinals.Length is < 1 or > ScopedExcelQuantityBatchEvidence.MaxSelected) return;
+        // Exact checked subset, not the live grid selection. The modal can
+        // pump dispatcher callbacks, so recheck its input after confirmation.
+        if (MessageBox.Show(this,
+                $"Записать новые объёмы для {ordinals.Length} строк текущего КП? " +
+                "Цены, поставщики, примечания и состав позиций не меняются.",
+                "Подтверждение Excel", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        if (_closed || _busy || !ReferenceEquals(_scopedResult, result) || !scope.Current(result.Cursor) ||
+            !ordinals.SequenceEqual(SelectedScopedOrdinals(result)))
+        {
+            _summary.Text = "Сравнение или выбор изменились. Подтвердите заново.";
+            UpdateScopedConfirm();
+            return;
+        }
+        ApprovedScopedRows = new(result, Array.AsReadOnly(ordinals));
+        DialogResult = true;
     }
 
     protected override void OnClosed(EventArgs e)

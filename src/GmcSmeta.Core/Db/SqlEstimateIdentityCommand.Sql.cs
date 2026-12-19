@@ -15,6 +15,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         Require(intent);
+        if (excelQuantity is not null) return ApplyExcelQuantityAndRecord(conn, tx, intent);
         using (var slot = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql, conn, tx)) slot.ExecuteNonQuery();
         var prior = previous is { } history ? ReadProof(conn, tx, history, default) : null;
         var catalogKeys = new Dictionary<long, SqlWriteValue>();
@@ -243,9 +244,24 @@ internal sealed partial class SqlEstimateIdentityCommand
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (contract != original.Owner.ContractId) return null;
-        var proof = ReadProof(conn, tx, new(Intent), token);
-        RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
-        return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
+        try
+        {
+            var proof = ReadProof(conn, tx, new(Intent), token);
+            RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
+            if (IsExcelQuantityBatch)
+            {
+                RequireExcelQuantityTargets(conn, tx, token);
+                VerifyExcelQuantityAudit(conn, tx, token);
+            }
+            return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
+        }
+        catch (SqlWriteDependencyException) when (IsExcelQuantityBatch) { return null; }
+        catch (SqlException error) when (IsExcelQuantityBatch && error.Number is 51007 or 8622)
+        {
+            // A confirmed transaction can already have been superseded. Let
+            // canonical readback retire this history rather than retrying SQL.
+            return null;
+        }
     }
 
     internal byte[] EncodeProof(IReadOnlyDictionary<long, CatalogDelta> catalogs)
