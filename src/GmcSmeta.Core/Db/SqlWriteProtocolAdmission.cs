@@ -225,6 +225,8 @@ internal static class SqlWriteProtocolAdmission
     internal static IEnumerable<string> Fixture32Kinds => Fixture32.Keys.Where(kind =>
         kind is not (SqlMaterialComponentUnitCommand.FixtureKind or SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind));
     internal static bool IsFixture32Kind(string kind) => Fixture32.ContainsKey(kind);
+    // Ordinary administrative deployment uses this same closed adapter registry.
+    internal static string[] RuntimeInstallKinds => Fixture32.Keys.Order(StringComparer.Ordinal).ToArray();
 
     // Row equality alone accepts converted protocol values or a nullable /
     // computed policy column. Prove the physical registry shape first.

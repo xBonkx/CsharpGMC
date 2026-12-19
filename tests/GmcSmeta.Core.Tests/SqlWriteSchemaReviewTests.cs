@@ -6,6 +6,22 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlWriteSchemaReviewTests
 {
     [Fact]
+    public void RuntimeStoragePlanPreservesStrictAdmissionAndAcceptsOnlyReviewedLegacyWidths()
+    {
+        var columns=Columns().Select(c=>c.Table is "systems" or "positions" && c.Name=="order"
+            ?c with {Type="bigint",Length=8,Precision=19}:c.Table=="contracts"&&c.Name=="locked_at"
+            ?c with {Scale=6,Precision=26}:c).ToArray();
+        var report=new Report(Healthy(),columns,Composite(),Keys(),[],[]);
+        Assert.Throws<InvalidOperationException>(()=>RequireRuntimeInstallShape(report,true));
+        var planned=SqlRuntimeSchemaPreparation.PlannedShape(report);
+        RequireRuntimeInstallShape(planned,true);
+        Assert.Equal("bigint",report.Columns.Single(c=>c.Table=="systems"&&c.Name=="order").Type);
+        Assert.Equal("int",planned.Columns.Single(c=>c.Table=="systems"&&c.Name=="order").Type);
+        var unknown=report with {Columns=columns.Select(c=>c.Table=="contracts"&&c.Name=="locked_at"?c with {Scale=5,Precision=25}:c).ToArray()};
+        Assert.Throws<InvalidOperationException>(()=>SqlRuntimeSchemaPreparation.PlannedShape(unknown));
+    }
+
+    [Fact]
     public void RestoredCopyJsonNamesRequiredPhysicalRangesWithoutClaimingLockProof()
     {
         ForeignKey[] ownershipAndCatalogFks =

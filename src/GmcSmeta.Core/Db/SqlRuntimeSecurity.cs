@@ -30,9 +30,12 @@ internal static class SqlRuntimeSecurity
     internal const string PermissionsPredicate = SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate + " AND " +
         SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate + " AND " + """
         NOT EXISTS(SELECT 1 FROM (VALUES
-          (N'IMPERSONATE ANY USER'),(N'CREATE PROCEDURE'),(N'CREATE FUNCTION'),(N'CREATE VIEW'),
+          (N'CREATE PROCEDURE'),(N'CREATE FUNCTION'),(N'CREATE VIEW'),
           (N'CREATE SYNONYM'),(N'CREATE ASSEMBLY'),(N'ALTER ANY ASSEMBLY')) elevated(permission_name)
           WHERE ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',elevated.permission_name),1)<>0)
+        AND NOT EXISTS(SELECT 1 FROM sys.database_principals principal
+          WHERE principal.type IN(N'S',N'U',N'G',N'E',N'X') AND principal.principal_id<>USER_ID()
+            AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(principal.name),N'USER',N'IMPERSONATE'),1)<>0)
         AND NOT EXISTS(SELECT 1 FROM sys.database_permissions p JOIN sys.user_token tok
           ON tok.principal_id=p.grantee_principal_id
           WHERE p.class=4 AND p.state IN(N'G',N'W') AND p.permission_name IN(N'IMPERSONATE',N'CONTROL'))

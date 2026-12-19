@@ -7,6 +7,13 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlRuntimeAdmissionTests
 {
+    [Fact]
+    public void RuntimeImpersonationScreenUsesSupportedEffectiveUserPermissions()
+    {
+        Assert.DoesNotContain("N'IMPERSONATE ANY USER'",SqlRuntimeSecurity.PermissionsPredicate);
+        Assert.Contains("sys.database_principals",SqlRuntimeSecurity.PermissionsPredicate);
+        Assert.Contains("N'USER',N'IMPERSONATE'",SqlRuntimeSecurity.PermissionsPredicate);
+    }
     private const string Deployment = "abcdef1234567890abcdef1234567890";
     private const string Epoch = "1234567890abcdef1234567890abcdef";
     private const string Target = "Server=tcp:reviewed-server,1433;Database=GmcSmetaPilot_Cutover_Office;Integrated Security=true;Encrypt=true;TrustServerCertificate=false";

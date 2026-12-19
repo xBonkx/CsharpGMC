@@ -1,0 +1,93 @@
+using System.Reflection;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SqlRuntimeInstallerTests
+{
+    private const string Database="GmcSmetaPilot_Test_Explicit";
+    private const string Connection="Server=localhost;Database="+Database+";Integrated Security=true;Encrypt=true;TrustServerCertificate=false";
+
+    [Fact]
+    public void ExactLocalWindowsTargetKeepsVerifiedTlsAndDisablesImplicitReconnect()
+    {
+        var target=new SqlRuntimeInstallTarget(Connection,Environment.MachineName,Database,Guid.NewGuid());
+        var settings=new SqlConnectionStringBuilder(target.ConnectionString);
+        Assert.False(settings.TrustServerCertificate);
+        Assert.Equal(SqlConnectionEncryptOption.Mandatory,settings.Encrypt);
+        Assert.False(settings.Pooling); Assert.False(settings.Enlist);
+        Assert.Equal(0,settings.ConnectRetryCount);
+    }
+
+    [Theory]
+    [InlineData("Data Source","other-server")]
+    [InlineData("Data Source","(localdb)\\GmcSqlConcur_12345678")]
+    [InlineData("Initial Catalog","Other")]
+    [InlineData("TrustServerCertificate",true)]
+    [InlineData("Encrypt",false)]
+    [InlineData("MultipleActiveResultSets",true)]
+    [InlineData("Integrated Security",false)]
+    [InlineData("User ID","sa")]
+    [InlineData("HostNameInCertificate","override")]
+    public void AlteredTargetOrWeakenedTransportFailsBeforeSql(string key,object value)
+    {
+        var altered=new SqlConnectionStringBuilder(Connection) {[key]=value};
+        Assert.Throws<InvalidOperationException>(()=>new SqlRuntimeInstallTarget(altered.ConnectionString,
+            Environment.MachineName,Database,Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void EmptyGuidOrDifferentMachineCannotAuthorizeInstallation()
+    {
+        Assert.Throws<InvalidOperationException>(()=>new SqlRuntimeInstallTarget(Connection,Environment.MachineName,Database,Guid.Empty));
+        Assert.Throws<InvalidOperationException>(()=>new SqlRuntimeInstallTarget(Connection,"other-machine",Database,Guid.NewGuid()));
+        var working=new SqlConnectionStringBuilder(Connection){InitialCatalog="GmcSmetaPilot_Cutover_Office"};
+        Assert.Throws<InvalidOperationException>(()=>new SqlRuntimeInstallTarget(working.ConnectionString,Environment.MachineName,working.InitialCatalog,Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void RuntimeInstallUsesTheClosedRegistryIncludingExplicitEmptyKp()
+    {
+        var kinds=SqlWriteProtocolAdmission.RuntimeInstallKinds;
+        Assert.Equal(54,kinds.Length);
+        Assert.Equal(kinds.Length,kinds.Distinct(StringComparer.Ordinal).Count());
+        Assert.All(kinds,k=>Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(k)));
+        Assert.Contains(SqlEmptyKpCreateCommand.FixtureKind,kinds);
+    }
+
+    [Fact]
+    public void WindowsAccountResolutionIsNotMistakenForAnExistingSqlLogin()
+    {
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM sys.server_principals",SqlRuntimeInstaller.UnmappedPrincipalSql);
+        Assert.Contains("name=@login OR sid=SUSER_SID(@login)",SqlRuntimeInstaller.UnmappedPrincipalSql);
+        Assert.DoesNotContain("SUSER_SID(@login) IS NULL",SqlRuntimeInstaller.UnmappedPrincipalSql);
+    }
+    [Fact]
+    public void ExistingDatabaseHasASeparateAdministrativeInstallRoute()
+    {
+        var type = typeof(SqlWriteProtocolSchema).Assembly.GetType("GmcSmeta.Core.Db.SqlRuntimeInstaller");
+        Assert.NotNull(type);
+        Assert.NotNull(type.GetMethod("Install", BindingFlags.NonPublic | BindingFlags.Static));
+    }
+
+    [Fact]
+    public void LegacyStoragePreparationIsSeparateFromAdmissionAndFixtureInstallers()
+    {
+        var type = typeof(SqlWriteProtocolSchema).Assembly.GetType("GmcSmeta.Core.Db.SqlRuntimeSchemaPreparation");
+        Assert.NotNull(type);
+        Assert.NotNull(type.GetMethod("PlannedShape", BindingFlags.NonPublic | BindingFlags.Static));
+    }
+
+    [Fact]
+    public void StorageChangeMustCarryTheOriginalDefaultConstraint()
+    {
+        var column=new SqlWriteSchemaReview.Column("systems","order","int",4,10,0,false,false,false,null,true);
+        var sql=SqlRuntimeSchemaPreparation.AlterSql(column,"DF_original]name","((0))");
+        Assert.True(sql.IndexOf("NOT BETWEEN",StringComparison.Ordinal)<sql.IndexOf("DROP CONSTRAINT",StringComparison.Ordinal));
+        Assert.Contains("DROP CONSTRAINT [DF_original]]name]",sql);
+        Assert.Contains("ADD CONSTRAINT [DF_original]]name] DEFAULT ((0)) FOR [order]",sql);
+        Assert.Throws<InvalidOperationException>(()=>SqlRuntimeSchemaPreparation.AlterSql(column,"DF_lost",null));
+        Assert.DoesNotContain("DROP CONSTRAINT",SqlRuntimeSchemaPreparation.AlterSql(column,null,null));
+    }
+}

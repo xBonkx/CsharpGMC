@@ -2,7 +2,8 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>
 /// Reviewable protocol schema/guard templates. Nothing here executes DDL or authorizes migration.
-/// Current installation is test-fixture-only; production rollout requires its own approved migration/runbook.
+/// Fixtures use their original installer; existing schema32 test databases have a separately authorized
+/// GUID-pinned SqlRuntimeInstaller. Production rollout still requires its own approved migration/runbook.
 /// </summary>
 public static class SqlWriteProtocolSchema
 {

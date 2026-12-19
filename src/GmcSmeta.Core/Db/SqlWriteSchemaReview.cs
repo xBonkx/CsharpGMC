@@ -5,8 +5,9 @@ namespace GmcSmeta.Core.Db;
 
 /// <summary>Read-only schema evidence for the S-1 migration review.
 /// This report is never write admission. No business rows, DDL, or schema
-/// markers are changed. Accepts only exact owned synthetic LocalDB or a separately
-/// selected, server-enforced READ_ONLY LocalDB review copy.
+/// markers are changed. Supports exact owned synthetic LocalDB, a separately
+/// selected server-enforced READ_ONLY LocalDB review copy, or an explicitly GUID-pinned
+/// local administrator's pre-install review. A report never grants runtime admission.
 /// </summary>
 internal static class SqlWriteSchemaReview
 {
@@ -339,6 +340,13 @@ internal static class SqlWriteSchemaReview
         return result;
     }
 
+    internal static Report CaptureRuntimeInstallation(SqlConnection conn, SqlTransaction tx,
+        SqlRuntimeInstallTarget target)
+    {
+        target.RequireIdentity(conn, tx);
+        return CaptureCore(conn, tx, default);
+    }
+
     private static Report CaptureCore(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -457,16 +465,25 @@ internal static class SqlWriteSchemaReview
             throw new InvalidOperationException("Schema32 fixture review has unresolved structural blockers.");
     }
 
+    internal static void RequireRuntimeInstallShape(Report report, bool runtimeOptionsReady)
+    {
+        var blockers = AssessStructuralShape(report.Environment, report.Columns, report.ForeignKeys,
+            report.Indexes, report.Triggers, runtimeOptionsReady);
+        if (blockers.Count != 0)
+            throw new InvalidOperationException("Runtime installation shape: " + string.Join("; ", blockers));
+    }
+
     private static List<string> AssessStructuralShape(Header header, IReadOnlyList<Column> columns,
-        IReadOnlyList<ForeignKey> foreignKeys, IReadOnlyList<IndexColumn> indexes, IReadOnlyList<Trigger> triggers)
+        IReadOnlyList<ForeignKey> foreignKeys, IReadOnlyList<IndexColumn> indexes, IReadOnlyList<Trigger> triggers,
+        bool requireRuntimeOptions = true)
     {
         var blockers = new List<string>();
         if (!Version.TryParse(header.ProductVersion, out var version) || version.Major < 13)
             blockers.Add("SQL Server 2016 or later required for SESSION_CONTEXT and protocol guard SQL.");
         if (header.Compatibility < 130) blockers.Add("Compatibility level below reviewed 130 minimum.");
         if (!header.MetadataVisible) blockers.Add("Full database metadata visibility not established.");
-        if (header.SnapshotState != 1) blockers.Add("Snapshot isolation not enabled.");
-        if (!header.Tracking) blockers.Add("Database change tracking not enabled.");
+        if (requireRuntimeOptions && header.SnapshotState != 1) blockers.Add("Snapshot isolation not enabled.");
+        if (requireRuntimeOptions && !header.Tracking) blockers.Add("Database change tracking not enabled.");
         if (header.Schema != "32" || header.AgreementManifest != "AGR10-expand-1")
             blockers.Add("Exact schema32 and AGR10 manifest required for schema32 review.");
         var byName = columns.ToDictionary(c => (c.Table,c.Name));

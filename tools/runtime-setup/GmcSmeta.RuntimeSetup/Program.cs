@@ -1,0 +1,113 @@
+using System.Data;
+using System.Text.Json;
+using GmcSmeta.Core.Db;
+using Microsoft.Data.SqlClient;
+
+// An administrative tool, never an alternative application or startup bypass.
+// All SQL connections use the explicitly selected existing database and verified TLS.
+try
+{
+    if (args is not ["--inspect" or "--install" or "--status", var configPath])
+        throw new InvalidOperationException("Usage: --inspect|--install|--status <approved target json>");
+    var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
+        ?? throw new InvalidOperationException("Missing configuration.");
+    var target = new SqlRuntimeInstallTarget(config.ConnectionString, config.Server, config.Database, config.DatabaseGuid);
+    using var conn = new SqlConnection(target.ConnectionString);
+    conn.Open(); target.RequireIdentity(conn);
+    if(args[0]=="--status")
+    {
+        using var command=new SqlCommand("SELECT r.deployment_id,p.epoch FROM dbo.gmc_write_runtime r JOIN dbo.gmc_write_protocol p ON p.id=r.id AND p.epoch=r.epoch WHERE r.id=1;",conn);
+        using var reader=command.ExecuteReader();
+        if(!reader.Read())throw new InvalidOperationException("No matching installed runtime deployment.");
+        var installed=reader.GetString(0); var installedEpoch=reader.GetGuid(1);
+        if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(installed)||reader.Read())throw new InvalidOperationException("Ambiguous installed deployment.");
+        Directory.CreateDirectory(config.EvidenceDirectory);
+        var checks=new Dictionary<string,string> {
+            ["Identity"]=SqlRuntimeSecurity.IdentityPredicate,["ActiveDeployment"]=SqlRuntimeSecurity.ActiveDeploymentPredicate,
+            ["DatabasePrivileges"]=SqlWriteSchemaReview.RuntimeDatabasePrivilegesPredicate,
+            ["ServerPrivileges"]=SqlWriteSchemaReview.RuntimeServerPrivilegeScreenPredicate,
+            ["Permissions"]=SqlRuntimeSecurity.PermissionsPredicate,["RuntimeAdmission"]=SqlRuntimeAdmission.IdentityPredicate
+        };
+        var sql="SET NOCOUNT ON; DECLARE @nonce nvarchar(32)=N'"+installed+"'; SELECT ORIGINAL_LOGIN() AS actual_login,USER_NAME() AS actual_user,IS_SRVROLEMEMBER(N'sysadmin') AS is_sysadmin,IS_ROLEMEMBER(N'db_owner') AS is_db_owner; "+
+            string.Join(" ",checks.Select(c=>"SELECT CASE WHEN ("+c.Value+") THEN 1 ELSE 0 END AS ["+c.Key+"];"));
+        File.WriteAllText(Path.Combine(config.EvidenceDirectory,"runtime-readonly-check.sql"),sql);
+        Console.WriteLine(JsonSerializer.Serialize(new{target.Server,target.Database,target.DatabaseGuid,Deployment=installed,Epoch=installedEpoch}));
+        return 0;
+    }
+    SqlRuntimeInstaller.RequirePristine(conn); SqlRuntimeInstaller.RequireIdle(conn);
+    using (var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+    {
+        var schema = SqlWriteSchemaReview.CaptureRuntimeInstallation(conn, tx, target);
+        if(config.PrepareLegacyStorage) schema=SqlRuntimeSchemaPreparation.PlannedShape(schema);
+        SqlWriteSchemaReview.RequireRuntimeInstallShape(schema, runtimeOptionsReady: false);
+        tx.Commit();
+        Console.WriteLine("Exact schema32 structural preflight passed.");
+    }
+    if (args[0] == "--inspect") return 0;
+    var output = Path.GetFullPath(config.EvidenceDirectory);
+    Directory.CreateDirectory(output);
+    var attempt = Path.Combine(output, "installation-attempt.json");
+    // Durable intent before BACKUP/options/DDL. Existing attempts require explicit
+    // investigation, including unknown COMMIT; never automatically repeat them.
+    var deployment = Guid.NewGuid().ToString("N"); var epoch = Guid.NewGuid();
+    using (var file = new FileStream(attempt, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+    {
+        JsonSerializer.Serialize(file, new { target.Server, target.Database, target.DatabaseGuid, deployment, epoch });
+        file.Flush(flushToDisk: true);
+    }
+    var backup = Backup(conn, target, deployment);
+    SqlRuntimeInstaller.PrepareOptions(conn, target);
+    SqlRuntimeInstaller.Result result;
+    var commitAttempted = false;
+    try
+    {
+        using var tx = conn.BeginTransaction(IsolationLevel.ReadCommitted);
+        var originals = MigrationFingerprint.Describe(conn, tx);
+        var canonical=config.PrepareLegacyStorage?SqlRuntimeSchemaPreparation.CanonicalStorage:null;
+        var before = MigrationFingerprint.Read(conn, originals, transaction: tx,canonicalStorage:canonical);
+        result = SqlRuntimeInstaller.Install(conn, tx, target, config.Server + @"\GmcSmetaS01", "GmcSmetaS01", deployment, epoch,config.PrepareLegacyStorage);
+        var allowed = SqlRuntimeInstaller.AddedTables.Select(t => "[dbo].[" + t + "]").ToHashSet(StringComparer.Ordinal);
+        MigrationFingerprint.RequireSame(before, MigrationFingerprint.Read(conn, originals, transaction: tx,
+            allowedAddedTables: allowed,canonicalStorage:canonical), "S-01 installation before COMMIT");
+        commitAttempted = true;
+        tx.Commit();
+    }
+    catch
+    {
+        File.WriteAllText(Path.Combine(output,"installation-status.json"), JsonSerializer.Serialize(new {
+            Status = commitAttempted ? "UNKNOWN_COMMIT_REQUIRES_INSPECTION" : "ROLLED_BACK_PROTOCOL_OPTIONS_RETAINED",
+            backup, deployment, epoch }));
+        throw;
+    }
+    var evidence = new { Status="INSTALLED_NOT_FUNCTIONALLY_ACCEPTED", target.Server, target.Database, target.DatabaseGuid,
+        result.Deployment, result.Epoch, result.Guards, result.Adapters, Backup=backup,
+        RuntimeLogin=config.Server + @"\GmcSmetaS01", OriginalValuesVerifiedBeforeCommit=true };
+    File.WriteAllText(Path.Combine(output,"installation-status.json"), JsonSerializer.Serialize(evidence,
+        new JsonSerializerOptions { WriteIndented=true }));
+    Console.WriteLine(JsonSerializer.Serialize(evidence));
+    return 0;
+}
+catch (Exception ex)
+{
+    // Metadata/preflight messages contain no business rows or connection strings.
+    // Raw SQL errors may contain unexpected input; retain them locally, no console dump.
+    if (ex is SqlException sql) Console.Error.WriteLine("SQL installation rejected: " + sql.Number);
+    else Console.Error.WriteLine(ex.Message);
+    return 1;
+}
+
+static string Backup(SqlConnection conn, SqlRuntimeInstallTarget target, string stamp)
+{
+    target.RequireIdentity(conn); SqlRuntimeInstaller.RequireIdle(conn);
+    using var path = new SqlCommand("SELECT CONVERT(nvarchar(4000),SERVERPROPERTY('InstanceDefaultBackupPath'));",conn);
+    var directory = path.ExecuteScalar() as string;
+    if (string.IsNullOrWhiteSpace(directory)) throw new InvalidOperationException("Missing SQL backup path.");
+    var backup = Path.Combine(directory, target.Database + "_before_s01_" + stamp + ".bak");
+    using var cmd = new SqlCommand("BACKUP DATABASE [" + target.Database.Replace("]","]]") +
+        "] TO DISK=@file WITH COPY_ONLY,CHECKSUM; RESTORE VERIFYONLY FROM DISK=@file WITH CHECKSUM;",conn)
+        { CommandTimeout=1800 };
+    cmd.Parameters.Add("@file",SqlDbType.NVarChar,4000).Value=backup;
+    cmd.ExecuteNonQuery(); return backup;
+}
+
+internal sealed record Configuration(string ConnectionString,string Server,string Database,Guid DatabaseGuid,string EvidenceDirectory,bool PrepareLegacyStorage=false);

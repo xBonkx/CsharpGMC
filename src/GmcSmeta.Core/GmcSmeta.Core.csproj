@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="GmcSmeta.Core.Tests" />
+    <InternalsVisibleTo Include="GmcSmeta.RuntimeSetup" />
     <InternalsVisibleTo Include="GmcSmeta.Pilot.E2E" />
     <!-- Actual assembly name, not the WPF root namespace. S-01 uses the
          existing internal guarded transport and prepared commands. -->
