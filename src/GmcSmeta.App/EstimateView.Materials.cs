@@ -174,7 +174,7 @@ public partial class EstimateView
             !cursor.IsCompletedContinuationOf(owner) ||
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             row.IsSystemHeader || row.IsWork && field != "cost_note" ||
-            row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_note" or "cost_color" or "supplier") ||
+            row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_price" or "cost_note" or "cost_color" or "supplier") ||
             MaterialsGrid?.Items.Contains(row) != true)
             return null;
         // This extra typed original belongs only to a literal single inline price,

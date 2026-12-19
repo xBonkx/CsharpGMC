@@ -98,7 +98,54 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Assert.Contains(membership, redo.Intent.Expectations);
     }
 
-    private static SqlProcurementFieldOriginal NativeFact(long position, long procurement, double? value, Guid epoch)
+    [Fact]
+    public void ComponentFactUsesExactParentScopeAndOwnUndoRedo()
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var component = NativeFact(42, 85, null, epoch, parent: 41);
+        Assert.False(SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(component));
+        Assert.True(SqlProcurementFieldCommand.IsMaterialComponentInvoiceFactOriginal(component));
+        var command = SqlProcurementFieldCommand.CreateOwnedMaterialInvoiceFact(Guid.NewGuid().ToString("N"),
+            component, Guid.NewGuid(), session, "12.5");
+        Assert.True(command.IsMaterialInvoiceFact);
+        var intent = command.Intent;
+        var change = Assert.Single(intent.Changes);
+        Assert.Equal(SqlWriteEntity.Procurement, change.Target.Entity);
+        Assert.Equal("cost_price", change.Target.Field);
+        Assert.Null(change.Expected.Value);
+        Assert.Equal(12.5d, change.Desired.Value);
+        Assert.Contains(intent.Expectations, evidence =>
+            evidence.Target == new SqlWriteTarget(SqlWriteEntity.Position, 42, "parent_id") &&
+            Equals(evidence.Expected.Value, 41L));
+        var scope = command.PrepareScope(intent).Requests;
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Procurement, 85, SqlWriteScopeRole.Field, "cost_price"),
+            SqlWriteLockMode.Exclusive), scope);
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.Position, 41, SqlWriteScopeRole.Structure),
+            SqlWriteLockMode.Shared), scope);
+
+        SqlWriteExecutionResult Confirm(SqlProcurementFieldCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(item =>
+                new SqlWriteAppliedChange(item.Target, item.Expected, item.Desired))));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.True(undo.IsMaterialInvoiceFact);
+        Assert.Equal(12.5d, Assert.Single(undo.Intent.Changes).Expected.Value);
+        Assert.Null(Assert.Single(undo.Intent.Changes).Desired.Value);
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(12.5d, Assert.Single(redo.Intent.Changes).Desired.Value);
+        Assert.Contains(redo.Intent.Expectations, evidence =>
+            evidence.Target == new SqlWriteTarget(SqlWriteEntity.Position, 42, "parent_id") &&
+            Equals(evidence.Expected.Value, 41L));
+
+        var commandSource = Source("Core/Db/SqlProcurementFieldCommand.cs");
+        Assert.Contains("IsMaterialComponentInvoiceFactOriginal", commandSource);
+        Assert.Contains("materialSupplier || materialInvoiceFact, materialInvoiceFact", commandSource);
+        var read = Source("Core/Db/SqlPlainPositionRead.cs");
+        Assert.Contains("if (materialInvoiceFact) materialTemplate = materialTemplate.Replace(MaterialSupplierDerivedOwner, \"1=0\"", read);
+    }
+
+    private static SqlProcurementFieldOriginal NativeFact(long position, long procurement, double? value, Guid epoch,
+        long? parent = null)
     {
         // Substitute only the SqlDataReader-backed baseline; exercise the real
         // procurement original, atomic command constructor, receipt and inverse.
@@ -118,7 +165,8 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
         Set(nameof(basis.CatalogId), SqlWriteValue.From(null));
         Set(nameof(basis.Form), SqlWriteValue.From(null));
         Set(nameof(basis.OriginalNote), SqlWriteValue.From(null));
-        return new(basis, procurement, SqlProcurementField.FactCost, SqlWriteValue.From(value), null);
+        return new(basis, procurement, SqlProcurementField.FactCost, SqlWriteValue.From(value), null,
+            nativeParentId: parent);
     }
 
     private static string Source(string file)

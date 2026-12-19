@@ -109,6 +109,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         original.Field == SqlProcurementField.FactCost && original.Identity.Schema32Fixture &&
         original.Identity.ParentId is null && original.NativeParentId is null &&
         original.LegalOwner is null && original.LegalBase is null && original.Companion is null;
+    internal static bool IsMaterialComponentInvoiceFactOriginal(SqlProcurementFieldOriginal original) =>
+        original.Field == SqlProcurementField.FactCost && original.Identity.Schema32Fixture &&
+        original.Identity.ParentId is null && original.NativeParentId is > 0 &&
+        original.LegalOwner is null && original.LegalBase is null && original.Companion is null;
 
     internal static SqlProcurementFieldCommand CreateOwnedMaterialInvoiceFactGroup(string nonce,
         SqlProcurementFieldOriginal[] rows, Guid operation, Guid session, string input,
@@ -127,8 +131,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     {
         ArgumentNullException.ThrowIfNull(original);
         RequireNonce(nonce);
-        if (!IsMaterialInvoiceFactOriginal(original))
-            throw new SqlWriteDependencyException("Требуется исходный факт одиночной позиции независимого КП.");
+        if (!IsMaterialInvoiceFactOriginal(original) && !IsMaterialComponentInvoiceFactOriginal(original))
+            throw new SqlWriteDependencyException("Требуется исходный факт одиночной позиции или комплектующей независимого КП.");
         return CreateCore([original], operation, session, new Dictionary<long, string> { [original.PositionId] = input },
             default, null, fixtureNonce: nonce, materialInvoiceFact: true);
     }
@@ -419,7 +423,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Требуется исходная операция заявки, поставщика материалов или факта по счёту.");
         token.ThrowIfCancellationRequested();
         var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
-            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true, materialSupplier: materialSupplier);
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, schema32Fixture: true,
+            materialSupplier: materialSupplier || materialInvoiceFact, materialInvoiceFact: materialInvoiceFact);
         RequireSummarySingleton(connection, transaction, token);
         if (materialSupplier)
         {
@@ -434,7 +439,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             token.ThrowIfCancellationRequested();
             var before = originals[i];
             var now = current[i];
-            if (!before.SameOwnership(now) || materialInvoiceFact && !IsMaterialInvoiceFactOriginal(now))
+            if (!before.SameOwnership(now) || materialInvoiceFact &&
+                !IsMaterialInvoiceFactOriginal(now) && !IsMaterialComponentInvoiceFactOriginal(now))
                 throw new SqlWriteDependencyException(materialInvoiceFact ? "Изменилась принадлежность факта по счёту." : materialSupplier ?
                     "Изменилась принадлежность поставщика материалов." : "Изменился исходный состав заявки.");
             actual.Add(now.Target(SqlProcurementFieldPolicy.Column(Field)), now.Value);
@@ -514,7 +520,8 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var current = SqlProcurementFieldOriginal.ReadCurrent(connection, transaction,
-            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, FixtureNonce is not null, materialSupplier);
+            originals.Select(o => (o.ContractId, o.PositionId)).ToArray(), Field, FixtureNonce is not null,
+            materialSupplier || materialInvoiceFact, materialInvoiceFact);
         RequireSummarySingleton(connection, transaction, default);
         SqlSupplierChoice.RequireCurrent(connection, transaction, supplierChoices);
         if (materialGroup is not null) materialGroup.RequireCurrent(connection, transaction);

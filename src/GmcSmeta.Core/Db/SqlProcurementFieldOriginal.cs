@@ -69,7 +69,8 @@ public sealed class SqlProcurementFieldOriginal
         bool documentLocked = false, string? documentLockedBy = null, DateTime? documentLockedAt = null)
     {
         if (materialSupplier && (!identity.Schema32Fixture || field != SqlProcurementField.Supplier) ||
-            legalOwner is null && (nativeParentId is not null && !materialSupplier || legalOutOfKp is not null) ||
+            legalOwner is null && (nativeParentId is not null && !materialSupplier &&
+                !(identity.Schema32Fixture && field == SqlProcurementField.FactCost) || legalOutOfKp is not null) ||
             (legalOwner?.BaseContractId is not null) != (legalBase is not null) ||
             nativeParentId is <= 0 || nativeParentId == identity.PositionId)
             throw new InvalidDataException("Invalid legal procurement row ownership.");
@@ -146,7 +147,7 @@ public sealed class SqlProcurementFieldOriginal
 
     internal static IReadOnlyList<SqlProcurementFieldOriginal> ReadCurrent(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field, bool schema32Fixture = false,
-        bool materialSupplier = false)
+        bool materialSupplier = false, bool materialInvoiceFact = false)
     {
         long bytes = 0;
         var budget = schema32Fixture ? new SqlFeedProjectionBudget() : null;
@@ -184,7 +185,8 @@ public sealed class SqlProcurementFieldOriginal
                 documentLocked, documentLockedBy, documentLockedAt);
         }
         IReadOnlyList<SqlProcurementFieldOriginal> ReadBatch(IReadOnlyList<(long ContractId, long PositionId)> batch) =>
-            SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture, materialSupplier);
+            SqlPlainPositionRead.ReadProcurement<SqlProcurementFieldOriginal>(conn, tx, batch, field, Project, schema32Fixture,
+                materialSupplier, materialInvoiceFact);
         if (targets.Count <= SqlNoteWriteBaseline.MaxRefreshPositions) return ReadBatch(targets);
         // Both evidence budgets are shared across every chunk. No partial
         // result is exposed, and the same transaction protects the full read.

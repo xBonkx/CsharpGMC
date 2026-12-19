@@ -16,6 +16,10 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("!ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact)", submit);
         Assert.Contains("!ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier)", submit);
         Assert.Contains("PrepareScopedMaterialsInvoiceFact(nonce, ids, value)", grid);
+        Assert.Contains("\"unit\" or \"qty\" or \"purchase_price\" or \"cost_price\"", grid);
+        Assert.DoesNotContain("if (row.IsSub || _scopedMaterialsInvoiceFact", fact);
+        Assert.Contains("original.NativeParentId == source.ParentId", fact);
+        Assert.Contains("IsMaterialComponentInvoiceFactOriginal(original)", Source("App/EstimateView.Materials.Supplier.cs"));
         var supplier = Source("App/EstimateView.Materials.Supplier.cs");
         Assert.Contains("ReadScopedMaterialsSuppliers(conn, tx, contract, data, cursor, enabledKinds, token)", feed);
         Assert.Contains("_scopedMaterialsInvoiceFact = scoped.Suppliers?.InvoiceFact", feed);
@@ -72,7 +76,11 @@ public sealed class ScopedMaterialsInvoiceFactSourceTests
         Assert.Contains("(!allowIneligible || t.Fields != supplierWithFact)", reader);
         Assert.Contains("if (materialInvoiceFact) template = WithScopedMaterialInvoiceFactMask(template);", reader);
         Assert.Contains("AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id)", gate);
-        Assert.Contains("c.kind=N'kp' AND p.parent_id IS NULL", gate);
+        Assert.Contains("c.kind=N'kp' AND c.stage_of IS NULL", gate);
+        Assert.Contains("p.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child", gate);
+        Assert.Contains("p.parent_id IS NOT NULL", gate);
+        Assert.Contains("fact_parent.system_id=p.system_id AND fact_parent.parent_id IS NULL", gate);
+        Assert.Contains("fact_parent.stage_src IS NULL", gate);
         Assert.Contains("THEN requested.mask ELSE (requested.mask & ~128)", gate);
         Assert.Contains("(admitted.mask & 128)", gate);
         Assert.Contains(",pr.id,admitted.mask", gate);

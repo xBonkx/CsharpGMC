@@ -69,7 +69,8 @@ public partial class EstimateView
                         if (!originals.TryAdd(original.PositionId, original))
                             throw new SqlWriteDependencyException("Изменился исходный состав поставщиков.");
                     }
-                    else if (!SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(original) ||
+                    else if (!(SqlProcurementFieldCommand.IsMaterialInvoiceFactOriginal(original) ||
+                            SqlProcurementFieldCommand.IsMaterialComponentInvoiceFactOriginal(original)) ||
                         !invoiceFacts.TryAdd(original.PositionId, original))
                         throw new SqlWriteDependencyException("Изменился исходный состав факта по счёту.");
                 }

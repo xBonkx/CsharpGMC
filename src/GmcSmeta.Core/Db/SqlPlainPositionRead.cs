@@ -596,9 +596,12 @@ internal static class SqlPlainPositionRead
     // are read; duplicate or missing procurement rows fail the ordinal check.
     internal static IReadOnlyList<T> ReadProcurement<T>(SqlConnection conn, SqlTransaction tx,
         IReadOnlyList<(long ContractId, long PositionId)> targets, SqlProcurementField field,
-        Func<SqlDataReader, long, long, T> project, bool schema32Fixture = false, bool materialSupplier = false)
+        Func<SqlDataReader, long, long, T> project, bool schema32Fixture = false, bool materialSupplier = false,
+        bool materialInvoiceFact = false)
     {
-        if (materialSupplier && (!schema32Fixture || field != SqlProcurementField.Supplier))
+        if (materialInvoiceFact && (!materialSupplier || field != SqlProcurementField.FactCost))
+            throw new ArgumentException("Material invoice fact read requires the owned material fact field.");
+        if (materialSupplier && (!schema32Fixture || field != SqlProcurementField.Supplier && !materialInvoiceFact))
             throw new ArgumentException("Expanded material originals require the owned supplier field.");
         if (targets.Count is < 1 or > SqlNoteWriteBaseline.MaxRefreshPositions)
             throw new ArgumentOutOfRangeException(nameof(targets));
@@ -609,7 +612,11 @@ internal static class SqlPlainPositionRead
         if (SqlProcurementFieldPolicy.IsScreenDetail(field) && !schema32Fixture)
             throw new InvalidOperationException("Details require owned procurement admission.");
         var column = SqlProcurementFieldPolicy.Column(field);
-        var template = (materialSupplier ? OwnedMaterialSupplierTemplate :
+        var materialTemplate = OwnedMaterialSupplierTemplate;
+        // The exact fact route admits only the independent KP branch (plain root
+        // or direct component); derived stage copies and legal rows never get it.
+        if (materialInvoiceFact) materialTemplate = materialTemplate.Replace(MaterialSupplierDerivedOwner, "1=0", StringComparison.Ordinal);
+        var template = (materialSupplier ? materialTemplate :
                 schema32Fixture ? OwnedProcurementTemplate : ProcurementTemplate)
             .Replace("{{value}}", "CAST(NULL AS nvarchar(max))")
             .Replace("{{extra}}", ",pr.id,pr.[" + column + "]," +
@@ -919,8 +926,17 @@ internal static class SqlPlainPositionRead
         .Replace(",pr.id,requested.mask", ",pr.id,admitted.mask", StringComparison.Ordinal)
         .Replace("(requested.mask & 128)", "(admitted.mask & 128)", StringComparison.Ordinal)
         .Replace("WHERE c.id=requested.contract_id", """
-            CROSS APPLY (VALUES (CASE WHEN c.kind=N'kp' AND p.parent_id IS NULL
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id)
+            CROSS APPLY (VALUES (CASE WHEN c.kind=N'kp' AND c.stage_of IS NULL
+              AND c.base_contract_id IS NULL AND ISNULL(c.stage_rest,0)=0
+              AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
+              AND (
+                (p.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id))
+                OR (p.parent_id IS NOT NULL
+                  AND EXISTS(SELECT 1 FROM dbo.positions fact_parent WHERE fact_parent.id=p.parent_id
+                    AND fact_parent.system_id=p.system_id AND fact_parent.parent_id IS NULL
+                    AND fact_parent.stage_src IS NULL AND ISNULL(fact_parent.out_of_kp,0)=0)
+                  AND NOT EXISTS(SELECT 1 FROM dbo.positions fact_child WHERE fact_child.parent_id=p.id))
+              )
               THEN requested.mask ELSE (requested.mask & ~128) END)) admitted(mask)
             WHERE c.id=requested.contract_id
             """, StringComparison.Ordinal);

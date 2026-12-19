@@ -89,7 +89,7 @@ public partial class EstimateView
 
     private long[]? ScopedMaterialsInvoiceFactTarget(MaterialsRow row, SqlWriteFeedCursor cursor)
     {
-        if (row.IsSub || _scopedMaterialsInvoiceFact is not { } basis ||
+        if (_scopedMaterialsInvoiceFact is not { } basis ||
             !ReferenceEquals(basis.Cursor, cursor)) return null;
         if (row.IsGroup)
         {
@@ -115,7 +115,10 @@ public partial class EstimateView
     private bool MatchesScopedMaterialsInvoiceFact(ScopedMaterialsInvoiceFactBasis basis, long positionId)
     {
         if (!_materialsById.TryGetValue(positionId, out var source) ||
-            source.ParentId is not null || source.Work || source.IsAreaSummary ||
+            source.Work || source.IsAreaSummary ||
+            source.ParentId is long parent &&
+                (!_materialsById.TryGetValue(parent, out var root) || root.ParentId is not null ||
+                 root.SystemId != source.SystemId || root.Work) ||
             !basis.Originals.TryGetValue(positionId, out var original)) return false;
 
         // Only display admission uses the rounded projection. The adapter
@@ -127,6 +130,7 @@ public partial class EstimateView
             _ => false
         };
         return original.ProcurementId == source.NativeProcurementId &&
+            original.NativeParentId == source.ParentId &&
             original.Identity.SystemId == source.SystemId &&
             string.Equals(original.Identity.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) &&
             string.Equals(original.Identity.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) &&
