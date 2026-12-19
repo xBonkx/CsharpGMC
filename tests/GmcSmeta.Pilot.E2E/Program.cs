@@ -14,6 +14,12 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args is ["--s01-r11-financial-graph"]) return SqlConcurrencyBaselineChecks.Run(financialGraphOnly: true);
+        if (args.Contains(SqlScopedFillWorkPilot.Flag, StringComparer.Ordinal))
+        {
+            if (args is [SqlScopedFillWorkPilot.Flag]) return SqlConcurrencyBaselineChecks.Run(fillWorkRatesOnly: true);
+            Console.Error.WriteLine("The isolated FillWork profile accepts no extra arguments.");
+            return 2;
+        }
 #if S01_STRICT_TEST
         // Packaged Pilot cannot enter legacy, network, restored-copy or normal E2E routes.
         if (args is ["--s01-provision-fixture"]) return SqlConcurrencyBaselineChecks.Run(strictFixtureOnly: true);

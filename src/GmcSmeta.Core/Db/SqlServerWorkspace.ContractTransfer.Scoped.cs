@@ -199,16 +199,41 @@ public static partial class SqlServerWorkspace
             return id;
         }
 
-        internal Task<long> ReadConfirmedAsync(string connection,Guid owner,SqlWriteExecutionResult result)
+        internal sealed record PublishedMove(long LegalId, SqlWriteFeedCursor Cursor,
+            Workspace.ScopedObjectNavigation? Source = null, Workspace.ScopedObjectNavigation? Target = null);
+
+        internal async Task<long> ReadConfirmedAsync(string connection,Guid owner,SqlWriteExecutionResult result)
+        {
+            var published = await ReadConfirmedNavigationAsync(connection, owner, result).ConfigureAwait(false);
+            if (published.Source is null || published.Target is null) throw Refused();
+            return published.LegalId;
+        }
+
+        internal Task<PublishedMove> ReadConfirmedNavigationAsync(string connection,Guid owner,SqlWriteExecutionResult result)
         {
             var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-            return SqlFeedSnapshot.RunOwnedSchema32Async(connection,FixtureNonce,(conn,tx,token)=>
+            return SqlFeedSnapshot.RunOwnedSchema32Async<PublishedMove>(connection,FixtureNonce,(conn,tx,token)=>
             {
                 var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,token,original.Cursor);
                 if (!cursor.IsCompletedContinuationOf(original.Cursor)) throw Refused();
                 var id=ReadGenerated(conn,tx,receipt.GeneratedIdentity,token);
-                RequirePostimage(conn,tx,id,false,token);
-                return id;
+                try
+                {
+                    RequirePostimage(conn,tx,id,false,token);
+                    // Both navigation rows and the exact physical legal ID are
+                    // proved in this one already-owned Snapshot.
+                    var source = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)Source), null, cursor,
+                        token, NavigationMode.Contracts);
+                    var target = Workspace.ReadScopedObjectNavigation(conn, tx, checked((int)Target),
+                        checked((int)Contract), cursor, token);
+                    return new(id,cursor,source,target);
+                }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or DBConcurrencyException)
+                {
+                    // The operation is confirmed independently of whether it
+                    // still describes today's rows. Do not replay or publish.
+                    return new(id,cursor);
+                }
             },default);
         }
 

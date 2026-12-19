@@ -121,6 +121,12 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(emptyDop.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlEmptyKpCreateCommand emptyKp)
                 return (SqlWriteJournalResult.Recorded(emptyKp.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerRateTransfer.OwnedCommand rateTransfer)
+                return (SqlWriteJournalResult.Recorded(rateTransfer.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlAreaBySystemCommand areaBySystem)
+                return (SqlWriteJournalResult.Recorded(areaBySystem.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlContractTransferCommand annexMove)
+                return (SqlWriteJournalResult.Recorded(annexMove.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlExcelAppendCommand append)
                 return (SqlWriteJournalResult.Recorded(append.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActLifecycleCommand { IsCreation: true } actCreation)

@@ -14,10 +14,12 @@ internal static class SqlConcurrencyBaselineChecks
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
         double Ms, long AllocatedBytes);
 
-    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false, bool fillWorkRatesOnly = false)
     {
         if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote))
             return 1;
+        if (fillWorkRatesOnly && (strictFixtureOnly || financialGraphOnly || protocolProbe || schemaReview ||
+            schema32Writer || observeSingleNote || observePairedNote)) return 2;
         var nonce = Guid.NewGuid().ToString("N");
         var database = "GmcSmetaPilot_SqlConcur_" + nonce[..12];
         var output = Path.GetFullPath(Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_OUT")
@@ -38,7 +40,7 @@ internal static class SqlConcurrencyBaselineChecks
         try
         {
             SqlConnectionStringBuilder admin;
-            if (strictFixtureOnly || financialGraphOnly)
+            if (strictFixtureOnly || financialGraphOnly || fillWorkRatesOnly)
             {
                 var instance = Environment.GetEnvironmentVariable("GMC_S01_NEW_INSTANCE") ?? "";
                 if (!Regex.IsMatch(instance, @"\AGmcSqlConcur_[0-9a-f]{8}\z", RegexOptions.CultureInvariant))
@@ -78,24 +80,30 @@ internal static class SqlConcurrencyBaselineChecks
                 provenance.Parameters.Add("@token", SqlDbType.NVarChar, 40).Value = nonce;
                 provenance.ExecuteNonQuery();
             }
-            if (strictFixtureOnly || financialGraphOnly)
+            if (strictFixtureOnly || financialGraphOnly || fillWorkRatesOnly)
             {
                 phase = "strict_fixture_setup";
                 var targets = SqlR66OwnedPairedNote.PrepareTargets(cs, nonce, seed, scoped: true, out var epoch, strictFullAccess: true,
-                    prepareExtra: financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null);
+                    prepareExtra: fillWorkRatesOnly ? (conn, tx) => SqlScopedFillWorkPilot.Seed(conn, tx, nonce) :
+                        financialGraphOnly ? SqlR11FinancialGraphChecks.Seed : null);
                 using var proof = new SqlCommand("SELECT CONVERT(nvarchar(128),@@SERVERNAME)", seed);
                 var identity = proof.ExecuteScalar() as string;
                 if (epoch == Guid.Empty || string.IsNullOrWhiteSpace(identity))
                     throw new InvalidOperationException("Incomplete synthetic fixture proof.");
                 var manifest = new { Status = "PASS", Instance = admin.DataSource[@"(localdb)\".Length..],
                     Database = database, Nonce = nonce, Epoch = epoch.ToString("N"), ServerIdentity = identity,
-                    FixtureProfile = "strict-full-v2" };
+                    FixtureProfile = fillWorkRatesOnly ? SqlScopedFillWorkPilot.Profile : "strict-full-v2" };
                 File.WriteAllText(Path.Combine(output, "fixture.json"), JsonSerializer.Serialize(manifest,
                     new JsonSerializerOptions { WriteIndented = true }));
                 if (financialGraphOnly)
                 {
                     phase = "r11_financial_graph";
                     protocolResults = SqlR11FinancialGraphChecks.Run(cs, nonce, seed, targets);
+                }
+                if (fillWorkRatesOnly)
+                {
+                    phase = "scoped_fill_work_rates";
+                    protocolResults = SqlScopedFillWorkPilot.Run(cs, nonce, seed);
                 }
                 status = "PASS";
                 return 0;

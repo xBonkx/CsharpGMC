@@ -40,7 +40,12 @@ public partial class RateTransferDialog : Window
     private readonly string _connectionString;
     private readonly string _expectedRevision;
     private readonly Func<bool> _canApply;
-    private readonly Func<Func<SqlServerRateTransfer.Receipt>, Task<SqlServerRateTransfer.Receipt>> _execute;
+    private readonly Func<Func<SqlServerRateTransfer.Receipt>, Task<SqlServerRateTransfer.Receipt>>? _execute;
+    internal sealed record OwnedSession(Guid Session, Func<bool> Ready,
+        Func<int, bool, Task<SqlServerRateTransfer.OwnedOriginal>> Capture,
+        Func<SqlServerRateTransfer.OwnedCommand, Task> Submit);
+    private readonly OwnedSession? _owned;
+    private SqlServerRateTransfer.OwnedOriginal? _ownedOriginal;
     private bool _applying;
     public bool WriteAttempted { get; private set; }
     private readonly List<(int Id, int ObjectId, string Title)> _docs = new();
@@ -63,10 +68,28 @@ public partial class RateTransferDialog : Window
         _expectedRevision = expectedRevision;
         _canApply = canApply;
         _execute = execute;
+        Initialize(targetTitle, loadLegacy: true);
+    }
+
+    internal RateTransferDialog(int targetId, int targetObject, string targetTitle,
+        IReadOnlyList<(int Id, int ObjectId, string Title)> sources, OwnedSession owned)
+    {
+        _targetId = targetId;
+        _targetObject = targetObject;
+        _connectionString = "";
+        _expectedRevision = "";
+        _canApply = owned.Ready;
+        _owned = owned;
+        _docs.AddRange(sources);
+        Initialize(targetTitle, loadLegacy: false);
+    }
+
+    private void Initialize(string targetTitle, bool loadLegacy)
+    {
         InitializeComponent();
         Closing += (_, args) => { if (_applying) args.Cancel = true; };
         TargetText.Text = "В: " + targetTitle;
-        LoadDocs();
+        if (loadLegacy) LoadDocs();
         FillSources();
         Loaded += (_, _) => SourceSearch.Focus();
     }
@@ -129,6 +152,7 @@ public partial class RateTransferDialog : Window
     private void Invalidate()
     {
         _data = null;
+        _ownedOriginal = null;
         _revision = "";
         _manual.Clear();
         _excluded.Clear();
@@ -164,12 +188,18 @@ public partial class RateTransferDialog : Window
 
     private void Refresh_Changed(object sender, RoutedEventArgs e) => RefreshRows();
 
-    private void Check_Click(object sender, RoutedEventArgs e)
+    private async void Check_Click(object sender, RoutedEventArgs e)
     {
+        if (_applying) return;
         Invalidate();
         if (!CheckButton.IsEnabled) return;
         var sourceId = (SourceCombo.SelectedItem as ComboItem)?.Id;
         if (sourceId is null) return;
+        if (_owned is not null)
+        {
+            await CheckOwnedAsync(sourceId.Value);
+            return;
+        }
         try
         {
             using var conn = SqlServerDatabase.Open(_connectionString);
@@ -194,6 +224,34 @@ public partial class RateTransferDialog : Window
             return;
         }
         RefreshRows();
+    }
+
+    private async Task CheckOwnedAsync(int sourceId)
+    {
+        if (_owned is not { } owned || !owned.Ready())
+        {
+            InfoText.Text = "Документ изменился. Закройте диалог и обновите смету.";
+            return;
+        }
+        var fields = _fields.ToArray();
+        var materials = MaterialsCheck.IsChecked == true;
+        _applying = true;
+        IsEnabled = false;
+        try
+        {
+            var original = await owned.Capture(sourceId, materials);
+            if (!owned.Ready() || (SourceCombo.SelectedItem as ComboItem)?.Id != sourceId ||
+                !_fields.SequenceEqual(fields) || original.Data.Source.Id != sourceId ||
+                original.Data.Target.Id != _targetId || original.TargetObject != _targetObject)
+                throw new SqlWriteDependencyException("Изменился источник или получатель. Повторите предпросмотр.");
+            _ownedOriginal = original;
+            _data = original.Data;
+            RefreshRows();
+        }
+        catch (SqlWriteDependencyException ex) { InfoText.Text = ex.Message; }
+        catch (InvalidOperationException ex) { InfoText.Text = ex.Message; }
+        catch (Exception) { InfoText.Text = "Не удалось прочитать КП. Повторите проверку."; }
+        finally { _applying = false; IsEnabled = true; }
     }
 
     private void RefreshRows()
@@ -349,15 +407,17 @@ public partial class RateTransferDialog : Window
 
     private async void Apply_Click(object sender, RoutedEventArgs e)
     {
-        if (_applying || _data is not { } data || string.IsNullOrWhiteSpace(_revision)) return;
+        if (_applying || (_owned is not null && WriteAttempted) || _data is not { } data ||
+            (_owned is null ? string.IsNullOrWhiteSpace(_revision) : _ownedOriginal is null)) return;
+        var reviewed = _ownedOriginal;
         var revision = _revision;
         var replace = OverwriteCheck.IsChecked == true || _allowZero.Count > 0;
         if (replace && MessageBox.Show(this,
                 "Заполненные цены, отмеченные в предпросмотре, будут заменены. Продолжить?",
                 "Подтвердить замену цен", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (!ReferenceEquals(_data, data) || _revision != revision) return;
-        if (revision != _expectedRevision || !_canApply())
+        if (!ReferenceEquals(_data, data) || !ReferenceEquals(_ownedOriginal, reviewed) || _revision != revision) return;
+        if (_owned is null ? revision != _expectedRevision || !_canApply() : !_canApply())
         {
             Invalidate();
             InfoText.Text = "Документ изменился. Закройте диалог и обновите смету.";
@@ -369,13 +429,29 @@ public partial class RateTransferDialog : Window
         var manual = new Dictionary<int, int>(_manual);
         var excluded = new HashSet<int>(_excluded);
         var allowZero = new HashSet<int>(_allowZero);
+        if (_owned is { } owned)
+        {
+            if (reviewed is null) return;
+            SqlServerRateTransfer.OwnedCommand command;
+            try
+            {
+                command = reviewed.Prepare(fields, overwrite, manual, excluded, allowZero, Guid.NewGuid(), owned.Session);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                InfoText.Text = ex.Message;
+                return;
+            }
+            await SubmitOwnedAsync(owned, command);
+            return;
+        }
         _applying = true;
         IsEnabled = false;
         Exception? failure = null;
         try
         {
             WriteAttempted = true;
-            ResultData = await _execute(() => SqlServerRateTransfer.ApplyTransferWithReceipt(
+            ResultData = await _execute!(() => SqlServerRateTransfer.ApplyTransferWithReceipt(
                 _connectionString, data, fields, overwrite, manual, excluded, allowZero, revision));
         }
         catch (Exception error) { failure = error; }
@@ -393,6 +469,30 @@ public partial class RateTransferDialog : Window
             return;
         }
         DialogResult = true;
+    }
+
+    private async Task SubmitOwnedAsync(OwnedSession owned, SqlServerRateTransfer.OwnedCommand command)
+    {
+        _applying = true;
+        IsEnabled = false;
+        Exception? failure = null;
+        try
+        {
+            WriteAttempted = true;
+            await owned.Submit(command);
+            // The queue owner, not this modal, displays saved/rejected/unknown
+            // and controls the authoritative readback and history.
+        }
+        catch (Exception ex) { failure = ex; }
+        finally { _applying = false; IsEnabled = true; }
+        if (failure is not null)
+        {
+            MessageBox.Show(this, failure.Message, "Перенос расценок",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        // Never allow this reviewed request to be sent again after a writer
+        // handoff. Recovery uses the existing operation ID in the estimate.
+        DialogResult = false;
     }
 
     private string _revision = "";

@@ -9,6 +9,11 @@ public partial class MainWindow
 {
     internal void MoveCurrentContract(DocRow doc, string? expectedRevision = null)
     {
+        if (ScopedShellNonce is not null || PageHost.Content is EstimateView { ScopedNonce: not null })
+        {
+            if (PageHost.Content is EstimateView owner) _ = MoveOwnedContractAsync(doc, owner);
+            return;
+        }
         if(!SqlWritesEnabled||_sqlConnectionString is null||doc.Kind!="main") return;
         try
         {

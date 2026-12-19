@@ -240,6 +240,11 @@ public partial class EstimateView
     private void TransferRates_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate is not { } snapshot || !_isKp || _doc.IsStage) return;
+        if (_scopedReadNonce is not null)
+        {
+            OpenScopedRateTransfer(snapshot);
+            return;
+        }
         var revision = _publishedEstimateRevision;
         if (!CanChangeHeader(snapshot, revision, false)) return;
         var dialog = new RateTransferDialog(_sqlConnectionString, _contractId, snapshot.Title,

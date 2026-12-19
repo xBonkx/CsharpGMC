@@ -69,12 +69,13 @@ public static partial class SqlServerRateTransfer
     }
 
     internal static Task<OwnedOriginal> CaptureOwnedAsync(string connectionString, string nonce,
-        int sourceId, int targetId, bool includeMaterials, CancellationToken token = default)
+        int sourceId, int targetId, bool includeMaterials, CancellationToken token = default,
+        SqlWriteFeedCursor? displayed = null)
     {
         RequireDistinctDocuments(sourceId, targetId);
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
-            var epoch = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct).ProtocolEpoch;
+            var epoch = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed).ProtocolEpoch;
             return ReadOwned(conn, tx, nonce, epoch, sourceId, targetId, includeMaterials, ct);
         }, token);
     }

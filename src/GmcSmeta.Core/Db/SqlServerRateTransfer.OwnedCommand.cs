@@ -83,7 +83,7 @@ public static partial class SqlServerRateTransfer
         }
     }
 
-    internal sealed class OwnedCommand : ISqlWriteAdapter
+    internal sealed partial class OwnedCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_kp_rate_transfer";
         private static readonly string[] NativeFields =

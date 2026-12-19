@@ -77,12 +77,14 @@ public partial class EstimateView
             () => _scopedReadNonce is null ? Write(false) : Current() && main.CanOfferOwnedKpApplication(document), kp);
         Add("Создать допсоглашение к этому приложению…", CreateDop_Click, "FilePlus",
             () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedEmptyDop(document), annex);
-        Add("Перенести в другой договор / группу…", MoveContract_Click, null, () => Write(true), annex);
+        Add("Перенести в другой договор / группу…", MoveContract_Click, null,
+            () => _scopedReadNonce is null ? Write(true) : Current() && main.CanOfferOwnedContractTransfer(document, this), annex);
         Add("Этапы — вычесть приложения из КП (режим вкл / выкл)", ToggleInlineStages_Click, "Layers",
             () => Settled() && !_inlineStageCommandBusy && _inlineStagesOn == stageMode, kp);
         Add("Сравнить с другим документом…", CompareDocs_Click, "List", Settled);
         Group("Цены");
-        Add("Скопировать расценки", TransferRates_Click, "Download", () => Write(false), kp);
+        Add("Скопировать расценки", TransferRates_Click, "Download",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanOpenScopedRateTransfer(), kp);
         var discountNonce = _scopedReadNonce;
         var discountVisit = _scopedEstimateVisit;
         var discountOriginal = _scopedDiscountOriginal;
@@ -102,11 +104,13 @@ public partial class EstimateView
         Add("Актуализировать из спецификации…", SpecificationUpdate_Click, "Upload",
             () => Current() && CanOpenSpecificationUpdate(), kp);
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);
-        Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers", () => Write(false), kp);
+        Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedAreaBySystem(snapshot), kp);
         Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers", () => Write(false), kp);
         Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers", () => Write(false), kp);
         Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers", () => Write(false), kp);
-        Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo", () => Write(false), kp);
+        Add(_scopedReadNonce is null ? "Развернуть м² обратно в строки" : "Развернуть своё сворачивание м²", ExpandAreaAll_Click, "Undo",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanExpandOwnScopedArea(snapshot), kp);
         Group("Прочее");
         Add("История изменений документа…", ShowHistory_Click, "History", Current);
         Add("Сохранить ссылку на расчёт в папку…", SaveDocumentLink_Click, "Folder", Settled);

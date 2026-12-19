@@ -363,6 +363,7 @@ public partial class MainWindow
     private async void RefreshWorkspaceNavigation()
     {
         if (HasKpApplicationToSettle) { await RecoverKpApplicationAsync(); return; }
+        if (HasOwnedContractTransferToSettle) { await RecoverOwnedContractTransferAsync(); return; }
         if (_objectArchiveBusy) return;
         if (_objectArchivePending is not null) { await RecoverOwnedObjectArchiveAsync(); return; }
         if (_kpArchiveBusy || _shellTrashBusy) return;
