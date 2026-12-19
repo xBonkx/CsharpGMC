@@ -92,7 +92,12 @@ public partial class EstimateView
         {
             if (view.TotalsGrid.IsVisible) SyncTotalsEditAvailability();
         };
-        view.TotalsGrid.IsVisibleChanged += (_, _) => SyncTotalsEditAvailability();
+        view.TotalsGrid.IsVisibleChanged += (_, _) =>
+        {
+            if (!view.TotalsGrid.IsVisible) ClearTotalsPendingDisplay(_totalsPendingDisplay);
+            SyncTotalsEditAvailability();
+        };
+        view.TotalsGrid.Unloaded += (_, _) => ClearTotalsPendingDisplay(_totalsPendingDisplay);
         TotalsPanel.Child = view;
         SyncTotalsEditAvailability();
         return view;
@@ -150,7 +155,11 @@ public partial class EstimateView
         _totalsRevision = "";
         SyncTotalsEditAvailability();
         if (_scopedReadNonce is not null && _visibleEstimateMode == "totals") UpdateUndoButtons();
-        if (_detached && TotalsGrid is { } grid) grid.ItemsSource = null;
+        if (_detached && TotalsGrid is { } grid)
+        {
+            ClearTotalsPendingDisplay(_totalsPendingDisplay);
+            grid.ItemsSource = null;
+        }
     }
 
     private async Task LoadCostTotalsAsync()
@@ -162,6 +171,7 @@ public partial class EstimateView
         if (HasGridEdit(TotalsGrid)) return;
         if (ReferenceEquals(_scopedEstimatePollOwner, TotalsPanel))
             _scopedEstimatePollCancellation?.Cancel();
+        var pendingDisplay = Volatile.Read(ref _pendingWrites) == 0 ? _totalsPendingDisplay : null;
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -251,6 +261,7 @@ public partial class EstimateView
             {
                 request.Dispose(); // release ownership before updating UI state
                 _totalsLoading = false;
+                if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);
                 SyncTotalsEditAvailability();
                 if (nonce is not null) UpdateUndoButtons();
             }

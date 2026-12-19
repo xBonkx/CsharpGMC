@@ -31,6 +31,27 @@ public sealed class VisibleTotalsTransportSubmitTests
             submit.LastIndexOf("_scopedOrder.Reserve()", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void PendingValueBelongsOnlyToDisplayedCellAndNeverBecomesSqlInput()
+    {
+        var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
+        var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
+        var view = AppResourceSource.ReadSource("EstimateTotalsPanel.xaml");
+        Assert.Contains("""Text="{Binding CostDisplay}" """.TrimEnd(), view);
+        Assert.Contains("""Text="{Binding SellDisplay}" """.TrimEnd(), view);
+        Assert.Contains("{Binding CostRaw, Mode=OneTime}", view);
+        Assert.Contains("{Binding SellRaw, Mode=OneTime}", view);
+        Assert.Contains("transport.Original", helper);
+        Assert.Contains("if (!save.IsCompleted && transport.Current()", helper);
+        Assert.Contains("await save;", helper);
+        Assert.Contains("_serverConflict || _saveError is not null", helper);
+        Assert.Contains("if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;", helper);
+        Assert.Contains("if (!view.TotalsGrid.IsVisible) ClearTotalsPendingDisplay", pane);
+        Assert.Contains("if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);", pane);
+        Assert.Contains("""CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : CostText""", helper);
+        Assert.Contains("""SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : SellText""", helper);
+    }
+
     [Theory]
     [InlineData(123.45)]
     [InlineData(null)]

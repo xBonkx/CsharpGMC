@@ -16,6 +16,38 @@ public partial class EstimateView
         SqlTotalsArticle Article, Func<bool> Current);
     private TotalsTransportInput? _totalsTransportInput;
 
+    // This is a label, never a Totals input, SQL preimage or computed total.
+    private sealed record TotalsPendingDisplay(TotalsRow Row);
+    private TotalsPendingDisplay? _totalsPendingDisplay;
+
+    private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
+    {
+        if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;
+        _totalsPendingDisplay = null;
+        pending?.Row.SetPendingDisplay(null, "");
+    }
+
+    private async Task ShowTotalsPendingAsync(Task save, TotalsTransportInput transport, string column,
+        decimal? value)
+    {
+        TotalsPendingDisplay? pending = null;
+        // Submit validates the original editor and admits the FIFO before its
+        // first suspension. Do not mark an already refused or retired edit.
+        if (!save.IsCompleted && transport.Current() && _totalsPendingDisplay is null)
+        {
+            _totalsPendingDisplay = pending = new(transport.Row);
+            transport.Row.SetPendingDisplay(column, (value is decimal amount ? GmcSmeta.Core.Money.Format(amount) : "—") + "  ⏳");
+        }
+        try { await save; }
+        finally
+        {
+            // Keep the label across the confirmed document reload if the
+            // separate Totals read is already in flight. Its bind retires it.
+            if (!_totalsLoading || _serverConflict || _saveError is not null)
+                ClearTotalsPendingDisplay(pending);
+        }
+    }
+
     private SqlTotalsArticle? PlainTotalsArticle(string key, string column) => (key, column) switch
     {
         ("trans", "sell") => SqlTotalsArticle.TransportAmount,
@@ -93,9 +125,10 @@ public partial class EstimateView
                 var destination = grid.CurrentCell;
                 var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, transport.Original,
                     Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
-                return SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), [], "Итоги", field, input,
+                var save = SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), [], "Итоги", field, input,
                     ownerBeforeAdmission: () => ReferenceEquals(transport, _totalsTransportInput) && transport.Current() &&
                         grid.CurrentCell.Equals(destination));
+                return ShowTotalsPendingAsync(save, transport, column, value);
             }
             catch (Exception ex)
             {
@@ -177,6 +210,22 @@ public partial class EstimateView
             typeof(TotalsRow).GetProperties();
 
         public event PropertyChangedEventHandler? PropertyChanged;
+
+        private string? _pendingColumn;
+        private string _pendingDisplay = "";
+        public string CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : CostText;
+        public string SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : SellText;
+
+        internal void SetPendingDisplay(string? column, string display)
+        {
+            var previous = _pendingColumn;
+            _pendingColumn = column;
+            _pendingDisplay = display;
+            if (previous == "cost" || column == "cost")
+                PropertyChanged?.Invoke(this, new(nameof(CostDisplay)));
+            if (previous == "sell" || column == "sell")
+                PropertyChanged?.Invoke(this, new(nameof(SellDisplay)));
+        }
 
         internal void ApplyPresentation(TotalsRow next)
         {
