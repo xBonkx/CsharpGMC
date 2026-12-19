@@ -26,6 +26,13 @@ internal static class Program
         Console.Error.WriteLine("S01 package: only isolated provisioning and strict functional cases are allowed.");
         return 2;
 #else
+        if (args is ["--sql-concurrency-schema32-kp-copy-undo-offline-check"])
+            return SqlKpCopyUndoFixtureChecks.CheckFixtureDdl();
+        if (args is ["--sql-concurrency-schema32-kp-copy-undo"])
+            return SqlConcurrencyBaselineChecks.Run(kpCopyUndoOnly: true);
+        if (args.Contains("--sql-concurrency-schema32-kp-copy-undo", StringComparer.Ordinal) ||
+            args.Contains("--sql-concurrency-schema32-kp-copy-undo-offline-check", StringComparer.Ordinal))
+            return 2; // An invalid focused invocation cannot fall back to the general runner.
         if (args is ["--s01-strict-owned-read-check"]) return SqlStrictOwnedReadChecks.Run();
         if (args is ["--s01-strict-meta-rev-check"]) return SqlStrictMetaRevChecks.Run();
         if (args.Length==1 && args[0]=="--r66-pair-controller-self-check")

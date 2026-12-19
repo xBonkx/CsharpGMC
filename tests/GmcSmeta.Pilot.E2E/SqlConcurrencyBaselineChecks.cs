@@ -14,8 +14,14 @@ internal static class SqlConcurrencyBaselineChecks
     private sealed record Sample(string Scenario, int Client, int Iteration, string Phase,
         double Ms, long AllocatedBytes);
 
-    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false)
+    internal static int Run(bool protocolProbe = false, bool schemaReview = false, bool schema32Writer = false, bool observeSingleNote = false, bool observePairedNote = false, bool strictFixtureOnly = false, bool financialGraphOnly = false, bool kpCopyUndoOnly = false)
     {
+        if (kpCopyUndoOnly && (!OperatingSystem.IsWindows() || protocolProbe || schemaReview || schema32Writer ||
+            observeSingleNote || observePairedNote || strictFixtureOnly || financialGraphOnly))
+        {
+            Console.Error.WriteLine("KP copy Undo requires its own Windows fresh LocalDB fixture. No SQL opened.");
+            return 2;
+        }
         if ((observeSingleNote || observePairedNote) && (protocolProbe || schemaReview) || (observeSingleNote && observePairedNote))
             return 1;
         var nonce = Guid.NewGuid().ToString("N");
@@ -27,7 +33,7 @@ internal static class SqlConcurrencyBaselineChecks
         var status = "FAIL";
         var failure = "";
         var created = false;
-        var rowsPerDocument = 2500;
+        var rowsPerDocument = kpCopyUndoOnly ? 3 : 2500;
         SqlR66OwnedPairedNote.Evidence? pairedNote=null;
         long? noteObservationRow=null;
         SqlR66NoteObservation.Series? noteObservation=null;
@@ -38,7 +44,7 @@ internal static class SqlConcurrencyBaselineChecks
         try
         {
             SqlConnectionStringBuilder admin;
-            if (strictFixtureOnly || financialGraphOnly)
+            if (strictFixtureOnly || financialGraphOnly || kpCopyUndoOnly)
             {
                 var instance = Environment.GetEnvironmentVariable("GMC_S01_NEW_INSTANCE") ?? "";
                 if (!Regex.IsMatch(instance, @"\AGmcSqlConcur_[0-9a-f]{8}\z", RegexOptions.CultureInvariant))
@@ -71,12 +77,19 @@ internal static class SqlConcurrencyBaselineChecks
                 using var cmd = new SqlCommand(sql, seed) { CommandTimeout = 30 };
                 cmd.ExecuteNonQuery();
             }
-            Execute(PilotSchema.Ddl);
+            Execute(kpCopyUndoOnly ? SqlKpCopyUndoFixtureChecks.BaseDdl() : PilotSchema.Ddl);
             using (var provenance = new SqlCommand("INSERT dbo.__pilot_provenance(token,database_name,server_name) " +
                        "VALUES(@token,DB_NAME(),@@SERVERNAME)", seed))
             {
                 provenance.Parameters.Add("@token", SqlDbType.NVarChar, 40).Value = nonce;
                 provenance.ExecuteNonQuery();
+            }
+            if (kpCopyUndoOnly)
+            {
+                phase = "schema32_kp_copy_undo";
+                protocolResults = SqlKpCopyUndoFixtureChecks.Run(cs, nonce, seed);
+                status = "PASS";
+                return 0;
             }
             if (strictFixtureOnly || financialGraphOnly)
             {
@@ -298,10 +311,10 @@ internal static class SqlConcurrencyBaselineChecks
             var report = new
             {
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
-                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, FinancialGraphOnly = financialGraphOnly, ProtocolResults = protocolResults,
+                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, FinancialGraphOnly = financialGraphOnly, KpCopyUndoOnly = kpCopyUndoOnly, ProtocolResults = protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
-                RowsPerDocument = rowsPerDocument, Documents = schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
-                Scope = financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
+                RowsPerDocument = rowsPerDocument, Documents = kpCopyUndoOnly ? 1 : schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
+                Scope = kpCopyUndoOnly ? "Opt-in synthetic own KP copy/Undo only; no runtime, network-fault or WPF acceptance" : financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",
                 Metrics = metrics, Samples = sorted, NoteObservation=noteObservation, PairedNote=pairedNote,
                 NoteTraceContract = noteObservation is null ? null : "gmc-s01-serial-provider-handoff-v1",
                 NoteUnfinishedProviderPhases = noteObservation is null ? null : unfinishedProviderPhases
