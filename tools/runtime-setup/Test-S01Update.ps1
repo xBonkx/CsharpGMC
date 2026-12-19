@@ -19,6 +19,12 @@ function MustFail([scriptblock]$action) {
     if(-not $failed){throw 'Expected publication rejection'}
 }
 try {
+    $hashInput=Join-Path $testRoot 'hash-input.txt'
+    [IO.File]::WriteAllText($hashInput,'abc',(New-Object Text.UTF8Encoding($false)))
+    if((Get-S01FileHash $hashInput) -cne 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD') {
+        throw 'Incorrect file hash formatting or streaming'
+    }
+    Write-Output 'PASS: file hash does not depend on PowerShell module autoloading'
     $one=Candidate 'first' ('a'*40)
     Publish-S01Current -InstallRoot $testRoot -Directory $one | Out-Null
     $before=[IO.File]::ReadAllText((Join-Path $testRoot 'current-app.json'))

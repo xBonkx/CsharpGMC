@@ -1,5 +1,13 @@
 ﻿# Shared version-directory and atomic-pointer rules for the home updater and launcher.
 # No SQL, credentials, database installation or forced application restart.
+function Get-S01FileHash([string]$Path) {
+    # Avoid dependence on module autoloading in a cmd -> Windows PowerShell host.
+    $stream=[IO.File]::OpenRead($Path)
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try {return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','')}
+    finally {$hash.Dispose();$stream.Dispose()}
+}
+
 function Read-S01Json([string]$Path) {
     $stream=[IO.File]::Open($Path,'Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     $reader=New-Object IO.StreamReader($stream)
@@ -28,7 +36,7 @@ function New-S01BuildManifest([string]$Directory,[string]$Commit,[string]$Versio
     foreach($name in @('GmcSmeta.App.exe','GMC-Smeta-Next.dll','GmcSmeta.Core.dll')) {
         $file=Join-Path $Directory $name
         Assert-S01NotRedirected $file
-        $manifest[$name]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+        $manifest[$name]=Get-S01FileHash $file
     }
     foreach($name in @('GMC-Smeta-Next.deps.json','GMC-Smeta-Next.runtimeconfig.json')) {
         if(-not[IO.File]::Exists((Join-Path $Directory $name))){throw 'Incomplete application publish output.'}
@@ -55,7 +63,7 @@ function Get-S01Build([string]$InstallRoot,[string]$Directory) {
         $file=Join-Path $directory $name
         Assert-S01NotRedirected $file
         if($manifest.$name -cnotmatch '^[0-9A-F]{64}$' -or
-            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne $manifest.$name) {
+            (Get-S01FileHash $file) -cne $manifest.$name) {
             throw 'S-01 application build integrity check failed.'
         }
     }
