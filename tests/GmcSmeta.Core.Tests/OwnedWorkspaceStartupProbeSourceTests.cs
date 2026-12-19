@@ -6,6 +6,13 @@ namespace GmcSmeta.Core.Tests;
 public sealed class OwnedWorkspaceStartupProbeSourceTests
 {
     [Fact]
+    public void OrdinaryRuntimeCaptionDoesNotAdvertiseAnIsolatedFixture()
+    {
+        var shell=Source("MainWindow.xaml.cs");
+        Assert.Contains("Title = SqlRuntimeAdmission.Active",shell);
+        Assert.Contains("SqlRuntimeAdmission.Active ? \"S-01 · \" : \"S-01 · изолированная база · \"",shell);
+    }
+    [Fact]
     public void ExplicitOwnedProbeCannotFallThroughToOrdinaryWpf()
     {
         var startup = Source("StartupEntryPoint.cs");

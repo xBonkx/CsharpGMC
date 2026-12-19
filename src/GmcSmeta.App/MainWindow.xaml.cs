@@ -199,8 +199,10 @@ public partial class MainWindow : Window
                     if (_ownedShellNonce is not null)
                     {
                         Undo = null!;
-                        Title = WindowTitle + " — C# · S-01 · ИЗОЛИРОВАННЫЙ СТЕНД";
-                        DatabaseLabel.Text = "S-01 · изолированная база · " + _serverConn.Database;
+                        Title = SqlRuntimeAdmission.Active
+                            ? WindowTitle + " — C# · S-01"
+                            : WindowTitle + " — C# · S-01 · ИЗОЛИРОВАННЫЙ СТЕНД";
+                        DatabaseLabel.Text = (SqlRuntimeAdmission.Active ? "S-01 · " : "S-01 · изолированная база · ") + _serverConn.Database;
                     }
                     else
                     {
