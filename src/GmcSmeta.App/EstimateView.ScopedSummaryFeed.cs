@@ -261,7 +261,8 @@ public partial class EstimateView
 
     private bool IsVisibleSummaryPriceHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "summary" &&
-        (command.Adapter is SqlFinancialGraphCommand { MaterialsPlannedPurchasePositionId: not null } ||
+        (command.Adapter is SqlFinancialGraphCommand financial &&
+             (financial.MaterialsPlannedPurchasePositionId is not null || financial.IsSummaryMarkupHistory) ||
          command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&

@@ -658,6 +658,8 @@ public partial class EstimateView
                 SqlPurchasePriceKeyCommand number => PrepareInverse(number.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlFinancialGraphCommand { IsMaterialMarkupHistory: true } markup =>
                     await PrepareScopedMaterialMarkupHistoryAsync(undo, previous, markup, operation, owner => numericOwner = owner),
+                SqlFinancialGraphCommand { IsSummaryMarkupHistory: true } summary =>
+                    await PrepareScopedSummaryMarkupHistoryAsync(undo, previous, summary, operation, owner => numericOwner = owner),
                 SqlFinancialGraphCommand financial => PrepareInverse(financial.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlEstimateIdentityCommand identity => PrepareInverse(identity.CreateInverse(_scopedSession, previous.Result, operation)),
                 SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse(_scopedSession, previous.Result, operation)),
@@ -1135,7 +1137,9 @@ public partial class EstimateView
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&
                     discountCommand.MatchesReadback(discount, pending.Receipt)
                 : pending.Command.Adapter is SqlFinancialGraphCommand financial
-                    ? loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
+                    ? financial.IsSummaryMarkupHistory
+                        ? loaded.Financial?.SummaryMarkupHistoryReadbackOperation == pending.Receipt.OperationId
+                        : loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
                 : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
                     ? number.IsOwnedSummarySupplierWorkCost
                         ? loaded.SummarySupplierWorkCostReadbackOperation == pending.Receipt.OperationId

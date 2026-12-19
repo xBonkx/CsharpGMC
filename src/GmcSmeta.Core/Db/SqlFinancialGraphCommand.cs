@@ -363,7 +363,10 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         {
             var t=new SqlWriteTarget(SqlWriteEntity.Position,id,"work_sell");
             return new SqlWriteChange(t,o.Graph.Cells[t],projected.Cells[t]);
-        }).ToArray(),summaryMarkupActWrites:actIds);
+        }).ToArray(),summaryMarkupActWrites:actIds)
+        {
+            summaryMarkup = new SummaryMarkupHistory(selected, updates.Select(p => p.Id).ToArray(), actIds)
+        };
     }
 
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent){Require(intent);return scope;}

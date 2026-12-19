@@ -6,7 +6,10 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record ScopedFinancialBasis(SqlWriteFeedCursor Cursor, SqlFinancialGraphOriginal Original);
+    private sealed record ScopedFinancialBasis(SqlWriteFeedCursor Cursor, SqlFinancialGraphOriginal Original)
+    {
+        internal Guid? SummaryMarkupHistoryReadbackOperation { get; init; }
+    }
     private ScopedFinancialBasis? _scopedEstimateFinancial;
     private ScopedFinancialBasis? _scopedSummaryFinancial;
     private ScopedFinancialBasis? _scopedMaterialsFinancial;

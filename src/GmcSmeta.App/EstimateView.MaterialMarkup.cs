@@ -131,6 +131,13 @@ public partial class EstimateView
             if (!markup.MatchesMaterialMarkupHistoryReadback(connection, transaction, basis.Original, confirmed.Receipt))
                 return null;
         }
+        if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand { IsSummaryMarkupHistory: true } summary } confirmedSummary)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!summary.MatchesSummaryMarkupHistoryReadback(connection, transaction, basis.Original, confirmedSummary.Receipt))
+                return null;
+            basis = basis with { SummaryMarkupHistoryReadbackOperation = confirmedSummary.Receipt.OperationId };
+        }
         if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand
                 { MaterialsPlannedPurchasePositionId: long id } plan })
         {
