@@ -33,6 +33,8 @@ internal static class SqlConcurrencyBaselineChecks
         var status = "FAIL";
         var failure = "";
         var created = false;
+        string? kpCopyInstance = null;
+        int? failureSqlNumber = null;
         var rowsPerDocument = kpCopyUndoOnly ? 3 : 2500;
         SqlR66OwnedPairedNote.Evidence? pairedNote=null;
         long? noteObservationRow=null;
@@ -40,15 +42,18 @@ internal static class SqlConcurrencyBaselineChecks
         var phase = "setup";
         var commandPhase = new AsyncLocal<string?>();
         string[] protocolResults = [];
+        List<string>? kpCopyPassed = kpCopyUndoOnly ? new() : null;
         using var trace = new F61NetworkSqlTrace(database, () => commandPhase.Value ?? phase);
         try
         {
             SqlConnectionStringBuilder admin;
             if (strictFixtureOnly || financialGraphOnly || kpCopyUndoOnly)
             {
+                if (kpCopyUndoOnly) phase = "fresh_instance_preflight";
                 var instance = Environment.GetEnvironmentVariable("GMC_S01_NEW_INSTANCE") ?? "";
                 if (!Regex.IsMatch(instance, @"\AGmcSqlConcur_[0-9a-f]{8}\z", RegexOptions.CultureInvariant))
                     throw new InvalidOperationException("Explicit newly created LocalDB instance required.");
+                if (kpCopyUndoOnly) kpCopyInstance = instance;
                 // Never accept a raw connection string from the environment in the packaged setup.
                 admin = new SqlConnectionStringBuilder { DataSource = @"(localdb)\" + instance,
                     InitialCatalog = "master", IntegratedSecurity = true, Encrypt = false,
@@ -62,11 +67,29 @@ internal static class SqlConcurrencyBaselineChecks
             admin.ApplicationName = "SQL-CONCUR isolated baseline";
             using var master = new SqlConnection(admin.ConnectionString);
             master.Open();
+            if (kpCopyUndoOnly)
+            {
+                // A direct duplicate runner can race the empty-instance check.
+                // CREATE DATABASE is autocommit, so keep this nonpooled master session
+                // (and its exclusive session lock) alive through creation.
+                using var fresh = new SqlCommand("""
+                    IF ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)<>1
+                        OR ISNULL(TRY_CONVERT(int,SERVERPROPERTY('ProductMajorVersion')),0)<13
+                        OR NOT EXISTS(SELECT 1 FROM sys.databases WHERE database_id=3 AND compatibility_level>=130)
+                        THROW 51039,'Requires LocalDB 2016+ with compatible model',1;
+                    DECLARE @r int;
+                    EXEC @r=sys.sp_getapplock @Resource=N'GMC_S01_KP_COPY_UNDO_FRESH',
+                        @LockMode=N'Exclusive',@LockOwner=N'Session',@LockTimeout=0;
+                    IF @r<0 THROW 51039,'Another fixture launch owns this instance',1;
+                    """, master) { CommandTimeout = 5 };
+                fresh.ExecuteNonQuery();
+            }
             using (var identity = new SqlCommand("SELECT CONVERT(int,SERVERPROPERTY('IsLocalDB')), " +
                        "(SELECT COUNT(*) FROM sys.databases WHERE database_id>4)", master))
             using (var reader = identity.ExecuteReader())
                 if (!reader.Read() || reader.GetInt32(0) != 1 || reader.GetInt32(1) != 0)
                     throw new InvalidOperationException("Expected a fresh LocalDB instance without user databases.");
+            if (kpCopyUndoOnly) phase = "create_owned_database";
             using (var create = new SqlCommand($"CREATE DATABASE [{database}]", master)) create.ExecuteNonQuery();
             created = true;
             var cs = new SqlConnectionStringBuilder(admin.ConnectionString) { InitialCatalog = database }.ConnectionString;
@@ -77,6 +100,7 @@ internal static class SqlConcurrencyBaselineChecks
                 using var cmd = new SqlCommand(sql, seed) { CommandTimeout = 30 };
                 cmd.ExecuteNonQuery();
             }
+            if (kpCopyUndoOnly) phase = "seed_base_and_nonce";
             Execute(kpCopyUndoOnly ? SqlKpCopyUndoFixtureChecks.BaseDdl() : PilotSchema.Ddl);
             using (var provenance = new SqlCommand("INSERT dbo.__pilot_provenance(token,database_name,server_name) " +
                        "VALUES(@token,DB_NAME(),@@SERVERNAME)", seed))
@@ -86,8 +110,8 @@ internal static class SqlConcurrencyBaselineChecks
             }
             if (kpCopyUndoOnly)
             {
-                phase = "schema32_kp_copy_undo";
-                protocolResults = SqlKpCopyUndoFixtureChecks.Run(cs, nonce, seed);
+                SqlKpCopyUndoFixtureChecks.Run(cs, nonce, seed, value => phase = value, kpCopyPassed!);
+                phase = "complete";
                 status = "PASS";
                 return 0;
             }
@@ -285,6 +309,7 @@ internal static class SqlConcurrencyBaselineChecks
         {
             // Report the type, not a connection string or exception payload.
             failure = ex is AggregateException aggregate ? string.Join(",", aggregate.Flatten().InnerExceptions.Select(e => e.GetType().Name)) : ex.GetType().Name;
+            failureSqlNumber = (ex as SqlException)?.Number;
             Console.Error.WriteLine("FAIL " + failure + "; database retained; inspect baseline evidence.");
             // Method identities locate fixture failures without logging SQL,
             // connection strings, exception messages or business values.
@@ -311,7 +336,9 @@ internal static class SqlConcurrencyBaselineChecks
             var report = new
             {
                 Status = status, FailureType = failure, Database = database, Nonce = nonce,
-                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, FinancialGraphOnly = financialGraphOnly, KpCopyUndoOnly = kpCopyUndoOnly, ProtocolResults = protocolResults,
+                Profile = kpCopyUndoOnly ? SqlKpCopyUndoFixtureChecks.ProfileId : null,
+                Stage = phase, SyntheticInstance = kpCopyInstance, FailureSqlNumber = failureSqlNumber,
+                ProtocolProbe = protocolProbe, SchemaReview = schemaReview, Schema32Writer = schema32Writer, StrictFixtureOnly = strictFixtureOnly, FinancialGraphOnly = financialGraphOnly, KpCopyUndoOnly = kpCopyUndoOnly, ProtocolResults = kpCopyPassed?.ToArray() ?? protocolResults,
                 DatabaseCreated = created, DatabaseRetained = created, DatabaseDeleted = false, HostsTouched = false,
                 RowsPerDocument = rowsPerDocument, Documents = kpCopyUndoOnly ? 1 : schema32Writer && !observePairedNote ? 8 : 2, AdditionalKsDocuments = schema32Writer && !observePairedNote ? 2 : 0, AdditionalKsRowsPerDocument = schema32Writer && !observePairedNote ? 1 : 0, SourceSha = Environment.GetEnvironmentVariable("GMC_SQL_CONCUR_SHA") ?? "unspecified",
                 Scope = kpCopyUndoOnly ? "Opt-in synthetic own KP copy/Undo only; no runtime, network-fault or WPF acceptance" : financialGraphOnly ? "Targeted R11 financial graph fixture cases only; no baseline, smoke, performance or WPF suite" : strictFixtureOnly ? "Fresh isolated two-document schema32 fixture provisioning only; legacy seed setup is excluded from functional diagnostics" : observePairedNote ? "Owned two-client note probe; request-envelope overlap only, no paired benchmark or SQL isolation acceptance" : schema32Writer ? "Synthetic schema32-shaped direct fields, financial snapshots, SAFE SMR, section/position order and narrow linked KS-2 charges; not production schema32 or WPF acceptance" : schemaReview ? "Synthetic schema32 metadata and read-only note eligibility review; not actual migration or admission" : "LocalDB SQL baseline only; independent connections on worker threads, not two WPF processes or network acceptance; six measured iterations per client after one warmup; no UI timing or server waits",

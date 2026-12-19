@@ -6,6 +6,8 @@ using Microsoft.Data.SqlClient;
 /// <summary>One opt-in, fresh nonce-owned LocalDB fixture. No runtime or restored DB.</summary>
 internal static class SqlKpCopyUndoFixtureChecks
 {
+    internal const string ProfileId = "s01-kp-copy-undo-v1";
+
     private const string Cascade = "contract_id bigint NOT NULL REFERENCES dbo.contracts(id) ON DELETE CASCADE,";
     private const string NoAction = "contract_id bigint NOT NULL REFERENCES dbo.contracts(id) ON DELETE NO ACTION,";
 
@@ -58,14 +60,15 @@ internal static class SqlKpCopyUndoFixtureChecks
             !SqlWriteProtocolAdmission.RuntimeInstallKinds.Contains(SqlKpCopyCommand.FixtureKind) &&
             !SqlWriteProtocolAdmission.Fixture32Kinds.Contains(SqlKpCopyCommand.FixtureKind),
             "Fixture must not widen default/runtime admission or weaken cascading-FK refusal.");
-        Console.WriteLine("PASS KP copy Undo synthetic shape/leading-key definition check. No SQL opened.");
+        Console.WriteLine($"PASS {ProfileId}: synthetic shape/leading-key definition check. No SQL opened.");
         return 0;
     }
 
-    internal static string[] Run(string cs, string nonce, SqlConnection seed)
+    internal static void Run(string cs, string nonce, SqlConnection seed, Action<string> stage, List<string> passed)
     {
         if (SqlRuntimeAdmission.Active || !OperatingSystem.IsWindows())
             throw new InvalidOperationException("Windows fresh owned LocalDB only; not runtime.");
+        stage("confirm_nonce_provenance");
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs, nonce);
         using (var bind = seed.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -73,6 +76,7 @@ internal static class SqlKpCopyUndoFixtureChecks
             bind.Rollback();
         }
 
+        stage("seed_source_and_enable_tracking");
         // Registering the peer attachment below writes its metadata only.
         // No file is created or opened at this synthetic UNC location.
         var objectId = SqlServerWorkspace.CreateObject(cs,
@@ -91,6 +95,7 @@ internal static class SqlKpCopyUndoFixtureChecks
             options.ExecuteNonQuery();
         }
 
+        stage("seed_schema32_and_journal");
         long peerSourceRow;
         using (var setup = seed.BeginTransaction(IsolationLevel.ReadCommitted))
         {
@@ -123,23 +128,26 @@ internal static class SqlKpCopyUndoFixtureChecks
                 journal.ExecuteNonQuery();
             setup.Commit();
         }
+        stage("install_disabled_guards_and_protocol");
         var epoch = SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32Fixture(cs, nonce);
         RegisterDisabledCopy(cs, nonce);
         var owner = Guid.NewGuid();
         var peer = Guid.NewGuid();
-        var passed = new List<string>();
         void Pass(string name) { passed.Add(name); Console.WriteLine("PASS " + name); }
         T Await<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(90)).GetAwaiter().GetResult();
         T Snapshot<T>(Func<SqlConnection, SqlTransaction, CancellationToken, T> action) =>
             Await(SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, action, default));
         SqlWriteFeedCursor Cursor() => Snapshot((c,t,ct) => SqlFeedSnapshot.CaptureSchema32ReadCursor(c,t,ct));
+        stage("snapshot_source");
         var original = Snapshot((c,t,ct) => SqlKpCopySourceSnapshot.CaptureWithinSnapshot(c,t,nonce,objectId,source,
             SqlFeedSnapshot.CaptureSchema32ReadCursor(c,t,ct),ct));
         Check(original.Cursor.ProtocolEpoch == epoch && peerSourceRow > 0, "Fixture epoch or source row missing.");
         var revision = SqlServerDatabase.Revision(seed);
+        stage("enable_synthetic_cases");
         SetScenarioKinds(cs, nonce, true);
         try
         {
+            stage("copy_and_own_inverse");
             var clean = Copy("Owned inverse");
             var undo = Undo(clean);
             // Do not hand the immediate ACK to the client. A fresh transport must
@@ -154,6 +162,7 @@ internal static class SqlKpCopyUndoFixtureChecks
                 UndoAudit(clean.Map.TargetId) == 1, "Undo replay or terminal graph was not exact.");
             Pass("r4203_own_copy_and_undo_exact_tree_reconciled_without_replaying_delete");
 
+            stage("refuse_peer_price");
             var priced = Copy("Peer price");
             var position = priced.Map.Positions.Single(x => x.Source == peerSourceRow).Target;
             var price = SqlPurchasePriceOriginal.CaptureOwnedSchema32(cs, nonce,
@@ -170,6 +179,7 @@ internal static class SqlKpCopyUndoFixtureChecks
                 "The peer price was overwritten, or Undo failed for the wrong reason.");
             Pass("r4203_own_undo_refuses_peer_price_at_same_physical_id");
 
+            stage("refuse_peer_attachment");
             var filed = Copy("Peer attachment");
             var before = Await(SqlServerAttachments.CaptureOwnedSchema32Async(cs, nonce, filed.Map.TargetId));
             var folder = SqlServerAttachments.StorageFolder(cs, filed.Map.TargetId, before.Folder);
@@ -184,13 +194,22 @@ internal static class SqlKpCopyUndoFixtureChecks
                 "Undo did not refuse the real peer attachment or changed the owned graph.");
             Pass("r4203_own_undo_refuses_new_attachment_even_without_cascade");
 
+            stage("prove_unchanged_source");
             Check(Snapshot((c,t,ct) => SqlKpCopySourceSnapshot.CaptureWithinSnapshot(c,t,nonce,objectId,source,
                 SqlFeedSnapshot.CaptureSchema32ReadCursor(c,t,ct),ct).NativeDigest) == original.NativeDigest &&
                 SqlServerDatabase.Revision(seed) == revision, "Source or legacy revision changed.");
             Pass("r4203_source_native_graph_and_legacy_revision_unchanged");
+            stage("restore_disabled_synthetic_cases");
         }
-        finally { SetScenarioKinds(cs, nonce, false); }
-        return passed.ToArray();
+        catch (Exception scenario)
+        {
+            // Preserve the actual failing case when cleanup also fails. This
+            // isolated DB is retained; the runner must never treat it as PASS.
+            try { SetScenarioKinds(cs, nonce, false); }
+            catch (Exception cleanup) { throw new AggregateException(scenario, cleanup); }
+            throw;
+        }
+        SetScenarioKinds(cs, nonce, false);
 
         (SqlKpCopyCommand Command, SqlWriteExecutionResult Ack, SqlKpCopyReceiptMap Map) Copy(string label)
         {
