@@ -149,6 +149,8 @@ public partial class MainWindow
         var intent=pending.Command.Intent;
         var result=pending.Confirmed??await Task.Run(()=>
             SqlWriteExecutor.ReconcileOwnedSchema32(route.Connection,route.Nonce!,intent));
+        // Do not settle or publish a recovery result into another shell state.
+        if(!EmptyDopShellCurrent(pending)) throw new SqlWriteDependencyException("Изменилось подключение ДС.");
         if(SqlWriteReceipt.IsConfirmedNonApplication(_emptyDopSession,intent,result,journalOnly:true))
         {
             _emptyDopPending=null;

@@ -29,6 +29,10 @@ public sealed class EmptyKpEntryTests
         Assert.Contains("_shellTrashOrder.Reserve()", write);
         var settle = write.Split("private async Task ResolveEmptyKpAsync(")[1];
         Assert.Contains("ReconcileOwnedSchema32", settle);
+        var reconcile = settle.IndexOf("ReconcileOwnedSchema32", StringComparison.Ordinal);
+        var guard = settle.IndexOf("if (!SameShell()) throw new SqlWriteDependencyException(\"Изменилось подключение КП.\")", reconcile, StringComparison.Ordinal);
+        var settleNonApp = settle.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpSession, intent, result, journalOnly: true)", StringComparison.Ordinal);
+        Assert.True(reconcile >= 0 && guard > reconcile && settleNonApp > guard);
         Assert.DoesNotContain("EnqueueScoped", settle);
         Assert.DoesNotContain("ExecutePrepared", settle);
         Assert.True(settle.IndexOf("ReadConfirmedAsync", StringComparison.Ordinal) < settle.IndexOf("PublishScopedObjectRows", StringComparison.Ordinal));

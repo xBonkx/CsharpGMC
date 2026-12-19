@@ -42,6 +42,11 @@ public sealed class SqlEmptyDopCreateSourceTests
         Assert.Contains("kind: \"dop\", baseId: doc.Id",source);
         Assert.Contains("allowCopy: false, allowExcelImport: false",source);
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(",source);
+        var settle=source.IndexOf("private async Task ResolveEmptyDopAsync",StringComparison.Ordinal);
+        var recoveryReconcile=source.IndexOf("ReconcileOwnedSchema32(route.Connection,route.Nonce!,intent)",settle,StringComparison.Ordinal);
+        var guard=source.IndexOf("if(!EmptyDopShellCurrent(pending)) throw new SqlWriteDependencyException",recoveryReconcile,StringComparison.Ordinal);
+        var nonApp=source.IndexOf("SqlWriteReceipt.IsConfirmedNonApplication(_emptyDopSession,intent,result,journalOnly:true)",StringComparison.Ordinal);
+        Assert.True(settle>=0 && recoveryReconcile>settle && guard>recoveryReconcile && nonApp>guard);
         Assert.Contains("OpenEstimate(target.Id);",source);
     }
 }

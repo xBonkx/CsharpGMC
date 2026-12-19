@@ -188,6 +188,8 @@ public partial class MainWindow
         if (!SameShell()) throw new SqlWriteDependencyException("Вернитесь в исходное подключение КП.");
         var result = pending.Confirmed ?? await Task.Run(() =>
             SqlWriteExecutor.ReconcileOwnedSchema32(route.Connection, route.Nonce!, intent));
+        // Do not settle or publish a recovery result into another shell state.
+        if (!SameShell()) throw new SqlWriteDependencyException("Изменилось подключение КП.");
         if (SqlWriteReceipt.IsConfirmedNonApplication(_emptyKpSession, intent, result, journalOnly: true))
         {
             _emptyKpPending = null;
