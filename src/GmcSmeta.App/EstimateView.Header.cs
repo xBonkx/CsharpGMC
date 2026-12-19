@@ -523,6 +523,82 @@ public partial class EstimateView
     private void PnrEdit_Commit(object sender, RoutedEventArgs e) => SaveTotalsFieldFromEdit(
         PnrEdit, "pnr_amount", _estimate?.Totals.Pnr, "Пусконаладка");
 
+    private sealed record HeaderTotalsInput(SqlTotalsArticleOriginal Original, SqlTotalsArticle Article,
+        Func<bool> Current);
+    private HeaderTotalsInput? _headerTotalsInput;
+
+    private bool IsPlainHeaderTotalsField(string field, out SqlTotalsArticle article)
+    {
+        article = default;
+        if (_scopedReadNonce is null || _doc is not { Kind: "kp", IsStage: false } ||
+            _visibleEstimateMode != "estimate" ||
+            _scopedArticleOriginal is not { LegalOwner: null, StageGroup: false } original) return false;
+        switch (field)
+        {
+            case "transport_amount": article = SqlTotalsArticle.TransportAmount; return true;
+            case "pnr_amount": article = SqlTotalsArticle.PnrAmount; return true;
+            case "smr_amount": article = SqlTotalsArticle.SmrAmount; return original.SmrMode.Value == "sum";
+            case "smr_percent": article = SqlTotalsArticle.SmrPercent; return original.SmrMode.Value == "percent";
+            default: return false;
+        }
+    }
+
+    private HeaderTotalsInput? CaptureHeaderTotalsInput(TextBox box, string field)
+    {
+        if (!IsPlainHeaderTotalsField(field, out var article) || _scopedArticleOriginal is not { } original) return null;
+        var document = _estimate;
+        var cursor = _scopedCursor;
+        var nonce = _scopedReadNonce;
+        var session = _scopedSession;
+        var visit = _scopedEstimateVisit;
+        // Submit sets its own pending flag before calling the admission guard.
+        return new(original, article, () => !_detached && IsLoaded && IsVisible && IsEnabled &&
+            TotalsFooterPanel.IsVisible && _visibleEstimateMode == "estimate" &&
+            !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
+            visit == _scopedEstimateVisit && nonce == _scopedReadNonce && session == _scopedSession &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
+            cursor is { IsPartial: false } && ReferenceEquals(original, _scopedArticleOriginal) &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+            _scopedFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
+            original.ContractId == _contractId && _publishedEstimateRevision == _serverRevision &&
+            ReferenceEquals(box, field is "smr_amount" or "smr_percent" ? SmrEdit :
+                field == "transport_amount" ? TransportEdit : PnrEdit) && box.IsVisible && !box.IsReadOnly);
+    }
+
+    private bool IsVisibleHeaderTotalsHistory(SqlWritePreparedCommand command) =>
+        _visibleEstimateMode == "estimate" && _doc is { Kind: "kp", IsStage: false } &&
+        command.Adapter is SqlTotalsArticleCommand && command.Intent.AtomicGroupId is null &&
+        command.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Contract } change }] &&
+        IsPlainHeaderTotalsField(change.Field, out _);
+
+    private bool HeaderTotalsHistoryPublished((SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step) =>
+        IsVisibleHeaderTotalsHistory(step.Command) && !_detached && IsLoaded && IsVisible && IsEnabled &&
+        EstimateTablePanel.IsVisible && !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
+        !string.IsNullOrEmpty(_publishedEstimateRevision) && _publishedEstimateRevision == _serverRevision &&
+        Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0 && _reloadCancellation is null &&
+        _scopedArticleOriginal is { } original && original.ContractId == _contractId &&
+        _scopedCursor is { IsPartial: false } cursor && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+        _scopedFeedKinds?.Contains(step.Command.Adapter.Kind) == true &&
+        step.Command.Adapter is SqlTotalsArticleCommand article && article.MatchesReadbackOwner(original) &&
+        step.Result.Receipt?.Changes is [var change] && change.Target.Id == original.ContractId &&
+        IsPlainHeaderTotalsField(change.Target.Field, out var changedArticle) &&
+        (original.Locked.Value is false || !SqlTotalsArticlePolicy.IsClient(changedArticle)) &&
+        change.After.Equals(original.Value(changedArticle));
+
+    private Func<bool> CaptureHeaderTotalsHistoryOwner(bool undo,
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) step)
+    {
+        var steps = undo ? _scopedUndo : _scopedRedo;
+        var original = _scopedArticleOriginal;
+        var document = _estimate;
+        var visit = _scopedEstimateVisit;
+        return () => HeaderTotalsHistoryPublished(step) && visit == _scopedEstimateVisit &&
+            ReferenceEquals(document, _estimate) && ReferenceEquals(original, _scopedArticleOriginal) &&
+            steps.Count != 0 && ReferenceEquals(steps[^1].Command, step.Command) &&
+            ReferenceEquals(steps[^1].Result, step.Result) &&
+            !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+    }
+
     private async void SaveTotalsFieldFromEdit(TextBox box, string field, decimal? current, string caption)
     {
         if (_estimate is not { } snapshot || snapshot.Locked || box.IsReadOnly) return;
@@ -548,7 +624,19 @@ public partial class EstimateView
         {
             if (text == (current is decimal displayed
                 ? field == "smr_percent" ? NumberText.QtyText(displayed) : N2(displayed) : "")) return;
-            await ApplyScopedArticleAsync(_scopedArticleOriginal, field, value, caption, box.Text);
+            var header = CaptureHeaderTotalsInput(box, field);
+            if (header is null)
+            {
+                await ApplyScopedArticleAsync(_scopedArticleOriginal, field, value, caption, box.Text);
+                return;
+            }
+            _headerTotalsInput = header;
+            try
+            {
+                await ApplyScopedArticleAsync(header.Original, field, value, caption, box.Text,
+                    () => ReferenceEquals(header, _headerTotalsInput) && header.Current());
+            }
+            finally { if (ReferenceEquals(_headerTotalsInput, header)) _headerTotalsInput = null; }
             return;
         }
         if (!CanChangeHeader(snapshot, displayedRevision, false))

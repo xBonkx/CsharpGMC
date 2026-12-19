@@ -50,6 +50,59 @@ public sealed class VisibleTotalsTransportHistoryTests
         Assert.Contains("IsPlainTotalsAmount(row, column)", App("EstimateView.CostTotals.cs"));
     }
 
+    [Fact]
+    public void PlainKpHeaderFieldsCaptureVisitAndVerifyOwnHistoryBeforeUndo()
+    {
+        var header = App("EstimateView.Header.cs");
+        var route = App("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("IsPlainHeaderTotalsField(string field, out SqlTotalsArticle article)", header);
+        Assert.Contains("_scopedArticleOriginal is not { LegalOwner: null, StageGroup: false } original", header);
+        foreach (var field in new[] { "case \"transport_amount\": article = SqlTotalsArticle.TransportAmount; return true;",
+            "case \"pnr_amount\": article = SqlTotalsArticle.PnrAmount; return true;",
+            "case \"smr_amount\": article = SqlTotalsArticle.SmrAmount; return original.SmrMode.Value == \"sum\";",
+            "case \"smr_percent\": article = SqlTotalsArticle.SmrPercent; return original.SmrMode.Value == \"percent\";" })
+            Assert.Contains(field, header);
+        foreach (var fence in new[] { "TotalsFooterPanel.IsVisible", "_visibleEstimateMode == \"estimate\"",
+            "visit == _scopedEstimateVisit", "ReferenceEquals(cursor, _scopedCursor)",
+            "ReferenceEquals(original, _scopedArticleOriginal)",
+            "_scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true",
+            "_scopedFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true",
+            "box.IsVisible && !box.IsReadOnly",
+            "article.MatchesReadbackOwner(original)",
+            "change.After.Equals(original.Value(changedArticle))",
+            "visit == _scopedEstimateVisit &&\r\n            ReferenceEquals(document, _estimate) && ReferenceEquals(original, _scopedArticleOriginal)",
+            "ReferenceEquals(steps[^1].Result, step.Result)" })
+            Assert.Contains(fence.Replace("\r\n", "\n").Replace("\n", header.Contains("\r\n") ? "\r\n" : "\n"), header);
+        Assert.Contains("_headerTotalsInput = header", header);
+        Assert.Contains("ReferenceEquals(header, _headerTotalsInput) && header.Current()", header);
+        Assert.Contains("ownerBeforeAdmission: ownerBeforeAdmission", route);
+        Assert.Contains("IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])", route);
+        Assert.Contains("if (IsVisibleHeaderTotalsHistory(previous.Command))\r\n                numericOwner = CaptureHeaderTotalsHistoryOwner(undo, previous);", route);
+    }
+
+    [Fact]
+    public void JournalConfirmedManualSmrPercentInvertsOnlyItsNativeValue()
+    {
+        var owner = Guid.NewGuid();
+        var values = Enum.GetValues<SqlTotalsArticle>().Select(_ => SqlWriteValue.From(null)).ToArray();
+        values[(int)SqlTotalsArticle.SmrPercent] = SqlWriteValue.From(25d);
+        var original = (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal)
+            .GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single().Invoke(
+                [10L, 20L, Guid.NewGuid(), SqlWriteValue.From(""), values, SqlWriteValue.From(false),
+                 SqlWriteValue.From("percent"), true, null, null, false, false, false, false]);
+        var write = SqlTotalsArticleCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"), original,
+            Guid.NewGuid(), owner, new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.SmrPercent] = 30m });
+        static SqlWriteExecutionResult Confirm(SqlTotalsArticleCommand cmd) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(cmd.Intent,
+                cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))), alreadyRecorded: true);
+        var undo = write.CreateInverse(owner, Confirm(write), Guid.NewGuid());
+        var changed = Assert.Single(write.Intent.Changes);
+        var inverse = Assert.Single(undo.Intent.Changes);
+        Assert.Equal("smr_percent", changed.Target.Field);
+        Assert.Equal(SqlWriteValue.From(25d), inverse.Desired);
+        Assert.Equal(changed.Desired, inverse.Expected);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(0d)]

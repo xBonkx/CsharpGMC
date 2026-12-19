@@ -338,7 +338,7 @@ public partial class EstimateView
     }
 
     private async Task ApplyScopedArticleAsync(SqlTotalsArticleOriginal? original,
-        string field, decimal? value, string caption, string input)
+        string field, decimal? value, string caption, string input, Func<bool>? ownerBeforeAdmission = null)
     {
         try
         {
@@ -376,12 +376,14 @@ public partial class EstimateView
                     grouped = SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,
                         article, value, Guid.NewGuid(), _scopedSession);
                 }
-                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped), caption, field, input);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped), caption, field, input,
+                    ownerBeforeAdmission: ownerBeforeAdmission);
                 return;
             }
             var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), caption, field, input);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), caption, field, input,
+                ownerBeforeAdmission: ownerBeforeAdmission);
         }
         catch (Exception ex)
         {
@@ -420,6 +422,7 @@ public partial class EstimateView
         if (IsVisibleMaterialsSingleNoteHistory(steps[^1].Command) && !MaterialsSingleNoteHistoryPublished(steps[^1])) return false;
         if (IsVisibleMaterialsSaleHistory(steps[^1].Command) && !MaterialsSaleHistoryPublished(steps[^1])) return false;
         if (IsVisibleTotalsTransportHistory(steps[^1].Command) && !TotalsTransportHistoryPublished(steps[^1])) return false;
+        if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
         if (adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true } &&
             !ClipboardPriceHistoryPublished(steps[^1])) return false;
@@ -536,6 +539,8 @@ public partial class EstimateView
                 numericOwner = CaptureMaterialsSaleHistoryOwner(undo, previous);
             if (IsVisibleTotalsTransportHistory(previous.Command))
                 numericOwner = CaptureTotalsTransportHistoryOwner(undo, previous);
+            if (IsVisibleHeaderTotalsHistory(previous.Command))
+                numericOwner = CaptureHeaderTotalsHistoryOwner(undo, previous);
             if (previous.Command.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedClipboardPriceJournalProof: true })
                 numericOwner = CaptureClipboardPriceHistoryOwner(undo, previous);
             else if (_visibleEstimateMode == "estimate" && previous.Command.Adapter is SqlPurchasePriceKeyCommand historyNumber &&
