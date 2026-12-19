@@ -53,7 +53,7 @@ public sealed class EstimateKeyboardRouteSourceTests
         Assert.Contains("SqlSectionRenameCommand.FixtureKind", route);
         Assert.Contains("SqlSectionOrderCommand.FixtureKind", route);
         Assert.Contains("context.Nonce == _scopedReadNonce && context.Owner == _scopedSession", route);
-        Assert.Contains("context.Connection == _sqlConnectionString && context.Identity == _scopedStructureIdentity", route);
+        Assert.Contains("context.Connection == _sqlConnectionString && context.Identity == (_scopedStructureIdentity ?? _scopedArticleOriginal?.LegalOwner)", route);
         Assert.Contains("_scopedCursor?.IsCompletedContinuationOf(context.Cursor) == true", route);
         var rename = route.IndexOf("private async Task RenameScopedSectionAsync", StringComparison.Ordinal);
         var capture = route.IndexOf("CaptureScopedSectionContext(snapshot, row)", rename, StringComparison.Ordinal);

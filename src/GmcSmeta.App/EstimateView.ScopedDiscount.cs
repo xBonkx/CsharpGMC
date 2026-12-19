@@ -94,7 +94,8 @@ public partial class EstimateView
         Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
         SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
-        ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null);
+        ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
+        SqlRootPositionInsertCommand.Original? FirstSectionOriginal = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -187,6 +188,24 @@ public partial class EstimateView
                 structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null })
                 try { excelAppend = SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
+            IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
+            if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
+                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
+                document.NativePositionOrders is not null)
+            {
+                try { positionInserts = SqlRootPositionInsertCommand.ReadDisplayedSections(conn, tx, document, ct); }
+                catch (SqlWriteDependencyException) { /* ineligible insertion sections stay read-only */ }
+            }
+            // The empty estimate has no section row yet; the same owned snapshot
+            // (contract identity, zero systems, protected slot) is its insertion image.
+            SqlRootPositionInsertCommand.Original? firstSection = null;
+            if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
+                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
+                document is { Rows.Count: 0, Systems: 0, Positions: 0 } && document.NativePositionOrders is { Count: 0 })
+            {
+                try { firstSection = SqlRootPositionInsertCommand.ReadFirstSection(conn, tx, _contractId, ct); }
+                catch (SqlWriteDependencyException) { /* the first section became unavailable */ }
+            }
             var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
                 ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note" ||
@@ -198,14 +217,6 @@ public partial class EstimateView
                     materialNoteReadbackIds: pending?.Adapter is SqlSchema32NoteCommand
                         ? pending.Intent.Changes.Where(c => c.Target.Field == "cost_note").Select(c => c.Target.Id).ToArray()
                         : null) : null;
-            IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? positionInserts = null;
-            if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) &&
-                structureIdentity is { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null, Form: "" } &&
-                document.NativePositionOrders is not null)
-            {
-                try { positionInserts = SqlRootPositionInsertCommand.ReadDisplayedSections(conn, tx, document, ct); }
-                catch (SqlWriteDependencyException) { /* ineligible insertion sections stay read-only */ }
-            }
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost &&
@@ -231,7 +242,7 @@ public partial class EstimateView
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
                 ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending is null or { Adapter: SqlSectionCreateCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
-                    ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition);
+                    ReadScopedStructureReceipt(conn, tx, _contractId, document, pending, ct, out restoredIdentity,out createdPosition);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
             if (restoredIdentity is { } restored && structural is not null)
@@ -306,7 +317,8 @@ public partial class EstimateView
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
-                IdentityCells: identityCells);
+                IdentityCells: identityCells,
+                FirstSectionOriginal: firstSection);
         }, token);
     }
 

@@ -10,7 +10,7 @@ public sealed class FirstRootPositionKernelSourceTests
         Assert.NotNull(root);
         string Source(string file)=>File.ReadAllText(Path.Combine(root.FullName,"src","GmcSmeta.Core","Db",file));
         var rootInsert=Source("SqlServerPositions.Insert.cs");
-        Assert.Contains("if (operation is not null && createFirstSection)",rootInsert);
+        Assert.Contains("ExistsOwnedEmptySection(conn, tx, contractId, systemId)",rootInsert);
         var emptyGuard=rootInsert.IndexOf("COUNT_BIG(*) FROM dbo.systems WITH (UPDLOCK,HOLDLOCK)",StringComparison.Ordinal);
         var section=rootInsert.IndexOf("InsertSectionInTransaction(conn, tx, contractId, FirstSectionName, firstSection).Id",StringComparison.Ordinal);
         var rootDml=rootInsert.IndexOf("INSERT INTO dbo.positions",StringComparison.Ordinal);

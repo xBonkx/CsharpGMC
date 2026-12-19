@@ -313,8 +313,8 @@ public partial class EstimateView
     // One bounded native readback only for the confirmed structural operation.
     // Raw order values must not be inferred from the flattened WPF SortKey.
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedStructureReceipt(
-        SqlConnection conn, SqlTransaction tx, int contractId, SqlWritePreparedCommand pending, CancellationToken ct,
-        out (long ObjectId, long? DocumentId)? restoredIdentity,out long? createdPosition)
+        SqlConnection conn, SqlTransaction tx, int contractId, EstimateDocument document, SqlWritePreparedCommand pending,
+        CancellationToken ct, out (long ObjectId, long? DocumentId)? restoredIdentity,out long? createdPosition)
     {
         restoredIdentity = null;
         createdPosition = null;
@@ -360,6 +360,14 @@ public partial class EstimateView
             {
                 var values=root.ReadReceiptValues(conn, tx, ct,out var id);
                 if(!root.RemovesRoot) createdPosition=id;
+                // A confirmed first-section receipt must also be visible in
+                // this displayed readback as its root named section.
+                if(root.IsFirstSection && !root.RemovesRoot)
+                {
+                    var sectionId=document.NativePositionOrders is { } orders &&
+                        orders.TryGetValue(checked((int)id), out var native) ? native.SystemId : 0;
+                    root.RequireInsertedFirstSection(document, sectionId);
+                }
                 return values;
             }
             if (pending.Adapter is SqlProcurementFieldCommand procurement)

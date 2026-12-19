@@ -7,6 +7,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? _scopedPositionInsertOriginals;
+    private SqlRootPositionInsertCommand.Original? _scopedFirstSectionOriginal;
 
     // Presentation only. A committed insert and its own history do not depend
     // on whether the original selection still wants an automatic name editor.
@@ -56,13 +57,17 @@ public partial class EstimateView
     private bool CanStartScopedPositionInsert(EditableEstimateRow? row,bool component=false)
     {
         if (_scopedReadNonce is null || _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) != true ||
-            _estimate is not { } snapshot || row is null ||
+            _estimate is not { } snapshot || _scopedStructureIdentity is not { Schema32Fixture:true,Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Form:"" } ||
+            !ScopedStructureContextReady(snapshot) || !ScopedOrderViewReady) return false;
+        if(_scopedFirstSectionOriginal is { } first && row is null)
+        {
+            return first.FirstSection && first.Identity==_scopedStructureIdentity && !component &&
+                snapshot.Rows.Count==0 && EstimateGrid.SelectedItems.Count==0;
+        }
+        if (row is null ||
             row.Source.SystemId<=0 ||
-            _scopedStructureIdentity is not { Schema32Fixture:true,Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Form:"" } ||
-            !ScopedStructureContextReady(snapshot) || !ScopedOrderViewReady ||
             EstimateGrid.SelectedItems.Count!=1 || !ReferenceEquals(EstimateGrid.SelectedItem,row) ||
-            !CommandSelectionCurrent(new[] { row }))
-            return false;
+            !CommandSelectionCurrent(new[] { row })) return false;
         if(_scopedPositionInsertOriginals is not { } originals || !originals.TryGetValue(row.Source.SystemId,out var original) ||
             original.Identity!=_scopedStructureIdentity ||
             (original.Members?.Count??0)>=SqlPositionOrderOriginal.MaxPositions ||
@@ -79,6 +84,23 @@ public partial class EstimateView
 
     private async Task InsertScopedPositionAsync(bool component=false)
     {
+        // An empty estimate admits the first-section command without a row.
+        if(_scopedFirstSectionOriginal is { } first && EstimateGrid.SelectedItem is null)
+        {
+            if(_estimate is not { } currentSnapshot || !CanStartScopedPositionInsert(null,false)) return;
+            var session=_scopedSession;
+            var nonceValue=_scopedReadNonce!;
+            var connectionString=_sqlConnectionString;
+            if(_scopedCursor is not { IsPartial:false } currentCursor ||
+                !ReferenceEquals(currentSnapshot,_estimate) ||
+                _scopedCursor?.IsCompletedContinuationOf(currentCursor)!=true ||
+                _scopedReadNonce!=nonceValue || _sqlConnectionString!=connectionString)
+                return;
+            var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonceValue,first,Guid.NewGuid(),session);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
+                "Добавление позиции", "root_position_creation", "");
+            return;
+        }
         // CommitEdit raises edit-ending callbacks and may pump the dispatcher.
         // Capture the actual command target before it can change selection or owner.
         if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
@@ -140,6 +162,11 @@ public partial class EstimateView
             visit == _scopedEstimateVisit && source.Count != 0 && ReferenceEquals(source[^1].Command, previous.Command) &&
             ReferenceEquals(source[^1].Result, previous.Result);
         var id=await root.ResolveConfirmedNativeIdAsync(cs,owner,previous.Result,cursor);
+        // A first-section command generates the section; its native ID is
+        // needed for the undo even when the unprotected receipt has no payload.
+        var sectionId=id;
+        if(root.IsFirstSection && undo)
+            sectionId=await root.ResolveConfirmedFirstSectionIdAsync(cs,owner,previous.Result,cursor);
         if(!ScopedHistoryReady(undo) || !SameHistoryOwner() || !ScopedStructureContextReady(snapshot) ||
             HasNestedCacheActivity || !ReferenceEquals(window, Window.GetWindow(this)))
             throw new SqlWriteDependencyException("История или смета изменились.");
@@ -160,7 +187,7 @@ public partial class EstimateView
             ReferenceEquals(currentItem, grid.CurrentItem) && ReferenceEquals(currentColumn, grid.CurrentCell.Column) &&
             grid.SelectedItems.Cast<object>().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
 
-        var command=undo?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id):
+        var command=undo?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id,root.IsFirstSection?sectionId:null):
             root.CreateRedo(owner,previous.Result,Guid.NewGuid());
         if (!undo) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),

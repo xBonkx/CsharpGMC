@@ -1362,6 +1362,7 @@ public partial class EstimateView : UserControl
                     _scopedStructureIdentity = loaded.StructureIdentity;
                     _scopedExcelAppendOriginal = loaded.ExcelAppendOriginal;
                     _scopedPositionInsertOriginals = loaded.PositionInsertOriginals;
+                    _scopedFirstSectionOriginal = loaded.FirstSectionOriginal;
                     _scopedSystemCreateOriginal = loaded.SystemCreateOriginal;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;

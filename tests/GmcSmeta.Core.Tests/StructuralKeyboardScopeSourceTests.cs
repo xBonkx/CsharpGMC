@@ -79,7 +79,7 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("!component && selected is null && CanAutoCreateFirstSection()", source);
         Assert.Contains("SqlServerDatabase.AddFirstPosition(", source);
         Assert.Contains("_editAfterReload = true;", source);
-        Assert.Contains("(!positionInsert || CanAutoCreateFirstSection())", Source("EstimateView.Undo.cs"));
+        Assert.Contains("!positionInsert || CanAutoCreateFirstSection() ||", Source("EstimateView.Undo.cs"));
         Assert.Contains("emptyDocument && CanAutoCreateFirstSection()", Source("EstimateView.TemporaryView.cs"));
     }
 
@@ -190,7 +190,7 @@ public sealed class StructuralKeyboardScopeSourceTests
         var current=route.IndexOf("!SameHistoryOwner()",resolve,StringComparison.Ordinal);
         var submit=route.IndexOf("await SubmitScopedEstimateAsync",current,StringComparison.Ordinal);
         Assert.True(resolve>=0 && current>resolve && submit>current);
-        Assert.Contains("root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)",route);
+        Assert.Contains("root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id,root.IsFirstSection?sectionId:null)",route);
         Assert.Contains("root.CreateRedo(owner,previous.Result,Guid.NewGuid())",route);
     }
 

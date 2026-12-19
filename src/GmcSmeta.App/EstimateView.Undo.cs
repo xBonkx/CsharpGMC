@@ -357,9 +357,16 @@ public partial class EstimateView
                     else
                     {
                         var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
-                        if (modifiers is not (ModifierKeys.None or ModifierKeys.Shift) || !cell.IsValid || cell.Item is not EditableEstimateRow anchor ||
-                            !ReferenceEquals(EstimateGrid.SelectedItem, anchor) ||
-                            !CanStartScopedPositionInsert(anchor,component:modifiers==ModifierKeys.Shift)) return;
+                        if (_scopedFirstSectionOriginal is { } first && EstimateGrid.SelectedItems.Count==0)
+                        {
+                            if (modifiers is not (ModifierKeys.None or ModifierKeys.Shift) || !CanStartScopedPositionInsert(null,false)) return;
+                        }
+                        else
+                        {
+                            if (modifiers is not (ModifierKeys.None or ModifierKeys.Shift) || !cell.IsValid || cell.Item is not EditableEstimateRow anchor ||
+                                !ReferenceEquals(EstimateGrid.SelectedItem, anchor) ||
+                                !CanStartScopedPositionInsert(anchor,component:modifiers==ModifierKeys.Shift)) return;
+                        }
                     }
                 }
                 else if (!CanRunStructuralKeyboardCommand(positionInsert, allowEmptyRoot: ctrlShift || modifiers == ModifierKeys.None)) return;
@@ -413,7 +420,8 @@ public partial class EstimateView
         if (!EstimateGrid.IsEnabled || !EstimateGrid.IsKeyboardFocusWithin) return false;
         if (EstimateGrid.Items.Count == 0)
             return allowEmptyRoot && _rows.Count == 0 && EstimateGrid.SelectedItems.Count == 0 &&
-                (!positionInsert || CanAutoCreateFirstSection());
+                (!positionInsert || CanAutoCreateFirstSection() ||
+                    (_scopedReadNonce is not null && _scopedFirstSectionOriginal is { FirstSection: true }));
 
         var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
         if (!cell.IsValid || cell.Item is not EditableEstimateRow anchor ||

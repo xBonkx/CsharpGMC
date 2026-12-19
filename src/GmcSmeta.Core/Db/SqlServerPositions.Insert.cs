@@ -13,8 +13,6 @@ public static partial class SqlServerDatabase
         SqlConnection conn, SqlTransaction tx, long contractId, long systemId, long? afterId,
         long? parentId, bool createFirstSection, Guid? operation = null)
     {
-        if (operation is not null && createFirstSection)
-            return (0, 0, 0, "Scoped-вставка требует существующий раздел.");
         if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
             return (0, 0, 0, "КП в архиве. Сначала верните его в работу.");
 
@@ -66,6 +64,8 @@ public static partial class SqlServerDatabase
             sectionLog.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
             if (SqlDmlCount.Execute(sectionLog) != 1)
                 throw new DBConcurrencyException("Не подтверждена запись истории первого раздела.");
+            if (operation is not null && SqlInteger.RequireInt64(ExistsOwnedEmptySection(conn, tx, contractId, systemId)) != 1)
+                throw new DBConcurrencyException("Не подтверждён собственный первый раздел пустого документа.");
         }
 
         var positions = new List<(long Id, long? Parent, int Order, bool OutOfKp)>();
@@ -170,7 +170,26 @@ public static partial class SqlServerDatabase
         return (id, systemId, nextOrder, null);
     }
 
-    private const string FirstSectionName = "Новый раздел";
+    internal const string FirstSectionName = "Новый раздел";
+
+    // The scoped first root is anchored on the contract, so the same receipt
+    // must prove the exact generated section ID, its empty title/audit marker
+    // and that the document still has no other section.
+    private static object ExistsOwnedEmptySection(SqlConnection conn, SqlTransaction tx, long contractId, long systemId)
+    {
+        using var cmd = new SqlCommand(
+            "SELECT COUNT_BIG(*) FROM dbo.systems sy WITH (HOLDLOCK) " +
+            "JOIN dbo.change_log l WITH (HOLDLOCK) ON l.entity=N'system' AND l.entity_id=sy.id " +
+            "AND l.action=N'create' AND l.contract_id=sy.contract_id " +
+            "WHERE sy.id=@system AND sy.contract_id=@contract AND sy.parent_id IS NULL " +
+            "AND sy.stage_sys_src IS NULL AND " + FirstSectionMatchesSql, conn, tx);
+        cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = systemId;
+        cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        cmd.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = FirstSectionName;
+        cmd.Parameters.Add("@order", SqlDbType.Int).Value = 0;
+        cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = DBNull.Value;
+        return cmd.ExecuteScalar()!;
+    }
 
     // Final native readback after both creation audits, in the last existing
     // DML batch. Any divergence aborts the caller transaction, not just focus.
