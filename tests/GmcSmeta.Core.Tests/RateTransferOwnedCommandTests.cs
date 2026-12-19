@@ -46,8 +46,12 @@ public sealed class RateTransferOwnedCommandTests
         var command = Plan(Example(), Guid.NewGuid());
         Assert.DoesNotContain(command.Kind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
         Assert.Throws<InvalidOperationException>(() => command.Apply(null!, null!, command.Intent));
-        if (!SqlWriteProtocolAdmission.IsFixture32Kind(command.Kind))
-            Assert.Throws<InvalidOperationException>(() => SqlWriteExecutor.Prepare(command.Intent, command));
+        // Preparing a typed intent is not a connection or grant. Its original
+        // runtime nonce remains bound to the exact adapter until SQL admission.
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(command.Kind));
+        Assert.Equal(command.FixtureNonce, SqlWriteExecutor.Prepare(command.Intent, command).FixtureNonce);
+        Assert.Throws<ArgumentException>(() =>
+            SqlWriteProtocolAdmission.RequireFixtureNonce(command.Kind, null!));
         var scope = command.PrepareScope(command.Intent);
         var unregistered = new SqlWritePreparedCommand(command.Intent, command, scope,
             scope.WithExecutorPrefix(command.Intent.OperationId), "22222222222222222222222222222222");

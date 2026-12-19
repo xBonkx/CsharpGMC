@@ -9,9 +9,9 @@ internal static class SqlRuntimeOptionalAdapterStatus
     internal sealed record Capability(string Kind, bool RequiresGeneratedIdentity);
     internal sealed record Entry(string Kind, string Status, string Reason, bool TypedAdapterRegistered);
 
-    // An approved administrator target covers this inspection only. Ordinary
-    // startup currently has no trusted home/DB-GUID binding for live admission.
-    internal const string LiveActivation = "BLOCKED_TRUSTED_HOME_BINDING_MISSING";
+    // Administrative status is not authority to execute an operation. The
+    // normal client verifies its own runtime admission and enabled server row.
+    internal const string LiveActivation = "REQUIRES_ADMITTED_RUNTIME_CAPABILITY";
 
     internal static IReadOnlyList<Capability> Kinds { get; } = Array.AsReadOnly<Capability>(
     [

@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlRuntimeOptionalAdapterStatusTests
 {
     [Fact]
-    public void PreflightReportsFourKindsButDoesNotAuthorizeRuntimeRegistration()
+    public void PreflightReportsFourKindsWithoutChangingDefaultInstallOrFixtureManifest()
     {
         Assert.Equal(new[] { "fixture32_kp_copy", "fixture32_kp_rate_transfer", "fixture32_area_by_system", "fixture32_empty_kp_to_trash" },
             SqlRuntimeOptionalAdapterStatus.Kinds.Select(x => x.Kind));
@@ -17,9 +17,26 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
         Assert.DoesNotContain(SqlWriteProtocolAdmission.Fixture32Kinds,
             name => SqlRuntimeOptionalAdapterStatus.Kinds.Any(x => x.Kind == name));
-        Assert.All(SqlRuntimeOptionalAdapterStatus.Kinds,
-            item => Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(item.Kind)));
-        Assert.Equal("BLOCKED_TRUSTED_HOME_BINDING_MISSING", SqlRuntimeOptionalAdapterStatus.LiveActivation);
+        Assert.Equal(new[] { "fixture32_kp_rate_transfer" }, SqlRuntimeOptionalAdapterStatus.Kinds
+            .Where(item => SqlWriteProtocolAdmission.IsFixture32Kind(item.Kind)).Select(item => item.Kind));
+        Assert.Equal("REQUIRES_ADMITTED_RUNTIME_CAPABILITY", SqlRuntimeOptionalAdapterStatus.LiveActivation);
+    }
+
+    [Fact]
+    public void StandardRuntimeManifestAcceptsOnlyTheExactProtectedRateExtension()
+    {
+        using var runtime = new SqlCommand();
+        var predicate = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(runtime);
+        Assert.Equal("fixture32_kp_rate_transfer", runtime.Parameters["@manifestStandardRateTransferKind"].Value);
+        Assert.Contains("protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(@manifestStandardRateTransferKind)", predicate);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestStandardRateTransferKind)", predicate);
+        Assert.Contains("(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=", predicate);
+        Assert.Equal(57, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind("FIXTURE32_KP_RATE_TRANSFER"));
+        using var fixture = new SqlCommand();
+        var fixturePredicate = SqlWriteProtocolAdmission.BindAdapterManifest(
+            fixture, SqlWriteProtocolAdmission.Fixture32Kinds.ToArray(), requireDisabled: false);
+        Assert.DoesNotContain("manifestStandardRateTransferKind", fixturePredicate);
     }
 
     [Theory]
