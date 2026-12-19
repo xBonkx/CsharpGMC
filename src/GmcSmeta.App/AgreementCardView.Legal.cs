@@ -268,6 +268,9 @@ public partial class AgreementCardView
             if (!CardVisitCurrent(visit)) return;
             var result = _pendingPdfResult ?? await Task.Run(() =>
                 SqlWriteExecutor.ReconcileOwnedSchema32(_connection, nonce, pending.Intent));
+            // A superseded card visit or a replaced pending command must not
+            // consume or release this recovery result.
+            if (!CardVisitCurrent(visit) || !ReferenceEquals(_pendingPdf, pending)) return;
             var confirmed = SqlWriteReceipt.IsConfirmed(_pdfSession, pending.Intent, result);
             if (!confirmed && AttachmentFileRecovery.Disposition(result, queriedJournal: true) !=
                 AttachmentFileRecovery.Result.FencedKeepCopies)

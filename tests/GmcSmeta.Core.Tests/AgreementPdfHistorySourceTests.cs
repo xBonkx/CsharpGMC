@@ -305,6 +305,10 @@ public sealed class AgreementPdfHistorySourceTests
         Assert.True(recovery.IndexOf("if (confirmed) _pendingPdfResult = result;",StringComparison.Ordinal)<
             recovery.IndexOf("if (!CardVisitCurrent(visit)) return;",recovery.IndexOf("if (confirmed) _pendingPdfResult = result;",StringComparison.Ordinal),StringComparison.Ordinal));
         Assert.DoesNotContain("EnqueueScoped",recovery);
+        var reconcile=recovery.IndexOf("SqlWriteExecutor.ReconcileOwnedSchema32",StringComparison.Ordinal);
+        var fence=recovery.IndexOf("if (!CardVisitCurrent(visit) || !ReferenceEquals(_pendingPdf, pending)) return;",reconcile,StringComparison.Ordinal);
+        var confirmed=recovery.IndexOf("var confirmed = SqlWriteReceipt.IsConfirmed",StringComparison.Ordinal);
+        Assert.True(reconcile>=0 && fence>reconcile && confirmed>fence);
     }
 
     [Fact]
