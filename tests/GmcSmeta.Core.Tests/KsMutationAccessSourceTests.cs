@@ -3,6 +3,35 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class KsMutationAccessSourceTests
 {
+    [Fact]
+    public void NumberedMainAndTheBaseOfAnAnnexRemainOrdinaryLegalOwners()
+    {
+        var predicate=SqlActChargeOriginal.DocumentOwnerEligibility;
+        Assert.DoesNotContain("DATALENGTH(c.annex_number)=0",predicate);
+        Assert.DoesNotContain("DATALENGTH(b.annex_number)=0",predicate);
+        Assert.Contains("DATALENGTH(c.annex_number) BETWEEN 0 AND 400",predicate);
+        Assert.Contains("DATALENGTH(b.annex_number) BETWEEN 0 AND 400",predicate);
+        Assert.Contains("c.base_contract_id IS NULL",predicate);
+        Assert.Contains("b.agreement_id=g.id",predicate);
+        Assert.Contains("c.company_id=g.company_id",predicate);
+        Assert.Contains("ml.agreement_id<>c.agreement_id",predicate);
+        Assert.Contains("d.kind=N'main'",predicate);
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("1/А")]
+    [InlineData("1 ")]
+    public void NumberedMainKeepsItsExactNativeIdentity(string annexNumber)
+    {
+        var date=new DateTime(2026,12,19);
+        var original=new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v","MAIN","","ACT",date,date,date,
+            "sum","main",null,annexNumber,null,false);
+        Assert.True(original.SameNative(original with {}));
+        Assert.False(original.SameNative(original with {AnnexNumber=annexNumber+"x"}));
+        Assert.False(original.SameNative(original with {AnnexNumber=annexNumber+" "}));
+        Assert.NotEqual(SqlActSignatureCommand.Digest(original),SqlActSignatureCommand.Digest(original with {AnnexNumber="other"}));
+    }
     private static string Source(string name, string project = "GmcSmeta.App")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

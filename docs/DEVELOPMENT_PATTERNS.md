@@ -1,3 +1,7 @@
+### 19.12.2026 — номер приложения не является признаком ДС
+
+В штатной legal schema `kind=main` может иметь заполненный annex_number: SetAnnexNumber пишет его именно MAIN (до 200 UTF-16 code units). Не считать пустоту этого поля доказательством основного owner и не превращать numbered MAIN/его ДС в read-only. Переиспользовать общий DocumentOwnerEligibility, реальную связь agreement/object/company/base и точные Scope/Dependencies/native fingerprints; новый business DML не нужен. SQL DATALENGTH измеряет байты: nvarchar(200) ограничен 400 байтами, NULL по-прежнему не даёт допуска. [Реальный P0 и read-only доказательство](S1_KS_WORKSPACE_LIFECYCLE_20261217.md#p0-обычное-основное-приложение-с-номером-19122026).
+
 ### 19.12.2026 — локальная пересборка при открытом приложении
 
 Не публиковать поверх открытых DLL: build pinned git archive в отдельный disposable каталог, проверить обычный manifest/critical hashes, переименовать полный publish в versions и атомарно заменить current pointer (тот же принцип, что у InstalledApp/InstallDirectoryPublisher). В Windows PowerShell 5.1 File.Replace с отсутствующим backup требует NullString.Value: обычный $null преобразуется в пустую строку. Активный runtime pin публиковать под коротким shared publication lock до очистки; удалять только старые закрытые owned directories с проверкой absolute boundary и без reparse points. Исходники/zip/bin/obj сборки не хранить на SSD после завершения. [Проверки и ограничения](S1_HOME_RUNTIME_SETUP_20261219.md#ручная-пересборка-из-main-для-того-же-ярлыка).

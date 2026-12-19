@@ -177,10 +177,12 @@ internal sealed class SqlActChargeOriginal
               AND c.discount_percent BETWEEN 0 AND 100
               AND (c.company_id=g.company_id OR (c.company_id IS NULL AND g.company_id IS NULL))
               AND c.stage_of IS NULL AND c.stage_rest=0
-              AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number)=0)
+              -- The ordinary legal MAIN may carry its application number (nvarchar(200)).
+              -- Its exact value is already captured in Scope/Dependencies; emptiness is not ownership.
+              AND ((c.kind=N'main' AND c.base_contract_id IS NULL AND DATALENGTH(c.annex_number) BETWEEN 0 AND 400)
                 OR (c.kind=N'dop' AND b.kind=N'main' AND b.object_id=c.object_id
                     AND b.agreement_id=g.id AND b.base_contract_id IS NULL AND b.stage_of IS NULL
-                    AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number)=0
+                    AND b.stage_rest=0 AND DATALENGTH(b.number)>0 AND DATALENGTH(b.annex_number) BETWEEN 0 AND 400
                     AND (b.company_id=g.company_id OR (b.company_id IS NULL AND g.company_id IS NULL))
                     AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml
                         WHERE ml.document_id=b.id AND ml.agreement_id<>g.id)))
