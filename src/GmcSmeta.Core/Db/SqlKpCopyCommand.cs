@@ -208,6 +208,8 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
                     AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_rest=0
                     AND c.base_contract_id IS NULL AND c.agreement_id IS NULL AND c.locked=0
                     AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
+                    -- A migration-era agreement edge still makes the KP non-standalone.
+                    AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id)
                     AND c.kp_phase COLLATE Latin1_General_100_BIN2=N'volumes'
                     AND DATALENGTH(c.kp_phase)=DATALENGTH(N'volumes')
                     AND NOT

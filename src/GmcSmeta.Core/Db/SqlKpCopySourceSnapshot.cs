@@ -70,6 +70,8 @@ internal static class SqlKpCopySourceSnapshot
                 AND c.stage_of IS NULL AND c.stage_rest=0 AND c.base_contract_id IS NULL AND c.agreement_id IS NULL
                 AND (c.stage_no IS NULL OR c.stage_no=0)
                 AND (c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0)
+                -- A migration-era agreement edge still makes the KP non-standalone.
+                AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id)
                 AND NOT
             """ + "\n" + SqlServerWorkspace.KpArchiveExistsInSnapshotSql + """
             ;

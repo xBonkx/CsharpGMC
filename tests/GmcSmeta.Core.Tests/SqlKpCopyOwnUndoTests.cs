@@ -35,6 +35,31 @@ public sealed class SqlKpCopyOwnUndoTests
     }
 
     [Fact]
+    public void UndoCannotTreatAChangedCompanyVatOrSignatureAsItsUntouchedDestination()
+    {
+        var before = Proof(12L,20d,false);
+        Assert.Equal(before,Proof(12L,20d,false));
+        Assert.NotEqual(before,Proof(34L,20d,false));
+        Assert.NotEqual(before,Proof(null,20d,false));
+        Assert.NotEqual(before,Proof(12L,double.BitIncrement(20d),false));
+        Assert.NotEqual(before,Proof(12L,20d,true));
+
+        string Proof(long? company,double vat,bool signed)
+        {
+            using var header = new DataTable();
+            header.Columns.Add("witness_id",typeof(long));
+            header.Columns.Add("company_id",typeof(long));
+            header.Columns.Add("vat_rate",typeof(double));
+            header.Columns.Add("locked",typeof(bool));
+            header.Rows.Add(78L,(object?)company ?? DBNull.Value,vat,signed);
+            using var sections = Rows(9,"section");
+            using var positions = Rows(9,"position",2d);
+            using var reader = new DataTableReader([header,sections,positions]);
+            return SqlKpCopyDestinationProof.ReadDigest(reader,new SqlKpCopyReceiptMap(77,78,[new(7,9)],[new(8,9)]),default);
+        }
+    }
+
+    [Fact]
     public void OwnUndoRequiresActualOwnAckAndDestinationReceipt()
     {
         var forward=Sample();

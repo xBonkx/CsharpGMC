@@ -548,7 +548,9 @@ public static partial class SqlServerWorkspace
                 SqlInteger.ReadInt64(actual, 0) != created.Id || SqlInteger.ReadInt64(actual, 1) != src.ObjectId ||
                 SqlInteger.ReadInt64(actual, 2) != created.Order || Text(3) != v.Kind || Text(4) != v.Name ||
                 Text(5) != v.Number || Text(6) != v.Date || OptionalId(7) != company ||
-                OptionalId(8) != v.BaseContractId || Number(9) != vat || Text(10) != src.Form ||
+                OptionalId(8) != v.BaseContractId ||
+                (verifiedOrder.HasValue ? !MatchesScopedCopyVat(actual.GetValue(9), vat) : Number(9) != vat) ||
+                Text(10) != src.Form ||
                 Text(11) != src.KsSitePart || Text(12) != src.SmrMode || Number(13) != src.SmrPercent ||
                 Number(14) != src.SmrAmount || Number(15) != src.TransportAmount || Text(16) != src.M2Mode ||
                 Number(17) != src.PnrAmount || Text(18) != src.TransportNote || OptionalNumber(19) != src.TransportCost ||
@@ -559,6 +561,11 @@ public static partial class SqlServerWorkspace
                 throw new DBConcurrencyException("Не подтверждены реквизиты или связи скопированного договора.");
         }
     }
+
+    // The reviewed S-01 copy must certify the native FLOAT stored after
+    // the journal, rather than a decimal conversion or numeric equality.
+    internal static bool MatchesScopedCopyVat(object? actual, double expected) =>
+        actual is double native && BitConverter.DoubleToInt64Bits(native) == BitConverter.DoubleToInt64Bits(expected);
 
     // ---------------------------------------------------------------- внутреннее копирование
 

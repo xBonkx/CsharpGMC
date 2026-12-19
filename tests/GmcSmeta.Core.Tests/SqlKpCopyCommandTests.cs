@@ -100,6 +100,7 @@ public sealed class SqlKpCopyCommandTests
         var guard = code.Split("private static bool HasExpectedTarget(")[1].Split("private static bool IsStandalone")[0];
         Assert.Contains("c.stage_no IS NULL", guard);
         Assert.Contains("c.agreement_id IS NULL AND c.locked=0", guard);
+        Assert.Contains("FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id", guard);
         Assert.Contains("c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0", guard);
         Assert.Contains("DATALENGTH(c.kp_phase)=DATALENGTH(N'volumes')", guard);
         Assert.Contains("SqlServerWorkspace.KpArchiveExistsInSnapshotSql", guard);
@@ -111,15 +112,57 @@ public sealed class SqlKpCopyCommandTests
         Assert.DoesNotContain("c.transport_cost IS NULL", guard);
     }
 
-    private static SqlKpCopyCommand Sample(Func<DocRow, DocRow>? shape = null)
+    [Fact]
+    public void CompanyBearingSourceAndExplicitDirectoryVatStayDistinct()
+    {
+        SqlServerWorkspace.NativeCompany FromDirectory(long id,string name,double? vat) =>
+            new(new(id,name,0m),vat);
+        var directory = new[] { FromDirectory(12,"Источник",20d), FromDirectory(34,"Другая организация",22d) };
+        SqlWriteValue Proof(SqlKpCopyCommand command) => command.Intent.Expectations
+            .Single(e=>e.Target.Field=="kp_copy_destination").Expected;
+
+        var inherited = Sample(sourceCompany:12);
+        Assert.NotEqual(Proof(inherited),Proof(Sample(sourceCompany:34)));
+        // No requested choice inherits the source company and its historical VAT.
+        // An explicit choice, even the same company, is witnessed at current directory VAT.
+        var explicitSame = Sample(sourceCompany:12,selectedCompany:12,directory:directory);
+        var explicitOther = Sample(sourceCompany:12,selectedCompany:34,directory:directory);
+        Assert.NotEqual(Proof(inherited),Proof(explicitSame));
+        Assert.NotEqual(Proof(explicitSame),Proof(explicitOther));
+        Assert.NotEqual(Proof(explicitOther),Proof(Sample(sourceCompany:12,selectedCompany:34,
+            directory:[directory[0],FromDirectory(34,"Другая организация",double.BitIncrement(22d))])));
+        Assert.NotEqual(Proof(explicitOther),Proof(Sample(sourceCompany:12,selectedCompany:34,
+            directory:[directory[0],FromDirectory(34,"Другая организация ",22d)])));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(sourceCompany:12,selectedCompany:34,directory:[directory[0]]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(sourceCompany:12,selectedCompany:34,
+            directory:[FromDirectory(34,"Другая организация",null)]));
+        Assert.Throws<SqlWriteDependencyException>(()=>Sample(doc=>doc with { CompanyId=34 },sourceCompany:12));
+
+        var core = File.ReadAllText(Path.Combine(CoreSources(),"SqlServerWorkspace.cs"));
+        Assert.Contains("v.CompanyId ?? src.CompanyId",core);
+        Assert.Contains("? rate : src.VatRate",core);
+        Assert.Contains("!MatchesScopedCopyVat(actual.GetValue(9), vat)",core);
+        Assert.True(SqlServerWorkspace.MatchesScopedCopyVat(22d,22d));
+        Assert.False(SqlServerWorkspace.MatchesScopedCopyVat(double.BitIncrement(22d),22d));
+        Assert.False(SqlServerWorkspace.MatchesScopedCopyVat(22m,22d));
+        Assert.False(SqlServerWorkspace.MatchesScopedCopyVat(DBNull.Value,0d));
+        Assert.False(SqlServerWorkspace.MatchesScopedCopyVat(BitConverter.Int64BitsToDouble(long.MinValue),0d));
+        var route = File.ReadAllText(Path.Combine(CoreSources(),"SqlKpCopyCommand.cs"));
+        Assert.Contains("var companyId = desired.CompanyId ?? basis.SourceCompanyId;",route);
+        Assert.Contains("new(id, nextOrder, companyId)",route);
+        Assert.Contains("SqlEmptyKpCreateCommand.RequireSelectedCompany(conn, tx, selectedCompany)",route);
+    }
+
+    private static SqlKpCopyCommand Sample(Func<DocRow, DocRow>? shape = null, long? sourceCompany = null,
+        long? selectedCompany = null, IReadOnlyList<SqlServerWorkspace.NativeCompany>? directory = null)
     {
         var nonce = Guid.NewGuid().ToString("N");
         var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 5, 1, 12);
         var source = new SqlKpCopySourceSnapshot.Evidence(nonce, 9, 77, cursor, "source-proof");
-        var destination = new SqlEmptyKpCreateCommand.Basis(9, "Object", "", [new(77, 1, null)], [], cursor);
+        var destination = new SqlEmptyKpCreateCommand.Basis(9, "Object", "", [new(77, 1, sourceCompany)], directory ?? [], cursor);
         var doc = new DocRow(77, 9, "kp", "КП", "Источник", "Источник", "", "", true, 0m, 0m, 0m, 0)
-            { LegalIdentity = new(null, false, "", "", null, "") };
-        var contract = new SqlServerWorkspace.NewContractData("kp", "8", "19.12.2026", "Вариант", null, null);
+            { CompanyId = sourceCompany, LegalIdentity = new(null, false, "", "", null, "") };
+        var contract = new SqlServerWorkspace.NewContractData("kp", "8", "19.12.2026", "Вариант", selectedCompany, null);
         return new(nonce, new(source, destination, shape?.Invoke(doc) ?? doc), contract, Guid.NewGuid(), Guid.NewGuid());
     }
 

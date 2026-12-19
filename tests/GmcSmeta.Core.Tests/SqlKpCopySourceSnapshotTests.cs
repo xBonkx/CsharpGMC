@@ -21,6 +21,9 @@ public sealed class SqlKpCopySourceSnapshotTests
         Assert.Contains("SqlServerWorkspace.KpArchiveExistsInSnapshotSql", file);
         Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0", file);
         Assert.Contains("c.base_contract_id IS NULL AND c.agreement_id IS NULL", file);
+        Assert.Contains("FROM dbo.agreement_migration_links ml WITH (FORCESEEK) WHERE ml.document_id=c.id", file);
+        Assert.DoesNotContain("c.locked=0", file); // locked source may be copied; destination is unsigned
+
         Assert.Contains("c.stage_no IS NULL OR c.stage_no=0", file);
         Assert.Contains("c.annex_number IS NULL OR DATALENGTH(c.annex_number)=0", file);
         Assert.Contains("FROM dbo.systems sy WITH (FORCESEEK)", file);
