@@ -32,11 +32,13 @@ public partial class EstimateView
         Unloaded += (_, _) =>
         {
             ++_scopedEstimateVisit;
+            ClearScopedEstimatePricePreviews();
             StopScopedEstimatePolling();
         };
         EstimateTablePanel.IsVisibleChanged += (_, _) =>
         {
             ++_scopedEstimateVisit;
+            ClearScopedEstimatePricePreviews();
             UpdateScopedEstimatePolling();
         };
         SummaryPanel.IsVisibleChanged += (_, _) =>

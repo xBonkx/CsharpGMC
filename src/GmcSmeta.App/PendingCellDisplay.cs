@@ -1,0 +1,45 @@
+namespace GmcSmeta.App;
+
+internal enum PendingCellOutcome { Rejected, Confirmed, Uncertain }
+
+// One transient presentation slot per cell. The token must be compared by
+// identity, so a late reply cannot erase a later edit of the same value.
+internal sealed class PendingCellDisplay
+{
+    internal sealed class Edit(string text)
+    {
+        internal string Text { get; } = text;
+    }
+
+    private Edit? _edit;
+    private PendingCellOutcome? _outcome;
+    internal string? Text => _edit?.Text;
+    internal string Status => _edit is null ? "" : _outcome switch
+    {
+        PendingCellOutcome.Confirmed => "Записано: сверка",
+        PendingCellOutcome.Uncertain => "Исход неизвестен",
+        _ => "Сохраняется"
+    };
+
+    internal Edit Begin(string text)
+    {
+        _outcome = null;
+        return _edit = new Edit(text);
+    }
+
+    internal bool Complete(Edit edit, PendingCellOutcome outcome)
+    {
+        if (!ReferenceEquals(edit, _edit)) return false;
+        if (outcome == PendingCellOutcome.Rejected) return Clear();
+        _outcome = outcome;
+        return true;
+    }
+
+    internal bool Clear()
+    {
+        if (_edit is null) return false;
+        _edit = null;
+        _outcome = null;
+        return true;
+    }
+}

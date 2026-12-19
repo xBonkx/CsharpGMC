@@ -40,7 +40,10 @@ public partial class EstimateView
     // Dispatcher-owned admission/receipt tracking for the EXISTING SQL FIFO.
     // No second writer or worker queue: commands are enqueued directly.
     private sealed record ScopedCellInput(long Id, string Field, SqlWritePreparedCommand Command,
-        CellEditRecoveryLedger.Attempt Recovery, Task<ContractCellSaveQueue.Receipt> Completion);
+        CellEditRecoveryLedger.Attempt Recovery, Task<ContractCellSaveQueue.Receipt> Completion)
+    {
+        internal Action<PendingCellOutcome>? PricePreview { get; set; }
+    }
 
     private sealed class ScopedCellBurst(EstimateDocument document, SqlWriteFeedCursor cursor,
         string nonce, string connection, InlineStagesSnapshot? stageSnapshot)
@@ -130,7 +133,8 @@ public partial class EstimateView
                 with { ScopedIntent = prepared.Intent });
         }
         _scopedCellBurst = burst;
-        burst.Accepted.Add(new(row.Id, field, prepared, recovery, completion));
+        var accepted = new ScopedCellInput(row.Id, field, prepared, recovery, completion);
+        burst.Accepted.Add(accepted);
         burst.Pending.Add((row.Id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
         if (!burst.Running)
@@ -143,6 +147,8 @@ public partial class EstimateView
             InvalidateSparseReadback();
             _ = CollectScopedCellReceiptsAsync(burst, queue);
         }
+        try { accepted.PricePreview = BeginScopedPricePreview(row, field, input); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         SetStatus("Сохранение ячеек…", false);
         return true;
     }
@@ -177,8 +183,9 @@ public partial class EstimateView
                         if (unknown)
                             _scopedUnresolved = new(item.Command, item.Recovery, 0, CellBurst: true);
                     }
-                    if (!unknown && confirmed is not null &&
-                        SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed))
+                    var saved = !unknown && confirmed is not null &&
+                        SqlWriteReceipt.IsConfirmed(_scopedSession, item.Command.Intent, confirmed);
+                    if (saved && confirmed is not null)
                     {
                         RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true);
                         // Only own exact receipt advances this single logical
@@ -204,6 +211,8 @@ public partial class EstimateView
                     }
                     // Definite skipped/rejected receipts are not lost COMMITs.
                     burst.Pending.Remove((item.Id, item.Field));
+                    NotifyPendingCellOutcome(item.PricePreview, unknown ? PendingCellOutcome.Uncertain :
+                        saved ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
                 }
                 await queue.WhenIdleAsync();
             } while (burst.Next < burst.Accepted.Count);
@@ -926,11 +935,22 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input,
-        Func<bool>? ownerBeforeAdmission = null)
+        Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null)
     {
-        try { await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids, ownerBeforeAdmission: ownerBeforeAdmission); }
+        var outcomePublished = false;
+        void PublishOutcome(PendingCellOutcome outcome)
+        {
+            outcomePublished = true;
+            NotifyPendingCellOutcome(cellOutcome, outcome);
+        }
+        try
+        {
+            await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids,
+                ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: cellOutcome is null ? null : PublishOutcome);
+        }
         catch (Exception ex)
         {
+            if (!outcomePublished) NotifyPendingCellOutcome(cellOutcome, PendingCellOutcome.Rejected);
             var recovery = ids.Count == 0 ? _cellRecovery.BeginContract(_contractId, field, input, name) :
                 _cellRecovery.Begin(ids, field, input, name);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);

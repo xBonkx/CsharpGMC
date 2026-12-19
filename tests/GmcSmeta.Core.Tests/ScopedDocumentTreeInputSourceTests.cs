@@ -14,13 +14,13 @@ public sealed class ScopedDocumentTreeInputSourceTests
     [Theory]
     [InlineData("PreviewMouseLeftButtonDown")]
     [InlineData("PreviewGotKeyboardFocus")]
-    public void TreeInterceptsTheGestureBeforeThePriceEditorLosesFocus(string hook)
+    public void TreeInterceptsTheGestureBeforeThePriceEditorCanCommit(string hook)
     {
         var tree = XDocument.Parse(Source("MainWindow.xaml")).Descendants()
             .Single(e => (string?)e.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml")) == "NavigationTree");
         Assert.Equal("NavigationTree_PreviewDocumentInput", (string?)tree.Attribute(hook));
         Assert.Equal("NavigationTree_SelectedItemChanged", (string?)tree.Attribute("SelectedItemChanged"));
-        Assert.Contains("PriceText, Mode=TwoWay, UpdateSourceTrigger=LostFocus", Source("EstimateView.xaml"));
+        Assert.Contains("PriceText, Mode=TwoWay, UpdateSourceTrigger=Explicit", Source("EstimateView.xaml"));
     }
 
     [Fact]

@@ -41,7 +41,7 @@ public sealed class EstimateLinkedNumericEditorSourceTests
         Assert.True(dispatch.IndexOf("_scopedWritePending = true", StringComparison.Ordinal) <
             dispatch.IndexOf("await DispatchScopedEstimateAsync", StringComparison.Ordinal));
         Assert.Contains("Interlocked.Increment(ref _pendingWrites)", dispatch);
-        Assert.Contains("SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent)", route);
+        Assert.Contains("SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent, pricePreview)", route);
         var handoff = route[route.IndexOf("bool HandoffCurrent()", StringComparison.Ordinal)..route.IndexOf("        try", StringComparison.Ordinal)];
         Assert.Contains("OwnerCurrent() && ScopedIdentityHandoffReady()", handoff);
         Assert.DoesNotContain("ScopedEstimateReady", handoff);

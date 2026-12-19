@@ -836,7 +836,8 @@ public partial class EstimateView
 
     private async Task SubmitScopedEstimateAsync(SqlWritePreparedCommand prepared, string caption,
         string field, string input, int historyDirection = 0, long? recoveryPosition = null,
-        IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null)
+        IReadOnlyList<long>? recoveryPositions = null, Func<bool>? ownerBeforeAdmission = null,
+        Action<PendingCellOutcome>? cellOutcome = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
@@ -885,6 +886,8 @@ public partial class EstimateView
         }
         finally
         {
+            NotifyPendingCellOutcome(cellOutcome, unknown ? PendingCellOutcome.Uncertain :
+                confirmed is not null ? PendingCellOutcome.Confirmed : PendingCellOutcome.Rejected);
             _scopedWritePending = false;
             var remaining = Interlocked.Decrement(ref _pendingWrites);
             if (ownerRefused)

@@ -82,6 +82,7 @@ public partial class EstimateView
         var connection = _sqlConnectionString;
         var recovery = _cellRecovery.Begin(ids, field, input, row.Source.Name);
         var preparing = false;
+        Action<PendingCellOutcome>? pricePreview = null;
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
@@ -104,6 +105,7 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             SetStatus(field == "qty" ? "Подготовка изменения количества…" : "Подготовка изменения цены…", false);
+            if (OwnerCurrent()) pricePreview = BeginScopedPricePreview(row, field, input);
             var inputs = ids.ToDictionary(id => id, _ => input);
             var prepared = await Task.Run(() =>
             {
@@ -115,10 +117,11 @@ public partial class EstimateView
             _scopedWritePending = false;
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные или редактор изменились во время подготовки. Ввод сохранён для восстановления.");
-            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent);
+            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent, pricePreview);
         }
         catch (Exception ex)
         {
+            NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();

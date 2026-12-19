@@ -461,12 +461,25 @@
                     <DataGridTemplateColumn Header="Цена" SortMemberPath="price" HeaderStyle="{StaticResource EstimateMoneyHeader}" Width="118" CellStyle="{StaticResource EstimatePriceCell}">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <TextBlock Text="{Binding DisplayPriceText}" Style="{StaticResource Price}"/>
+                                <StackPanel VerticalAlignment="Center" ToolTip="{Binding PreviewPriceStatus}">
+                                    <TextBlock Text="{Binding PreviewPriceText}" Style="{StaticResource Price}"/>
+                                    <TextBlock Text="{Binding PreviewPriceStatus}" FontSize="10" TextAlignment="Right">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding PreviewPriceStatus}" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </StackPanel>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                         <DataGridTemplateColumn.CellEditingTemplate>
                             <DataTemplate>
-                                <TextBox Text="{Binding PriceText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                <TextBox Text="{Binding PriceText, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
                                          TextAlignment="Right" VerticalContentAlignment="Center"
                                          ToolTip="Можно формулой: 12*1,15"/>
                             </DataTemplate>

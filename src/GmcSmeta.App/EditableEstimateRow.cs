@@ -80,6 +80,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     internal bool TryReuseAuthoritative(EstimateRow row)
     {
         if (IsVirtual || IsAmountPending || Source != row) return false;
+        ClearPricePreview();
         Name = row.Name;
         Unit = row.Unit;
         if ((_dirtyText & DirtyText.Qty) != 0)
@@ -194,6 +195,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             OnPropertyChanged(nameof(DisplayAmountText));
             OnPropertyChanged(nameof(HasNoPrice));
             OnPropertyChanged(nameof(DisplayPriceText));
+            OnPropertyChanged(nameof(PreviewPriceText));
         }
     }
     public string PurchaseText { get => _purchase; set => ChangeNumeric(ref _purchase, value, DirtyText.Purchase); }
@@ -325,6 +327,33 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             var amount = OptimisticAmount();
             return amount == 0m ? null : amount;
         }
+    }
+
+    private PendingCellDisplay? _pricePreview;
+    public string PreviewPriceText => _pricePreview?.Text ?? DisplayPriceText;
+    public string PreviewPriceStatus => _pricePreview?.Status ?? "";
+
+    internal Action<PendingCellOutcome> BeginPricePreview(string text)
+    {
+        var preview = _pricePreview ??= new PendingCellDisplay();
+        var edit = preview.Begin(text);
+        try { NotifyPricePreview(); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        return outcome =>
+        {
+            if (preview.Complete(edit, outcome)) NotifyPricePreview();
+        };
+    }
+
+    internal void ClearPricePreview()
+    {
+        if (_pricePreview?.Clear() == true) NotifyPricePreview();
+    }
+
+    private void NotifyPricePreview()
+    {
+        OnPropertyChanged(nameof(PreviewPriceText));
+        OnPropertyChanged(nameof(PreviewPriceStatus));
     }
 
     // Python kp_editor._fill_pos: money(p.price) if p.price else "—" — a missing price is a dash,

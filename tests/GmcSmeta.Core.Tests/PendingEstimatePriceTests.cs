@@ -1,0 +1,59 @@
+using GmcSmeta.App;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class PendingEstimatePriceTests
+{
+    [Fact]
+    public void ImmediatelyShowsValueThenRestoresConfirmedOnRefusal()
+    {
+        var state = new PendingCellDisplay();
+        var ticket = state.Begin("56,00");
+        Assert.Equal("56,00", state.Text);
+        Assert.Equal("Сохраняется", state.Status);
+        Assert.True(state.Complete(ticket, PendingCellOutcome.Rejected));
+        Assert.Null(state.Text);
+        Assert.Equal("", state.Status);
+    }
+
+    [Theory]
+    [InlineData((int)PendingCellOutcome.Confirmed, "Записано: сверка")]
+    [InlineData((int)PendingCellOutcome.Uncertain, "Исход неизвестен")]
+    public void OnlyAuthoritativePublicationClearsRetainedValue(int outcome, string status)
+    {
+        var state = new PendingCellDisplay();
+        var ticket = state.Begin("—");
+        Assert.True(state.Complete(ticket, (PendingCellOutcome)outcome));
+        Assert.Equal("—", state.Text);
+        Assert.Equal(status, state.Status);
+        Assert.True(state.Clear());
+        Assert.Null(state.Text);
+        Assert.False(state.Complete(ticket, PendingCellOutcome.Confirmed));
+    }
+
+    [Fact]
+    public void LateRefusalCannotEraseANewerEditOfTheSameValue()
+    {
+        var state = new PendingCellDisplay();
+        var first = state.Begin("42");
+        var second = state.Begin("42");
+        Assert.False(state.Complete(first, PendingCellOutcome.Rejected));
+        Assert.Equal("Сохраняется", state.Status);
+        Assert.True(state.Complete(second, PendingCellOutcome.Confirmed));
+    }
+
+    [Fact]
+    public void WpfPriceEditorCannotApplyAnUnconfirmedBindingToFinancialModel()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App"))) root = root.Parent;
+        Assert.NotNull(root);
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var xaml = File.ReadAllText(Path.Combine(app, "EstimateView.xaml"));
+        Assert.Contains("Binding PriceText, Mode=TwoWay, UpdateSourceTrigger=Explicit", xaml);
+        Assert.Contains("Binding PreviewPriceText", xaml);
+        Assert.Contains("Binding PreviewPriceStatus", xaml);
+        var view = File.ReadAllText(Path.Combine(app, "EstimateView.PricePreview.cs"));
+        Assert.DoesNotContain("PriceText =", view);
+    }
+}
