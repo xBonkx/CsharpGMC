@@ -39,6 +39,8 @@ def read_master(source):
             continue
         task = match[1]
         fields = line.strip("|").split(" | ")
+        if len(fields) >= 4 and re.fullmatch(r"DONE \d{2}\.\d{2}\.\d{4}", fields[3]):
+            fields[3] = "DONE"
         if len(fields) < 4 or fields[3] not in STATES or fields[1] not in PRIORITY:
             raise ValueError(f"{task}: не распознаны приоритет и статус в MASTER")
         if task in rows:
@@ -119,7 +121,10 @@ def main():
     args = parser.parse_args()
     docs = args.root / "docs"
     try:
-        rows = read_master((docs / "MASTER_TODO.md").read_text(encoding="utf-8-sig"))
+        source = (docs / "MASTER_TODO.md").read_text(encoding="utf-8-sig")
+        if "](MASTER_DONE.md)" in source:
+            source += "\n" + (docs / "MASTER_DONE.md").read_text(encoding="utf-8-sig")
+        rows = read_master(source)
         groups = read_groups((docs / "EXECUTION_TODO_20261128.md").read_text(encoding="utf-8-sig"))
         result = summarize(rows, groups, args.family.upper() if args.family else None)
         if args.group is not None and args.group not in groups:

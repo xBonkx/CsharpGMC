@@ -34,6 +34,8 @@
 
 ## Архивы
 
+[Завершённые задачи MASTER](MASTER_DONE.md) · [Приёмка](ACCEPTANCE_DONE.md) · [Пакеты](EXECUTION_DONE.md) · [S‑01 по номеру](S1_COMPLETED.md). Открывать по ID для проверки доказательств, регрессии или пересчёта. [Как переносить](PROJECT_WORKFLOW.md#todo).
+
 [Снимок до сокращения](https://github.com/xBonkx/CsharpGMC/tree/7c26a7f0600f77f8fb3c4ee8816fafb378d65fc5/docs). Локально — `git show 7c26a7f06:docs/MASTER_TODO.md` с нужным путём.
 
 13.12.2026: [BUG-F61 — лабораторные оптимизации, все замеры и тесты](BUG_F61_LAB_20261213.md), статус PARTIAL.
