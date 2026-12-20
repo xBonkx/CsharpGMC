@@ -42,9 +42,9 @@ public sealed class KsReportWindowLifecycleSourceTests
         var code = ReadApp("KsGroupReportWindow.xaml.cs");
         Assert.Contains("_connectionString,_contractId,_groupKey, token, _expectedRevision)", code);
         Assert.Contains("_selectedActIds, _expectedRevision, token), token);", code);
-        Assert.Contains("if (IsScopedReadOnly)\n                prepared.Publish();", code);
+        Assert.Contains("if (!await prepared.PublishIfProvenAsync(IsCurrent,", code);
         Assert.Contains("token.ThrowIfCancellationRequested();\n                    prepared.Publish();", code);
-        Assert.Contains("if (!IsCurrent() || !proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())) return;", code);
+        Assert.Contains("proved => proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke()), token)) return;", code);
         Assert.Contains("await Task.Run(prepared.Dispose);", code);
         Assert.Contains("_lifetime.Cancel();", code);
     }

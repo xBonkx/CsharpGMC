@@ -122,7 +122,7 @@ public sealed class KsAsyncExportSourceTests
     {
         var ui = AppResourceSource.ReadSource("KsGroupReportWindow.xaml.cs");
         Assert.Contains("ProveOwnedGroupExportAsync(_connectionString,", ui);
-        Assert.Contains("_contractId, _groupKey, _selectedActIds, _memberActId, package, token", ui);
+        Assert.Contains("_contractId, _groupKey, _selectedActIds, _memberActId, package, ct", ui);
         Assert.Contains("proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())", ui);
     }
 
@@ -221,18 +221,20 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("new[] { printPackage }, () => IsCurrent() && IsLoaded && IsVisible", code);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination, render), token);", code);
         var check = code.IndexOf("if (!IsCurrent()) return;", code.IndexOf("ExportFilePublication.Stage(destination, render)", StringComparison.Ordinal), StringComparison.Ordinal);
-        var probe = code.IndexOf("await SqlServerKsPrintData.ProveOwnedGroupExportAsync", StringComparison.Ordinal);
-        var finalGuard = code.IndexOf("if (!IsCurrent() || !proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())) return;", probe < 0 ? 0 : probe, StringComparison.Ordinal);
-        var publish = code.IndexOf("prepared.Publish();", StringComparison.Ordinal);
-        var cancellation = code.IndexOf("token.ThrowIfCancellationRequested();", StringComparison.Ordinal);
-        Assert.True(check >= 0 && probe > check && finalGuard > probe && publish > finalGuard && cancellation > publish);
-        Assert.Contains("_contractId, _groupKey, _selectedActIds, _memberActId, package, token", code);
+        var publication = code.IndexOf("!await prepared.PublishIfProvenAsync(IsCurrent,", StringComparison.Ordinal);
+        var probe = code.IndexOf("ct => SqlServerKsPrintData.ProveOwnedGroupExportAsync", StringComparison.Ordinal);
+        var floor = code.IndexOf("proved => proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())", StringComparison.Ordinal);
+        var cancellation = code.IndexOf("token.ThrowIfCancellationRequested();", floor < 0 ? 0 : floor, StringComparison.Ordinal);
+        var legacyPublish = code.IndexOf("prepared.Publish();", cancellation < 0 ? 0 : cancellation, StringComparison.Ordinal);
+        Assert.True(check >= 0 && publication > check && probe > publication && floor > probe &&
+            cancellation > floor && legacyPublish > cancellation);
+        Assert.Contains("_contractId, _groupKey, _selectedActIds, _memberActId, package, ct", code);
         Assert.Contains("visit == _visibilityGeneration", code);
         var visibility = code.IndexOf("IsVisibleChanged += (_, _)", StringComparison.Ordinal);
         var advanceVisit = code.IndexOf("++_visibilityGeneration;", StringComparison.Ordinal);
         var visibleRead = code.IndexOf("if (IsScopedReadOnly && IsVisible) StartInitialRead();", StringComparison.Ordinal);
         Assert.True(visibility >= 0 && visibility < advanceVisit && advanceVisit < visibleRead);
-        Assert.Matches(@"if \(IsScopedReadOnly\)\s*prepared\.Publish\(\);\s*else\s*await Task\.Run", code[finalGuard..]);
+        Assert.Matches(@"if \(IsScopedReadOnly\)\s*\{\s*if \(!await prepared\.PublishIfProvenAsync", code[check..]);
         Assert.Contains("_lifetime.Cancel();", code);
         Assert.Contains("catch (OperationCanceledException) when (token.IsCancellationRequested)", code);
         Assert.Contains("await Task.Run(prepared.Dispose);", code);

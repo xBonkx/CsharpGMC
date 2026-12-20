@@ -47,8 +47,7 @@ public partial class AllContractActsWindow
             throw new InvalidOperationException("Снимок или окно КС-3 изменились.");
         var observed=_scopedOverviewFeedCursor;
         _groupWriteOwner=owner;
-        owner.Closing+=ProtectGroupWrite;
-        _groupAncestorCloseGuard=ReferenceWindowOperation.ProtectAncestorClose(owner,ProtectGroupWrite);
+        _groupAncestorCloseGuard=ReferenceWindowOperation.ProtectAncestorClose(owner,ProtectGroupWrite,includeWindow:true);
         try
         {
             var (command,prepared)=await Task.Run(()=>
@@ -148,7 +147,6 @@ public partial class AllContractActsWindow
     private void ReleaseGroupWriteOwner()
     {
         if(HasUnsettledScopedGroup) return;
-        if(_groupWriteOwner is not null) _groupWriteOwner.Closing-=ProtectGroupWrite;
         _groupAncestorCloseGuard?.Dispose();
         _groupAncestorCloseGuard=null;
         _groupWriteOwner=null;

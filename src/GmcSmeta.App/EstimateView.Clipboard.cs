@@ -50,6 +50,22 @@ public partial class EstimateView
         return false;
     }
 
+    private bool TryReadRowsClipboard(ClipboardMenuAvailability? menuClipboard, string operation,
+        out (string? Text, string? Token) snapshot)
+    {
+        snapshot = default;
+        if (!MenuClipboardCurrent(menuClipboard)) return false;
+        try { snapshot = ReadRowsClipboard(); }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            SetStatus($"Буфер Windows временно занят. Повтори {operation}.", true);
+            return false;
+        }
+        // Delayed clipboard rendering can pump the Dispatcher. Only a
+        // still-matching menu sequence may use the payload just acquired.
+        return MenuClipboardCurrent(menuClipboard);
+    }
+
     /// <summary>Выделенные строки в порядке экрана: верхняя приносит комплектующие,
     /// отдельно выделенная комплектующая берётся сама, выделенный раздел — все его строки.</summary>
     private List<CopiedRow> BuildClipboardFromSelection()
@@ -138,16 +154,8 @@ public partial class EstimateView
             SetStatus("Заверши сохранение и обнови смету перед операцией с буфером.", true);
             return;
         }
-        if (!MenuClipboardCurrent(menuClipboard)) return;
-        // The user can copy from Excel after an internal copy. Compare the
-        // actual Windows clipboard, not just our stale in-process flag.
-        string? systemText, clipboardToken;
-        try { (systemText, clipboardToken) = ReadRowsClipboard(); }
-        catch (System.Runtime.InteropServices.ExternalException)
-        {
-            SetStatus("Буфер Windows временно занят. Повтори вставку.", true);
-            return;
-        }
+        if (!TryReadRowsClipboard(menuClipboard, "вставку", out var snapshotRead)) return;
+        var (systemText, clipboardToken) = snapshotRead;
         var isInternal = EstimateClipboardPolicy.IsOwned(
             ClipboardIsOurs, ClipboardTextAtCopy, systemText, ClipboardTokenAtCopy, clipboardToken);
         if (menuClipboard is { } menu && !menu.AcceptsActual(isInternal, !string.IsNullOrWhiteSpace(systemText)))
@@ -379,16 +387,8 @@ public partial class EstimateView
         }
         if (baseline is null || baseline.ContractId != _contractId)
         { SetStatus("Дождись сверки сметы с SQL Server.", true); return; }
-        if (!MenuClipboardCurrent(menuClipboard)) return;
-        // Recheck at execution, not just when the context menu was opened.
-        // Read once so the validated text is exactly the text passed to the parser.
-        string? systemText, clipboardToken;
-        try { (systemText, clipboardToken) = ReadRowsClipboard(); }
-        catch (System.Runtime.InteropServices.ExternalException)
-        {
-            SetStatus("Буфер Windows временно занят. Повтори замену.", true);
-            return;
-        }
+        if (!TryReadRowsClipboard(menuClipboard, "замену", out var snapshotRead)) return;
+        var (systemText, clipboardToken) = snapshotRead;
         if (!EstimateClipboardPolicy.IsExternalText(ClipboardIsOurs, ClipboardTextAtCopy,
                 systemText, ClipboardTokenAtCopy, clipboardToken))
         {

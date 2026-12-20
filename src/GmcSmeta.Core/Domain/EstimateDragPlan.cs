@@ -21,6 +21,20 @@ public static class EstimateDragPlan
     public sealed record SectionsResult(
         IReadOnlyList<SectionAssignment> Assignments, bool Changed);
 
+    // Keep the last stationary root of each section in the frozen display.
+    internal static IReadOnlyDictionary<long, long?> PreviousSurvivorRoots(
+        IEnumerable<(long Id, long SystemId)> orderedRoots, IReadOnlySet<long> moving)
+    {
+        var previous = new Dictionary<long, long>();
+        var anchors = new Dictionary<long, long?>();
+        foreach (var (id, system) in orderedRoots)
+        {
+            anchors[id] = previous.TryGetValue(system, out var survivor) ? survivor : null;
+            if (!moving.Contains(id)) previous[system] = id;
+        }
+        return anchors;
+    }
+
     public static PositionsResult PlacePositions(
         IReadOnlyCollection<Position> source,
         IReadOnlyCollection<Section> sections,

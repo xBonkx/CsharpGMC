@@ -59,6 +59,25 @@ public sealed class FinancialReadRoundtripTests
     }
 
     [Fact]
+    public void OwnedTotalsMayBorrowOnlyAfterACompleteUnchangedSummaryFeedWindow()
+    {
+        var text = Source("Db/SqlServerCostTotals.cs");
+        int proof = text.IndexOf("record OwnedSummarySource(", StringComparison.Ordinal);
+        int capture = text.IndexOf(" CaptureOwnedTotalsAsync(", StringComparison.Ordinal);
+        Assert.True(proof >= 0 && capture > proof);
+        Assert.Contains("CostSummaryOrigin.Matches", text[proof..capture]);
+        Assert.Contains("Published.IsCompletedContinuationOf(owner)", text[proof..capture]);
+        Assert.Contains("Observed.IsCompletedContinuationOf(Published)", text[proof..capture]);
+        int probe = text.IndexOf("probeCursor: cached.Observed, probeKinds: cached.EnabledKinds", capture, StringComparison.Ordinal);
+        int floor = text.IndexOf("!checkedSummary.Cursor.IsCompletedContinuationOf(cached.Observed)", capture, StringComparison.Ordinal);
+        int fast = text.IndexOf("ReadOwnedTotalsFromSummary", capture, StringComparison.Ordinal);
+        Assert.True(probe > capture && floor > probe && fast > floor);
+        Assert.Contains("retainedDisplayed: displayed", text[probe..floor]);
+        Assert.Contains("checkedSummary.Unchanged", text[floor..fast]);
+        Assert.Contains(": ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct)", text[fast..]);
+    }
+
+    [Fact]
     public void SqlActsWithoutKnownTotalsReusesRulesAndRetainsOtherRoutes()
     {
         var code = Source("Domain/Finance.Acts.cs");

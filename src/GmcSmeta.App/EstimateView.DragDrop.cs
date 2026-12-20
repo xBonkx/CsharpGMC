@@ -25,6 +25,8 @@ public partial class EstimateView
     private sealed record DragPayload(int ContractId, string Revision,
         DragKind Kind, long[] Ids, EstimateDocument? Preview, ScopedDragBasis? Scoped = null)
     {
+        internal IReadOnlySet<long> RootSet { get; } = Ids.ToHashSet();
+        internal IReadOnlyDictionary<long, long?>? Before { get; init; }
         internal EstimateDocument? ScopedSnapshot => Scoped?.Snapshot;
     }
     private sealed record DragDestination(long SystemId, long? AfterId, string Description);
@@ -254,8 +256,16 @@ public partial class EstimateView
             var ids = DragRows.Where(x => !x.IsSystem && !x.IsSub && rootIds.Contains(x.Id))
                 .Select(x => (long)x.Id).ToArray();
             if (ids.Length != rootIds.Count || ids.Length > EstimateDragPlan.MaxPositions) return;
-            if (ids.Length > 0) payload = new DragPayload(
-                _contractId, dragRevision, DragKind.Rows, ids, preview);
+            if (ids.Length > 0)
+            {
+                payload = new DragPayload(_contractId, dragRevision, DragKind.Rows, ids, preview);
+                payload = payload with
+                {
+                    Before = EstimateDragPlan.PreviousSurvivorRoots(
+                        DragRows.Where(x => !x.IsSystem && !x.IsSub)
+                            .Select(x => ((long)x.Id, (long)x.Source.SystemId)), payload.RootSet)
+                };
+            }
         }
         if (payload is null)
         {
@@ -325,9 +335,8 @@ public partial class EstimateView
         before = EstimateGrid.TranslatePoint(point, rowVisual).Y < rowVisual.ActualHeight / 2;
 
         var rows = DragRows;
-        var sectionById = rows.Where(x => x.IsSystem)
-            .ToDictionary(x => (long)x.Source.SystemId);
-        if (!sectionById.TryGetValue(on.Source.SystemId, out var section))
+        var index = _movePreviewIndex ?? RowViewIndex;
+        if (index.FindSection(on.Source.SystemId) is not { } section)
             return false;
         var rootSystemId = section.ParentSystemId ?? section.Source.SystemId;
         var draggingId = data.Ids[0];
@@ -343,13 +352,13 @@ public partial class EstimateView
                 : rootSystemId;
             if (after == draggingId) return false;
             destination = new DragDestination(rootSystemId, after,
-                $"Система → {(after is long a ? "после " + sectionById[a].Name : "в начало")}");
+                $"Система → {(after is long a ? "после " + index.SectionName((int)a, "") : "в начало")}");
             return true;
         }
 
         if (data.Kind == DragKind.Subsection)
         {
-            if (!sectionById.TryGetValue(draggingId, out var movingSection) ||
+            if (index.FindSection((int)draggingId) is not { } movingSection ||
                 ((data.ScopedSnapshot is not null && !ScopedSubsectionReparentReady || _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true) &&
                     movingSection.ParentSystemId != rootSystemId))
                 return false;
@@ -367,7 +376,7 @@ public partial class EstimateView
             }
             if (after == draggingId) return false;
             destination = new DragDestination(rootSystemId, after,
-                $"Подраздел → {sectionById[rootSystemId].Name}");
+                $"Подраздел → {index.SectionName(rootSystemId, "")}");
             return true;
         }
 
@@ -382,7 +391,6 @@ public partial class EstimateView
         {
             // A large selected block must not scan the whole estimate per ID
             // on every DragOver. Use the existing snapshot index.
-            var index = _movePreviewIndex ?? RowViewIndex;
             if (data.Ids.Any(id => id <= 0 || id > int.MaxValue ||
                 !index.ByPositionId.TryGetValue((int)id, out var r) || r.Source.SystemId != targetSystem))
                 return false;
@@ -391,25 +399,10 @@ public partial class EstimateView
         if (!on.IsSystem)
         {
             var root = on.Source.ParentPositionId ?? on.Id;
-            if (data.Ids.Contains(root)) return false;
-            if (before)
-            {
-                var roots = rows.Where(x => !x.IsSystem && !x.IsSub &&
-                    x.Source.SystemId == on.Source.SystemId)
-                    .Select(x => (long)x.Id).ToArray();
-                var at = Array.IndexOf(roots, (long)root);
-                if (at < 0) return false;
-                // A selected root cannot be an anchor. Walk back over the
-                // moving block when dropping immediately before a survivor.
-                var moving = data.Ids.ToHashSet();
-                var prior = at - 1;
-                while (prior >= 0 && moving.Contains(roots[prior])) prior--;
-                anchor = prior < 0 ? null : roots[prior];
-            }
-            else anchor = root;
+            if (data.RootSet.Contains(root) || data.Before is not { } roots ||
+                !roots.TryGetValue(root, out var prior)) return false;
+            anchor = before ? prior : root;
         }
-        if (anchor is long onId && data.Ids.Contains(onId))
-            return false;
         destination = new DragDestination(targetSystem, anchor,
             $"Позиции → {section.Name}" +
             (anchor is long id ? $" после строки {id}" : " в начало"));

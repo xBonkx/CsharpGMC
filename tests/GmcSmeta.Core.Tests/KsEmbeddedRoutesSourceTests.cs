@@ -63,10 +63,9 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("launchCursor.IsPartial || !_scopedEditable || _scopedReadNonce != nonce", ownedWorkspace[ownerGate..reuse]);
         Assert.Contains("_connectionString != connection || _contractId != contractId || _ownedLinkedAct is not null", ownedWorkspace[ownerGate..reuse]);
         Assert.Contains("BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, 0, launchCursor)", ownedWorkspace);
-        Assert.Contains("host.Closing += GuardOwnedKs2Close", ownedWorkspace);
-        Assert.Contains("ReferenceWindowOperation.ProtectAncestorClose(host, GuardOwnedKs2Close)",ownedWorkspace);
+        Assert.Contains("ReferenceWindowOperation.ProtectAncestorClose(host, GuardOwnedKs2Close,",ownedWorkspace);
+        Assert.Contains("includeWindow: true",ownedWorkspace);
         Assert.Contains("_ownedKs2AncestorCloseGuard?.Dispose();",ownedWorkspace);
-        Assert.Contains("host.Closing -= GuardOwnedKs2Close", ownedWorkspace);
         Assert.Contains("host.Closed += OwnedKs2HostClosed", ownedWorkspace);
         Assert.Contains("host.Closed -= OwnedKs2HostClosed", ownedWorkspace);
         Assert.Contains("Unloaded += (_, _) => ReleaseOwnedKs2CloseGuardIfSettled();", ownedWorkspace);

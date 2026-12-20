@@ -56,11 +56,10 @@ public sealed class KsWorkspaceReuseSourceTests
         Assert.Contains("ReplayRefreshRequest();", feed);
 
         var scoped = Source("AllContractActsWindow.ScopedWrites.cs");
-        var attach = scoped.IndexOf("owner.Closing+=ProtectGroupWrite;", StringComparison.Ordinal);
+        var attach = scoped.IndexOf("ReferenceWindowOperation.ProtectAncestorClose(owner,ProtectGroupWrite,includeWindow:true)", StringComparison.Ordinal);
         var prepare = scoped.IndexOf("var (command,prepared)=await Task.Run(()=>", StringComparison.Ordinal);
         var dispatch = scoped.IndexOf("_pendingScopedGroup=prepared;", StringComparison.Ordinal);
         Assert.True(attach >= 0 && prepare > attach && dispatch > prepare);
-        Assert.Contains("ReferenceWindowOperation.ProtectAncestorClose(owner,ProtectGroupWrite)",scoped[attach..prepare]);
         Assert.Contains("Window.GetWindow(this) is not { } owner", scoped[..attach]);
         Assert.Contains("!IsLoaded || !CanRead || !_mutating || !ReferenceEquals(Window.GetWindow(this),owner)", scoped[prepare..dispatch]);
         Assert.Contains("!ReferenceEquals(scope,_scope) || !ReferenceEquals(basis,_scopedBasis)", scoped[prepare..dispatch]);

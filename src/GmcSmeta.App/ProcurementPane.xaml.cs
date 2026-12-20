@@ -670,23 +670,28 @@ public partial class ProcurementPane : UserControl
         if (!SelectionVisitCurrent()) return;
         UpdateScopedSupplierButton();
         if (!SelectionVisitCurrent()) return;
-        // Loading is lazy: merely selecting cells does not query the network
-        // while the Python-style history panel is collapsed.
-        CancelMovementHistory();
-        if (!SelectionVisitCurrent()) return;
-        if (MovementEditButton is not null) MovementEditButton.IsEnabled = false;
-        if (!SelectionVisitCurrent()) return;
-        if (MovementDeleteButton is not null) MovementDeleteButton.IsEnabled = false;
-        if (!SelectionVisitCurrent()) return;
-        if (MovementHistoryGrid is not null) MovementHistoryGrid.ItemsSource = null;
-        if (!SelectionVisitCurrent()) return;
+        // Loading is lazy. Rebinding other rows in a proved complete feed
+        // must not clear the same selected row's already displayed history.
         var row = count == 1 ? selected[0] : null;
+        var retainFeedHistory = row is not null && ReferenceEquals(row, _buyFeedRetainedHistoryRow) &&
+            ReferenceEquals(row, _publishedMovementHistoryRow);
+        if (!retainFeedHistory)
+        {
+            CancelMovementHistory();
+            if (!SelectionVisitCurrent()) return;
+            if (MovementEditButton is not null) MovementEditButton.IsEnabled = false;
+            if (!SelectionVisitCurrent()) return;
+            if (MovementDeleteButton is not null) MovementDeleteButton.IsEnabled = false;
+            if (!SelectionVisitCurrent()) return;
+            if (MovementHistoryGrid is not null) MovementHistoryGrid.ItemsSource = null;
+            if (!SelectionVisitCurrent()) return;
+        }
         if (MovementHistoryExpander is not null)
             MovementHistoryExpander.Header = row is null
                 ? "Движение и замена — выберите одну позицию"
                 : $"Движение и замена: {row.BuyName}";
         if (!SelectionVisitCurrent()) return;
-        if (MovementDetailsText is not null)
+        if (!retainFeedHistory && MovementDetailsText is not null)
             MovementDetailsText.Text = row is null
                 ? "Выберите одну строку закупки для просмотра истории."
                 : $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}";
@@ -726,7 +731,7 @@ public partial class ProcurementPane : UserControl
             if (!SelectionVisitCurrent()) return;
         }
         _buySelectionNeedsResume = false;
-        if (loadHistory && MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
+        if (loadHistory && !retainFeedHistory && MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
             _ = LoadSelectedMovementHistoryAsync();
     }
 

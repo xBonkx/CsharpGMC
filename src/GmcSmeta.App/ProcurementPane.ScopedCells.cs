@@ -243,8 +243,8 @@ public partial class ProcurementPane
             SelectionVersion: _scopedBuySelectionVersion, SelectionAnchor: BuyGrid.CurrentCell,
             ReviewedRows: reviewedRows, DetailDraft: detailDraft, RecoveryInput: recoveryInput);
         _pendingScopedBuy = pending;
-        owner.Closing += ScopedBuyOwnerClosing;
-        _scopedBuyAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing);
+        _scopedBuyAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(owner, ScopedBuyOwnerClosing,
+            includeWindow: true);
         OrderedWriteGate.Ticket? reservation = null;
         Task<ContractCellSaveQueue.Receipt> completion;
         try
@@ -839,7 +839,6 @@ public partial class ProcurementPane
 
     private void ClearScopedBuyPending()
     {
-        if (_pendingScopedBuy is { } pending) pending.Owner.Closing -= ScopedBuyOwnerClosing;
         _scopedBuyAncestorCloseGuard?.Dispose();
         _scopedBuyAncestorCloseGuard = null;
         _pendingScopedBuy = null;

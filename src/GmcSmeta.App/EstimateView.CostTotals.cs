@@ -201,6 +201,19 @@ public partial class EstimateView
         var cachedSummary = SummarySnapshotReady && !HasUnsettledCacheWrites
             ? _costSummaryData : null;
         var cachedRevision = cachedSummary is null ? "" : _summaryRevision;
+        // The first Totals visit may borrow only the immutable, unfiltered
+        // amounts from this editor's completed Summary. SQL still checks the
+        // whole journal window and reads the actual article writer original.
+        var firstSummary = nonce is not null && observedHistory is null && published is null &&
+            displayed is not null && ReferenceEquals(displayed, _scopedSummaryOwner) &&
+            ScopedEstimateReady(document) && !HasUnsettledCacheWrites && !HasActiveCostGridEdit() &&
+            _summarySalePreviewOwner is null && _summaryDeferredRows is null &&
+            _scopedSummaryCursor is { } summaryPublished && ReferenceEquals(summaryPublished, _summaryFeedBasis) &&
+            _summaryFeedObserved is { } summaryObserved && _summaryFeedKinds is { } summaryKinds &&
+            _scopedSummaryTotalsRules is { } rules && _summaryPublishedAmounts is { } amounts &&
+            ReferenceEquals(amounts.Data, cachedSummary)
+            ? new SqlServerCostTotals.OwnedSummarySource(amounts, rules, summaryPublished, summaryObserved, summaryKinds)
+            : null;
         _totalsLoading = true;
         _totalsRevision = "";
         SyncTotalsEditAvailability();
@@ -246,7 +259,8 @@ public partial class EstimateView
                         financial = checkedTotals.Data;
                     }
                     else
-                        financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract, displayed, token, observedHistory, published);
+                        financial = await SqlServerCostTotals.CaptureOwnedTotalsAsync(connection, nonce, contract,
+                            displayed, token, observedHistory, published, firstSummary);
                 }
                 finally { _totalsReadGate.Release(); }
                 if (financial is null || !ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;

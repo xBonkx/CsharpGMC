@@ -12,11 +12,12 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private int _summaryFeedVisit;
+    private TagRules? _scopedSummaryTotalsRules;
     private IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? _scopedSummaryPlans;
 
     private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers,
         SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer, bool HistoryLost,
-        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers)
+        IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, TagRules Rules)
     {
         internal ScopedFinancialBasis? Financial { get; init; }
         internal IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? Plans { get; init; }
@@ -29,19 +30,16 @@ public partial class EstimateView
         var enabledKinds = checkpoint.EnabledKinds;
         var suppliers = !locked && enabledKinds.Contains(SqlProcurementFieldCommand.FixtureKind)
             ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;
-        var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out _, token,
+        var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out var rules, token,
             transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers,
             includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind));
         if (document is null || document.Id != contract)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // Only fields actually editable on this tab. The same Snapshot
         // supplies exact native values, including NULL, and the financial view.
-        var fields = SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost;
-        if (!locked) fields |= SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkSell;
         var numbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
-            ? ReadScopedCellsForIds(conn, tx, nonce, contract,
-                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), fields, token,
-                expectedEpoch: cursor.ProtocolEpoch, maxRows: EstimateDragPlan.MaxPositions)
+            ? ReadScopedSummaryNumbers(conn, tx, nonce, contract,
+                summary.Rows.Where(row => !row.Fact && !row.Kids).Select(row => row.Id), locked, cursor.ProtocolEpoch, token)
             : null;
         // This narrow projection is opt-in. Track native work_cost and work_sell only for
         // standalone supplier groups, and only from this owned display Snapshot.
@@ -111,11 +109,45 @@ public partial class EstimateView
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
         var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token);
-        return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers)
+        return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
             Financial = financial,
             Plans = ReadScopedSummaryPlans(conn, tx, summary, financial, numbers, token)
         };
+    }
+
+    private static ScopedCells? ReadScopedSummaryNumbers(SqlConnection conn, SqlTransaction tx, string nonce,
+        int contract, IEnumerable<long> candidates, bool locked, Guid expectedEpoch, CancellationToken token)
+    {
+        var ids = candidates.Distinct().Take(EstimateDragPlan.MaxPositions + 1).ToArray();
+        if (ids.Length is < 1 or > EstimateDragPlan.MaxPositions) return null;
+        if (contract <= 0 || ids.Any(id => id <= 0))
+            throw new ArgumentException("Summary numeric originals require exact position IDs.", nameof(candidates));
+        var fields = locked ? SqlPositionFeedProjection.SummaryPrivateCostFields : SqlPositionFeedProjection.SummaryDraftFields;
+        if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, fields, token)) return null;
+
+        var budget = new SqlFeedProjectionBudget();
+        var numbers = new Dictionary<(long, string), SqlScopedNumericCell>();
+        try
+        {
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce, token);
+            // The same reviewed schema32 predicate both filters and projects
+            // these uniform masks. Bind one parameter per position, not per
+            // field, and keep the original total projection text budget.
+            foreach (var chunk in ids.Chunk(SqlNoteWriteBaseline.MaxRefreshPositions))
+            {
+                var projection = SqlPositionFeedProjection.Read(conn, tx, contract,
+                    chunk.Select(id => (id, fields)).ToArray(), token, budget,
+                    schema32Fixture: true, allowOwnedSummaryIneligible: true);
+                if (projection.Numbers.Any(n => n.ProtocolEpoch != expectedEpoch))
+                    throw new SqlWriteDependencyException("Недоступны точные исходные значения Сводной S-01.");
+                foreach (var number in SqlScopedNumericCell.FromProjection(projection.Numbers, token))
+                    numbers.Add((number.PositionId, SqlPositionNumericPolicy.Column(number.Field)), number);
+            }
+        }
+        catch (SqlWriteDependencyException) { return null; } // no partial publication
+        return new(new Dictionary<long, SqlNoteWriteBaseline>(), numbers,
+            new Dictionary<(long, string), SqlNoteWriteBaseline>());
     }
 
     private static decimal? SummaryPlanDisplay(SqlWriteValue price) => price.Value switch
@@ -249,6 +281,7 @@ public partial class EstimateView
         _summaryCellBaselineRevision = owner is null ? revision : "";
         _scopedSummaryCursor = cursor;
         _scopedSummaryOwner = owner;
+        _scopedSummaryTotalsRules = owned?.Rules;
         _scopedSummaryNumbers = owned?.Numbers;
         _scopedSummaryFinancial = owned?.Financial;
         _scopedSummaryPlans = owned?.Plans;
@@ -315,6 +348,7 @@ public partial class EstimateView
     {
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
+        _scopedSummaryTotalsRules = null;
         _scopedSummaryNumbers = null;
         _scopedSummaryPlans = null;
         _scopedSummarySuppliers = null;

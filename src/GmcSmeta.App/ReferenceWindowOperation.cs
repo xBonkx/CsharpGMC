@@ -49,13 +49,14 @@ internal sealed class ReferenceWindowOperation
         else window.Loaded += Attach;
     }
 
-    // Active embedded writers already guard their host directly. Reuse the
-    // same ancestor subscription for their exact operation lifetime.
-    internal static IDisposable ProtectAncestorClose(Window window, CancelEventHandler guard)
+    // A fixed embedded host can lease its own subscription and every
+    // ancestor together; standalone dialogs may already guard their own close.
+    internal static IDisposable ProtectAncestorClose(Window window, CancelEventHandler guard,
+        bool includeWindow = false)
     {
         window.Dispatcher.VerifyAccess();
         var owners = new List<Window>();
-        for (var owner = window.Owner; owner is not null; owner = owner.Owner)
+        for (var owner = includeWindow ? window : window.Owner; owner is not null; owner = owner.Owner)
         {
             owners.Add(owner);
             owner.Closing += guard;

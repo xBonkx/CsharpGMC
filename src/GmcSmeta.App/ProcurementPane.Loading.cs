@@ -89,8 +89,10 @@ public partial class ProcurementPane
             {
                 // No UI rows changed. Leave selection, details, filter and
                 // movement history alone, and advance only the proven cursor.
+                var historyRowToKeep = FindRetainableMovementHistory(refresh);
                 _scopedBuySnapshot = refresh.Snapshot;
                 _scopedBuyFullCursor = _scopedBuyHistoryCursor = refresh.Snapshot.Cursor;
+                if (historyRowToKeep is not null) _movementHistoryObservedCursor = refresh.Snapshot.Cursor;
                 return;
             }
             List<(int Index, ProcurementPreviewRow Row)>? replacements = null;
@@ -150,6 +152,7 @@ public partial class ProcurementPane
     {
         ++_historyLoadToken;
         _historyRevision = "";
+        _publishedMovementHistoryRow = null;
         var cancellation = _historyCancellation;
         _historyCancellation = null;
         cancellation?.Cancel();
@@ -238,7 +241,8 @@ public partial class ProcurementPane
         }
         CancelBuyFilter();
         CancelOrdinaryBuyReload();
-        CancelMovementHistory();
+        var historyRowToKeep = FindRetainableMovementHistory(prefetched);
+        if (historyRowToKeep is null) CancelMovementHistory();
         using var cancellation = requiredReadback ? null : new CancellationTokenSource();
         _ordinaryReloadCancellation = cancellation;
         var token = cancellation?.Token ?? CancellationToken.None;
@@ -317,6 +321,7 @@ public partial class ProcurementPane
                     (replacements is not null || TryPrepareBuyFeedReplacements(delta, out replacements)))
                 {
                     _applyingBuySnapshot = true;
+                    _buyFeedRetainedHistoryRow = historyRowToKeep;
                     try
                     {
                         if (replacements.Count != 0) PublishBuyReplacements(replacements);
@@ -324,12 +329,18 @@ public partial class ProcurementPane
                         _scopedBuySnapshot = scoped;
                         _scopedBuyFullCursor = _scopedBuyHistoryCursor = scoped.Cursor;
                     }
-                    finally { _applyingBuySnapshot = false; }
+                    finally { _buyFeedRetainedHistoryRow = null; _applyingBuySnapshot = false; }
                     if (_categoryRefreshPending) RequestBuyFilter();
-                    if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
+                    if (historyRowToKeep is not null && ReferenceEquals(historyRowToKeep, SelectedHistoryRow()) &&
+                        ReferenceEquals(historyRowToKeep, _publishedMovementHistoryRow) &&
+                        ReferenceEquals(scoped, _scopedBuySnapshot) && IsVisible &&
+                        MovementHistoryExpander?.IsExpanded == true)
+                        _movementHistoryObservedCursor = scoped.Cursor;
+                    else if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();
                     StartupTrace.Sample("procurement_scoped_feed_rows", replacements.Count, _allRows.Count);
                     return true;
                 }
+                if (historyRowToKeep is not null) CancelMovementHistory();
                 // An idle poll already prepared the replacements or full
                 // projection. Do not start a SQL read with its editor disabled.
                 if (prefetched is not null)
@@ -541,6 +552,15 @@ public partial class ProcurementPane
     }
 
     private SqlWriteFeedCursor? _movementHistoryObservedCursor;
+    private ProcurementPreviewRow? _publishedMovementHistoryRow;
+    private ProcurementPreviewRow? _buyFeedRetainedHistoryRow;
+
+    private ProcurementPreviewRow? FindRetainableMovementHistory(SqlServerProcurement.ScopedBuyRefresh? refresh) =>
+        refresh?.CompleteWindowFrom is { } from && ReferenceEquals(from, _scopedBuySnapshot?.Cursor) &&
+        _historyCancellation is null && !_historyNeedsResume && IsLoaded && IsVisible &&
+        MovementHistoryExpander?.IsExpanded == true && MovementHistoryGrid?.ItemsSource is not null &&
+        _publishedMovementHistoryRow is { } row && ReferenceEquals(row, SelectedHistoryRow()) &&
+        refresh.CanRetainMovementHistory(row.PositionId, _movementHistoryObservedCursor) ? row : null;
 
     private async Task LoadSelectedMovementHistoryAsync()
     {
@@ -633,6 +653,7 @@ public partial class ProcurementPane
                 $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}" +
                 $" · записей: {rows.Count}" +
                 (row.Flags.Length > 0 ? " · ⚠ " + row.Flags : "");
+            if (HistoryVisitCurrent() && scoped is not null) _publishedMovementHistoryRow = row;
         }
         catch (Exception ex)
         {

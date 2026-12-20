@@ -183,11 +183,10 @@ public sealed class ScopedExportSourceTests
         }
         var helper = pane[pane.IndexOf("private static async Task<bool> PublishBuyReportAsync", StringComparison.Ordinal)..
             pane.IndexOf("private static void TryOpenExport", StringComparison.Ordinal)];
+        var publication = helper.IndexOf("prepared.PublishIfProvenAsync(isCurrent,", StringComparison.Ordinal);
         var verify = helper.IndexOf("VerifyOwnedReportAsync", StringComparison.Ordinal);
-        var floor = helper.IndexOf("IsCompletedContinuationOf", StringComparison.Ordinal);
-        var publish = helper.IndexOf("prepared.Publish();", StringComparison.Ordinal);
-        Assert.True(verify >= 0 && floor > verify && publish > floor);
-        Assert.DoesNotContain("await ", helper[floor..publish]);
+        var floor = helper.IndexOf("cursor.IsCompletedContinuationOf(currentFloor())", StringComparison.Ordinal);
+        Assert.True(publication >= 0 && verify > publication && floor > verify);
     }
 
     [Fact]
@@ -216,13 +215,17 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("if (isCurrent is null) throw", helper);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Write(destination, render));", helper);
         var stage = helper.IndexOf("using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));", StringComparison.Ordinal);
-        var check = helper.IndexOf("if (!isCurrent()) return false;", StringComparison.Ordinal);
-        var freshness = helper.IndexOf("await ProcurementRequestPlanner.VerifyOwnedReportAsync(connectionString, nonce, report, selected);", StringComparison.Ordinal);
-        var finalCheck = helper.IndexOf("if (!isCurrent() || !finalCursor.IsCompletedContinuationOf(currentFloor())) return false;", StringComparison.Ordinal);
-        var publish = helper.IndexOf("prepared.Publish();", StringComparison.Ordinal);
-        Assert.True(stage >= 0 && check > stage && freshness > check && finalCheck > freshness && publish > finalCheck);
-        Assert.DoesNotContain("await ", helper[finalCheck..publish]);
-        Assert.DoesNotContain("Task.Run", helper[finalCheck..]);
+        var publication = helper.IndexOf("return await prepared.PublishIfProvenAsync(isCurrent,", StringComparison.Ordinal);
+        var freshness = helper.IndexOf("token => ProcurementRequestPlanner.VerifyOwnedReportAsync(connectionString, nonce, report, selected, token)", StringComparison.Ordinal);
+        var floor = helper.IndexOf("cursor => cursor.IsCompletedContinuationOf(currentFloor())", StringComparison.Ordinal);
+        Assert.True(stage >= 0 && publication > stage && freshness > publication && floor > freshness);
+        var shared = Source("../GmcSmeta.Core/ExportFilePublication.cs");
+        var probe = shared.IndexOf("var proof = await prove(token);", StringComparison.Ordinal);
+        var final = shared.IndexOf("!isCurrent() || !proofIsCurrent(proof)", StringComparison.Ordinal);
+        var rename = shared.IndexOf("Publish(overwrite);", final, StringComparison.Ordinal);
+        Assert.True(probe >= 0 && final > probe && rename > final);
+        Assert.DoesNotContain("await ", shared[final..rename]);
+        Assert.DoesNotContain("Task.Run", shared[final..rename]);
         Assert.Contains("snapshot.OwnedReport, null, () => ScopedBuyReportFloor(observed)", control);
         Assert.Contains("snapshot.report, selectedIds, () => ScopedBuyReportFloor(observed)", shop);
         Assert.Contains("OwnedReport = report", Source("ProcurementControlExport.cs"));

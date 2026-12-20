@@ -46,7 +46,12 @@ public sealed class ContextMenuOpeningIoSourceTests
     public void MenuExecutionRechecksSequenceAndActualOwnershipAndParsesOnce()
     {
         var clipboard = Source("EstimateView.Clipboard.cs");
-        Assert.Equal(2, clipboard.Split("if (!MenuClipboardCurrent(menuClipboard)) return;").Length - 1);
+        Assert.Equal(2, clipboard.Split("if (!TryReadRowsClipboard(menuClipboard,").Length - 1);
+        var read = clipboard.IndexOf("snapshot = ReadRowsClipboard();", StringComparison.Ordinal);
+        var before = clipboard.IndexOf("if (!MenuClipboardCurrent(menuClipboard)) return false;", StringComparison.Ordinal);
+        var after = clipboard.IndexOf("return MenuClipboardCurrent(menuClipboard);", StringComparison.Ordinal);
+        Assert.True(before >= 0 && read > before && after > read);
+        Assert.Contains("catch (System.Runtime.InteropServices.ExternalException)", clipboard[read..after]);
         Assert.Contains("menu.AcceptsActual(isInternal, !string.IsNullOrWhiteSpace(systemText))", clipboard);
         Assert.Contains("EstimateClipboardPolicy.IsOwned(", clipboard);
         Assert.Contains("EstimateClipboardPolicy.IsExternalText(", clipboard);

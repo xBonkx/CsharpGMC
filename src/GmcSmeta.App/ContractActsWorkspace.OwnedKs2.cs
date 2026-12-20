@@ -415,8 +415,8 @@ public partial class ContractActsWorkspace
         if (host is null || ReferenceEquals(host, _ownedKs2Host)) return;
         DetachOwnedKs2CloseGuard();
         _ownedKs2Host = host;
-        host.Closing += GuardOwnedKs2Close;
-        _ownedKs2AncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(host, GuardOwnedKs2Close);
+        _ownedKs2AncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(host, GuardOwnedKs2Close,
+            includeWindow: true);
         host.Closed += OwnedKs2HostClosed;
     }
 
@@ -438,10 +438,7 @@ public partial class ContractActsWorkspace
     private void DetachOwnedKs2CloseGuard()
     {
         if (_ownedKs2Host is { } host)
-        {
-            host.Closing -= GuardOwnedKs2Close;
             host.Closed -= OwnedKs2HostClosed;
-        }
         _ownedKs2AncestorCloseGuard?.Dispose();
         _ownedKs2AncestorCloseGuard = null;
         _ownedKs2Host = null;

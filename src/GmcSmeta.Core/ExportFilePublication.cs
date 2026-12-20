@@ -146,6 +146,20 @@ public static class ExportFilePublication
 
         public void Publish() => Publish(overwrite: true);
 
+        // The caller starts this on the Dispatcher that owns the staged
+        // snapshot. Resume on the same context after the authoritative
+        // read; no await or worker hop is allowed after the final guards.
+        internal async Task<bool> PublishIfProvenAsync<TProof>(Func<bool> isCurrent,
+            Func<CancellationToken, Task<TProof>> prove, Func<TProof, bool> proofIsCurrent,
+            CancellationToken token = default, bool overwrite = true)
+        {
+            if (token.IsCancellationRequested || !isCurrent()) return false;
+            var proof = await prove(token);
+            if (token.IsCancellationRequested || !isCurrent() || !proofIsCurrent(proof)) return false;
+            Publish(overwrite);
+            return true;
+        }
+
         public void Publish(bool overwrite)
         {
             var temporary = _temporary ?? throw new ObjectDisposedException(nameof(PreparedExport));

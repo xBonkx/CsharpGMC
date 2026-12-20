@@ -208,6 +208,7 @@ public partial class EstimateView
         _summaryDeferredRows = null;
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
+        _scopedSummaryTotalsRules = null;
         _scopedSummaryNumbers = null;
         _scopedSummaryPlans = null;
         _scopedSummaryArticles = null;
@@ -277,6 +278,7 @@ public partial class EstimateView
         _summaryLoading = true;
         _summaryRevision = "";
         _scopedSummaryCursor = _scopedSummaryOwner = null;
+        _scopedSummaryTotalsRules = null;
         _scopedSummaryNumbers = null;
         _scopedSummaryPlans = null;
         _scopedSummarySuppliers = null;

@@ -228,13 +228,9 @@ public partial class ProcurementPane
         // Render into a sibling temporary file off the UI thread. The scoped
         // owner guard reads WPF state only on the captured Dispatcher.
         using var prepared = await Task.Run(() => ExportFilePublication.Stage(destination, render));
-        if (!isCurrent()) return false;
-        var finalCursor = await ProcurementRequestPlanner.VerifyOwnedReportAsync(connectionString, nonce, report, selected);
-        if (!isCurrent() || !finalCursor.IsCompletedContinuationOf(currentFloor())) return false;
-        // The small final rename and guard share a Dispatcher turn: do not
-        // queue a second worker that can publish after a new visit begins.
-        prepared.Publish();
-        return true;
+        return await prepared.PublishIfProvenAsync(isCurrent,
+            token => ProcurementRequestPlanner.VerifyOwnedReportAsync(connectionString, nonce, report, selected, token),
+            cursor => cursor.IsCompletedContinuationOf(currentFloor()));
     }
 
     private static void TryOpenExport(string path)

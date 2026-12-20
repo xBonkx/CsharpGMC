@@ -144,7 +144,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
             queue.IndexOf("private void SaveHost_Closed(", StringComparison.Ordinal)];
         AssertOrdered(detach,
             "if (!force && (HasCellRecovery || HasScopedCloseBarrier)) return;",
-            "_saveClosingHost.Closing -= SaveHost_Closing;",
+            "_saveClosingHost.Closed -= SaveHost_Closed;",
             "_saveAncestorCloseGuard?.Dispose();");
         var barrier = queue[queue.IndexOf("private bool HasScopedCloseBarrier", StringComparison.Ordinal)..];
         Assert.Contains("_scopedReadNonce is not null &&", barrier[..barrier.IndexOf(';')]);

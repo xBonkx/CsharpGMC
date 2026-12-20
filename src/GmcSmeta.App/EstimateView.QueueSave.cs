@@ -231,8 +231,7 @@ public partial class EstimateView
         if (host is null || ReferenceEquals(host, _saveClosingHost)) return;
         DetachSaveCloseGuard(force: true);
         _saveClosingHost = host;
-        host.Closing += SaveHost_Closing;
-        _saveAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(host, SaveHost_Closing);
+        _saveAncestorCloseGuard = ReferenceWindowOperation.ProtectAncestorClose(host, SaveHost_Closing, includeWindow: true);
         host.Closed += SaveHost_Closed;
     }
 
@@ -240,7 +239,6 @@ public partial class EstimateView
     {
         if (!force && (HasCellRecovery || HasScopedCloseBarrier)) return;
         if (_saveClosingHost is null) return;
-        _saveClosingHost.Closing -= SaveHost_Closing;
         _saveClosingHost.Closed -= SaveHost_Closed;
         _saveAncestorCloseGuard?.Dispose();
         _saveAncestorCloseGuard = null;

@@ -10,35 +10,26 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private const string MaterialsDragFormat = "GMC-Smeta-MaterialsRows/v1";
-    private Point? _materialsDragStart;
-    private MaterialsRow? _materialsDragRow;
-    private DataGridCellInfo[]? _materialsDragCells;
+    private sealed record MaterialsDragGesture(Point Start, CostMaterialsData Snapshot, object? Source,
+        Window Window, string Revision, int Visit, int Load, long Order, MaterialsRow[] Selection);
+    private MaterialsDragGesture? _materialsDragStart;
     private sealed record ScopedMaterialsTransfer(SqlPositionTransferOriginal Original, Func<bool> Current);
-    private sealed record MaterialsDrag(CostMaterialsData Snapshot, int Contract, string Revision, long[] Roots)
+    private sealed record MaterialsDrag(CostMaterialsData Snapshot, int Contract, string Revision,
+        long[] Roots, MaterialsDragGesture Gesture)
     {
         internal ScopedMaterialsTransfer? Scoped { get; init; }
         internal MaterialsOrderBasis? Order { get; init; }
         internal HashSet<long> RootSet { get; } = Roots.ToHashSet();
-        internal Dictionary<long, long?> Before { get; } = BuildBefore(Snapshot, Roots);
+        internal IReadOnlyDictionary<long, long?> Before { get; } = BuildBefore(Snapshot, Roots);
         internal HashSet<long> SourceSystems { get; } = BuildSourceSystems(Snapshot, Roots);
         private static HashSet<long> BuildSourceSystems(CostMaterialsData snapshot, long[] roots)
         {
             var moving = roots.ToHashSet();
             return snapshot.Positions.Where(p => moving.Contains(p.Id)).Select(p => p.SystemId).ToHashSet();
         }
-        private static Dictionary<long, long?> BuildBefore(CostMaterialsData snapshot, long[] roots)
-        {
-            var moving = roots.ToHashSet();
-            var previous = new Dictionary<long, long?>();
-            var result = new Dictionary<long, long?>();
-            foreach (var p in snapshot.Positions)
-            {
-                if (p.ParentId is not null) continue;
-                result[p.Id] = previous.GetValueOrDefault(p.SystemId);
-                if (!moving.Contains(p.Id)) previous[p.SystemId] = p.Id;
-            }
-            return result;
-        }
+        private static IReadOnlyDictionary<long, long?> BuildBefore(CostMaterialsData snapshot, long[] roots) =>
+            EstimateDragPlan.PreviousSurvivorRoots(
+                snapshot.Positions.Where(p => p.ParentId is null).Select(p => (p.Id, p.SystemId)), roots.ToHashSet());
     }
     private MaterialsDrag? _materialsDrag;
     private EstimateInsertionAdorner? _materialsDragMarker;
@@ -116,7 +107,6 @@ public partial class EstimateView
     private void MaterialsDragMouseDown(object sender, MouseButtonEventArgs e)
     {
         _materialsDragStart = null;
-        _materialsDragRow = null;
         if (e.OriginalSource is not DependencyObject hit || VisualAncestor<RowDragHandle>(hit) is null) return;
         e.Handled = true; // even an unavailable grip must never start cell selection
         if (e.ChangedButton != MouseButton.Left || e.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None ||
@@ -133,49 +123,37 @@ public partial class EstimateView
                     : "Для переноса: вид «Как в КП», без поиска и фильтров, дождитесь сохранения. Тяните за точки рядом с №.", false);
             return;
         }
-        _materialsDragStart = e.GetPosition(MaterialsGrid);
-        _materialsDragRow = row;
-        if (!GridSelectionScope.Rows(MaterialsGrid!).Contains(row))
-        {
-            MaterialsGrid!.SelectedCells.Clear();
-            MaterialsGrid.CurrentCell = new DataGridCellInfo(row, cell.Column);
-            MaterialsGrid.SelectedCells.Add(MaterialsGrid.CurrentCell);
-        }
-        _materialsDragCells = GridSelectionScope.Rows(MaterialsGrid!).Contains(row)
-            ? MaterialsGrid!.SelectedCells.ToArray() : null;
-        e.Handled = true; // prevent the grid's normal cell-range selection gesture
+        if (MaterialsGrid is not { } grid || _materialsData is not { } snapshot ||
+            Window.GetWindow(this) is not { } window) return;
+        var pending = new MaterialsDragGesture(e.GetPosition(grid), snapshot, grid.ItemsSource, window,
+            _materialsRevision, _materialsFeedVisit, _materialsLoadVersion, _materialsOrderVersion, []);
+        if (!GridSelectionScope.Rows(grid).Contains(row) &&
+            !GridSelectionScope.SelectSingleCell(grid, new DataGridCellInfo(row, cell.Column))) return;
+        var selection = GridSelectionScope.Rows(grid).OfType<MaterialsRow>().ToArray();
+        if (!selection.Contains(row) || !MaterialsGestureCurrent(pending, grid)) return;
+        _materialsDragStart = pending with { Selection = selection };
     }
 
-    private void MaterialsDragMouseUp(object sender, MouseButtonEventArgs e)
-    {
-        _materialsDragStart = null;
-        _materialsDragRow = null;
-        _materialsDragCells = null;
-    }
+    private void MaterialsDragMouseUp(object sender, MouseButtonEventArgs e) => _materialsDragStart = null;
 
+    // The preexisting range was captured by the handled grip click. Never
+    // clear/re-add cells at the threshold: that fires retargeting callbacks.
     private void MaterialsDragMouseMove(object sender, MouseEventArgs e)
     {
-        if (_materialsDragStart is not Point start || _materialsDragRow is not { } row ||
+        if (_materialsDragStart is not { } gesture || MaterialsGrid is not { } grid ||
             e.LeftButton != MouseButtonState.Pressed || !MaterialsCanMove || _materialsDrag is not null) return;
-        var point = e.GetPosition(MaterialsGrid);
-        if (Math.Abs(point.X - start.X) < SystemParameters.MinimumHorizontalDragDistance &&
-            Math.Abs(point.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        var point = e.GetPosition(grid);
+        if (Math.Abs(point.X - gesture.Start.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(point.Y - gesture.Start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
         _materialsDragStart = null;
-        _materialsDragRow = null;
-        var cells = _materialsDragCells;
-        _materialsDragCells = null;
-        if (cells is { Length: > 0 } && cells.All(c => MaterialsGrid!.Items.Contains(c.Item) && MaterialsGrid.Columns.Contains(c.Column)))
-        {
-            MaterialsGrid!.SelectedCells.Clear();
-            foreach (var cell in cells) MaterialsGrid.SelectedCells.Add(cell);
-        }
-        var selection = GridSelectionScope.Rows(MaterialsGrid!).OfType<MaterialsRow>().ToArray();
-        if (!selection.Contains(row) || selection.Any(r => r.IsGroup || r.IsSub || r.IsSystemHeader || r.PositionId <= 0))
+        if (!MaterialsGestureCurrent(gesture, grid) || !GridSelectionScope.MatchesRows(grid, gesture.Selection)) return;
+        var selection = gesture.Selection;
+        if (selection.Length == 0 || selection.Any(r => r.IsGroup || r.IsSub || r.IsSystemHeader || r.PositionId <= 0))
             return;
         var selected = selection.Select(r => r.PositionId).ToHashSet();
-        var roots = _materialsData!.Positions.Where(p => p.ParentId is null && selected.Contains(p.Id)).Select(p => p.Id).ToArray();
+        var roots = gesture.Snapshot.Positions.Where(p => p.ParentId is null && selected.Contains(p.Id)).Select(p => p.Id).ToArray();
         if (roots.Length != selected.Count || roots.Length == 0 || roots.Length > EstimateDragPlan.MaxPositions) return;
-        var drag = new MaterialsDrag(_materialsData, _contractId, _materialsRevision, roots);
+        var drag = new MaterialsDrag(gesture.Snapshot, _contractId, gesture.Revision, roots, gesture);
         if (_scopedReadNonce is not null)
         {
             try
@@ -207,14 +185,20 @@ public partial class EstimateView
         e.Handled = true;
     }
 
+    private bool MaterialsGestureCurrent(MaterialsDragGesture gesture, DataGrid grid) =>
+        !_detached && grid.IsLoaded && grid.IsVisible && ReferenceEquals(grid, MaterialsGrid) &&
+        _visibleEstimateMode == "materials" && ReferenceEquals(gesture.Source, grid.ItemsSource) &&
+        ReferenceEquals(gesture.Window, Window.GetWindow(this)) && ReferenceEquals(gesture.Snapshot, _materialsData) &&
+        gesture.Revision == _materialsRevision && gesture.Visit == _materialsFeedVisit &&
+        gesture.Load == _materialsLoadVersion && gesture.Order == _materialsOrderVersion;
+
     private bool MaterialsDragCurrent(MaterialsDrag source) => ReferenceEquals(source, _materialsDrag) &&
-        MaterialsCanMove && ReferenceEquals(source.Snapshot, _materialsData) && source.Contract == _contractId &&
-        source.Revision == _materialsRevision &&
+        MaterialsCanMove && MaterialsGrid is { } grid && MaterialsGestureCurrent(source.Gesture, grid) &&
+        source.Contract == _contractId &&
         (_scopedReadNonce is not null
             ? source.Scoped?.Current() == true || source.Order?.DragCurrent() == true
             : source.Scoped is null && source.Order is null) &&
-        GridSelectionScope.Rows(MaterialsGrid!).OfType<MaterialsRow>()
-            .Select(r => r.PositionId).ToHashSet().SetEquals(source.Roots);
+        GridSelectionScope.MatchesRows(grid, source.Gesture.Selection);
 
     private bool TryMaterialsDrop(MaterialsDrag source, Point point, out long system, out long? after,
         out DataGridRow? visual, out bool before)
@@ -303,7 +287,8 @@ public partial class EstimateView
             // After admission the common receipt/readback owns completion.
             return SubmitScopedEstimateAsync(prepared, "Перемещение материалов", "system_id", "",
                 recoveryPositions: source.Roots,
-                ownerBeforeAdmission: () => ReferenceEquals(source, _materialsDrag) && scoped.Current());
+                ownerBeforeAdmission: () => ReferenceEquals(source, _materialsDrag) && scoped.Current() &&
+                    MaterialsGrid is { } grid && MaterialsGestureCurrent(source.Gesture, grid));
         }
         // Same ordered gate, original baseline, transactional receipt, local Undo
         // and mandatory readback as other material writers. No optimistic reorder.

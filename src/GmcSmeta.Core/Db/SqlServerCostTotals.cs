@@ -89,11 +89,31 @@ public static class SqlServerCostTotals
     internal sealed record OwnedTotals(CostTotalsData Totals, SqlTotalsArticleOriginal? Original,
         SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds, bool HistoryLost);
 
+    internal sealed record OwnedSummarySource(CostSummaryAmounts.Snapshot Summary, TagRules Rules,
+        SqlWriteFeedCursor Published, SqlWriteFeedCursor Observed, IReadOnlySet<string> EnabledKinds)
+    {
+        internal bool Matches(SqlConnection connection, int contract, SqlWriteFeedCursor owner) =>
+            Published.IsCompletedContinuationOf(owner) && Observed.IsCompletedContinuationOf(Published) &&
+            Summary.Data.DocumentTotals?.Id == contract && CostSummaryOrigin.Matches(Summary.Data, connection, contract);
+    }
+
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,
         int contractId, SqlWriteFeedCursor displayed, CancellationToken token = default,
-        SqlWriteFeedCursor? observed = null, SqlWriteFeedCursor? published = null) =>
+        SqlWriteFeedCursor? observed = null, SqlWriteFeedCursor? published = null, OwnedSummarySource? summary = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
+            if (observed is null && published is null && summary is { } cached && cached.Matches(conn, contractId, displayed))
+            {
+                // Start at Summary's own observed watermark, not the current
+                // shell position. The older estimate cursor is its retention floor.
+                var checkedSummary = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
+                    probeCursor: cached.Observed, probeKinds: cached.EnabledKinds, retainedDisplayed: displayed);
+                if (!checkedSummary.Cursor.IsCompletedContinuationOf(cached.Observed))
+                    throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
+                return checkedSummary.Unchanged && !checkedSummary.HistoryLost
+                    ? ReadOwnedTotalsFromSummary(conn, tx, contractId, cached, checkedSummary, ct)
+                    : ReadOwnedTotals(conn, tx, contractId, checkedSummary, ct);
+            }
             // The newer floor admits the snapshot, but either witness may
             // independently prove that local history must be retired.
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
@@ -129,14 +149,21 @@ public static class SqlServerCostTotals
         if (document is null || document.Id != contractId || capture.Value is not { } metadata)
             throw new SqlWriteDependencyException("Документ итогов недоступен.");
         var totals = BuildTotalsFromMetadata(summary, document, rules, metadata, ct);
+        // Keep the existing guard fast path for stages; neither route reuses
+        // a writer original from a different tab or older SQL Snapshot.
+        return CompleteOwnedTotals(conn, tx, contractId, document.Kind, totals, checkpoint, ct,
+            stageGroupHint: metadata.StageOf is not null || metadata.FromStages);
+    }
+
+    private static OwnedTotals CompleteOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
+        string documentKind, CostTotalsData totals, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        CancellationToken ct, bool stageGroupHint = false)
+    {
         SqlTotalsArticleOriginal? original = null;
         if (checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
         {
-            // The narrower direct owner rejects a physical stage or a parent
-            // with any stage. This canonical Snapshot proves the cases in which
-            // it would certainly refuse. The exact extended guard still runs.
-            try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct,
-                stageGroupHint: metadata.StageOf is not null || metadata.FromStages); }
+            try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, documentKind, ct,
+                stageGroupHint: stageGroupHint); }
             catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
         }
         ct.ThrowIfCancellationRequested();
@@ -154,6 +181,17 @@ public static class SqlServerCostTotals
         var documentTotals = GmcSmeta.Core.Domain.Totals.ReadSqlBatch(
             conn, new ContractReadScope(new[] { contractId }), out var rules, token: token).SingleOrDefault();
         return BuildTotals(conn, contractId, summary, documentTotals, rules, token);
+    }
+
+    private static OwnedTotals ReadOwnedTotalsFromSummary(SqlConnection conn, SqlTransaction tx, int contractId,
+        OwnedSummarySource source, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct)
+    {
+        var summary = source.Summary.Data;
+        var document = summary.DocumentTotals!;
+        // The shared data contributes amounts only. The new Snapshot reads
+        // the seven article inputs and current native authorisation separately.
+        var totals = BuildTotals(conn, contractId, summary, document, source.Rules, ct, tx, source.Summary);
+        return CompleteOwnedTotals(conn, tx, contractId, document.Kind, totals, checkpoint, ct);
     }
 
     // Shared scalar projection for canonical full read and scoped readback.

@@ -7,6 +7,54 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ProcurementReadLifecycleTests
 {
     [Fact]
+    public void NonemptyOwnedWindowSkipsHistoryReadOnlyForTheUnchangedPublishedSelection()
+    {
+        var load = AppResourceSource.ReadSource("ProcurementPane.Loading.cs");
+        var selection = AppResourceSource.ReadSource("ProcurementPane.xaml.cs");
+        var sql = Path.Combine("..", "GmcSmeta.Core", "Db", "SqlServerProcurement.cs");
+        var deltaStart = load.IndexOf("if (refresh?.Delta is { } delta)", StringComparison.Ordinal);
+        var deltaEnd = load.IndexOf("// An idle poll already", deltaStart, StringComparison.Ordinal);
+        var delta = load[deltaStart..deltaEnd];
+        Assert.Contains("FindRetainableMovementHistory(prefetched)", load[..deltaStart]);
+        Assert.Contains("_buyFeedRetainedHistoryRow = historyRowToKeep;", delta);
+        Assert.Contains("ReferenceEquals(historyRowToKeep, SelectedHistoryRow())", delta);
+        Assert.Contains("_movementHistoryObservedCursor = scoped.Cursor;", delta);
+        Assert.Contains("else if (MovementHistoryExpander?.IsExpanded == true) _ = LoadSelectedMovementHistoryAsync();", delta);
+        Assert.Contains("ReferenceEquals(row, _buyFeedRetainedHistoryRow)", selection);
+        Assert.Contains("if (!retainFeedHistory)", selection);
+        Assert.Contains("if (loadHistory && !retainFeedHistory", selection);
+        Assert.Contains("CompleteWindowFrom = basis.Cursor", AppResourceSource.ReadSource(sql));
+    }
+
+    [Theory]
+    [InlineData(12, 14, false, false, false, true)]  // another row changed
+    [InlineData(13, 14, false, false, false, true)]  // history read during the window
+    [InlineData(11, 14, false, false, false, false)] // gap before start
+    [InlineData(15, 14, false, false, false, false)] // don't move history backwards
+    [InlineData(12, 14, true, false, false, false)]  // changed selected row
+    [InlineData(12, 14, false, true, false, false)]  // full rebootstrap / no proof
+    [InlineData(12, 14, false, false, true, false)]  // different generation
+    public void MovementHistoryRequiresAnUnchangedPositionAndCompleteWindow(
+        long historyVersion, long windowEnd, bool selectedChanged, bool fullFallback, bool epochChanged, bool expected)
+    {
+        var epoch = Guid.NewGuid();
+        var @base = new SqlWriteFeedCursor(epoch, 12, 1, 7);
+        var end = new SqlWriteFeedCursor(epoch, windowEnd, 1, 7);
+        var history = new SqlWriteFeedCursor(epochChanged ? Guid.NewGuid() : epoch, historyVersion, 1, 7);
+        var other = new SqlServerProcurement.BuyRow(selectedChanged ? 10 : 20, "s", "p", "m", 1, 0,
+            "none", "", "", "", null, "", "", "", null, null, "", "", false, 0, 0, false, false, []);
+        var snapshot = new SqlServerProcurement.ScopedBuySnapshot(new([other], [], "", DateTime.Today),
+            end, System.Collections.Immutable.ImmutableDictionary<(long, SqlProcurementField), SqlProcurementFieldOriginal>.Empty,
+            null, 1, true, true);
+        var refresh = new SqlServerProcurement.ScopedBuyRefresh(snapshot,
+            fullFallback ? null : new([other], [], end)) { CompleteWindowFrom = fullFallback ? null : @base };
+        Assert.Equal(expected, refresh.CanRetainMovementHistory(10, history));
+        Assert.False(refresh.CanRetainMovementHistory(10, null));
+        var broken = refresh with { Snapshot = snapshot with { HistoryLost = true } };
+        Assert.False(broken.CanRetainMovementHistory(10, history));
+    }
+
+    [Fact]
     public void RecoveredInlineReceiptCannotSendTheRetainedRightHandDraft()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

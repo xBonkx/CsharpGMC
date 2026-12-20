@@ -179,6 +179,30 @@ public sealed class SharedCostTabReadLifecycleSourceTests
     }
 
     [Fact]
+    public void FirstScopedTotalsRequiresPublishedAuthoritativeSummaryAndKeepsExistingPublicationFence()
+    {
+        var summary = Read("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("out var document, out var rules, token", summary);
+        Assert.Contains("_scopedSummaryTotalsRules = owned?.Rules;", summary);
+        var source = Read("EstimateView.CostTotals.cs");
+        int candidate = source.IndexOf("var firstSummary =", StringComparison.Ordinal);
+        int start = source.IndexOf("_totalsLoading = true;", candidate < 0 ? 0 : candidate, StringComparison.Ordinal);
+        Assert.True(candidate >= 0 && start > candidate);
+        var cache = source[candidate..start];
+        Assert.Contains("observedHistory is null && published is null", cache);
+        Assert.Contains("ScopedEstimateReady(document)", cache);
+        Assert.Contains("!HasUnsettledCacheWrites", cache);
+        Assert.Contains("_summarySalePreviewOwner is null", cache);
+        Assert.Contains("ReferenceEquals(summaryPublished, _summaryFeedBasis)", cache);
+        Assert.Contains("ReferenceEquals(amounts.Data, cachedSummary)", cache);
+        Assert.Contains("ReferenceEquals(displayed, _scopedSummaryOwner)", cache);
+        int read = source.IndexOf("published, firstSummary)", start, StringComparison.Ordinal);
+        int fence = source.IndexOf("!ScopedContextCurrent()", read < 0 ? 0 : read, StringComparison.Ordinal);
+        int publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected);", StringComparison.Ordinal);
+        Assert.True(read > start && fence > read && publish > fence);
+    }
+
+    [Fact]
     public void ScopedTotalsDoesNotReadOrPublishForRetiredDocumentOwner()
     {
         var source = Read("EstimateView.CostTotals.cs");
@@ -189,7 +213,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var publish = source.IndexOf("PublishScopedTotals(financial, displayed, expected);", read, StringComparison.Ordinal);
         Assert.True(guard >= 0 && read > guard && publish > read);
         Assert.Contains("!financial.Cursor.IsCompletedContinuationOf(displayed)", source[read..publish]);
-        Assert.Contains("displayed, token, observedHistory, published)", source[read..publish]);
+        Assert.Contains("displayed, token, observedHistory, published, firstSummary)", source[read..publish]);
         Assert.Contains("visit == _totalsFeedVisit && ReferenceEquals(observedHistory, _totalsFeedObserved)", source);
         Assert.DoesNotContain("_totalsFeedObserved = null", source);
         Assert.Contains("observed, canReuse ? _totalsFeedKinds : null, token, published)", source);

@@ -458,28 +458,22 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             var renderMs = timer.ElapsedMilliseconds;
             if (!IsCurrent()) return;
 
-            // A read-only group can remain open while another client writes.
-            // Revalidate the exact rendered package before allowing publication.
-            if (IsScopedReadOnly)
-            {
-                var proved = await SqlServerKsPrintData.ProveOwnedGroupExportAsync(_connectionString,
-                    _scopedNonce ?? throw new InvalidOperationException("Нет владельца отчёта КС."),
-                    _contractId, _groupKey, _selectedActIds, _memberActId, package, token);
-                if (!IsCurrent() || !proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke())) return;
-            }
-
-            // Commit point: until here an existing destination is untouched.
-            // The owned guard and short rename share one Dispatcher turn.
             timer.Restart();
             if (IsScopedReadOnly)
-                prepared.Publish();
+            {
+                if (!await prepared.PublishIfProvenAsync(IsCurrent,
+                    ct => SqlServerKsPrintData.ProveOwnedGroupExportAsync(_connectionString,
+                        _scopedNonce ?? throw new InvalidOperationException("Нет владельца отчёта КС."),
+                        _contractId, _groupKey, _selectedActIds, _memberActId, package, ct),
+                    proved => proved.IsCompletedContinuationOf(_scopedReadFloor!.Invoke()), token)) return;
+            }
             else
                 await Task.Run(() =>
                 {
                     token.ThrowIfCancellationRequested();
                     prepared.Publish();
                 }, token);
-            Trace.WriteLine($"KS group export: render+stage={renderMs}ms; publish={timer.ElapsedMilliseconds}ms");
+            Trace.WriteLine($"KS group export: render+stage={renderMs}ms; verify+publish={timer.ElapsedMilliseconds}ms");
             if (!IsCurrent()) return;
             StatusText.Text = "Сохранено: " + Path.GetFileName(destination);
             try { Process.Start(new ProcessStartInfo(destination) { UseShellExecute = true }); }

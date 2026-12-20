@@ -77,7 +77,8 @@ internal static class MaterialsDragChecks
             var quietVisual = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(quietRow);
             Require(Find<RowDragHandle>(quietVisual)!.Opacity == 0, "Unselected idle row keeps grip quiet without changing layout");
             var sourceType = typeof(EstimateView).GetNestedType("MaterialsDrag", BindingFlags.NonPublic)!;
-            var source = Activator.CreateInstance(sourceType, Field("_materialsData"), doc, (string)Field("_materialsRevision")!, new long[] { id, id + 1 })!;
+            var source = Activator.CreateInstance(sourceType, Field("_materialsData"), doc, (string)Field("_materialsRevision")!,
+                new long[] { id, id + 1 }, Field("_materialsDragStart"))!;
             Set("_materialsDrag", source);
             var target = grid.Items.OfType<EstimateView.MaterialsRow>().Single(r => r.PositionId == id + 3 && !r.IsSystemHeader);
             grid.ScrollIntoView(target); grid.UpdateLayout();

@@ -643,7 +643,19 @@ public static partial class SqlServerProcurement
         return day == DateTime.Today ? new ScopedBuyDelta(rows, originals, current) : null;
     }
 
-    internal sealed record ScopedBuyRefresh(ScopedBuySnapshot Snapshot, ScopedBuyDelta? Delta);
+    internal sealed record ScopedBuyRefresh(ScopedBuySnapshot Snapshot, ScopedBuyDelta? Delta)
+    {
+        // Set only by the complete, guard-covered feed path, never a full
+        // fallback or sparse own-write acknowledgement.
+        internal SqlWriteFeedCursor? CompleteWindowFrom { get; init; }
+
+        internal bool CanRetainMovementHistory(long positionId, SqlWriteFeedCursor? historyCursor) =>
+            positionId > 0 && CompleteWindowFrom is { } from && !Snapshot.HistoryLost &&
+            Delta is { HistoryDiscontinuity: false } delta && ReferenceEquals(delta.ObservedCursor, Snapshot.Cursor) &&
+            historyCursor is not null && historyCursor.IsCompletedContinuationOf(from) &&
+            Snapshot.Cursor.IsCompletedContinuationOf(historyCursor) &&
+            !delta.Rows.Any(row => row.PositionId == positionId);
+    }
 
     // Ordinary clean tab return: one complete feed window, then at most the
     // affected rows. Unknown/structural events and expired cursors rebootstrap
@@ -697,7 +709,7 @@ public static partial class SqlServerProcurement
             var next = ids.Length == 0 ? basis : TryMergeOwnedBuyDelta(basis, delta);
             if (next is null) return Full();
             return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) && !next.HistoryLost ? next :
-                next with { Cursor = page.Cursor, HistoryLost = false }, delta);
+                next with { Cursor = page.Cursor, HistoryLost = false }, delta) { CompleteWindowFrom = basis.Cursor };
         }, token);
     }
 

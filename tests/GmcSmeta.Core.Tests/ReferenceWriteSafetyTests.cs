@@ -212,7 +212,7 @@ public sealed class ReferenceWriteSafetyTests
         Assert.Contains("ReferenceWindowOperation.ProtectOwnerCloseWhile(this,",ui);
         Assert.Contains("() => _pendingTag is not null || _operation.IsBusy && _readCancellation is null",ui);
         var guard=Source("GmcSmeta.App/ReferenceWindowOperation.cs");
-        Assert.Contains("for (var owner = window.Owner; owner is not null; owner = owner.Owner)",guard);
+        Assert.Contains("for (var owner = includeWindow ? window : window.Owner; owner is not null; owner = owner.Owner)",guard);
         Assert.Contains("owner.Closing += guard;",guard);
         Assert.Contains("foreach (var owner in owners) owner.Closing -= guard;",guard);
         Assert.Contains("window.Closed += Detach;",guard);

@@ -6,6 +6,13 @@ namespace GmcSmeta.Core.Db;
 /// <summary>One read of each changed plain position; shared formula value across selected numeric originals.</summary>
 internal static class SqlPositionFeedProjection
 {
+    // Signed Summary may edit internal cost only. Ordinary unsigned Summary
+    // also has quantity and sale originals, not estimate work_price or notes.
+    internal const SqlPositionFeedFields SummaryPrivateCostFields =
+        SqlPositionFeedFields.PurchasePrice | SqlPositionFeedFields.WorkCost;
+    internal const SqlPositionFeedFields SummaryDraftFields = SummaryPrivateCostFields |
+        SqlPositionFeedFields.Quantity | SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkSell;
+
     private static readonly (SqlPositionFeedFields Group, SqlPositionNumericField Field, int Ordinal)[] NumericFields =
     [
         (SqlPositionFeedFields.PurchasePrice, SqlPositionNumericField.PurchasePrice, 11),
@@ -42,14 +49,15 @@ internal static class SqlPositionFeedProjection
     internal static Result Read(SqlConnection conn, SqlTransaction tx, long contractId,
         IReadOnlyList<(long Id, SqlPositionFeedFields Fields)> targets, CancellationToken token = default, SqlFeedProjectionBudget? budget = null,
         bool schema32Fixture = false, bool includeEstimateFields = false, bool includeCostNote = false,
-        IReadOnlySet<long>? manualAreaIds = null)
+        IReadOnlySet<long>? manualAreaIds = null, bool allowOwnedSummaryIneligible = false)
     {
         var notes = new List<SqlNoteWriteBaseline>();
         var numbers = new List<SqlPurchasePriceOriginal>();
         var additionalText = new List<SqlNoteWriteBaseline>();
         var textBudget = budget ?? new SqlFeedProjectionBudget();
         _ = SqlPlainPositionRead.ReadProjection(conn, tx,
-            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token, schema32Fixture, includeEstimateFields, includeCostNote, manualAreaIds);
+            targets.Select(t => (contractId, t.Id, t.Fields)).ToArray(), Project, token,
+            schema32Fixture, includeEstimateFields, includeCostNote, manualAreaIds, allowOwnedSummaryIneligible);
         return new(notes.AsReadOnly(), numbers.AsReadOnly()) { AdditionalText = additionalText.AsReadOnly() };
 
         bool Project(SqlDataReader reader, long contract, long position)
