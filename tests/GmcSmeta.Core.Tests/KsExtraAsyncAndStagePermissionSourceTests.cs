@@ -81,6 +81,42 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     }
 
     [Fact]
+    public void Scoped_extra_move_changes_one_display_row_before_protected_read_and_fifo()
+    {
+        var code = Read("GmcSmeta.App/ActsEditorView.ExtraMenu.cs");
+        var move = code[code.IndexOf("private async Task MoveExtraFromMenuAsync(", StringComparison.Ordinal)..];
+        var accepted = move.IndexOf("anchorId = anchor.Id;", StringComparison.Ordinal);
+        var preview = move.IndexOf("ShowScopedExtraMovePreview(", StringComparison.Ordinal);
+        var read = move.IndexOf("await ReadScopedExtraAsync(", StringComparison.Ordinal);
+        var submit = move.IndexOf("await SubmitScopedExtraAsync(SqlActExtraCommand.Move", StringComparison.Ordinal);
+        Assert.True(accepted >= 0 && preview > accepted && read > preview && submit > read,
+            "The move should paint the accepted position before the protected SQL read.");
+        Assert.Contains("if (!CurrentMove())", move[read..submit]);
+        Assert.Contains("if (!CurrentMove())", move[preview..read]);
+        Assert.Contains("ReferenceEquals(owner, Window.GetWindow(this))", move);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, rows)", move);
+        Assert.Contains("ReferenceEquals(_sheet, displayed)", move);
+        Assert.Contains("KsExtraOrdering.Plan(", code);
+        Assert.Contains("rows.Move(from, to)", code);
+    }
+
+    [Fact]
+    public void Extra_move_preview_restoration_never_mutates_new_readback_or_a_different_act()
+    {
+        var code = Read("GmcSmeta.App/ActsEditorView.ExtraMenu.cs");
+        var apply = code.IndexOf("private Action? ShowScopedExtraMovePreview", StringComparison.Ordinal);
+        Assert.True(apply >= 0, "A temporary move must have an exact owner and reversible display.");
+        var preview = code[apply..];
+        Assert.Contains("ActGrid.Items.SortDescriptions.Count != 0", preview);
+        Assert.Contains("!GridSelectionScope.MatchesRows(ActGrid, new[] { row })", preview);
+        Assert.Contains("if (displayCurrent()", preview);
+        Assert.Contains("rows.Move(to, from)", preview);
+        Assert.Contains("ReferenceEquals(rows[to], row)", preview);
+        Assert.DoesNotContain("_sheet =", preview);
+        Assert.DoesNotContain(".Num =", preview);
+    }
+
+    [Fact]
     public void PrivateExtraQuantityAndFormulaRouteKeepsDisplayedOriginalPeerAndOwnInverse()
     {
         var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");

@@ -72,11 +72,11 @@ public partial class EstimateView
             mode == _materialsMode && ReferenceEquals(parent, row.Parent) && GridSelectionScope.IsCurrentRow(MaterialsGrid, row) &&
             !_materialsLoading && !_materialsSearchDirty && !_materialsViewProjection.IsPending &&
             !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending;
-        _ = SubmitCostTabRootIdentityAsync(original, row.PositionId, editor.Field, input, row.Name, Current);
+        _ = SubmitCostTabRootIdentityAsync(original, row.PositionId, editor.Field, input, row.Name, row, Current);
     }
 
     private async Task SubmitCostTabRootIdentityAsync(SqlEstimateIdentityOriginal original, long id, string field,
-        string input, string name, Func<bool> capturedTab)
+        string input, string name, object row, Func<bool> capturedTab)
     {
         var snapshot = _estimate;
         var session = _scopedSession;
@@ -87,6 +87,7 @@ public partial class EstimateView
         var label = (_visibleEstimateMode == "summary" ? "Сводная: " : "Материалы: ") + name;
         var recovery = _cellRecovery.Begin([id], field, input, name);
         var preparing = false;
+        Action<PendingCellOutcome>? preview = null;
         bool Current() => !_detached && IsLoaded && IsVisible && IsEnabled &&
             snapshot is { Locked: false, MoneyFromStages: false } && ReferenceEquals(snapshot, _estimate) &&
             session == _scopedSession && connection == _sqlConnectionString && original.Nonce == _scopedReadNonce &&
@@ -97,8 +98,11 @@ public partial class EstimateView
         {
             if (_scopedWritePending || snapshot is null || !ScopedEstimateReady(snapshot) || !Current())
                 throw new SqlWriteDependencyException("Изменился исходный редактор.");
+            if (SqlServerDatabase.ValidateCellInput(field, input, out _, out var trimmed, out _) is { } error)
+                throw new ArgumentException(error);
             _scopedWritePending = true;
             preparing = true;
+            preview = BeginCostTabIdentityPreview(row, field, trimmed);
             var prepared = await Task.Run(() =>
             {
                 var command = SqlEstimateIdentityCommand.CreateCostTabRootText(original, id, field, input, Guid.NewGuid(), session);
@@ -111,10 +115,11 @@ public partial class EstimateView
             // The common owner has already counted this one edit when it calls
             // the gate; check the captured publication, not idle readiness.
             await SubmitScopedCellAsync(prepared, [id], label, field, input,
-                ownerBeforeAdmission: () => Current() && ScopedIdentityHandoffReady());
+                ownerBeforeAdmission: () => Current() && ScopedIdentityHandoffReady(), cellOutcome: preview);
         }
         catch (Exception ex)
         {
+            NotifyPendingCellOutcome(preview, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(recovery, false, ex.Message);
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();

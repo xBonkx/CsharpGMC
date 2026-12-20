@@ -59,7 +59,8 @@ public partial class EstimateView
 
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
         string localRevision, MaterialsSupplierPublication? supplierPublication = null,
-        bool supplierMatches = false, long pricePreviewReadback = 0, bool prewarm = false)
+        bool supplierMatches = false, long pricePreviewReadback = 0, bool prewarm = false,
+        CostTabIdentityPreview? identityReadback = null)
     {
         var visit = _materialsFeedVisit;
         var load = _materialsLoadVersion;
@@ -103,6 +104,9 @@ public partial class EstimateView
             }
             UpdateUndoButtons();
             SettleMaterialsSalePreviews(pricePreviewReadback);
+            if (_materialsFeedVisit == visit && _materialsLoadVersion == load && _materialsRevision == localRevision &&
+                ReferenceEquals(scoped.Data, _materialsData) && ReferenceEquals(scoped.Cursor, _scopedMaterialsCursor))
+                ClearCostTabIdentityPreview(identityReadback);
         }
         catch (Exception ex)
         {
@@ -290,6 +294,7 @@ public partial class EstimateView
         var probeCursor = observed ?? displayed ?? owner;
         var probeKinds = _materialsFeedKinds;
         var pricePreviewReadback = CaptureMaterialsSalePreviewReadback();
+        var identityReadback = CaptureCostTabIdentityReadback(materials: true);
         bool Current() => !token.IsCancellationRequested && CanPollScopedMaterials(foreground) &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             _materialsLoadVersion == version && _materialsFeedVisit == visit &&
@@ -343,10 +348,12 @@ public partial class EstimateView
                     // immutable data and live rows, but never reuse write originals.
                     PublishScopedMaterialsEvidence(snapshot);
                     _materialsRevision = revision;
+                    ClearCostTabIdentityPreview(identityReadback);
                     SettleMaterialsSalePreviews(pricePreviewReadback);
                     UpdateUndoButtons();
                 }
-                else PublishScopedMaterialsSnapshot(snapshot, prepared, revision, pricePreviewReadback: pricePreviewReadback);
+                else PublishScopedMaterialsSnapshot(snapshot, prepared, revision, pricePreviewReadback: pricePreviewReadback,
+                    identityReadback: identityReadback);
                 // The snapshot path either published once or was superseded
                 // during binding. Do not write its checkpoint a second time.
                 return;

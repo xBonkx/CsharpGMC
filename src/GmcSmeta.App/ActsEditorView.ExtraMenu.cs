@@ -1,7 +1,10 @@
+using System.Collections.ObjectModel;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.App;
@@ -9,6 +12,7 @@ namespace GmcSmeta.App;
 public partial class ActsEditorView
 {
     private HashSet<long> _sharedExtraIds = new();
+    private bool _scopedExtraMovePreparing;
 
     // Read once per confirmed act snapshot, not once per context-menu opening.
     private static HashSet<long> ReadSharedExtras(SqlConnection conn, long actId, CancellationToken token = default,
@@ -42,7 +46,7 @@ public partial class ActsEditorView
 
     private void AddExtraMoveCommands(ContextMenu menu, KsRowVm row, long actId, string revision, Func<bool> menuCurrent)
     {
-        if (!CanMoveExtra(row, actId, revision) || _rows is null) return;
+        if (_scopedExtraMovePreparing || !CanMoveExtra(row, actId, revision) || _rows is null) return;
         var peers = _rows.Where(r => !r.IsSection && r.SystemId == row.SystemId &&
             (!r.OutOfKp || r.InAct)).ToArray();
         var index = Array.IndexOf(peers, row);
@@ -62,18 +66,11 @@ public partial class ActsEditorView
 
     private async Task MoveExtraFromMenuAsync(KsRowVm row, long actId, string revision, int direction, Func<bool> menuCurrent)
     {
-        if (!menuCurrent() || !CanMoveExtra(row, actId, revision)) return;
+        if (_scopedExtraMovePreparing || !menuCurrent() || !CanMoveExtra(row, actId, revision)) return;
         var scoped=_scopedReadNonce is not null;
         var scopedTarget=CaptureScopedReadTarget();
         var displayed=_sheet;
-        SqlActExtraCommand.Original? basis=null;
-        if(scoped)
-        {
-            if(scopedTarget is null || displayed is null) return;
-            try { basis=await ReadScopedExtraAsync(scopedTarget,displayed,row.SystemId,protectedEditTarget:row.PositionId); }
-            catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
-            if(!menuCurrent()) return;
-        }
+        if (scoped && (scopedTarget is null || displayed is null)) return;
         long? anchorId = null;
         if (direction == 0)
         {
@@ -106,7 +103,7 @@ public partial class ActsEditorView
             anchorId = anchor.Id;
         }
 
-        if (!menuCurrent() || !CanMoveExtra(row, actId, revision) ||
+        if (_scopedExtraMovePreparing || !menuCurrent() || !CanMoveExtra(row, actId, revision) ||
             !GridEditInteraction.TryCommitEditor(ActGrid) ||
             !menuCurrent() || !CanMoveExtra(row, actId, revision))
         {
@@ -123,13 +120,38 @@ public partial class ActsEditorView
         }
         if(scoped)
         {
-            if(scopedTarget is null || basis is null || !IsCurrentReadCommand(scopedTarget)) return;
+            if (scopedTarget is null || displayed is null || _rows is not { } rows ||
+                Window.GetWindow(this) is not { IsLoaded: true } owner) return;
+            bool DisplayCurrent() => _actId == scopedTarget.ActId && _contractId == scopedTarget.ContractId &&
+                _connectionString == scopedTarget.ConnectionString && _scopedReadNonce == scopedTarget.ScopedNonce &&
+                ReferenceEquals(_sheet, displayed) && ReferenceEquals(_rows, rows) &&
+                ReferenceEquals(ActGrid.ItemsSource, rows);
+            bool WindowCurrent() => owner.IsLoaded && ReferenceEquals(owner, Window.GetWindow(this)) && DisplayCurrent();
+            bool CurrentMove() => WindowCurrent() && IsCurrentReadCommand(scopedTarget) &&
+                menuCurrent() && CanMoveExtra(row, actId, revision);
+            if (!CurrentMove()) return;
+            Action? restore = null;
+            _scopedExtraMovePreparing = true;
             try
             {
+                restore = ShowScopedExtraMovePreview(rows, displayed, row, direction, anchorId, DisplayCurrent);
+                if (!CurrentMove()) return;
+                var basis=await ReadScopedExtraAsync(scopedTarget,displayed,row.SystemId,protectedEditTarget:row.PositionId);
+                if (!CurrentMove())
+                {
+                    if (WindowCurrent()) SetStatus("Данные изменились. Повторите команду после обновления КС.", true);
+                    return;
+                }
                 await SubmitScopedExtraAsync(SqlActExtraCommand.Move(scopedTarget.ScopedNonce!,basis,row.PositionId,
                     direction,anchorId,false,Guid.NewGuid(),_scopedSession),"Перемещение доппозиции: "+row.Name);
             }
-            catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); }
+            catch(Exception ex) { if (WindowCurrent()) SetStatus("Доппозиция: "+ex.Message,true); }
+            finally
+            {
+                // ACK/recovery can replace the grid. Restore only our own provisional move in the old projection.
+                try { restore?.Invoke(); }
+                finally { _scopedExtraMovePreparing = false; }
+            }
             return;
         }
         var connectionString = _connectionString;
@@ -158,6 +180,39 @@ public partial class ActsEditorView
                 ". Обновите КС перед повтором.", true);
             await ReloadAsync(actId, reuseList: false);
         }
+    }
+
+    private Action? ShowScopedExtraMovePreview(ObservableCollection<KsRowVm> rows,
+        SqlServerActs.ActSheetData displayed, KsRowVm row, int direction, long? anchorId, Func<bool> displayCurrent)
+    {
+        // Moving through a sorted or multi-row cell selection can change the visible order
+        // of the selection. Keep the existing guarded write in those cases, without a preview.
+        if (!displayCurrent() || ActGrid.Items.SortDescriptions.Count != 0 ||
+            CollectionViewSource.GetDefaultView(rows) is ListCollectionView { CustomSort: not null } ||
+            !GridSelectionScope.MatchesRows(ActGrid, new[] { row })) return null;
+
+        var roots = displayed.Positions.Where(p => p.SystemId == row.SystemId)
+            .Select(p => new KsExtraOrdering.Row(p.PositionId, p.OutOfKp, p.LineId is not null)).ToArray();
+        var offset = Array.FindIndex(roots, p => p.Id == row.PositionId);
+        var from = rows.IndexOf(row);
+        var first = from - offset;
+        if (offset < 0 || from < 0 || first < 0 || first + roots.Length > rows.Count) return null;
+        for (var i = 0; i < roots.Length; i++)
+        {
+            var peer = rows[first + i];
+            if (peer.IsSection || peer.SystemId != row.SystemId || peer.PositionId != roots[i].Id) return null;
+        }
+
+        var order = KsExtraOrdering.Plan(roots, row.PositionId, direction, anchorId);
+        var to = first + Array.IndexOf(order.ToArray(), row.PositionId);
+        if (to < first || to == from) return null;
+        void Restore()
+        {
+            if (displayCurrent() && from < rows.Count && to < rows.Count && ReferenceEquals(rows[to], row))
+                rows.Move(to, from);
+        }
+        rows.Move(from, to);
+        return Restore;
     }
 
     private sealed record ExtraAnchor(long Id, string Label);

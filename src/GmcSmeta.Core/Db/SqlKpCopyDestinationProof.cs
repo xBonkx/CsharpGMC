@@ -48,25 +48,33 @@ internal static class SqlKpCopyDestinationProof
         long remaining=SqlKpCopySourceSnapshot.MaxNativeTextBytes;
         ReadTable([map.TargetId]);
         if(!reader.NextResult()) throw Changed();
-        ReadTable(map.Sections.Select(x=>x.Target).Order().ToArray());
+        ReadTable(map.Sections.Select(x=>x.Target).Order().ToArray(),"stage_sys_src");
         if(!reader.NextResult()) throw Changed();
-        ReadTable(map.Positions.Select(x=>x.Target).Order().ToArray());
+        ReadTable(map.Positions.Select(x=>x.Target).Order().ToArray(),"stage_src");
         if(reader.NextResult()) throw Changed();
         writer.Flush();
         stream.FlushFinalBlock();
         return Convert.ToHexString(sha.Hash!);
 
-        void ReadTable(long[] ids)
+        void ReadTable(long[] ids,string? stageLink=null)
         {
             if(reader.FieldCount is <2 or >128 || reader.GetName(0)!="witness_id" || reader.GetFieldType(0)!=typeof(long))
                 throw Changed();
             writer.Write(ids.Length);
             writer.Write(reader.FieldCount);
+            var linkOrdinal=-1;
             for(var i=0;i<reader.FieldCount;i++)
             {
-                writer.Write(reader.GetName(i));
+                var name=reader.GetName(i);
+                writer.Write(name);
                 writer.Write(reader.GetDataTypeName(i));
+                if(stageLink is not null && string.Equals(name,stageLink,StringComparison.Ordinal))
+                {
+                    if(i==0 || linkOrdinal>=0 || reader.GetFieldType(i)!=typeof(long)) throw Changed();
+                    linkOrdinal=i;
+                }
             }
+            if(stageLink is not null && linkOrdinal<0) throw Changed();
             foreach(var id in ids)
             {
                 token.ThrowIfCancellationRequested();
@@ -74,7 +82,14 @@ internal static class SqlKpCopyDestinationProof
                 writer.Write(id);
                 for(var i=1;i<reader.FieldCount;i++)
                 {
-                    if(reader.GetFieldType(i)==typeof(string))
+                    if(i==linkOrdinal)
+                    {
+                        // A standalone copy must not retain a stage link.
+                        // Preserve the digest bytes of the previously accepted native NULL.
+                        if(!reader.IsDBNull(i)) throw Changed();
+                        SqlWriteBinaryCodec.Scalar(writer,SqlWriteValue.From(null));
+                    }
+                    else if(reader.GetFieldType(i)==typeof(string))
                     {
                         using var text=reader.IsDBNull(i)?null:reader.GetTextReader(i);
                         using var bounded=text is null?null:new BudgetText(text,CountText);

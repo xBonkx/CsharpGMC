@@ -510,7 +510,7 @@ public static partial class EstimateReader
             ContractId = SqlInteger.ReadInt32(r, 0),
             Kind = kind,
             KindTitle = kindTitle,
-            Title = Title(kindTitle, Str(r, 2), Str(r, 3), Str(r, 4)),
+            Title = AgreementPresentation.FormatDocumentTitle(kindTitle, Str(r, 2), Str(r, 3), Str(r, 4)),
             Name = Str(r, 4),
             ObjectName = Str(r, 5),
             Company = Str(r, 6),
@@ -583,15 +583,6 @@ public static partial class EstimateReader
         CostColor = Str(r, 17),
         StageSource = r.FieldCount > 18 && !r.IsDBNull(18) ? SqlInteger.ReadInt64(r, 18) : null,
     };
-
-    private static string Title(string kindTitle, string number, string date, string name)
-    {
-        var t = kindTitle;
-        if (number.Length > 0) t += $" № {number}";
-        if (date.Length > 0) t += $" от {date}";
-        if (name.Length > 0) t += $" — {name}";
-        return t;
-    }
 
     private static string Str(DbDataReader r, int i) => r.IsDBNull(i) ? "" : Convert.ToString(r.GetValue(i)) ?? "";
 

@@ -240,7 +240,7 @@ public static class Workspace
                 SqlInteger.ReadInt32(reader, 1),
                 kind,
                 kindTitle,
-                Title(kindTitle, Str(reader, 3), Str(reader, 4), Str(reader, 5)),
+                AgreementPresentation.FormatDocumentTitle(kindTitle, Str(reader, 3), Str(reader, 4), Str(reader, 5)),
                 Str(reader, 5),
                 Str(reader, 3),
                 Str(reader, 4),
@@ -598,16 +598,6 @@ public static class Workspace
             ordered.AddRange(children);
         }
         return ordered;
-    }
-
-    /// <summary>Как Contract.title в Python: «КП № 12 от 01.02.2026 — название».</summary>
-    private static string Title(string kindTitle, string number, string date, string name)
-    {
-        var t = kindTitle;
-        if (number.Length > 0) t += $" № {number}";
-        if (date.Length > 0) t += $" от {date}";
-        if (name.Length > 0) t += $" — {name}";
-        return t;
     }
 
     private static string Str(DbDataReader r, int i) => r.IsDBNull(i) ? "" :

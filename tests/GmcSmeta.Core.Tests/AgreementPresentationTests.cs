@@ -4,6 +4,14 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class AgreementPresentationTests
 {
+    [Theory]
+    [InlineData("КП", "", "", "", "КП")]
+    [InlineData("Договор", "12", "01.02.2026", "Монтаж", "Договор № 12 от 01.02.2026 — Монтаж")]
+    [InlineData("Допсоглашение", "", "01.02.2026", "", "Допсоглашение от 01.02.2026")]
+    [InlineData("КП", " ", "", "  А ", "КП №   —   А ")]
+    public void DocumentTitlePreservesEmptyAndUntrimmedFields(string kind, string number, string date, string name, string expected) =>
+        Assert.Equal(expected, AgreementPresentation.FormatDocumentTitle(kind, number, date, name));
+
     private static DocRow Main(int id, string number = "Д-1", string date = "23.01.2025") =>
         new(id, 12, "main", "Договор", "Договор № " + number, "Смета " + id, number, date,
             false, 0m, 0m, 0m, 0) { CompanyId = 8 };

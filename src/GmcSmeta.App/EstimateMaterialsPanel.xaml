@@ -174,7 +174,14 @@
                                 </Viewbox>
                             </Button>
                             <TextBlock Style="{StaticResource DocumentNameDisplay}"
-                                       VerticalAlignment="Center" ToolTip="{Binding NameTooltip, Converter={StaticResource NonBlankToolTip}}"/>
+                                       VerticalAlignment="Center" ToolTip="{Binding NameTooltip, Converter={StaticResource NonBlankToolTip}}">
+                                <TextBlock.Text>
+                                    <MultiBinding Converter="{StaticResource KsWrapAwareName}" Mode="OneWay">
+                                        <Binding Path="PreviewIdentityName"/>
+                                        <Binding Path="IsEnabled" Source="{x:Static local:NameWrapPreference.Current}"/>
+                                    </MultiBinding>
+                                </TextBlock.Text>
+                            </TextBlock>
                         </DockPanel>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
@@ -189,7 +196,7 @@
             <DataGridTemplateColumn ClipboardContentBinding="{Binding Unit}" local:TableColumnMenu.FitDisplayPath="Unit" Header="Ед." Width="48"
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostHeader}">
                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                    <TextBlock Text="{Binding Unit}" Style="{StaticResource CompactCostCenter}"/>
+                    <TextBlock Text="{Binding PreviewIdentityUnit}" Style="{StaticResource CompactCostCenter}"/>
                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate><DataTemplate>
                     <TextBox Text="{Binding Unit, Mode=OneTime}" TextAlignment="Center" VerticalContentAlignment="Center"/>

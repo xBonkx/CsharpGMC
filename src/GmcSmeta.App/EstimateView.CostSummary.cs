@@ -319,6 +319,7 @@ public partial class EstimateView
                     previewView.ShowFirstPaint(rows);
                     StartupTrace.Mark("embedded_summary_initial_rows_bound");
                 }));
+            var identityReadback = CaptureCostTabIdentityReadback(materials: false);
             var snapshot = await Task.Run(async () =>
             {
                 if (nonce is not null)
@@ -372,7 +373,7 @@ public partial class EstimateView
                 return;
             }
             PublishLoadedSummary(snapshot.Data, snapshot.Prepared!, snapshot.Revision, snapshot.Baseline,
-                snapshot.Cursor, nonce is not null ? displayed : null, snapshot.Owned, snapshot.Kinds);
+                snapshot.Cursor, nonce is not null ? displayed : null, snapshot.Owned, snapshot.Kinds, identityReadback);
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -1667,7 +1668,7 @@ public partial class EstimateView
                 if (edit.CostTabIdentity is { } identity)
                 {
                     _scopedSummaryInlineEdit = null;
-                    _ = SubmitCostTabRootIdentityAsync(identity, row.PositionId, edit.Field, text, row.Name,
+                    _ = SubmitCostTabRootIdentityAsync(identity, row.PositionId, edit.Field, text, row.Name, row,
                         () => ScopedSummaryInlineAdmissionCurrent(edit) &&
                             ReferenceEquals(identity, SummaryCostTabIdentity(row, edit.Field)));
                     return;

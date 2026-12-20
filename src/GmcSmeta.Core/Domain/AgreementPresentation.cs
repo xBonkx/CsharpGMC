@@ -3,6 +3,16 @@ namespace GmcSmeta.Core.Domain;
 /// <summary>Display-only projection. Does not determine legal identity, KS scope or persistence.</summary>
 public static class AgreementPresentation
 {
+    /// <summary>Как Contract.title в Python: «КП № 12 от 01.02.2026 — название».</summary>
+    internal static string FormatDocumentTitle(string kindTitle, string number, string date, string name)
+    {
+        var t = kindTitle;
+        if (number.Length > 0) t += $" № {number}";
+        if (date.Length > 0) t += $" от {date}";
+        if (name.Length > 0) t += $" — {name}";
+        return t;
+    }
+
     public sealed record Requisites(string Number, string Date, long CompanyId)
     {
         public string Heading => $"Договор № {Number} от {Date}";

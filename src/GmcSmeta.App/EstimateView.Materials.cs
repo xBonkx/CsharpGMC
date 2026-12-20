@@ -94,7 +94,7 @@ public partial class EstimateView
 
         public string NameTooltip => IsGroup
             ? $"{Name}\n{MemberIds.Length} одинаковых строк — изменения группы относятся ко всем её позициям, включая скрытые фильтром. Для изменения отдельных позиций раскройте группу."
-            : $"{Name}\n{SystemLabel}\nДвойной щелчок — поправить наименование (меняется и в смете)";
+            : $"{PreviewIdentityName}\n{SystemLabel}\nДвойной щелчок — поправить наименование (меняется и в смете)";
         public string CostTooltip => HasFact
             ? $"Фактическая цена по счёту. План был: {(Plan is decimal plan ? Money.Format(plan) : "—")}"
             : CostWork ? "Строка работ («Монтаж …») — закупать нечего"
@@ -836,6 +836,7 @@ public partial class EstimateView
                 if (_scopedReadNonce != nonce || owner is not { IsPartial: false } || displayed is null) return;
                 var stageGroupHint = (IsPhysicalStage: _doc.IsStage, MoneyFromStages: displayed.MoneyFromStages);
                 var pricePreviewReadback = CaptureMaterialsSalePreviewReadback();
+                var identityReadback = CaptureCostTabIdentityReadback(materials: true);
                 var scoped = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
                 {
                     var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
@@ -882,7 +883,7 @@ public partial class EstimateView
                 if (ScopedLoadInvalid()) return;
                 HideMaterialsOpeningViewport(version);
                 PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,
-                    pricePreviewReadback, prewarm);
+                    pricePreviewReadback, prewarm, identityReadback);
                 if (prewarm && _visibleEstimateMode == "estimate") LayoutPreparedMaterials();
                 return;
             }

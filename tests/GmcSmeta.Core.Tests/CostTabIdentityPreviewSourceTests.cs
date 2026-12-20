@@ -1,0 +1,67 @@
+using GmcSmeta.App;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class CostTabIdentityPreviewSourceTests
+{
+    [Theory]
+    [InlineData("EstimateMaterialsPanel.xaml", "OneTime")]
+    [InlineData("EstimateSummaryPanel.xaml", "OneWay")]
+    public void TextPreviewIsOneWayDisplayOnly(string panel, string editorMode)
+    {
+        var grid = AppResourceSource.ReadSource(panel);
+        Assert.Contains("Path=\"PreviewIdentityName\"", grid);
+        Assert.Contains("Text=\"{Binding PreviewIdentityUnit}\"", grid);
+        Assert.Contains("ClipboardContentBinding=\"{Binding Name}\"", grid);
+        Assert.Contains("ClipboardContentBinding=\"{Binding Unit}\"", grid);
+        Assert.Contains("Text=\"{Binding Name, Mode=" + editorMode + "}\"", grid);
+        Assert.Contains("Text=\"{Binding Unit, Mode=" + editorMode + "}\"", grid);
+    }
+
+    [Fact]
+    public void ValidatedTextIsShownBeforeWorkerAndUsesTheExistingOutcome()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostTabIdentity.cs");
+        var validation = source.IndexOf("ValidateCellInput(field, input,", StringComparison.Ordinal);
+        var display = source.IndexOf("BeginCostTabIdentityPreview(row, field, trimmed)", StringComparison.Ordinal);
+        var worker = source.IndexOf("await Task.Run(", StringComparison.Ordinal);
+        Assert.True(validation >= 0 && validation < display && display < worker);
+        Assert.Contains("ownerBeforeAdmission: () => Current() && ScopedIdentityHandoffReady(), cellOutcome: preview", source);
+        Assert.Contains("NotifyPendingCellOutcome(preview, PendingCellOutcome.Rejected);", source);
+    }
+
+    [Fact]
+    public void BothAuthoritativeReadersCaptureTheExactSettledPreviewBeforeRead()
+    {
+        var summary = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        var materials = AppResourceSource.ReadSource("EstimateView.Materials.cs");
+        AssertOrdered(summary, "CaptureCostTabIdentityReadback(materials: false)", "await Task.Run(async");
+        AssertOrdered(materials, "CaptureCostTabIdentityReadback(materials: true)", "await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct)");
+        var summaryFeed = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
+        var materialsFeed = AppResourceSource.ReadSource("EstimateView.ScopedMaterialsFeed.cs");
+        AssertOrdered(summaryFeed, "_summaryRevision = revision;", "ClearCostTabIdentityPreview(identityReadback);");
+        AssertOrdered(materialsFeed, "_materialsRevision = localRevision;", "ClearCostTabIdentityPreview(identityReadback);");
+        Assert.Contains("ClearCostTabIdentityPreviewForTab(materials: false)", AppResourceSource.ReadSource("EstimateView.ScopedFeed.cs"));
+        Assert.Contains("ClearCostTabIdentityPreviewForTab(materials: true)", AppResourceSource.ReadSource("EstimateView.ScopedFeed.cs"));
+    }
+
+    [Fact]
+    public void ClearingAnEmptyUnitOrReceivingAnOldRefusalPreservesTheCurrentPreview()
+    {
+        var display = new PendingCellDisplay();
+        var old = display.Begin("кг");
+        var current = display.Begin("");
+        Assert.False(display.Complete(old, PendingCellOutcome.Rejected));
+        Assert.Equal("", display.Text);
+        Assert.True(display.Complete(current, PendingCellOutcome.Uncertain));
+        Assert.Equal("", display.Text);
+        Assert.True(display.Complete(current, PendingCellOutcome.Rejected));
+        Assert.Null(display.Text);
+    }
+
+    private static void AssertOrdered(string source, string first, string second)
+    {
+        var firstAt = source.IndexOf(first, StringComparison.Ordinal);
+        Assert.True(firstAt >= 0 && source.IndexOf(second, firstAt, StringComparison.Ordinal) > firstAt);
+    }
+}

@@ -135,7 +135,15 @@ public sealed class NameWrapPreferenceSourceTests
             e.Descendants(ns + "Style").Any(s =>
                 (string?)s.Attribute("BasedOn") == "{StaticResource DocumentNameDisplay}")));
         Assert.Null(block.Attribute("Text"));
-        Assert.Equal("{Binding Name}", (string?)block.Attribute("ToolTip"));
+        Assert.Equal("{Binding PreviewIdentityName}", (string?)block.Attribute("ToolTip"));
+        var display = Assert.Single(block.Element(ns + "TextBlock.Text")!.Elements(ns + "MultiBinding"));
+        Assert.Equal("{StaticResource KsWrapAwareName}", (string?)display.Attribute("Converter"));
+        Assert.Equal("OneWay", (string?)display.Attribute("Mode"));
+        Assert.Contains(display.Elements(ns + "Binding"), entry =>
+            (string?)entry.Attribute("Path") == "PreviewIdentityName");
+        Assert.Contains(display.Elements(ns + "Binding"), entry =>
+            (string?)entry.Attribute("Path") == "IsEnabled" &&
+            (string?)entry.Attribute("Source") == "{x:Static local:NameWrapPreference.Current}");
         var handler = File.ReadAllText(Path.Combine(AppDirectory(), "EstimateSummaryPanel.xaml.cs"));
         Assert.Contains("NameWrapPreference.Current.SetEnabled(SummaryNameWrapToggle.IsChecked == true)", handler);
     }

@@ -35,6 +35,7 @@ public partial class EstimateView
             ++_scopedEstimateVisit;
             ClearScopedEstimatePricePreviews();
             ClearMaterialsSalePreviews();
+            ClearCostTabIdentityPreview(_costTabIdentityPreview);
             StopScopedEstimatePolling();
         };
         EstimateTablePanel.IsVisibleChanged += (_, _) =>
@@ -46,12 +47,14 @@ public partial class EstimateView
         SummaryPanel.IsVisibleChanged += (_, _) =>
         {
             ++_summaryFeedVisit;
+            if (!SummaryPanel.IsVisible) ClearCostTabIdentityPreviewForTab(materials: false);
             UpdateScopedEstimatePolling();
         };
         MaterialsPanel.IsVisibleChanged += (_, _) =>
         {
             ++_materialsFeedVisit;
             ClearMaterialsSalePreviews();
+            if (!MaterialsPanel.IsVisible) ClearCostTabIdentityPreviewForTab(materials: true);
             UpdateScopedEstimatePolling();
         };
         TotalsPanel.IsVisibleChanged += (_, _) =>

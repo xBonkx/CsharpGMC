@@ -26,8 +26,8 @@ public sealed class SqlKpCopyOwnUndoTests
         string Proof(string? note,long position,double amount,bool add=false)
         {
             using var c=Rows(78,"contract");
-            using var s=Rows(9,"section");
-            using var p=Rows(position,note,amount);
+            using var s=Rows(9,"section",stageLink:"stage_sys_src");
+            using var p=Rows(position,note,amount,stageLink:"stage_src");
             if(add)p.Rows.Add(122,"new child",2d);
             using var reader=new DataTableReader([c,s,p]);
             return SqlKpCopyDestinationProof.ReadDigest(reader,new SqlKpCopyReceiptMap(77,78,[new(7,9)],[new(8,9)]),default);
@@ -52,11 +52,46 @@ public sealed class SqlKpCopyOwnUndoTests
             header.Columns.Add("vat_rate",typeof(double));
             header.Columns.Add("locked",typeof(bool));
             header.Rows.Add(78L,(object?)company ?? DBNull.Value,vat,signed);
-            using var sections = Rows(9,"section");
-            using var positions = Rows(9,"position",2d);
+            using var sections = Rows(9,"section",stageLink:"stage_sys_src");
+            using var positions = Rows(9,"position",2d,stageLink:"stage_src");
             using var reader = new DataTableReader([header,sections,positions]);
             return SqlKpCopyDestinationProof.ReadDigest(reader,new SqlKpCopyReceiptMap(77,78,[new(7,9)],[new(8,9)]),default);
         }
+    }
+
+    [Theory]
+    [InlineData("stage_sys_src",0L)]
+    [InlineData("stage_sys_src",41L)]
+    [InlineData("stage_src",0L)]
+    [InlineData("stage_src",41L)]
+    public void DestinationProofRejectsNativeStageBacklinks(string column,long value)
+    {
+        using var c=Rows(78,"contract");
+        using var s=Rows(9,"section",stageLink:"stage_sys_src");
+        using var p=Rows(9,"position",stageLink:"stage_src");
+        (column=="stage_sys_src" ? s : p).Rows[0][column]=value;
+        using var reader=new DataTableReader([c,s,p]);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyDestinationProof.ReadDigest(reader,
+            new SqlKpCopyReceiptMap(77,78,[new(7,9)],[new(8,9)]),default));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DestinationProofRequiresNativeBacklinkColumnsEvenForEmptyCollections(bool wrongType)
+    {
+        using var c=Rows(78,"contract");
+        using var s=Rows(9,"section",stageLink:"stage_sys_src");
+        using var p=Rows(9,"position",stageLink:"stage_src");
+        s.Clear();
+        p.Clear();
+        using (var complete = new DataTableReader([c,s,p]))
+            Assert.NotEmpty(SqlKpCopyDestinationProof.ReadDigest(complete,new SqlKpCopyReceiptMap(77,78,[],[]),default));
+        p.Columns.Remove("stage_src");
+        if(wrongType) p.Columns.Add("stage_src",typeof(int));
+        using var reader=new DataTableReader([c,s,p]);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlKpCopyDestinationProof.ReadDigest(reader,
+            new SqlKpCopyReceiptMap(77,78,[],[]),default));
     }
 
     [Fact]
@@ -164,12 +199,13 @@ public sealed class SqlKpCopyOwnUndoTests
         return buffer.ToArray();
     }
 
-    private static DataTable Rows(long id,string? text,double amount=2)
+    private static DataTable Rows(long id,string? text,double amount=2,string? stageLink=null)
     {
         var result=new DataTable();
         result.Columns.Add("witness_id",typeof(long));
         result.Columns.Add("note",typeof(string));
         result.Columns.Add("price",typeof(double));
+        if(stageLink is not null) result.Columns.Add(stageLink,typeof(long));
         result.Rows.Add(id,(object?)text??DBNull.Value,amount);
         return result;
     }

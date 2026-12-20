@@ -204,7 +204,8 @@ public partial class EstimateView
 
     private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
         CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner,
-        OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null)
+        OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null,
+        CostTabIdentityPreview? identityReadback = null)
     {
         using var bind = StartupTrace.Measure("embedded_summary_bind");
         var salePreview = _summarySalePreviewOwner;
@@ -260,6 +261,7 @@ public partial class EstimateView
             basis = observed = cursor;
             _summaryRevision = revision;
             if (ContinuePublication()) ClearSummarySalePreview(salePreview);
+            if (ContinuePublication()) ClearCostTabIdentityPreview(identityReadback);
             if (owner is not null) UpdateUndoButtons();
             SummaryUpdateTransferButton();
         }
@@ -403,6 +405,7 @@ public partial class EstimateView
         {
             var observed = retained ?? displayed ?? owner;
             var kinds = _summaryFeedKinds;
+            var identityReadback = CaptureCostTabIdentityReadback(materials: false);
             var result = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
             {
                 // A failed read has no reusable display. Keep its old history floor
@@ -437,10 +440,12 @@ public partial class EstimateView
                     // settled grid but publish the actual new feed evidence.
                     PublishSummaryEvidence(revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);
                     _summaryRevision = revision;
+                    ClearCostTabIdentityPreview(identityReadback);
                     UpdateUndoButtons();
                     SummaryUpdateTransferButton();
                 }
-                else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot, result.Checkpoint.EnabledKinds);
+                else PublishLoadedSummary(data, prepared, revision, null, result.Checkpoint.Cursor, owner, snapshot,
+                    result.Checkpoint.EnabledKinds, identityReadback);
                 // The snapshot path either published its own complete evidence
                 // or was superseded while binding. Never overwrite either here.
                 return;
