@@ -425,11 +425,11 @@ public static partial class SqlServerProcurement
         (long? ParentId, long? StageSource, long? Outside, long? QuantityBits) PositionBasis);
 
     private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
-        int contractId, long positionId, long movementId) =>
-        ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId, false, out _);
+        int contractId, long positionId, long movementId, bool lockRows = true) =>
+        ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId, false, out _, lockRows);
 
     private static MovementMutationOriginal? ReadMovementMutationOriginal(SqlConnection conn, SqlTransaction tx,
-        int contractId, long positionId, long movementId, bool findLedgerIndex, out string? indexName)
+        int contractId, long positionId, long movementId, bool findLedgerIndex, out string? indexName, bool lockRows = true)
     {
         indexName = null;
         const string originalSql = """
@@ -444,7 +444,9 @@ public static partial class SqlServerProcurement
             WHERE m.id=@mid AND m.position_id=@position AND sy.contract_id=@contract
               AND c.locked=0 AND ISNULL(o.archived,0)=0 AND ISNULL(c.stage_rest,0)=0;
             """;
-        using var read = new SqlCommand(originalSql + (findLedgerIndex ? "\n" + IndependentMovementIndexSql : ""), conn, tx);
+        var query = lockRows ? originalSql : originalSql.Replace(" WITH (UPDLOCK,HOLDLOCK)", "", StringComparison.Ordinal)
+            .Replace(" WITH (HOLDLOCK)", "", StringComparison.Ordinal);
+        using var read = new SqlCommand(query + (findLedgerIndex ? "\n" + IndependentMovementIndexSql : ""), conn, tx);
         read.Parameters.Add("@mid", SqlDbType.BigInt).Value = movementId;
         read.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
         read.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
@@ -502,7 +504,7 @@ public static partial class SqlServerProcurement
     internal readonly record struct IndependentMovementLedgerRow(long Id, string? Kind, long? Shipment, long? QuantityBits);
     private sealed record IndependentMovementLedger(string IndexName, IReadOnlyList<IndependentMovementLedgerRow> Rows);
 
-    internal static string IndependentMovementLedgerSql(string indexName, bool boundedKind = false)
+    internal static string IndependentMovementLedgerSql(string indexName, bool boundedKind = false, bool lockRows = true)
     {
         if (string.IsNullOrEmpty(indexName) || indexName.Length > 128)
             throw new InvalidDataException("Invalid movement index name.");
@@ -513,16 +515,16 @@ public static partial class SqlServerProcurement
         var kind = boundedKind ? "CASE WHEN DATALENGTH(m.kind)<=64 THEN LEFT(m.kind,32) END" : "m.kind";
         return $"""
             SELECT TOP (@take) m.id,{kind},m.shipment_id,m.qty
-            FROM dbo.movements AS m WITH (HOLDLOCK,FORCESEEK ({indexIdentifier} (position_id)))
+            FROM dbo.movements AS m WITH ({(lockRows ? "HOLDLOCK," : "")}FORCESEEK ({indexIdentifier} (position_id)))
             WHERE m.position_id=@position;
             """;
     }
 
     private static IReadOnlyList<IndependentMovementLedgerRow>? ReadIndependentMovementLedger(
-        SqlConnection conn, SqlTransaction tx, long positionId, string indexName, bool firstReceipt = false)
+        SqlConnection conn, SqlTransaction tx, long positionId, string indexName, bool firstReceipt = false, bool lockRows = true)
     {
         var limit = firstReceipt ? 1 : IndependentMovementLedgerLimit;
-        using var command = new SqlCommand(IndependentMovementLedgerSql(indexName, boundedKind: firstReceipt), conn, tx);
+        using var command = new SqlCommand(IndependentMovementLedgerSql(indexName, boundedKind: firstReceipt, lockRows: lockRows), conn, tx);
         command.Parameters.Add("@take", SqlDbType.Int).Value = limit + 1;
         command.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
         using var reader = command.ExecuteReader();

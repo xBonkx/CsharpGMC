@@ -433,6 +433,7 @@ public static partial class SqlServerProcurement
     {
         internal (Guid OperationId, long? PositionId)? ConfirmedExtraCreation { get; init; }
         internal (Guid OperationId, bool NativeAbsent)? ConfirmedExtraDeletion { get; init; }
+        internal OwnedFirstReceipt.Acknowledgement? ConfirmedFirstReceipt { get; init; }
         internal bool HistoryLost { get; init; }
         internal BuyEditScope? ReviewedRows { get; init; }
         internal ImmutableDictionary<long, LinkedNoteOriginal> LinkedNoteOriginals { get; init; } =
@@ -1406,7 +1407,7 @@ public static partial class SqlServerProcurement
 
     private static string? ApplyIndependentMovementDeletion(SqlConnection conn, SqlTransaction tx,
         int contractId, long positionId, long movementId, out MovementMutationOriginal? movement,
-        out IndependentMovementLedger? ledger)
+        out IndependentMovementLedger? ledger, Action<long>? captureAudit = null)
     {
         ledger = null;
         movement = ReadMovementMutationOriginal(conn, tx, contractId, positionId, movementId, true, out var indexName);
@@ -1427,8 +1428,25 @@ public static partial class SqlServerProcurement
                 return "Движение изменилось или удалено. Обновите закупки.";
         }
         using (var log = new SqlCommand(
+            (captureAudit is null ? "" : "DECLARE @audit TABLE(id bigint NOT NULL,ts varbinary(32) NULL,object_id bigint NULL); ") +
             "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id) " +
-            "VALUES (@ts,@user,N'movement',@id,N'delete',@details,@contract)", conn, tx))
+            (captureAudit is null ? "" : "OUTPUT INSERTED.id,CONVERT(varbinary(32),INSERTED.ts),INSERTED.object_id INTO @audit(id,ts,object_id) ") +
+            "VALUES (@ts,@user,N'movement',@id,N'delete',@details,@contract)" +
+            (captureAudit is null ? "" : """
+            ; SELECT a.id FROM @audit a JOIN dbo.change_log l ON l.id=a.id
+            WHERE NOT EXISTS(
+                SELECT CONVERT(varbinary(32),l.ts),l.object_id,l.entity_id,l.contract_id,
+                    CONVERT(varbinary(max),l.[user]),DATALENGTH(l.[user]),
+                    CONVERT(varbinary(max),l.entity),DATALENGTH(l.entity),
+                    CONVERT(varbinary(max),l.action),DATALENGTH(l.action),
+                    CONVERT(varbinary(max),l.details),DATALENGTH(l.details)
+                EXCEPT
+                SELECT a.ts,a.object_id,@id,@contract,
+                    CONVERT(varbinary(max),@user),DATALENGTH(@user),
+                    CONVERT(varbinary(max),N'movement'),DATALENGTH(N'movement'),
+                    CONVERT(varbinary(max),N'delete'),DATALENGTH(N'delete'),
+                    CONVERT(varbinary(max),@details),DATALENGTH(@details));
+            """), conn, tx))
         {
             log.Parameters.AddWithValue("@ts", DateTime.Now);
             log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
@@ -1438,8 +1456,19 @@ public static partial class SqlServerProcurement
                 $"{MovementKindLabel(movement.Kind)} {Money.FromDouble(movement.Quantity):0.######}" +
                 (movement.Date is null ? "" : $" ({movement.Date.Value:dd.MM.yyyy})"));
             log.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
-            if (SqlDmlCount.Execute(log) != 1)
-                throw new DBConcurrencyException("Не удалось записать аудит удаления движения.");
+            if (captureAudit is null)
+            {
+                if (SqlDmlCount.Execute(log) != 1)
+                    throw new DBConcurrencyException("Не удалось записать аудит удаления движения.");
+            }
+            else
+            {
+                using var reader=log.ExecuteReader();
+                if(!reader.Read()) throw new DBConcurrencyException("Не подтверждён ID аудита отмены.");
+                var id=SqlInteger.ReadInt64(reader,0);
+                if(id<=0 || reader.Read() || reader.NextResult()) throw new DBConcurrencyException("Неоднозначный аудит отмены.");
+                captureAudit(id);
+            }
         }
 
         return null;

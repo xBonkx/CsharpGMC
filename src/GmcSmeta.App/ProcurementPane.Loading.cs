@@ -299,7 +299,10 @@ public partial class ProcurementPane
                         : pending is { Command.Adapter: SqlServerProcurement.OwnedLinkedNoteCreate linked, Result: { } linkedResult }
                             ? await SqlServerProcurement.ReadOwnedLinkedNoteCreationAsync(_connectionString, nonce, _contractId, linked,
                                 linkedResult, token, displayed, fullCursor)
-                            : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed, historyBasis: fullCursor, reviewedRows: reviewedRows)
+                            : pending is { Command.Adapter: SqlServerProcurement.OwnedFirstReceipt movement, Result: { } movementResult }
+                                ? await SqlServerProcurement.ReadOwnedFirstReceiptAsync(_connectionString, nonce, _contractId,
+                                    movement, movementResult, token, displayed, fullCursor, reviewedRows)
+                                : await SqlServerProcurement.ReadBuySnapshotOwnedSchema32Async(_connectionString, nonce, _contractId, token, displayed: displayed, historyBasis: fullCursor, reviewedRows: reviewedRows)
                 : null);
             if (!CanPublishScopedReload()) return false;
             if (scoped is not null) RequireBuyLaunchContinuation(scoped.Cursor);

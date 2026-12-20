@@ -288,7 +288,7 @@ public partial class ProcurementPane
         // Structural removal also changes the remaining order, filters and
         // category counts. Publish a coherent full projection instead.
         if (pending.Command.Adapter is SqlServerProcurement.OwnedExtraDelete or SqlServerProcurement.OwnedExtraCreate
-            or SqlServerProcurement.OwnedLinkedNoteCreate) return false;
+            or SqlServerProcurement.OwnedLinkedNoteCreate or SqlServerProcurement.OwnedFirstReceipt) return false;
         if (_applyingBuySnapshot || _scopedBuyNonce is not { } nonce || _scopedBuySnapshot is not { } basis ||
             _scopedBuyHistoryCursor is not { } observed || !IsLoaded || _needsReloadAfterAttach || _snapshotDay != DateTime.Today ||
             BuyGrid.ItemsSource is not ListCollectionView { IsEditingItem: false } ||

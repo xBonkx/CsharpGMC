@@ -35,6 +35,13 @@ internal static class SqlSchema32NoteWriterChecks
             SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
             throw new InvalidOperationException("Run the component unit fixture profile by itself.");
+        var firstReceiptFixture = SqlSchema32FirstReceiptChecks.Enabled;
+        if (firstReceiptFixture && (agreementSubjectFixture || objectArchiveFixture || kpArchiveFixture || materialUnitFixture ||
+            SqlSchema32ContractHeaderChecks.Enabled || SqlSchema32SystemCreateChecks.Enabled ||
+            SqlSchema32MaterialSupplierCreateChecks.Enabled || noteObservationRow is not null ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GMC_S1_WPF_CHECK_EXE"))))
+            throw new InvalidOperationException("Run the first receipt fixture profile by itself.");
+        SqlSchema32FirstReceiptChecks.Seed? firstReceiptSeed = null;
         SqlSchema32AgreementSubjectChecks.Fixture? objectArchiveSeed = null;
         using var conn = SqlWriteClientAdmission.OpenOwnedFixtureTransport(cs, nonce);
         var results = new List<string>();
@@ -76,6 +83,7 @@ internal static class SqlSchema32NoteWriterChecks
         {
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             Exec(SqlSchema32ReviewChecks.SyntheticShapeDdl, tx);
+            if (firstReceiptFixture) firstReceiptSeed = SqlSchema32FirstReceiptChecks.SeedBeforeGuards(conn, tx, nonce);
             if (agreementSubjectFixture) agreementSubjectObject = SqlSchema32AgreementSubjectChecks.Seed(conn, tx, nonce);
             if (objectArchiveFixture)
             {
@@ -789,7 +797,9 @@ internal static class SqlSchema32NoteWriterChecks
         var materialSupplierFixture = SqlSchema32MaterialSupplierCreateChecks.Enabled;
         var systemCreateFixture = materialUnitFixture || materialSupplierFixture || SqlSchema32SystemCreateChecks.Enabled;
         var contractHeaderFixture = SqlSchema32ContractHeaderChecks.Enabled;
-        var epoch = materialUnitFixture
+        var epoch = firstReceiptFixture
+            ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32FirstReceiptFixture(cs, nonce)
+            : materialUnitFixture
             ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32MaterialComponentUnitFixture(cs, nonce)
             : objectArchiveFixture
             ? SqlWriteProtocolFixtureInstaller.InstallOwnedSchema32ObjectArchiveFixture(cs, nonce)
@@ -810,6 +820,8 @@ internal static class SqlSchema32NoteWriterChecks
             var actual = new HashSet<string>(StringComparer.Ordinal);
             while (reader.Read()) Check(actual.Add(reader.GetString(0)), "Duplicate installed fixture kind.");
             var expected = SqlWriteProtocolAdmission.Fixture32Kinds;
+            if (firstReceiptFixture)
+                expected = expected.Append(SqlServerProcurement.OwnedFirstReceipt.FixtureKind);
             if (contractHeaderFixture || systemCreateFixture)
                 expected = expected.Append(SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind);
             if (systemCreateFixture)
@@ -847,6 +859,11 @@ internal static class SqlSchema32NoteWriterChecks
         }
         catch (SqlException ex) when (ex.Number == 51005) { }
         Pass("s1_schema32_note_fixture_installs_disabled_and_refuses_legacy_startup_and_dml");
+        if (firstReceiptSeed is { } firstReceipt)
+        {
+            foreach (var scenario in SqlSchema32FirstReceiptChecks.Run(cs, nonce, firstReceipt)) Pass(scenario);
+            return results.ToArray();
+        }
 
         if (objectArchiveSeed is { } folder)
         {

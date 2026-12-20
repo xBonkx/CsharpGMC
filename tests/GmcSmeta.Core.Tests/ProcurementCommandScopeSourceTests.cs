@@ -14,6 +14,35 @@ public sealed class ProcurementCommandScopeSourceTests
     }
 
     [Fact]
+    public void InvoiceNumberUsesTheSameExactGuardFromContextMenuAndMoreThroughConfirmation()
+    {
+        var nav = Source("GmcSmeta.App/ProcurementPane.Navigation.cs").ReplaceLineEndings("\n");
+        var context = nav[nav.IndexOf("private bool PopulateScopedBulkStatusMenu", StringComparison.Ordinal)..
+            nav.IndexOf("private void AddScopedBuyInvoiceAction", StringComparison.Ordinal)];
+        var helper = nav[nav.IndexOf("private void AddScopedBuyInvoiceAction", StringComparison.Ordinal)..
+            nav.IndexOf("private void ProcurementMore_Click", StringComparison.Ordinal)];
+        var more = nav[nav.IndexOf("private void ProcurementMore_Click", StringComparison.Ordinal)..];
+        Assert.Contains("var hasInvoice = includeSupplier && selection is [var row]", context);
+        Assert.Contains("&& !canRequest && !hasInvoice) return false;", context);
+        Assert.Contains("if (includeSupplier)", context);
+        Assert.Contains("AddScopedBuyInvoiceAction(menu, selection);", context);
+        Assert.Contains("AddScopedBuyInvoiceAction(menu, selected);", more);
+        Assert.Contains("var row = selected is [var only] ? only : null;", helper);
+        Assert.Contains("enabled: offered", helper);
+        Assert.Contains("ReferenceEquals(row, SelectedHistoryRow())", helper);
+        Assert.Contains("visit == _controlExportVisibilityGeneration", helper);
+        Assert.Contains("owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this))", helper);
+        Assert.Contains("ReferenceEquals(exact, current))\n                EditScopedBuyInvoice();", helper);
+        Assert.DoesNotContain("SqlWriteExecutor", helper);
+        var pane = Source("GmcSmeta.App/ProcurementPane.ScopedCells.cs");
+        var modal = pane[pane.IndexOf("private void EditScopedBuyInvoice()", StringComparison.Ordinal)..
+            pane.IndexOf("// Only adapters with the existing explicit inverse route", StringComparison.Ordinal)];
+        Assert.Contains("visit != _controlExportVisibilityGeneration", modal);
+        Assert.Contains("ReferenceEquals(exact, current)", modal);
+        Assert.Contains("TryPrepareScopedBuyCell(exact, dialog.Value", modal);
+    }
+
+    [Fact]
     public void LeaseRetainsOriginalRevisionAndSelectionAndIsSingleUse()
     {
         var ui = Source("GmcSmeta.App/ProcurementPane.xaml.cs");
@@ -208,7 +237,8 @@ public sealed class ProcurementCommandScopeSourceTests
         Assert.Contains("HasScopedBuyInverse(step.Command.Adapter)", owner);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(_scopedBuySession, step.Command.Intent, step.Result)", owner);
         Assert.Contains("if (!ScopedBuyReportReady ||", owner);
-        Assert.Contains("step.Command.Adapter is SqlServerProcurement.OwnedExtraEdit ? CanStartScopedExtraDeletion : CanStartScopedBuyCell", owner);
+        Assert.Contains("step.Command.Adapter is SqlServerProcurement.OwnedExtraEdit or SqlServerProcurement.OwnedFirstReceipt", owner);
+        Assert.Contains("? CanStartScopedExtraDeletion : CanStartScopedBuyCell", owner);
         Assert.Contains("observed.IsCompletedContinuationOf(step.Cursor)", owner);
         Assert.Contains("basis.ContractId != _contractId", owner);
         Assert.Contains("!ReferenceEquals(ScopedBuyHistoryTop(undo), previous)", owner);

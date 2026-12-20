@@ -41,9 +41,13 @@ internal static class SqlWriteProtocolFixtureInstaller
     internal static Guid InstallOwnedSchema32ObjectArchiveFixture(string connectionString, string nonce) =>
         InstallCore(connectionString, nonce, schema32: true, includeObjectArchive: true);
 
+    internal static Guid InstallOwnedSchema32FirstReceiptFixture(string connectionString, string nonce) =>
+        InstallCore(connectionString, nonce, schema32: true, includeFirstReceipt: true);
+
     private static Guid InstallCore(string connectionString, string nonce, bool schema32,
         bool includeContractHeader = false, bool includeSystemCreate = false, bool includeSupplierCreate = false, bool includeExcelCreate = false,
-        bool includeKpArchive = false, bool includeObjectArchive = false, bool includeMaterialUnit = false)
+        bool includeKpArchive = false, bool includeObjectArchive = false, bool includeMaterialUnit = false,
+        bool includeFirstReceipt = false)
     {
         if (SqlRuntimeAdmission.Active)
             throw new InvalidOperationException("Fixture installation is unavailable in the runtime process.");
@@ -96,7 +100,7 @@ internal static class SqlWriteProtocolFixtureInstaller
         if (tables.Count is < 2 or > 512 || !tables.Any(t => t.Name == "gmc_write_operations"))
             throw new InvalidOperationException("Unexpected bounded protected table membership.");
 
-        if (includeSystemCreate && !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default))
+        if ((includeSystemCreate || includeFirstReceipt) && !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, default))
         {
             using var identity = new SqlCommand(SqlWriteGeneratedIds.FixtureColumnDdl, conn, tx);
             identity.ExecuteNonQuery();
@@ -113,6 +117,7 @@ internal static class SqlWriteProtocolFixtureInstaller
         if (includeExcelCreate) kinds = kinds.Append(SqlExcelCreateCommand.FixtureKind).ToArray();
         if (includeKpArchive) kinds = kinds.Append(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind).ToArray();
         if (includeObjectArchive) kinds = kinds.Append(SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind).ToArray();
+        if (includeFirstReceipt) kinds = kinds.Append(SqlServerProcurement.OwnedFirstReceipt.FixtureKind).ToArray();
         using (var marker = new SqlCommand("""
             INSERT dbo.gmc_write_protocol SELECT 1,2,@epoch,object_id,begin_version
                 FROM sys.change_tracking_tables WHERE object_id=OBJECT_ID(N'dbo.gmc_write_operations');

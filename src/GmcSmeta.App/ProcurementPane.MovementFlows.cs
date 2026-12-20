@@ -7,6 +7,88 @@ namespace GmcSmeta.App;
 /// <summary>Procurement-pane actions kept apart from the shared WPF data-grid editor.</summary>
 public partial class ProcurementPane
 {
+    private bool _openingScopedFirstReceipt;
+
+    private bool CanOpenScopedFirstReceipt(ProcurementPreviewRow[] selected) =>
+        !_openingScopedFirstReceipt && FirstReceiptContextReady(selected);
+
+    private bool FirstReceiptContextReady(ProcurementPreviewRow[] selected) =>
+        CanStartScopedExtraDeletion && !_controlExportBusy && !_ownedSheetPreviewBusy &&
+        !HasUnsubmittedBuyDetails() && selected is [var row] && CurrentBuyingSelection(selected) &&
+        CurrentBuyingRow(row) && _scopedBuySnapshot is { } basis && basis.ContractId == _contractId &&
+        row.SnapshotRow is { ProcurementId: long procurement } displayed &&
+        basis.ReviewedRows?.Includes(displayed.PositionId, procurement) != false &&
+        basis.Snapshot.Rows.Any(current => ReferenceEquals(current, displayed)) &&
+        _scopedBuyHistoryCursor is { IsPartial: false } observed && observed.IsCompletedContinuationOf(basis.Cursor) &&
+        SqlServerProcurement.CanSelectFirstReceipt(basis, row.PositionId);
+
+    private async Task OpenScopedFirstReceiptAsync(ProcurementPreviewRow[] selected)
+    {
+        if (!CanOpenScopedFirstReceipt(selected) || _scopedBuySnapshot is not { } basis ||
+            _scopedBuyHistoryCursor is not { } observed || _scopedBuyNonce is not { } nonce ||
+            Window.GetWindow(this) is not { IsLoaded: true } owner) return;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var selection = _scopedBuySelectionVersion;
+        var visit = _controlExportVisibilityGeneration;
+        var connection = _connectionString;
+        bool SameVisit() => IsLoaded && IsVisible && owner.IsLoaded &&
+            ReferenceEquals(owner, Window.GetWindow(this)) && connection == _connectionString &&
+            attachment == _attachmentGeneration && visit == _controlExportVisibilityGeneration;
+        bool Current() => SameVisit() && generation == _reloadGeneration &&
+            selection == _scopedBuySelectionVersion &&
+            ReferenceEquals(basis, _scopedBuySnapshot) && ReferenceEquals(observed, _scopedBuyHistoryCursor) &&
+            FirstReceiptContextReady(selected);
+        void RefuseChangedSelection()
+        {
+            if (SameVisit()) SetStatus("Выбор или данные изменились. Приход не отправлен.");
+        }
+        _openingScopedFirstReceipt = true;
+        try
+        {
+            if (!Current()) return;
+            var admitted = await SqlServerProcurement.CanOfferFirstReceiptAsync(connection, nonce, observed);
+            if (!Current()) { RefuseChangedSelection(); return; }
+            if (!admitted)
+            {
+                SetStatus("Первый приход недоступен: сервер ещё не подтвердил допуск или индексы движений и ведомостей.");
+                return;
+            }
+
+            // Same date, quantity, document and note as the ordinary receipt.
+            // This route deliberately handles only the first delivery of one row.
+            var dialog = new ProcurementMovementDialog("in", selected, firstReceiptOnly: true) { Owner = owner };
+            if (dialog.ShowDialog() != true) return;
+            if (!Current() || dialog.Items is not [var item] || item.PositionId != selected[0].PositionId ||
+                dialog.MovementDate is not { } date || dialog.DirectToSite)
+            { RefuseChangedSelection(); return; }
+
+            SetStatus("Проверка первого прихода…");
+            var command = await SqlServerProcurement.PrepareFirstReceiptAsync(connection, nonce, basis, observed,
+                item, date, dialog.Document, dialog.Note, _scopedBuySession);
+            if (!Current() || command.PositionId != item.PositionId)
+            { RefuseChangedSelection(); return; }
+            if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, reviewedEdit: true))
+                SetStatus("Приход не отправлен. Обновите закупки и повторите ввод.");
+        }
+        catch (SqlWriteDependencyException ex)
+        {
+            ReportPreparationFailure("Приход не отправлен: " + ex.Message);
+        }
+        catch (Exception)
+        {
+            ReportPreparationFailure("Не удалось подготовить приход. Обновите закупки и повторите ввод.");
+        }
+        finally { _openingScopedFirstReceipt = false; }
+        void ReportPreparationFailure(string reason)
+        {
+            if (!SameVisit()) return;
+            SetStatus(_pendingScopedBuy?.Command.Adapter is SqlServerProcurement.OwnedFirstReceipt
+                ? "Приход ожидает сверки. Используйте «Сверить запись закупок»; не повторяйте ввод."
+                : reason);
+        }
+    }
+
     private async Task OpenMovementDialogAsync(ProcurementPreviewRow clicked, string kind, string defaultDocument = "")
     {
         using var operation = TryBeginOperation();

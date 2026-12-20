@@ -5,7 +5,7 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerProcurement
 {
-    private const string FirstReceiptShipmentIndexSql = LeadingPositionIndexPrefix +
+    internal const string FirstReceiptShipmentIndexSql = LeadingPositionIndexPrefix +
         "OBJECT_ID(N'dbo.shipment_lines',N'U')" + LeadingPositionIndexSuffix;
 
     // Inside the caller's S-01 writer transaction only. Caller first proves the
@@ -17,27 +17,35 @@ public static partial class SqlServerProcurement
     {
         if (tx.Connection != conn || tx.IsolationLevel != IsolationLevel.ReadCommitted || position <= 0)
             throw new SqlWriteDependencyException("Требуется исходная позиция и штатная транзакция прихода.");
-        string Index(string sql)
-        {
-            using var lookup = new SqlCommand(sql, conn, tx);
-            return lookup.ExecuteScalar() is string { Length: > 0 and <= 128 } name ? name
-                : throw new SqlWriteDependencyException("Нет адресного индекса движений или ведомостей по позиции.");
-        }
-        var shipmentIndex = Index(FirstReceiptShipmentIndexSql);
-        var movementIndex = Index(IndependentMovementIndexSql);
+        if (!MatchesFirstReceiptStock(conn, tx, position, expected, lockRows: true))
+            throw new SqlWriteDependencyException("Изменились движения или ведомости позиции. Приход или отмена не проведены.");
+    }
+
+    private static string? ReadFirstReceiptIndex(SqlConnection conn, SqlTransaction tx, string sql)
+    {
+        using var lookup = new SqlCommand(sql, conn, tx);
+        return lookup.ExecuteScalar() is string { Length: > 0 and <= 128 } name ? name : null;
+    }
+
+    private static bool MatchesFirstReceiptStock(SqlConnection conn, SqlTransaction tx, long position,
+        IndependentMovementLedgerRow? expected, bool lockRows)
+    {
+        var shipmentIndex = ReadFirstReceiptIndex(conn,tx,FirstReceiptShipmentIndexSql);
+        var movementIndex = ReadFirstReceiptIndex(conn,tx,IndependentMovementIndexSql);
+        if (shipmentIndex is null || movementIndex is null)
+            throw new SqlWriteDependencyException("Нет адресного индекса движений или ведомостей по позиции.");
         using var identifiers = new SqlCommandBuilder();
         using (var shipment = new SqlCommand($"""
             SELECT TOP (1) 1 FROM dbo.shipment_lines WITH
-                (HOLDLOCK,FORCESEEK ({identifiers.QuoteIdentifier(shipmentIndex)} (position_id)))
+                ({(lockRows ? "HOLDLOCK," : "")}FORCESEEK ({identifiers.QuoteIdentifier(shipmentIndex)} (position_id)))
             WHERE position_id=@position;
             """, conn, tx))
         {
             shipment.Parameters.Add("@position", SqlDbType.BigInt).Value = position;
-            if (shipment.ExecuteScalar() is not null)
-                throw new SqlWriteDependencyException("Позиция уже в ведомости. Приход или отмена не проведены.");
+            if (shipment.ExecuteScalar() is not null) return false;
         }
-        if (!MatchesFirstReceiptLedger(ReadIndependentMovementLedger(conn, tx, position, movementIndex, firstReceipt: true), expected))
-            throw new SqlWriteDependencyException("Движения позиции изменились. Приход или отмена не проведены.");
+        return MatchesFirstReceiptLedger(ReadIndependentMovementLedger(conn, tx, position, movementIndex,
+            firstReceipt: true, lockRows: lockRows), expected);
     }
 
     internal static bool MatchesFirstReceiptLedger(IReadOnlyList<IndependentMovementLedgerRow>? current,

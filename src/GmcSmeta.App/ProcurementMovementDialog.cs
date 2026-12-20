@@ -42,9 +42,11 @@ public sealed class ProcurementMovementDialog : Window
 
     public ProcurementMovementDialog(string kind,
         IReadOnlyList<ProcurementPreviewRow> rows,
-        SqlServerProcurement.MovementHistoryRow? edit = null, string defaultDocument = "")
+        SqlServerProcurement.MovementHistoryRow? edit = null, string defaultDocument = "", bool firstReceiptOnly = false)
     {
         if (rows.Count == 0) throw new ArgumentException("Нет позиций для проведения движения.");
+        if (firstReceiptOnly && (kind != "in" || edit is not null || rows.Count != 1))
+            throw new ArgumentException("Первый приход относится к одной позиции.");
         _kind = kind;
         Title = edit is null ? SqlServerProcurement.MovementKindLabel(kind) :
             "Изменить движение — " + SqlServerProcurement.MovementKindLabel(kind);
@@ -70,6 +72,7 @@ public sealed class ProcurementMovementDialog : Window
         {
             Text = kind switch
             {
+                "in" when firstReceiptOnly => "Можно принять весь объём или часть. В S-01 пока подключён только первый приход: следующую поставку этой позиции здесь не провести.",
                 "in" => "По умолчанию — сколько ещё не пришло. Можно провести частичную поставку.",
                 "out" => "По умолчанию — сколько ещё не выдано. Выдача попадёт в ведомость объекта.",
                 "back" => "Введите количество, возвращённое с объекта.",

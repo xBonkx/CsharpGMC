@@ -230,7 +230,7 @@ internal static class SqlWriteProtocolAdmission
 
     internal static bool IsStandardGeneratedIdentityKind(string kind) =>
         kind is SqlKpCopyCommand.FixtureKind or SqlAreaBySystemCommand.FixtureKind or
-            SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind;
+            SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.FixtureKind;
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
@@ -311,12 +311,14 @@ internal static class SqlWriteProtocolAdmission
             var kpCopy = BindExtension("@manifestKpCopyKind", SqlKpCopyCommand.FixtureKind);
             var areaBySystem = BindExtension("@manifestAreaBySystemKind", SqlAreaBySystemCommand.FixtureKind);
             var emptyKpTrash = BindExtension("@manifestEmptyKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind);
+            var firstReceipt = BindExtension("@manifestFirstReceiptKind", SqlServerProcurement.OwnedFirstReceipt.FixtureKind);
             exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + kpCopy + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + areaBySystem + " THEN 1 ELSE 0 END" +
-                " + CASE WHEN " + emptyKpTrash + " THEN 1 ELSE 0 END)";
+                " + CASE WHEN " + emptyKpTrash + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + firstReceipt + " THEN 1 ELSE 0 END)";
         }
         return NativeAdapterRegistryPredicate + " AND (SELECT COUNT(*) FROM dbo.gmc_write_adapters)=" + exactCount + " AND " +
             "NOT EXISTS(SELECT DATALENGTH(expected.kind),CONVERT(varbinary(128),expected.kind) FROM (VALUES " +
@@ -336,6 +338,8 @@ internal static class SqlWriteProtocolAdmission
                 SqlAreaBySystemCommand.FixtureKind => (adapter as SqlAreaBySystemCommand)?.FixtureNonce,
                 SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind =>
                     (adapter as SqlServerWorkspace.SqlEmptyKpTrashCommand)?.FixtureNonce,
+                SqlServerProcurement.OwnedFirstReceipt.FixtureKind =>
+                    (adapter as SqlServerProcurement.OwnedFirstReceipt)?.FixtureNonce,
                 _ => null
             };
         else

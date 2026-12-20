@@ -220,7 +220,7 @@ internal static class PilotAgreementProcurementCases
         Reserve(after);
         var blockedByDraft = false;
         try { SqlServerProcurement.RequireFirstReceiptStock(peer, after, position, receipt); }
-        catch (SqlWriteDependencyException ex) when (ex.Message.Contains("уже в ведомости", StringComparison.Ordinal))
+        catch (SqlWriteDependencyException ex) when (ex.Message.Contains("ведомости позиции", StringComparison.Ordinal))
         { blockedByDraft = true; }
         PilotRunner.Check(blockedByDraft, "Draft line was not seen for the received position");
         PilotRunner.Check(SqlServerProcurement.MovementsForPosition(peer, contract, position, tx: after)

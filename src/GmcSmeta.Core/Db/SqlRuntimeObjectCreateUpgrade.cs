@@ -18,8 +18,48 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 ? (c, t) => SqlServerWorkspace.SqlKpApplicationCommand.ReviewedIndexes(c, t, default)
                 : (c, t) => SqlExcelCreateCommand.ReviewedLegalShape(c, t, default, ds: true));
 
+    internal static bool EnableFirstReceipt(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlServerProcurement.OwnedFirstReceipt.FixtureKind,
+            (c, t) =>
+            {
+                using var slot = new SqlCommand("SELECT CASE WHEN (" +
+                    SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate + ") THEN 1 ELSE 0 END;", c, t);
+                return Equals(slot.ExecuteScalar(), 1) && SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(c, t);
+            }, (c, t) =>
+            {
+                EnsureFirstReceiptIndex(c, t, movements: true);
+                EnsureFirstReceiptIndex(c, t, movements: false);
+            });
+
+    private static void EnsureFirstReceiptIndex(SqlConnection conn, SqlTransaction tx, bool movements)
+    {
+        using var probe = new SqlCommand(movements ? SqlServerProcurement.IndependentMovementIndexSql :
+            SqlServerProcurement.FirstReceiptShipmentIndexSql, conn, tx);
+        if (probe.ExecuteScalar() is string { Length: > 0 and <= 128 }) return;
+        // The authorized setup already has a verified backup and an idle, exact deployment.
+        // No repair of a named but incompatible index and no changes to business values.
+        using var create = new SqlCommand(FirstReceiptPositionIndexDdl(movements), conn, tx) { CommandTimeout = 30 };
+        create.ExecuteNonQuery();
+    }
+
+    internal static string FirstReceiptPositionIndexDdl(bool movements)
+    {
+        var table = movements ? "dbo.movements" : "dbo.shipment_lines";
+        var index = movements ? "IX_gmc_receipt_movements_position" : "IX_gmc_receipt_shipment_lines_position";
+        return $"""
+            IF NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'{table}',N'U')
+              AND name=N'position_id' AND user_type_id=system_type_id
+              AND system_type_id=TYPE_ID(N'bigint') AND max_length=8 AND is_computed=0)
+              OR EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'{table}',N'U') AND name=N'{index}')
+                THROW 51006,'Cannot prepare the exact first receipt position index',1;
+            CREATE INDEX [{index}] ON {table}(position_id);
+            """;
+    }
+
     private static bool EnableKind(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
-        string deployment, Guid epoch, string exactKind, Func<SqlConnection, SqlTransaction, bool>? reviewedShape)
+        string deployment, Guid epoch, string exactKind, Func<SqlConnection, SqlTransaction, bool>? reviewedShape,
+        Action<SqlConnection, SqlTransaction>? prepareMissing = null)
     {
         if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted ||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
@@ -28,22 +68,22 @@ internal static class SqlRuntimeObjectCreateUpgrade
         SqlRuntimeInstaller.RequireIdle(conn, tx);
         SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
         RequireExactInstallation(conn, tx, deployment, epoch);
-        if (reviewedShape?.Invoke(conn, tx) == false)
-            throw new InvalidOperationException("Не подтверждены адресные индексы для этой операции; манифест не изменён.");
         using var cmd = new SqlCommand("""
             SELECT protocol_version,enabled FROM dbo.gmc_write_adapters WITH(UPDLOCK,HOLDLOCK)
             WHERE DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind);
             """, conn, tx);
         cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = exactKind;
+        bool exists;
         using (var reader = cmd.ExecuteReader())
         {
-            if (reader.Read())
-            {
-                if (reader.GetInt32(0) != 2 || !reader.GetBoolean(1) || reader.Read())
-                    throw new InvalidOperationException("Adapter was disabled or has unexpected metadata; no implicit enable or repair.");
-                return false; // An already enabled exact kind is an inspection, not another write.
-            }
+            exists = reader.Read();
+            if (exists && (reader.GetInt32(0) != 2 || !reader.GetBoolean(1) || reader.Read()))
+                throw new InvalidOperationException("Adapter was disabled or has unexpected metadata; no implicit enable or repair.");
         }
+        if (!exists) prepareMissing?.Invoke(conn, tx);
+        if (reviewedShape?.Invoke(conn, tx) == false)
+            throw new InvalidOperationException("Не подтверждены адресные индексы для этой операции; манифест не изменён.");
+        if (exists) return false; // An already enabled exact kind is an inspection, not another write.
         cmd.CommandText = "INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1);";
         if (SqlDmlCount.Execute(cmd) != 1)
             throw new InvalidOperationException("Expected one new adapter row.");

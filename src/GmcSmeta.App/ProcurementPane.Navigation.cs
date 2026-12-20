@@ -125,10 +125,13 @@ public partial class ProcurementPane
         var hasDue = TryGetScopedBulkField(selection, SqlProcurementField.DueDate, out var dates);
         var hasOrder = TryGetScopedOrderOriginals(selection, out _);
         var hasShop = hasOrder && TryGetScopedShopSupplier(basis, out _);
+        var hasFirstReceipt = CanOpenScopedFirstReceipt(selection);
         SqlProcurementFieldOriginal[] suppliers = [];
         var hasSupplier = includeSupplier && TryGetScopedSupplierSelection(selection, out suppliers);
         var canRequest = includeSupplier && !_controlExportBusy && ScopedBuyReportReady;
-        if (!hasStage && !hasDue && !hasOrder && !hasSupplier && !canRequest) return false;
+        var hasInvoice = includeSupplier && selection is [var row] && ReferenceEquals(row, SelectedHistoryRow()) &&
+            CanEditScopedBuyInvoice();
+        if (!hasStage && !hasDue && !hasOrder && !hasSupplier && !hasFirstReceipt && !canRequest && !hasInvoice) return false;
         var attachment = _attachmentGeneration;
         var generation = _reloadGeneration;
         var selectionVersion = _scopedBuySelectionVersion;
@@ -160,6 +163,7 @@ public partial class ProcurementPane
                     await OpenScopedSupplierRequestAsync();
                 else SetStatus("Данные или выбор изменились. Откройте меню заново.");
             }, "File", enabled: canRequest);
+            AddScopedBuyInvoiceAction(menu, selection);
             menu.Items.Add(new Separator());
         }
 
@@ -192,12 +196,23 @@ public partial class ProcurementPane
         {
             if (!IsCurrent(SqlProcurementField.DueDate, dates))
             { SetStatus("Данные или выбор изменились. Откройте меню заново."); return; }
+            var common = dates[0].InputText;
+            var initial = dates.All(original => original.InputText == common) ? common : "";
             var prompt = new PromptDialog("Ожидаем поставку",
-                "Дата: 25.11, 25.11.2026 или +7 (пусто — очистить)", "")
-            { Owner = Window.GetWindow(this) };
-            if (prompt.ShowDialog() == true)
+                "Дата: 25.11, 25.11.2026 или +7. Пустое поле оставит сроки без изменений.", initial)
+            { Owner = owner };
+            if (prompt.ShowDialog() == true && !string.IsNullOrWhiteSpace(prompt.Value) && prompt.Value != initial)
                 Submit(SqlProcurementField.DueDate, dates, prompt.Value);
         }, "History", enabled: hasDue);
+        var dated = dates.Count(original => original.Value.Value is DateTime);
+        MenuAction(menu, "Очистить срок поставки…", (_, _) =>
+        {
+            if (!IsCurrent(SqlProcurementField.DueDate, dates))
+            { SetStatus("Данные или выбор изменились. Откройте меню заново."); return; }
+            if (MessageBox.Show(owner!, $"Убрать срок поставки у выбранных позиций? Позиций со сроком: {dated}.",
+                "Срок поставки", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+                Submit(SqlProcurementField.DueDate, dates, "");
+        }, enabled: hasDue && dated > 0);
         MenuAction(menu, "Заказ / оплата…", (_, _) =>
         {
             if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
@@ -205,6 +220,14 @@ public partial class ProcurementPane
                 OpenScopedBuyOrder(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "File", shortcut: "F4", enabled: hasOrder);
+        MenuAction(menu, "Пришло на склад…", async (_, _) =>
+        {
+            if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
+                owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
+                CanOpenScopedFirstReceipt(selection))
+                await OpenScopedFirstReceiptAsync(selection);
+            else SetStatus("Первый приход доступен только для одной актуальной позиции без движений.");
+        }, "Download", enabled: hasFirstReceipt);
         MenuAction(menu, "Отдать в цех…", (_, _) =>
         {
             if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
@@ -312,6 +335,33 @@ public partial class ProcurementPane
         GridSortMenu.Show(button, ProcurementViewPlanner.Sorts, _viewSort, "kp",
             () => IsLoaded && IsVisible && attachment == _attachmentGeneration && !_batchBusy,
             key => { _viewSort = key; RequestBuyFilter(); });
+    }
+
+    // «Ещё» and the row's right-click menu share the same exact one-row route.
+    private void AddScopedBuyInvoiceAction(ContextMenu menu, ProcurementPreviewRow[] selected)
+    {
+        var invoiceBasis = _scopedBuySnapshot;
+        var invoiceSelection = _scopedBuySelectionVersion;
+        var attachment = _attachmentGeneration;
+        var generation = _reloadGeneration;
+        var visit = _controlExportVisibilityGeneration;
+        var owner = Window.GetWindow(this);
+        var row = selected is [var only] ? only : null;
+        SqlProcurementFieldOriginal? exact = null;
+        var offered = row is not null && ReferenceEquals(row, SelectedHistoryRow()) &&
+            CanEditScopedBuyInvoice() && TryGetScopedBuyOriginal(row, "invoice_ref", out exact);
+        MenuAction(menu, "Номер счёта…", (_, _) =>
+        {
+            if (offered && row is not null && ReferenceEquals(row, SelectedHistoryRow()) &&
+                owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
+                ReferenceEquals(invoiceBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
+                generation == _reloadGeneration && invoiceSelection == _scopedBuySelectionVersion &&
+                visit == _controlExportVisibilityGeneration && CurrentBuyingSelection(selected) &&
+                CanEditScopedBuyInvoice() && TryGetScopedBuyOriginal(row, "invoice_ref", out var current) &&
+                ReferenceEquals(exact, current))
+                EditScopedBuyInvoice();
+            else SetStatus("Данные или выбор изменились. Откройте меню заново.");
+        }, enabled: offered);
     }
 
     private void ProcurementMore_Click(object sender, RoutedEventArgs e)
@@ -433,16 +483,7 @@ public partial class ProcurementPane
         MenuAction(menu, _pendingScopedBuy is null ? "Обновить" : "Сверить запись закупок", ProcurementRefresh_Click, "Refresh");
         if (_scopedBuyNonce is not null)
         {
-            var invoiceBasis = _scopedBuySnapshot;
-            var invoiceSelection = _scopedBuySelectionVersion;
-            MenuAction(menu, "Номер счёта…", (_, _) =>
-            {
-                if (ReferenceEquals(invoiceBasis, _scopedBuySnapshot) && attachment == _attachmentGeneration &&
-                    generation == _reloadGeneration && invoiceSelection == _scopedBuySelectionVersion &&
-                    CurrentBuyingSelection(selected) && CanEditScopedBuyInvoice())
-                    EditScopedBuyInvoice();
-                else SetStatus("Данные или выбор изменились. Откройте меню заново.");
-            }, enabled: CanEditScopedBuyInvoice());
+            AddScopedBuyInvoiceAction(menu, selected);
             var undoStep = ScopedBuyHistoryTop(true);
             var redoStep = ScopedBuyHistoryTop(false);
             // Hiding and returning can leave both the snapshot and stack unchanged.
