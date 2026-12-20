@@ -185,6 +185,21 @@ public partial class EstimateView
                 _ = main.RunOwnedEmptyKpTrashAsync(document);
             };
         }
+        else if (_scopedReadNonce is not null && document.Kind == "dop")
+        {
+            var delete = ContextMenuIcons.Create("Удалить документ…", "Trash", false, danger: true);
+            delete.ToolTip = MainWindow.ScopedDocumentDeleteUnavailable;
+            ToolTipService.SetShowOnDisabled(delete, true);
+            menu.Items.Add(delete);
+            menu.Opened += async (_, _) => await main.EnableProbedEmptyDopTrashAsync(delete, document,
+                () => menu.IsOpen && ReferenceEquals(_documentActionsMenu, menu) && Current());
+            delete.Click += (_, _) =>
+            {
+                if (!delete.IsEnabled || !Current()) return;
+                menu.IsOpen = false;
+                _ = main.RunOwnedEmptyDopTrashAsync(document);
+            };
+        }
         else Add("Удалить документ…", DeleteContract_Click, "Trash", () => _scopedReadNonce is null && ordinary && Write(false),
             danger: true, disabledReason: _scopedReadNonce is null ? null : () => MainWindow.ScopedDocumentDeleteUnavailable);
 

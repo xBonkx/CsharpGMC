@@ -94,7 +94,7 @@ public static partial class SqlServerWorkspace
             ("price_history", "contract_id")
         ];
 
-        private static readonly string SafeIncomingSchemaPredicate =
+        internal static readonly string SafeIncomingSchemaPredicate =
             SqlWriteProtocolAdmission.MetadataVisiblePredicate +
             " AND OBJECT_ID(N'dbo.contracts',N'U') IS NOT NULL AND NOT EXISTS (" +
             """
@@ -118,14 +118,15 @@ public static partial class SqlServerWorkspace
               ))
             """;
 
+        internal static string NoIncomingRanges(string hold) => string.Concat(RelatedKeys.Select(key =>
+            " AND NOT EXISTS(SELECT 1 FROM dbo." + key.Table + hold + " WHERE " + key.Column + "=@id)"));
+
         // Separate queries by leading key so the writer doesn't turn a single
         // empty document into a table lock. Missing usable indexes fail closed.
         internal static string ShapeSql(bool forWrite, bool present)
         {
             var hold = forWrite ? " WITH (HOLDLOCK,FORCESEEK)" : "";
             var root = forWrite ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
-            string Missing(string table, string key) =>
-                " AND NOT EXISTS(SELECT 1 FROM dbo." + table + hold + " WHERE " + key + "=@id)";
             var candidate = present
                 ? "EXISTS(SELECT 1 FROM dbo.contracts c" + root +
                   " WHERE c.id=@id AND c.object_id=@owner AND c.locked=0 AND c.kind=N'kp'" +
@@ -138,7 +139,7 @@ public static partial class SqlServerWorkspace
                   " WHERE [key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),@id) AND [value] IS NOT NULL)";
             return "SELECT CONVERT(bit,CASE WHEN " + SafeIncomingSchemaPredicate + " AND " + candidate +
                 " AND EXISTS(SELECT 1 FROM dbo.objects" + hold + " WHERE id=@owner AND archived=0)" +
-                string.Concat(RelatedKeys.Select(key => Missing(key.Table, key.Column))) +
+                NoIncomingRanges(hold) +
                 " THEN 1 ELSE 0 END);";
         }
 

@@ -340,6 +340,11 @@ public partial class ActsEditorView
         return "Завершите ввод или обновите КС-2 перед удалением.";
     }
 
+    private bool CanToggleScopedSmrBySystem =>
+        _details is { } details && string.IsNullOrEmpty(details.SectionAmountsJson) &&
+        _scopedInputs?.Adjustment is { } basis && basis.Identity.SectionJson.Length == 0 &&
+        SqlActAdjustmentCommand.SupportsBySystemForm(basis.Identity);
+
     private void ApplyScopedInputAccess()
     {
         if(_scopedReadNonce is null) return;
@@ -347,6 +352,7 @@ public partial class ActsEditorView
         var available=admitted && !_signed;
         SignedCheck.IsEnabled=admitted && _scopedInputs?.Signature is not null;
         PropsButton.IsEnabled=available && _scopedInputs?.Properties is not null;
+        SmrBySystemCheck.IsEnabled=available && CanToggleScopedSmrBySystem;
         ExtraMenuItem.IsEnabled=available && _scopedInputs?.ExtrasEnabled==true;
         ActDiscountMenuItem.Visibility=SectionAmountsMenuItem.Visibility=
             _scopedInputs?.Adjustment is not null ? Visibility.Visible : Visibility.Collapsed;

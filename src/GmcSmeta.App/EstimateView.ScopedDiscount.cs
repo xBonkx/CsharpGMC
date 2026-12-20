@@ -1,3 +1,4 @@
+using SqlEmptyDopTrashRestoreCommand = GmcSmeta.Core.Db.SqlServerTrash.SqlEmptyDopTrashRestoreCommand;
 using ContractHeaderCommand = GmcSmeta.Core.Db.SqlServerWorkspace.SqlContractHeaderCommand;
 using System.Windows;
 using System.Windows.Controls;
@@ -249,7 +250,8 @@ public partial class EstimateView
                 : pending?.Adapter is SqlMaterialSupplierCreateCommand supplierCreate
                 ? supplierCreate.ReadReceiptValues(conn, tx, _contractId, ct)
                 : pending is null or { Adapter: SqlSectionCreateCommand or SqlAreaBySystemCommand } or { Adapter: SqlProcurementFieldCommand { MaterialSupplierTransition: not null } } ? null :
-                    ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity,out createdPosition);
+                    ReadScopedStructureReceipt(conn, tx, _contractId, pending, ct, out restoredIdentity, out createdPosition,
+                        cursor, pendingReadback?.Receipt.GeneratedIdentity);
             Workspace.ScopedObjectNavigation? trashNavigation = null;
             string? trashNavigationError = null;
             if (restoredIdentity is { } restored && structural is not null)
@@ -789,6 +791,7 @@ public partial class EstimateView
     private bool IsScopedHistoryNeutral(ISqlWriteAdapter adapter) =>
         adapter is SqlTrashForgetCommand ||
         adapter is SqlStandaloneTrashRestoreCommand restored && !restored.AffectsLiveContract(_contractId) ||
+        adapter is SqlEmptyDopTrashRestoreCommand paired && !paired.AffectsLiveContract(_contractId) ||
         adapter is SqlStageRestoreCommand stage && !stage.AffectsLiveContract(_contractId);
 
     private void ClearScopedEstimateHistory()
@@ -875,7 +878,7 @@ public partial class EstimateView
             _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             throw new InvalidOperationException(caption + ": контекст изменился.");
-        if (prepared.Adapter is SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlStageRestoreCommand &&
+        if (prepared.Adapter is SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlStageRestoreCommand or SqlEmptyDopTrashRestoreCommand &&
             Window.GetWindow(this) is MainWindow shell && !shell.CanStartScopedTrashLifecycle(prepared.Adapter, this))
             throw new InvalidOperationException("Сначала завершите операции затронутых документов и сверку корзины.");
         var connectionString = _sqlConnectionString;
@@ -1117,7 +1120,7 @@ public partial class EstimateView
                 return loaded.ContractHeaderReadbackOperation == pending.Command.Intent.OperationId;
             if (pending.Command.Adapter is SqlServerWorkspace.SqlContractLockCommand)
                 return MatchesScopedStructuralChange(loaded, change);
-            if (pending.Command.Adapter is SqlEstimateIdentityCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlSystemSmrTransferCommand ||
+            if (pending.Command.Adapter is SqlEstimateIdentityCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlExcelAppendCommand or SqlTrashForgetCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand or SqlSystemSmrTransferCommand ||
                 IsScopedStageCommand(pending.Command.Adapter))
                 return MatchesScopedStructuralChange(loaded,change);
             if (loaded.ArticleOriginal is not { } articles || articles.ContractId != _contractId ||
@@ -1162,7 +1165,7 @@ public partial class EstimateView
                         : loaded.Cells is { } cells && number.MatchesOwnedReadback(pending.Receipt, cells.Numbers)
                     : pending.Receipt.Changes.All(Matches)))
         {
-            if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand &&
+            if (pending.Command.Adapter is SqlStageRestoreCommand or SqlStandaloneTrashRestoreCommand or SqlEmptyDopTrashRestoreCommand &&
                 Window.GetWindow(this) is MainWindow shell)
                 shell.NotifyScopedTrashCaches(pending.Command.Adapter, this);
             return true;

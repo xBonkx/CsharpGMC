@@ -9,7 +9,7 @@ namespace GmcSmeta.App;
 public partial class MainWindow
 {
     internal const string ScopedDocumentDeleteUnavailable =
-        "Удаление целого документа в корзину пока не подключено в режиме S-01.";
+        "Для этого документа перенос и восстановление из корзины в режиме S-01 недоступны.";
 
     private bool _workspaceDeletionBusy;
     private bool _workspaceDeletionUncertain;
@@ -124,7 +124,9 @@ public partial class MainWindow
     {
         if (ScopedShellNonce is not null)
         {
-            StatusText.Text = ScopedDocumentDeleteUnavailable;
+            if (CanOfferOwnedEmptyDopTrash(doc))
+                await RunOwnedEmptyDopTrashAsync(doc);
+            else StatusText.Text = ScopedDocumentDeleteUnavailable;
             return;
         }
         if (!CanDeleteWorkspace || doc.IsKpArchived || doc.Locked || doc.IsStage || doc.StageRest ||

@@ -1,3 +1,4 @@
+using SqlEmptyDopTrashRestoreCommand = GmcSmeta.Core.Db.SqlServerTrash.SqlEmptyDopTrashRestoreCommand;
 using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
@@ -30,6 +31,7 @@ public partial class TrashWindow : Window
     internal SqlStageRestoreCommand.Original? ScopedSelection { get; private set; }
     internal SqlTrashForgetCommand.Original? ScopedForgetSelection { get; private set; }
     internal SqlStandaloneTrashRestoreCommand.Original? ScopedStandaloneSelection { get; private set; }
+    internal SqlEmptyDopTrashRestoreCommand.Original? ScopedEmptyDopSelection { get; private set; }
     private string _revision = "";
     private bool _commitUncertain;
     private bool _mutationBusy;
@@ -66,6 +68,7 @@ public partial class TrashWindow : Window
         {
             EmptyDocumentEntryNumberColumn.Visibility = Visibility.Visible;
             Title = fullId == 0 ? "Корзина" : "Корзина — этапы открытого КП и отдельные записи";
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(RestoreButton, true);
             TrashGrid.SelectionChanged += (_, _) => RefreshScopedSelectionButtons();
         }
         RestoreButton.IsEnabled = ForgetButton.IsEnabled = false;
@@ -151,8 +154,18 @@ public partial class TrashWindow : Window
         var ready = _canWrite && IsLoaded && ScopedReadCurrent && _loadCancellation is null && !_mutationBusy &&
             !_commitUncertain && TrashGrid.SelectedItems.Count == 1;
         var row = ready ? TrashGrid.SelectedItem as Row : null;
-        RestoreButton.IsEnabled = row is not null && (row.Entry.StageOf is null || _scopedFullId == 0 || row.Entry.StageOf == _scopedFullId);
-        ForgetButton.IsEnabled = row is not null && row.Entry.StageOf is null;
+        RestoreButton.IsEnabled = row is not null && CanSelectScoped(row, forget: false);
+        ForgetButton.IsEnabled = row is not null && CanSelectScoped(row, forget: true);
+        RestoreButton.ToolTip = row?.Entry is { IsPairedEmptyDop: true, PairedEmptyDopRestoreAvailable: false }
+            ? "Восстановление допсоглашения пока не допущено на этом подключении. Запись остаётся в корзине." : null;
+    }
+
+    private bool CanSelectScoped(Row row, bool forget)
+    {
+        if (row.Entry.IsPairedEmptyDop)
+            return !forget && row.Entry.PairedEmptyDopRestoreAvailable && row.Entry.StageOf is null && row.Entry.DaysLeft > 0;
+        return forget ? row.Entry.StageOf is null :
+            row.Entry.StageOf is not long parent || _scopedFullId == 0 || parent == _scopedFullId;
     }
 
     private long? CurrentId() => TrashGrid.SelectedItem is Row row ? row.Id : null;
@@ -231,7 +244,7 @@ public partial class TrashWindow : Window
         if (!_canWrite || !IsLoaded || !ScopedReadCurrent || _loadCancellation is not null || _mutationBusy || _commitUncertain ||
             _scopedDisplayedCursor is not { IsPartial: false } shown ||
             TrashGrid.SelectedItems.Count != 1 || TrashGrid.SelectedItem is not Row row ||
-            (forget ? row.Entry.StageOf is not null : row.Entry.StageOf is long parent && _scopedFullId != 0 && parent != _scopedFullId)) return;
+            !CanSelectScoped(row, forget)) return;
         using var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
         var token = cancellation.Token;
@@ -246,9 +259,13 @@ public partial class TrashWindow : Window
         SqlStageRestoreCommand.Original? original = null;
         SqlTrashForgetCommand.Original? discard = null;
         SqlStandaloneTrashRestoreCommand.Original? standalone = null;
+        SqlEmptyDopTrashRestoreCommand.Original? paired = null;
         try
         {
-            if (forget)
+            if (row.Entry.IsPairedEmptyDop)
+                paired = await SqlEmptyDopTrashRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
+                    row.Entry, shown, token);
+            else if (forget)
                 discard = await SqlTrashForgetCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
                     row.Entry, _scopedEpoch, token, shown);
             else if (row.Entry.StageOf is null)
@@ -258,15 +275,18 @@ public partial class TrashWindow : Window
                 original = await SqlStageRestoreCommand.CaptureOwnedEntryAsync(_connectionString, nonce,
                     row.Entry, row.Entry.StageOf!.Value, _scopedEpoch, token, shown);
             if (!SameSelection()) return;
-            var caption = forget ? "Удалить навсегда" : standalone is not null ? "Восстановление из корзины" : "Восстановление этапа";
+            var caption = forget ? "Удалить навсегда" : paired is not null ? "Восстановление допсоглашения" :
+                standalone is not null ? "Восстановление из корзины" : "Восстановление этапа";
             var details = forget
                 ? "Снимок будет удалён без возможности возврата. Связанные архивы и файлы проверяются на сервере."
+                : paired is not null
+                    ? "Допсоглашение вернётся в исходный договор и получит новый ID. Другая карточка не создаётся."
                 : standalone is not null
                     ? "Записи получат новые ID. Связи и защищённые данные проверяются на сервере." +
                         (standalone.Entry.Kind == "contract" && !standalone.DestinationExists
                             ? " Исходная карточка отсутствует, будет создана новая." : "")
                     : "Этап получит новый ID, распределение и остаток будут пересчитаны.";
-            var entryLabel = !forget && standalone is not null && row.EmptyDocumentEntryNumber.Length > 0
+            var entryLabel = !forget && (standalone is not null || paired is not null) && row.EmptyDocumentEntryNumber.Length > 0
                 ? $"Запись №{row.EmptyDocumentEntryNumber}. " : "";
             if (MessageBox.Show(this,
                 $"{(forget ? "Удалить навсегда" : "Восстановить")} «{row.Title}»?\nКарточка: {row.ObjectName}. Позиций: {row.RowsText}.\n" +
@@ -298,6 +318,7 @@ public partial class TrashWindow : Window
             ScopedSelection = original;
             ScopedForgetSelection = discard;
             ScopedStandaloneSelection = standalone;
+            ScopedEmptyDopSelection = paired;
             DialogResult = true;
         }
         else if (reload && IsLoaded) await SafeReloadAsync();
@@ -367,7 +388,7 @@ public partial class TrashWindow : Window
         public long Id => Entry.Id;
         public string EmptyDocumentEntryNumber => Entry is { Kind: "contract", StageOf: null, Rows: 0 }
             ? Entry.Id.ToString(CultureInfo.InvariantCulture) : "";
-        public string KindText => Entry.Kind == "object" ? "Карточка" : "Документ";
+        public string KindText => Entry.IsPairedEmptyDop ? "Допсоглашение" : Entry.Kind == "object" ? "Карточка" : "Документ";
         public string Title => Entry.Title;
         public string ObjectName => Entry.ObjectName;
         public string RowsText => Entry.Rows.ToString(CultureInfo.InvariantCulture);

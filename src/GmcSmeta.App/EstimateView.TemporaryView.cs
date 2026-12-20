@@ -203,7 +203,14 @@ public partial class EstimateView
                 _scopedReadNonce is not null ? CanStartScopedPositionInsert(selected,component:true) :
                     canWrite && ordinaryAnchor && selected is { IsSystem: false }, "Shift+Insert", glyph: "Stage",
                 writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionInsert(selected,component:true));
-        Add("Из справочника…", () => AddFromCatalog_Click(this, new RoutedEventArgs()), canWrite && ordinaryAnchor, "Ctrl+K", glyph: "Book");
+        var catalogNonce = _scopedReadNonce;
+        var catalogVisit = _scopedEstimateVisit;
+        bool CatalogReady() => catalogNonce == _scopedReadNonce && (catalogNonce is null
+            ? CanWrite() && revision == _serverRevision
+            : catalogVisit == _scopedEstimateVisit && CanOpenScopedCatalogFromEstimate());
+        Add(catalogNonce is null || HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
+            () => AddFromCatalog_Click(this, new RoutedEventArgs()),
+            ordinaryAnchor && CatalogReady(), "Ctrl+K", glyph: "Book", writeGuard: CatalogReady);
         Add("Добавить систему", () => AddSection_Click(this, new RoutedEventArgs()), _scopedReadNonce is not null ? CanStartScopedSystemCreate() : canWrite && (ordinaryAnchor || emptyDocument),
             "Ctrl+Shift+Insert", needsAnchor: false, glyph: "Layers",
             writeGuard: _scopedReadNonce is null ? null : CanStartScopedSystemCreate);

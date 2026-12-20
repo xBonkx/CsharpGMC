@@ -124,6 +124,34 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Equal(kind, missing.Parameters["@generatedFenceKind"].Value);
     }
 
+    [Fact]
+    public void EmptyDopTrashAndRestoreAreAnOptionalPairWithProtectedReceipts()
+    {
+        const string move = "fixture32_empty_dop_to_trash";
+        const string restore = "fixture32_empty_dop_restore";
+        foreach (var kind in new[] { move, restore })
+        {
+            Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+            Assert.False(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind.ToUpperInvariant()));
+            Assert.DoesNotContain(kind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
+            Assert.DoesNotContain(kind, SqlWriteProtocolAdmission.Fixture32Kinds);
+            Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(kind, new GenericAdapter(kind)));
+            using var recovery = new SqlCommand();
+            SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(recovery, kind);
+            Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate, recovery.CommandText);
+            Assert.Equal(kind, recovery.Parameters["@generatedFenceKind"].Value);
+        }
+        using var bind = new SqlCommand();
+        var manifest = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(bind);
+        Assert.Equal(move, bind.Parameters["@manifestEmptyDopTrashKind"].Value);
+        Assert.Equal(restore, bind.Parameters["@manifestEmptyDopRestoreKind"].Value);
+        var moveAt = manifest.IndexOf("DATALENGTH(@manifestEmptyDopTrashKind)", StringComparison.Ordinal);
+        var restoreAt = manifest.IndexOf("DATALENGTH(@manifestEmptyDopRestoreKind)", StringComparison.Ordinal);
+        Assert.True(moveAt >= 0 && restoreAt > moveAt);
+        Assert.Contains(" AND EXISTS", manifest[moveAt..restoreAt]);
+        Assert.Contains(" THEN 2 ELSE 0 END", manifest[restoreAt..]);
+    }
+
     private sealed class GenericAdapter(string kind) : ISqlWriteAdapter
     {
         public string Kind => kind;

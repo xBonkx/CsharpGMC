@@ -217,6 +217,10 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(stageTarget.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } summarySupplier)
                 return (SqlWriteJournalResult.Recorded(summarySupplier.ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)), false);
+            if (adapter is SqlServerTrash.SqlEmptyDopTrashCommand emptyDopTrash)
+                return (SqlWriteJournalResult.Recorded(emptyDopTrash.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerTrash.SqlEmptyDopTrashRestoreCommand emptyDopRestore)
+                return (SqlWriteJournalResult.Recorded(emptyDopRestore.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlOwnedLegalTransfer legalTransfer)
                 return (SqlWriteJournalResult.Recorded(legalTransfer.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerProcurement.OwnedFirstReceipt firstReceipt)

@@ -1620,7 +1620,16 @@ public partial class MainWindow : Window
                     delete.ToolTip = ScopedDocumentDeleteUnavailable;
                     ToolTipService.SetShowOnDisabled(delete, true);
                 }
-                delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
+                if (menuNonce is null) delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
+                else if (doc.Kind == "dop")
+                {
+                    menu.Opened += async (_, _) => await EnableProbedEmptyDopTrashAsync(delete, doc,
+                        () => menu.IsOpen && ValidDocumentTarget());
+                    delete.Click += (_, _) =>
+                    {
+                        if (delete.IsEnabled) RunDocumentCommand(() => _ = RunOwnedEmptyDopTrashAsync(doc));
+                    };
+                }
                 menu.Items.Add(delete);
             }
         }
@@ -1739,7 +1748,7 @@ public partial class MainWindow : Window
         if (_startupClosed || _serverConn is null || _sqlConnectionString is null) return;
         if (EmptyKpTrashAffects(contractId))
         {
-            StatusText.Text = "Сначала сверьте перенос этого КП в корзину через F5.";
+            StatusText.Text = "Сначала сверьте перенос этого документа в корзину через F5.";
             return;
         }
         if (KpApplicationAffects(contractId))

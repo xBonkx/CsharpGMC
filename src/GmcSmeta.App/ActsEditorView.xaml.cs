@@ -483,10 +483,7 @@ public partial class ActsEditorView : UserControl
             SmrInput.IsEnabled = !_signed && !_contractLocked && !_isPosSmr && !manualSections;
             TrInput.IsEnabled = !_signed && !_contractLocked && !manualSections;
             PnrInput.IsEnabled = !_signed && !_contractLocked;
-            SmrBySystemCheck.IsEnabled = !_signed && !_contractLocked && !manualSections &&
-                (_scopedReadNonce is null || (_scopedInputs?.Adjustment is not null &&
-                    (_scopedInputs.Adjustment.Identity.Form.Length==0 ||
-                     _scopedInputs.Adjustment.Identity.SpecialForm is not null)));
+            SmrBySystemCheck.IsEnabled = _scopedReadNonce is null && !_signed && !_contractLocked && !manualSections;
             var adjustmentAvailable=SqlSchemaCompatibility.Schema31WritesAllowed(_connectionString)&&_details?.SupportsAdjustment==true;
             ActDiscountMenuItem.Visibility=SectionAmountsMenuItem.Visibility=adjustmentAvailable?Visibility.Visible:Visibility.Collapsed;
             ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=adjustmentAvailable&&!_signed&&!_contractLocked;
@@ -1775,21 +1772,19 @@ public partial class ActsEditorView : UserControl
 
     private async void SmrBySystem_Changed(object sender, RoutedEventArgs e)
     {
-        var target = CaptureActCommand();
-        var current = Current;
-        if (target is null || current is null || current.Signed || _contractLocked || _details is null) return;
-        if(!string.IsNullOrEmpty(_details.SectionAmountsJson))return;
+        if (_building || _details is not { } details) return;
         var value = SmrBySystemCheck.IsChecked == true;
-        if (value == _details.SmrBySystem) return;
-        if (target.ScopedNonce is { } nonce)
+        if (value == details.SmrBySystem) return;
+        if (_scopedReadNonce is not null)
         {
+            var scopedTarget = CaptureScopedReadTarget();
             var basis = _scopedInputs?.Adjustment;
-            if (basis is null || !ScopedAdjustmentCanSubmit || !IsCurrentReadCommand(target) ||
-                !ReferenceEquals(basis, _scopedInputs?.Adjustment) ||
-                (basis.Identity.Form.Length != 0 && basis.Identity.SpecialForm is null) ||
-                basis.Identity.SectionJson.Length != 0)
+            if (scopedTarget?.ScopedNonce is not { } nonce || basis is null || !CanToggleScopedSmrBySystem ||
+                !ScopedAdjustmentCanSubmit || !IsCurrentReadCommand(scopedTarget) ||
+                !ReferenceEquals(basis, _scopedInputs?.Adjustment))
             {
-                SmrBySystemCheck.IsChecked = _details.SmrBySystem;
+                SmrBySystemCheck.IsChecked = details.SmrBySystem;
+                SetStatus("СМР по системам не сохранено. Завершите ввод или обновите КС-2.", true);
                 return;
             }
             try
@@ -1800,11 +1795,20 @@ public partial class ActsEditorView : UserControl
             }
             catch (Exception ex)
             {
-                SmrBySystemCheck.IsChecked = _details.SmrBySystem;
-                SetStatus(ex.Message, true);
+                if (ReferenceEquals(_details, details) && scopedTarget.ActId == _actId &&
+                    scopedTarget.AttachmentGeneration == _exportAttachmentGeneration)
+                {
+                    SmrBySystemCheck.IsChecked = details.SmrBySystem;
+                    SetStatus(ex.Message, true);
+                }
             }
             return;
         }
+
+        var target = CaptureActCommand();
+        var current = Current;
+        if (target is null || current is null || current.Signed || _contractLocked ||
+            !string.IsNullOrEmpty(details.SectionAmountsJson)) return;
         try
         {
             var edit = new SqlServerActs.ActDraftEdit(_details.Number, _details.Date, _details.PeriodFrom,

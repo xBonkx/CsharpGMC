@@ -210,8 +210,7 @@ public partial class MainWindow
             var shown = RequireScopedShellCursor();
             fresh = await SqlFeedSnapshot.RunOwnedSchema32Async(pending.Connection, pending.Nonce, (conn, tx, ct) =>
             {
-                var next = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, shown);
-                var legal = command.ReadConfirmedTargetLegalIdInSnapshot(conn, tx, _legalTransferSession, result, ct, next);
+                var (legal, next) = command.ReadConfirmedTargetLegalIdInSnapshot(conn, tx, _legalTransferSession, result, ct, shown);
                 var source = Workspace.ReadScopedObjectNavigation(conn, tx, pending.Source.Id, null, next, ct);
                 var destination = Workspace.ReadScopedObjectNavigation(conn, tx, pending.Destination.Id, pending.Document, next, ct);
                 return (source, destination, legal);

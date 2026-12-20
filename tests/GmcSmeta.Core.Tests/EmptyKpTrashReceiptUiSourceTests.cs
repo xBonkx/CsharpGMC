@@ -19,7 +19,7 @@ public sealed class EmptyKpTrashReceiptUiSourceTests
         Assert.Contains("EmptyDocumentEntryNumberColumn.Visibility = Visibility.Visible;", window);
         Assert.Contains("Entry is { Kind: \"contract\", StageOf: null, Rows: 0 }", window);
         Assert.Contains("Entry.Id.ToString(CultureInfo.InvariantCulture)", window);
-        Assert.Contains("!forget && standalone is not null && row.EmptyDocumentEntryNumber.Length > 0", window);
+        Assert.Contains("!forget && (standalone is not null || paired is not null) && row.EmptyDocumentEntryNumber.Length > 0", window);
         Assert.Contains("Запись №{row.EmptyDocumentEntryNumber}", window);
 
         var move = Source("MainWindow.EmptyKpTrash.cs");

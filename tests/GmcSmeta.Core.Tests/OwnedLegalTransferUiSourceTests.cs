@@ -40,6 +40,16 @@ public sealed class OwnedLegalTransferUiSourceTests
         Assert.Contains("LegalTransferAffects(contractId)", Source("MainWindow.xaml.cs"));
     }
 
+    [Fact]
+    public void ReadbackReusesTheReceiptProofCursorForBothOwners()
+    {
+        var owned = Source("MainWindow.OwnedLegalTransfer.cs");
+        Assert.DoesNotContain("CaptureSchema32ReadCursor(", owned);
+        Assert.Contains("var (legal, next) = command.ReadConfirmedTargetLegalIdInSnapshot(", owned);
+        Assert.Contains("pending.Source.Id, null, next, ct", owned);
+        Assert.Contains("pending.Destination.Id, pending.Document, next, ct", owned);
+    }
+
     private static string Source(string name)
     {
         const string app = "src/GmcSmeta.App";

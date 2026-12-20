@@ -1,3 +1,4 @@
+using SqlEmptyDopTrashRestoreCommand = GmcSmeta.Core.Db.SqlServerTrash.SqlEmptyDopTrashRestoreCommand;
 using System.Windows;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
@@ -73,7 +74,7 @@ public partial class EstimateView
         cursor.IsCompletedContinuationOf(_scopedCursor) && snapshot.Revision == _serverRevision &&
         InlineStageParentEditable(snapshot);
 
-    private Func<bool> CaptureScopedStageOwner(InlineStagesSnapshot? snapshot, string nonce)
+    private Func<bool> CaptureScopedStageOwner(InlineStagesSnapshot? snapshot, string nonce, bool forOwnSubmission = false)
     {
         var connection = _sqlConnectionString;
         var contract = _contractId;
@@ -93,8 +94,9 @@ public partial class EstimateView
             window is not null && ReferenceEquals(window, Window.GetWindow(this)) &&
             ReferenceEquals(estimate, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
             ReferenceEquals(observed, _scopedStageObservedCursor) && ReferenceEquals(feed, _scopedFeedCursor) &&
-            (snapshot is null ? estimate is not null && ScopedEstimateReady(estimate) :
-                CanRunInlineStageCommand(snapshot));
+            (forOwnSubmission ? snapshot is null && estimate is not null && !_detached && IsLoaded && IsVisible &&
+                IsEnabled && _scopedWritePending && Volatile.Read(ref _pendingWrites) == 1 && ScopedQueuePending == 0 :
+                snapshot is null ? estimate is not null && ScopedEstimateReady(estimate) : CanRunInlineStageCommand(snapshot));
     }
 
     private static bool IsScopedStageCommand(ISqlWriteAdapter adapter) =>
@@ -143,6 +145,26 @@ public partial class EstimateView
                 var forget = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, Guid.NewGuid(), session);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(forget.Intent, forget),
                     "Окончательное удаление из корзины", "trash_snapshot", discard.Entry.Title);
+                return;
+            }
+            if (dialog.ScopedEmptyDopSelection is { } paired)
+            {
+                var restore = new SqlEmptyDopTrashRestoreCommand(nonce, paired, Guid.NewGuid(), session);
+                var prepared = SqlWriteExecutor.Prepare(restore.Intent, restore);
+                var submissionOwner = CaptureScopedStageOwner(null, nonce, forOwnSubmission: true);
+                Unloaded += RetireOwner;
+                IsVisibleChanged += RetireVisibility;
+                try
+                {
+                    await SubmitScopedEstimateAsync(prepared, "Восстановление допсоглашения", "empty_dop_restored",
+                        paired.Entry.Title, ownerBeforeAdmission: () => !retired && submissionOwner() &&
+                            (Window.GetWindow(this) is not MainWindow shell || shell.CanStartScopedTrashLifecycle(restore, this)));
+                }
+                finally
+                {
+                    Unloaded -= RetireOwner;
+                    IsVisibleChanged -= RetireVisibility;
+                }
                 return;
             }
             if (dialog.ScopedStandaloneSelection is { } standalone)

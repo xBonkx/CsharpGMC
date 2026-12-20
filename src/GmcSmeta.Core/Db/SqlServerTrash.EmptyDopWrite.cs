@@ -1,0 +1,309 @@
+using System.Data;
+using System.Text;
+using System.Text.Json;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerTrash
+{
+    internal sealed record EmptyDopFamilyWitness(string MainNative, string AgreementNative, string FolderNative, string ObjectName);
+
+    // Reuse the reviewed first-DS range in both directions. The sole MAIN and
+    // selected DS are the whole legal card; unrelated documents in the object
+    // are not modified and are frozen in the folder witness.
+    internal static EmptyDopFamilyWitness ReadEmptyDopFamilyWitness(SqlConnection conn, SqlTransaction tx,
+        SqlWriteFeedCursor cursor, EmptyDopEvidence evidence, long? expectedChildId, bool forWrite,
+        CancellationToken token)
+    {
+        if (evidence.ParentMainId > int.MaxValue ||
+            !SqlExcelCreateCommand.ReviewedLegalShape(conn, tx, token, ds: true) ||
+            Workspace.ReadDocumentMetadata(conn, checked((int)evidence.ParentMainId), token, tx) is not { } main ||
+            !SqlEmptyDopCreateCommand.SupportsParent(main) || main.ObjectId != evidence.ObjectId ||
+            main.LegalIdentity!.AgreementId != evidence.AgreementId || main.CompanyId != evidence.CompanyId ||
+            !SqlExcelCreateCommand.ReadDsBases(conn, tx, evidence.ObjectId, evidence.ParentMainId, expectedChildId,
+                token, lockExactParent: forWrite, requireUnlocked: true).TryGetValue(evidence.ParentMainId, out var nativeMain))
+            throw new SqlWriteDependencyException("Изменилось исходное основное приложение.");
+        var card = SqlExcelCreateCommand.ReadLegal(conn, tx, evidence.ObjectId, evidence.AgreementId, forWrite, token)
+            .SingleOrDefault();
+        var members = SqlExcelCreateCommand.ReadLegalMembers(conn, tx, evidence.ObjectId, evidence.AgreementId,
+            forWrite, expectedChildId, token);
+        if (card?.Company.Id != evidence.CompanyId || members.Length != 1 || members[0] != evidence.ParentMainId)
+            throw new SqlWriteDependencyException("Корзина доступна только для первого пустого ДС отдельного договора.");
+
+        var folder = SqlEmptyKpCreateCommand.Read(conn, tx, evidence.ObjectId, cursor, forWrite, token);
+        if (expectedChildId is long child &&
+                folder.Members.Count(e => e.Id == child && e.Order == evidence.Order && e.CompanyId == evidence.CompanyId) != 1 ||
+            folder.Members.Any(e => e.Id != expectedChildId && e.Order == evidence.Order))
+            throw new SqlWriteDependencyException("Исходное место ДС в объекте изменилось или уже занято.");
+        return new(nativeMain, card.Native, SqlActSignatureCommand.Digest(new
+        {
+            folder.Name, folder.Form, Members = folder.Members.Where(m => m.Id != expectedChildId).ToArray()
+        }), folder.Name);
+    }
+
+    internal sealed class SqlEmptyDopTrashCommand : ISqlWriteAdapter
+    {
+        internal const string FixtureKind = "fixture32_empty_dop_to_trash";
+        private static readonly UTF8Encoding StrictText = new(false, true);
+        internal sealed record Basis(SqlWriteFeedCursor Cursor, EmptyDopEvidence Evidence, EmptyDopFamilyWitness Family,
+            string Title, string ObjectName, string Digest);
+        private readonly Basis original;
+        internal string FixtureNonce { get; }
+        internal SqlWriteIntent Intent { get; }
+        public string Kind => FixtureKind;
+
+        internal SqlEmptyDopTrashCommand(string nonce, Basis source)
+        {
+            if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || source.Cursor.IsPartial ||
+                source.Evidence.OldId is <= 0 or > int.MaxValue)
+                throw new SqlWriteDependencyException("Нужно точное исходное ДС.");
+            original = source;
+            FixtureNonce = nonce;
+            Intent = MakeIntent(source.Cursor.ProtocolEpoch, source.Evidence, source.Digest);
+        }
+
+        // Reconstruct from the actual stored source payload and the epoch. The
+        // protected generated slot gives a durable verification of this entry
+        // and exact bytes, without accepting merely well-formed old JSON.
+        internal static SqlWriteIntent MakeIntent(Guid epoch, EmptyDopEvidence evidence, string exactPayloadDigest) =>
+            new(evidence.OperationId, evidence.ClientSessionId, FixtureKind,
+                [new(new(SqlWriteEntity.Contract, evidence.OldId, "exists"), SqlWriteValue.From(true), SqlWriteValue.From(false))],
+                [new(new(SqlWriteEntity.Contract, evidence.OldId, "trash_snapshot"), SqlWriteValue.From(exactPayloadDigest))],
+                protocolEpoch: epoch);
+
+        internal static void RequireSourceReceipt(SqlConnection conn, SqlTransaction tx, Guid epoch, string nonce,
+            EmptyDopEvidence evidence, string exactPayloadDigest, long trashId, CancellationToken token)
+        {
+            var reconstructed = MakeIntent(epoch, evidence, exactPayloadDigest);
+            var ids = SqlWriteGeneratedIds.Read(conn, tx, reconstructed, 1, token);
+            if (ids is null || SqlWriteGeneratedIds.Decode(ids, reconstructed, nonce, 1).Single() != trashId)
+                throw new SqlWriteDependencyException("Корзина не подтверждена исходной операцией переноса ДС.");
+        }
+
+        internal static void RequirePairAvailable(SqlConnection conn, SqlTransaction tx, bool locked, CancellationToken token)
+        {
+            if (!SqlWriteProtocolAdmission.IsFixture32Kind(FixtureKind) ||
+                !SqlWriteProtocolAdmission.IsFixture32Kind(SqlEmptyDopTrashRestoreCommand.FixtureKind) ||
+                !SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token))
+                throw new SqlWriteDependencyException("Перенос и восстановление ДС должны быть допущены вместе.");
+            var hint = locked ? " WITH(HOLDLOCK)" : "";
+            using var cmd = new SqlCommand($"""
+                SELECT COUNT_BIG(DISTINCT kind COLLATE Latin1_General_100_BIN2) FROM dbo.gmc_write_adapters{hint}
+                WHERE protocol_version=2 AND enabled=1 AND
+                  ((kind COLLATE Latin1_General_100_BIN2=@move AND DATALENGTH(kind)=DATALENGTH(@move)) OR
+                   (kind COLLATE Latin1_General_100_BIN2=@restore AND DATALENGTH(kind)=DATALENGTH(@restore)));
+                """, conn, tx);
+            cmd.Parameters.Add("@move", SqlDbType.NVarChar, 64).Value = FixtureKind;
+            cmd.Parameters.Add("@restore", SqlDbType.NVarChar, 64).Value = SqlEmptyDopTrashRestoreCommand.FixtureKind;
+            if (SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd, token)) != 2)
+                throw new SqlWriteDependencyException("На этом подключении нельзя безопасно перенести и восстановить ДС.");
+        }
+
+        internal static Task<Basis> CaptureAsync(string cs, string nonce, SqlWriteFeedCursor displayed, DocRow selected,
+            Guid operation, Guid session, CancellationToken token = default)
+        {
+            if (selected is not { Kind: "dop", Id: > 0, ObjectId: > 0, Locked: false, StageOf: null, StageNo: 0,
+                    StageRest: false, Positions: 0, BaseContractId: > 0, CompanyId: > 0,
+                    LegalIdentity: { ActiveCard: true, AgreementId: > 0, AnnexNumber: "" } } || displayed.IsPartial ||
+                selected.CompanyId != selected.LegalIdentity.CompanyId || operation == Guid.Empty || session == Guid.Empty)
+                throw new SqlWriteDependencyException("Выберите пустое ДС действующего договора.");
+            return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+            {
+                var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+                if (!cursor.IsCompletedContinuationOf(displayed))
+                    throw new SqlWriteDependencyException("Данные ДС изменились, откройте его заново.");
+                RequirePairAvailable(conn, tx, false, ct);
+                var evidence = new EmptyDopEvidence(selected.Id, selected.ObjectId, selected.LegalIdentity!.AgreementId!.Value,
+                    selected.BaseContractId!.Value, selected.CompanyId!.Value, selected.Number, "", selected.Order,
+                    operation, session);
+                var basis = Capture(conn, tx, cursor, evidence, false, ct).Original;
+                if (basis.Title != selected.Title)
+                    throw new SqlWriteDependencyException("Выбранное ДС изменилось.");
+                return basis;
+            }, token);
+        }
+
+        private static (Basis Original, Dictionary<string, object?> Dump) Capture(SqlConnection conn, SqlTransaction tx,
+            SqlWriteFeedCursor cursor, EmptyDopEvidence evidence, bool forWrite, CancellationToken token)
+        {
+            var family = ReadEmptyDopFamilyWitness(conn, tx, cursor, evidence, evidence.OldId, forWrite, token);
+            RequireDocumentShape(conn, tx, evidence, forWrite, present: true, token);
+            SqlServerWorkspace.RequireDeletionScope(conn, tx, evidence.OldId, wholeObject: false,
+                expectedObjectId: evidence.ObjectId);
+            SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, evidence.OldId);
+            var dump = DumpContracts(conn, tx, [evidence.OldId]);
+            foreach (var value in ((List<Dictionary<string, object?>>)dump["contracts"]!).Single().Values.OfType<string>())
+                _ = StrictText.GetByteCount(value); // JSON must not substitute unmatched UTF-16 code units.
+            dump.Add(EmptyDopMarker, new
+            {
+                protocol = 1, document_id = evidence.OldId, object_id = evidence.ObjectId,
+                agreement_id = evidence.AgreementId, parent_main_id = evidence.ParentMainId, company_id = evidence.CompanyId,
+                number = evidence.Number, annex_number = evidence.AnnexNumber,
+                operation_id = evidence.OperationId.ToString("N"), client_session_id = evidence.ClientSessionId.ToString("N")
+            });
+            var envelope = JsonSerializer.SerializeToElement(dump, JsonOptions);
+            if (RequireEmptyDopEnvelope(envelope) != evidence)
+                throw new SqlWriteDependencyException("Не подтверждён точный снимок ДС.");
+            _ = RequireNoExternalDependencies(conn, tx, envelope);
+            var document = Workspace.ReadDocumentMetadata(conn, checked((int)evidence.OldId), token, tx)
+                ?? throw new SqlWriteDependencyException("ДС больше не существует.");
+            return (new(cursor, evidence, family, document.Title, family.ObjectName, EmptyKpPayloadDigest(dump)), dump);
+        }
+
+        internal static void RequireDocumentShape(SqlConnection conn, SqlTransaction tx, EmptyDopEvidence e,
+            bool forWrite, bool present, CancellationToken token)
+        {
+            var hold = forWrite ? " WITH (HOLDLOCK,FORCESEEK)" : "";
+            var root = forWrite ? " WITH (UPDLOCK,HOLDLOCK,FORCESEEK)" : "";
+            var archive = forWrite ? SqlServerWorkspace.KpArchiveExistsForContractSql :
+                SqlServerWorkspace.KpArchiveExistsInSnapshotSql;
+            var projection = present ? $"""
+                EXISTS(SELECT 1 FROM dbo.contracts c{root}
+                    WHERE c.id=@id AND c.object_id=@owner AND c.locked=0
+                      AND c.kind COLLATE Latin1_General_100_BIN2=N'dop' AND DATALENGTH(c.kind)=6
+                      AND c.agreement_id=@agreement AND c.base_contract_id=@main AND c.company_id=@company
+                      AND c.stage_of IS NULL AND c.stage_no IS NULL AND c.stage_sum IS NULL AND c.stage_rest=0
+                      AND DATALENGTH(c.annex_number)=0 AND NOT {archive})
+                """ :
+                "NOT EXISTS(SELECT 1 FROM dbo.contracts" + hold + " WHERE id=@id)" +
+                " AND NOT EXISTS(SELECT 1 FROM dbo.meta" + hold +
+                " WHERE [key]=N'gmc_kp_archived:'+CONVERT(nvarchar(32),@id) AND [value] IS NOT NULL)";
+            // A catalog view that does not expose constraints on another
+            // owner's tables cannot prove that deleting this key is no-cascade.
+            const string completeMetadata = """
+                HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'VIEW DEFINITION')=1 AND NOT EXISTS (
+                     SELECT 1 FROM sys.database_permissions denied JOIN sys.user_token u
+                         ON u.principal_id=denied.grantee_principal_id
+                     WHERE denied.state=N'D' AND denied.permission_name IN (N'VIEW DEFINITION',N'CONTROL'))
+                """;
+            using var cmd = new SqlCommand("SELECT CONVERT(bit,CASE WHEN " + completeMetadata + " AND " +
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.SafeIncomingSchemaPredicate + " AND " + projection +
+                SqlServerWorkspace.SqlEmptyKpTrashCommand.NoIncomingRanges(hold) + " THEN 1 ELSE 0 END);", conn, tx);
+            cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = e.OldId;
+            cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = e.ObjectId;
+            cmd.Parameters.Add("@agreement", SqlDbType.BigInt).Value = e.AgreementId;
+            cmd.Parameters.Add("@main", SqlDbType.BigInt).Value = e.ParentMainId;
+            cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = e.CompanyId;
+            if (SqlReadCancellation.Scalar(cmd, token) is not true)
+                throw new SqlWriteDependencyException("Состав ДС или обозримость его SQL-связей не подтверждены.");
+        }
+
+        private void RequireExact(SqlWriteIntent intent)
+        {
+            if (!ReferenceEquals(intent, Intent))
+                throw new ArgumentException("Требуется исходная команда переноса ДС.");
+        }
+
+        public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+        {
+            RequireExact(intent);
+            var e = original.Evidence;
+            return new(new[] {
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Object, e.ObjectId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Object, e.ObjectId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Agreement, e.AgreementId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Agreement, e.AgreementId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Agreement, e.AgreementId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive),
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, e.ParentMainId, SqlWriteScopeRole.State), SqlWriteLockMode.Shared),
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, e.ParentMainId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared),
+                new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, e.ParentMainId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive)
+            }.Concat(new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure,
+                SqlWriteScopeRole.Membership, SqlWriteScopeRole.Aggregate }
+                .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, e.OldId, role), SqlWriteLockMode.Exclusive))));
+        }
+
+        public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => RequireExact(intent);
+        public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+            throw new InvalidOperationException("Перенос ДС требует проверки после квитанции.");
+
+        internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+        {
+            RequireExact(intent);
+            if (!ReferenceEquals(conn, tx.Connection) || tx.IsolationLevel != IsolationLevel.ReadCommitted)
+                throw new InvalidOperationException("Требуется допущенная транзакция записи S-01.");
+            SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, FixtureNonce);
+            SqlWriteProtocolAdmission.RequireEpoch(conn, tx, intent);
+            RequirePairAvailable(conn, tx, true, default);
+            var e = original.Evidence;
+            var before = Capture(conn, tx, original.Cursor, e, true, default);
+            if (before.Original != original)
+                throw new SqlWriteDependencyException("ДС изменилось после подтверждения.");
+            var (trashId, _) = Store(conn, tx, "contract", original.Title, original.ObjectName, before.Dump);
+            if (Capture(conn, tx, original.Cursor, e, true, default).Original != original)
+                throw new SqlWriteDependencyException("Исходное ДС изменилось при записи в корзину.");
+            var audit = SqlServerWorkspace.MoveEmptyDopToTrash(conn, tx, e.OldId, e.ObjectId, trashId, original.Title,
+                intent.OperationId);
+
+            var change = intent.Changes.Single();
+            var generated = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, [trashId]);
+            var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)])
+                { GeneratedIdentity = generated };
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            RequireMoved(conn, tx, original.Cursor, trashId, true, default);
+            _ = RequireNoExternalDependencies(conn, tx, JsonSerializer.SerializeToElement(before.Dump, JsonOptions));
+            RequirePairAvailable(conn, tx, true, default);
+            using (var verify = new SqlCommand("""
+                SELECT id,[user],entity,entity_id,action,details,contract_id,object_id
+                FROM dbo.change_log WHERE id=@audit AND ts=@timestamp;
+                """, conn, tx))
+            {
+                verify.Parameters.Add("@audit", SqlDbType.BigInt).Value = audit.AuditId;
+                verify.Parameters.Add("@timestamp", SqlDbType.DateTime2).Value = audit.Timestamp;
+                using var reader = verify.ExecuteReader();
+                SqlServerWorkspace.RequireExactWorkspaceAudit(reader, audit);
+            }
+            return receipt;
+        }
+
+        private void RequireMoved(SqlConnection conn, SqlTransaction tx, SqlWriteFeedCursor cursor, long trashId,
+            bool forWrite, CancellationToken token)
+        {
+            var e = original.Evidence;
+            RequireDocumentShape(conn, tx, e, forWrite, present: false, token);
+            if (ReadEmptyDopFamilyWitness(conn, tx, cursor, e, null, forWrite, token) != original.Family)
+                throw new SqlWriteDependencyException("Не подтверждена исходная принадлежность перемещённого ДС.");
+            using var record = ReadStageRestoreRecord(conn, tx, trashId, forWrite, token);
+            var entry = record.Entry;
+            if (entry.Kind != "contract" || entry.Id != trashId || entry.Title != original.Title ||
+                entry.ObjectName != original.ObjectName || entry.Rows != 0 || entry.DaysLeft <= 0 ||
+                entry.DeletedAt is not DateTime at || at > DateTime.Now || string.IsNullOrWhiteSpace(entry.DeletedBy) ||
+                record.PayloadDigest != original.Digest || RequireEmptyDopEnvelope(record.Document.RootElement) != e)
+                throw new SqlWriteDependencyException("Не подтверждён восстанавливаемый снимок ДС.");
+            RequireSourceReceipt(conn, tx, cursor.ProtocolEpoch, FixtureNonce, e, record.PayloadDigest, trashId, token);
+        }
+
+        internal long ReadConfirmedEntry(SqlConnection conn, SqlTransaction tx, Guid owner,
+            SqlWriteExecutionResult result, SqlWriteFeedCursor cursor, CancellationToken token)
+        {
+            var ack = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+            if (!cursor.IsCompletedContinuationOf(original.Cursor))
+                throw new SqlWriteDependencyException("Изменилось поколение истории корзины.");
+            var stored = SqlWriteGeneratedIds.Read(conn, tx, Intent, 1, token);
+            var trashId = DecodeConfirmedTrashId(stored, ack.GeneratedIdentity);
+            RequireMoved(conn, tx, cursor, trashId, false, token);
+            return trashId;
+        }
+
+        internal long DecodeConfirmedTrashId(byte[]? stored, byte[]? acknowledged)
+        {
+            // Reconciliation restores the common receipt, then reads its auxiliary ID separately.
+            if (stored is null || acknowledged is not null && !stored.AsSpan().SequenceEqual(acknowledged))
+                throw new SqlWriteDependencyException("Не подтверждена квитанция переноса ДС.");
+            return SqlWriteGeneratedIds.Decode(stored, Intent, FixtureNonce, 1).Single();
+        }
+    }
+}
+
+public static partial class SqlServerWorkspace
+{
+    internal static WorkspaceAuditEvidence MoveEmptyDopToTrash(SqlConnection conn, SqlTransaction tx, long id,
+        long objectId, long trashId, string title, Guid operation)
+    {
+        RequireSingleDeletion(conn, tx, "contracts", id);
+        return Log(conn, tx, "contract", id, "delete",
+            FormattableString.Invariant($"{title} | S1:{operation:N}:trash:{trashId}"),
+            id, objectId, captureExact: true) ?? throw new DBConcurrencyException("Не подтверждена история переноса ДС.");
+    }
+}

@@ -317,13 +317,14 @@ public partial class EstimateView
     // Raw order values must not be inferred from the flattened WPF SortKey.
     private static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedStructureReceipt(
         SqlConnection conn, SqlTransaction tx, int contractId, SqlWritePreparedCommand pending, CancellationToken ct,
-        out (long ObjectId, long? DocumentId)? restoredIdentity,out long? createdPosition)
+        out (long ObjectId, long? DocumentId)? restoredIdentity, out long? createdPosition,
+        SqlWriteFeedCursor cursor, byte[]? expectedGenerated)
     {
         restoredIdentity = null;
         createdPosition = null;
         try
         {
-            var lifecycle = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Adapter, ct, out restoredIdentity);
+            var lifecycle = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Adapter, ct, out restoredIdentity, cursor, expectedGenerated);
             if (lifecycle is not null) return lifecycle;
             if (IsScopedStageCommand(pending.Adapter))
                 return ReadScopedStageReceipt(conn, tx, contractId, pending, ct);

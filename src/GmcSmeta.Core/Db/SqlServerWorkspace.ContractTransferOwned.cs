@@ -323,20 +323,20 @@ public static partial class SqlServerWorkspace
         internal Task<long> ReadConfirmedTargetLegalIdAsync(string cs,Guid owner,SqlWriteExecutionResult result,
             SqlWriteFeedCursor? displayed=null) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
-                ReadConfirmedTargetLegalIdInSnapshot(conn,tx,owner,result,ct,displayed),default);
+                ReadConfirmedTargetLegalIdInSnapshot(conn,tx,owner,result,ct,displayed).LegalId,default);
 
         // Allows the UI to read both owner projections in the same admitted
         // Snapshot as acknowledgement; a superseded projection never invites replay.
-        internal long ReadConfirmedTargetLegalIdInSnapshot(SqlConnection conn,SqlTransaction tx,Guid owner,
+        internal (long LegalId, SqlWriteFeedCursor Cursor) ReadConfirmedTargetLegalIdInSnapshot(SqlConnection conn,SqlTransaction tx,Guid owner,
             SqlWriteExecutionResult result,CancellationToken token,SqlWriteFeedCursor? displayed=null)
         {
             var ack=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
             var basis=SqlFeedSnapshot.RequireRecoveryBasis(original.Cursor,displayed);
-            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,token,basis);
+            var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,token,basis);
             var stored=SqlWriteGeneratedIds.Read(conn,tx,Intent,1,token);
             var generated=DecodeTransferReceipt(Intent,FixtureNonce,original.SourceLegalId,ack.GeneratedIdentity,stored);
             VerifyOwnedTransferPostimage(conn,tx,BuildOwnedTransferPostimage(original,generated),original,token);
-            return generated;
+            return (generated,cursor);
         }
 
         internal static long DecodeTransferReceipt(SqlWriteIntent intent,string nonce,long source,

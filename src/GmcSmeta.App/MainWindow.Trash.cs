@@ -1,3 +1,4 @@
+using SqlEmptyDopTrashRestoreCommand = GmcSmeta.Core.Db.SqlServerTrash.SqlEmptyDopTrashRestoreCommand;
 using System.ComponentModel;
 using System.Windows;
 using GmcSmeta.Core;
@@ -69,6 +70,11 @@ public partial class MainWindow
                 if (dialog.ScopedForgetSelection is { } discard)
                 {
                     var command = SqlTrashForgetCommand.CreateOwnedSchema32(nonce, discard, operation, _shellTrashSession);
+                    prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+                else if (dialog.ScopedEmptyDopSelection is { } paired)
+                {
+                    var command = new SqlEmptyDopTrashRestoreCommand(nonce, paired, operation, _shellTrashSession);
                     prepared = SqlWriteExecutor.Prepare(command.Intent, command);
                 }
                 else if (dialog.ScopedStandaloneSelection is { } standalone)
@@ -154,7 +160,8 @@ public partial class MainWindow
                     var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct);
                     if (!cursor.IsCompletedContinuationOf(pending.Cursor))
                         throw new SqlWriteDependencyException("Изменилась история SQL корзины.");
-                    var values = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Command.Adapter, ct, out var identity);
+                    var values = SqlServerTrash.ReadScopedLifecycleReceipt(conn, tx, pending.Command.Adapter, ct, out var identity,
+                        cursor, receipt.GeneratedIdentity);
                     if (values is null || !receipt.Changes.All(c => values.TryGetValue(c.Target, out var value) && c.After.Equals(value)))
                         throw new SqlWriteDependencyException("Текущие данные отличаются от квитанции.");
                     return identity is { } target
@@ -200,7 +207,8 @@ public partial class MainWindow
 
     private static bool TrashAffectsContract(ISqlWriteAdapter adapter, long id) =>
         adapter is SqlStageRestoreCommand stage && stage.AffectsLiveContract(id) ||
-        adapter is SqlStandaloneTrashRestoreCommand standalone && standalone.AffectsLiveContract(id);
+        adapter is SqlStandaloneTrashRestoreCommand standalone && standalone.AffectsLiveContract(id) ||
+        adapter is SqlEmptyDopTrashRestoreCommand paired && paired.AffectsLiveContract(id);
 
     internal bool CanStartScopedTrashLifecycle(ISqlWriteAdapter adapter, EstimateView source) =>
         !_shellTrashBusy && _shellTrashPending is null &&

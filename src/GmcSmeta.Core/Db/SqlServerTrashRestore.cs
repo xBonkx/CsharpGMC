@@ -23,6 +23,8 @@ public static partial class SqlServerTrash
     {
         // Only a scoped list projection; persisted evidence is compared separately.
         internal long? StageOf { get; init; }
+        internal bool IsPairedEmptyDop { get; init; }
+        internal bool PairedEmptyDopRestoreAvailable { get; init; }
         public int DaysLeft => DeletedAt is DateTime deleted
             ? Math.Max(0, Days - (DateTime.Now - deleted).Days)
             : Days;
@@ -39,7 +41,8 @@ public static partial class SqlServerTrash
     // projection. No guessed restored IDs or duplicate journal lookups.
     internal static IReadOnlyDictionary<SqlWriteTarget, SqlWriteValue>? ReadScopedLifecycleReceipt(
         SqlConnection conn, SqlTransaction tx, ISqlWriteAdapter adapter, CancellationToken token,
-        out (long ObjectId, long? DocumentId)? restoredIdentity)
+        out (long ObjectId, long? DocumentId)? restoredIdentity,
+        SqlWriteFeedCursor? cursor = null, byte[]? expectedGenerated = null)
     {
         restoredIdentity = null;
         switch (adapter)
@@ -52,6 +55,10 @@ public static partial class SqlServerTrash
                 var values = restore.ReadReceiptValues(conn, tx, token, out var objectId, out var documentId);
                 restoredIdentity = (objectId, documentId);
                 return values;
+            case SqlEmptyDopTrashRestoreCommand paired:
+                var pairedValues = paired.ReadReceiptValues(conn, tx, cursor, expectedGenerated, token, out var pairedId);
+                restoredIdentity = (paired.ObjectId, pairedId);
+                return pairedValues;
             case SqlTrashForgetCommand forget:
                 return forget.ReadReceiptValues(conn, tx, token);
             default:
@@ -137,10 +144,15 @@ public static partial class SqlServerTrash
         var scoped = fullId is not null;
         using var cmd = new SqlCommand(
             "SELECT id,kind,title,object_name,[rows],deleted_at,deleted_by" +
-            (scoped ? ",stage.parent_id" : "") + " FROM dbo.trash " +
             (scoped ? """
-                CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(
-                  CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END,'$.contracts[0].stage_of')))) stage(parent_id)
+                ,stage.parent_id,CONVERT(bit,CASE WHEN kind=N'contract' AND EXISTS(
+                    SELECT 1 FROM OPENJSON(checked_data.payload) marker
+                    WHERE marker.[key] COLLATE Latin1_General_100_CI_AS=N'empty_legal_dop'
+                    AND DATALENGTH(marker.[key])=DATALENGTH(N'empty_legal_dop')) THEN 1 ELSE 0 END)
+                """ : "") + " FROM dbo.trash " +
+            (scoped ? """
+                CROSS APPLY (VALUES(CASE WHEN ISJSON(data)=1 THEN data ELSE N'{}' END)) checked_data(payload)
+                CROSS APPLY (VALUES(TRY_CONVERT(bigint,JSON_VALUE(checked_data.payload,'$.contracts[0].stage_of')))) stage(parent_id)
                 WHERE (kind=N'contract' AND stage.parent_id>0 AND (@full=0 OR stage.parent_id=@full))
                 """ + (includeStandalone ? " OR (kind IN(N'object',N'contract') AND stage.parent_id IS NULL) " : " ") : "") +
             "ORDER BY deleted_at DESC, id DESC", conn, tx);
@@ -157,7 +169,25 @@ public static partial class SqlServerTrash
                 r.IsDBNull(4) ? 0 : Convert.ToInt64(r.GetValue(4), CultureInfo.InvariantCulture),
                 r.IsDBNull(5) ? null : Convert.ToDateTime(r.GetValue(5), CultureInfo.InvariantCulture),
                 Text(6))
-            { StageOf = scoped && !r.IsDBNull(7) ? SqlInteger.ReadInt64(r, 7) : null });
+            {
+                StageOf = scoped && !r.IsDBNull(7) ? SqlInteger.ReadInt64(r, 7) : null,
+                IsPairedEmptyDop = scoped && SqlFlag.Read(r, 8)
+            });
+        }
+        if (tx is not null && entries.Any(entry => entry.IsPairedEmptyDop))
+        {
+            // Marker presence only classifies the row. The picker and write
+            // transaction still verify both kinds and the exact native receipt.
+            r.Close();
+            try
+            {
+                SqlEmptyDopTrashCommand.RequirePairAvailable(conn, tx, locked: false, token);
+                for (var i = 0; i < entries.Count; i++)
+                    if (entries[i].IsPairedEmptyDop)
+                        entries[i] = entries[i] with { PairedEmptyDopRestoreAvailable = true };
+            }
+            catch (Exception ex) when (ex is SqlWriteDependencyException or InvalidDataException)
+            { /* an unavailable pair cannot disable ordinary trash entries */ }
         }
         token.ThrowIfCancellationRequested();
         return entries;
