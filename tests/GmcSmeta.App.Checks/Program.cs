@@ -25,6 +25,13 @@ internal static class Program
             return 2;
         }
 #endif
+        if (args is ["--estimate-frame-reopen-check"])
+        {
+            var app = CreateApplication();
+            try { CheckSummaryTableFrame(); return 0; }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { app.Shutdown(); }
+        }
         if (args is ["--tab-column-fit-check"])
         {
             var app = CreateApplication();
@@ -1106,16 +1113,37 @@ internal static class Program
         var frame = new SummaryTableFrame { CornerRadius = new CornerRadius(9) };
         frame.Measure(new Size(200, 100));
         frame.Arrange(new Rect(0, 0, 200, 100));
-        frame.UpdateRoundedClip();
         if (frame.Clip is not System.Windows.Media.RectangleGeometry clip ||
             clip.Rect.Width != 200 || clip.Rect.Height != 100 || clip.RadiusX != 9 ||
             clip.FillContains(new Point(0, 0)) || !clip.FillContains(new Point(100, 50)))
             throw new Exception("Summary table rounded clip does not match its bounds.");
         frame.Measure(new Size(400, 150));
         frame.Arrange(new Rect(0, 0, 400, 150));
-        frame.UpdateRoundedClip();
         if (frame.Clip.Bounds.Width != 400 || frame.Clip.Bounds.Height != 150)
             throw new Exception("Summary table clip was not resized.");
+        // A's estimate frame is collapsed on Materials, detached for B, and reattached
+        // still collapsed. The first visible layout must work at the *same* size.
+        var host = new Grid();
+        host.Children.Add(frame);
+        var window = new Window { Width = 400, Height = 200, Content = host, ShowInTaskbar = false };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var size = frame.RenderSize;
+            frame.Visibility = Visibility.Collapsed;
+            window.Content = new Border();
+            PumpUntil(() => !frame.IsLoaded, "estimate A detached");
+            window.Content = host;
+            PumpUntil(() => frame.IsLoaded, "estimate A reattached while on Materials");
+            frame.Visibility = Visibility.Visible;
+            window.UpdateLayout();
+            if (size.Width <= 0 || size.Height <= 0 || frame.RenderSize != size ||
+                frame.Clip is not System.Windows.Media.RectangleGeometry restored ||
+                restored.Rect.Size != size || !restored.FillContains(new Point(size.Width / 2, size.Height / 2)))
+                throw new Exception("Estimate table clip did not recover after Materials → B → A → Estimate.");
+        }
+        finally { window.Close(); }
         var grouped = new EstimateView.SummaryRow { Kind = "system", SystemId = 5 };
         var supplier = new EstimateView.SummaryRow { Kind = "system", SystemId = 0, SupplierGroupKey = "" };
         var noGroup = new EstimateView.SummaryRow { Kind = "system", SystemId = 0 };

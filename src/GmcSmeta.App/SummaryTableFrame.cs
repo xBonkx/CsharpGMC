@@ -8,17 +8,21 @@ namespace GmcSmeta.App;
 /// to CornerRadius by default, so use a matching outer clip on resize.</summary>
 public sealed class SummaryTableFrame : Border
 {
-    public SummaryTableFrame()
+    protected override Size ArrangeOverride(Size arrangeSize)
     {
-        SizeChanged += (_, _) => UpdateRoundedClip();
-        Loaded += (_, _) => UpdateRoundedClip();
-    }
-
-    internal void UpdateRoundedClip()
-    {
-        var radius = Math.Min(CornerRadius.TopLeft, Math.Min(ActualWidth, ActualHeight) / 2);
-        var geometry = new RectangleGeometry(new Rect(0, 0, ActualWidth, ActualHeight), radius, radius);
-        geometry.Freeze();
-        Clip = geometry;
+        var size = base.ArrangeOverride(arrangeSize);
+        // Loaded can run while the estimate tab is collapsed. Only a real layout
+        // supplies clip bounds; never replace the last usable clip with a zero rect.
+        if (size.Width > 0 && size.Height > 0)
+        {
+            var radius = Math.Min(CornerRadius.TopLeft, Math.Min(size.Width, size.Height) / 2);
+            if (Clip is not RectangleGeometry current || current.Rect.Size != size || current.RadiusX != radius)
+            {
+                var geometry = new RectangleGeometry(new Rect(size), radius, radius);
+                geometry.Freeze();
+                Clip = geometry;
+            }
+        }
+        return size;
     }
 }

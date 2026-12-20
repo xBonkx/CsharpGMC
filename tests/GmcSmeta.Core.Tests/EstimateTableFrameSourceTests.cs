@@ -31,9 +31,10 @@ public sealed class EstimateTableFrameSourceTests
         Assert.Equal("0", (string?)grid.Attribute("BorderThickness"));
         Assert.Equal("White", (string?)grid.Attribute("Background"));
         var clip = File.ReadAllText(Path.Combine(app, "SummaryTableFrame.cs"));
-        Assert.Contains("SizeChanged += (_, _) => UpdateRoundedClip()", clip);
-        Assert.Contains("Loaded += (_, _) => UpdateRoundedClip()", clip);
-        Assert.Contains("Math.Min(CornerRadius.TopLeft, Math.Min(ActualWidth, ActualHeight) / 2)", clip);
+        Assert.Contains("override Size ArrangeOverride(Size arrangeSize)", clip);
+        Assert.Contains("base.ArrangeOverride(arrangeSize)", clip);
+        Assert.Contains("size.Width > 0 && size.Height > 0", clip);
+        Assert.DoesNotContain("Loaded +=", clip);
         Assert.Contains("Clip = geometry;", clip);
     }
 }
