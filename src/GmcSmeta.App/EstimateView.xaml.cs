@@ -110,7 +110,7 @@ public partial class EstimateView : UserControl
     private static readonly SemaphoreSlim ReloadSqlSlots = new(3, 3);
     private CancellationTokenSource? _reloadCancellation;
     private readonly EstimateReloadGate _reloadGate = new();
-    private readonly DispatcherTimer _reloadTimer;
+    private readonly EstimateRefreshScheduler _reloadTimer;
     private GridSearchDebounce? _estimateSearchTimer;
     private bool _searchPending;
     private bool _detached;
@@ -193,11 +193,13 @@ public partial class EstimateView : UserControl
         ContractDocumentTabs.Visibility = _isContract ? Visibility.Visible : Visibility.Collapsed;
         PhaseButton.Visibility = _isKp ? Visibility.Visible : Visibility.Collapsed;
 
-        _reloadTimer = new DispatcherTimer(DispatcherPriority.Background)
+        _reloadTimer = new EstimateRefreshScheduler(Dispatcher, () => RefreshAfterSave(this, EventArgs.Empty));
+        foreach (var grid in new[] { EstimateGrid, MaterialsGrid, SummaryGrid, TotalsGrid })
         {
-            Interval = TimeSpan.FromMilliseconds(650)
-        };
-        _reloadTimer.Tick += RefreshAfterSave;
+            if (grid is null) continue;
+            grid.RowEditEnding += (_, _) => _reloadTimer.Wake();
+            grid.LostKeyboardFocus += (_, _) => _reloadTimer.Wake();
+        }
         InitializeScopedEstimateFeed();
         _estimateSearchTimer = GridSearchDebounce.Create(ApplyPendingSearch,
             EstimateSearchIsActive, HasActiveEstimateEdit);
@@ -1087,19 +1089,19 @@ public partial class EstimateView : UserControl
     {
         _reloadTimer.Stop();
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
-        if (_refreshing || Volatile.Read(ref _pendingWrites) > 0)
+        if (_refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0 ||
+            _scopedWritePending || DraftDeleteConfirmationOpen || _stageCellConfirmation is not null || _moveOwnedReadback)
         {
-            // Keep a refresh requested during an existing read/write pending.
-            // Do not start another SQL read while that operation is active.
-            _reloadTimer.Start();
+            // The request is retained, but do not spin the dispatcher or start a second SQL read.
+            _reloadTimer.Defer();
             return;
         }
         if (HasActiveCostGridEdit() ||
             (ScopedEstimateEditorReadbackPending
                 ? !TryFinishScopedEstimateEditorForReadback()
-                : Keyboard.FocusedElement is TextBox editor && IsInside(editor, EstimateGrid)))
+                : HasActiveEstimateEdit() || Keyboard.FocusedElement is TextBox editor && IsInside(editor, EstimateGrid)))
         {
-            _reloadTimer.Start();
+            _reloadTimer.Defer();
             return;
         }
         await ReloadDocumentAsync();
@@ -1131,7 +1133,7 @@ public partial class EstimateView : UserControl
         if (ownedMoveReadback && !_moveOwnedReadback) return;
         if (ownedMoveReadback) allowUnchanged = false;
         if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
-        // A direct reload also satisfies an earlier timer request. Consume
+        // A direct reload also satisfies an earlier queued refresh. Consume
         // that request now, but do not turn mandatory readback into a cache hit.
         if (_reloadTimer.IsEnabled)
         {
@@ -1176,7 +1178,7 @@ public partial class EstimateView : UserControl
                 (HasActiveEstimateEdit() &&
                     (!ScopedEstimateEditorReadbackPending || !TryFinishScopedEstimateEditorForReadback())))
             {
-                _reloadTimer.Start(); // Last writer will re-arm this timer.
+                _reloadTimer.Defer(); // The current editor or writer still owns the data.
                 return;
             }
 
@@ -1355,10 +1357,9 @@ public partial class EstimateView : UserControl
                         localRevisionAtStart, _serverRevision, loaded.Revision);
                 if (!canApply)
                 {
-                    // A newer request is already queued, or the currently
-                    // loading snapshot was overtaken by a local cell save.
+                    // Throttle a refused snapshot; its own read completion is not progress.
                     if (_reloadGate.IsLatest(request))
-                        _reloadTimer.Start();
+                        _reloadTimer.Defer(wakeOnProgress: false);
                     return;
                 }
 
@@ -1387,7 +1388,7 @@ public partial class EstimateView : UserControl
                         StartupTrace.Mark("estimate_tab_revision_hit");
                     }
                     else if (_reloadGate.IsLatest(request))
-                        _reloadTimer.Start(); // retry via mandatory full readback
+                        _reloadTimer.Defer(wakeOnProgress: false); // retry via mandatory full readback
                     return;
                 }
 
@@ -1463,7 +1464,7 @@ public partial class EstimateView : UserControl
                         (prefetchedScoped is null || visit == _scopedEstimateVisit)) return true;
                     // If no replacement request owns the gate, preserve the
                     // authoritative reload on this owner, including on reattach.
-                    if (_reloadGate.IsLatest(request)) RequestRefresh();
+                    if (_reloadGate.IsLatest(request)) RetryEstimatePublication();
                     return false;
                 }
                 StartupTrace.Mark("estimate_publish_begin");
@@ -1476,7 +1477,7 @@ public partial class EstimateView : UserControl
                 {
                     // The row projection did not publish. Do not clear any
                     // pending receipt, resume the queue or advertise readiness.
-                    if (_reloadGate.IsLatest(request)) RequestRefresh();
+                    if (_reloadGate.IsLatest(request)) RetryEstimatePublication();
                     return;
                 }
                 if (!PublicationCurrent()) return;
@@ -1601,6 +1602,7 @@ public partial class EstimateView : UserControl
                 }
             }
             if (acquired) _reloadLock.Release();
+            if (_reloadCancellation is null) _reloadTimer.Wake();
         }
 
         // Only a fully published, exact own readback can move the shell.
@@ -1646,10 +1648,14 @@ public partial class EstimateView : UserControl
         _reloadTimer.Start();
     }
 
-    // A failed batch has already closed admission; the editor keeps rejecting
-    // input until the mandatory readback republishes the document. Such a
-    // refresh must not wait out the ordinary save debounce: run the pending
-    // timer tick now. The tick itself keeps every active read/write/editor guard.
+    private void RetryEstimatePublication()
+    {
+        if (_detached && !HasUnsettledCacheWrites) { _reloadAfterAttach = true; return; }
+        _reloadTimer.Defer(wakeOnProgress: false);
+    }
+
+    // Explicit refresh and known failures may consume the queued request now,
+    // through the same active read/write/editor guards as posted readback.
     private void RunRequestedRefreshNow()
     {
         if (_detached || !_reloadTimer.IsEnabled) return;

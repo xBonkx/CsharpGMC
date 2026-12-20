@@ -90,19 +90,40 @@ public sealed class EstimateReloadSchedulingSourceTests
     }
 
     [Fact]
-    public void TimerDefersInsteadOfDroppingRefreshWhileReadOrWriteIsActive()
+    public void OrdinaryRefreshPostsOneBackgroundTurnInsteadOfWaitingOnTheBlockedRetryTimer()
+    {
+        var scheduler = ReadApp("EstimateRefreshScheduler.cs");
+        var start = scheduler.Split("internal void Start()", StringSplitOptions.None)[1]
+            .Split("internal void Defer(", StringSplitOptions.None)[0];
+        Assert.Contains("if (_dispatch is not null) return;", start);
+        Assert.Contains("_retry.Stop();", start);
+        Assert.Contains("DispatcherPriority.Background", start);
+        Assert.DoesNotContain("_retry.Start()", start);
+        var defer = scheduler.Split("internal void Defer(", StringSplitOptions.None)[1]
+            .Split("internal void Wake()", StringSplitOptions.None)[0];
+        Assert.Contains("_retry.Start();", defer);
+        Assert.Contains("internal bool IsEnabled => _dispatch is not null || _retry.IsEnabled;", scheduler);
+        Assert.DoesNotContain("FromMilliseconds(650)", ReadEditor());
+    }
+
+    [Fact]
+    public void ABlockedRefreshStaysPendingWithoutRepostingAndWakesWhenReadOrEditorFinishes()
     {
         var source = ReadEditor();
         var start = source.IndexOf("private async void RefreshAfterSave(", StringComparison.Ordinal);
         var end = source.IndexOf("private async Task ReloadDocumentAsync(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
-        var timer = source[start..end];
-        Assert.Contains("if (_refreshing || Volatile.Read(ref _pendingWrites) > 0)\n        {", timer);
-        var busy = timer.IndexOf("if (_refreshing ||", StringComparison.Ordinal);
-        var rearm = timer.IndexOf("_reloadTimer.Start();", busy, StringComparison.Ordinal);
-        var exit = timer.IndexOf("return;", busy, StringComparison.Ordinal);
-        Assert.True(rearm > busy && exit > rearm);
-        Assert.True(timer.IndexOf("await ReloadDocumentAsync();", StringComparison.Ordinal) > exit);
+        var refresh = source[start..end];
+        var busy = refresh.IndexOf("if (_refreshing || _reloadCancellation is not null || Volatile.Read(ref _pendingWrites) > 0", StringComparison.Ordinal);
+        var retry = refresh.IndexOf("_reloadTimer.Defer();", busy, StringComparison.Ordinal);
+        var exit = refresh.IndexOf("return;", busy, StringComparison.Ordinal);
+        Assert.True(busy >= 0 && retry > busy && exit > retry);
+        Assert.Contains("DraftDeleteConfirmationOpen || _stageCellConfirmation is not null || _moveOwnedReadback", refresh);
+        Assert.Contains("HasActiveCostGridEdit()", refresh);
+        Assert.DoesNotContain("_reloadTimer.Start();", refresh);
+        Assert.True(refresh.IndexOf("await ReloadDocumentAsync();", StringComparison.Ordinal) > exit);
+        Assert.Contains("if (acquired) _reloadLock.Release();\n            if (_reloadCancellation is null) _reloadTimer.Wake();", source);
+        Assert.Contains("grid.RowEditEnding += (_, _) => _reloadTimer.Wake();", source);
     }
 
     [Fact]
@@ -119,7 +140,7 @@ public sealed class EstimateReloadSchedulingSourceTests
     }
 
     [Fact]
-    public void RequestedRefreshNowRunsTheTimerTickAndLeavesDetachedPagesOnTheTimer()
+    public void RequestedRefreshNowUsesTheSameGuardedRefreshAndLeavesDetachedPagesAlone()
     {
         var editor = ReadEditor();
         var start = editor.IndexOf("private void RunRequestedRefreshNow()", StringComparison.Ordinal);
@@ -129,7 +150,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         var detached = body.IndexOf("if (_detached || !_reloadTimer.IsEnabled) return;", StringComparison.Ordinal);
         var tick = body.IndexOf("RefreshAfterSave(this, EventArgs.Empty);", StringComparison.Ordinal);
         Assert.True(detached >= 0 && tick > detached);
-        // The tick is the only path: no second reload entry and no changed debounce.
+        // A direct request uses the same guarded callback, not a second reload route.
         Assert.DoesNotContain("ReloadDocumentAsync", body);
         Assert.DoesNotContain("_reloadTimer.Interval", editor);
     }
@@ -146,7 +167,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         var deferredTab = tail.IndexOf(applyMode, StringComparison.Ordinal);
         var now = tail.IndexOf("if (failed) RunRequestedRefreshNow();", StringComparison.Ordinal);
         // The refresh is still requested first; the deferred tab switch keeps its
-        // place, and only then is the pending tick run instead of waiting 650 ms.
+        // place, and only then is the pending tick run without waiting on the blocked retry.
         Assert.True(deferredTab > 0 && now > deferredTab);
         Assert.Equal(-1, tail.IndexOf("if (failed) RunRequestedRefreshNow();", now + 1, StringComparison.Ordinal));
     }
@@ -368,7 +389,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("!ReferenceEquals(loaded.ScopedCursor, _scopedCursor)", reload[guard..bind]);
         Assert.Contains("_reloadGate.IsLatest(request) && !token.IsCancellationRequested", reload[guard..bind]);
         Assert.Contains("(prefetchedScoped is null || visit == _scopedEstimateVisit)", reload[guard..bind]);
-        Assert.Contains("if (_reloadGate.IsLatest(request)) RequestRefresh();", reload[guard..bind]);
+        Assert.Contains("if (_reloadGate.IsLatest(request)) RetryEstimatePublication();", reload[guard..bind]);
 
         var document = source[source.IndexOf("private bool SetDocument(", StringComparison.Ordinal)..
             source.IndexOf("private void PublishEstimateMoney(", StringComparison.Ordinal)];
@@ -376,7 +397,7 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback)) return false;", document);
         var publicationBlocked = reload.IndexOf("if (!rowsPublished)", bind, StringComparison.Ordinal);
         Assert.True(publicationBlocked > bind && publicationBlocked < bindCheck);
-        Assert.Contains("RequestRefresh();", reload[publicationBlocked..bindCheck]);
+        Assert.Contains("RetryEstimatePublication();", reload[publicationBlocked..bindCheck]);
         Assert.Contains("return;", reload[publicationBlocked..bindCheck]);
         var readbackFence = reload.IndexOf("_estimateReadbackPublicationPending = true;", StringComparison.Ordinal);
         Assert.True(readbackFence >= 0 && readbackFence < bind);

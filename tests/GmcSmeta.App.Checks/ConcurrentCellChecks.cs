@@ -51,7 +51,7 @@ internal static class ConcurrentCellChecks
         editorHost.Show();
         object? Field(string name) => typeof(EstimateView).GetField(name, Private)!.GetValue(page);
         bool Idle() => (int)Field("_pendingWrites")! == 0 && !(bool)Field("_refreshing")! && !(bool)Field("_saveAwaitingReadback")!;
-        void StopTimer() => ((DispatcherTimer)Field("_reloadTimer")!).Stop();
+        void StopTimer() => ((EstimateRefreshScheduler)Field("_reloadTimer")!).Stop();
         void Load()
         {
             Program.PumpUntil(() => page.IsLoaded && Field("_estimate") is not null && Idle(), "load live editor");

@@ -118,7 +118,7 @@ internal static class MaterialsPrewarmChecks
             bool Flag(string name) => (bool)type.GetField(name, Private)!.GetValue(page)!;
             void SetFlag(string name, bool value) => type.GetField(name, Private)!.SetValue(page, value);
             bool Settled() => !Flag("_refreshing") && !Flag("_reloadAfterAttach") && !Flag("_materialsLoading") &&
-                !((DispatcherTimer)type.GetField("_reloadTimer", Private)!.GetValue(page)!).IsEnabled &&
+                !((EstimateRefreshScheduler)type.GetField("_reloadTimer", Private)!.GetValue(page)!).IsEnabled &&
                 type.GetField("_reloadCancellation", Private)!.GetValue(page) is null;
             var document = new EstimateDocument(1, "КП", "", "", "", "", 22m, false, false, "", 0, 0, [], [],
                 new ContractTotals(1, "kp", "", 22m, 0m, 0m, 0m, 0m, 0m, 0));

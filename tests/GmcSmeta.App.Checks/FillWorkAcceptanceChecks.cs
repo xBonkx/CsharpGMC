@@ -85,7 +85,7 @@ internal static class FillWorkAcceptanceChecks
                 Invoke("FillWork_Click");
                 Program.PumpUntil(() => (int)Field("_pendingWrites")! == 0 && Field("_saveError") is string,
                     "failure reaches live editor");
-                ((DispatcherTimer)Field("_reloadTimer")!).Stop();
+                ((EstimateRefreshScheduler)Field("_reloadTimer")!).Stop();
                 Require(Price() is null && (bool)Field("_serverConflict")! && (bool)Field("_saveAwaitingReadback")!,
                     "Failed fill blocked until readback; no false success");
                 Require(fault.Fired, "Real SqlClient COMMIT was reached before disconnect");

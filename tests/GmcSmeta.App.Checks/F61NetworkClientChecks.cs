@@ -70,7 +70,7 @@ internal static class F61NetworkClientChecks
                 return done();
             }, label);
         }
-        void StopPoll() => ((DispatcherTimer)Field("_reloadTimer")!).Stop();
+        void StopPoll() => ((EstimateRefreshScheduler)Field("_reloadTimer")!).Stop();
         void Mark(string label) => File.WriteAllText(Path.Combine(directory, role + "-" + label), "ok");
         void Peer(string label) => Wait(() => File.Exists(Path.Combine(directory, (role == "a" ? "b" : "a") + "-" + label)), label);
         void Barrier(string label) { Mark(label); Peer(label); }
