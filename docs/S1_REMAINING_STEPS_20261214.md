@@ -26,6 +26,10 @@
 
 ## Материалы и Сводная
 
+20.12.2026 · R27.02 · codex/r27-summary-clear-1220 · main 879741469c6a89c9d21f9c44cb88e3650f11d546. Карта: CostSummaryPane.Smr.ClearWork → SqlServerSmrExpenses.SetWorkUnitPrices(null, ServerRevision), EstimateView.CostSummary → ValidateCellInput для price. В WorkClear отсутствуют пункты СМР позиции с поставщиком и price нескольких строк. Подключить SummaryRatePlan/PrepareScopedSummaryRateCommand и CreateOwnedLogicalGroup(System) → SqlWriteExecutor (одна транзакция, selector, журнал, readback), CreateInverse вместо глобальной ревизии. Проверить состав, формулу, конфликт и Undo.
+
+20.12.2026 · R27.02 PARTIAL · 6535b132d. Сводная КП: очистка price для 2–32 обычных корневых позиций одной системы без закупки и очистка work_cost/work_sell одной позиции с поставщиком при допуске ячейки и полном составе. Release App с предупреждениями, 126/126 адресных Core.Tests (SummarySystemPriceJournalProofTests, SqlScopedPurchasePriceTests, SummaryCommandPolicyTests, ScopedSummarySupplierMarkupRoutingTests): формулы, ноль/NULL, состав, отказ при изменённом readback, собственный inverse. Context7 WPF 10 не дал применимого уточнения. Остались группы СМР с закупкой и разные системы (System не подтверждает межсистемный состав, Supplier требует общего поставщика), живые SQL/WPF, конфликт двух клиентов, Undo на стенде и полный прогон при выпуске.
+
 - [ ] Назначать нового поставщика группе позиций, включая первое назначение. Одиночное меню подключено в 729fcf431. [R27](#s01-queue-r27)
 - [ ] Очищать закупочную и клиентскую цены материала для выделенных строк. [R27](#s01-queue-r27)
   - 20.12.2026, main `cdc88e9bd`: массовая очистка закупочной цены материала (`purchase_price`) для нескольких обычных корневых позиций одной системы в неподписанном КП подключена в меню «Сводной» через существующий `AddScopedSummaryWorkClearItems` с проверкой всей выборки и подтверждением количества. Одиночная очистка, цена клиенту, факт по счёту, закупка, комплектующие, связанные/подписанные формы и живая SQL/WPF-приёмка остаются; `R27` открыт. [R27](#s01-queue-r27)
