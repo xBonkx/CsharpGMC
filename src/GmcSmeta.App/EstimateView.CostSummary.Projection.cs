@@ -232,6 +232,9 @@ public partial class EstimateView
     // cross to the presentation-only loading surface.
     internal sealed record SummaryFirstPaintRow(string Name, string Quantity, string Unit, bool IsSystem);
     private const int SummaryFirstPaintRows = 28;
+    // Summary counts only root (in-estimate) positions, not components. The
+    // first viewport is useful well below the interactive search cutoff.
+    private const int SummaryFirstPaintMinimumPositions = 512;
 
     internal static SummaryProjection BuildSummaryProjection(SummaryProjectionInput input, CancellationToken token,
         Action<SummaryFirstPaintRow[]>? firstRows = null)
@@ -252,7 +255,7 @@ public partial class EstimateView
         int stripe = 0;
         Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
         List<SummaryFirstPaintRow>? prefix = firstRows is not null &&
-            data.Rows.Count >= BackgroundSearchRowThreshold && input.Mode == "kp" && input.Sort == "kp" &&
+            data.Rows.Count >= SummaryFirstPaintMinimumPositions && input.Mode == "kp" && input.Sort == "kp" &&
             input.SystemIds is null && !input.MissingOnly && input.CollapsedSystems.Count == 0 &&
             string.IsNullOrWhiteSpace(input.Search) && input.CachedKpGroups is null
                 ? new(SummaryFirstPaintRows) : null;

@@ -559,6 +559,52 @@
         </local:SummaryTableFrame>
 
 
+        <!-- Passive prefix of the same completed SQL snapshot. The live
+             EstimateGrid and its footer remain underneath until full bind. -->
+        <local:SummaryTableFrame x:Name="InitialEstimateViewport" Grid.Row="4" Grid.RowSpan="2" Panel.ZIndex="1"
+                 Visibility="Collapsed" IsHitTestVisible="False" Focusable="False"
+                 Background="White" BorderBrush="#E4E8EF" BorderThickness="1" CornerRadius="12" Margin="24,8,24,0">
+            <DockPanel ClipToBounds="True">
+                <TextBlock DockPanel.Dock="Top" Text="Первые строки · смета загружается"
+                           Foreground="{StaticResource UiMutedTextBrush}" Margin="12,7"/>
+                <ItemsControl x:Name="InitialEstimateViewportRows" VerticalAlignment="Top">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="#E4E8EF" BorderThickness="0,0,0,1">
+                                <Grid MinHeight="27" Margin="12,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="72"/>
+                                        <ColumnDefinition Width="88"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Number}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsSystem}" Value="True">
+                                                        <Setter Property="FontWeight" Value="SemiBold"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsChild}" Value="True">
+                                                        <Setter Property="Margin" Value="14,0,0,0"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Grid.Column="2" Text="{Binding Unit}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding Quantity}" TextAlignment="Right"
+                                               VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </DockPanel>
+        </local:SummaryTableFrame>
+
         <!-- Python cost_view mat_page: панель инструментов, подсказка, таблица 13 колонок,
              итоговые плитки. Правки идут теми же сервисами, что и вкладка «Смета»/«Закупки». -->
         <Border x:Name="MaterialsPanel" Grid.Row="4" Visibility="Collapsed" Background="Transparent"

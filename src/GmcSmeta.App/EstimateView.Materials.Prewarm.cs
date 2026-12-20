@@ -7,8 +7,8 @@ public partial class EstimateView
 {
     // «Материалы» в виде «как в КП» повторяют опубликованную смету: те же системы и позиции в
     // том же порядке. Вкладка готовится один раз в фоне, пока открыта смета: тот же owned
-    // Snapshot и та же проекция строк, что при явном открытии, публикуются в скрытую вкладку и
-    // один раз раскладываются. Клик затем лишь проверяет журнал (PollScopedMaterialsAsync).
+    // Snapshot и та же проекция строк, что при явном открытии, публикуются в скрытую вкладку.
+    // WPF готовит её разметку обычным циклом; клик проверяет журнал (PollScopedMaterialsAsync).
     private bool _materialsPrewarmScheduled;
 
     private void ScheduleMaterialsPrewarm()
@@ -50,13 +50,12 @@ public partial class EstimateView
         _scopedMaterialsCursor is { IsPartial: false } shown && _scopedCursor is { IsPartial: false } owner &&
         shown.IsCompletedContinuationOf(owner);
 
-    // Realize the hidden tab once while the estimate is idle. The later click only switches
-    // Visibility; no panel, container, template or measure work remains on the click.
+    // Hidden participates in ordinary WPF layout, unlike Collapsed. Let the Dispatcher
+    // do that work rather than forcing a synchronous measure/arrange on the active window.
     private void LayoutPreparedMaterials()
     {
         var panel = MaterialsPanel;
         if (!IsLoaded || !IsVisible || !EstimateTablePanel.IsVisible || panel.Visibility != Visibility.Collapsed) return;
         panel.Visibility = Visibility.Hidden;
-        panel.UpdateLayout();
     }
 }

@@ -85,6 +85,11 @@ internal static class MaterialsPrewarmChecks
             var estimateHeight = estimate.ActualHeight;
 
             Call("LayoutPreparedMaterials");
+            // This grid has never been visible. Publishing the hidden tab must return
+            // without realizing its rows, then ordinary Dispatcher layout warms it.
+            Require(panel.Visibility == Visibility.Hidden && !panel.IsVisible && Rows() == 0,
+                "Hidden prewarm must not realize rows synchronously");
+            Settle(page);
             Require(panel.Visibility == Visibility.Hidden && !panel.IsVisible && grid.ActualHeight > 0,
                 "The prepared tab must be laid out but stay hidden");
             Require(frame.IsVisible && estimate.IsVisible && frame.ActualHeight == frameHeight && estimate.ActualHeight == estimateHeight,

@@ -408,26 +408,39 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.ChangedButton != MouseButton.Left || _closed || _exportInProgress ||
-            !IsSavedGroup || _package is not { } package ||
-            e.OriginalSource is not DependencyObject source) return;
-        // A double-click on the header, scrollbar or empty space must not
-        // open the previously selected act. Resolve the actual clicked cell.
+        if (e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject source) return;
+        // A header, scrollbar or empty space does not own an act.
         var cell = ItemsControl.ContainerFromElement(ActGrid, source) as DataGridRow;
-        if (cell?.Item is not SqlServerActs.ActInfo clicked ||
+        if (cell?.Item is SqlServerActs.ActInfo clicked) OpenReportMember(clicked, e);
+    }
+
+    private void ActGrid_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (!IsScopedReadOnly || !IsEmbeddedInstalled || !IsLoaded || !IsVisible ||
+            e.Key != Key.Enter || e.IsRepeat || Keyboard.Modifiers != ModifierKeys.None ||
+            e.OriginalSource is not DependencyObject source || GridEditInteraction.IsEditorInput(source) ||
+            ItemsControl.ContainerFromElement(ActGrid, source) is not DataGridRow { Item: SqlServerActs.ActInfo focused } ||
+            !ActGrid.CurrentCell.IsValid || !ReferenceEquals(ActGrid.CurrentCell.Item, focused))
+            return;
+        OpenReportMember(focused, e);
+    }
+
+    private void OpenReportMember(SqlServerActs.ActInfo clicked, RoutedEventArgs e)
+    {
+        if (_closed || _exportInProgress || !IsSavedGroup || _package is not { } package ||
             SelectedReportAct() is not { } act ||
             act.Id != clicked.Id || act.ContractId != clicked.ContractId ||
             !package.Report.Acts.Any(a => a.Id == clicked.Id && a.ContractId == clicked.ContractId))
             return;
+
+        e.Handled = true;
         if (IsScopedReadOnly)
         {
-            e.Handled = true;
             if ((package.ReadCursor is not { IsPartial:false } printCursor ||
                 OpenOwnedReadOnlyAct?.Invoke(act, package.LinesFor(act.Id), printCursor) != true) && !_closed)
                 StatusText.Text = "Не удалось открыть выбранную КС-2. Откройте КС-3 заново из актуального списка.";
             return; // no legacy navigation or mutations from an owned report
         }
-        e.Handled = true;
         ActRequested?.Invoke(this, act);
     }
 

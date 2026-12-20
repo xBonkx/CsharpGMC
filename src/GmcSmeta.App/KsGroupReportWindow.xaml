@@ -183,7 +183,7 @@
                     </DockPanel>
                     <DataGrid local:TableColumnMenu.Key="ks-group-acts" local:TableColumnMenu.Protect="КС-2" CellStyle="{StaticResource CompactCostCell}" x:Name="ActGrid" IsReadOnly="True" AutoGenerateColumns="False"
                               SelectionMode="Single" SelectionUnit="FullRow" SelectionChanged="ActGrid_SelectionChanged"
-                              MouseDoubleClick="ActGrid_DoubleClick"
+                              MouseDoubleClick="ActGrid_DoubleClick" PreviewKeyDown="ActGrid_PreviewKeyDown"
                               CanUserAddRows="False" CanUserDeleteRows="False"
                               ColumnHeaderStyle="{StaticResource KsQuantityHeader}"
                               RowHeaderWidth="0" MinRowHeight="27"

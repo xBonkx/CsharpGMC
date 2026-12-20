@@ -68,8 +68,8 @@ public sealed class EstimateNestedVisibilityTests
         var grouped = Read("EstimateView.Groups.cs");
         Assert.Contains("_expandedAreaSummaries, _ordinaryComponentsCollapsed,", normal);
         var projection = Read("EstimateRowViewIndex.cs");
-        Assert.Contains("!EstimateNestedVisibility.ShowComponents(areaSummaryIds.Contains(parentId),", projection);
-        Assert.Contains("expandedAreas.Contains(parentId), ordinaryComponentsCollapsed))", projection);
+        Assert.Contains("EstimateNestedVisibility.ShowComponents(areaSummaryIds.Contains(parent),", projection);
+        Assert.Contains("expandedAreas.Contains(parent), ordinaryComponentsCollapsed)", projection);
         Assert.Contains("_expandedAreaSummaries.Contains(only.Id), _ordinaryComponentsCollapsed))", grouped);
         Assert.Contains("_expandedAreaSummaries.Contains(member.Id), _ordinaryComponentsCollapsed))", grouped);
         Assert.Contains("if (!_expandedAreaSummaries.Add(section.Id))", normal);

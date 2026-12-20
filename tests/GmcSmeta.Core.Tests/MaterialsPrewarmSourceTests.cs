@@ -36,7 +36,7 @@ public sealed class MaterialsPrewarmSourceTests
         var layout = prewarm[prewarm.IndexOf("private void LayoutPreparedMaterials()", StringComparison.Ordinal)..];
         Assert.Contains("!EstimateTablePanel.IsVisible || panel.Visibility != Visibility.Collapsed) return;", layout);
         Assert.Contains("panel.Visibility = Visibility.Hidden;", layout);
-        Assert.Contains("panel.UpdateLayout();", layout);
+        Assert.DoesNotContain("UpdateLayout(", layout);
     }
 
     [Fact]
@@ -115,6 +115,9 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("Initial Catalog=GmcSmeta_MaterialsPrewarm;", check);
         Assert.Contains("page.RetentionCostMode(\"materials\");", check);
         Assert.Contains("Call(\"LayoutPreparedMaterials\");", check);
+        var noSynchronousLayout = check.IndexOf("Hidden prewarm must not realize rows synchronously", StringComparison.Ordinal);
+        Assert.True(noSynchronousLayout >= 0);
+        Assert.Contains("Settle(page);", check[noSynchronousLayout..]);
         Assert.Contains("ReferenceEquals(grid.ItemContainerGenerator.ContainerFromItem(pair.Item), pair.Row)", check);
         // The regression of the schedule point: the publication tail runs while its read is active.
         Assert.Contains("SetFlag(\"_refreshing\", true);", check);

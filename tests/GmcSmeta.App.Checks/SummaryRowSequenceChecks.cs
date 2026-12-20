@@ -192,6 +192,18 @@ internal static class SummaryRowSequenceChecks
         Require(prefixes.Count == 1 && prefixes[0].Length == 28 && prefixes[0].SequenceEqual(
             progressive.Rows.Take(28).Select(r => new EstimateView.SummaryFirstPaintRow(r.Name, r.QtyText, r.Unit, r.IsSystemHeader))),
             "First-paint data must match only the initial ordered rows, including system headings.");
+        foreach (var count in new[] { 511, 512, 2499 })
+        {
+            var boundary = Input(data with { Rows = large.Data.Rows.Take(count).ToArray() });
+            prefixes.Clear();
+            var projected = EstimateView.BuildSummaryProjection(boundary, default, prefixes.Add);
+            Equal(projected, Build(boundary));
+            Require(prefixes.Count == (count < 512 ? 0 : 1), $"Unexpected first-paint eligibility at {count} root positions.");
+            if (prefixes.Count == 1)
+                Require(prefixes[0].Length == 28 && prefixes[0].SequenceEqual(projected.Rows.Take(28).Select(r =>
+                    new EstimateView.SummaryFirstPaintRow(r.Name, r.QtyText, r.Unit, r.IsSystemHeader))),
+                    "The earlier viewport must still match the exact first rows of the complete projection.");
+        }
         prefixes.Clear();
         _ = EstimateView.BuildSummaryProjection(large with { Sort = "name" }, default, prefixes.Add);
         _ = EstimateView.BuildSummaryProjection(large with { Search = "1" }, default, prefixes.Add);

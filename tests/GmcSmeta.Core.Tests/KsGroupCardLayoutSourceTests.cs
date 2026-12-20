@@ -40,6 +40,7 @@ public sealed class KsGroupCardLayoutSourceTests
             Assert.NotNull(Named(name));
         Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute(x + "Name") == "OpenActButton");
         Assert.Equal("ActGrid_DoubleClick", (string?)Named("ActGrid").Attribute("MouseDoubleClick"));
+        Assert.Equal("ActGrid_PreviewKeyDown", (string?)Named("ActGrid").Attribute("PreviewKeyDown"));
         var code = File.ReadAllText(Path.Combine(root!.FullName, path + ".cs"));
         Assert.Contains("ItemsControl.ContainerFromElement(ActGrid, source) as DataGridRow", code);
         Assert.Contains("act.Id != clicked.Id || act.ContractId != clicked.ContractId", code);

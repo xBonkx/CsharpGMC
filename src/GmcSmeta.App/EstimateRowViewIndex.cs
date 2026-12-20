@@ -52,37 +52,77 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         bool ordinaryComponentsCollapsed, bool honorFolds, bool flat,
         bool showPositionNumbers, CancellationToken token = default)
     {
-        var rootFolded = false;
-        var subFolded = false;
+        var folds = new DocumentFolds();
         var visible = new List<EditableEstimateRow>(projected.Count);
         var areaSummaryIds = AreaSummaryIds;
         foreach (var row in Project(projected, documentRows))
         {
             token.ThrowIfCancellationRequested();
-            if (row.IsSystem)
-            {
-                var collapsed = honorFolds && sectionCollapsed(row.Source.SystemId);
-                row.IsCollapsed = collapsed;
-                if (row.Level == 0)
-                {
-                    rootFolded = collapsed;
-                    subFolded = false;
-                }
-                else if (row.Level == 1)
-                    subFolded = collapsed;
-            }
-
-            if (rootFolded && row.Level > 0) continue;
-            if (subFolded && row.Level > 1) continue;
-            if (row.IsSub && row.Source.ParentPositionId is int parentId &&
-                !EstimateNestedVisibility.ShowComponents(areaSummaryIds.Contains(parentId),
-                    expandedAreas.Contains(parentId), ordinaryComponentsCollapsed))
+            var collapsed = row.IsSystem && honorFolds && sectionCollapsed(row.Source.SystemId);
+            if (row.IsSystem) row.IsCollapsed = collapsed;
+            if (!folds.Includes(row.Source, collapsed, areaSummaryIds, expandedAreas, ordinaryComponentsCollapsed))
                 continue;
             PrepareDocumentRow(row, flat, showPositionNumbers);
             visible.Add(row);
         }
         token.ThrowIfCancellationRequested();
         return visible;
+    }
+
+    private struct DocumentFolds
+    {
+        private bool _root, _sub;
+
+        public bool Includes(EstimateRow row, bool collapsed, IReadOnlySet<int> areaSummaryIds,
+            IReadOnlySet<int> expandedAreas, bool ordinaryComponentsCollapsed)
+        {
+            if (row.IsSystem)
+            {
+                if (row.Level == 0)
+                    (_root, _sub) = (collapsed, false);
+                else if (row.Level == 1)
+                    _sub = collapsed;
+            }
+            return !(_root && row.Level > 0 || _sub && row.Level > 1) &&
+                (!row.IsSub || row.ParentPositionId is not int parent ||
+                    EstimateNestedVisibility.ShowComponents(areaSummaryIds.Contains(parent),
+                        expandedAreas.Contains(parent), ordinaryComponentsCollapsed));
+        }
+    }
+
+    // Only display text (no position identities or live grid models).
+    internal sealed record InitialViewportRow(string Number, string Name, string Unit, string Quantity, bool IsSystem, bool IsChild);
+    internal const int InitialViewportRowsLimit = 32;
+    internal const int InitialViewportScanLimit = 160;
+
+    internal static IReadOnlyList<InitialViewportRow> PrepareInitialViewport(
+        IReadOnlyList<EstimateRow> sources, IReadOnlySet<int> collapsedSections,
+        IReadOnlySet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token)
+    {
+        var visible = new List<InitialViewportRow>(InitialViewportRowsLimit);
+        var folds = new DocumentFolds();
+        var areaIds = new HashSet<int>();
+        var seenPositions = new HashSet<int>();
+        // Document order emits a parent before its components. A malformed
+        // prefix with a forward dependency must not display a partial view.
+        for (var i = 0; i < Math.Min(sources.Count, InitialViewportScanLimit) &&
+            visible.Count < InitialViewportRowsLimit; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = sources[i];
+            if (row.IsSub && row.ParentPositionId is int parent && !seenPositions.Contains(parent))
+                return Array.Empty<InitialViewportRow>();
+            if (!row.IsSystem) seenPositions.Add(row.Id);
+            if (row.IsAreaSummary) areaIds.Add(row.Id);
+            if (!folds.Includes(row, row.IsSystem && collapsedSections.Contains(row.SystemId),
+                areaIds, expandedAreas, ordinaryComponentsCollapsed)) continue;
+            visible.Add(new(row.Num, row.Name, row.Unit,
+                row.IsSystem ? "" : EstimateVisualPolicy.Quantity(row.Qty), row.IsSystem, row.IsSub));
+        }
+        token.ThrowIfCancellationRequested();
+        // A collapsed region can exhaust the bounded scan on its heading.
+        // Leave the normal loading state rather than showing an empty page.
+        return visible.Exists(row => !row.IsSystem) ? visible : Array.Empty<InitialViewportRow>();
     }
 
     // Only the default unfiltered initial view uses this handoff. The

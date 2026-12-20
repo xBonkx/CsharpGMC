@@ -26,6 +26,67 @@ public sealed class EstimateInitialProjectionTests
     }
 
     [Fact]
+    public void ColdViewportIsAnIndependentPassiveLayerUntilCompletePublication()
+    {
+        var xaml = AppResourceSource.ReadSource("EstimateView.xaml");
+        var layer = xaml.Split("x:Name=\"InitialEstimateViewport\"", StringSplitOptions.None);
+        Assert.Equal(2, layer.Length);
+        var overlay = layer[1].Split("x:Name=\"MaterialsPanel\"", StringSplitOptions.None)[0];
+        Assert.Contains("Grid.Row=\"4\" Grid.RowSpan=\"2\" Panel.ZIndex=\"1\"", overlay);
+        Assert.Contains("IsHitTestVisible=\"False\"", overlay);
+        Assert.Contains("Focusable=\"False\"", overlay);
+        Assert.DoesNotContain("DataGrid", overlay);
+        var code = AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        var worker = code.IndexOf("EstimateRowViewIndex.PrepareInitialViewport(initial.Rows", StringComparison.Ordinal);
+        var full = code.IndexOf("EstimateRowViewIndex.PrepareUnpublished(initial.Rows", StringComparison.Ordinal);
+        Assert.True(worker >= 0 && full > worker);
+        Assert.Contains("!preparation.IsCompleted", code);
+        Assert.Contains("ClearInitialEstimateViewport(request)", code);
+        var clear = code.Split("private void ClearInitialEstimateViewport(", StringSplitOptions.None)[1]
+            .Split("private bool CanPrepareInitialEstimateProjection()", StringSplitOptions.None)[0];
+        Assert.Contains("request is not null && request != _initialEstimateViewportRequest", clear);
+        var unbind = clear.IndexOf("InitialEstimateViewportRows.ItemsSource = null", StringComparison.Ordinal);
+        var stillCleared = clear.IndexOf("if (_initialEstimateViewportRequest is null)", StringComparison.Ordinal);
+        Assert.True(unbind >= 0 && stillCleared > unbind); // the bind can reenter UI callbacks
+        var show = code.Split("private void ShowInitialEstimateViewport(", StringSplitOptions.None)[1]
+            .Split("private void ClearInitialEstimateViewport(", StringSplitOptions.None)[0];
+        Assert.Contains("InitialEstimateViewportRows.ItemsSource", show);
+        Assert.DoesNotContain("EstimateGrid.ItemsSource", show);
+        Assert.DoesNotContain("_estimate =", show);
+        Assert.DoesNotContain("_publishedEstimateRevision", show);
+    }
+
+    [Fact]
+    public void ColdViewportMatchesTheFirstFullVisibleRowsButKeepsItsOwnSmallPrefix()
+    {
+        static EstimateRow Row(int id, int system, RowKind kind, int depth, int? parent = null, bool area = false) =>
+            new(kind, depth, id, id, parent is not null, id.ToString(), $"text{id}", "шт",
+                1m, 10m, 10m, null, false, "")
+            { SystemId = system, ParentPositionId = parent, IsAreaSummary = area };
+        EstimateRow[] rows =
+        [
+            Row(1, 1, RowKind.System, 0), Row(2, 1, RowKind.Position, 1),
+            Row(3, 3, RowKind.System, 0), Row(4, 3, RowKind.Position, 1, area: true),
+            Row(5, 3, RowKind.Position, 2, parent: 4), Row(6, 3, RowKind.Position, 1),
+            Row(7, 3, RowKind.Position, 2, parent: 6),
+            ..Enumerable.Range(8, 200).Select(id => Row(id, 3, RowKind.Position, 1))
+        ];
+        var folded = new HashSet<int> { 1 };
+        var expanded = new HashSet<int> { 4 };
+        var unpublished = EstimateRowViewIndex.PrepareUnpublished(rows, false, default);
+        var full = EstimateRowViewIndex.PrepareInitialProjection(unpublished, rows, new(folded), new(expanded), true, default);
+        var preview = EstimateRowViewIndex.PrepareInitialViewport(rows, folded, expanded, true, default);
+        Assert.Equal(32, preview.Count);
+        Assert.Equal(full.Visible.Take(32).Select(row => (row.Num, row.Name, row.Unit, row.QtyText)),
+            preview.Select(row => (row.Number, row.Name, row.Unit, row.Quantity)));
+        Assert.True(preview.Single(row => row.Name == "text5").IsChild);
+        Assert.DoesNotContain(preview, row => row.Name is "text2" or "text7");
+        Assert.Empty(EstimateRowViewIndex.PrepareInitialViewport(rows.Skip(4).ToArray(), folded, expanded, true, default));
+        Assert.Throws<OperationCanceledException>(() => EstimateRowViewIndex.PrepareInitialViewport(
+            rows, folded, expanded, true, new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
     public void FullFoldedProjectionKeepsAuthoritativeIndicesAndRejectsChangedOptions()
     {
         static EstimateRow Row(int id, int system, RowKind kind, int depth, int? parent = null, bool area = false) =>

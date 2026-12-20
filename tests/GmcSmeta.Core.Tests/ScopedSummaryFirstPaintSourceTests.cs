@@ -49,4 +49,17 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.DoesNotContain("<DataGrid", overlay);
         Assert.Contains("ElementName=SummaryFirstPaintOverlay", panel);
     }
+
+    [Fact]
+    public void ColdViewportLengthIsIndependentOfTheInteractiveSearchThreshold()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
+        Assert.Contains("private const int SummaryFirstPaintMinimumPositions = 512;", source);
+        var eligibility = source.Split("List<SummaryFirstPaintRow>? prefix")[1].Split("void CollectFirstRow(")[0];
+        Assert.Contains("data.Rows.Count >= SummaryFirstPaintMinimumPositions", eligibility);
+        Assert.DoesNotContain("BackgroundSearchRowThreshold", eligibility);
+        var view = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("data.Rows.Count >= BackgroundSearchRowThreshold", view);
+    }
+
 }
