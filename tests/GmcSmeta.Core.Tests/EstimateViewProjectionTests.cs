@@ -489,6 +489,31 @@ public sealed class EstimateViewProjectionTests
     }
 
     [Fact]
+    public void CachedShortQueriesReuseTheSameRowsWithoutAllocatingWordArrays()
+    {
+        var index = new EstimateSearchIndex(Example());
+        const int passes = 2500;
+        var original = index.Match("Комплект В2");
+        static bool Check(EstimateSearchIndex index, IReadOnlyList<EstimateRow> original, int passes)
+        {
+            var same = true;
+            for (var i = 0; i < passes; i++)
+            {
+                var query = (i & 1) == 0 ? "в2 КОМПЛЕКТ в2" : "Комплект В2";
+                same &= index.HasCachedMatch(query) && ReferenceEquals(index.Match(query), original);
+                same &= !index.HasCachedMatch("Комплект В3");
+            }
+            return same;
+        }
+        Assert.True(Check(index, original, 32));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var equivalent = Check(index, original, passes);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(equivalent);
+        Assert.True(allocated == 0, $"Expected no word arrays for {passes} checks; allocated {allocated:N0} bytes.");
+    }
+
+    [Fact]
     public void SearchIndexRejectsOldSnapshotAndMatchesLargeHierarchy()
     {
         var rows = new List<EstimateRow> { Section(0, 10, "root") };

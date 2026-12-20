@@ -12,15 +12,13 @@ public sealed class EstimateSearchIndex
     public IReadOnlyList<EstimateRow> Rows { get; }
     private int[]? _parents;
     private string? _lastQuery;
-    private string[]? _lastWords;
     private IReadOnlyList<EstimateRow>? _lastResult;
 
     public EstimateSearchIndex ForkForWorker() => new(Rows) { _parents = _parents };
 
     public bool HasCachedMatch(string? query) =>
-        string.IsNullOrWhiteSpace(query) || (_lastResult is not null &&
-            (string.Equals(query, _lastQuery, StringComparison.Ordinal) ||
-             (_lastWords is not null && GridSearchQuery.EquivalentWords(GridSearchQuery.Words(query), _lastWords))));
+        string.IsNullOrWhiteSpace(query) ||
+        (_lastResult is not null && GridSearchQuery.EquivalentQueries(query, _lastQuery));
 
     private int[] BuildParents(CancellationToken token)
     {
@@ -41,17 +39,14 @@ public sealed class EstimateSearchIndex
     {
         token.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(query)) return Rows;
-        if (_lastResult is not null && string.Equals(query, _lastQuery, StringComparison.Ordinal))
-            return _lastResult;
-        var words = GridSearchQuery.Words(query);
-        // Reuse an equivalent all-word query without rebuilding the
-        // visibility map or rows, including reordered or repeated terms.
-        if (_lastResult is not null && _lastWords is not null &&
-            GridSearchQuery.EquivalentWords(words, _lastWords))
+        // The shared comparer can reuse equivalent short queries without
+        // constructing word arrays, including reordered or repeated terms.
+        if (_lastResult is not null && GridSearchQuery.EquivalentQueries(query, _lastQuery))
         {
             _lastQuery = query;
             return _lastResult;
         }
+        var words = GridSearchQuery.Words(query);
         var parents = _parents ??= BuildParents(token);
         var visible = new bool[Rows.Count];
         int? matchedLevel = null;
@@ -77,7 +72,6 @@ public sealed class EstimateSearchIndex
         }
         token.ThrowIfCancellationRequested();
         _lastQuery = query;
-        _lastWords = words;
         return _lastResult = result.AsReadOnly();
     }
 

@@ -66,7 +66,10 @@ public sealed class EstimateNestedVisibilityTests
         Assert.Contains("SqlServerCostOperations.SetCostFormatting", view[colorStart..]);
         var normal = Read("EstimateView.xaml.cs");
         var grouped = Read("EstimateView.Groups.cs");
-        Assert.Contains("_expandedAreaSummaries.Contains(parentId), _ordinaryComponentsCollapsed))", normal);
+        Assert.Contains("_expandedAreaSummaries, _ordinaryComponentsCollapsed,", normal);
+        var projection = Read("EstimateRowViewIndex.cs");
+        Assert.Contains("!EstimateNestedVisibility.ShowComponents(areaSummaryIds.Contains(parentId),", projection);
+        Assert.Contains("expandedAreas.Contains(parentId), ordinaryComponentsCollapsed))", projection);
         Assert.Contains("_expandedAreaSummaries.Contains(only.Id), _ordinaryComponentsCollapsed))", grouped);
         Assert.Contains("_expandedAreaSummaries.Contains(member.Id), _ordinaryComponentsCollapsed))", grouped);
         Assert.Contains("if (!_expandedAreaSummaries.Add(section.Id))", normal);
