@@ -35,6 +35,16 @@ public sealed class SummarySystemPriceJournalProofTests
         var menu = entry[menuStart..entry.IndexOf("private long[] SummarySupplierIds()", menuStart, StringComparison.Ordinal)];
         Assert.Contains("AddScopedSummaryWorkClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
         var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        Assert.Contains("AddSummaryMaterialClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
+        var material = clear[..clear.IndexOf("private void AddScopedSummaryWorkClearItems", StringComparison.Ordinal)];
+        Assert.Contains("selection.Length != 1", material);
+        Assert.Contains("""if (!hit.IsFact) Add("m_ucost",""", material);
+        Assert.Contains("""Add("m_uprice",""", material);
+        Assert.Contains("CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed)", material);
+        Assert.Contains("SubmitScopedSummarySinglePriceAsync(edit, string.Empty", material);
+        Assert.Contains("edit.SingleSaleBasis is null ? SummaryRatePlan(edit) : null, Current", material);
+        Assert.Contains("selectionCurrent?.Invoke() != false", entry);
+        clear = clear[material.Length..];
         Assert.Contains("Очистить закуп СМР", clear);
         Assert.Contains("Очистить розницу СМР", clear);
         Assert.Contains("ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit)", clear);

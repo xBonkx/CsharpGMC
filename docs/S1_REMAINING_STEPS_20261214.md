@@ -2904,3 +2904,5 @@ Context7 `/microsoftdocs/sql-docs`, deadlocks guide: SQL 1205 обозначае
 
 306/306 адресных xUnit, 0 пропусков. App.Checks cross-target 80 предупреждений/0 ошибок, Pilot.E2E Release 2 предупреждений/0 ошибок, только компиляция. Известные несвязанные строковые ожидания по особому удалению R08 и обзору актов не включены, не отключались и не считаются исправленными; остальной R59.06 не CODE READY. Живые SQL/WPF, нагрузку, cutover, выпуск не запускали. Продукт +6/−4, тесты +10/−0.
 
+
+R27.02 №9, main a0d8ee5a96fadb5641dff3e5b57ff04c44b1f5db. В EstimateView.CostSummary.cs прежний SummaryGrid_CellEditEnding очищает m_ucost/m_uprice пустым вводом, в S-01 SubmitScopedSummarySinglePriceAsync использует PrepareScopedSummaryRateCommand / SqlFinancialGraphCommand и общую очередь SubmitScopedCellAsync с транзакцией, журналом и собственной отменой. В SummaryGrid_ContextMenuOpening доступны очистки СМР, но нет двух команд материала. Подключить к тому же вводу одной позиции КП, сверять выделение до FIFO. Проверить обе цены, отказ для факта закупа, смену выбора и Undo. Context7 /dotnet/wpf MenuItem.cs — доступность пункта не заменяет проверку при клике.

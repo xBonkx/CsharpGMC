@@ -17,6 +17,42 @@ public partial class EstimateView
         string.Equals(row.Name, original.Identity.Name.Value as string ?? "", StringComparison.Ordinal) &&
         string.Equals(row.Unit, original.Identity.Unit.Value as string ?? "", StringComparison.Ordinal);
 
+    private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
+        Func<bool> menuOwnerCurrent)
+    {
+        if (_summaryMode != "kp" || selection.Length != 1 || !ReferenceEquals(selection[0], hit) ||
+            hit is not { Kind: "pos", HasKids: false, IsTransport: false, PositionId: > 0 } ||
+            hit.MemberIds is not [var id] || id != hit.PositionId ||
+            _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
+            _scopedCursor is not { IsPartial: false } owner || _summaryFeedObserved is not { IsPartial: false } observed ||
+            !observed.IsCompletedContinuationOf(cursor) || Window.GetWindow(this) is not { } window) return;
+
+        if (!hit.IsFact) Add("m_ucost", "Очистить закупочную цену материала");
+        Add("m_uprice", "Очистить цену материала для клиента");
+
+        void Add(string field, string caption)
+        {
+            if (string.IsNullOrWhiteSpace(SummaryInlineText(hit, field)) || !SummaryCellAllowed(hit, field) ||
+                SummaryGrid.Columns.FirstOrDefault(c => SummaryColumnKey(c) == field) is not { } column ||
+                CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed) is not { } edit) return;
+
+            bool Current() => menuOwnerCurrent() && window.IsLoaded && window.IsVisible &&
+                ReferenceEquals(window, Window.GetWindow(this)) && !HasGridEdit(SummaryGrid) &&
+                ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
+            bool Ready() => Current() && SummaryCellAllowed(hit, field) && ScopedSummaryInlineAdmissionCurrent(edit);
+            var item = new MenuItem { Header = caption };
+            item.Click += async (_, _) =>
+            {
+                if (!Ready() || MessageBox.Show(window, $"{caption} для «{hit.Name}»?", caption,
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes ||
+                    !Ready()) return;
+                await SubmitScopedSummarySinglePriceAsync(edit, string.Empty,
+                    edit.SingleSaleBasis is null ? SummaryRatePlan(edit) : null, Current);
+            };
+            menu.Items.Add(item);
+        }
+    }
+
     private void AddScopedSummaryWorkClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {

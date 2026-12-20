@@ -1399,7 +1399,20 @@ public partial class EstimateView
         ReferenceEquals(edit.Articles, _scopedSummaryArticles) &&
         ReferenceEquals(edit.Data, _costSummaryData);
 
-    private async Task SubmitScopedSummarySinglePriceAsync(ScopedSummaryInlineEdit edit, string input, SummaryRateInput? native = null)
+    private static SummaryRateInput SummaryRatePlan(ScopedSummaryInlineEdit edit)
+    {
+        var row = edit.Row;
+        var column = edit.Field;
+        if (edit.NumericOriginals is not { } originals || edit.Data is not { } data ||
+            ScopedSummaryNumericField(column) is not { } numericField)
+            throw new SqlWriteDependencyException("Недоступны исходные значения цены Сводной.");
+        return new SummaryRateInput(column, numericField, edit.Mode, row.Kind, row.SystemId, row.Name, row.Unit,
+            row.SupplierGroupKey, edit.SingleWorkSupplier, edit.MemberIds, data.Rows, originals,
+            edit.SupplierMarkupWitnesses, edit.Unfiltered, edit.Nonce);
+    }
+
+    private async Task SubmitScopedSummarySinglePriceAsync(ScopedSummaryInlineEdit edit, string input, SummaryRateInput? native = null,
+        Func<bool>? selectionCurrent = null)
     {
         var ids = edit.MemberIds;
         var session = _scopedSession;
@@ -1410,7 +1423,7 @@ public partial class EstimateView
         var recovery = _cellRecovery.Begin(ids, field, input, name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
-        bool Current() => session == _scopedSession && ScopedSummaryInlineAdmissionCurrent(edit) &&
+        bool Current() => session == _scopedSession && selectionCurrent?.Invoke() != false && ScopedSummaryInlineAdmissionCurrent(edit) &&
             (native is null || native.Name == edit.Row.Name && native.Unit == edit.Row.Unit);
         try
         {
@@ -1513,12 +1526,20 @@ public partial class EstimateView
             SetStatus("Сводная: не подтверждён исходный снимок S-01.", true);
             return;
         }
+        _scopedSummaryInlineEdit = CaptureSummaryEdit(row, e.Column, nonce, cursor, owner, observed);
+        if (_scopedSummaryInlineEdit is null) e.Cancel = true;
+    }
+
+    private ScopedSummaryInlineEdit? CaptureSummaryEdit(SummaryRow row, DataGridColumn gridColumn,
+        string nonce, SqlWriteFeedCursor cursor, SqlWriteFeedCursor owner, SqlWriteFeedCursor observed)
+    {
+        var column = SummaryColumnKey(gridColumn);
         var identityTextField = ScopedSummaryIdentityTextField(column);
         var identityTextOriginal = identityTextField is not null ? ScopedSummaryIdentityTextOriginal(row) : null;
         var costTabIdentity = identityTextField is null ? null : SummaryCostTabIdentity(row, identityTextField);
-        if (identityTextField is not null && identityTextOriginal is null && costTabIdentity is null) { e.Cancel = true; return; }
+        if (identityTextField is not null && identityTextOriginal is null && costTabIdentity is null) return null;
         var singlePlan = _estimate is { } planEstimate ? ScopedSummarySinglePlanOriginal(row, column, planEstimate) : null;
-        _scopedSummaryInlineEdit = new(row, e.Column, SummaryRowSequence.Identity(row),
+        return new(row, gridColumn, SummaryRowSequence.Identity(row),
             row.MemberIds.ToArray(), SummaryInlineText(row, column), _summaryMode, cursor, owner, observed,
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
@@ -1690,12 +1711,7 @@ public partial class EstimateView
                 }
                 if (IsScopedSummaryRate(column))
                 {
-                    if (edit.NumericOriginals is not { } originals || edit.Data is not { } data ||
-                        ScopedSummaryNumericField(column) is not { } numericField)
-                        throw new SqlWriteDependencyException("Недоступны исходные значения цены Сводной.");
-                    var plan = new SummaryRateInput(column, numericField, edit.Mode, row.Kind, row.SystemId, row.Name, row.Unit,
-                        row.SupplierGroupKey, edit.SingleWorkSupplier, edit.MemberIds, data.Rows, originals,
-                        edit.SupplierMarkupWitnesses, edit.Unfiltered, edit.Nonce);
+                    var plan = SummaryRatePlan(edit);
                     _scopedSummaryInlineEdit = null;
                     _ = SubmitScopedSummarySinglePriceAsync(edit, text, plan);
                     return;
@@ -1943,6 +1959,7 @@ public partial class EstimateView
             };
             menu.Items.Add(supplier);
         }
+        AddSummaryMaterialClearItems(menu, selection, hit, MenuOwnerCurrent);
         AddScopedSummaryWorkClearItems(menu, selection, hit, MenuOwnerCurrent);
         ContextMenuTarget.OpenRowMenu(SummaryGrid, e, menu);
     }
