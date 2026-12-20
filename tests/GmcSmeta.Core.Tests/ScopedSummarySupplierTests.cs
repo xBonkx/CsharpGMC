@@ -40,7 +40,7 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("SubmitScopedSummarySupplierAsync(originalEdit, text)", grid);
 
         var route = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
-        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null)", grid);
+        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name)", grid);
         Assert.Contains("SubmitScopedSummarySupplierAsync(edit, value, Current)", grid);
         Assert.Contains("bool Current() => selectionCurrent?.Invoke() != false", route);
         Assert.Contains("ownerBeforeAdmission: () => selectionCurrent?.Invoke() != false", route);
@@ -64,6 +64,27 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("SubmitScopedCellAsync", route);
         Assert.Contains("if (Current()) SetStatus(", route);
         Assert.DoesNotContain("AssignOwnedSchema32Supplier", route);
+    }
+
+    [Fact]
+    public void SupplierPromptShowsLoadedPositionNameForOneRowAndKeepsCountForSelection()
+    {
+        var grid = Source("GmcSmeta.App/EstimateView.CostSummary.cs");
+        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name)", grid);
+        Assert.Contains("var positionName = rows.Select(row => row.Name).Distinct(StringComparer.Ordinal)", grid);
+        Assert.Contains(".ToArray() is [var name] ? name : null;", grid);
+        Assert.Contains("PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString, positionName)", grid);
+        var start = grid.IndexOf("private string? PromptSummarySupplier(", StringComparison.Ordinal);
+        var end = grid.IndexOf("private List<long> SummarySelectedIds()", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var prompt = grid[start..end];
+        Assert.Contains("$\"позиции “{positionName}”\"", prompt);
+        Assert.Contains("count == 1 ? \"одной позиции\" : $\"{count} позиций\"", prompt);
+        Assert.Contains("$\"Поставщик для {target} (пусто — убрать поставщика):\"", prompt);
+        Assert.Contains("$\"Убрать поставщика у {target}?\"", prompt);
+        var multi = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
+        Assert.Contains("$\"Поставщик для {batch.Length} позиций. Введите существующее имя; пустое поле — снять назначение.\"", multi);
+        Assert.Contains("$\"Убрать поставщика у {batch.Length} позиций?\"", multi);
     }
 
     [Fact]

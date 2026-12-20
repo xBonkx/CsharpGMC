@@ -1965,7 +1965,7 @@ public partial class EstimateView
             supplier.Click += async (_, _) =>
             {
                 if (!Ready()) { SetStatus("Выбор или данные изменились. Откройте меню снова.", true); return; }
-                var value = PromptSummarySupplier(1, [hit.SupplierRaw], null);
+                var value = PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name);
                 if (value is null || value == edit.OriginalText) return;
                 if (!Ready()) { SetStatus("Выбор или данные изменились. Откройте меню снова.", true); return; }
                 await SubmitScopedSummarySupplierAsync(edit, value, Current);
@@ -2005,9 +2005,11 @@ public partial class EstimateView
             return;
         }
         var selected = ids.ToHashSet();
-        var suppliers = SummaryRecs.Where(row => selected.Contains(row.Id)).Select(row => row.Supplier)
-            .Distinct(StringComparer.Ordinal).ToArray();
-        var value = PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString);
+        var rows = SummaryRecs.Where(row => selected.Contains(row.Id)).ToArray();
+        var suppliers = rows.Select(row => row.Supplier).Distinct(StringComparer.Ordinal).ToArray();
+        var positionName = rows.Select(row => row.Name).Distinct(StringComparer.Ordinal)
+            .ToArray() is [var name] ? name : null;
+        var value = PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString, positionName);
         if (value is null) return;
         if (!SummarySupplierScopeCurrent(contractId, revision, ids))
         {
@@ -2017,10 +2019,13 @@ public partial class EstimateView
         await QueueSummaryCellAsync("supplier", ids.ToList(), value, revision);
     }
 
-    private string? PromptSummarySupplier(int count, string[] suppliers, string? connection)
+    private string? PromptSummarySupplier(int count, string[] suppliers, string? connection,
+        string? positionName = null)
     {
         var initial = suppliers.Length == 1 ? suppliers[0] : "";
-        var target = count == 1 ? "одной позиции" : $"{count} позиций";
+        var target = count == 1 && !string.IsNullOrWhiteSpace(positionName)
+            ? $"позиции “{positionName}”"
+            : count == 1 ? "одной позиции" : $"{count} позиций";
         var dialog = new PromptDialog("Поставщик",
             $"Поставщик для {target} (пусто — убрать поставщика):" +
             (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial)

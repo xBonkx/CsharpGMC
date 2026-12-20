@@ -361,7 +361,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("new HashSet<long>(ids).SetEquals(SummarySupplierIds())", source);
         var start = source.IndexOf("private async Task SummarySupplierAsync(", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var dialog = source.IndexOf("PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString)", start, StringComparison.Ordinal);
+        var dialog = source.IndexOf("PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString, positionName)", start, StringComparison.Ordinal);
         var scope = source.IndexOf("if (!SummarySupplierScopeCurrent(contractId, revision, ids))", dialog, StringComparison.Ordinal);
         var write = source.IndexOf("await QueueSummaryCellAsync(\"supplier\"", scope, StringComparison.Ordinal);
         Assert.True(start < dialog && dialog < scope && scope < write);
