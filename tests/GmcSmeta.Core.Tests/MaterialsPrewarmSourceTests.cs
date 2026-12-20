@@ -40,6 +40,24 @@ public sealed class MaterialsPrewarmSourceTests
     }
 
     [Fact]
+    public void OpeningMaterialsAdoptsOnlyTheInFlightPrewarmForTheNextVisit()
+    {
+        var prewarm = Source("EstimateView.Materials.Prewarm.cs");
+        Assert.Contains("startedVisit == currentVisit ||", prewarm);
+        Assert.Contains("prewarm && materialsVisible && currentVisit == unchecked(startedVisit + 1)", prewarm);
+        var source = Source("EstimateView.Materials.cs");
+        var gate = source.IndexOf("!MaterialsLoadVisitMatches(visit, _materialsFeedVisit, prewarm,", StringComparison.Ordinal);
+        Assert.True(gate >= 0);
+        var publish = source.IndexOf("PublishScopedMaterialsSnapshot(scoped, prepared, expected", gate, StringComparison.Ordinal);
+        Assert.True(publish > gate);
+        Assert.Contains("""_visibleEstimateMode == "materials" && MaterialsPanel.IsVisible""", source[gate..publish]);
+        Assert.Contains("!ReferenceEquals(owner, _scopedCursor)", source[gate..publish]);
+        Assert.Contains("HasGridEdit(MaterialsGrid)", source[gate..publish]);
+        Assert.Contains("_materialsFeedVisit == visit && _materialsLoadVersion == load",
+            Source("EstimateView.ScopedMaterialsFeed.cs"));
+    }
+
+    [Fact]
     public void PrewarmReadsTheSameOwnedSnapshotAndLaysOutOnlyWhileTheEstimateIsShown()
     {
         var materials = Source("EstimateView.Materials.cs");

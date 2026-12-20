@@ -829,7 +829,9 @@ public partial class EstimateView
                 }
                 if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || !OwnerMode() || expected != _serverRevision ||
-                    _scopedReadNonce != nonce || visit != _materialsFeedVisit ||
+                    _scopedReadNonce != nonce ||
+                    !MaterialsLoadVisitMatches(visit, _materialsFeedVisit, prewarm,
+                        _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible) ||
                     !ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor) ||
                     !ReferenceEquals(materialsBasis, _materialsFeedBasis) ||
                     !ReferenceEquals(observed, _materialsFeedObserved) ||

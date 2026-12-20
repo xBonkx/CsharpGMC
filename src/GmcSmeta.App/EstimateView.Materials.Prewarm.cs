@@ -37,6 +37,13 @@ public partial class EstimateView
         !MaterialsPreparedCurrent;
 
     // Показанные строки и исходники записи относятся к текущей ревизии и курсору владельца.
+    // The first visible visit may adopt its own prewarm. A foreground read,
+    // a hidden tab or a later visit must still match its original visit exactly.
+    internal static bool MaterialsLoadVisitMatches(int startedVisit, int currentVisit,
+        bool prewarm, bool materialsVisible) =>
+        startedVisit == currentVisit ||
+        prewarm && materialsVisible && currentVisit == unchecked(startedVisit + 1);
+
     private bool MaterialsPreparedCurrent =>
         !_materialsLoading && _materialsData is not null && _materialsRevision.Length != 0 &&
         _materialsRevision == _serverRevision && MaterialsGrid?.ItemsSource is not null &&

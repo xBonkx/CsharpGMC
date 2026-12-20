@@ -22,6 +22,12 @@ internal static class MaterialsPrewarmChecks
 
     internal static void Run()
     {
+        Require(EstimateView.MaterialsLoadVisitMatches(7, 7, false, false), "The original visit remains valid");
+        Require(EstimateView.MaterialsLoadVisitMatches(7, 8, true, true), "The first visible visit can take over its preparation");
+        Require(!EstimateView.MaterialsLoadVisitMatches(7, 8, false, true), "A normal read cannot cross visits");
+        Require(!EstimateView.MaterialsLoadVisitMatches(7, 8, true, false), "A hidden visit cannot take over a preparation");
+        Require(!EstimateView.MaterialsLoadVisitMatches(7, 9, true, true), "A later visit cannot reuse an old preparation");
+
         // A shown editor reads and saves its WPF preferences: keep them out of the user profile
         // for this check only; the other checks keep their own settings source.
         var profile = Path.Combine(Path.GetTempPath(), "gmc-materials-prewarm-" + Guid.NewGuid().ToString("N"));
