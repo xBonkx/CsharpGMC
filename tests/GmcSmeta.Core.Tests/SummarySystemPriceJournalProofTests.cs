@@ -92,6 +92,9 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("SummaryWorkClearRowMatches(row, number)) return;", scoped);
         Assert.Contains("selection.Where((row, i) => !SummaryWorkClearRowMatches(row, targets[i])).Any() == false", scoped);
         Assert.Contains("""$"{prompt} у выбранных позиций: {targets.Length}? Остальные цены не изменятся.""", scoped);
+        Assert.Contains(
+            """var item = new MenuItem { Header = targets.Length > 1 ? $"{caption} ({targets.Length})" : caption };""",
+            scoped);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedSummary(targets, SqlCostGroupMode.System", scoped);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", scoped);
         Assert.Contains("targets.ToDictionary(cell => cell.PositionId, _ => string.Empty)", scoped);

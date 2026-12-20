@@ -97,7 +97,9 @@ public partial class EstimateView
                 targets[i] = number;
             }
             if (targets.All(cell => cell.Value.Value is null)) return;
-            var item = new MenuItem { Header = caption };
+            // The menu names the same full selection the confirmation counts;
+            // one selected row keeps the original caption.
+            var item = new MenuItem { Header = targets.Length > 1 ? $"{caption} ({targets.Length})" : caption };
             item.Click += async (_, _) => await ClearAsync(targets, field, caption, prompt);
             menu.Items.Add(item);
         }
