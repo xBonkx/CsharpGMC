@@ -19,6 +19,12 @@ internal sealed partial class SqlFinancialGraphCommand
         var hold = lockAbsence ? " WITH(HOLDLOCK)" : "";
         var rootHold = lockAbsence ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         var position = lockAbsence ? "AND p.id=@position" : "";
+        // The snapshot can seek each link separately. Keep the existing
+        // write-time predicate and its absence locks exactly as reviewed.
+        var childAbsence = lockAbsence
+            ? $"NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.parent_id=p.id OR child.stage_src=p.id)"
+            : "NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)" +
+              " AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.stage_src=p.id)";
         return $"""
             SELECT p.id,p.extra_json FROM dbo.positions p{rootHold}
             JOIN dbo.systems sy{hold} ON sy.id=p.system_id
@@ -33,7 +39,7 @@ internal sealed partial class SqlFinancialGraphCommand
                   N'gmc_kp_archived:'+CONVERT(nvarchar(32),c.id) AND km.[value] IS NOT NULL)
               AND NOT EXISTS(SELECT 1 FROM dbo.agreement_migration_links ml{hold} WHERE ml.document_id=c.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.contracts linked{hold} WHERE linked.stage_of=c.id OR linked.base_contract_id=c.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions child{hold} WHERE child.parent_id=p.id OR child.stage_src=p.id)
+              AND {childAbsence}
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al{hold} WHERE al.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.procurement pr{hold} WHERE pr.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl{hold} WHERE sl.position_id=p.id)
