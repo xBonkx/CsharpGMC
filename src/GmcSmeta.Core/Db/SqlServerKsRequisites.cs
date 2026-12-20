@@ -33,6 +33,23 @@ public static class SqlServerKsRequisites
         throw new InvalidOperationException("Реквизиты изменились во время чтения. Откройте окно повторно.");
     }
 
+    // S-01 uses the actual print requisites, not an agreement-card editor.
+    // The launcher-provided owner and complete journal floor are proved in
+    // the same Snapshot as the existing document/legal print projection.
+    internal static Task<(Values Data, SqlWriteFeedCursor Cursor)> ReadOwnedSnapshotAsync(
+        string connectionString, string nonce, long contractId, long expectedObjectId, long expectedAgreementId,
+        SqlWriteFeedCursor floor, CancellationToken token = default)
+    {
+        if (contractId <= 0 || expectedObjectId <= 0 || expectedAgreementId <= 0 || floor is not { IsPartial: false })
+            throw new SqlWriteDependencyException("Нет подтверждённого договора для просмотра реквизитов КС.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
+            var data = Read(conn, contractId, ct, tx, (expectedObjectId, expectedAgreementId));
+            return (data, cursor);
+        }, token);
+    }
+
     // Read-only, revision-checked default for the first KS-2 or a backdated act.
     public static (DateTime? Start, string Revision) ReadCreationStartSnapshot(
         string connectionString, long contractId, string? expectedRevision = null,
@@ -71,7 +88,7 @@ public static class SqlServerKsRequisites
     }
 
     internal static Values Read(SqlConnection conn, long contractId, CancellationToken token = default,
-        SqlTransaction? transaction = null)
+        SqlTransaction? transaction = null, (long ObjectId, long AgreementId)? owned = null)
     {
         token.ThrowIfCancellationRequested();
         using var command = new SqlCommand(
@@ -79,22 +96,44 @@ public static class SqlServerKsRequisites
             "o.cust_org, o.cust_post, o.cust_name, o.second_role, o.second_org, " +
             "o.second_post, o.second_name, o.work_title, o.works_start, c.ks_site_part " +
             "FROM dbo.contracts c JOIN dbo.objects o ON o.id=c.object_id " +
-            "WHERE c.id=@id", conn, transaction);
+            "WHERE c.id=@id" + (owned is null ? "" :
+                " AND c.object_id=@object AND c.agreement_id=@agreement AND o.archived=0" +
+                " AND c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND c.stage_rest=0"), conn, transaction);
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+        if (owned is { } expected)
+        {
+            command.Parameters.Add("@object", SqlDbType.BigInt).Value = expected.ObjectId;
+            command.Parameters.Add("@agreement", SqlDbType.BigInt).Value = expected.AgreementId;
+        }
         using var registration = SqlReadCancellation.Register(command, token);
         using var reader = SqlReadCancellation.ExecuteReader(command, token);
         var found = reader.Read();
         token.ThrowIfCancellationRequested();
-        if (!found) throw new InvalidOperationException("Договор не найден.");
+        if (!found) throw new InvalidOperationException(owned is null ? "Договор не найден." :
+            "Реквизиты больше не относятся к открытому договору.");
         string S(int i) => reader.IsDBNull(i) ? "" :
             Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "";
         var result = new Values(Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
             S(1), S(2), S(3), S(4), S(5), S(6), S(7), S(8), S(9),
             S(10), S(11), S(12), S(13));
+        if (owned is not null && (reader.Read() || reader.NextResult()))
+            throw new SqlWriteDependencyException("Неоднозначный владелец реквизитов КС.");
         reader.Close();
         token.ThrowIfCancellationRequested();
         var legal = SqlServerAgreements.ForDocument(conn, contractId, token, transaction);
-        return legal is null ? result : legal.Print with { SitePart = result.SitePart };
+        return ResolvePrintValues(result, legal, owned);
+    }
+
+    internal static Values ResolvePrintValues(Values stored, SqlServerAgreements.Values? legal,
+        (long ObjectId, long AgreementId)? owned)
+    {
+        if (owned is { } expected &&
+            (legal is null || legal.Id != expected.AgreementId || legal.ObjectId != expected.ObjectId ||
+             stored.ObjectId != expected.ObjectId || legal.Print.ObjectId != expected.ObjectId))
+            throw new SqlWriteDependencyException("Изменилась юридическая принадлежность реквизитов КС.");
+        // The only document-local print field is the part of the site. Never
+        // take it from a different annex or replace legal signers with defaults.
+        return legal is null ? stored : legal.Print with { SitePart = stored.SitePart };
     }
 
     // Card-level editor does not require an arbitrary annex to exist.

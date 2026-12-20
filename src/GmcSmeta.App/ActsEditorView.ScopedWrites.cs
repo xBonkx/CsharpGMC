@@ -20,7 +20,7 @@ public partial class ActsEditorView
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
         SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion,
         SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled,bool ExtraDeletionEnabled,bool ExtraEditEnabled,
-        SqlActChargeOriginal? ExtraEditHeader);
+        SqlActChargeOriginal? ExtraEditHeader,string? DeletionUnavailable);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -147,6 +147,7 @@ public partial class ActsEditorView
         var charges=new Dictionary<ActChargeKind,SqlActChargeOriginal>();
         var quantities=new Dictionary<long,SqlActQuantityCommand.Original>();
         SqlActSignatureCommand.Original? signature=null,deletion=null;
+        string? deletionUnavailable=null;
         SqlActSignatureCommand.Original? ReadSignature(SqlActSignatureCommand.Original? strict)
         {
             try
@@ -180,7 +181,7 @@ public partial class ActsEditorView
                                 throw new SqlWriteDependencyException("Нет проверенного состава КС-3."),contractId,actId);
                         deletion=captured;
                     }
-                    catch(InvalidOperationException) { /* unsupported deletion must not disable signing */ }
+                    catch(InvalidOperationException ex) { deletionUnavailable=ex.Message; }
             }
             catch(SqlWriteDependencyException)
             {
@@ -193,7 +194,7 @@ public partial class ActsEditorView
                     }
                     catch(Exception ex) when(ex is InvalidOperationException or System.IO.InvalidDataException or
                         FormatException or OverflowException or System.Text.Json.JsonException or ArgumentException)
-                    { /* unreviewable collateral must not disable the editor */ }
+                    { deletionUnavailable=ex is SqlWriteDependencyException ? ex.Message : null; }
             }
         if(!details.Signed && enabled.Contains(SqlActChargeCommand.FixtureKind))
         {
@@ -324,7 +325,19 @@ public partial class ActsEditorView
             catch(SqlWriteDependencyException)
             { extras=extraDeletion=false; /* unsupported financial owner stays read-only */ }
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,
-            extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader);
+            extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader,deletionUnavailable);
+    }
+
+    private string ScopedDeleteUnavailableReason()
+    {
+        if(Current is { Signed:true }) return "Подписанный акт защищён от удаления.";
+        if(!_scopedEditable || _ownedLinkedAct is not null)
+            return "Откройте приложение, которому принадлежит КС-2.";
+        if(_scopedActFeedKinds is { } kinds && !kinds.Contains(SqlActLifecycleCommand.FixtureKind))
+            return "Удаление КС-2 недоступно для текущего подключения.";
+        if(_scopedInputs is { Deletion:null } inputs)
+            return inputs.DeletionUnavailable ?? "Не удалось подтвердить состав акта и связанные записи. Обновите КС-2.";
+        return "Завершите ввод или обновите КС-2 перед удалением.";
     }
 
     private void ApplyScopedInputAccess()

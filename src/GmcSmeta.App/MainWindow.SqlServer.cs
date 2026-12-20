@@ -549,11 +549,12 @@ public partial class MainWindow
         }
     }
 
-    internal bool CanOfferOwnedKpComparison(DocRow doc, EstimateView page) =>
+    internal bool CanOfferOwnedEstimateComparison(DocRow doc, EstimateView page) =>
         ScopedShellNonce is not null && CurrentMode != NavigationMode.Archive &&
         IsCurrentEstimatePage(doc.Id, doc.ObjectId, page) && DocumentLocallyCurrent(doc) &&
-        SqlServerCompare.IsOrdinaryKp(doc) && _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
-        _docs.Any(d => d.Id != doc.Id && d.ObjectId == doc.ObjectId && SqlServerCompare.IsOrdinaryKp(d));
+        (SqlServerCompare.IsOrdinaryKp(doc) || SqlServerCompare.IsOwnedApplication(doc)) &&
+        _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
+        _docs.Any(d => d.Id != doc.Id && SqlServerCompare.IsOwnedComparisonCandidate(doc, d));
 
     /// <summary>Сравнить документ с другим КП/договором объекта (compare_view).</summary>
     private void OpenCompare(DocRow doc, string? expectedRevision = null, Func<bool>? actionOwnerCurrent = null)
@@ -564,10 +565,11 @@ public partial class MainWindow
             var route = CaptureDocumentFileRoute(connection);
             if (route is null || !DocumentFileRouteCurrent(route)) return;
             var ordinaryKpOnly = route.Nonce is not null && actionOwnerCurrent is not null;
+            var applicationOrigin = ordinaryKpOnly && SqlServerCompare.IsOwnedApplication(doc) ? doc : null;
             var mode = CurrentMode;
             bool OwnerCurrent() => DocumentFileRouteCurrent(route) && (!ordinaryKpOnly ||
                 mode == CurrentMode && actionOwnerCurrent?.Invoke() == true && route.ScopedOwner is { } page &&
-                CanOfferOwnedKpComparison(doc, page));
+                CanOfferOwnedEstimateComparison(doc, page));
             if (!OwnerCurrent()) return;
             if (route.Nonce is not null)
             {
@@ -576,7 +578,7 @@ public partial class MainWindow
             else if (expectedRevision is not null && !DocumentMatchesServer(doc, expectedRevision))
                 throw new InvalidOperationException("Документ изменился. Обновите смету.");
             bool AllowedDocument(DocRow candidate) => candidate.ObjectId == doc.ObjectId &&
-                (!ordinaryKpOnly || SqlServerCompare.IsOrdinaryKp(candidate));
+                (!ordinaryKpOnly || SqlServerCompare.IsOwnedComparisonCandidate(doc, candidate));
             var docs = _docs.Where(AllowedDocument)
                 .OrderBy(d => d.Order).ThenBy(d => d.Id)
                 .Select(d => (Id: (int)d.Id, d.Title)).ToList();
@@ -591,7 +593,7 @@ public partial class MainWindow
                 _docs.Any(d => d.Id == b && AllowedDocument(d) && (ordinaryKpOnly || CanStartDocumentMutation(d)));
             var dialog = new CompareDialog(connection, doc.Id, docs, route.Nonce, doc.ObjectId,
                 route.Cursor, route.Nonce is null ? null : SelectionCurrent,
-                route.Nonce is null ? null : () => ScopedShellCursor, ordinaryKpOnly) { Owner = this };
+                route.Nonce is null ? null : () => ScopedShellCursor, ordinaryKpOnly, applicationOrigin) { Owner = this };
             if (ordinaryKpOnly && route.ScopedOwner is { } scopedOwner)
             {
                 void RetireComparison(object sender, RoutedEventArgs args) => dialog.Close();

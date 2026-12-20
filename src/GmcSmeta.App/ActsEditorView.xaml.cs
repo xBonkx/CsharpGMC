@@ -2172,6 +2172,10 @@ public partial class ActsEditorView : UserControl
         ExportActMenuItem.IsEnabled = exportReady && !_exportInProgress;
         VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = exportReady && !_exportInProgress;
         DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit && scopedExport is not null;
+        ToolTipService.SetShowOnDisabled(DeleteActMenuItem, true);
+        DeleteActMenuItem.ToolTip = DeleteActMenuItem.IsEnabled ? null :
+            _scopedReadNonce is not null ? ScopedDeleteUnavailableReason() :
+            "КС-2 подписана, заблокирована или ещё не загружена.";
         ExtraMenuItem.IsEnabled = editable || ScopedExtraCanSubmit && scopedExport is not null;
         IssuedMenuItem.IsEnabled = editable || scopedExport is not null && CanFillScopedIssued() &&
             ReferenceEquals(sender,CloseVolumesButton.ContextMenu) &&

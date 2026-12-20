@@ -82,7 +82,8 @@ public partial class EstimateView
         Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" : "Свойства: название, организация, примечание…",
             EditTitle_Click, "Edit", () => ordinary && (_scopedReadNonce is null
                 ? Write(false) : Current() && ReferenceEquals(propertiesPanel, ScopedContractHeaderPanel()) &&
-                    CanStartScopedContractHeader(snapshot)), ordinary);
+                    CanStartScopedContractHeader(snapshot)), ordinary,
+            disabledReason: _scopedReadNonce is null ? null : ScopedHeaderUnavailableReason);
         Add("Название этапа…", EditTitle_Click, "Edit", () => Write(false), _doc.IsStage && !_doc.StageRest);
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
             LockToggle_Click, "Check", () => Current() && (_scopedReadNonce is null
@@ -100,12 +101,14 @@ public partial class EstimateView
             () => _scopedReadNonce is null ? Write(false) : Current() && main.CanOfferOwnedKpApplication(document), kp);
         Add("Создать допсоглашение к этому приложению…", CreateDop_Click, "FilePlus",
             () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedEmptyDop(document), annex);
-        Add("Перенести в другой договор / группу…", MoveContract_Click, null, () => Write(true), annex);
+        Add("Перенести в другой договор / группу…", MoveContract_Click, null, () => Write(true), annex,
+            disabledReason: _scopedReadNonce is null ? null : () =>
+                "Перенос приложения и его допсоглашений между договорами пока не подключён в режиме S-01.");
         Add("Этапы — вычесть приложения из КП (режим вкл / выкл)", ToggleInlineStages_Click, "Layers",
             () => Settled() && !_inlineStageCommandBusy && _inlineStagesOn == stageMode, kp);
         Add("Сравнить с другим документом…", CompareDocs_Click, "List",
-            () => Settled() && (_scopedReadNonce is null || main.CanOfferOwnedKpComparison(document, this)),
-            disabledReason: () => "Для сравнения нужны два открытых для просмотра обычных КП одного объекта.");
+            () => Settled() && (_scopedReadNonce is null || main.CanOfferOwnedEstimateComparison(document, this)),
+            disabledReason: () => "Для сравнения нужны два доступных документа объекта. Приложение можно сравнить с обычным КП или другим приложением того же договора.");
         Group("Цены");
         Add(_scopedReadNonce is null ? "Скопировать расценки" : "Перенести цену клиента одной строки…",
             TransferRates_Click, "Download",
@@ -122,7 +125,9 @@ public partial class EstimateView
             () => ordinary && DiscountOwnerCurrent() &&
                 (discountNonce is null ? CanChangeHeader(snapshot, revision, false) : ScopedDiscountReady(snapshot)));
         Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && (_scopedReadNonce is null
-            ? Write(false) : Current() && CanStartScopedFillWork(snapshot)));
+            ? Write(false) : Current() && CanStartScopedFillWork(snapshot)),
+            disabledReason: _scopedReadNonce is null ? null : () =>
+                ScopedFillWorkUnavailableReason(snapshot) ?? "Документ или выбор изменились. Откройте меню снова.");
         Group("Изменения проекта (спецификация)");
         // In scoped mode the legacy add toolbar stays disabled.
         var excelNonce = _scopedReadNonce;

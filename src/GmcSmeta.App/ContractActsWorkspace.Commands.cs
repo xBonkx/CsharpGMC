@@ -47,14 +47,61 @@ public partial class ContractActsWorkspace
         }
     }
 
+    private async Task ExecuteOwnedTreeDeletionAsync(AllContractActsWindow overview,
+        AllContractActsWindow.OwnedTreeDeletion command)
+    {
+        var target = command.Target;
+        var launch = _ownedKs2LaunchCursor;
+        if (_creatingAct || _treeCommandPending || launch is not { IsPartial:false } ||
+            target.ReadFloor is not { IsPartial:false } floor) return;
+        var readFloor = floor.IsCompletedContinuationOf(launch) ? floor :
+            launch.IsCompletedContinuationOf(floor) ? launch : null;
+        var visit = _groupPresentationVersion;
+        bool CurrentHost() => readFloor is not null && ReferenceEquals(_ownedKs2LaunchCursor, launch) &&
+            ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible && ActsPage.IsVisible &&
+            visit == _groupPresentationVersion && target.Nonce == _ownedKs2Nonce &&
+            target.Connection == _connectionString && target.OverviewDocumentId == _contractId &&
+            target.Act.ContractId == _contractId && overview.IsCurrentOwnedTreeDeletion(command);
+        if (!CurrentHost() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || !CurrentHost()) return;
+        _treeCommandPending = true;
+        visit = ++_groupPresentationVersion;
+        try
+        {
+            ClearPendingGroup();
+            CloseEditorGroupReport(visit, refresh: false);
+            if (!CurrentHost() || EditorGroupHost.Content is not null) return;
+            UpdateTreeCommandState();
+            if (!CurrentHost() || EditorGroupHost.Content is not null) return;
+            await EmbeddedEditor.BindOwnedSchema32EditableAsync(target.Connection, target.Nonce,
+                target.OverviewDocumentId, _title, target.Act.Id, readFloor, target.AgreementId);
+            if (!CurrentHost()) return;
+            RightHost.IsEnabled = true;
+            if (!CurrentHost()) return;
+            await EmbeddedEditor.DeleteOwnedTreeActAsync(target, CurrentHost);
+        }
+        catch (SqlWriteDependencyException error)
+        {
+            if (CurrentHost()) MessageBox.Show(Window.GetWindow(this), error.Message,
+                "Удаление КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _treeCommandPending = false;
+            if (ReferenceEquals(_allActs, overview)) RefreshTreeFromEditor();
+            else UpdateTreeCommandState();
+        }
+    }
+
     private sealed record SettingsTarget(string Connection, int Document, AllContractActsWindow? Overview,
-        SqlServerKsContractScope.Scope? InitialCostsScope, string? ScopedNonce, SqlWriteFeedCursor? Cursor, Window Owner, long Visit);
+        SqlServerKsContractScope.Scope? InitialCostsScope, string? ScopedNonce, SqlWriteFeedCursor? Cursor, Window Owner, long Visit,
+        AllContractActsWindow.OwnedPrintRequisitesTarget? PrintScope);
 
     private bool CanOpenSettings => _bound && IsLoaded && IsVisible &&
         !_creatingAct && !_treeCommandPending && _allActs?.IsBusy != true &&
         EmbeddedEditor.CanNavigateWorkspace &&
         (_ownedKs2Nonce is null || ActsPage.IsVisible && EditorGroupHost.Content is null &&
-            _allActs?.CaptureInitialCostsScope() is not null);
+            (_allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) is not null ||
+                _allActs?.CaptureInitialCostsScope() is not null));
 
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
@@ -71,17 +118,23 @@ public partial class ContractActsWorkspace
         var target = CanOpenSettings && Window.GetWindow(this) is { IsLoaded:true, IsVisible:true } owner
             ? new SettingsTarget(_connectionString, _contractId, _allActs,
                 ActsPage.IsVisible ? _allActs?.CaptureInitialCostsScope() : null,
-                _ownedKs2Nonce, _allActs?.ScopedOverviewCursor, owner, _groupPresentationVersion)
+                _ownedKs2Nonce, _allActs?.ScopedOverviewCursor, owner, _groupPresentationVersion,
+                _allActs?.CaptureOwnedPrintRequisitesTarget(_contractId))
             : null;
         RequisitesMenuItem.Tag = InitialCostsMenuItem.Tag = target;
-        RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null };
-        RequisitesMenuItem.ToolTip = _ownedKs2Nonce is null ? null : "Редактирование реквизитов печати пока недоступно в S-01.";
+        RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null };
+        RequisitesMenuItem.ToolTip = _ownedKs2Nonce is null ? null : target?.PrintScope is null
+            ? "Дождитесь загрузки данных выбранного договора КС."
+            : "Печатные реквизиты выбранного договора. В S-01 доступны для просмотра.";
         InitialCostsMenuItem.IsEnabled = target?.InitialCostsScope is not null &&
             (target.ScopedNonce is null || target.Cursor is { IsPartial:false });
     }
 
-    private bool IsCurrentSettingsHost(SettingsTarget target) => CanOpenSettings &&
-        (target.ScopedNonce is null || target.Visit == _groupPresentationVersion) &&
+    private bool IsCurrentSettingsHost(SettingsTarget target) => CanOpenSettings && IsCurrentSettingsBinding(target);
+
+    private bool IsCurrentSettingsBinding(SettingsTarget target) => _bound && IsLoaded && IsVisible &&
+        (target.ScopedNonce is null || ActsPage.IsVisible && EditorGroupHost.Content is null &&
+            target.Visit == _groupPresentationVersion) &&
         target.Connection == _connectionString && target.Document == _contractId &&
         target.ScopedNonce == _ownedKs2Nonce && ReferenceEquals(target.Overview, _allActs) &&
         target.Owner is { IsLoaded:true, IsVisible:true } && ReferenceEquals(Window.GetWindow(this), target.Owner);

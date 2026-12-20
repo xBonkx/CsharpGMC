@@ -17,8 +17,56 @@ public partial class AllContractActsWindow
         command.Scope.Documents.Any(d => d.Id == command.Act.ContractId) &&
         _acts.Any(a => a.Id == command.Act.Id && a.ContractId == command.Act.ContractId && !a.Signed);
 
+    internal sealed record OwnedTreeDeletion(OwnedReadOnlyActTarget Target, SqlServerKsContractScope.Scope Scope);
+    internal Func<OwnedTreeDeletion, Task>? DeleteOwnedTreeAct { get; set; }
+
+    internal bool IsCurrentOwnedTreeDeletion(OwnedTreeDeletion command)
+    {
+        var target = command.Target;
+        return !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&
+            target.Nonce == _scopedNonce && target.Connection == _connectionString &&
+            target.OverviewDocumentId == _contractId && target.Act.ContractId == _contractId && !target.Act.Signed &&
+            target.Cursor is { IsPartial:false } && ReferenceEquals(target.Cursor, _scopedCursor) &&
+            target.ReadFloor is { IsPartial:false } floor && floor.IsCompletedContinuationOf(target.Cursor) &&
+            (_scopedOverviewFeedCursor is null || floor.IsCompletedContinuationOf(_scopedOverviewFeedCursor)) &&
+            CoversOwnedLaunch(target.Cursor) && ReferenceEquals(command.Scope, _scope) &&
+            ReferenceEquals(command.Scope, _scopedBasis?.Scope) && command.Scope.LegalAgreementId == target.AgreementId &&
+            command.Scope.Acts.Contains(target.Act) &&
+            _scopedOverviewFeedKinds?.Contains(SqlActLifecycleCommand.FixtureKind) == true;
+    }
+
+    private void ShowOwnedActActionsMenu(Ks2RowVm row, FrameworkElement anchor)
+    {
+        if (!CanUseTree || _scope is not { LegalAgreementId: long agreement } scope ||
+            _scopedCursor is not { IsPartial:false } cursor || _scopedNonce is not { } nonce ||
+            !_visibleRows.TryGetValue(row.Id, out var current) || !ReferenceEquals(row, current) ||
+            scope.Acts.SingleOrDefault(a => a.Id == row.Id && a.ContractId == row.Info.ContractId) is not { } act)
+            return;
+        var floor = RequiredOverviewCursor(cursor, _scopedOverviewFeedCursor, null);
+        var target = new OwnedReadOnlyActTarget(_connectionString, nonce, agreement, _contractId,
+            cursor, act, ReadFloor:floor, FromTree:true);
+        var command = new OwnedTreeDeletion(target, scope);
+        var menu = new ContextMenu { PlacementTarget = anchor,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var delete = ContextMenuIcons.Create("Удалить акт…", "Trash", danger: true);
+        delete.IsEnabled = DeleteOwnedTreeAct is not null && IsCurrentOwnedTreeDeletion(command);
+        ToolTipService.SetShowOnDisabled(delete, true);
+        delete.ToolTip = act.Signed ? "Подписанный акт защищён от удаления." :
+            act.ContractId != _contractId ? "Откройте приложение, которому принадлежит этот акт." :
+            !delete.IsEnabled ? "Удаление этого акта недоступно в текущем снимке." : null;
+        delete.Click += async (_, _) =>
+        {
+            if (anchor.IsLoaded && anchor.IsVisible && CanUseTree && IsCurrentOwnedTreeDeletion(command) &&
+                DeleteOwnedTreeAct is { } execute)
+                await execute(command);
+        };
+        menu.Items.Add(delete);
+        OpenOverviewMenu(menu);
+    }
+
     private void ShowActActionsMenu(Ks2RowVm row, FrameworkElement anchor)
     {
+        if (_scopedNonce is not null) { ShowOwnedActActionsMenu(row, anchor); return; }
         if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(scope.Revision) ||
             !_visibleRows.TryGetValue(row.Id, out var current) || !ReferenceEquals(row, current) ||
             _acts.SingleOrDefault(a => a.Id == row.Id && a.ContractId == row.Info.ContractId) is not { } act ||
@@ -46,6 +94,21 @@ public partial class AllContractActsWindow
         menu.Items.Add(new Separator());
         Add("Удалить акт…", "Trash", !act.Signed, () => Request(ActAction.Delete), danger: true);
         OpenOverviewMenu(menu);
+    }
+
+    internal sealed record OwnedPrintRequisitesTarget(long ObjectId, long AgreementId, SqlWriteFeedCursor Cursor);
+
+    internal OwnedPrintRequisitesTarget? CaptureOwnedPrintRequisitesTarget(long documentId)
+    {
+        if (_scopedNonce is null || !CanUseTree || documentId != _contractId ||
+            _scope is not { LegalAgreementId: long agreement } scope || agreement <= 0 ||
+            scope.SelectedDocumentId != documentId ||
+            _scopedCursor is not { IsPartial: false } shown ||
+            scope.Documents.SingleOrDefault(d => d.Id == documentId) is not { ObjectId: > 0 } document)
+            return null;
+        var current = _scopedOverviewFeedCursor ?? shown;
+        return current.IsCompletedContinuationOf(shown) && CoversOwnedLaunch(current)
+            ? new(document.ObjectId, agreement, current) : null;
     }
 
     internal SqlServerKsContractScope.Scope? CaptureInitialCostsScope() =>

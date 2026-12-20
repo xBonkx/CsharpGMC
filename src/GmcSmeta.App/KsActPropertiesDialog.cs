@@ -7,7 +7,7 @@ namespace GmcSmeta.App;
 
 internal static class KsActPropertiesDialog
 {
-    private sealed record GroupChoice(string Key, DateTime Date, bool IsNew = false)
+    internal sealed record GroupChoice(string Key, DateTime Date, bool IsNew = false)
     {
         public string Label => $"КС-3 № {Key}" + (IsNew ? " (новая)" : "") + $" · {Date:dd.MM.yyyy}";
     }
@@ -230,7 +230,7 @@ internal static class KsActPropertiesDialog
         return dialog.ShowDialog() == true && edit is not null ? (edit, message) : null;
     }
 
-    private static GroupChoice? NewGroup(Window owner, IReadOnlyList<KsWorkspaceProjection.Ks3Group> groups, DateTime actDate)
+    internal static GroupChoice? NewGroup(Window? owner, IReadOnlyList<KsWorkspaceProjection.Ks3Group> groups, DateTime actDate)
     {
         var used = groups.Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var max = groups.Select(g => int.TryParse(g.Key, out var n) && n > 0 && n < int.MaxValue ? n : 0).DefaultIfEmpty().Max();

@@ -26,22 +26,51 @@ public sealed class OwnedKpCompareScopeTests
     }
 
     [Fact]
+    public void ApplicationReadComparisonKeepsTheExactActiveAgreementAndSameObject()
+    {
+        DocRow source = new(7, 42, "main", "Приложение", "Приложение №7", "Вентиляция", "7", "", true, 0, 0, 0, 0)
+        {
+            LegalIdentity = new(18, true, "К", "", 12, "7")
+        };
+        var other = source with { Id = 8 };
+        Assert.True(SqlServerCompare.IsOwnedApplication(source)); // signed is still readable
+        Assert.True(SqlServerCompare.IsOwnedComparisonCandidate(source, other));
+        Assert.True(SqlServerCompare.IsOwnedComparisonCandidate(source, other with
+            { Kind = "kp", LegalIdentity = new(null, false, "", "", null, "") }));
+        Assert.False(SqlServerCompare.IsOwnedComparisonCandidate(source, other with { ObjectId = 43 }));
+        Assert.False(SqlServerCompare.IsOwnedComparisonCandidate(source,
+            other with { LegalIdentity = source.LegalIdentity! with { AgreementId = 19 } }));
+        Assert.False(SqlServerCompare.IsOwnedComparisonCandidate(source,
+            other with { LegalIdentity = source.LegalIdentity! with { ActiveCard = false } }));
+        Assert.False(SqlServerCompare.IsOwnedComparisonCandidate(source, other with { StageOf = 7 }));
+        Assert.False(SqlServerCompare.IsOwnedComparisonCandidate(source, other with { StageRest = true }));
+        Assert.False(SqlServerCompare.IsOwnedComparisonCandidate(source, other with { Kind = "dop" }));
+        Assert.True(SqlServerCompare.IsOwnedComparisonCandidate(source, other with { Kind = "dop", BaseContractId = 7 }));
+    }
+
+    [Fact]
     public void MenuPairUsesOpenShellVisitAndBothReadbackAndExportRecheckScopedShape()
     {
         var shell = AppResourceSource.ReadSource("MainWindow.SqlServer.cs");
         var editor = AppResourceSource.ReadSource("EstimateView.Header.cs");
         var actions = AppResourceSource.ReadSource("EstimateView.DocumentActions.cs");
         var dialog = AppResourceSource.ReadSource("CompareDialog.xaml.cs");
-        Assert.Contains("main.CanOfferOwnedKpComparison(document, this)", actions);
+        Assert.Contains("main.CanOfferOwnedEstimateComparison(document, this)", actions);
         Assert.Contains("visit == _scopedEstimateVisit", editor);
         Assert.Contains("main.IsCurrentEstimatePage(doc.Id, doc.ObjectId, this)", editor);
         Assert.Contains("SqlServerCompare.IsOrdinaryKp(doc)", shell);
-        Assert.Contains("!ordinaryKpOnly || SqlServerCompare.IsOrdinaryKp(candidate)", shell);
+        Assert.Contains("!ordinaryKpOnly || SqlServerCompare.IsOwnedComparisonCandidate(doc, candidate)", shell);
         Assert.Contains("docs.Any(d => d.Id == a) && docs.Any(d => d.Id == b)", shell);
         Assert.Contains("scopedOwner.Unloaded += RetireComparison", shell);
         Assert.Contains("finally { scopedOwner.Unloaded -= RetireComparison; }", shell);
         Assert.Contains("a.Id, b.Id, displayed, token, _ordinaryOwnedKpOnly", dialog);
         Assert.Contains("res, cursor, kinds, token, _ordinaryOwnedKpOnly", dialog);
+        Assert.Contains("token, _ordinaryOwnedKpOnly, _applicationOrigin", dialog);
+        var sql = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlServerCompare.cs"));
+        Assert.Contains("Workspace.ReadDocumentMetadata(conn, id, ct, tx)", sql);
+        Assert.Contains("origin.LegalIdentity != current.LegalIdentity", sql);
+        Assert.Contains("!IsOwnedComparisonCandidate(current, left) || !IsOwnedComparisonCandidate(current, right)", sql);
+        Assert.Contains("o.id=@object AND o.archived=0", SqlServerCompare.ApplicationOwnedPairFilter);
         var filter = SqlServerCompare.OrdinaryOwnedPairFilter;
         Assert.Contains("stage_of IS NULL AND stage_rest=0 AND base_contract_id IS NULL", filter);
         Assert.Contains("agreement_id IS NULL", filter);

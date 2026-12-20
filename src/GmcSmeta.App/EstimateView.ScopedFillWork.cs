@@ -8,14 +8,25 @@ public partial class EstimateView
 {
     private bool _scopedFillWorkPreparing;
 
-    private bool CanStartScopedFillWork(EstimateDocument snapshot) =>
-        !_scopedFillWorkPreparing && ScopedEstimateReady(snapshot) && !_inlineStagesOn &&
-        _visibleEstimateMode == "estimate" && !HasActiveEstimateEdit() &&
-        _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
-        FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) &&
-        _scopedEstimateFinancial!.Original.Identity is
-            { Kind: "kp", StageOf: null, Locked: false, CompanyId: null or > 0, AgreementId: null, BaseContractId: null } &&
-        _scopedFeedKinds?.Contains(SqlFinancialGraphCommand.FixtureKind) == true;
+    private bool CanStartScopedFillWork(EstimateDocument snapshot) => ScopedFillWorkUnavailableReason(snapshot) is null;
+
+    private string? ScopedFillWorkUnavailableReason(EstimateDocument snapshot)
+    {
+        if (snapshot.Locked)
+            return "В подписанной или заблокированной смете цены работ не меняются.";
+        if (_doc is not { Kind: "kp" or "main", IsStage: false, StageRest: false, IsKpArchived: false })
+            return "Заполнение цен доступно в обычном КП или основном приложении, не в этапе или допсоглашении.";
+        if (_scopedFillWorkPreparing || !ScopedEstimateReady(snapshot) || _inlineStagesOn ||
+            _visibleEstimateMode != "estimate" || HasActiveEstimateEdit())
+            return "Откройте смету и завершите редактирование, сохранение или обновление.";
+        if (_scopedFeedKinds?.Contains(SqlFinancialGraphCommand.FixtureKind) != true)
+            return "На этом подключении не разрешена операция записи цен в режиме S-01.";
+        if (!FinancialBasisCurrent(_scopedEstimateFinancial, _scopedCursor) ||
+            _scopedEstimateFinancial!.Original.Identity.ObjectId != _objectId ||
+            !SqlFinancialGraphCommand.SupportsFillWork(_scopedEstimateFinancial.Original))
+            return "Не подтверждены исходные данные сметы или её связь с договором.";
+        return null;
+    }
 
     private async Task FillScopedWorkAsync(EstimateDocument snapshot)
     {
@@ -34,7 +45,7 @@ public partial class EstimateView
         bool OwnerCurrent() => !_detached && IsLoaded && IsVisible && IsEnabled &&
             !_inlineStagesOn && _visibleEstimateMode == "estimate" && !HasActiveEstimateEdit() &&
             visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion &&
-            contractId == _contractId && connection == _sqlConnectionString && session == _scopedSession &&
+            contractId == _contractId && objectId == _objectId && connection == _sqlConnectionString && session == _scopedSession &&
             nonce == _scopedReadNonce && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(doc, _doc) &&
             ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(shown, _scopedEstimateFinancial) &&
             shell.IsCurrentEstimatePage(contractId, objectId, this);
@@ -49,7 +60,10 @@ public partial class EstimateView
                 if (!checkpoint.Cursor.IsCompletedContinuationOf(cursor) ||
                     !checkpoint.EnabledKinds.Contains(SqlFinancialGraphCommand.FixtureKind))
                     throw new SqlWriteDependencyException("Режим заполнения цен больше не подтверждён.");
-                var original = SqlFinancialGraphOriginal.Capture(conn, tx, contractId, nonce);
+                // The already displayed MAIN identity includes the legal card/version and the actual annex number.
+                // Keep the existing KP capture; only MAIN needs this exact estimate-cell projection.
+                var original = SqlFinancialGraphOriginal.Capture(conn, tx, contractId, nonce,
+                    estimateCells: shown.Original.Identity.Kind == "main");
                 if (shown.Original.Identity != original.Identity || shown.Original.FixtureNonce != original.FixtureNonce ||
                     !SqlLinkedFinancialGraph.Same(shown.Original.Graph, original.Graph))
                     throw new SqlWriteDependencyException("Смета изменилась. Обновите её и повторите команду.");

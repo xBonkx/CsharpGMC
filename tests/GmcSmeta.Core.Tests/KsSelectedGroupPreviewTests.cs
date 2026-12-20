@@ -25,7 +25,7 @@ public sealed class KsSelectedGroupPreviewTests
         var order = group.IndexOf("if(group is { Field: \"ks3_act_order\" })", StringComparison.Ordinal);
         var terminalOwner = group.IndexOf("ReadIdentity(conn,tx,document)", order, StringComparison.Ordinal);
         Assert.True(order > journal && terminalOwner > order);
-        Assert.Contains("(current.Epoch,current.AgreementId)", group[order..]);
+        Assert.Contains("identityAfter!=(current.Epoch,current.AgreementId,current.AgreementVersion)", group[order..]);
     }
 
     private static SqlServerKsContractScope.Scope Scope()
@@ -169,6 +169,38 @@ public sealed class KsSelectedGroupPreviewTests
         { Acts = owned.Acts.Select(a => a.Id == 111 ? a with { ContractId = 1 } : a).ToArray() }, orderIds));
         Assert.Throws<InvalidOperationException>(() => Order(owned with
         { Acts = owned.Acts.Select(a => a.Id == 111 ? a with { Signed = true } : a).ToArray() }, orderIds));
+    }
+
+    [Fact]
+    public void SplitAutomaticGroupKeepsExactOriginalActNumbersAndRequiresUnsignedNoDeductions()
+    {
+        var seed = Scope();
+        var acts = seed.Acts.Where(a => !a.Signed).Select((a, i) => a with { Number = $"9.{i + 1}" }).ToArray();
+        var source = seed with { Acts = acts, LegalAgreementId = 7 };
+        var original = Assert.Single(KsWorkspaceProjection.Build(source.Acts));
+        Assert.Equal("9", original.Key);
+        Assert.All(original.Acts, a => Assert.Null(a.ExplicitKs3Group));
+        var target = acts[1];
+        var reportDate = target.Date.AddDays(1);
+        SqlServerKsExplicitGroups.GroupPlan Split(SqlServerKsContractScope.Scope scope) =>
+            SqlServerKsExplicitGroups.Plan(scope, SqlServerKsExplicitGroups.GroupOperation.Reassign,
+                "10", [target.Id], "9", date: reportDate);
+        var plan = Split(source);
+        var ledger = System.Text.Json.JsonSerializer.Deserialize<KsExplicitGroups>(plan.Json)!;
+        var rebound = ledger.Apply(source);
+        var moved = Assert.Single(KsWorkspaceProjection.Build(rebound.Acts).Single(g => g.Key == "10").Acts);
+        Assert.Equal((target.Id, target.ContractId, target.Number, target.Date),
+            (moved.Id, moved.ContractId, moved.Number, moved.Date));
+        Assert.Equal(reportDate, moved.ExplicitKs3Date);
+        Assert.Equal(acts.Where(a => a.Id != target.Id).Select(a => a.Id),
+            KsWorkspaceProjection.Build(rebound.Acts).Single(g => g.Key == "9").Acts.Select(a => a.Id));
+        Assert.Throws<InvalidOperationException>(() => Split(source with
+        { Acts = acts.Select(a => a.Id == target.Id ? a : a with { Signed = true }).ToArray() }));
+        var deductions = source.ExplicitGroups.WithDeductions(source, "9", acts.Select(a => a.Id).ToArray(),
+            new Ks3Deductions(10m, 0m));
+        Assert.Throws<InvalidOperationException>(() => Split(deductions.Apply(source)));
+        Assert.Throws<InvalidOperationException>(() => source.ExplicitGroups.Dissolve(source,
+            acts.Select(a => a.Id).ToArray(), "9"));
     }
 
     [Fact]

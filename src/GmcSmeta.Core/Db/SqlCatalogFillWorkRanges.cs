@@ -145,7 +145,7 @@ internal static class SqlCatalogFillWorkRanges
                     var name = r.IsDBNull(1) ? "" : r.GetString(1);
                     positions.Add(new(SqlInteger.ReadInt64(r, 0), Catalog.Key(name, r.IsDBNull(2) ? "" : r.GetString(2)),
                         r.IsDBNull(3) ? null : SqlInteger.ReadInt64(r, 3), r.IsDBNull(4) ? null : r.GetDouble(4),
-                        r.IsDBNull(5) && (r.IsDBNull(6) || SqlFlag.Read(r, 6)), r.IsDBNull(7) ? "" : r.GetString(7), name));
+                        SqlCatalogFillWorkSource.IsEstimateLine(r), r.IsDBNull(7) ? "" : r.GetString(7), name));
                 }
             }
 

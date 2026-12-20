@@ -127,6 +127,9 @@ public partial class AllContractActsWindow
 
     private bool CanTransfer(long id, string to) => TransferBlockReason(id, to) is null;
 
+    private static bool HasGroupDeductions(SqlServerKsContractScope.Scope scope, string key) =>
+        scope.ExplicitGroups.Groups.Any(g => g.Number == key && g.Deductions is { IsEmpty: false });
+
     private string? TransferBlockReason(long id, string to)
     {
         if (!CanUseTree) return "Дождитесь сохранения или обновите список КС.";
@@ -143,8 +146,7 @@ public partial class AllContractActsWindow
             return $"В КС-3 № {from} есть подписанные КС-2. Сначала снимите статус подписания.";
         if (target.Acts.Any(a => a.Signed))
             return $"В КС-3 № {to} есть подписанные КС-2. Сначала снимите статус подписания.";
-        if (_scope.ExplicitGroups.Groups.Any(g => (g.Number == from || g.Number == to) &&
-            g.Deductions is { IsEmpty: false }))
+        if (HasGroupDeductions(scope, from) || HasGroupDeductions(scope, to))
             return "Сначала обнулите удержания затронутых КС-3.";
         return null;
     }
@@ -351,6 +353,21 @@ public partial class AllContractActsWindow
         await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, ids, false, date, cardCurrent);
     }
 
+    private async Task TransferToNewGroupAsync(KsWorkspaceProjection.Ks3Group group, SqlServerActs.ActInfo act,
+        Func<bool> sourceCurrent)
+    {
+        if (_scope is not { LegalAgreementId: not null } scope) return;
+        bool Current() => sourceCurrent() && ReferenceEquals(scope, _scope) && HasGroupWriteSnapshot(scope) &&
+            group.Acts.All(a => !a.Signed) && group.Acts.Any(a => ReferenceEquals(a, act)) &&
+            !HasGroupDeductions(scope, group.Key);
+        if (!Current() || KsActPropertiesDialog.NewGroup(Window.GetWindow(this), _groups, act.Date.Date) is not { } destination ||
+            !Current() || _groups.Any(g => string.Equals(g.Key, destination.Key, StringComparison.OrdinalIgnoreCase))) return;
+        // The same reviewed group writer saves the new group and the surviving
+        // source membership together; it never renumbers any original KS-2.
+        await ReassignAsync(group.Key, destination.Key, new[] { act.Id },
+            rename: false, date: destination.Date, cardCurrent: Current);
+    }
+
     internal async Task ReassignAsync(string from, string to, long[] ids, bool rename, DateTime? date = null, Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
@@ -410,13 +427,26 @@ public partial class AllContractActsWindow
         bool StillCurrent() => cardCurrent?.Invoke() != false && anchor.IsLoaded && anchor.IsVisible && CanUseTree && ReferenceEquals(scope, _scope) &&
             _groups.Any(g => ReferenceEquals(g, group));
         var editable = HasGroupWriteSnapshot(scope) && scope.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
+        var deductions = HasGroupDeductions(scope, key);
+        var compositionReason = !editable
+            ? group.Acts.Any(a => a.Signed) ? "В этой КС-3 есть подписанная КС-2. Состав защищён."
+                : "Обновите список КС. Нужен действующий юридический договор и доступ к записи."
+            : deductions ? "Сначала обнулите удержания этой КС-3." : null;
         var menu = new ContextMenu { PlacementTarget = anchor,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        void Add(string title, bool enabled, Action action)
+        MenuItem Add(string title, bool enabled, Action action)
         {
             var entry = new MenuItem { Header = title, IsEnabled = enabled };
             entry.Click += (_, _) => { if (StillCurrent()) action(); };
             menu.Items.Add(entry);
+            return entry;
+        }
+
+        static void ExplainDisabled(MenuItem entry, string reason)
+        {
+            if (entry.IsEnabled) return;
+            entry.ToolTip = reason;
+            ToolTipService.SetShowOnDisabled(entry, true);
         }
         if (includeNavigationAndExport) Add("Открыть КС-3", true, () => OpenGroupKs3(key));
         Add("Изменить номер и дату КС-3…", editable, () => EditGroupNumber(group, cardCurrent));
@@ -432,6 +462,9 @@ public partial class AllContractActsWindow
             add.Items.Add(entry);
         }
         if (add.Items.Count == 0) add.IsEnabled = false;
+        ExplainDisabled(add, compositionReason ?? (_groups.Any(g => g.Key != key)
+            ? "Нет подходящей КС-2 из другой КС-3 без подписанных актов и удержаний."
+            : "Нет другой КС-3, из которой можно добавить КС-2."));
         menu.Items.Add(add);
         AppendMarkedMergeCommand(menu, StillCurrent, cardCurrent);
         AddMarkedTransferCommands(menu, group, StillCurrent);
@@ -447,12 +480,25 @@ public partial class AllContractActsWindow
                 destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, to, cardCurrent); };
                 entry.Items.Add(destination);
             }
+            if (compositionReason is null)
+            {
+                var create = new MenuItem { Header = "В новую КС-3…" };
+                create.Click += async (_, _) => { if (StillCurrent()) await TransferToNewGroupAsync(group, act, StillCurrent); };
+                entry.Items.Add(create);
+            }
             if (entry.Items.Count > 0) edit.Items.Add(entry);
         }
         edit.IsEnabled = editable && edit.Items.Count > 0;
+        ExplainDisabled(edit, compositionReason ?? "Нет КС-2 для переноса.");
         menu.Items.Add(edit);
-        Add("Разъединить КС-3", editable && group.Acts.All(a => a.ExplicitKs3Group == key),
+        // An automatic group has no saved membership to remove. A deliberate
+        // split uses the separate reassignment above and keeps the act numbers.
+        var saved = scope.ExplicitGroups.Groups.Any(g => g.Number == key) &&
+            group.Acts.All(a => a.ExplicitKs3Group == key);
+        var dissolve = Add("Разъединить КС-3", editable && !deductions && saved,
             () => { if (_groups.Any(g => g.Key == key)) { if (cardCurrent is null) SetSelectedAct(group.Acts[0]); DissolveSelectedGroup(group, cardCurrent); } });
+        ExplainDisabled(dissolve, compositionReason ??
+            "КС-3 собрана по номерам актов. Сохранённой группы для разъединения нет. Используйте перенос в новую КС-3.");
         if (includeNavigationAndExport)
         {
             menu.Items.Add(new Separator());

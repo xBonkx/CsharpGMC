@@ -21,7 +21,10 @@ public sealed class ScopedFillWorkUiSourceTests
         Assert.Contains("Current() && CanStartScopedFillWork(snapshot)", menu);
         var scoped = Read("EstimateView.ScopedFillWork.cs");
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32Async", scoped);
-        Assert.Contains("SqlFinancialGraphOriginal.Capture(conn, tx, contractId, nonce)", scoped);
+        Assert.Contains("SqlFinancialGraphOriginal.Capture(conn, tx, contractId, nonce,", scoped);
+        Assert.Contains("estimateCells: shown.Original.Identity.Kind == \"main\"", scoped);
+        Assert.Contains("SqlFinancialGraphCommand.SupportsFillWork(_scopedEstimateFinancial.Original)", scoped);
+        Assert.Contains("ScopedFillWorkUnavailableReason(snapshot) ??", menu);
         Assert.Contains("SqlCatalogFillWorkSource.Read(conn, tx, contractId)", scoped);
         Assert.Contains("SqlLinkedFinancialGraph.Same(shown.Original.Graph, original.Graph)", scoped);
         Assert.Contains("SubmitScopedCellAsync", scoped);

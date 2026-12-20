@@ -2,16 +2,20 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Threading;
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
-/// <summary>Editable SQL Server KS requisites with optimistic revision guard.</summary>
+/// <summary>SQL Server KS print requisites: legacy edit, or an exact owned read-only view.</summary>
 public partial class KsRequisitesWindow : Window
 {
     private readonly string _connectionString;
     private readonly long _contractId;
     private readonly Func<bool>? _legacyAdmission;
+    private sealed record OwnedRead(string Nonce, AllContractActsWindow.OwnedPrintRequisitesTarget Print,
+        Func<SqlWriteFeedCursor?> CurrentFloor);
+    private readonly OwnedRead? _owned;
     private bool LegacyAdmissionCurrent => _legacyAdmission?.Invoke() ?? true;
     private string _revision = "";
     private SqlServerKsRequisites.Values? _loaded;
@@ -28,9 +32,19 @@ public partial class KsRequisitesWindow : Window
         Loaded += OnLoaded;
     }
 
+    internal KsRequisitesWindow(string connectionString, long contractId, string nonce,
+        AllContractActsWindow.OwnedPrintRequisitesTarget print, Func<SqlWriteFeedCursor?> currentFloor)
+        : this(connectionString, contractId)
+    {
+        _owned = new(nonce, print, currentFloor);
+        SaveButton.Visibility = Visibility.Collapsed;
+        RequisitesNote.Text = "Печатные данные выбранного договора. Значения можно выделить и скопировать.";
+    }
+
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Loaded -= OnLoaded;
+        if (_owned is { } owned) { await LoadOwnedAsync(owned); return; }
         if (!LegacyAdmissionCurrent) { StatusText.Text = "Контекст КС изменился. Откройте окно заново."; return; }
         StatusText.Text = "Чтение реквизитов SQL Server…";
         try
@@ -41,19 +55,7 @@ public partial class KsRequisitesWindow : Window
             if (_closed || !IsLoaded || !LegacyAdmissionCurrent) return;
             _loaded = values;
             _revision = revision;
-            ObjectTitle.Text = values.ObjectName;
-            CustomerFullBox.Text = values.CustomerFull;
-            SiteFullBox.Text = values.SiteFull;
-            SitePartBox.Text = values.SitePart;
-            CustOrgBox.Text = values.CustomerOrganization;
-            CustPostBox.Text = values.CustomerPosition;
-            CustNameBox.Text = values.CustomerName;
-            SecondRoleBox.Text = values.SecondRole;
-            SecondOrgBox.Text = values.SecondOrganization;
-            SecondPostBox.Text = values.SecondPosition;
-            SecondNameBox.Text = values.SecondName;
-            WorkTitleBox.Text = values.WorkTitle;
-            WorksStartBox.Text = values.WorksStart;
+            DisplayValues(values);
             RequisitesFields.IsEnabled = !string.IsNullOrWhiteSpace(_revision);
             SaveButton.IsEnabled = RequisitesFields.IsEnabled;
             StatusText.Text = string.Empty;
@@ -64,8 +66,60 @@ public partial class KsRequisitesWindow : Window
         }
     }
 
+    private void DisplayValues(SqlServerKsRequisites.Values values)
+    {
+        ObjectTitle.Text = values.ObjectName;
+        CustomerFullBox.Text = values.CustomerFull;
+        SiteFullBox.Text = values.SiteFull;
+        SitePartBox.Text = values.SitePart;
+        CustOrgBox.Text = values.CustomerOrganization;
+        CustPostBox.Text = values.CustomerPosition;
+        CustNameBox.Text = values.CustomerName;
+        SecondRoleBox.Text = values.SecondRole;
+        SecondOrgBox.Text = values.SecondOrganization;
+        SecondPostBox.Text = values.SecondPosition;
+        SecondNameBox.Text = values.SecondName;
+        WorkTitleBox.Text = values.WorkTitle;
+        WorksStartBox.Text = values.WorksStart;
+    }
+
+    private async Task LoadOwnedAsync(OwnedRead owned)
+    {
+        const string changed = "Контекст КС изменился. Откройте окно заново.";
+        if (owned.CurrentFloor() is not { } start || !start.IsCompletedContinuationOf(owned.Print.Cursor))
+        {
+            StatusText.Text = changed;
+            return;
+        }
+        StatusText.Text = "Чтение печатных реквизитов…";
+        try
+        {
+            var token = _readLifetime.Token;
+            var (values, cursor) = await SqlServerKsRequisites.ReadOwnedSnapshotAsync(_connectionString, owned.Nonce, _contractId, owned.Print.ObjectId, owned.Print.AgreementId, start, token);
+            if (_closed || !IsLoaded) return;
+            if (values.ObjectId != owned.Print.ObjectId || !cursor.IsCompletedContinuationOf(start) ||
+                !cursor.IsCompletedContinuationOf(owned.CurrentFloor()))
+            {
+                StatusText.Text = changed;
+                return;
+            }
+            foreach (var box in new TextBox[] { CustomerFullBox, SiteFullBox, SitePartBox, CustOrgBox, CustPostBox,
+                CustNameBox, SecondRoleBox, SecondOrgBox, SecondPostBox, SecondNameBox, WorkTitleBox, WorksStartBox })
+                box.IsReadOnly = true;
+            DisplayValues(values);
+            RequisitesFields.IsEnabled = true;
+            StatusText.Text = "Только просмотр. Сохранение в S-01 пока недоступно.";
+        }
+        catch (OperationCanceledException) when (_closed) { }
+        catch (Exception ex)
+        {
+            if (!_closed) StatusText.Text = "Ошибка загрузки реквизитов: " + ex.Message;
+        }
+    }
+
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
+        if (_owned is not null) return;
         if (_closed || _saving || _loaded is null || string.IsNullOrWhiteSpace(_revision) || !SaveButton.IsEnabled) return;
         if (!LegacyAdmissionCurrent)
         {

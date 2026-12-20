@@ -13,6 +13,10 @@ internal sealed record SqlCatalogFillWorkSource(long OwnerId, IReadOnlyList<Fill
     internal const int MaxRows = 1024;
     internal const int MaxTargets = 32;
 
+    // Match WriteFillWorkRow: a root line with ISNULL(out_of_kp, 0) = 0.
+    internal static bool IsEstimateLine(IDataRecord row) =>
+        row.IsDBNull(5) && (row.IsDBNull(6) || !SqlFlag.Read(row, 6));
+
     internal static SqlCatalogFillWorkSource Read(SqlConnection conn, SqlTransaction tx, long owner,
         IReadOnlyList<long>? blanks = null, bool legacy = false)
     {
@@ -44,7 +48,7 @@ internal sealed record SqlCatalogFillWorkSource(long OwnerId, IReadOnlyList<Fill
             var name = r.IsDBNull(1) ? "" : r.GetString(1);
             rows.Add(new(SqlInteger.ReadInt64(r, 0), Catalog.Key(name, r.IsDBNull(2) ? "" : r.GetString(2)),
                 r.IsDBNull(3) ? null : SqlInteger.ReadInt64(r, 3), r.IsDBNull(4) ? null : Work(4),
-                r.IsDBNull(5) && (r.IsDBNull(6) || SqlFlag.Read(r, 6)),
+                IsEstimateLine(r),
                 r.IsDBNull(7) ? "" : r.GetString(7), name));
         }
         if (!r.NextResult()) throw new SqlWriteDependencyException("Не прочитаны цены из справочника.");

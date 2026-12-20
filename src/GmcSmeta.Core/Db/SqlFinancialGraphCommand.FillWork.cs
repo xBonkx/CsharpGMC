@@ -4,16 +4,21 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
+    internal static bool SupportsFillWork(SqlFinancialGraphOriginal original) =>
+        original.Identity is { Locked: false, StageOf: null, Schema32Fixture: true,
+            BaseContractId: null, CompanyId: null or > 0 } owner &&
+        (owner is { Kind: "kp", AgreementId: null } ||
+            original.EstimateCells && owner is { Kind: "main", AgreementId: > 0 });
+
     // Bounded whole-document "fill blanks" only. A single linked target rejects the
     // whole request; this route does not silently skip act rows or approximate their effects.
     internal static SqlFinancialGraphCommand? CreateFillWork(SqlFinancialGraphOriginal original,
         SqlCatalogFillWorkSource source, Guid operation, Guid session)
     {
-        if (original.Identity is not { Kind: "kp", Locked: false, StageOf: null, Schema32Fixture: true,
-                AgreementId: null, BaseContractId: null, CompanyId: null or > 0 } ||
+        if (!SupportsFillWork(original) ||
             source.OwnerId != original.Identity.ContractId || source.OwnerId != original.Graph.OwnerId ||
             source.Rows.Count > SqlCatalogFillWorkSource.MaxRows)
-            throw new SqlWriteDependencyException("Заполнение доступно только в обычном неподписанном КП.");
+            throw new SqlWriteDependencyException("Заполнение доступно только для неподписанного КП или основного приложения с подтверждённым договором.");
 
         var graph = original.Graph;
         var owner = source.OwnerId;

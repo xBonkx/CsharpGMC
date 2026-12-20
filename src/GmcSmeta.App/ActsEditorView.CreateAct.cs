@@ -115,13 +115,30 @@ public partial class ActsEditorView
 
     private bool _openingScopedDeletion;
 
-    private async Task DeleteScopedActAsync(object sender)
+    internal Task DeleteOwnedTreeActAsync(AllContractActsWindow.OwnedReadOnlyActTarget target,
+        Func<bool> workspaceCurrent)
     {
-        if(_openingScopedDeletion) return;
+        if (!workspaceCurrent() || target.Act.Signed || target.ReportLines is not null || !target.FromTree ||
+            _ownedLinkedAct is not null || _scopedActAgreementId != target.AgreementId ||
+            CaptureScopedReadTarget() is not { } shown || shown.ContractId != target.OverviewDocumentId ||
+            shown.ActId != target.Act.Id || shown.ActNumber != target.Act.Number || shown.ActDate != target.Act.Date ||
+            shown.ScopedNonce != target.Nonce || shown.ConnectionString != target.Connection ||
+            shown.ScopedCursor?.IsCompletedContinuationOf(target.ReadFloor) != true)
+            return Task.CompletedTask;
+        return DeleteScopedActAsync(this, workspaceCurrent);
+    }
+
+    private async Task DeleteScopedActAsync(object sender, Func<bool>? workspaceCurrent = null)
+    {
+        if(_openingScopedDeletion || workspaceCurrent?.Invoke() == false) return;
         var target=CaptureReadCommand(sender);
         var basis=_scopedInputs?.Deletion;
-        if(!ScopedDeleteCanSubmit || target is null || basis is null || Current is not { } act) return;
-        bool CurrentTarget()=>ScopedDeleteCanSubmit && IsCurrentReadCommand(target) &&
+        if(!ScopedDeleteCanSubmit || target is null || basis is null || Current is not { } act)
+        {
+            SetStatus(ScopedDeleteUnavailableReason(),true);
+            return;
+        }
+        bool CurrentTarget()=>workspaceCurrent?.Invoke() != false && ScopedDeleteCanSubmit && IsCurrentReadCommand(target) &&
             ReferenceEquals(basis,_scopedInputs?.Deletion) && !ScopedChargeHasPendingInput() &&
             !GridEditInteraction.HasPendingEdit(ActGrid);
         if(!CurrentTarget()) return;

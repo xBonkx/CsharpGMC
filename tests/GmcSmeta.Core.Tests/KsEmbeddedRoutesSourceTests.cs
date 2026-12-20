@@ -494,7 +494,7 @@ public sealed class KsEmbeddedRoutesSourceTests
     }
 
     [Fact]
-    public void OwnedSettingsOfferOnlyInitialCostsAndPinTheSameWorkspaceThroughConfirmation()
+    public void OwnedSettingsPinPrintAndInitialCostsToTheirOwnWorkspace()
     {
         var commands = Source("ContractActsWorkspace.Commands.cs");
         var host = Source("ContractActsWorkspace.xaml.cs");
@@ -505,8 +505,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null || acts ? Visibility.Visible : Visibility.Collapsed;", host);
         Assert.Contains("x:Name=\"SettingsButton\" IsEnabled=\"False\"", Source("ContractActsWorkspace.xaml"));
         Assert.Contains("_allActs?.CaptureInitialCostsScope() is not null", commands);
-        Assert.Contains("RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null };", commands);
-        Assert.Contains("CurrentSettingsTarget(sender) is not { ScopedNonce: null } target", host);
+        Assert.Contains("RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null };", commands);
+        Assert.Contains("current.ObjectId == print.ObjectId && current.AgreementId == print.AgreementId", host);
         Assert.Contains("target.ScopedNonce == _ownedKs2Nonce", commands);
         Assert.Contains("ReferenceEquals(overview.ScopedOverviewCursor, target.Cursor)", commands);
         Assert.Contains("overview.RequestInitialCosts(scope, OwnedTargetCurrent);", commands);
@@ -603,6 +603,29 @@ public sealed class KsEmbeddedRoutesSourceTests
         var group = sql.IndexOf("PersistDraftTransfer(conn, tx", header, StringComparison.Ordinal);
         var commit = sql.IndexOf("tx.Commit()", group, StringComparison.Ordinal);
         Assert.True(plan >= 0 && header > plan && group > header && commit > group);
+    }
+
+    [Fact]
+    public void GroupMenuCanMoveOneActToNewGroupWithoutAnExistingDestination()
+    {
+        var route = Source("AllContractActsWindow.Groups.cs");
+        int entry = route.IndexOf("Header = \"В новую КС-3…\"", StringComparison.Ordinal);
+        int enable = route.IndexOf("edit.IsEnabled = editable && edit.Items.Count > 0;", StringComparison.Ordinal);
+        Assert.True(entry >= 0 && enable > entry);
+        Assert.Contains("await TransferToNewGroupAsync(group, act, StillCurrent)", route[entry..enable]);
+        var move = route.Split("private async Task TransferToNewGroupAsync(")[1].Split("internal async Task ReassignAsync")[0];
+        var modal = move.IndexOf("KsActPropertiesDialog.NewGroup", StringComparison.Ordinal);
+        var revalidate = move.IndexOf("!Current()", modal, StringComparison.Ordinal);
+        var write = move.IndexOf("await ReassignAsync", revalidate, StringComparison.Ordinal);
+        Assert.True(modal >= 0 && revalidate > modal && write > revalidate);
+        Assert.Contains("ReferenceEquals(scope, _scope)", move);
+        Assert.Contains("_groups.Any(g => string.Equals(g.Key, destination.Key, StringComparison.OrdinalIgnoreCase))", move);
+        Assert.Contains("new[] { act.Id }", move[write..]);
+        Assert.Contains("rename: false, date: destination.Date, cardCurrent: Current", move[write..]);
+        Assert.Contains("group.Acts.All(a => !a.Signed)", route);
+        Assert.Contains("!HasGroupDeductions(scope, group.Key)", route);
+        Assert.Contains("ToolTipService.SetShowOnDisabled", route);
+        Assert.Contains("Сохранённой группы для разъединения нет", route);
     }
 
     [Fact]

@@ -66,6 +66,63 @@ public sealed class SqlScopedFillWorkTests
     }
 
     [Fact]
+    public void NumberedMainUsesEstimateIdentityAndTheSameOwnReversibleWorkPricePacket()
+    {
+        var (original, source) = Sample();
+        var application = original with { Identity = original.Identity with
+        {
+            Kind = "main", AgreementId = 29, AgreementVersion = "0000000000000007",
+            Number = "Д-1", AnnexNumber = "П-9"
+        }};
+        var session = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var command = SqlFinancialGraphCommand.CreateFillWork(application with { EstimateCells = true },
+            source, operation, session)!;
+
+        Assert.Equal(new long[] { 1, 5 }, command.PositionIds.Order());
+        Assert.Contains(command.Intent.Expectations, x => x.Target == C("annex_number") && x.Expected.MatchesNative("П-9"));
+        Assert.Contains(command.Intent.Expectations, x => x.Target == new SqlWriteTarget(SqlWriteEntity.Agreement, 29, "row_version") &&
+            x.Expected.MatchesNative("0000000000000007"));
+        Assert.All(command.Intent.Changes, change => Assert.Equal(SqlWriteEntity.Position, change.Target.Entity));
+        Assert.NotEmpty(SqlWriteExecutor.Prepare(command.Intent, command).ExecutionScope.Requests);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)));
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        var undo = command.CreateInverse(session, result, Guid.NewGuid());
+        Assert.Equal(SqlWriteValue.From(null), undo.ExpectedGraph.Cells[P(1, "work_price")]);
+        Assert.Equal(SqlWriteValue.From(0d), undo.ExpectedGraph.Cells[P(2, "work_price")]);
+
+        foreach (var outside in new[] { application, application with { EstimateCells = true, Identity = application.Identity with { Locked = true } },
+            application with { EstimateCells = true, Identity = application.Identity with { AgreementId = null } },
+            application with { EstimateCells = true, Identity = application.Identity with { StageOf = 41 } },
+            application with { EstimateCells = true, Identity = application.Identity with { Kind = "dop", BaseContractId = 40 } } })
+            Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateFillWork(outside,
+                source, Guid.NewGuid(), session));
+
+        var linked = Sample(actLink: 5);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateFillWork(
+            application with { EstimateCells = true, Graph = linked.Original.Graph },
+            linked.Source, Guid.NewGuid(), session));
+    }
+
+    [Fact]
+    public void TargetFlagMatchesTheExistingNativeRootUpdatePredicate()
+    {
+        using var rows = new System.Data.DataTable();
+        for (var i = 0; i < 7; i++) rows.Columns.Add("c" + i, typeof(object));
+        rows.Rows.Add(1, "", "", 1, DBNull.Value, DBNull.Value, false);
+        rows.Rows.Add(2, "", "", 1, DBNull.Value, DBNull.Value, 0);
+        rows.Rows.Add(3, "", "", 1, DBNull.Value, DBNull.Value, DBNull.Value);
+        rows.Rows.Add(4, "", "", 1, DBNull.Value, DBNull.Value, true);
+        rows.Rows.Add(5, "", "", 1, DBNull.Value, 1, false);
+        using var native = rows.CreateDataReader();
+        var targets = new List<int>();
+        while (native.Read())
+            if (SqlCatalogFillWorkSource.IsEstimateLine(native))
+                targets.Add((int)native.GetValue(0));
+        Assert.Equal(new[] { 1, 2, 3 }, targets);
+    }
+
+    [Fact]
     public void AnySelectedActLinkOrOversizePacketRefusesTheWholeOperation()
     {
         foreach (var (original, source) in new[] { Sample(actLink: 5), Sample(rowsBeyond: 31) })

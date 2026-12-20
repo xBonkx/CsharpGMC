@@ -15,7 +15,7 @@ public sealed class CompareReadLifecycleTests
         var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlServerCompare.cs"));
         Assert.Contains("proved = await SqlServerCompare.ProveOwnedExportAsync", ui);
         Assert.Contains("selectedPair.A, selectedPair.B, res, cursor, kinds, token, _ordinaryOwnedKpOnly", ui);
-        Assert.Contains("ReadOwnedPair(conn, tx, objectId, idA, idB, ct, ordinaryKpOnly)", core);
+        Assert.Contains("ReadOwnedPair(conn, tx, objectId, idA, idB, ct, ordinaryKpOnly, applicationOrigin)", core);
         Assert.Contains("SqlKpExportProjection.SameComparison(rendered,", core);
     }
 
@@ -70,7 +70,7 @@ public sealed class CompareReadLifecycleTests
         Assert.Contains("await Task.Run", source);
         Assert.Contains("SqlServerCompare.Compare(_connectionString, a.Id, b.Id, token)", source);
         Assert.Contains("SqlServerCompare.CompareOwnedSchema32(_connectionString, nonce, _objectId,", source);
-        Assert.Contains("a.Id, b.Id, displayed, token, _ordinaryOwnedKpOnly)", source);
+        Assert.Contains("a.Id, b.Id, displayed, token, _ordinaryOwnedKpOnly, _applicationOrigin)", source);
         Assert.Contains("live?.IsCompletedContinuationOf(displayed) == true", source);
         Assert.Contains("snapshot.Cursor.IsCompletedContinuationOf(_scopedCursor?.Invoke())", source);
         Assert.Contains("_displayedCursor = snapshot.Cursor;", source);

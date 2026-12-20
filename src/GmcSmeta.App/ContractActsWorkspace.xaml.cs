@@ -204,7 +204,7 @@ public partial class ContractActsWorkspace : UserControl
         ModeOptionsPanel.Visibility = Visibility.Visible;
         SettingsButton.Visibility = _ownedKs2Nonce is null || acts ? Visibility.Visible : Visibility.Collapsed;
         SettingsButton.ToolTip = _ownedKs2Nonce is null
-            ? "Настройки договора: реквизиты и начальные стоимости" : "Начальные стоимости КС-3";
+            ? "Настройки договора: реквизиты и начальные стоимости" : "Реквизиты для КС и начальные стоимости КС-3";
         WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         // Both bindings use this panel; UpdateTreeCommandState gates the exact creation target.
         CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
@@ -238,15 +238,29 @@ public partial class ContractActsWorkspace : UserControl
 
     private void Requisites_Click(object sender, RoutedEventArgs e)
     {
-        if (CurrentSettingsTarget(sender) is not { ScopedNonce: null } target ||
+        if (CurrentSettingsTarget(sender) is not { } target ||
             !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;
         if (!ReferenceEquals(CurrentSettingsTarget(sender), target)) return;
-        bool LegacyTargetCurrent() => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible &&
-            target.Connection == _connectionString && target.Document == _contractId &&
-            ReferenceEquals(target.Overview, _allActs);
-        var dlg = new KsRequisitesWindow(target.Connection, target.Document, LegacyTargetCurrent);
-        var owner = Window.GetWindow(this);
-        if (owner is not null) dlg.Owner = owner;
+
+        KsRequisitesWindow dlg;
+        if (target.ScopedNonce is { } nonce)
+        {
+            if (target.PrintScope is not { } print || target.Overview is not { } overview) return;
+            SqlWriteFeedCursor? CurrentFloor() => IsCurrentSettingsBinding(target) &&
+                overview.CaptureOwnedPrintRequisitesTarget(target.Document) is { } current &&
+                current.ObjectId == print.ObjectId && current.AgreementId == print.AgreementId &&
+                current.Cursor.IsCompletedContinuationOf(print.Cursor) ? current.Cursor : null;
+            if (CurrentFloor() is null) return;
+            dlg = new KsRequisitesWindow(target.Connection, target.Document, nonce, print, CurrentFloor);
+        }
+        else
+        {
+            bool LegacyTargetCurrent() => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible &&
+                target.Connection == _connectionString && target.Document == _contractId &&
+                ReferenceEquals(target.Overview, _allActs);
+            dlg = new KsRequisitesWindow(target.Connection, target.Document, LegacyTargetCurrent);
+        }
+        dlg.Owner = target.Owner;
         dlg.ShowDialog();
     }
 

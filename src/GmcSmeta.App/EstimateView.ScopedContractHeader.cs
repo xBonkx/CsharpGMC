@@ -38,14 +38,18 @@ public partial class EstimateView
         ScopedContractHeaderLifecycleCurrent(snapshot) && ScopedEstimateReady(snapshot) &&
         IsSettledForRead(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery;
 
-    private string ScopedHeaderUnavailableReason() => _estimate?.Locked == true
-        ? "Документ подписан. Изменять реквизиты нельзя."
-        : _scopedFeedKinds is { } kinds && !kinds.Contains(ContractHeaderCommand.FixtureKind)
-            ? "На этом подключении S-01 не разрешено изменение реквизитов КП."
-            : _doc is not { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false,
-                BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } }
-                ? "Здесь можно изменить реквизиты самостоятельного КП или несвязанного ДС."
-                : "Смета ещё не готова к изменению реквизитов. Завершите ввод и дождитесь сверки.";
+    private string ScopedHeaderUnavailableReason()
+    {
+        if (_estimate?.Locked == true) return "Документ подписан. Изменять реквизиты нельзя.";
+        if (_doc is { Kind: "main" or "dop", LegalIdentity.AgreementId: > 0 })
+            return "Реквизиты приложения к договору пока не редактируются в S-01.";
+        if (_scopedFeedKinds is { } kinds && !kinds.Contains(ContractHeaderCommand.FixtureKind))
+            return "На этом подключении S-01 не разрешено изменение реквизитов КП.";
+        return _doc is not { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false,
+            BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } }
+            ? "Здесь можно изменить реквизиты самостоятельного КП или несвязанного ДС."
+            : "Смета ещё не готова к изменению реквизитов. Завершите ввод и дождитесь сверки.";
+    }
 
     private void ShowScopedHeaderIssue(string reason)
     {
