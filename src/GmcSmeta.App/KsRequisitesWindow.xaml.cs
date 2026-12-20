@@ -7,7 +7,7 @@ using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
-/// <summary>SQL Server KS print requisites: legacy edit or an exact owned projection with a document-local edit.</summary>
+/// <summary>SQL Server KS print requisites: legacy edit or an exact owned projection with field-specific edits.</summary>
 public partial class KsRequisitesWindow : Window
 {
     private readonly string _connectionString;
@@ -39,7 +39,9 @@ public partial class KsRequisitesWindow : Window
         _owned = new(nonce, print, currentFloor);
         SaveButton.Visibility = Visibility.Collapsed;
         SitePartBox.MaxLength = 255;
+        CustNameBox.MaxLength = SqlKsCustomerSignerCommand.MaxNameLength;
         SitePartBox.TextChanged += (_, _) => UpdateOwnedButtons();
+        CustNameBox.TextChanged += (_, _) => UpdateOwnedButtons();
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _saving || _attempt is { Confirmed: null });
         RequisitesNote.Text = "Печатные данные выбранного договора. Значения можно выделить и скопировать.";
     }
@@ -98,7 +100,8 @@ public partial class KsRequisitesWindow : Window
         try
         {
             var token = _readLifetime.Token;
-            var (values, cursor, editable) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(_connectionString, owned.Nonce, _contractId, owned.Print.ObjectId, owned.Print.AgreementId, start, token);
+            var (values, cursor, editable, signerEditable) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(
+                _connectionString, owned.Nonce, _contractId, owned.Print.ObjectId, owned.Print.AgreementId, start, token);
             if (_closed || !IsLoaded) return;
             if (values.ObjectId != owned.Print.ObjectId || !cursor.IsCompletedContinuationOf(start) ||
                 !cursor.IsCompletedContinuationOf(owned.CurrentFloor()))
@@ -106,7 +109,7 @@ public partial class KsRequisitesWindow : Window
                 StatusText.Text = changed;
                 return;
             }
-            PublishOwned(values, cursor, editable);
+            PublishOwned(values, cursor, editable, signerEditable);
         }
         catch (OperationCanceledException) when (_closed) { }
         catch (Exception ex)
@@ -116,7 +119,7 @@ public partial class KsRequisitesWindow : Window
     }
 
     private void PublishOwned(SqlServerKsRequisites.Values values, SqlWriteFeedCursor cursor,
-        SqlKsSitePartCommand.Basis? editable)
+        SqlKsSitePartCommand.Basis? editable, SqlKsCustomerSignerCommand.Basis? signerEditable)
     {
         foreach (var box in new TextBox[] { CustomerFullBox, SiteFullBox, SitePartBox, CustOrgBox, CustPostBox,
             CustNameBox, SecondRoleBox, SecondOrgBox, SecondPostBox, SecondNameBox, WorkTitleBox, WorksStartBox })
@@ -125,13 +128,18 @@ public partial class KsRequisitesWindow : Window
         _loaded = values;
         _displayed = cursor;
         _editable = editable;
+        _signerEditable = signerEditable;
         RequisitesFields.IsEnabled = true;
-        SitePartBox.IsReadOnly = editable is null;
-        SaveButton.Visibility = editable is null ? Visibility.Collapsed : Visibility.Visible;
-        if (editable is not null) SaveButton.Content = "Сохранить";
-        RequisitesNote.Text = editable is null ? "Значения можно выделить и скопировать." :
-            "Можно изменить только часть объекта в этом приложении. Текущие шаблоны КС это поле не печатают.";
-        StatusText.Text = editable is null ? "Только просмотр." : string.Empty;
+        const string part = "Часть объекта относится только к этому приложению и не печатается в текущих шаблонах КС.";
+        const string signer = "ФИО подписанта заказчика используется при печати КС по договору, а не только в одном акте.";
+        RequisitesNote.Text = (editable is not null, signerEditable is not null) switch
+        {
+            (true, true) => signer + " " + part + " Сохраняйте по одному полю.",
+            (false, true) => signer,
+            (true, false) => part + " ФИО подписанта доступно только для просмотра.",
+            _ => "Значения можно выделить и скопировать."
+        };
+        StatusText.Text = editable is null && signerEditable is null ? "Только просмотр." : string.Empty;
         UpdateOwnedButtons();
     }
 

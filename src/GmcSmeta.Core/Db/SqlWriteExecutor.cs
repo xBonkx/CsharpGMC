@@ -231,6 +231,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(componentUnit.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlMaterialSupplierCreateCommand createSupplier)
                 return (SqlWriteJournalResult.Recorded(createSupplier.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlKsCustomerSignerCommand customerSigner)
+                return (SqlWriteJournalResult.Recorded(customerSigner.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlOwnedAgreementSubjectCommand subject)
                 return (SqlWriteJournalResult.Recorded(subject.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlOwnedEmptyAgreementCreate legalCreate)

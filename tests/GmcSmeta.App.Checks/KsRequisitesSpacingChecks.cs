@@ -26,7 +26,7 @@ internal static class KsRequisitesSpacingChecks
 
     internal static void Run(string? outputDirectory = null, bool writeEvidence = true)
     {
-        CheckOwnedSitePartControls();
+        CheckOwnedRequisitesControls();
         var output = Path.GetFullPath(outputDirectory ?? Path.Combine("outputs", "space13"));
         if (writeEvidence) Directory.CreateDirectory(output);
         var report = new List<string> { "scope\twidth\tleft\tright\tgap\texpected" };
@@ -70,29 +70,43 @@ internal static class KsRequisitesSpacingChecks
     }
 
     // Actual WPF controls, without showing the dialog or connecting to SQL.
-    private static void CheckOwnedSitePartControls()
+    private static void CheckOwnedRequisitesControls()
     {
         var epoch = Guid.NewGuid();
         var cursor = new SqlWriteFeedCursor(epoch, 10, 0, 7);
         var window = new KsRequisitesWindow("", 3, "unused", new(1, 2, cursor), () => cursor);
         try
         {
-            var values = new SqlServerKsRequisites.Values(1, "Объект", "", "", "", "", "", "", "", "", "", "", "", "Часть");
-            var basis = new SqlKsSitePartCommand.Basis(epoch, 3, 1, 2, "main", null, null, null, "0000000000000001", "Часть");
+            var values = new SqlServerKsRequisites.Values(1, "Объект", "", "", "", "", "Иванов", "", "", "", "", "", "", "Часть");
+            var siteBasis = new SqlKsSitePartCommand.Basis(epoch, 3, 1, 2, "main", null, null, null, "0000000000000001", "Часть");
+            var signerBasis = new SqlKsCustomerSignerCommand.Basis(epoch, 3, 1, 2, null, null, "0000000000000001", "Иванов");
             var publish = typeof(KsRequisitesWindow).GetMethod("PublishOwned",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("Нет публикации снимка реквизитов.");
             var field = Named<TextBox>(window, "SitePartBox");
             var signer = Named<TextBox>(window, "CustNameBox");
+            var position = Named<TextBox>(window, "CustPostBox");
             var save = Named<Button>(window, "SaveButton");
-            publish.Invoke(window, [values, cursor, null]);
+            publish.Invoke(window, [values, cursor, null, null]);
             Require(field.IsReadOnly && signer.IsReadOnly && save.Visibility == Visibility.Collapsed, "Unadmitted requisites became writable.");
-            publish.Invoke(window, [values, cursor, basis]);
+            publish.Invoke(window, [values, cursor, siteBasis, null]);
             Require(!field.IsReadOnly && signer.IsReadOnly && save.Visibility == Visibility.Visible && !save.IsEnabled, "An unchanged or shared field is writable.");
             field.Text = "Цех";
             Require(save.IsEnabled, "Changing the admitted site part did not enable Save.");
             field.Text = "Часть";
             Require(!save.IsEnabled, "Restoring the original value left Save enabled.");
+            publish.Invoke(window, [values, cursor, null, signerBasis]);
+            Require(field.IsReadOnly && !signer.IsReadOnly && position.IsReadOnly && !save.IsEnabled,
+                "The signer admission did not stay independent of the site part and other requisites.");
+            signer.Text = "";
+            Require(save.IsEnabled, "Clearing the admitted signer did not enable Save.");
+            publish.Invoke(window, [values, cursor, siteBasis, signerBasis]);
+            signer.Text = "Петров";
+            Require(field.IsReadOnly && !signer.IsReadOnly && save.IsEnabled, "A signer edit did not lock the competing field.");
+            field.Text = "Цех"; // Programmatic assignment still cannot make both eligible to save.
+            Require(!save.IsEnabled, "Two changed fields were offered as one write.");
+            signer.Text = "Иванов";
+            Require(!field.IsReadOnly && signer.IsReadOnly && save.IsEnabled, "A site-part edit did not lock the competing field.");
         }
         finally { window.Close(); }
     }

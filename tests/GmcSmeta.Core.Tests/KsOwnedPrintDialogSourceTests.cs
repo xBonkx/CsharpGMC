@@ -16,7 +16,7 @@ public sealed class KsOwnedPrintDialogSourceTests
     }
 
     [Fact]
-    public void OwnedPrintDialogOnlyOpensTheAdmittedFieldAndNeverEntersLegacyWriter()
+    public void OwnedPrintDialogOnlyOpensAdmittedFieldsAndNeverEntersLegacyWriter()
     {
         var dialog = Source("KsRequisitesWindow.xaml.cs");
         var open = dialog.IndexOf("private async Task LoadOwnedAsync(", StringComparison.Ordinal);
@@ -27,8 +27,8 @@ public sealed class KsOwnedPrintDialogSourceTests
         Assert.Contains("box.IsReadOnly = true;", owned);
         Assert.Contains("DisplayValues(values);", owned);
         Assert.Contains("RequisitesFields.IsEnabled = true;", owned);
-        Assert.Contains("SitePartBox.IsReadOnly = editable is null;", owned);
-        Assert.Contains("SaveButton.Visibility = editable is null ? Visibility.Collapsed : Visibility.Visible;", owned);
+        Assert.Contains("_editable = editable;", owned);
+        Assert.Contains("_signerEditable = signerEditable;", owned);
         Assert.Contains("if (_owned is { } owned) { await SaveOwnedAsync(owned); return; }", dialog[dialog.IndexOf("private async void Save_Click(", StringComparison.Ordinal)..]);
         Assert.DoesNotContain("SqlServerKsRequisites.Save(", owned);
         Assert.DoesNotContain("ReadSnapshot(", owned);
@@ -49,7 +49,7 @@ public sealed class KsOwnedPrintDialogSourceTests
         Assert.Contains("SqlWriteExecutor.ReconcileOwnedSchema32(", route);
         Assert.Contains("journalOnly: true", route);
         Assert.Contains("ReadOwnedEditableSnapshotAsync(", route);
-        Assert.Contains(".MatchesReadback(_session, result, editable)", route);
+        Assert.Contains(".MatchesReadback(_session, result, snapshot.SitePart)", route);
         Assert.DoesNotContain("SqlServerKsRequisites.Save(", route);
     }
 

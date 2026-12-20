@@ -8,25 +8,66 @@ public partial class KsRequisitesWindow
     private readonly OrderedWriteGate _order = new();
     private readonly Guid _session = Guid.NewGuid();
     private SqlKsSitePartCommand.Basis? _editable;
+    private SqlKsCustomerSignerCommand.Basis? _signerEditable;
     private SqlWriteFeedCursor? _displayed;
-    private sealed record Attempt(SqlKsSitePartCommand Command, SqlWriteFeedCursor Cursor, bool IsUndo,
+
+    private sealed record Command(ISqlWriteAdapter Adapter, SqlWriteIntent Intent, bool IsSigner,
+        Func<SqlWriteExecutionResult, Command> Invert,
+        Func<SqlWriteExecutionResult, (SqlKsSitePartCommand.Basis? SitePart,
+            SqlKsCustomerSignerCommand.Basis? SignerEditable), bool> Matches);
+
+    private sealed record Attempt(Command Command, SqlWriteFeedCursor Cursor, bool IsUndo,
         SqlWriteExecutionResult? Confirmed = null);
     private Attempt? _attempt, _last;
+
+    private Command Bind(SqlKsSitePartCommand command) => new(command, command.Intent, false,
+        result => Bind(command.CreateInverse(_session, result, Guid.NewGuid())),
+        (result, snapshot) => command.MatchesReadback(_session, result, snapshot.SitePart));
+
+    private Command Bind(SqlKsCustomerSignerCommand command) => new(command, command.Intent, true,
+        result => Bind(command.CreateInverse(_session, result, Guid.NewGuid())),
+        (result, snapshot) => command.MatchesReadback(_session, result, snapshot.SignerEditable));
+
+    private (bool SitePart, bool Signer) DirtyOwnedFields() => _loaded is { } original
+        ? (Edited(SitePartBox.Text, original.SitePart), Edited(CustNameBox.Text, original.CustomerName))
+        : (false, false);
+
+    private static bool Edited(string text, string original) => text != original && text.Trim() != original;
 
     private void UpdateOwnedButtons()
     {
         if (_owned is null || _closed) return;
-        var dirty = _loaded is { } original && SitePartBox.Text != original.SitePart;
-        SitePartBox.IsReadOnly = _saving || _attempt is not null || _editable is null;
-        SaveButton.IsEnabled = !_saving && (_attempt is not null || _editable is not null && dirty);
-        if (_attempt is not null)
-        {
-            SaveButton.Content = "Сверить запись";
-            SaveButton.Visibility = Visibility.Visible;
-        }
+        var (sitePartDirty, signerDirty) = DirtyOwnedFields();
+        var locked = _saving || _attempt is not null;
+        SitePartBox.IsReadOnly = locked || _editable is null || signerDirty;
+        CustNameBox.IsReadOnly = locked || _signerEditable is null || sitePartDirty;
+        SaveButton.Visibility = _attempt is not null || _editable is not null || _signerEditable is not null
+            ? Visibility.Visible : Visibility.Collapsed;
+        SaveButton.Content = _attempt is null ? "Сохранить" : "Сверить запись";
+        SaveButton.IsEnabled = !_saving && (_attempt is not null ||
+            (sitePartDirty && !signerDirty && _editable is not null) ||
+            (signerDirty && !sitePartDirty && _signerEditable is not null));
         UndoSitePartButton.Visibility = _last is null ? Visibility.Collapsed : Visibility.Visible;
         UndoSitePartButton.Content = _last?.IsUndo == true ? "Повторить правку" : "Отменить правку";
-        UndoSitePartButton.IsEnabled = !_saving && _attempt is null && _editable is not null && !dirty && _last is not null;
+        UndoSitePartButton.IsEnabled = !locked && !sitePartDirty && !signerDirty && _last is { } last &&
+            (last.Command.IsSigner ? _signerEditable is not null : _editable is not null);
+    }
+
+    private Command? PrepareOwnedEdit(OwnedRead owned, bool invert)
+    {
+        var (sitePartDirty, signerDirty) = DirtyOwnedFields();
+        if (sitePartDirty && signerDirty)
+            throw new SqlWriteDependencyException("Изменения реквизитов сохраняются по одному полю.");
+        if (invert)
+            return _last is { Confirmed: { } confirmed } last && !sitePartDirty && !signerDirty
+                ? last.Command.Invert(confirmed) : null;
+        if (sitePartDirty && _editable is { } siteBasis &&
+            SqlKsSitePartCommand.Create(owned.Nonce, siteBasis, SitePartBox.Text.Trim(), Guid.NewGuid(), _session) is { } site)
+            return Bind(site);
+        if (signerDirty && _signerEditable is { } signerBasis &&
+            SqlKsCustomerSignerCommand.Create(owned.Nonce, signerBasis, CustNameBox.Text.Trim(), Guid.NewGuid(), _session) is { } signer)
+            return Bind(signer);
+        return null;
     }
 
     private async void UndoOwned_Click(object sender, RoutedEventArgs e)
@@ -47,15 +88,16 @@ public partial class KsRequisitesWindow
                 await ResolveOwnedAsync(owned, previous);
                 return;
             }
-            if (_editable is not { } basis || _displayed is not { } cursor || owned.CurrentFloor() is not { } floor)
+            var basis = _editable;
+            var signerBasis = _signerEditable;
+            if (_displayed is not { } cursor || owned.CurrentFloor() is not { } floor)
                 throw new SqlWriteDependencyException("Контекст приложения изменился. Откройте окно заново.");
             _ = SqlFeedSnapshot.RequireRecoveryBasis(cursor, floor);
-            var cmd = invert && _last is { Confirmed: { } confirmed } last
-                ? last.Command.CreateInverse(_session, confirmed, Guid.NewGuid())
-                : !invert ? SqlKsSitePartCommand.Create(owned.Nonce, basis, SitePartBox.Text.Trim(), Guid.NewGuid(), _session)
-                : null;
+            var cmd = PrepareOwnedEdit(owned, invert);
             if (cmd is null) return;
-            var prepared = SqlWriteExecutor.Prepare(cmd.Intent, cmd);
+            if (cmd.IsSigner ? signerBasis is null : basis is null)
+                throw new SqlWriteDependencyException("Для этого поля больше нет допуска. Откройте окно заново.");
+            var prepared = SqlWriteExecutor.Prepare(cmd.Intent, cmd.Adapter);
             var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_session, cursor.ProtocolEpoch,
                 input => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString, input))));
             var pending = new Attempt(cmd, cursor, invert && _last?.IsUndo != true);
@@ -64,7 +106,9 @@ public partial class KsRequisitesWindow
             try
             {
                 StatusText.Text = "Сохранение…";
-                if (_closed || !IsLoaded || !ReferenceEquals(_editable, basis) || owned.CurrentFloor() is not { } current)
+                if (_closed || !IsLoaded || !ReferenceEquals(_displayed, cursor) ||
+                    !ReferenceEquals(_editable, basis) || !ReferenceEquals(_signerEditable, signerBasis) ||
+                    owned.CurrentFloor() is not { } current)
                     throw new SqlWriteDependencyException("Выбранное приложение изменилось.");
                 _ = SqlFeedSnapshot.RequireRecoveryBasis(cursor, current);
                 _attempt = pending;
@@ -83,9 +127,7 @@ public partial class KsRequisitesWindow
             {
                 if (!ack.Saved)
                 {
-                    _attempt = null;
-                    _editable = null; // Previous basis cannot authorize a retry.
-                    _last = null;
+                    InvalidateOwnedEdit();
                     throw new SqlWriteDependencyException((ack.Error ?? "Запись отклонена.") + " Откройте окно заново.");
                 }
                 pending = _attempt = pending with { Confirmed = ack.ScopedResult };
@@ -112,24 +154,32 @@ public partial class KsRequisitesWindow
         if (_closed || !ReferenceEquals(_attempt, pending)) return;
         if (SqlWriteReceipt.IsConfirmedNonApplication(_session, cmd.Intent, result, journalOnly: true))
         {
-            _attempt = null; _last = null; _editable = null;
+            InvalidateOwnedEdit();
             throw new SqlWriteDependencyException("Запись не выполнена. Откройте окно заново.");
         }
         SqlWriteReceipt.RequireConfirmed(_session, cmd.Intent, result);
         pending = _attempt = pending with { Confirmed = result };
         var current = owned.CurrentFloor() ?? throw new SqlWriteDependencyException("Изменился выбранный документ.");
         var floor = SqlFeedSnapshot.RequireRecoveryBasis(pending.Cursor, current)!;
-        var (values, cursor, editable) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(_connectionString,
+        var (values, cursor, editable, signerEditable) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(_connectionString,
             owned.Nonce, _contractId, owned.Print.ObjectId, owned.Print.AgreementId, floor, _readLifetime.Token);
         if (_closed || !ReferenceEquals(_attempt, pending)) return;
         if (values.ObjectId != owned.Print.ObjectId || !cursor.IsCompletedContinuationOf(floor) ||
             !cursor.IsCompletedContinuationOf(owned.CurrentFloor()))
             throw new SqlWriteDependencyException("Снимок обновился. Повторите только сверку.");
-        var matches = cmd.MatchesReadback(_session, result, editable);
+        var matches = cmd.Matches(result, (editable, signerEditable));
         _attempt = null;
         _last = matches ? pending : null;
-        PublishOwned(values, cursor, editable);
+        PublishOwned(values, cursor, editable, signerEditable);
         StatusText.Text = matches ? "Изменение сохранено." :
-            "SQL подтвердил запись, но данные уже изменились. Показаны текущие значения.";
+            "SQL подтвердил запись, но её результат не удалось сверить. Показаны текущие значения.";
+    }
+
+    private void InvalidateOwnedEdit()
+    {
+        _attempt = _last = null;
+        _editable = null;
+        _signerEditable = null;
+        RequisitesNote.Text = "Чтобы снова менять реквизиты, откройте окно заново.";
     }
 }

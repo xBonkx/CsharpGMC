@@ -35,7 +35,7 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains("protocol_version=2 AND DATALENGTH(kind)=DATALENGTH(" + parameter + ")", predicate);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + parameter + ")", predicate);
         Assert.Contains("(SELECT COUNT(*) FROM dbo.gmc_write_adapters)=", predicate);
-        Assert.Equal(57, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
+        Assert.Equal(58, SqlWriteProtocolAdmission.RuntimeInstallKinds.Length);
         Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
         using var fixture = new SqlCommand();
         var fixturePredicate = SqlWriteProtocolAdmission.BindAdapterManifest(
@@ -79,6 +79,29 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Throws<ArgumentException>(() =>
             SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(invalid, "fixture32_kp_rate_transfer"));
         Assert.Empty(invalid.Parameters);
+    }
+
+    [Fact]
+    public void KsCustomerSignerIsAnExactRuntimeKindNotALegacyOrFixturePermission()
+    {
+        const string kind = "fixture32_ks_customer_signer";
+        const string param = "@manifestKsCustomerSignerKind";
+        Assert.Contains(kind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(kind, SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.True(SqlWriteProtocolAdmission.IsFixture32Kind(kind));
+        Assert.False(SqlWriteProtocolAdmission.IsFixture32Kind(kind.ToUpperInvariant()));
+        Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(kind, new GenericAdapter(kind)));
+        using var runtime = new SqlCommand();
+        var manifest = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(runtime);
+        Assert.Equal(kind, runtime.Parameters[param].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + param + ")", manifest);
+        var intent = new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), kind,
+            [new(new(SqlWriteEntity.Agreement, 1, "cust_name"), SqlWriteValue.From("Before"), SqlWriteValue.From("After"))],
+            protocolEpoch: Guid.NewGuid());
+        using var command = new SqlCommand();
+        Assert.Throws<InvalidOperationException>(() => SqlWriteProtocolAdmission.AppendEnter(command, intent));
+        SqlWriteProtocolAdmission.AppendEnter(command, intent, schema32FixtureNonce: Guid.NewGuid().ToString("N"));
+        Assert.Contains("WHERE kind=@kind AND protocol_version=2 AND enabled=1 AND DATALENGTH(kind)=DATALENGTH(@kind)", command.CommandText);
     }
 
     private sealed class GenericAdapter(string kind) : ISqlWriteAdapter

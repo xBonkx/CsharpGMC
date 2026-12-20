@@ -50,7 +50,8 @@ public static class SqlServerKsRequisites
         }, token);
     }
 
-    internal static Task<(Values Data, SqlWriteFeedCursor Cursor, SqlKsSitePartCommand.Basis? Editable)> ReadOwnedEditableSnapshotAsync(
+    internal static Task<(Values Data, SqlWriteFeedCursor Cursor, SqlKsSitePartCommand.Basis? Editable,
+        SqlKsCustomerSignerCommand.Basis? SignerEditable)> ReadOwnedEditableSnapshotAsync(
         string connectionString, string nonce, long contractId, long expectedObjectId, long expectedAgreementId,
         SqlWriteFeedCursor floor, CancellationToken token = default)
     {
@@ -60,10 +61,15 @@ public static class SqlServerKsRequisites
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
             var data = Read(conn, contractId, ct, tx, (expectedObjectId, expectedAgreementId));
-            var editable = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlKsSitePartCommand.HeaderKind)
+            var kinds = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct);
+            var editable = kinds.Contains(SqlKsSitePartCommand.HeaderKind)
                 ? SqlKsSitePartCommand.Capture(conn,tx,cursor.ProtocolEpoch,contractId,expectedObjectId,expectedAgreementId,ct)
                 : null;
-            return (data, cursor, editable);
+            var signer = kinds.Contains(SqlKsCustomerSignerCommand.FixtureKind)
+                ? SqlKsCustomerSignerCommand.Capture(conn, tx, cursor.ProtocolEpoch, contractId, expectedObjectId,
+                    expectedAgreementId, data.CustomerName, ct)
+                : null;
+            return (data, cursor, editable, signer);
         },token);
     }
 
