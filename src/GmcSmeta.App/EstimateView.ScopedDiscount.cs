@@ -396,23 +396,44 @@ public partial class EstimateView
                 // Only acquire the full group when the user actually edits a
                 // derived amount. Compare native displayed inputs, not a
                 // global feed version; the parent proof is transaction-local.
-                SqlStageTargetCommand grouped;
+                var session = _scopedSession;
+                Func<SqlStageTargetCommand> buildGroup;
                 if (original.CanUseParentMoneyArticle(article))
                 {
                     var parent = await SqlStageTargetCommand.CaptureOwnedParentMoneyAsync(connection, nonce, contract, article);
                     if (!Current()) throw new SqlWriteDependencyException("Исходный снимок полного КП изменился.");
-                    grouped = SqlStageTargetCommand.CreateParentArticleOwnedSchema32(nonce, parent, original,
-                        article, value, Guid.NewGuid(), _scopedSession);
+                    buildGroup = () => SqlStageTargetCommand.CreateParentArticleOwnedSchema32(nonce, parent, original,
+                        article, value, Guid.NewGuid(), session);
                 }
                 else
                 {
                     var stage = await SqlStageTargetCommand.CaptureOwnedArticleMoneyAsync(connection, nonce,
                         original.LegalOwner!.StageOf!.Value, contract);
                     if (!Current()) throw new SqlWriteDependencyException("Исходный снимок этапа изменился.");
-                    grouped = SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,
-                        article, value, Guid.NewGuid(), _scopedSession);
+                    buildGroup = () => SqlStageTargetCommand.CreateDirectArticleOwnedSchema32(nonce, stage, original,
+                        article, value, Guid.NewGuid(), session);
                 }
-                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped), caption, field, input,
+                SqlWritePreparedCommand PrepareGroup()
+                {
+                    var grouped = buildGroup();
+                    return SqlWriteExecutor.Prepare(grouped.Intent, grouped);
+                }
+
+                SqlWritePreparedCommand prepared;
+                if (mode == "totals")
+                {
+                    // SQL capture already completed on its read worker. Construct
+                    // the plan and all its scopes from immutable inputs off WPF.
+                    prepared = await Task.Run(() =>
+                    {
+                        using var timing = StartupTrace.Measure("embedded_totals_group_article_plan_worker");
+                        return PrepareGroup();
+                    });
+                    if (!Current() || ownerBeforeAdmission?.Invoke() == false)
+                        throw new SqlWriteDependencyException("Исходный снимок статьи изменился.");
+                }
+                else prepared = PrepareGroup();
+                await SubmitScopedEstimateAsync(prepared, caption, field, input,
                     ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: outcomeCallback);
                 return;
             }
@@ -897,6 +918,7 @@ public partial class EstimateView
             : recoveryPosition is long position
                 ? _cellRecovery.Begin([position], field, input, caption)
                 : _cellRecovery.BeginContract(_contractId, field, input, caption);
+        var summaryIdleRow = historyDirection == 0 ? CaptureScopedSummaryAckIdleRow(estimate, cursor, recoveryPositions) : null;
         var admissionWindow = ownerBeforeAdmission is null ? null : Window.GetWindow(this);
         var reloadScheduled = _reloadTimer.IsEnabled;
         _reloadTimer.Stop();
@@ -990,6 +1012,35 @@ public partial class EstimateView
         if (confirmed is null) { UpdateUndoButtons(); return; }
         // A delayed/reconciled commit follows exactly the same publication
         // check as an immediate receipt. Keep the receipt if reload is deferred.
+        if (summaryIdleRow is not null && _scopedConfirmedReadback is { } acknowledged &&
+            ReferenceEquals(acknowledged.Command, prepared))
+        {
+            bool SameAcknowledgement() => _scopedConfirmedReadback is { } current &&
+                ReferenceEquals(current.Command, acknowledged.Command) &&
+                ReferenceEquals(current.Receipt, acknowledged.Receipt);
+            // Let CellEditEnding's Loaded continuation finish before the
+            // reload checks active editors. This is a Dispatcher turn, not a timer wait.
+            try
+            {
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (SameAcknowledgement()) summaryIdleRow();
+                }, System.Windows.Threading.DispatcherPriority.Background);
+            }
+            catch (OperationCanceledException) when (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            {
+                return; // window teardown cannot turn a confirmed write into a failed save
+            }
+            if (!SameAcknowledgement()) { UpdateUndoButtons(); return; }
+            if (_reloadCancellation is not null)
+            {
+                // Don't supersede an in-flight read. It may have started before
+                // this acknowledgement, so retain the ordinary recovery watchdog.
+                _reloadTimer.Start();
+                UpdateUndoButtons();
+                return;
+            }
+        }
         await ReloadDocumentAsync();
         if (_scopedConfirmedReadback is not null) _reloadTimer.Start();
         UpdateUndoButtons();

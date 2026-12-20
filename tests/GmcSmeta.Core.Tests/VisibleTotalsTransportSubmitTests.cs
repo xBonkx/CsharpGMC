@@ -89,6 +89,38 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("PublishScopedTotals(financial, owner, revision, pendingDisplay);", poll);
     }
 
+    [Fact]
+    public void LinkedTotals_prepares_full_group_off_dispatcher_before_unchanged_fifo_gate()
+    {
+        var scoped = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        var group = scoped[scoped.IndexOf("private async Task ApplyScopedArticleAsync", StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task ApplyScopedModeAsync", StringComparison.Ordinal)];
+        var worker = group.IndexOf("prepared = await Task.Run", StringComparison.Ordinal);
+        Assert.True(worker >= 0, "The linked Totals plan still builds on the WPF continuation after the read.");
+        var finalGate = group.IndexOf("!Current() || ownerBeforeAdmission?.Invoke() == false", worker, StringComparison.Ordinal);
+        var submit = group.IndexOf("await SubmitScopedEstimateAsync(prepared", worker, StringComparison.Ordinal);
+        Assert.True(finalGate > worker && submit > finalGate);
+        Assert.Contains("if (mode == \"totals\")", group[..worker]);
+        Assert.Contains("embedded_totals_group_article_plan_worker", group[worker..finalGate]);
+        Assert.Contains("return PrepareGroup();", group[worker..finalGate]);
+        Assert.Contains("SqlWriteExecutor.Prepare(grouped.Intent, grouped)", group);
+        Assert.Contains("ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: outcomeCallback", group[submit..]);
+        Assert.Equal(1, group.Split("CaptureOwnedParentMoneyAsync(", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, group.Split("CaptureOwnedArticleMoneyAsync(", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public void Attempting_a_second_edit_during_group_preparation_does_not_replace_first_edit_owner()
+    {
+        var totals = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
+        var beginning = totals[totals.IndexOf("private void TotalsGrid_BeginningEdit", StringComparison.Ordinal)..
+            totals.IndexOf("private void TotalsGrid_PreparingCellForEdit", StringComparison.Ordinal)];
+        var held = beginning.IndexOf("if (_totalsPendingDisplay is not null)", StringComparison.Ordinal);
+        var reset = beginning.IndexOf("_totalsTransportInput = null", StringComparison.Ordinal);
+        Assert.True(held >= 0 && reset > held, "A rejected second edit must not cause the accepted value to miss FIFO.");
+        Assert.Contains("e.Cancel = true; return;", beginning[held..reset]);
+    }
+
     [Theory]
     [InlineData(123.45)]
     [InlineData(null)]

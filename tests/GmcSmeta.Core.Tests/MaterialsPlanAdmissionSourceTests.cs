@@ -17,7 +17,7 @@ public sealed class MaterialsPlanAdmissionSourceTests
         var next = submit.IndexOf("if (field == \"supplier\" && row.IsSub", StringComparison.Ordinal);
         Assert.True(plan >= 0 && plan < next, "Component quantity must reach the same final admission fence as ordinary prices.");
         var route = submit[plan..next];
-        Assert.Contains("var allowsFocusHandoff = componentQuantity || field is \"purchase_price\" or \"cost_note\" or \"price\";", route);
+        Assert.Contains("var allowsFocusHandoff = componentQuantity || invoiceFact || field is \"purchase_price\" or \"cost_note\" or \"price\";", route);
         Assert.Contains("if (allowsFocusHandoff ||", route);
         Assert.Contains("var source = row.Source;", route);
         Assert.Contains("var parent = row.Parent;", route);

@@ -7,7 +7,7 @@ public partial class EstimateView
 {
     private EditableEstimateRow? _scopedGroupPricePreview;
 
-    private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price";
+    private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input)
     {

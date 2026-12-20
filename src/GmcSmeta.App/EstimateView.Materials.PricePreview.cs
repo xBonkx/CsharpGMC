@@ -1,3 +1,4 @@
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
@@ -8,8 +9,10 @@ public partial class EstimateView
     {
         private PendingCellDisplay? _salePreview;
         private bool _previewCost;
-        public string PendingSaleText => !_previewCost ? _salePreview?.Text ?? PriceText : PriceText;
+        private bool _previewFact;
+        public string PendingSaleText => !_previewCost && !_previewFact ? _salePreview?.Text ?? PriceText : PriceText;
         public string PendingCostText => _previewCost ? _salePreview?.Text ?? CostText : CostText;
+        public string PendingFactText => _previewFact ? _salePreview?.Text ?? FactText : FactText;
         public bool PendingCostMissing => _previewCost && _salePreview?.Text is { } pending
             ? pending == "—" : CostMissing;
         public string PendingCostTooltip => _previewCost && _salePreview?.Text is not null ? "" : CostTooltip;
@@ -20,11 +23,12 @@ public partial class EstimateView
             "Исход неизвестен" => "?",
             _ => "…"
         };
-        public string PriceTooltip => _previewCost ? "" : PendingSaleStatus;
+        public string PriceTooltip => _previewCost || _previewFact ? "" : PendingSaleStatus;
 
-        internal PendingCellDisplay.Edit BeginSalePreview(string text, bool cost = false)
+        internal PendingCellDisplay.Edit BeginSalePreview(string text, bool cost, bool fact)
         {
-            _previewCost = cost;
+            _previewCost = cost && !fact;
+            _previewFact = fact;
             return (_salePreview ??= new()).Begin(text);
         }
 
@@ -39,6 +43,7 @@ public partial class EstimateView
             {
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleText)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingCostText)));
+                PropertyChanged?.Invoke(this, new(nameof(PendingFactText)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingCostMissing)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingCostTooltip)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleStatus)));
@@ -63,24 +68,50 @@ public partial class EstimateView
     {
         var row = editor.Row;
         var plannedPurchase = editor.Field == "purchase_price";
-        if (!plannedPurchase && editor.Field is not ("price" or "cost_price" or "work_cost" or "work_sell") ||
-            row.IsGroup || row.IsSub || row.IsSystemHeader ||
+        if ((!plannedPurchase && editor.Field is not ("price" or "work_cost" or "work_sell")) ||
             (plannedPurchase && (row.IsWork || row.HasFact ||
                 row.Source is not { ParentId: null, Fact: null, IsAreaSummary: false, Work: false })) ||
-            editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId ||
+            SqlServerDatabase.ValidateCellInput(row.IsWork && editor.Field == "price" ? "work_sell" : editor.Field,
+                input, out _, out _, out var value) is not null)
+            return null;
+
+        var text = plannedPurchase && value is null ? MissingMaterialPurchaseText(row.Price)
+            : MatMoney(value ?? 0m);
+        return BeginMaterialsPricePreview(editor, text, cost: plannedPurchase || editor.Field == "work_cost");
+    }
+
+    private Action<PendingCellOutcome>? BeginMaterialsInvoiceFactPreview(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared)
+    {
+        if (editor.Field != "cost_price" ||
+            editor.Row.Source is not { ParentId: null, IsAreaSummary: false, Work: false, NativeProcurementId: long procurement } ||
+            prepared.Adapter is not SqlProcurementFieldCommand { IsMaterialInvoiceFact: true } ||
+            prepared.Intent.Changes.Count != 1 ||
+            prepared.Intent.Changes[0].Target != new SqlWriteTarget(SqlWriteEntity.Procurement, procurement, "cost_price"))
+            return null;
+
+        // Show only the edited invoice field. Effective cost, sums and margin
+        // still belong to the authoritative projection. SQL NULL is not zero.
+        var text = prepared.Intent.Changes[0].Desired.Value switch
+        {
+            null => "",
+            double native when native >= 0d && native < (double)decimal.MaxValue => MatMoney(Money.FromDouble(native)),
+            _ => null
+        };
+        return text is null ? null : BeginMaterialsPricePreview(editor, text, fact: true);
+    }
+
+    private Action<PendingCellOutcome>? BeginMaterialsPricePreview(ScopedMaterialsEditor editor, string text,
+        bool cost = false, bool fact = false)
+    {
+        var row = editor.Row;
+        if (row.IsGroup || row.IsSub || row.IsSystemHeader || editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId ||
             editor.Visit != _materialsFeedVisit || editor.Contract != _contractId ||
             editor.Nonce != _scopedReadNonce || !ReferenceEquals(editor.Snapshot, _materialsData) ||
             _detached || _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible ||
-            !GridSelectionScope.IsCurrentRow(MaterialsGrid, row) ||
-            SqlServerDatabase.ValidateCellInput(editor.Field == "cost_price" ? row.IsWork ? "work_cost" : "purchase_price" :
-                row.IsWork && editor.Field == "price" ? "work_sell" : editor.Field, input, out _, out _, out var value) is not null)
+            !GridSelectionScope.IsCurrentRow(MaterialsGrid, row))
             return null;
 
-        // Preview the edited unit price only. The authoritative projection
-        // still owns sums and margin; a planned value must not hide an invoice fact.
-        var text = plannedPurchase && value is null ? MissingMaterialPurchaseText(row.Price)
-            : MatMoney(value ?? 0m);
-        var token = row.BeginSalePreview(text, cost: plannedPurchase || editor.Field is "cost_price" or "work_cost");
+        var token = row.BeginSalePreview(text, cost, fact);
         var preview = new MaterialsSalePreview(token, editor.Visit);
         _materialsSalePreviews[row] = preview;
         row.NotifySalePreview();

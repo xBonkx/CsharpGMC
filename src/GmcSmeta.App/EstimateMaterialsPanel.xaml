@@ -300,7 +300,7 @@
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding FactText}" Style="{StaticResource CompactCostMoney}"
+                        <TextBlock Text="{Binding PendingFactText}" Style="{StaticResource CompactCostMoney}"
                                    ToolTip="Фактическая цена по счёту поставщика — двойной щелчок, чтобы вписать. Когда указана, считается вместо плановой закупочной."/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>

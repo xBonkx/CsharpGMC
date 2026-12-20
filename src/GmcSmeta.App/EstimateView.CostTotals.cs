@@ -620,6 +620,9 @@ public partial class EstimateView
     // ------------------------------------------------------------------ editing
     private void TotalsGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        // A refused second editor must not invalidate the accepted input
+        // while its exact group is being prepared or read back.
+        if (_totalsPendingDisplay is not null) { e.Cancel = true; return; }
         _totalsTransportInput = null;
         if (!TotalsSnapshotReady || e.Row.Item is not TotalsRow row)
         {

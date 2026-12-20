@@ -480,7 +480,9 @@ public partial class EstimateView
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
             var componentQuantity = field == "qty" && row.IsSub;
-            var allowsFocusHandoff = componentQuantity || field is "purchase_price" or "cost_note" or "price";
+            var invoiceFact = field == "cost_price" && !row.IsGroup && !row.IsSub &&
+                prepared.Adapter is SqlProcurementFieldCommand { IsMaterialInvoiceFact: true };
+            var allowsFocusHandoff = componentQuantity || invoiceFact || field is "purchase_price" or "cost_note" or "price";
             if (allowsFocusHandoff || field == "unit" && row.IsSub && prepared.Adapter is SqlMaterialComponentUnitCommand)
             {
                 if (MaterialsGrid is not { } grid) return false;
@@ -500,7 +502,7 @@ public partial class EstimateView
                     editor.Visit == _materialsFeedVisit && editor.Nonce == _scopedReadNonce &&
                     editor.Contract == _contractId && ReferenceEquals(editor, _scopedMaterialsEditor) &&
                     ReferenceEquals(editor.Snapshot, _materialsData) && ReferenceEquals(editor.Originals, _scopedMaterialsCells) &&
-                    (prepared.Adapter is not SqlPurchasePriceKeyCommand { IsDirectExistingMaterialsPrice: true } ||
+                    (!invoiceFact && prepared.Adapter is not SqlPurchasePriceKeyCommand { IsDirectExistingMaterialsPrice: true } ||
                         ReferenceEquals(editor.InvoiceFactBasis, _scopedMaterialsInvoiceFact) && ReferenceEquals(source,row.Source) &&
                         GridSelectionScope.IsCurrentRow(grid,row) && row.PositionId == ids[0]) &&
                     ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
@@ -514,7 +516,8 @@ public partial class EstimateView
                     (field is not ("cost_note" or "price") || GridSelectionScope.IsCurrentRow(grid, row) &&
                         (row.IsGroup ? row.MemberIds.Order().SequenceEqual(ids) : row.PositionId == ids[0])) &&
                     ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);
-                var pricePreview = BeginMaterialsSalePreview(editor, input);
+                var pricePreview = invoiceFact ? BeginMaterialsInvoiceFactPreview(editor, prepared)
+                    : BeginMaterialsSalePreview(editor, input);
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
                     ownerBeforeAdmission: InlineOwnerCurrent, cellOutcome: pricePreview);
                 return admitted;

@@ -20,7 +20,7 @@ public partial class ActsEditorView
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
         SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion,
         SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled,bool ExtraDeletionEnabled,bool ExtraEditEnabled,
-        SqlActChargeOriginal? ExtraEditHeader,string? DeletionUnavailable);
+        SqlActChargeOriginal? ExtraEditHeader,string? DeletionUnavailable,bool HasStoredFormula);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -37,6 +37,7 @@ public partial class ActsEditorView
         long CreatedActId,long CreatedPositionId);
     private ScopedPending? _scopedPending;
     private bool _scopedExtraQuantityPreparing;
+    private object? _scopedFormulaQuantityPreparation;
     // Confirmed SQL, unverified local history. This is read evidence, never a write to replay.
     private ScopedConfirmedAct? _scopedHistoryReadback;
     private ScopedConfirmedAct? ScopedHistoryReadbackFor(long requested) =>
@@ -46,7 +47,7 @@ public partial class ActsEditorView
     private readonly List<Window> _scopedWriteCloseOwners=new();
     internal Task? ScopedWriteCompletion { get; private set; }
 
-    private bool ScopedCommandReady => _scopedEditable && _scopedReadNonce is not null &&
+    private bool ScopedCommandReady => _scopedFormulaQuantityPreparation is null && _scopedEditable && _scopedReadNonce is not null &&
         ScopedReadCursor is { IsPartial:false } cursor && _scopedActFeedCursor is { IsPartial:false } observed &&
         observed.IsCompletedContinuationOf(cursor) &&
         (_scopedActLaunchCursor is null || cursor.IsCompletedContinuationOf(_scopedActLaunchCursor)) &&
@@ -212,6 +213,7 @@ public partial class ActsEditorView
         }
         SqlActQuantityCommand.Original? graph=null;
         var hasExistingExtra=sheet.Positions.Any(row=>row.OutOfKp && row.LineId.HasValue);
+        var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
         // Only extend the complete graph for existing extras in a reviewed
         // adjusted special form. Full-rest separately requires an exact charge balance.
         var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!="pos" && hasExistingExtra;
@@ -219,7 +221,6 @@ public partial class ActsEditorView
         if(!details.Signed && enabled.Contains(SqlActQuantityCommand.FixtureKind) && (manualSmr || details.SmrMode=="pos"))
         {
             var ids=sheet.Positions.Where(row=>!row.OutOfKp).Select(row=>row.PositionId).ToArray();
-            var hasFormula=sheet.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula));
             if(ids.Length<=SqlActQuantityCommand.MaxFormulaRows &&
                 (ids.Length!=0 || sheet.Positions.Any(row=>row.OutOfKp && row.LineQty>0)))
                 try
@@ -325,7 +326,7 @@ public partial class ActsEditorView
             catch(SqlWriteDependencyException)
             { extras=extraDeletion=false; /* unsupported financial owner stays read-only */ }
         return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,
-            extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader,deletionUnavailable);
+            extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader,deletionUnavailable,hasFormula);
     }
 
     private string ScopedDeleteUnavailableReason()
@@ -446,7 +447,8 @@ public partial class ActsEditorView
             if(parsed.Quantity==row.NowValue && parsed.Formula==basis.Rows.Single().Formula)
             { box.Text=row.Now; DetachQuantityEditor(); return; }
             SqlServerActs.ActQuantityEdit[] edits=[new(row.PositionId,parsed.Quantity,parsed.Formula,false)];
-            if(!NeedsScopedQuantityGraph(edits) &&
+            var needsGraph=NeedsScopedQuantityGraph(edits);
+            if(!needsGraph &&
                 SqlActQuantityCommand.TryGetConfirmedOverrun(basis,row.PositionId,parsed.Quantity,out var remaining) &&
                 Window.GetWindow(this) is {IsLoaded:true} owner)
             {
@@ -454,6 +456,18 @@ public partial class ActsEditorView
                 DetachQuantityEditor();
                 _moveAfter=0;
                 ScopedWriteCompletion=ConfirmScopedQuantityOverrunAsync(owner,row,basis,parsed.Quantity,remaining,raw);
+                return;
+            }
+            if(needsGraph)
+            {
+                if(_scopedInputs!.FormulaGraph is not { } graph)
+                    throw new InvalidOperationException("S-01: для формул нужен полный проверенный состав акта; ничего не сохранено.");
+                if(_scopedExtraQuantityPreparing || Window.GetWindow(this) is not {IsLoaded:true} graphOwner)
+                    throw new InvalidOperationException("Контекст КС-2 изменился; объём не отправлен.");
+                box.Text=row.Now;
+                DetachQuantityEditor();
+                _moveAfter=0;
+                ScopedWriteCompletion=CommitScopedFormulaQuantityAsync(graphOwner,row,basis,graph,edits[0],raw);
                 return;
             }
             var prepared=PrepareScopedQuantityEdits(edits);
@@ -478,6 +492,100 @@ public partial class ActsEditorView
             SetStatus("Объём не сохранён: "+ex.Message,true);
             // No write was admitted. Keep the text copyable from «Ещё» without a recovery dialog.
         }
+    }
+
+    private async Task CommitScopedFormulaQuantityAsync(Window owner,KsRowVm row,SqlActQuantityCommand.Original basis,
+        SqlActQuantityCommand.Original graph,SqlServerActs.ActQuantityEdit edit,string raw)
+    {
+        var connection=_connectionString;
+        var nonce=_scopedReadNonce!;
+        var session=_scopedSession;
+        var contractId=_contractId;
+        var actId=_actId;
+        var agreementId=_scopedActAgreementId;
+        var generation=_actLoadGeneration;
+        var attachment=_exportAttachmentGeneration;
+        var cursor=ScopedReadCursor;
+        var observed=_scopedActFeedCursor;
+        var sheet=_sheet;
+        var inputs=_scopedInputs!;
+        var source=ActGrid.ItemsSource;
+        var recovery=$"КС-2 ID {actId}, строка {row.Num} «{row.Name}»\nВведено: {raw}";
+        bool SameView()=>IsLoaded && IsVisible && owner.IsLoaded && owner.IsVisible &&
+            ReferenceEquals(Window.GetWindow(this),owner) && _contractId==contractId && _actId==actId &&
+            session==_scopedSession && _connectionString==connection && _scopedReadNonce==nonce && _scopedActAgreementId==agreementId &&
+            KsReadRevisionPolicy.IsSameGeneration(generation,attachment,_actLoadGeneration,_exportAttachmentGeneration) &&
+            ReferenceEquals(ScopedReadCursor,cursor) && ReferenceEquals(_scopedActFeedCursor,observed) &&
+            ReferenceEquals(_sheet,sheet) && ReferenceEquals(_scopedInputs,inputs) &&
+            ReferenceEquals(ActGrid.ItemsSource,source) &&
+            inputs.Quantities.TryGetValue(edit.PositionId,out var current) && ReferenceEquals(current,basis);
+        var preparation=new object();
+        bool OwnView()=>ReferenceEquals(_scopedFormulaQuantityPreparation,preparation) && SameView();
+        bool NoOtherInput()=>!GridEditInteraction.HasLayoutBlockingEdit(ActGrid) && !ScopedChargeHasPendingInput();
+        _scopedFormulaQuantityPreparation=preparation;
+        PendingCellDisplay.Edit? preview=null;
+        var admitted=false;
+        try
+        {
+            AttachScopedWriteCloseGuards(owner);
+            // The linked parser's zero is a placeholder, not a calculated value.
+            if(!edit.Formula.Contains('@'))
+                preview=row.BeginQuantityPreview(edit.Qty<=0.000001m ? "" : Qty(Money.FromDouble((double)edit.Qty)));
+            await Task.Yield();
+            if(!OwnView() || (ActGrid.Items is IEditableCollectionView {IsEditingItem:true} gridEdit &&
+                (!ReferenceEquals(gridEdit.CurrentEditItem,row) || !GridEditInteraction.FinishIdleRowEdit(ActGrid,OwnView))) ||
+                !NoOtherInput())
+                throw new InvalidOperationException("Контекст КС-2 изменился; объём не отправлен.");
+            var frozen=CaptureFormulaPreparationInput(graph);
+            var prepared=await Task.Run(() => PrepareScopedFormulaQuantity(nonce,session,frozen,[edit]));
+            if(!OwnView() || !NoOtherInput())
+                throw new InvalidOperationException("Контекст КС-2 изменился; объём не отправлен.");
+            var displayed=PreparedQuantityText(prepared,basis.Rows.Single().Target,row.Now);
+            // Release only our gate and enter the existing FIFO without yielding.
+            _scopedFormulaQuantityPreparation=null;
+            var completion=BeginScopedActWrite(prepared,row.Name+": "+raw);
+            admitted=true;
+            await ShowScopedQuantityInputAsync(row,displayed,completion);
+        }
+        catch(Exception ex)
+        {
+            if(SameView())
+            {
+                LastRejectedQuantity.Tag=recovery+"\n"+ex.Message;
+                LastRejectedQuantity.Visibility=Visibility.Visible;
+                SetStatus((admitted ? "Не удалось сверить объём: " : "Объём не сохранён: ")+ex.Message,true);
+            }
+        }
+        finally
+        {
+            if(ReferenceEquals(_scopedFormulaQuantityPreparation,preparation))
+                _scopedFormulaQuantityPreparation=null;
+            if(_scopedPending is null && _scopedFormulaQuantityPreparation is null)
+                DetachScopedWriteCloseGuards();
+            if(preview is not null) row.CompleteQuantityPreview(preview,PendingCellOutcome.Rejected);
+        }
+    }
+
+    private static SqlActQuantityCommand.Original CaptureFormulaPreparationInput(SqlActQuantityCommand.Original graph) =>
+        graph with
+        {
+            // Header is populated before snapshot publication. The remaining records contain native scalar evidence only.
+            Rows=graph.Rows.ToArray(),
+            OtherLines=graph.OtherLines.ToArray(),
+            ExtraLines=graph.ExtraLines?.ToArray(),
+            LinkedExtraEvidence=graph.LinkedExtraEvidence is { } evidence ? evidence with
+            {
+                Positions=evidence.Positions.ToArray(),
+                Peers=evidence.Peers.ToArray(),
+                ExistingLineIds=evidence.ExistingLineIds.ToArray()
+            } : null
+        };
+
+    private static SqlWritePreparedCommand PrepareScopedFormulaQuantity(string nonce,Guid session,
+        SqlActQuantityCommand.Original graph,IReadOnlyList<SqlServerActs.ActQuantityEdit> edits)
+    {
+        var command=SqlActQuantityCommand.CreateFormulaOwnedSchema32(nonce,graph,Guid.NewGuid(),session,edits,Guid.NewGuid());
+        return SqlWriteExecutor.Prepare(command.Intent,command);
     }
 
     private bool _scopedQuantityConfirmationOpen;
@@ -641,7 +749,7 @@ public partial class ActsEditorView
             _scopedInputs?.FormulaGraph is {AllowChildStage:true} ||
             edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
             edits.Any(edit=>edit.Formula.Length!=0) ||
-            _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true;
+            _scopedInputs?.HasStoredFormula==true;
 
     private SqlWritePreparedCommand PrepareScopedQuantityEdits(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits)
     {
@@ -651,9 +759,7 @@ public partial class ActsEditorView
         {
             var graph=_scopedInputs!.FormulaGraph ??
                 throw new InvalidOperationException("S-01: для формул нужен полный проверенный состав акта; ничего не сохранено.");
-            var formulaCommand=SqlActQuantityCommand.CreateFormulaOwnedSchema32(_scopedReadNonce!,graph,
-                Guid.NewGuid(),_scopedSession,edits,Guid.NewGuid());
-            return SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand);
+            return PrepareScopedFormulaQuantity(_scopedReadNonce!,_scopedSession,graph,edits);
         }
         if(edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count)
             throw new InvalidOperationException("S-01: недопустимый размер или состав пакета; ничего не сохранено.");

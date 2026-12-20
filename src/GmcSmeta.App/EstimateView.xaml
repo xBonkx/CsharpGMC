@@ -492,7 +492,7 @@
                         </DataGridTemplateColumn.CellTemplate>
                         <DataGridTemplateColumn.CellEditingTemplate>
                             <DataTemplate>
-                                <TextBox Text="{Binding WorkText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                <TextBox Text="{Binding WorkText, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
                                          TextAlignment="Right" VerticalContentAlignment="Center"
                                          ToolTip="Можно формулой: 12*1,15"/>
                             </DataTemplate>

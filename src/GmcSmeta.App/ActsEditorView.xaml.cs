@@ -61,12 +61,12 @@ public partial class ActsEditorView : UserControl
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => HasWorkspaceActivity(includeGridEdit: true);
     private bool HasWorkspaceActivity(bool includeGridEdit) => ActWritePending || _loadingAct || _exportInProgress ||
-        _scopedExtraQuantityPreparing ||
+        _scopedExtraQuantityPreparing || _scopedFormulaQuantityPreparation is not null ||
         (includeGridEdit && ActGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) ||
         ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
     // Only the explicit recovery path may read while an owned write or draft is unresolved.
-    private bool ScopedActReadBlocked => _scopedExtraQuantityPreparing || _scopedReadNonce is not null &&
+    private bool ScopedActReadBlocked => _scopedExtraQuantityPreparing || _scopedFormulaQuantityPreparation is not null || _scopedReadNonce is not null &&
         (_scopedPending is not null || ScopedChargeHasPendingInput());
 
     /// <summary>Акт сменился или его итоги обновились (список актов слева перечитывает суммы).</summary>

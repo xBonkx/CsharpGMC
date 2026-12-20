@@ -1975,7 +1975,7 @@ public partial class EstimateView
 
     private async Task ApplyScopedSummaryMarkupAsync(List<long> ids, bool allRows)
     {
-        if (_estimate is not { } estimate || !ScopedSummaryMarkupReady(ids, allRows) ||
+        if (_scopedWritePending || _estimate is not { } estimate || !ScopedSummaryMarkupReady(ids, allRows) ||
             _scopedSummaryFinancial is not { } financial ||
             _scopedReadNonce is not { } nonce)
         {
@@ -2006,11 +2006,14 @@ public partial class EstimateView
             nonce == _scopedReadNonce && visit == _summaryFeedVisit && load == _summaryLoadVersion && mode == _summaryMode &&
             ReferenceEquals(financial, _scopedSummaryFinancial) && ReferenceEquals(originals, _scopedSummaryNumbers) &&
             ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(owner, _scopedSummaryOwner) &&
-            ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(observed, _summaryFeedObserved) &&
+            ReferenceEquals(cursor, _scopedSummaryCursor) &&
+            (ReferenceEquals(observed, _summaryFeedObserved) ||
+                observed is not null && _summaryFeedObserved is { } currentObserved &&
+                currentObserved.Version == observed.Version && currentObserved.IsCompletedContinuationOf(observed)) &&
             ReferenceEquals(data, _costSummaryData) && (allRows ||
                 selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance) &&
                 selectedIds.SetEquals(SummarySelectedIds()));
-        bool Ready() => ScopedSummaryInputReady(estimate) && OwnerCurrent();
+        bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && OwnerCurrent();
         var caption = allRows ? "Наценка на все позиции" : "Наценка на выбранные позиции";
         var dialog = new SummaryMarkupDialog($"{caption} ({planIds.Length}). Цена клиенту за ед. будет пересчитана от закупа СМР.")
         { Owner = Window.GetWindow(this) };
@@ -2021,12 +2024,32 @@ public partial class EstimateView
             if (!Ready())
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Откройте диалог снова.");
             var percent = dialog.Percent;
-            var prepared = await Task.Run(() =>
+            // Hold the existing editor owner while compiling the immutable
+            // graph on the worker. No idle poll may replace its displayed
+            // proof mid-command; release the preparation before FIFO admission.
+            var resumeReload = _reloadTimer.IsEnabled;
+            _reloadTimer.Stop();
+            AttachSaveCloseGuard();
+            _scopedWritePending = true;
+            Interlocked.Increment(ref _pendingWrites);
+            SqlWritePreparedCommand prepared;
+            try
             {
-                var command = SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, planIds, percent,
-                    Guid.NewGuid(), session);
-                return SqlWriteExecutor.Prepare(command.Intent, command);
-            });
+                prepared = await Task.Run(() =>
+                {
+                    using var timing = StartupTrace.Measure("summary_bulk_markup_prepare");
+                    var command = SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, planIds, percent,
+                        Guid.NewGuid(), session);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                });
+            }
+            finally
+            {
+                _scopedWritePending = false;
+                Interlocked.Decrement(ref _pendingWrites);
+                if (resumeReload && !_detached && IsLoaded && ReferenceEquals(estimate, _estimate))
+                    _reloadTimer.Start();
+            }
             if (!Ready())
                 throw new SqlWriteDependencyException("Данные или выбор сводной изменились во время подготовки наценки.");
             await SubmitScopedCellAsync(prepared, planIds, caption, "markup", input, OwnerCurrent);
@@ -2037,6 +2060,7 @@ public partial class EstimateView
             SetStatus(ex.Message, true);
             ScheduleCellRecoveryReport();
         }
+        finally { if (!HasUnsettledCacheWrites) DetachSaveCloseGuard(); }
     }
 
     private async Task SummaryMarkupAsync(List<long> ids, bool allRows)

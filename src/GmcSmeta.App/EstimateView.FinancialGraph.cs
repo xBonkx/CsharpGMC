@@ -90,6 +90,7 @@ public partial class EstimateView
         var recovery = _cellRecovery.Begin(ids, field, input, row.Source.Name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
+        var groupWork = row.IsGroup && field == "work_price";
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
@@ -111,8 +112,12 @@ public partial class EstimateView
             if (basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены.");
             _scopedWritePending = true;
             preparing = true;
-            SetStatus(field == "qty" ? "Подготовка изменения количества…" : "Подготовка изменения цены…", false);
-            if (OwnerCurrent()) pricePreview = BeginScopedPricePreview(row, field, input);
+            if (!groupWork)
+            {
+                SetStatus(field == "qty" ? "Подготовка изменения количества…" : "Подготовка изменения цены…", false);
+                if (OwnerCurrent()) pricePreview = BeginScopedPricePreview(row, field, input);
+            }
+            else SyncTotalsEditAvailability();
             var inputs = ids.ToDictionary(id => id, _ => input);
             var prepared = await Task.Run(() =>
             {
@@ -124,7 +129,10 @@ public partial class EstimateView
             _scopedWritePending = false;
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные или редактор изменились во время подготовки. Ввод сохранён для восстановления.");
-            await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent, pricePreview);
+            if (groupWork)
+                await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent);
+            else
+                await SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, HandoffCurrent, pricePreview);
         }
         catch (Exception ex)
         {

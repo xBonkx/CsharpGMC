@@ -75,4 +75,36 @@ public sealed class PendingEstimatePriceTests
         var row = File.ReadAllText(Path.Combine(app, "EditableEstimateRow.cs"));
         Assert.Contains("PreviewPriceStatus => IsGroup ? \"\"", row);
     }
+    [Fact]
+    public void ScopedGroupedWorkPriceUsesAcceptedPreviewWithoutEditingConfirmedText()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var xaml = File.ReadAllText(Path.Combine(app, "EstimateView.xaml"));
+        Assert.Contains("Binding WorkText, Mode=TwoWay, UpdateSourceTrigger=Explicit", xaml);
+        Assert.Contains("Binding PreviewWorkText", xaml);
+        var preview = File.ReadAllText(Path.Combine(app, "EstimateView.PricePreview.cs"));
+        Assert.Contains("field is \"price\" or \"purchase_price\" or \"work_price\";", preview);
+        Assert.DoesNotContain("WorkText =", preview);
+        var commit = File.ReadAllText(Path.Combine(app, "EstimateView.Cells.cs"));
+        Assert.Equal(2, commit.Split("field is (\"price\" or \"qty\" or \"purchase_price\" or \"work_price\")",
+            StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public void LinkedGroupedWorkPriceWaitsForAdmissionNotForSql()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var financial = File.ReadAllText(Path.Combine(app, "EstimateView.FinancialGraph.cs"));
+        var price = financial.Split("private async Task SubmitFinancialInputAsync(", StringSplitOptions.None)[1]
+            .Split("private async Task SubmitFinancialSummaryMarkupInputAsync(", StringSplitOptions.None)[0];
+        Assert.Contains("row.IsGroup && field == \"work_price\"", price);
+        Assert.Contains("if (!groupWork)", price);
+        Assert.Contains("await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent);", price);
+        var queue = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
+        var admitted = queue.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);", StringComparison.Ordinal);
+        var show = queue.IndexOf("displayAccepted?.Invoke();", admitted + 1, StringComparison.Ordinal);
+        var ack = queue.IndexOf("var receipt = await completion;", admitted + 1, StringComparison.Ordinal);
+        Assert.True(admitted >= 0 && show > admitted && ack > show);
+    }
+
 }
