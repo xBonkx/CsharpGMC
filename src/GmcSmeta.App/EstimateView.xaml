@@ -24,7 +24,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
+            <RowDefinition x:Name="DocumentBodyRow" Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
@@ -570,8 +570,8 @@
                 <ItemsControl x:Name="InitialEstimateViewportRows" VerticalAlignment="Top">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border BorderBrush="#E4E8EF" BorderThickness="0,0,0,1">
-                                <Grid MinHeight="27" Margin="12,0">
+                            <Border Height="27" BorderBrush="#E4E8EF" BorderThickness="0,0,0,1">
+                                <Grid Margin="12,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="64"/>
                                         <ColumnDefinition Width="*"/>

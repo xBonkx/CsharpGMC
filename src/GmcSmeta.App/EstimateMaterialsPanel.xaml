@@ -367,10 +367,16 @@
             </Grid>
             <ListBox x:Name="MaterialsOpeningRows" IsHitTestVisible="False" Focusable="False"
                      BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch"
-                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                        <Setter Property="Padding" Value="0"/>
+                        <Setter Property="BorderThickness" Value="0"/>
+                    </Style>
+                </ListBox.ItemContainerStyle>
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <Grid MinHeight="27">
+                        <Grid Height="27">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="64"/><ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="52"/><ColumnDefinition Width="70"/>

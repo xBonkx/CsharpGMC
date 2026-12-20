@@ -1383,7 +1383,8 @@ public partial class EstimateView : UserControl
                         prepareInitialArea == (_uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible) &&
                         collapsed?.SetEquals(_collapsedSectionIds) == true && expanded?.SetEquals(_expandedAreaSummaries) == true &&
                         componentsCollapsed == _ordinaryComponentsCollapsed;
-                    var viewportReady = initial.Rows.Count >= EstimateRowViewIndex.InitialViewportRowsLimit * 4 &&
+                    var rowBudget = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, chrome: 34);
+                    var viewportReady = rowBudget > 0 && initial.Rows.Count > rowBudget &&
                         ViewportOwnerCurrent()
                         ? new TaskCompletionSource<IReadOnlyList<EstimateRowViewIndex.InitialViewportRow>>(
                             TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1394,7 +1395,7 @@ public partial class EstimateView : UserControl
                         {
                             using var viewportTiming = StartupTrace.Measure("estimate_initial_viewport_prepare");
                             viewportReady.TrySetResult(EstimateRowViewIndex.PrepareInitialViewport(initial.Rows,
-                                collapsed!, expanded!, componentsCollapsed, token));
+                                collapsed!, expanded!, componentsCollapsed, rowBudget, token));
                         }
                         List<EditableEstimateRow> rows;
                         using (StartupTrace.Measure("estimate_initial_rows_prepare"))

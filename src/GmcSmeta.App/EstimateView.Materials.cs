@@ -854,10 +854,13 @@ public partial class EstimateView
                     Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid);
                 // Reuse the same complete owned SQL read. Only an unfiltered cold view
                 // can show a display-only viewport while the canonical formatter continues.
+                var openingRows = MaterialsGrid is { IsVisible: true, IsArrangeValid: true, ActualHeight: > 0 } grid
+                    ? EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, chrome: 64)
+                    : EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, chrome: 175);
                 Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null;
                 if (initialFilter is { NoCost: false, NoPrice: false, SystemId: null } filter &&
                     string.IsNullOrWhiteSpace(filter.Query) && _materialsData is null &&
-                    options is { Mode: "kp", Sort: "kp" } && scoped.Data.Positions.Count >= MaterialsOpeningMinimumPositions)
+                    options is { Mode: "kp", Sort: "kp" } && openingRows > 0 && scoped.Data.Positions.Count > openingRows)
                 {
                     openingViewport = rows => _ = Dispatcher.InvokeAsync(() => ShowMaterialsOpeningViewport(version, rows,
                         () => !ScopedLoadInvalid() && options.OrderVersion == _materialsOrderVersion &&
@@ -866,7 +869,7 @@ public partial class EstimateView
                 }
                 // Release the SQL Snapshot before CPU-heavy UI projection.
                 var (prepared, supplierMatches) = await Task.Run(() =>
-                    (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter, openingViewport: openingViewport),
+                    (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter, openingViewport: openingViewport, openingRows: openingRows),
                         supplierPublication is not null && scoped.Suppliers is { } suppliers &&
                         supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent,
                             scoped.Cursor.ProtocolEpoch, supplierPublication.Receipt, token)), token);
@@ -1152,16 +1155,16 @@ public partial class EstimateView
     private static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
         List<CostMaterialsPosition> top, Dictionary<long, string> labels,
         IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> countsBySystem,
-        CancellationToken token, Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null)
+        CancellationToken token, Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null, int openingRows = 0)
     {
         var rows = new List<MaterialsRow>();
-        List<MaterialsOpeningRow>? opening = openingViewport is null ? null : new(MaterialsOpeningRowLimit);
+        List<MaterialsOpeningRow>? opening = openingViewport is not null && openingRows > 0 ? new(openingRows) : null;
         void Add(MaterialsRow row, bool visible = true)
         {
             rows.Add(row);
             if (!visible || opening is null) return;
             opening.Add(new(row.Num, row.Name, row.Unit, row.QtyText, row.PriceText, row.CostText, row.IsSystemHeader));
-            if (opening.Count == MaterialsOpeningRowLimit)
+            if (opening.Count == openingRows)
             {
                 openingViewport!(opening.AsReadOnly());
                 opening = null;

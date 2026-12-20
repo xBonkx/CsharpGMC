@@ -122,7 +122,7 @@ public partial class EstimateView
 
     private static PreparedSummaryProjection PrepareSummaryProjection(CostSummaryData data,
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
-        Action<SummaryFirstPaintRow[]>? firstRows = null)
+        Action<SummaryFirstPaintRow[]>? firstRows = null, int firstPaintRows = 0)
     {
         var indices = RefreshSummaryIndices(data, cache?.Indices, token);
         var previousAmounts = cache?.Amounts;
@@ -132,7 +132,7 @@ public partial class EstimateView
             CachedKpGroups = cache?.Groups,
             PreviousAmounts = previousAmounts,
         };
-        return new(options, input, BuildSummaryProjection(input, token, firstRows), indices.Missing);
+        return new(options, input, BuildSummaryProjection(input, token, firstRows, firstPaintRows), indices.Missing);
     }
 
     private static bool SameSummaryProjectionOptions(SummaryProjectionOptions options, SummaryProjectionOptions old) =>
@@ -231,13 +231,9 @@ public partial class EstimateView
     // No IDs, write witnesses, financial totals or mutable SummaryRow models
     // cross to the presentation-only loading surface.
     internal sealed record SummaryFirstPaintRow(string Name, string Quantity, string Unit, bool IsSystem);
-    private const int SummaryFirstPaintRows = 28;
-    // Summary counts only root (in-estimate) positions, not components. The
-    // first viewport is useful well below the interactive search cutoff.
-    private const int SummaryFirstPaintMinimumPositions = 512;
 
     internal static SummaryProjection BuildSummaryProjection(SummaryProjectionInput input, CancellationToken token,
-        Action<SummaryFirstPaintRow[]>? firstRows = null)
+        Action<SummaryFirstPaintRow[]>? firstRows = null, int firstPaintRows = 0)
     {
         token.ThrowIfCancellationRequested();
         var data = input.Data;
@@ -255,15 +251,15 @@ public partial class EstimateView
         int stripe = 0;
         Dictionary<long, SummaryKpGroupProjection>? kpGroups = null;
         List<SummaryFirstPaintRow>? prefix = firstRows is not null &&
-            data.Rows.Count >= SummaryFirstPaintMinimumPositions && input.Mode == "kp" && input.Sort == "kp" &&
+            firstPaintRows > 0 && data.Rows.Count > firstPaintRows && input.Mode == "kp" && input.Sort == "kp" &&
             input.SystemIds is null && !input.MissingOnly && input.CollapsedSystems.Count == 0 &&
             string.IsNullOrWhiteSpace(input.Search) && input.CachedKpGroups is null
-                ? new(SummaryFirstPaintRows) : null;
+                ? new(firstPaintRows) : null;
         void CollectFirstRow(SummaryRow row)
         {
             if (prefix is null) return;
             prefix.Add(new(row.Name, row.QtyText, row.Unit, row.IsSystemHeader));
-            if (prefix.Count != SummaryFirstPaintRows) return;
+            if (prefix.Count != firstPaintRows) return;
             token.ThrowIfCancellationRequested();
             var ready = prefix.ToArray();
             prefix = null; // publish once, leave full projection untouched

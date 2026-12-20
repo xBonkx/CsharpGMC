@@ -304,6 +304,10 @@ public partial class EstimateView
             if (nonce is not null) UpdateUndoButtons();
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
+            // The grid may not have been arranged yet on a cold click.
+            var firstPaintRows = previewView is null ? 0 : SummaryGrid.IsArrangeValid && SummaryGrid.ActualHeight > 0
+                ? EstimateRowViewIndex.OpeningViewportRowBudget(SummaryGrid.ActualHeight, chrome: 38)
+                : EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, chrome: 160);
             var dispatcher = Dispatcher;
             void PostFirstRows(SqlWriteFeedCursor cursor, SummaryFirstPaintRow[] rows) =>
                 dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
@@ -328,7 +332,7 @@ public partial class EstimateView
                         return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                     }, token);
                     var scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache,
-                        previewView is null ? null : rows => PostFirstRows(scopedData.Cursor, rows));
+                        previewView is null ? null : rows => PostFirstRows(scopedData.Cursor, rows), firstPaintRows);
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
                         Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared,

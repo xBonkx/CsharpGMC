@@ -6,8 +6,6 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     // At most a viewport, never a partial Materials projection or editable row.
-    private const int MaterialsOpeningRowLimit = 64;
-    private const int MaterialsOpeningMinimumPositions = 512;
     private sealed record MaterialsOpeningRow(string Number, string Name, string Unit, string Quantity,
         string Sale, string Purchase, bool Header);
     private int? _materialsOpeningViewportVersion;

@@ -54,11 +54,12 @@ public sealed class ScopedSummaryFirstPaintSourceTests
     public void ColdViewportLengthIsIndependentOfTheInteractiveSearchThreshold()
     {
         var source = AppResourceSource.ReadSource("EstimateView.CostSummary.Projection.cs");
-        Assert.Contains("private const int SummaryFirstPaintMinimumPositions = 512;", source);
         var eligibility = source.Split("List<SummaryFirstPaintRow>? prefix")[1].Split("void CollectFirstRow(")[0];
-        Assert.Contains("data.Rows.Count >= SummaryFirstPaintMinimumPositions", eligibility);
+        Assert.Contains("data.Rows.Count > firstPaintRows", eligibility);
+        Assert.DoesNotContain("512", eligibility);
         Assert.DoesNotContain("BackgroundSearchRowThreshold", eligibility);
         var view = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("OpeningViewportRowBudget(SummaryGrid.ActualHeight", view);
         Assert.Contains("data.Rows.Count >= BackgroundSearchRowThreshold", view);
     }
 

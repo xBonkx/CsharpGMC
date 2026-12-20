@@ -187,32 +187,27 @@ internal static class SummaryRowSequenceChecks
         var large = Input(data with { Rows = Enumerable.Range(1, 2500)
             .Select(i => Make(i, i <= 3 ? 1 : 2, $"Позиция {i}", i, i + 1)).ToArray() });
         var prefixes = new List<EstimateView.SummaryFirstPaintRow[]>();
-        var progressive = EstimateView.BuildSummaryProjection(large, default, prefixes.Add);
-        Equal(progressive, Build(large));
-        Require(prefixes.Count == 1 && prefixes[0].Length == 28 && prefixes[0].SequenceEqual(
-            progressive.Rows.Take(28).Select(r => new EstimateView.SummaryFirstPaintRow(r.Name, r.QtyText, r.Unit, r.IsSystemHeader))),
-            "First-paint data must match only the initial ordered rows, including system headings.");
-        foreach (var count in new[] { 511, 512, 2499 })
+        foreach (var (count, viewport) in new[] { (2500, 28), (30, 14), (512, 46), (14, 14), (13, 14) })
         {
             var boundary = Input(data with { Rows = large.Data.Rows.Take(count).ToArray() });
             prefixes.Clear();
-            var projected = EstimateView.BuildSummaryProjection(boundary, default, prefixes.Add);
+            var projected = EstimateView.BuildSummaryProjection(boundary, default, prefixes.Add, viewport);
             Equal(projected, Build(boundary));
-            Require(prefixes.Count == (count < 512 ? 0 : 1), $"Unexpected first-paint eligibility at {count} root positions.");
+            Require(prefixes.Count == (count > viewport ? 1 : 0), $"Unexpected first-paint eligibility at {count} rows for a {viewport}-row viewport.");
             if (prefixes.Count == 1)
-                Require(prefixes[0].Length == 28 && prefixes[0].SequenceEqual(projected.Rows.Take(28).Select(r =>
+                Require(prefixes[0].Length == viewport && prefixes[0].SequenceEqual(projected.Rows.Take(viewport).Select(r =>
                     new EstimateView.SummaryFirstPaintRow(r.Name, r.QtyText, r.Unit, r.IsSystemHeader))),
-                    "The earlier viewport must still match the exact first rows of the complete projection.");
+                    "The first viewport must still match the exact first rows of the complete projection.");
         }
         prefixes.Clear();
-        _ = EstimateView.BuildSummaryProjection(large with { Sort = "name" }, default, prefixes.Add);
-        _ = EstimateView.BuildSummaryProjection(large with { Search = "1" }, default, prefixes.Add);
+        _ = EstimateView.BuildSummaryProjection(large with { Sort = "name" }, default, prefixes.Add, 28);
+        _ = EstimateView.BuildSummaryProjection(large with { Search = "1" }, default, prefixes.Add, 28);
         Require(prefixes.Count == 0, "An alternate sort or active search must not publish the preliminary view.");
         using (var afterFirstRows = new System.Threading.CancellationTokenSource())
         {
             try
             {
-                _ = EstimateView.BuildSummaryProjection(large, afterFirstRows.Token, _ => afterFirstRows.Cancel());
+                _ = EstimateView.BuildSummaryProjection(large, afterFirstRows.Token, _ => afterFirstRows.Cancel(), 28);
                 throw new Exception("First paint must precede completion of the full projection.");
             }
             catch (OperationCanceledException) when (afterFirstRows.IsCancellationRequested) { }

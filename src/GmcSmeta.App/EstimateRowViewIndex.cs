@@ -92,21 +92,26 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     // Only display text (no position identities or live grid models).
     internal sealed record InitialViewportRow(string Number, string Name, string Unit, string Quantity, bool IsSystem, bool IsChild);
-    internal const int InitialViewportRowsLimit = 32;
-    internal const int InitialViewportScanLimit = 160;
+    internal static int OpeningViewportRowBudget(double height, double chrome)
+    {
+        // The passive row templates are 27 DIP. Include the partly visible
+        // bottom row and four spare rows; no threshold based on document size.
+        if (!double.IsFinite(height) || height <= chrome) return 0;
+        return (int)Math.Ceiling((height - chrome) / 27) + 4;
+    }
 
     internal static IReadOnlyList<InitialViewportRow> PrepareInitialViewport(
         IReadOnlyList<EstimateRow> sources, IReadOnlySet<int> collapsedSections,
-        IReadOnlySet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token)
+        IReadOnlySet<int> expandedAreas, bool ordinaryComponentsCollapsed, int rowBudget, CancellationToken token)
     {
-        var visible = new List<InitialViewportRow>(InitialViewportRowsLimit);
+        var visible = new List<InitialViewportRow>(rowBudget);
         var folds = new DocumentFolds();
         var areaIds = new HashSet<int>();
         var seenPositions = new HashSet<int>();
         // Document order emits a parent before its components. A malformed
         // prefix with a forward dependency must not display a partial view.
-        for (var i = 0; i < Math.Min(sources.Count, InitialViewportScanLimit) &&
-            visible.Count < InitialViewportRowsLimit; i++)
+        for (var i = 0; i < Math.Min(sources.Count, 5L * rowBudget) &&
+            visible.Count < rowBudget; i++)
         {
             token.ThrowIfCancellationRequested();
             var row = sources[i];

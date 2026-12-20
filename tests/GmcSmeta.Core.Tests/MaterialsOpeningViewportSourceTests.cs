@@ -24,8 +24,10 @@ public sealed class MaterialsOpeningViewportSourceTests
         Assert.Contains("!ScopedLoadInvalid()", load[post..prepare]);
         Assert.Contains("HideMaterialsOpeningViewport(version);", load[prepare..publish]);
         Assert.Contains("HideMaterialsOpeningViewport(version);", load[publish..]);
-        Assert.Contains("opening.Count == MaterialsOpeningRowLimit", route);
+        Assert.Contains("opening.Count == openingRows", route);
         Assert.Contains("visible: position.IsExpanded", route);
+        Assert.Contains("OpeningViewportRowBudget(grid.ActualHeight", route);
+        Assert.Contains("scoped.Data.Positions.Count > openingRows", route);
 
         var layer = App("EstimateView.Materials.OpeningViewport.cs");
         Assert.Contains("MaterialsOpeningRows.ItemsSource = rows;", layer);

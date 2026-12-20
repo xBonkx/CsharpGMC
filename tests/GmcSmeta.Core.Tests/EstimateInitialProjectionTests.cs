@@ -41,6 +41,8 @@ public sealed class EstimateInitialProjectionTests
         var full = code.IndexOf("EstimateRowViewIndex.PrepareUnpublished(initial.Rows", StringComparison.Ordinal);
         Assert.True(worker >= 0 && full > worker);
         Assert.Contains("!preparation.IsCompleted", code);
+        Assert.Contains("initial.Rows.Count > rowBudget", code);
+        Assert.Contains("OpeningViewportRowBudget(DocumentBodyRow.ActualHeight", code);
         Assert.Contains("ClearInitialEstimateViewport(request)", code);
         var clear = code.Split("private void ClearInitialEstimateViewport(", StringSplitOptions.None)[1]
             .Split("private bool CanPrepareInitialEstimateProjection()", StringSplitOptions.None)[0];
@@ -56,8 +58,19 @@ public sealed class EstimateInitialProjectionTests
         Assert.DoesNotContain("_publishedEstimateRevision", show);
     }
 
-    [Fact]
-    public void ColdViewportMatchesTheFirstFullVisibleRowsButKeepsItsOwnSmallPrefix()
+    [Theory]
+    [InlineData(0, 38, 0)]
+    [InlineData(30, 38, 0)]
+    [InlineData(308, 38, 14)]
+    [InlineData(309, 38, 15)]
+    [InlineData(1118, 38, 44)]
+    public void OpeningViewportUsesVisibleRowsAndFourSpare(double height, double chrome, int rows) =>
+        Assert.Equal(rows, EstimateRowViewIndex.OpeningViewportRowBudget(height, chrome));
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(44)]
+    public void ColdViewportMatchesTheFirstFullVisibleRowsButKeepsItsOwnSmallPrefix(int rowBudget)
     {
         static EstimateRow Row(int id, int system, RowKind kind, int depth, int? parent = null, bool area = false) =>
             new(kind, depth, id, id, parent is not null, id.ToString(), $"text{id}", "шт",
@@ -75,15 +88,15 @@ public sealed class EstimateInitialProjectionTests
         var expanded = new HashSet<int> { 4 };
         var unpublished = EstimateRowViewIndex.PrepareUnpublished(rows, false, default);
         var full = EstimateRowViewIndex.PrepareInitialProjection(unpublished, rows, new(folded), new(expanded), true, default);
-        var preview = EstimateRowViewIndex.PrepareInitialViewport(rows, folded, expanded, true, default);
-        Assert.Equal(32, preview.Count);
-        Assert.Equal(full.Visible.Take(32).Select(row => (row.Num, row.Name, row.Unit, row.QtyText)),
+        var preview = EstimateRowViewIndex.PrepareInitialViewport(rows, folded, expanded, true, rowBudget, default);
+        Assert.Equal(rowBudget, preview.Count);
+        Assert.Equal(full.Visible.Take(rowBudget).Select(row => (row.Num, row.Name, row.Unit, row.QtyText)),
             preview.Select(row => (row.Number, row.Name, row.Unit, row.Quantity)));
         Assert.True(preview.Single(row => row.Name == "text5").IsChild);
         Assert.DoesNotContain(preview, row => row.Name is "text2" or "text7");
-        Assert.Empty(EstimateRowViewIndex.PrepareInitialViewport(rows.Skip(4).ToArray(), folded, expanded, true, default));
+        Assert.Empty(EstimateRowViewIndex.PrepareInitialViewport(rows.Skip(4).ToArray(), folded, expanded, true, rowBudget, default));
         Assert.Throws<OperationCanceledException>(() => EstimateRowViewIndex.PrepareInitialViewport(
-            rows, folded, expanded, true, new CancellationToken(canceled: true)));
+            rows, folded, expanded, true, rowBudget, new CancellationToken(canceled: true)));
     }
 
     [Fact]
