@@ -145,7 +145,12 @@ public partial class EstimateView
     private async Task PasteRowsAsync(ClipboardMenuAvailability? menuClipboard = null)
     {
         if (_estimate?.Locked != false) return;
-        if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
+        var clipboardDocument = _estimate;
+        var clipboardOwner = _scopedReadNonce;
+        var expectedClipboardSequence = clipboardOwner is null ? 0u : ClipboardMenuMetadata.Sequence;
+        var clipboardAnchor = EstimateGrid.SelectedItem as EditableEstimateRow;
+        var anchorSource = clipboardAnchor?.Source;
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || _scopedReadNonce != clipboardOwner) return;
         var revision = _serverRevision;
         var scoped = _scopedReadNonce is not null;
         var baseline = scoped ? null : MoveWriteBaseline(revision);
@@ -189,7 +194,16 @@ public partial class EstimateView
         }
         if (scoped)
         {
-            SetStatus("Вставка скопированных строк пока недоступна в S-01.", true);
+            // CommitEdit and the OS clipboard can re-enter WPF. A copy never
+            // retargets a different row or document because either pumped messages.
+            if (!isInternal || expectedClipboardSequence==0 || expectedClipboardSequence!=ClipboardSequenceAtCopy ||
+                expectedClipboardSequence!=ClipboardMenuMetadata.Sequence || clipboardAnchor is null || !ReferenceEquals(clipboardDocument,_estimate) ||
+                !ReferenceEquals(clipboardAnchor.Source,anchorSource) || !CanStartScopedClipboardRoot(clipboardAnchor))
+            {
+                SetStatus("Выберите обычную строку и скопируйте одну позицию без комплектующих.", true);
+                return;
+            }
+            await PasteScopedClipboardRootAsync(clipboardAnchor,ClipboardRows[0]);
             return;
         }
         if (!isInternal || ClipboardRows.Count == 0)

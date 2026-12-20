@@ -7,12 +7,14 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerStages
 {
-    // Prove the newly created document and its complete clone graph before
-    // recording the lifecycle receipt. This is not a second mutation path.
+    // Prove the newly created document and its complete clone graph. For a
+    // remainder the provisional receipt has already been written.
     internal static void VerifyCreatedStage(SqlConnection conn, SqlTransaction tx,
         long fullId, long stageId, bool rest, IReadOnlyList<StageTableRow>? distribution,
-        IReadOnlyList<SqlStageTargetCommand.StageMoney> beforeMoney)
+        IReadOnlyList<SqlStageTargetCommand.StageMoney> beforeMoney, string? sourceDigest)
     {
+        if (rest != (sourceDigest is not null))
+            throw new ArgumentException("A remainder requires its original source proof.", nameof(sourceDigest));
         var roots = rest ? (distribution ?? throw new ArgumentNullException(nameof(distribution)))
             .Select(r => (Row: r, Quantity: StageAllocationCommandPolicy.ComputedRest(r.Rest)))
             .Where(x => x.Quantity > 0m).ToDictionary(x => x.Row.SrcId) : null;
@@ -64,6 +66,7 @@ public static partial class SqlServerStages
         cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
         cmd.Parameters.Add("@stage", SqlDbType.BigInt).Value = stageId;
         cmd.Parameters.Add("@rest", SqlDbType.Bit).Value = rest;
+        if (rest) SqlStageCreationCommand.AppendRestDigestRead(cmd, createdRest: stageId);
         using var r = cmd.ExecuteReader();
         if (!r.Read() || SqlInteger.ReadInt64(r, 0) != 1 || r.Read() || !r.NextResult())
             throw new InvalidDataException("Не подтверждены реквизиты созданного этапа.");
@@ -126,7 +129,9 @@ public static partial class SqlServerStages
         foreach (var expected in beforeMoney.Where(s => rest || s.Id == fullId))
             if (!r.Read() || SqlStageTargetCommand.ReadStageMoneyRow(r) != expected)
                 throw new InvalidDataException("Создание этапа изменило чужие денежные данные.");
-        if (r.Read() || r.NextResult()) throw new InvalidDataException("Unexpected stage creation readback.");
+        if (r.Read() || r.NextResult() != rest) throw new InvalidDataException("Unexpected stage creation readback.");
+        if (rest && !StringComparer.Ordinal.Equals(sourceDigest, SqlStageCreationCommand.ReadRestDigestResults(r, default)))
+            throw new InvalidDataException("Изменились исходные количества или состав этапов после создания остатка.");
         var needed = new HashSet<long>();
         foreach (var system in usedSystems)
         {

@@ -22,7 +22,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.DoesNotContain("GetAwaiter().GetResult()", method);
         Assert.Contains("await RunActWriteAsync(() => SqlServerActs.UpdateExtraLine(", method);
         Assert.Contains("await ReloadAsync(target.ActId, reuseList: false);", method);
-        Assert.Contains("row.PositionId == savedId && row.InAct", method);
+        Assert.Contains("candidate.PositionId == savedId && candidate.InAct", method);
         Assert.Contains("Результат сохранения не подтверждён", method);
         Assert.Contains("!GridEditInteraction.TryCommitEditor(ActGrid)", method);
         Assert.Contains("await ReadScopedExtraAsync(target,displayed,line.SystemId,protectedEditTarget:positionId)", method);
@@ -37,8 +37,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("SqlActExtraCommand=>ScopedExtraCanSubmit", scoped);
         Assert.Contains("SqlActExtraCommand { IsMetadataEdit:true }=>ScopedExtraEditCanSubmit",scoped);
         Assert.Contains("protectedEditTarget.HasValue?ScopedExtraEditCanSubmit",scoped);
-        Assert.Contains("CanRead() && ScopedExtraEditRowAvailable(hit)",code);
-        Assert.Contains("if(!ScopedExtraEditCanSubmit) return;",method);
+        Assert.Contains("CanRead() && CanOpenExtraEdit(hit)",code);
+        Assert.Contains("CanOpenExtraEdit(row) && menuCurrent?.Invoke() != false",method);
         Assert.Contains("SqlActExtraCommand { IsDeletion:true }=>ScopedExtraDeleteCanSubmit",scoped);
         Assert.Contains("var extras=extraDeletion && extraFormulas && sheet.Form.Length==0 && ordinaryExtraScope;",scoped);
         Assert.Contains("var extraDeletion=extraAdapter && (extraGrossAdjustment==0 && sheet.Form.Length==0 && ordinaryExtraScope ||",scoped);
@@ -78,6 +78,52 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("SubmitScopedExtraAsync(SqlActExtraCommand.Move", move);
         Assert.Contains("ReadScopedExtraAsync(scopedTarget,displayed,row.SystemId,protectedEditTarget:row.PositionId)", move);
         Assert.Contains("allowProtectedLinks:action is Action.Delete or Action.Edit or Action.Move", extra);
+    }
+
+    [Fact]
+    public void ExtraMetadataEditSelectsTheModeSpecificGateAtBothEntrypointsAndAcrossTheModal()
+    {
+        var editor = Read("GmcSmeta.App/ActsEditorView.xaml.cs");
+        Assert.Contains("private bool CanOpenExtraEdit(", editor);
+        var admission = editor.Split("private bool CanOpenExtraEdit(", StringSplitOptions.None)[1]
+            .Split("private void ActGrid_DoubleClick(", StringSplitOptions.None)[0];
+        Assert.Contains("_scopedReadNonce is null ? !_signed && !_contractLocked : ScopedExtraEditRowAvailable(row)", admission);
+        Assert.Contains("!row.IsSection && row.OutOfKp && row.InAct", admission);
+        var doubleClick = editor.Split("private void ActGrid_DoubleClick(", StringSplitOptions.None)[1]
+            .Split("private void ActGrid_ContextMenuOpening(", StringSplitOptions.None)[0];
+        Assert.Contains("ContextMenuTarget.MouseCellAt(ActGrid, e.GetPosition(ActGrid))", doubleClick);
+        Assert.Contains("ReferenceEquals(ActGrid.CurrentCell.Column, hit.Column)", doubleClick);
+        Assert.Contains("ReferenceEquals(ActGrid.CurrentCell.Item, row)", doubleClick);
+        Assert.Contains("CanOpenExtraEdit(row)", doubleClick);
+        Assert.Contains("EditExtraDialog(row.PositionId, RowCurrent)", doubleClick);
+        Assert.Contains("bool CanExtra() => CanRead() && CanOpenExtraEdit(hit);", editor);
+
+        var modal = editor.Split("private async Task EditExtraDialogCoreAsync(", StringSplitOptions.None)[1]
+            .Split("private async void Props_Click(", StringSplitOptions.None)[0];
+        var read = modal.IndexOf("await ReadScopedExtraAsync(", StringComparison.Ordinal);
+        var click = modal.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        var submit = modal.IndexOf("await SubmitScopedExtraAsync(SqlActExtraCommand.Edit", StringComparison.Ordinal);
+        var legacy = modal.IndexOf("await RunActWriteAsync(() => SqlServerActs.UpdateExtraLine(", StringComparison.Ordinal);
+        Assert.True(read >= 0 && click > read && submit > click && legacy > submit);
+        Assert.Contains("CanOpenExtraEdit(row)", modal[..read]);
+        Assert.Contains("ReferenceEquals(displayed, _sheet)", modal[..read]);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, rows)", modal[..read]);
+        Assert.Contains("IsCurrentReadCommand(target)", modal[..read]);
+        Assert.Contains("if (!CurrentExtra()) return;", modal[read..click]);
+        Assert.Contains("!CurrentExtra() || !GridEditInteraction.TryCommitEditor(ActGrid) || !CurrentExtra()", modal[click..submit]);
+        Assert.DoesNotContain("_contractLocked", modal);
+    }
+
+    [Fact]
+    public void OwnedExtraMoveUsesTheSameMetadataAdmissionButNeverMovesSharedRows()
+    {
+        var source = Read("GmcSmeta.App/ActsEditorView.ExtraMenu.cs");
+        var gate = source.Split("private bool CanMoveExtra(", StringSplitOptions.None)[1]
+            .Split("private void AddExtraMoveCommands(", StringSplitOptions.None)[0];
+        Assert.Contains("_actId == actId && CanOpenExtraEdit(row)", gate);
+        Assert.Contains("_scopedReadNonce is not null || !string.IsNullOrWhiteSpace(revision) && _revision == revision", gate);
+        Assert.Contains("_rows?.Contains(row) == true && !_sharedExtraIds.Contains(row.PositionId)", gate);
+        Assert.DoesNotContain("_contractLocked", gate);
     }
 
     [Fact]

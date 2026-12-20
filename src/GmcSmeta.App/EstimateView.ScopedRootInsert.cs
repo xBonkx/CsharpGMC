@@ -162,7 +162,7 @@ public partial class EstimateView
 
         var command=undo?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id):
             root.CreateRedo(owner,previous.Result,Guid.NewGuid());
-        if (!undo && !root.IsCatalogInsert) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
+        if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
             undo?"Отмена вставки":"Повтор вставки","root_position_creation","",undo?-1:1,
             ownerBeforeAdmission: OwnerBeforeAdmission);

@@ -172,8 +172,24 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
     internal static string ReadRestDigest(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token,
         bool includeExistingRest = false)
     {
-        using var cmd = new SqlCommand("""
-            SELECT s.id,s.stage_sum FROM dbo.contracts s WHERE s.stage_of=@full ORDER BY s.id;
+        using var cmd = new SqlCommand { Connection = conn, Transaction = tx };
+        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+        AppendRestDigestRead(cmd, includeExistingRest);
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadRestDigestResults(r, token);
+    }
+
+    // Append the same source proof to the terminal creation query. That
+    // query has already proved the exact generated rest identity separately.
+    internal static void AppendRestDigestRead(SqlCommand cmd, bool includeExistingRest = false,
+        long? createdRest = null)
+    {
+        if (createdRest is <= 0 || createdRest.HasValue && includeExistingRest)
+            throw new ArgumentException("Only a new remainder may be excluded.", nameof(createdRest));
+        cmd.CommandText += "\n" + """
+            SELECT s.id,s.stage_sum FROM dbo.contracts s WHERE s.stage_of=@full
+                AND (@createdRest IS NULL OR s.id<>@createdRest OR s.stage_rest<>1) ORDER BY s.id;
             SELECT sy.id,sy.parent_id,sy.name,sy.[order],sy.heading,sy.smr_amount
                 FROM dbo.systems sy WHERE sy.contract_id=@full ORDER BY sy.id;
             SELECT p.id,p.system_id,p.parent_id,p.catalog_item_id,p.num,p.basis,p.name,p.unit,p.qty,p.price,
@@ -199,11 +215,13 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
             SELECT p.* FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 JOIN dbo.contracts s ON s.id=sy.contract_id
                 WHERE s.stage_of=@full AND s.stage_rest=1 AND @existing=1 ORDER BY p.id;
-            """, conn, tx);
-        cmd.Parameters.Add("@full", SqlDbType.BigInt).Value = fullId;
+            """;
         cmd.Parameters.Add("@existing", SqlDbType.Bit).Value = includeExistingRest;
-        using var cancel = SqlReadCancellation.Register(cmd, token);
-        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        cmd.Parameters.Add("@createdRest", SqlDbType.BigInt).Value = (object?)createdRest ?? DBNull.Value;
+    }
+
+    internal static string ReadRestDigestResults(IDataReader r, CancellationToken token)
+    {
         using var sha = System.Security.Cryptography.SHA256.Create();
         using var stream = new System.Security.Cryptography.CryptoStream(Stream.Null, sha,
             System.Security.Cryptography.CryptoStreamMode.Write);
@@ -356,7 +374,7 @@ internal sealed class SqlStageCreationCommand : ISqlWriteAdapter
                 .OrderBy(m => m.Id).SequenceEqual(current.Members) ||
             ReadCreatedId(conn, tx, original.FullId, intent.OperationId) != id)
             throw new InvalidDataException("Созданный этап не соответствует операции.");
-        SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest, distribution, beforeMoney);
+        SqlServerStages.VerifyCreatedStage(conn, tx, original.FullId, id, original.Rest, distribution, beforeMoney, current.RestDigest);
         if (!recordTerminal) VerifyRestTag(conn, tx, id);
         return receipt;
     }

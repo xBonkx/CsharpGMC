@@ -237,10 +237,21 @@ public static partial class SqlServerDatabase
             """, insertAt, total, sectionId, contractId);
     }
 
+    // The scoped caller has already fenced the native section, exact order
+    // and existing catalogue key. Keep the same copy payload and DML.
+    internal static long InsertCopiedRootInScopedTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, long objectId, long systemId, int insertAt, CopiedRow row, Guid operation)
+    {
+        var total = WriteCopiedRowsAt(conn, tx, systemId, insertAt, [row]);
+        var id = ReadCopiedRowsAtBoundary(conn, tx, contractId, systemId, insertAt, total).Single();
+        LogPositionChange(conn, tx, id, contractId, objectId, "create", SqlActLifecycleCommand.CreationMarker(operation));
+        return id;
+    }
+
     // Copy and TSV both explicitly insert these values. NULL and empty
     // are distinct; a late trigger must not introduce structural metadata
     // or work amounts on an otherwise correctly identified new position.
-    private const string PlainInsertedPositionDefaultsSql = """
+    internal const string PlainInsertedPositionDefaultsSql = """
         p.num IS NOT NULL AND DATALENGTH(p.num)=0
         AND p.basis IS NOT NULL AND DATALENGTH(p.basis)=0
         AND p.extra_json IS NOT NULL AND DATALENGTH(p.extra_json)=0

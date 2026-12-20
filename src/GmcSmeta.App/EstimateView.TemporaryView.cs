@@ -97,8 +97,10 @@ public partial class EstimateView
         var rootsOnly = positionsOnly && selection.All(row =>
             row.Source.ParentPositionId is null && !row.Source.OutOfKp);
         var ordinaryAnchor = singleReal && !selected!.IsAreaSummary;
+        var clipboardPreview = ReadClipboardMenuAvailability();
         bool ScopedPasteReady() => _scopedReadNonce is not null && ordinaryAnchor && targetCell.IsValid &&
-            CanPasteScopedNumber(selected!, Field(targetCell.Column));
+            (clipboardPreview.Kind == ClipboardMenuKind.InternalHint ? CanStartScopedClipboardRoot(selected) :
+                CanPasteScopedNumber(selected!, Field(targetCell.Column)));
         bool PasteReady() => _scopedReadNonce is null
             ? CanWrite() && ordinaryAnchor && targetCell.IsValid : ScopedPasteReady();
         var sectionContext = document is not null && singleReal && selected is { IsSystem: true }
@@ -146,7 +148,6 @@ public partial class EstimateView
             menu.Items.Add(item);
             return item;
         }
-        var clipboardPreview = ReadClipboardMenuAvailability();
         async void PasteAtTarget()
         {
             // A numeric clipboard column writes from CurrentCell, not SelectedItem.
@@ -234,7 +235,8 @@ public partial class EstimateView
         }
         else if (clipboardPreview.Kind == ClipboardMenuKind.InternalHint && ClipboardRows.Count > 0)
             Add($"Вставить скопированные ({ClipboardRows.Count})",
-                PasteAtTarget, canWrite && ordinaryAnchor && targetCell.IsValid, "Ctrl+V", glyph: "Download");
+                PasteAtTarget, PasteReady(), "Ctrl+V", glyph: "Download",
+                writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);
         else if (clipboardPreview.Kind == ClipboardMenuKind.UnknownText)
             Add("Вставить из буфера обмена", PasteAtTarget,
                 PasteReady(), "Ctrl+V", glyph: "Download", writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);

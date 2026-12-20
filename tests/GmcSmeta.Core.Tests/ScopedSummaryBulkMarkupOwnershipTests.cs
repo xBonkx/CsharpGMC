@@ -3,6 +3,31 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedSummaryBulkMarkupOwnershipTests
 {
     [Fact]
+    public void FillEmptyWorkRetailIsScopedToOriginallySelectedNativeNullsBeforeTheExistingMarkupHandoff()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        var helpers = AppResourceSource.ReadSource("EstimateView.CostSummary.Markup.cs");
+        var menu = source[source.IndexOf("internal void SummaryGrid_ContextMenuOpening(", StringComparison.Ordinal)..
+            source.IndexOf("private long[] SummarySupplierIds()", StringComparison.Ordinal)];
+        Assert.Contains("Заполнить пустую розницу СМР", menu);
+        Assert.Contains("ApplyScopedSummaryMarkupAsync(ids, allRows: false, onlyEmpty: true)", menu);
+        Assert.Contains("MenuCurrent() && new HashSet<long>(ids).SetEquals(SummarySelectedIds())", menu);
+        Assert.Contains("original.Graph.Cells[new(SqlWriteEntity.Position, id, \"work_sell\")].Value is null", helpers);
+        Assert.Contains("SqlFinancialGraphCommand.SupportsSummaryWork(original, row.PositionId, \"work_sell\")", helpers);
+        var owner = BulkMarkup();
+        var capture = owner.IndexOf("var selectedIds = planIds.ToHashSet()", StringComparison.Ordinal);
+        var filter = owner.IndexOf("planIds = EmptySummaryWorkSellTargets(financial.Original, planIds).ToArray()", StringComparison.Ordinal);
+        var prompt = owner.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        var compute = owner.IndexOf("CreateSummaryMarkup(financial.Original, planIds, percent", StringComparison.Ordinal);
+        var fifo = owner.IndexOf("SubmitScopedCellAsync(prepared, planIds", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && filter > capture && prompt > filter && compute > prompt && fifo > compute);
+        Assert.Contains("selectedIds.SetEquals(SummarySelectedIds())", owner[filter..fifo]);
+        Assert.Contains("ReferenceEquals(financial, _scopedSummaryFinancial)", owner[filter..fifo]);
+        Assert.Contains("onlyEmpty && prepared.Intent.Changes.All", owner[compute..fifo]);
+        Assert.DoesNotContain("ApplySmrMarkupWithRevision", owner);
+    }
+
+    [Fact]
     public void ConfirmedMarkupReservesEditorDuringWorkerPreparationAndReleasesItBeforeOneFifoWrite()
     {
         var owner = BulkMarkup();

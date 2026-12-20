@@ -1,0 +1,128 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlRootPositionInsertCommand
+{
+    private sealed record ClipboardRoot(CopiedRow Row,long CatalogId);
+    private readonly ClipboardRoot? clipboard;
+    internal bool IsClipboardInsert => clipboard is not null;
+
+    internal static bool SupportsClipboardRoot(Original original, CopiedRow row, long anchor)
+    {
+        if (!Admitted(original.Identity) || !original.RequiresProtectedIdentity || original.SystemId<=0 ||
+            row.Children is { Count:>0 } || SqlServerDatabase.ValidateCopiedRows([row]) is not null) return false;
+        var native=Members(original).OrderBy(entry=>entry.Order).ToArray();
+        if (native.Length<1 || native.Length>=SqlPositionOrderOriginal.MaxPositions ||
+            !native.Any(entry=>entry.Id==anchor && entry.ParentId is null && entry.Outside==false) ||
+            native.Where((entry,index)=>entry.Order!=index || entry.StageSource is not null).Any()) return false;
+        // With dense native tree order, the existing root shift is exactly the
+        // same transformation as the legacy copied-row pack. Do not silently
+        // change what Undo restores when the old order has gaps.
+        return SqlSectionOrderOriginal.MatchesDisplayedTree(native,native.Select(entry=>(entry.Id,entry.ParentId)),
+            SqlPositionOrderOriginal.MaxPositions,minEntries:1);
+    }
+
+    internal static SqlRootPositionInsertCommand CreateOwnedClipboardRoot(string nonce, Original original, CopiedRow row,
+        long catalogId, long anchor, Guid operation, Guid session)
+    {
+        if (!Guid.TryParseExact(nonce,"N",out _) || catalogId<=0 || !SupportsClipboardRoot(original,row,anchor))
+            throw new SqlWriteDependencyException("В S-01 доступна одна обычная строка с неизменным порядком и действующей номенклатурой.");
+        return new(nonce,original with { Members=Array.AsReadOnly(Members(original).ToArray()) },operation,session,
+            afterId:anchor,clipboard:new(row with { Children=null },catalogId));
+    }
+
+    internal static Task<long> CaptureClipboardCatalogAsync(string cs,string nonce,CopiedRow row,SqlWriteFeedCursor displayed) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,token)=>
+        {
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,token,displayed:displayed);
+            if (!checkpoint.Cursor.IsCompletedContinuationOf(displayed) || !checkpoint.EnabledKinds.Contains(FixtureKind))
+                throw new SqlWriteDependencyException("Допуск вставки или снимок КП изменился.");
+            return ReadClipboardCatalog(conn,tx,row,lockKey:false,token);
+        },CancellationToken.None);
+
+    private static long ReadClipboardCatalog(SqlConnection conn,SqlTransaction tx,CopiedRow row,bool lockKey,CancellationToken token=default)
+    {
+        using var cmd=new SqlCommand("SELECT TOP(2) id FROM dbo.catalog_items " +
+            (lockKey ? "WITH (UPDLOCK,HOLDLOCK) " : "") + "WHERE [key]=@copyKey ORDER BY id",conn,tx);
+        cmd.Parameters.Add("@copyKey",SqlDbType.NVarChar,600).Value=Catalog.Key(row.Name,row.Unit);
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
+        if (!reader.Read()) throw new SqlWriteDependencyException("Для этой строки нет существующей позиции в справочнике. Вставка отменена.");
+        var id=SqlInteger.ReadInt64(reader,0);
+        if (id<=0 || reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Позиция справочника неоднозначна. Вставка отменена.");
+        return id;
+    }
+
+    private (long PositionId,long SystemId,int Order,string? Error) ApplyClipboardRoot(SqlConnection conn,
+        SqlTransaction tx,SqlWriteIntent intent,ClipboardRoot copy)
+    {
+        // Use the same typed order CAS as the inverse, and then the original
+        // copied-row SQL, including nullable prices, notes and formulas.
+        ApplyExactOrders(conn,tx,intent);
+        if (ReadClipboardCatalog(conn,tx,copy.Row,lockKey:true)!=copy.CatalogId)
+            throw new SqlWriteDependencyException("Связь со справочником изменилась. Вставка отменена.");
+        var id=SqlServerDatabase.InsertCopiedRootInScopedTransaction(conn,tx,original.Identity.ContractId,
+            original.Identity.ObjectId,original.SystemId,insertionOrder,copy.Row,intent.OperationId);
+        return (id,original.SystemId,insertionOrder,null);
+    }
+
+    private IEnumerable<SqlWriteScopeRequest> ClipboardScopes() => clipboard is { CatalogId:var id }
+        ? [new(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+           new(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)] : [];
+
+    private IEnumerable<SqlWriteExpectation> ClipboardDependencies()
+    {
+        if (clipboard is not { Row:var row,CatalogId:var id }) yield break;
+        SqlWriteExpectation Value(string field,object? value) =>
+            new(new(SqlWriteEntity.CatalogItem,id,field),SqlWriteValue.From(value));
+        yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
+        yield return Value("clipboard_name",row.Name);
+        yield return Value("clipboard_unit",row.Unit);
+        yield return Value("clipboard_qty",(double)row.Qty);
+        yield return Value("clipboard_price",(double)row.Price);
+        yield return Value("clipboard_purchase",(double?)row.PurchasePrice);
+        yield return Value("clipboard_note",row.Note);
+        yield return Value("clipboard_formulas",row.Formulas);
+        yield return Value("clipboard_work_price",(double?)row.WorkPrice);
+    }
+
+    // Check the exact old copy DML's native cells without retaining temporary
+    // tables after commit. This proof also runs for late ACK and before Undo.
+    private const string ClipboardPositionMatchesSql = """
+        p.parent_id IS NULL AND p.stage_src IS NULL AND p.source_row IS NULL
+        AND p.[order]=@order AND p.out_of_kp=0 AND p.catalog_item_id=@copyCatalog
+        AND EXISTS(SELECT 1 FROM dbo.catalog_items ci WHERE ci.id=@copyCatalog AND ci.[key]=@copyKey)
+        AND NOT EXISTS(SELECT CONVERT(binary(8),p.qty),CONVERT(binary(8),p.price),
+          CONVERT(binary(8),p.purchase_price),CONVERT(binary(8),p.work_price),
+          DATALENGTH(p.name),CONVERT(varbinary(max),p.name),DATALENGTH(p.unit),CONVERT(varbinary(max),p.unit),
+          DATALENGTH(p.note),CONVERT(varbinary(max),p.note),DATALENGTH(p.formulas),CONVERT(varbinary(max),p.formulas)
+          EXCEPT SELECT CONVERT(binary(8),@copyQty),CONVERT(binary(8),@copyPrice),
+          CONVERT(binary(8),@copyPurchase),CONVERT(binary(8),@copyWork),
+          DATALENGTH(@copyName),CONVERT(varbinary(max),@copyName),DATALENGTH(@copyUnit),CONVERT(varbinary(max),@copyUnit),
+          DATALENGTH(@copyNote),CONVERT(varbinary(max),@copyNote),DATALENGTH(@copyFormulas),CONVERT(varbinary(max),@copyFormulas))
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WHERE linked.parent_id=p.id OR linked.stage_src=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WHERE q.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s WHERE s.position_id=p.id)
+        AND
+        """ + " " + SqlServerDatabase.PlainInsertedPositionDefaultsSql;
+
+    private static void BindClipboardRoot(SqlCommand cmd,ClipboardRoot source)
+    {
+        var row=source.Row;
+        cmd.Parameters.Add("@copyCatalog",SqlDbType.BigInt).Value=source.CatalogId;
+        cmd.Parameters.Add("@copyKey",SqlDbType.NVarChar,600).Value=Catalog.Key(row.Name,row.Unit);
+        cmd.Parameters.Add("@copyQty",SqlDbType.Float).Value=(double)row.Qty;
+        cmd.Parameters.Add("@copyPrice",SqlDbType.Float).Value=(double)row.Price;
+        cmd.Parameters.Add("@copyPurchase",SqlDbType.Float).Value=(object?)(double?)row.PurchasePrice??DBNull.Value;
+        cmd.Parameters.Add("@copyWork",SqlDbType.Float).Value=(object?)(double?)row.WorkPrice??DBNull.Value;
+        cmd.Parameters.Add("@copyName",SqlDbType.NVarChar,-1).Value=row.Name;
+        cmd.Parameters.Add("@copyUnit",SqlDbType.NVarChar,32).Value=row.Unit;
+        cmd.Parameters.Add("@copyNote",SqlDbType.NVarChar,-1).Value=row.Note;
+        cmd.Parameters.Add("@copyFormulas",SqlDbType.NVarChar,-1).Value=row.Formulas;
+    }
+}

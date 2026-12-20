@@ -38,11 +38,9 @@ public partial class ActsEditorView
 
     private bool CanMoveExtra(KsRowVm row, long actId, string revision) =>
         !_building && !_loadingAct && !_loadFailed && !ActWritePending &&
-        !_signed && !_contractLocked && _actId == actId &&
-        (_scopedReadNonce is null ? !string.IsNullOrWhiteSpace(revision) && _revision == revision :
-            ScopedExtraEditRowAvailable(row)) &&
-        _rows?.Contains(row) == true && !row.IsSection && row.OutOfKp &&
-        row.InAct && !_sharedExtraIds.Contains(row.PositionId);
+        _actId == actId && CanOpenExtraEdit(row) &&
+        (_scopedReadNonce is not null || !string.IsNullOrWhiteSpace(revision) && _revision == revision) &&
+        _rows?.Contains(row) == true && !_sharedExtraIds.Contains(row.PositionId);
 
     private void AddExtraMoveCommands(ContextMenu menu, KsRowVm row, long actId, string revision, Func<bool> menuCurrent)
     {

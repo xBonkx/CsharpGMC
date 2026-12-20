@@ -1095,18 +1095,23 @@ public partial class ActsEditorView : UserControl
         }));
     }
 
+    // Owned loads revoke the legacy write flag even when the exact S-01 adapter is admitted.
+    private bool CanOpenExtraEdit(KsRowVm row) => !row.IsSection && row.OutOfKp && row.InAct &&
+        (_scopedReadNonce is null ? !_signed && !_contractLocked : ScopedExtraEditRowAvailable(row));
+
     private void ActGrid_DoubleClick(object sender, MouseButtonEventArgs e)
     {
-        // правка позиции вне сметы: двойной щелчок по «Наименование» или «Цена»
-        var header = ActGrid.CurrentCell.Column?.Header?.ToString();
-        if (header is not ("Наименование" or "Цена")) return;
-        if (!GridSelectionScope.ContainsCell(ActGrid, ActGrid.CurrentCell) ||
-            ActGrid.CurrentCell.Item is not KsRowVm row || !row.OutOfKp || !row.InAct) return;
-        if (_signed || _contractLocked) return;
-        var sheet = _sheet;
+        if (e.ChangedButton != MouseButton.Left || _sheet is not { } sheet) return;
+        var hit = ContextMenuTarget.MouseCellAt(ActGrid, e.GetPosition(ActGrid));
+        if (hit.Column?.Header?.ToString() is not ("Наименование" or "Цена") || hit.Item is not KsRowVm row) return;
+        var source = ActGrid.ItemsSource;
         bool RowCurrent() => ReferenceEquals(_sheet, sheet) &&
+            ReferenceEquals(ActGrid.ItemsSource, source) &&
             ReferenceEquals(ActGrid.CurrentCell.Item, row) &&
-            GridSelectionScope.ContainsCell(ActGrid, ActGrid.CurrentCell) && _rows?.Contains(row) == true;
+            ReferenceEquals(ActGrid.CurrentCell.Column, hit.Column) &&
+            GridSelectionScope.ContainsCell(ActGrid, hit) && CanOpenExtraEdit(row);
+        if (!RowCurrent()) return;
+        e.Handled = true;
         EditExtraDialog(row.PositionId, RowCurrent);
     }
 
@@ -1136,8 +1141,7 @@ public partial class ActsEditorView : UserControl
             (menuTarget.ScopedNonce is not null || !string.IsNullOrWhiteSpace(menuRevision) && _revision == menuRevision) &&
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
         bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;
-        bool CanExtra() => menuTarget.ScopedNonce is null ? CanExecute() :
-            CanRead() && ScopedExtraEditRowAvailable(hit);
+        bool CanExtra() => CanRead() && CanOpenExtraEdit(hit);
         bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() && ScopedExtraRowAvailable(hit);
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         bool CanFill() => menuTarget.ScopedNonce is null ? CanExecute() && menuRows.Length > 0 :
@@ -1855,36 +1859,46 @@ public partial class ActsEditorView : UserControl
         public override string ToString() => Label;
     }
 
+    private bool _openingExtraEdit;
+
     /// <summary>«Изменить позицию вне сметы…» (acts.update_extra_line): общие с другими
     /// актами строки клонируются, подписанные документы не меняются.</summary>
     private async void EditExtraDialog(long positionId, Func<bool>? menuCurrent = null)
     {
+        if (_openingExtraEdit) return;
+        _openingExtraEdit = true;
+        try { await EditExtraDialogCoreAsync(positionId, menuCurrent); }
+        finally { _openingExtraEdit = false; }
+    }
+
+    private async Task EditExtraDialogCoreAsync(long positionId, Func<bool>? menuCurrent)
+    {
         var target = _scopedReadNonce is null ? CaptureActCommand() : CaptureScopedReadTarget();
-        var current = Current;
-        if (target is null || current is null || current.Signed || _contractLocked ||
-            _sheet is null || menuCurrent?.Invoke() == false) return;
-        var line = _sheet.Positions.FirstOrDefault(p => p.PositionId == positionId);
-        if (line is null || !line.OutOfKp ||
-            _rows?.Any(row => !row.IsSection && row.PositionId == positionId && row.InAct) != true) return;
-        var displayed=_sheet;
+        if (target is null || Current is not { Signed:false } || _sheet is not { } displayed ||
+            _rows is not { } rows || Window.GetWindow(this) is not { IsLoaded:true } owner ||
+            rows.FirstOrDefault(candidate => !candidate.IsSection && candidate.PositionId == positionId) is not { } row) return;
+        var line = displayed.Positions.FirstOrDefault(p => p.PositionId == positionId);
+        if (line is null || !line.OutOfKp || line.SystemId != row.SystemId) return;
+        bool CurrentExtra() => IsVisible && owner.IsLoaded && ReferenceEquals(Window.GetWindow(this), owner) &&
+            IsCurrentReadCommand(target) && ReferenceEquals(displayed, _sheet) &&
+            ReferenceEquals(ActGrid.ItemsSource, rows) && rows.Contains(row) &&
+            CanOpenExtraEdit(row) && menuCurrent?.Invoke() != false;
+        if (!CurrentExtra()) return;
+
         SqlActExtraCommand.Original? scopedBasis=null;
         if(target.ScopedNonce is not null)
         {
-            if(!ScopedExtraEditCanSubmit) return;
             try { scopedBasis=await ReadScopedExtraAsync(target,displayed,line.SystemId,protectedEditTarget:positionId); }
-            catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); return; }
-            if(menuCurrent?.Invoke()==false) return;
+            catch(Exception ex) { if (CurrentExtra()) SetStatus("Доппозиция: "+ex.Message,true); return; }
+            if (!CurrentExtra()) return;
         }
-        bool CurrentExtra()=>IsCurrentReadCommand(target) && ReferenceEquals(displayed,_sheet) &&
-            (target.ScopedNonce is null || ScopedExtraEditCanSubmit) && !_signed && !_contractLocked &&
-            menuCurrent?.Invoke()!=false;
         var dialog = new Window
         {
             Title = "Изменить позицию вне сметы",
             Width = 560,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = Window.GetWindow(this),
+            Owner = owner,
         };
         var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         panel.Children.Add(new TextBlock
@@ -1990,7 +2004,7 @@ public partial class ActsEditorView : UserControl
         if (!SameAct()) return;
         await ReloadAsync(target.ActId, reuseList: false);
         if (!SameAct() || _loadFailed || string.IsNullOrWhiteSpace(_revision)) return;
-        if (_rows?.FirstOrDefault(row => !row.IsSection && row.PositionId == savedId && row.InAct) is { } restored)
+        if (_rows?.FirstOrDefault(candidate => !candidate.IsSection && candidate.PositionId == savedId && candidate.InAct) is { } restored)
         {
             GridSelectionScope.SelectRows(ActGrid, new[] { restored });
             ActGrid.ScrollIntoView(restored);

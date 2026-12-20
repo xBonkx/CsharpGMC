@@ -467,7 +467,8 @@ public partial class EstimateView
             return CanQueuePositionDelete(selection);
         if (_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control)
             return selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
-                CanPasteScopedNumber(anchor, Field(cell.Column));
+                (ReadClipboardMenuAvailability().Kind == ClipboardMenuKind.InternalHint
+                    ? CanStartScopedClipboardRoot(anchor) : CanPasteScopedNumber(anchor, Field(cell.Column)));
         if (_scopedReadNonce is not null && key == Key.F2 && anchor.IsSystem)
             return _estimate is { } renameDocument && selection.Length == 1 &&
                 ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&

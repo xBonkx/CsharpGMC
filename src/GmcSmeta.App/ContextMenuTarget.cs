@@ -36,7 +36,13 @@ internal static class ContextMenuTarget
         if (!grid.IsEnabled) return default;
         if (IsKeyboardInvocation(e))
             return KeyboardCell(grid);
-        for (DependencyObject? node = grid.InputHitTest(Mouse.GetPosition(grid)) as DependencyObject;
+        return MouseCellAt(grid, Mouse.GetPosition(grid));
+    }
+
+    internal static DataGridCellInfo MouseCellAt(DataGrid grid, Point position)
+    {
+        if (!grid.IsEnabled) return default;
+        for (DependencyObject? node = grid.InputHitTest(position) as DependencyObject;
              node is not null && node != grid;)
         {
             if (node is DataGridCell cell)

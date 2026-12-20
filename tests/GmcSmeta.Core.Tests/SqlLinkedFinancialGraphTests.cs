@@ -434,6 +434,51 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.All(new long[]{11,12,13,14,15},id=>Assert.Equal(SqlWriteLockMode.Shared,ModeFor(noOp.PrepareScope(noOp.Intent),id)));
     }
 
+    [Theory]
+    [InlineData(12.5)]
+    [InlineData(-100)]
+    public void ExistingSummaryMarkupGraphCanFillOnlyTouchedNativeBlanksAndReverseToNull(double percent)
+    {
+        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        void Set(SqlWriteEntity entity, long id, string field, object? value) => cells[new(entity, id, field)] = SqlWriteValue.From(value);
+        Set(SqlWriteEntity.Contract, 1, "smr_mode", "sum");
+        Set(SqlWriteEntity.System, 2, "contract_id", 1L);
+        SqlWriteTarget Sell(long id) => new(SqlWriteEntity.Position, id, "work_sell");
+        foreach (var (id, cost, sell) in new (long, double?, double?)[]
+        {
+            (3, 10.016d, null), (4, 10d, 0d), (5, 10d, 11d), (6, null, null), (7, 0d, null), (8, 20d, null)
+        })
+        {
+            Set(SqlWriteEntity.Position, id, "system_id", 2L);
+            Set(SqlWriteEntity.Position, id, "parent_id", null);
+            Set(SqlWriteEntity.Position, id, "stage_src", null);
+            Set(SqlWriteEntity.Position, id, "out_of_kp", false);
+            Set(SqlWriteEntity.Position, id, "purchase_price", 99d);
+            Set(SqlWriteEntity.Position, id, "work_cost", cost);
+            Set(SqlWriteEntity.Position, id, "work_sell", sell);
+        }
+        var identity = new SqlSectionIdentity(1, 99, Guid.NewGuid(), "", "kp", null, null, null, "", null, null, null, false, true);
+        var original = new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"), identity, new(1, cells));
+        long[] selection = [3, 4, 5, 6, 7];
+        var target = selection.Where(id => original.Graph.Cells[Sell(id)].Value is null).ToArray();
+        Assert.Equal(new long[] { 3, 6, 7 }, target);
+        Assert.All(target, id => Assert.True(SqlFinancialGraphCommand.SupportsSummaryWork(original, id, "work_sell")));
+        var session = Guid.NewGuid();
+        var command = SqlFinancialGraphCommand.CreateSummaryMarkup(original, target, (decimal)percent, Guid.NewGuid(), session);
+        // Both actual prices already set (including 0) and the unselected
+        // empty position remain exact, not silently rewritten by a group selector.
+        Assert.Equal(SqlWriteValue.From(percent == -100d ? 0d : 11.27d), command.ExpectedGraph.Cells[Sell(3)]);
+        Assert.All(cells.Where(row => row.Key != Sell(3)), row => Assert.Equal(row.Value, command.ExpectedGraph.Cells[row.Key]));
+        Assert.DoesNotContain(command.Intent.Changes, change => change.Target.Id is 4 or 5 or 8);
+        SqlWriteExecutionResult Confirm(SqlFinancialGraphCommand cmd) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent, cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, undo.ExpectedGraph));
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(command.ExpectedGraph, redo.ExpectedGraph));
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), Confirm(command), Guid.NewGuid()));
+    }
+
     [Fact]
     public void SummaryMarkupChecksLiveDraftMembershipBeforeRunningAnyActDml()
     {

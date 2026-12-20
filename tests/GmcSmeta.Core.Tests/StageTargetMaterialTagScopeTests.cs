@@ -6,6 +6,35 @@ namespace GmcSmeta.Core.Tests;
 public sealed class StageTargetMaterialTagScopeTests
 {
     [Fact]
+    public void RemainderCreationReusesItsSourceWitnessAfterItsProvisionalReceipt()
+    {
+        var creation = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlStageCreationCommand.cs");
+        var receipt = creation.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", StringComparison.Ordinal);
+        var verify = creation.IndexOf("beforeMoney, current.RestDigest", StringComparison.Ordinal);
+        Assert.True(receipt >= 0 && verify > receipt);
+        var terminal = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerStages.CreatedReadback.cs");
+        Assert.Contains("if (rest) SqlStageCreationCommand.AppendRestDigestRead(cmd, createdRest: stageId);", terminal);
+        var money = terminal.IndexOf("ReadStageMoneyRow(r)", StringComparison.Ordinal);
+        var source = terminal.IndexOf("SqlStageCreationCommand.ReadRestDigestResults(r, default)", StringComparison.Ordinal);
+        Assert.True(money >= 0 && source > money);
+        Assert.DoesNotContain("ReadRestDigest(conn", terminal);
+
+        using var cmd = new Microsoft.Data.SqlClient.SqlCommand("SELECT 1;");
+        SqlStageCreationCommand.AppendRestDigestRead(cmd, createdRest: 42);
+        Assert.Contains("(@createdRest IS NULL OR s.id<>@createdRest OR s.stage_rest<>1)", cmd.CommandText);
+        Assert.Equal(42L, cmd.Parameters["@createdRest"].Value);
+        Assert.Equal(false, cmd.Parameters["@existing"].Value);
+        Assert.Equal(System.Data.SqlDbType.BigInt, cmd.Parameters["@createdRest"].SqlDbType);
+
+        using var existing = new Microsoft.Data.SqlClient.SqlCommand();
+        SqlStageCreationCommand.AppendRestDigestRead(existing, includeExistingRest: true);
+        Assert.Equal(DBNull.Value, existing.Parameters["@createdRest"].Value);
+        Assert.Equal(true, existing.Parameters["@existing"].Value);
+        Assert.Throws<ArgumentException>(() => SqlStageCreationCommand.AppendRestDigestRead(existing,
+            includeExistingRest: true, createdRest: 42));
+    }
+
+    [Fact]
     public void RelevantPeersShareCanonicalTagIdentityAndBlankPeerDoesNotLockCatalog()
     {
         var requests = new SqlWriteScopePlan(SqlStageTargetCommand.MaterialTagScopes([

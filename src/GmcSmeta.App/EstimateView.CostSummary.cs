@@ -1908,6 +1908,21 @@ public partial class EstimateView
             else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
         };
         if (ids.Count > 0) menu.Items.Add(item);
+        if (nonce is not null && _scopedSummaryFinancial is { } fillBasis &&
+            ScopedSummaryMarkupReady(ids, allRows: false) &&
+            ScopedSummaryFillEmptyMarkupScope(selection, ids.Count, fillBasis.Original) &&
+            EmptySummaryWorkSellTargets(fillBasis.Original, ids).Any())
+        {
+            var fill = new MenuItem { Header = "Заполнить пустую розницу СМР…" };
+            fill.Click += async (_, _) =>
+            {
+                if (MenuCurrent() && new HashSet<long>(ids).SetEquals(SummarySelectedIds()) &&
+                    ReferenceEquals(fillBasis, _scopedSummaryFinancial))
+                    await ApplyScopedSummaryMarkupAsync(ids, allRows: false, onlyEmpty: true);
+                else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
+            };
+            menu.Items.Add(fill);
+        }
         if (supplierIds.Length > 0)
         {
             var supplier = new MenuItem { Header = $"Поставщик для выбранных ({supplierIds.Length})…" };
@@ -2010,7 +2025,7 @@ public partial class EstimateView
         return new HashSet<long>(ids).SetEquals(allRows ? SummaryRecs.Select(row => row.Id) : SummarySelectedIds());
     }
 
-    private async Task ApplyScopedSummaryMarkupAsync(List<long> ids, bool allRows)
+    private async Task ApplyScopedSummaryMarkupAsync(List<long> ids, bool allRows, bool onlyEmpty = false)
     {
         if (_scopedWritePending || _estimate is not { } estimate || !ScopedSummaryMarkupReady(ids, allRows) ||
             _scopedSummaryFinancial is not { } financial ||
@@ -2033,6 +2048,14 @@ public partial class EstimateView
         var originals = _scopedSummaryNumbers;
         var planIds = ids.ToArray();
         var selectedIds = planIds.ToHashSet();
+        var filter = _summaryTransportFilterVersion;
+        var items = SummaryGrid.ItemsSource;
+        if (onlyEmpty)
+        {
+            if (allRows || !ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)) return;
+            planIds = EmptySummaryWorkSellTargets(financial.Original, planIds).ToArray();
+            if (planIds.Length == 0) return;
+        }
         // FIFO admission runs this after synchronous status/edit-availability
         // callbacks. Do not use readiness that sees our own pending write.
         bool OwnerCurrent() => !_detached && IsLoaded && _visibleEstimateMode == "summary" && SummaryPanel.IsVisible &&
@@ -2047,13 +2070,24 @@ public partial class EstimateView
             (ReferenceEquals(observed, _summaryFeedObserved) ||
                 observed is not null && _summaryFeedObserved is { } currentObserved &&
                 currentObserved.Version == observed.Version && currentObserved.IsCompletedContinuationOf(observed)) &&
-            ReferenceEquals(data, _costSummaryData) && (allRows ||
+            ReferenceEquals(data, _costSummaryData) && (!onlyEmpty ||
+                !HasGridEdit(SummaryGrid) && filter == _summaryTransportFilterVersion &&
+                ReferenceEquals(items, SummaryGrid.ItemsSource) &&
+                ScopedSummaryFillEmptyMarkupScope(selection, selectedIds.Count, financial.Original)) && (allRows ||
                 selection.SequenceEqual(GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>(), ReferenceEqualityComparer.Instance) &&
                 selectedIds.SetEquals(SummarySelectedIds()));
         bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && OwnerCurrent();
-        var caption = allRows ? "Наценка на все позиции" : "Наценка на выбранные позиции";
-        var dialog = new SummaryMarkupDialog($"{caption} ({planIds.Length}). Цена клиенту за ед. будет пересчитана от закупа СМР.")
+        var caption = onlyEmpty ? "Заполнить пустую розницу СМР" :
+            allRows ? "Наценка на все позиции" : "Наценка на выбранные позиции";
+        var dialog = new SummaryMarkupDialog(onlyEmpty
+            ? $"Пустых цен среди выделенных: {planIds.Length}. Заполним только строки с закупом СМР. Нули и заданные цены не изменятся."
+            : $"{caption} ({planIds.Length}). Цена клиенту за ед. будет пересчитана от закупа СМР.")
         { Owner = Window.GetWindow(this) };
+        if (onlyEmpty)
+        {
+            if (!Ready()) return;
+            dialog.Title = caption;
+        }
         if (dialog.ShowDialog() != true) return;
         var input = NumberText.QtyText(dialog.Percent) + " %";
         try
@@ -2089,6 +2123,11 @@ public partial class EstimateView
             }
             if (!Ready())
                 throw new SqlWriteDependencyException("Данные или выбор сводной изменились во время подготовки наценки.");
+            if (onlyEmpty && prepared.Intent.Changes.All(change => change.Expected.Equals(change.Desired)))
+            {
+                SetStatus("У выбранных строк с пустой розницей нет закупа СМР.", false);
+                return;
+            }
             await SubmitScopedCellAsync(prepared, planIds, caption, "markup", input, OwnerCurrent);
         }
         catch (Exception ex)

@@ -6,10 +6,13 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private static bool SummaryWorkClearRowMatches(SummaryRow row, SqlScopedNumericCell original) =>
-        row is { Kind: "pos", IsTransport: false, IsFact: false, HasKids: false,
+    private static bool IsOrdinarySummaryWorkRow(SummaryRow row) =>
+        row is { Kind: "pos", PositionId: > 0, SystemId: > 0, IsTransport: false, IsFact: false, HasKids: false,
             SupplierMixed: false, SupplierGroupKey: null, SupplierRaw.Length: 0 } &&
-        row.MemberIds is [var member] && member == row.PositionId && member == original.PositionId &&
+        row.MemberIds is [var member] && member == row.PositionId;
+
+    private static bool SummaryWorkClearRowMatches(SummaryRow row, SqlScopedNumericCell original) =>
+        IsOrdinarySummaryWorkRow(row) && row.PositionId == original.PositionId &&
         row.SystemId == original.Identity.SystemId &&
         string.Equals(row.Name, original.Identity.Name.Value as string ?? "", StringComparison.Ordinal) &&
         string.Equals(row.Unit, original.Identity.Unit.Value as string ?? "", StringComparison.Ordinal);

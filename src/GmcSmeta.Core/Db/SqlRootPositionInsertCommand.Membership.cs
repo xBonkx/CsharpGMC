@@ -90,13 +90,13 @@ internal sealed partial class SqlRootPositionInsertCommand
             throw new SqlWriteDependencyException("Inserted position or surrounding native hierarchy changed.");
     }
 
-    private void RestoreOriginalOrders(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    private void ApplyExactOrders(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         var orders=intent.Changes.Where(change=>change.Target.Entity==SqlWriteEntity.Position).ToArray();
         if(orders.Length==0) return;
-        var inverse=new SqlWriteIntent(intent.OperationId,intent.ClientSessionId,intent.Kind,orders,
+        var orderIntent=new SqlWriteIntent(intent.OperationId,intent.ClientSessionId,intent.Kind,orders,
             atomicGroupId:intent.AtomicGroupId,protocolEpoch:intent.ProtocolEpoch);
-        _=SqlScopedOrderWrite.Apply(conn,tx,inverse,SqlWriteEntity.Position,original.SystemId,
+        _=SqlScopedOrderWrite.Apply(conn,tx,orderIntent,SqlWriteEntity.Position,original.SystemId,
             original.Identity.ContractId,original.Identity.ObjectId);
     }
 
