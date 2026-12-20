@@ -15,12 +15,84 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     private Dictionary<int, EditableEstimateRow>? _byPositionId;
     private Dictionary<int, EditableEstimateRow>? _sections;
     private HashSet<int>? _areaSummaryIds;
+    private Dictionary<int, DragRoot>? _dragRoots;
 
     public IReadOnlyDictionary<int, EditableEstimateRow> BySortKey =>
         _bySortKey ??= Rows.ToDictionary(row => row.SortKey);
 
-    public IReadOnlyDictionary<int, EditableEstimateRow> ByPositionId =>
-        _byPositionId ??= Rows.Where(row => !row.IsSystem).ToDictionary(row => row.Id);
+    public IReadOnlyDictionary<int, EditableEstimateRow> ByPositionId
+    {
+        get { EnsurePositionIndex(); return _byPositionId!; }
+    }
+
+    internal readonly record struct DragRoot(int RowIndex, int SystemId, int? Previous);
+
+    private void EnsurePositionIndex(CancellationToken token = default)
+    {
+        if (_byPositionId is not null) return;
+        var positions = new Dictionary<int, EditableEstimateRow>();
+        var sections = new Dictionary<int, EditableEstimateRow>();
+        var roots = new Dictionary<int, DragRoot>();
+        var lastBySection = new Dictionary<int, int>();
+        for (var i = 0; i < Rows.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = Rows[i];
+            var section = row.Source.SystemId;
+            if (row.IsSystem) { sections.Add(section, row); continue; }
+            positions.Add(row.Id, row);
+            if (row.IsSub) continue;
+            var previous = lastBySection.TryGetValue(section, out var last) ? last : (int?)null;
+            roots.Add(row.Id, new(i, section, previous));
+            lastBySection[section] = row.Id;
+        }
+        _sections = sections;
+        _dragRoots = roots;
+        _byPositionId = positions;
+    }
+
+    // Keep only selected roots and their first unselected predecessor. The
+    // row order and per-section predecessor links belong to the shared index.
+    internal DragPositionSelection? FreezeDragPositions(IEnumerable<int> rootIds)
+    {
+        EnsurePositionIndex();
+        var roots = _dragRoots!;
+        var selected = new List<(int Id, DragRoot Root)>();
+        foreach (var id in rootIds.Distinct())
+        {
+            if (selected.Count >= EstimateDragPlan.MaxPositions || !roots.TryGetValue(id, out var root)) return null;
+            selected.Add((id, root));
+        }
+        if (selected.Count == 0) return null;
+        selected.Sort(static (a, b) => a.Root.RowIndex.CompareTo(b.Root.RowIndex));
+        int? source = selected[0].Root.SystemId;
+        var previousStationary = new Dictionary<int, int?>(selected.Count);
+        foreach (var row in selected)
+        {
+            if (source != row.Root.SystemId) source = null;
+            var before = row.Root.Previous;
+            previousStationary.Add(row.Id, before is int id && previousStationary.TryGetValue(id, out var stationary)
+                ? stationary : before);
+        }
+        return new DragPositionSelection(selected.Select(row => (long)row.Id).ToArray(), source, roots, previousStationary);
+    }
+
+    internal sealed class DragPositionSelection(long[] ids, int? source,
+        IReadOnlyDictionary<int, DragRoot> roots, IReadOnlyDictionary<int, int?> previousStationary)
+    {
+        internal long[] Ids { get; } = ids;
+        internal int? SingleSourceSystem { get; } = source;
+
+        internal bool TryGetAnchor(int rootId, long targetSystem, bool before, out long? anchor)
+        {
+            anchor = null;
+            if (previousStationary.ContainsKey(rootId) || !roots.TryGetValue(rootId, out var hit) ||
+                hit.SystemId != targetSystem) return false;
+            anchor = !before ? rootId : hit.Previous is int id && previousStationary.TryGetValue(id, out var stationary)
+                ? stationary : hit.Previous;
+            return true;
+        }
+    }
 
     public IReadOnlySet<int> AreaSummaryIds =>
         _areaSummaryIds ??= Rows.Where(row => row.IsAreaSummary).Select(row => row.Id).ToHashSet();
@@ -152,6 +224,8 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         HashSet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token)
     {
         var index = new EstimateRowViewIndex(rows);
+        // Prewarm the structural maps alongside the unpublished full view.
+        index.EnsurePositionIndex(token);
         var visible = index.BuildVisibleDocumentRows(sources, sources, collapsedSections.Contains,
             expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
             showPositionNumbers: false, token: token);
@@ -239,9 +313,8 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
 
     public EditableEstimateRow? FindSection(int systemId)
     {
-        _sections ??= Rows.Where(row => row.IsSystem)
-            .ToDictionary(row => row.Source.SystemId);
-        return _sections.GetValueOrDefault(systemId);
+        EnsurePositionIndex();
+        return _sections!.GetValueOrDefault(systemId);
     }
 
     public string SectionName(int systemId, string fallback) =>

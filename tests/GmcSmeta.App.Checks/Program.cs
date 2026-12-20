@@ -207,7 +207,7 @@ internal static class Program
             }
             if (args.Length == 1 && args[0] == "--legacy-summary-check")
             {
-                LegacySummaryChecks.Run();
+                SummaryProjectionMoneyChecks.Run();
                 return 0;
             }
             if (args.Length == 1 && args[0] == "--estimate-footer-check")
@@ -864,7 +864,7 @@ internal static class Program
         CheckKsFormulaReferenceHighlight();
         ColumnMenuChecks.Run();
         MenuBehaviorChecks.Run();
-        LegacySummaryChecks.Run();
+        SummaryProjectionMoneyChecks.Run();
         SummaryRowSequenceChecks.Run();
         SummaryExcelChecks.Run();
         LiveWorkbookSnapshotChecks.Run();

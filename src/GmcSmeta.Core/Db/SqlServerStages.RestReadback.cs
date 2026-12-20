@@ -15,6 +15,7 @@ public static partial class SqlServerStages
             OR ISNULL(dst.work_price,0)<>ISNULL(src.work_price,0)
             OR ISNULL(dst.area_manual,0)<>ISNULL(src.area_manual,0) OR dst.num<>src.num)
         """;
+    // Existing rows keep their own order; only a newly copied row inherits it from the source.
     // Capture the retained source/derived component graph in the same provider
     // batch as the original root read, before any remainder DML can change it.
     private static Dictionary<long, StageExistingRowReader.Row> ReadRestRootsAndComponents(
@@ -33,7 +34,8 @@ public static partial class SqlServerStages
                 CASE WHEN d.id IS NULL THEN src.purchase_price ELSE d.purchase_price END,
                 CASE WHEN d.id IS NULL THEN src.work_price ELSE d.work_price END,
                 CASE WHEN d.id IS NULL THEN src.work_sell ELSE d.work_sell END,
-                CASE WHEN d.id IS NULL THEN src.work_cost ELSE d.work_cost END
+                CASE WHEN d.id IS NULL THEN src.work_cost ELSE d.work_cost END,
+                CASE WHEN d.id IS NULL THEN src.[order] ELSE d.[order] END
             FROM dbo.positions src
             JOIN dbo.positions root ON root.id=src.parent_id
             JOIN dbo.systems rootSys ON rootSys.id=root.system_id
@@ -48,11 +50,12 @@ public static partial class SqlServerStages
                 CASE WHEN copy.copy_rates=1 THEN src.work_price ELSE dst.work_price END,
                 CASE WHEN dst.id IS NULL THEN src.work_sell ELSE dst.work_sell END,
                 CASE WHEN dst.id IS NULL THEN src.work_cost ELSE dst.work_cost END,
-                CASE WHEN copy.copy_rates=1 THEN src.area_manual ELSE dst.area_manual END
+                CASE WHEN copy.copy_rates=1 THEN src.area_manual ELSE dst.area_manual END,
+                CASE WHEN dst.id IS NULL THEN src.[order] ELSE dst.[order] END
             FROM dbo.positions src JOIN dbo.systems sy ON sy.id=src.system_id
             LEFT JOIN (
                 SELECT p.id,p.stage_src,p.formulas,p.work_sell,p.work_cost,p.name,p.unit,p.price,
-                    p.purchase_price,p.note,p.work_price,p.area_manual,p.num
+                    p.purchase_price,p.note,p.work_price,p.area_manual,p.num,p.[order]
                 FROM dbo.positions p JOIN dbo.systems rs ON rs.id=p.system_id
                 WHERE rs.contract_id=@stage AND p.stage_src IS NOT NULL AND p.parent_id IS NULL AND p.out_of_kp=0
             ) dst ON dst.stage_src=src.id
@@ -80,7 +83,7 @@ public static partial class SqlServerStages
             if (reader.GetInt32(6) != 1 || !components.TryAdd(source,
                 new(root, reader.IsDBNull(2) ? null : reader.GetDouble(2), destination,
                     reader.IsDBNull(formulaColumn) ? null : reader.GetString(formulaColumn),
-                    ReadRestComponentRates(reader, 7))))
+                    ReadRestComponentRates(reader, 7), reader.GetInt32(12))))
                 throw new SqlWriteDependencyException("Неоднозначный исходный состав комплектующих остатка.");
         }
         // A root without components still has its own non-quantity formula
@@ -100,7 +103,7 @@ public static partial class SqlServerStages
                 throw new SqlWriteDependencyException("Изменился исходный ID корня остатка.");
             var formula = reader.IsDBNull(2) ? null : reader.GetString(2);
             var original = new RestRootOriginal(formula, ReadRestComponentRates(reader, 3),
-                reader.IsDBNull(8) ? null : reader.GetDouble(8));
+                reader.IsDBNull(8) ? null : reader.GetDouble(8), reader.GetInt32(9));
             if (existing is null || !MatchesNativeStageChildQuantity(existing.NativeQuantity, (double)wanted))
                 original = original.WithQuantityWrite();
             if (!rootInputs.TryAdd(source, original))
@@ -134,8 +137,8 @@ public static partial class SqlServerStages
             items[source] = component with { DestinationId = destination };
         }
         internal bool Matches(long source, long root, double? qty, long? destination,
-            string? formula, string? sourceFormula, RestComponentRates rates, bool confirm) =>
-            items.TryGetValue(source, out var expected) && expected.Rates.MatchesNative(rates) &&
+            string? formula, string? sourceFormula, RestComponentRates rates, bool confirm, int? order) =>
+            items.TryGetValue(source, out var expected) && expected.Rates.MatchesNative(rates) && expected.MatchesOrder(destination, order) &&
             (confirm ? expected.Matches(root, qty, destination, formula) :
                 expected.MatchesBeforeRepair(root, qty, destination, formula, sourceFormula));
     }
@@ -187,7 +190,8 @@ public static partial class SqlServerStages
                     CASE WHEN d.id IS NULL THEN s.purchase_price ELSE d.purchase_price END,
                     CASE WHEN d.id IS NULL THEN s.work_price ELSE d.work_price END,
                     CASE WHEN d.id IS NULL THEN s.work_sell ELSE d.work_sell END,
-                    CASE WHEN d.id IS NULL THEN s.work_cost ELSE d.work_cost END,p.purchase_price,p.work_sell,p.work_cost,p.area_manual
+                    CASE WHEN d.id IS NULL THEN s.work_cost ELSE d.work_cost END,p.purchase_price,p.work_sell,p.work_cost,p.area_manual,
+                    p.[order],d.[order]
                 FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
                 LEFT JOIN dbo.positions s ON s.parent_id=p.stage_src AND s.out_of_kp=0
                 LEFT JOIN dbo.systems ss ON ss.id=s.system_id
@@ -240,7 +244,7 @@ public static partial class SqlServerStages
                         new RestComponentRates(inputs.Price, inputs.PurchasePrice, inputs.WorkPrice,
                             reader.IsDBNull(20) ? null : reader.GetDouble(20),
                             reader.IsDBNull(21) ? null : reader.GetDouble(21)),
-                        reader.IsDBNull(22) ? null : reader.GetDouble(22))))
+                        reader.IsDBNull(22) ? null : reader.GetDouble(22), reader.GetInt32(23))))
                         throw new InvalidDataException("Изменились исходные формулы или расценки корня остатка.");
                     if (!MatchesNativeStageChildQuantity(inputs.Quantity,
                         (double)StageAllocationCommandPolicy.ComputedRest(row.Rest)) ||
@@ -261,7 +265,7 @@ public static partial class SqlServerStages
                 var formula = reader.IsDBNull(7) ? null : reader.GetString(7);
                 var sourceFormula = reader.IsDBNull(13) ? null : reader.GetString(13);
                 if (!componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula,
-                    ReadRestComponentRates(reader, 14), confirm))
+                    ReadRestComponentRates(reader, 14), confirm, reader.IsDBNull(24) ? null : reader.GetInt32(24)))
                     throw new InvalidDataException("Изменился исходный состав, формула или цена комплектующего остатка.");
                 // Same native FLOAT as both component DML paths; a decimal
                 // round-trip would hide drift below the displayed precision.
@@ -299,17 +303,19 @@ public static partial class SqlServerStages
             SameNullableRestInput(WorkCost, other.WorkCost);
     }
 
-    internal readonly record struct RestRootOriginal(string? Formula, RestComponentRates Rates, double? AreaManual)
+    internal readonly record struct RestRootOriginal(string? Formula, RestComponentRates Rates, double? AreaManual, int Order)
     {
         internal RestRootOriginal WithQuantityWrite() => this with { Formula = StageQtyFormulas(Formula, null) };
         internal bool MatchesNative(RestRootOriginal other) =>
             string.Equals(Formula, other.Formula, StringComparison.Ordinal) && Rates.MatchesNative(other.Rates) &&
-            SameNullableRestInput(AreaManual, other.AreaManual);
+            SameNullableRestInput(AreaManual, other.AreaManual) && Order == other.Order;
     }
 
     internal readonly record struct RestComponentRefresh(long RootSource, double? SourceQuantity,
-        long? DestinationId, string? Formula, RestComponentRates Rates)
+        long? DestinationId, string? Formula, RestComponentRates Rates, int Order)
     {
+        internal bool MatchesOrder(long? destination, int? order) => destination is null ? order is null : order == Order;
+
         internal bool Matches(long rootSource, double? sourceQuantity, long? destinationId, string? formula) =>
             RootSource == rootSource && DestinationId is not null && DestinationId == destinationId &&
             (SourceQuantity is double value ? MatchesNativeStageChildQuantity(sourceQuantity, value) : sourceQuantity is null) &&

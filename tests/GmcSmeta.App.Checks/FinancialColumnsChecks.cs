@@ -38,69 +38,50 @@ internal static class FinancialColumnsChecks
         window.Show();
         try
         {
-            ((RadioButton)page.FindName("SummaryModeTab")).IsChecked = true;
             bool Ready(string property) => (bool)typeof(EstimateView).GetProperty(property, Private)!.GetValue(page)!;
-            Program.PumpUntil(() => Ready("SummarySnapshotReady"), "financial summary load");
-            var summary = (EstimateSummaryPanel)((Border)page.FindName("SummaryPanel")).Child;
-            string Text(string name) => ((TextBlock)summary.FindName(name)).Text;
-            Require(Text("SummaryTileCostValue") == Money.Format(amounts.TotalCost), "Visible cost tile mismatch");
-            Require(Text("SummaryTileSellValue") == Money.Format(amounts.DocumentSell), "Visible sale tile mismatch");
-            Require(Text("SummaryTileMatMarginValue") == Money.Format(amounts.MaterialMargin), "Visible material margin mismatch");
-            Require(Text("SummaryTileWorkMarginValue") == Money.Format(amounts.WorkMargin), "Visible SMR margin mismatch");
-            var rows = ((DataGrid)summary.FindName("SummaryGrid")).Items.OfType<EstimateView.SummaryRow>().ToArray();
-            Require(rows.Single(r => r.IsTransport).MCostText == "", "Transport leaked into material column");
-            var installation = rows.First(r => r.Kind == "pos" && r.Name == "Монтаж вентиляционной системы" && r.QtyRaw == "3,75");
-            Require(installation.MSellText == Money.Format(461.25m), "Visible installation material amount missing");
-            using (var displayed = SummaryDisplayedExcel.Create(rows, CancellationToken.None))
+            // Reopen both real tabs, including warm return from Totals. The panel
+            // must still show the same exact amounts, not just keep the old tab's footer.
+            for (var visit = 0; visit < 2; visit++)
             {
-                var sheet = displayed.Worksheet(1);
-                var index = Array.IndexOf(rows, installation) + 2;
-                Require(sheet.Cell(index, 7).GetDouble() == 461.25, "Displayed Excel lost installation price");
+                ((RadioButton)page.FindName("SummaryModeTab")).IsChecked = true;
+                Program.PumpUntil(() => Ready("SummarySnapshotReady"), "financial summary load");
+                var summary = (EstimateSummaryPanel)((Border)page.FindName("SummaryPanel")).Child;
+                string Text(string name) => ((TextBlock)summary.FindName(name)).Text;
+                Require(summary.IsVisible, "Expected the embedded Summary to be visible");
+                Require(Text("SummaryTileCostValue") == Money.Format(amounts.TotalCost), "Visible cost tile mismatch");
+                Require(Text("SummaryTileSellValue") == Money.Format(amounts.DocumentSell), "Visible sale tile mismatch");
+                Require(((Border)summary.FindName("SummaryTileSell")).ToolTip is string saleTooltip &&
+                    saleTooltip.EndsWith("Общая маржа: " + Money.Format(amounts.Margin), StringComparison.Ordinal),
+                    "Visible document margin mismatch");
+                Require(Text("SummaryTileMatMarginValue") == Money.Format(amounts.MaterialMargin), "Visible material margin mismatch");
+                Require(Text("SummaryTileWorkMarginValue") == Money.Format(amounts.WorkMargin), "Visible SMR margin mismatch");
+                var rows = ((DataGrid)summary.FindName("SummaryGrid")).Items.OfType<EstimateView.SummaryRow>().ToArray();
+                Require(rows.Single(r => r.IsTransport).MCostText == "", "Transport leaked into material column");
+                var installation = rows.First(r => r.Kind == "pos" && r.Name == "Монтаж вентиляционной системы" && r.QtyRaw == "3,75");
+                Require(installation.MSellText == Money.Format(461.25m), "Visible installation material amount missing");
+                if (visit == 0)
+                {
+                    using var displayed = SummaryDisplayedExcel.Create(rows, CancellationToken.None);
+                    Require(displayed.Worksheet(1).Cell(Array.IndexOf(rows, installation) + 2, 7).GetDouble() == 461.25,
+                        "Displayed Excel lost installation price");
+                }
+
+                ((RadioButton)page.FindName("TotalsModeTab")).IsChecked = true;
+                Program.PumpUntil(() => Ready("TotalsSnapshotReady"), "financial totals load");
+                var totals = (EstimateTotalsPanel)((Border)page.FindName("TotalsPanel")).Child;
+                Require(totals.IsVisible && !summary.IsVisible, "Expected the embedded Totals to replace Summary");
+                Require(((TextBlock)totals.FindName("TotalsTileCostValue")).Text == Text("SummaryTileCostValue"), "Visible cost tabs mismatch");
+                var subtotal = ((DataGrid)totals.FindName("TotalsGrid")).Items.OfType<EstimateView.TotalsRow>()
+                    .Single(row => row.Kind == "total");
+                Require(subtotal.CostText == Money.Format(amounts.TotalCost), "Visible article cost mismatch");
+                Require(subtotal.SellText == Money.Format(amounts.DocumentSell), "Visible article sale mismatch");
+                Require(((TextBlock)totals.FindName("TotalsTileSellValue")).Text ==
+                    Money.Format(snapshot.Totals.VatTop ? snapshot.Totals.Total : amounts.DocumentSell),
+                    "Visible payable/subtotal tile mismatch");
             }
-            ((RadioButton)page.FindName("TotalsModeTab")).IsChecked = true;
-            Program.PumpUntil(() => Ready("TotalsSnapshotReady"), "financial totals load");
-            var totals = (EstimateTotalsPanel)((Border)page.FindName("TotalsPanel")).Child;
-            Require(((TextBlock)totals.FindName("TotalsTileCostValue")).Text == Text("SummaryTileCostValue"), "Visible cost tabs mismatch");
-            var totalRows = ((DataGrid)totals.FindName("TotalsGrid")).Items.OfType<EstimateView.TotalsRow>().ToArray();
-            var subtotal = totalRows.Single(row => row.Kind == "total");
-            Require(subtotal.CostText == Text("SummaryTileCostValue"), "Visible article cost mismatch");
-            Require(subtotal.SellText == Text("SummaryTileSellValue"), "Visible article sale mismatch");
-            Require(((TextBlock)totals.FindName("TotalsTileSellValue")).Text ==
-                Money.Format(snapshot.Totals.VatTop ? snapshot.Totals.Total : amounts.DocumentSell),
-                "Visible payable/subtotal tile mismatch");
-            Console.WriteLine("PASS WPF: summary/totals cost, sale and margins; installation row; displayed Excel.");
+            Console.WriteLine("PASS WPF: summary/totals cost, sale and margins after tab switches; installation row; displayed Excel.");
         }
         finally { window.Close(); }
-
-        // Compatibility window retains the same article layout and must
-        // publish the same numbers, including after switching its tabs.
-        var compatibility = new CostSummaryWindow(cs, doc.Id, "Проверка итогов", readOnly: true)
-            { ShowInTaskbar = false };
-        compatibility.Show();
-        try
-        {
-            var pane = (CostSummaryPane)((ContentControl)compatibility.FindName("InlinePaneHost")).Content;
-            var tabs = (TabControl)pane.FindName("CostTabs");
-            bool Ready() => (bool)typeof(CostSummaryPane).GetProperty("CanUseSnapshot", Private)!.GetValue(pane)!;
-            tabs.SelectedIndex = 2;
-            Program.PumpUntil(() => Ready() && tabs.SelectedIndex == 2, "compatibility summary load");
-            var footer = ((TextBlock)pane.FindName("FooterText")).Text;
-            Require(footer.Contains("Итого закуп: " + Money.Format(amounts.TotalCost)) &&
-                footer.Contains("Итого розница: " + Money.Format(amounts.DocumentSell)) &&
-                footer.Contains("Маржа: " + Money.Format(amounts.Margin)),
-                "Compatibility Summary footer mismatch");
-            tabs.SelectedIndex = 3;
-            Program.PumpUntil(() => Ready() && tabs.SelectedIndex == 3, "compatibility totals load");
-            var subtotal = ((DataGrid)pane.FindName("TotalsGrid")).Items
-                .OfType<CostSummaryPane.CostTotalsPreviewRow>().Single(row => row.IsSubtotal);
-            Require(subtotal.Cost == Money.Format(amounts.TotalCost) &&
-                subtotal.Sell == Money.Format(amounts.DocumentSell), "Compatibility article subtotal mismatch");
-            Require(((TextBlock)pane.FindName("TotCostValue")).Text == Money.Format(amounts.TotalCost) &&
-                ((TextBlock)pane.FindName("TotSellValue")).Text ==
-                    Money.Format(snapshot.Totals.VatTop ? snapshot.Totals.Total : amounts.DocumentSell),
-                "Compatibility payable/subtotal tile mismatch");
-        }
-        finally { compatibility.Close(); }
 
         var export = SqlServerSummaryExcel.Capture(cs, doc.Id, before);
         using var book = SummaryRoundTripExport.Create(new(export.Document.Identity, export.Document.Title,

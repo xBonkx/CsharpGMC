@@ -622,9 +622,6 @@ public partial class CostSummaryPane : UserControl
         }
     }
 
-    internal static List<CostSummaryPreviewRow> BuildSummaryPreview(CostSummaryData data) =>
-        BuildSummaryPreview(data, CancellationToken.None);
-
     private static List<CostSummaryPreviewRow> BuildSummaryPreview(CostSummaryData data, CancellationToken token)
     {
         var items = new List<CostSummaryPreviewRow>();

@@ -1231,8 +1231,9 @@ public partial class ActsEditorView : UserControl
     {
         if(_scopedReadNonce is not null)
         {
-            if(CaptureReadCommand(sender,selectionRequired:true) is null) return;
-            await SaveScopedBatchAsync(KsBatchQuantities.FillRemaining(SelectedPositionStates()));
+            if(CaptureReadCommand(sender,selectionRequired:true) is not { } scopedTarget) return;
+            var scopedSelection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+            await SaveScopedBatchAsync(scopedTarget,KsBatchQuantities.FillRemaining(SelectedPositionStates(scopedSelection)),scopedSelection);
             return;
         }
         var current = Current;
@@ -1315,7 +1316,7 @@ public partial class ActsEditorView : UserControl
                     await ClearScopedMixedAsync(scopedTarget,mixedSheet,scopedSelection,scopedEdits);
                 return;
             }
-            await SaveScopedBatchAsync(scopedEdits);
+            await SaveScopedBatchAsync(scopedTarget,scopedEdits,scopedSelection);
             return;
         }
         var target = CaptureMoreCommand(sender, selectionRequired: true);
@@ -1435,7 +1436,7 @@ public partial class ActsEditorView : UserControl
             var chosen=KsCloseSectionsDialog.Show(this,scopedAct.Number,scopedPlan.Options);
             if(chosen is null || !ScopedCanSubmit || !IsCurrentReadCommand(scopedTarget) ||
                 !ReferenceEquals(_sheet,scopedSheet)) return;
-            await SaveScopedBatchAsync(scopedPlan.EditsFor(chosen));
+            await SaveScopedBatchAsync(scopedTarget,scopedPlan.EditsFor(chosen));
             return;
         }
         var target = CaptureMoreCommand(sender);

@@ -16,7 +16,8 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.DoesNotContain("_isKp && IsDragPilot()", gate);
         Assert.Contains("selected.IsSystem && !IsDragPilot()", drag);
         Assert.Contains("ScopedPositionOrderAdmitted", drag);
-        Assert.Contains("CanStartScopedPositionTransfer", drag);
+        Assert.Contains("ScopedPositionTransferContextReady", drag);
+        Assert.Contains("CaptureScopedPositionTransferOwner(selected, allowAreaSummary: true)", drag);
     }
 
     [Fact]
@@ -43,13 +44,14 @@ public sealed class EstimateDragMarkerSourceTests
         var app = AppResourceSource.AppDirectory();
         var drag = File.ReadAllText(Path.Combine(app, "EstimateView.DragDrop.cs"));
         var structure = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedStructure.cs"));
-        var guardStart = drag.IndexOf("private bool ScopedDragOwnerCurrent", StringComparison.Ordinal);
+        var guardStart = drag.IndexOf("private bool ScopedDragContextCurrent", StringComparison.Ordinal);
         Assert.True(guardStart >= 0);
         var guard = drag[guardStart..drag.IndexOf("private bool DragPayloadCurrent", StringComparison.Ordinal)];
         Assert.Contains("gesture.Visit == _scopedEstimateVisit", guard);
         Assert.Contains("ReferenceEquals(gesture.Source, EstimateGrid.ItemsSource)", guard);
         Assert.Contains("ReferenceEquals(gesture.Window, Window.GetWindow(this))", guard);
-        Assert.Contains("DragSelectionMatches(basis.Selection)", guard);
+        Assert.Contains("basis.SelectionWatch is { Changed: false }", guard);
+        Assert.Contains("ScopedDragContextCurrent(basis) && DragSelectionMatches(basis.Selection)", guard);
         Assert.DoesNotContain("ScopedEstimateReady", guard);
         Assert.DoesNotContain("EstimateWriteStateCurrent", guard);
         Assert.Contains("ScopedDragOwnerCurrent(basis) &&", drag);
@@ -57,6 +59,44 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("(!_inlineStagesOn || ScopedInlinePositionOrderReady)", drag);
         Assert.Contains("ownerBeforeAdmission: ownerBeforeAdmission", structure);
         Assert.Contains("OwnerCurrent() && transferOwner()", drag);
+    }
+
+    [Fact]
+    public void HoverLeaseCannotReplaceTheIndependentDropAndFifoAdmission()
+    {
+        var drag = AppResourceSource.ReadSource("EstimateView.DragDrop.cs");
+        var transfer = AppResourceSource.ReadSource("EstimateView.ScopedPositionTransfer.cs");
+        var gesture = drag[drag.IndexOf("private void EstimateGrid_DragMouseMove(", StringComparison.Ordinal)..
+            drag.IndexOf("private bool TryDragTarget(", StringComparison.Ordinal)];
+        var watch = gesture.IndexOf("using var selectionWatch", StringComparison.Ordinal);
+        var routed = gesture.IndexOf("DragDrop.DoDragDrop(", StringComparison.Ordinal);
+        Assert.True(watch >= 0 && routed > watch);
+        Assert.DoesNotContain("selectionWatch.Dispose", gesture);
+        Assert.Contains("_items.CollectionChanged += OnItemsChanged", transfer);
+        Assert.Contains("_items.CollectionChanged -= OnItemsChanged", transfer);
+        var drop = drag[drag.IndexOf("private async void EstimateGrid_Drop(", StringComparison.Ordinal)..
+            drag.IndexOf("private void QueueDragPlacement(", StringComparison.Ordinal)];
+        var freshTarget = drop.IndexOf("TryDragTarget(e, out var source", StringComparison.Ordinal);
+        var exactSelection = drop.IndexOf("!DragSelectionCurrent(basis.Selection)", StringComparison.Ordinal);
+        var transferOwner = drop.IndexOf("CaptureScopedPositionTransferOwner(selected, allowAreaSummary: true)", StringComparison.Ordinal);
+        var write = drop.IndexOf("await MoveScopedPositionBlockAsync", StringComparison.Ordinal);
+        Assert.True(freshTarget >= 0 && exactSelection > freshTarget && transferOwner > exactSelection && write > transferOwner);
+        Assert.Contains("ownerCurrent: () => OwnerCurrent() && transferOwner()", drop[write..]);
+        Assert.Contains("ScopedPositionOrderBasisCurrent(basis)", drop[write..]);
+        var eligibility = transfer[transfer.IndexOf("private bool ScopedPositionTransferContextReady(", StringComparison.Ordinal)..
+            transfer.IndexOf("private async Task MoveScopedPositionBlockAsync(", StringComparison.Ordinal)];
+        Assert.Contains("SqlPositionTransferCommand.FixtureKind", eligibility);
+        Assert.Contains("!snapshot.MoneyFromStages && !_inlineStagesOn", eligibility);
+        Assert.Contains("SqlPositionTransferOriginal.SupportsOwner(identity)", eligibility);
+        Assert.Contains("ScopedStructureContextReady(snapshot) && ScopedOrderViewReady", eligibility);
+        Assert.Contains("CommandSelectionCurrent(selection, allowAreaSummary)", eligibility);
+        Assert.Contains("if (!CanStartScopedPositionTransfer(selection, allowAreaSummary)", eligibility);
+        var worker = transfer[transfer.IndexOf("private async Task MoveScopedPositionBlockAsync(", StringComparison.Ordinal)..];
+        var capture = worker.IndexOf("using var selectionWatch = new ScopedTransferSelectionWatch(EstimateGrid);", StringComparison.Ordinal);
+        var prepare = worker.IndexOf("await Task.Run", StringComparison.Ordinal);
+        var admission = worker.IndexOf("ownerBeforeAdmission: OwnerCurrent", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && prepare > capture && admission > prepare);
+        Assert.Contains("!selectionWatch.Changed && ownerCurrent()", worker[capture..prepare]);
     }
 
     [Fact]

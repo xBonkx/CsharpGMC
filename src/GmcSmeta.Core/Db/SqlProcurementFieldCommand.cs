@@ -1,4 +1,5 @@
 using System.Data;
+using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -208,8 +209,10 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
     {
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
-        var rows = originals.Take(MaxPositions + 1).ToArray();
-        if (atomicGroupId == Guid.Empty || rows.Length is < 2 or > MaxPositions ||
+        var rows = originals.Take(MaxOwnedPositions + 1).ToArray();
+        if (rows.Length > MaxOwnedPositions)
+            throw new SqlWriteDependencyException($"Поставщика можно назначить не более чем {MaxOwnedPositions} позициям за одну операцию.");
+        if (atomicGroupId == Guid.Empty || rows.Length < 2 ||
             rows.Any(row => row is null || row.Field != SqlProcurementField.Supplier ||
                 row.Identity.ParentId is not null || row.NativeParentId is not null || row.LegalOutOfKp == true ||
                 row.LegalOwner is not null || row.LegalBase is not null || row.DocumentLocked ||
@@ -521,14 +524,28 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             RequireSummarySingleton(connection, transaction, originals[0].PositionId, token);
             return;
         }
-        // Every selected leaf is proved together while the existing contract
-        // Membership lock is held. Only parameter names are composed here.
-        var parameterNames = Enumerable.Range(0, originals.Length).Select(i => $"@position{i}").ToArray();
-        using var command = new SqlCommand("SELECT TOP (1) 1 FROM dbo.positions WHERE parent_id IN (" +
-            string.Join(",", parameterNames) + ")", connection, transaction);
-        for (var i = 0; i < originals.Length; i++)
-            command.Parameters.Add(parameterNames[i], SqlDbType.BigInt).Value = originals[i].PositionId;
+        // Every selected leaf is proved together under the same caller-owned
+        // transaction (exclusive contract Membership for writes, Snapshot for ACK).
+        using var command = new SqlCommand { Connection = connection, Transaction = transaction };
+        BindSummaryLeafProbe(command, originals.Select(row => row.PositionId).ToArray());
         RequireNoSummaryChildren(command, token);
+    }
+
+    internal static void BindSummaryLeafProbe(SqlCommand command, IReadOnlyList<long> positions)
+    {
+        if (positions.Count is < 2 or > MaxOwnedPositions ||
+            positions.Any(id => id <= 0) || positions.Distinct().Count() != positions.Count)
+            throw new ArgumentException("Exact distinct Summary leaves required.", nameof(positions));
+        // Typed input: one SQL parameter, even when the complete selection exceeds 2100.
+        // Match every child of every supplied root; a child in another system also refuses the batch.
+        command.CommandText = """
+            SELECT TOP (1) 1
+            FROM @positions.nodes('/ids/i') AS selected(n)
+            WHERE EXISTS (SELECT 1 FROM dbo.positions AS child
+                WHERE child.parent_id=selected.n.value('(@id)[1]','bigint'));
+            """;
+        command.Parameters.Add("@positions", SqlDbType.Xml).Value = new XElement("ids",
+            positions.Select(id => new XElement("i", new XAttribute("id", id)))).ToString(SaveOptions.DisableFormatting);
     }
 
     internal static void RequireSummarySingleton(SqlConnection connection, SqlTransaction transaction,

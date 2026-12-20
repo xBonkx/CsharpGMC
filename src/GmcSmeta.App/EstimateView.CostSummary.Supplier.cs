@@ -134,7 +134,7 @@ public partial class EstimateView
     private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
     {
         if (_scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
-            !SummarySupplierSelectionDocument || selection.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions)
+            !SummarySupplierSelectionDocument || selection.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             return null;
         var seen = new HashSet<long>();
         var result = new SummarySupplierTarget[selection.Length];

@@ -32,4 +32,41 @@ public sealed class ScopedKsQuantityBackgroundSourceTests
         Assert.Equal(2, workspace.Split("_scopedExtraQuantityPreparing || _scopedFormulaQuantityPreparation is not null",
             StringSplitOptions.None).Length - 1);
     }
+
+    [Fact]
+    public void OrdinaryBatchPreparesFrozenInputOffDispatcherWithExactOwnerAndOneFifoSubmit()
+    {
+        var source = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
+        var ordinary = source.Split("private async Task SaveScopedBatchAsync(", StringSplitOptions.None)[1]
+            .Split("private async Task RunScopedQuantityBatchAsync", StringSplitOptions.None)[0];
+        Assert.Contains("var requests = edits.ToArray()", ordinary);
+        Assert.Contains("Task.Run(() =>", ordinary);
+        Assert.Contains("PrepareScopedQuantityEdits(", ordinary);
+        var gate = source.Split("private async Task RunScopedQuantityBatchAsync(", StringSplitOptions.None)[1]
+            .Split("private bool _issuedPreparing", StringSplitOptions.None)[0];
+        Assert.Contains("ReferenceEquals(ScopedReadCursor, target.ScopedCursor)", gate);
+        Assert.Contains("ReferenceEquals(_scopedActFeedCursor, observed)", gate);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, source)", gate);
+        Assert.Contains("GridSelectionScope.MatchesRows(ActGrid, selection)", gate);
+        var start = gate.IndexOf("_scopedFormulaQuantityPreparation = preparation;", StringComparison.Ordinal);
+        var produce = gate.IndexOf("await build(OwnView)", StringComparison.Ordinal);
+        var recheck = gate.IndexOf("!OwnView()", produce, StringComparison.Ordinal);
+        var release = gate.IndexOf("_scopedFormulaQuantityPreparation = null;", recheck, StringComparison.Ordinal);
+        var submit = gate.IndexOf("await BeginScopedActWrite(", release, StringComparison.Ordinal);
+        Assert.True(start >= 0 && start < produce && produce < recheck && recheck < release && release < submit);
+    }
+
+    [Fact]
+    public void MixedClearConfirmsBeforeOneGuardedSnapshotAndBuildsTheSameAtomicGraphOffDispatcher()
+    {
+        var source = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
+        var mixed = source.Split("private async Task ClearScopedMixedAsync(", StringSplitOptions.None)[1]
+            .Split("private async Task SaveScopedBatchAsync(", StringSplitOptions.None)[0];
+        var confirm = mixed.IndexOf("Confirm(\"Удаление строк из КС-2\"", StringComparison.Ordinal);
+        var capture = mixed.IndexOf("await SqlActQuantityCommand.CaptureForExtraSheetAsync(", StringComparison.Ordinal);
+        var build = mixed.IndexOf("await Task.Run(", StringComparison.Ordinal);
+        Assert.True(confirm >= 0 && confirm < capture && capture < build);
+        Assert.Contains("PrepareScopedFormulaQuantity(", mixed);
+        Assert.DoesNotContain("BeginScopedActWrite(", mixed);
+    }
 }

@@ -1,9 +1,10 @@
 using GmcSmeta.App;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 using System.Globalization;
 
-internal static class LegacySummaryChecks
+internal static class SummaryProjectionMoneyChecks
 {
     internal static void Run()
     {
@@ -15,36 +16,43 @@ internal static class LegacySummaryChecks
             [("Прочие затраты", 90m, 15m, "works"),
              ("Куплено вне КП", 50m, 0m, "mat"),
              ("Транспорт", 12m, 25m, "trans")], [], 0m);
-        var rows = CostSummaryPane.BuildSummaryPreview(data);
-        Require(rows.Count == 5, "Unexpected legacy row count.");
-        var w = rows[0];
-        Require(w.UPrice == 40m.ToString("0.######", CultureInfo.CurrentCulture) &&
-            w.SummaryUnitPrice == w.UPrice,
-            "Material retail price must be shared by both grids for work rows.");
-        Require(w.MSell == "—" && w.WSell == Money.Format(20m), "Work retail allocation changed.");
-        w.SummaryUnitPrice = "999";
-        Require(w.UPrice == "999" && w.SummaryUnitPrice == "999",
-            "Summary edit must update the shared material retail price.");
-        var m = rows[1];
-        m.SummaryUnitPrice = "41";
-        Require(m.UPrice == "41", "Normal material editing must retain the shared unit price.");
-        var extra = rows[2];
-        Require(extra.MCost == "—" && extra.MSell == "—" && extra.WCost == Money.Format(90m) &&
-            extra.WSell == Money.Format(15m) && extra.WorkMargin == Money.Format(-75m),
+        var labels = SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        EstimateView.SummaryProjection Project(CostSummaryData snapshot) => EstimateView.BuildSummaryProjection(
+            new(snapshot, new CostSummarySearchIndex(snapshot.Rows, labels), labels, null, "", "kp", "kp",
+                false, CostMissingPrice.None, new(), new(), new()), default);
+        var projection = Project(data);
+        var rows = projection.Rows;
+        var contributions = rows.Where(r => r.IsPositionRow || r.IsExtraRow).ToArray();
+        Require(contributions.Length == 5, "Expected two positions and three articles, not system/total headers.");
+        var w = rows.Single(r => r.IsPositionRow && r.PositionId == work.Id);
+        var m = rows.Single(r => r.IsPositionRow && r.PositionId == material.Id);
+        Require(w.PriceUnitRaw == "40" && m.PriceUnitRaw == "40" && w.MSellText == "" &&
+            w.WSellText == Money.Format(20m) && m.MSellText == Money.Format(80m),
+            "Material retail input and the work/material columns for these rows changed.");
+        var repriced = Project(data with { Rows = [work with { UPrice = 999m, MSell = 1998m },
+            material with { UPrice = 41m, MSell = 82m }] }).Rows;
+        Require(repriced.Single(r => r.IsPositionRow && r.PositionId == work.Id).PriceUnitRaw == "999" &&
+            repriced.Single(r => r.IsPositionRow && r.PositionId == material.Id).PriceUnitRaw == "41",
+            "After repricing both row kinds must show the new retail editor value.");
+        var extra = rows.Single(r => r.IsExtraRow && r.Name == "Прочие затраты");
+        Require(extra.MCostText == "" && extra.MSellText == "" && extra.WCostText == Money.Format(90m) &&
+            extra.WSellText == Money.Format(15m) && extra.WorkMarginText == Money.Format(-75m),
             "Extra work expense belongs in SMR, not materials.");
-        Require(rows[3].MCost == Money.Format(50m) && rows[3].WCost == "—", "Out-of-KP expense belongs in materials.");
-        Require(rows[4].IsTransport && rows[4].Id == -1 && rows[4].MCost == "—" &&
-            rows[4].MSell == "—" && rows[4].WCost == "—" &&
-            rows[4].TotalCost == Money.Format(12m) && rows[4].TotalSell == Money.Format(25m),
+        var materialExpense = rows.Single(r => r.IsExtraRow && r.Name == "Куплено вне КП");
+        Require(materialExpense.MCostText == Money.Format(50m) && materialExpense.WCostText == "",
+            "Out-of-KP expense belongs in materials.");
+        var transport = rows.Single(r => r.IsTransport);
+        Require(transport.IsExtraRow && transport.MemberIds.Length == 0 && transport.MCostText == "" &&
+            transport.MSellText == "" && transport.WCostText == "" && transport.WSellText == "" &&
+            transport.TotalCostText == Money.Format(12m) && transport.TotalSellText == Money.Format(25m),
             "Transport must stay a separate non-position article, not materials.");
         decimal Parse(string s) => s is "" or "—" ? 0m : decimal.Parse(s, CultureInfo.GetCultureInfo("ru-RU"));
-        Require(rows.Sum(r => Parse(r.TotalCost)) == data.TotalCost,
-            "Legacy preview lost or duplicated a cost.");
-        Require(rows.Sum(r => Parse(r.TotalSell)) == data.Amounts.PositionSell,
-            "Legacy preview lost or duplicated a position sell.");
-        Require(data.TotalSell == data.Amounts.DocumentSell,
-            "Legacy preview totals must stay separate from document totals.");
-        Console.WriteLine("Legacy summary projection checks passed (no SQL).");
+        var total = rows.Single(r => r.IsTotalRow);
+        Require(contributions.Sum(r => Parse(r.TotalCostText)) == 184m && total.TotalCostText == Money.Format(184m),
+            "Summary lost or duplicated a cost.");
+        Require(contributions.Sum(r => Parse(r.TotalSellText)) == 160m && total.TotalSellText == Money.Format(160m) &&
+            projection.Amounts.DocumentSell == 105m, "Keep the 160 position/article sum separate from the 105 document sale.");
+        Console.WriteLine("Active Summary projection checks passed (no SQL used by this check).");
     }
 
     private static void Require(bool condition, string message)

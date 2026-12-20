@@ -106,7 +106,7 @@ public sealed class RestComponentFormulaReadbackTests
         var confirm=source.IndexOf("Scan(confirm: true);",StringComparison.Ordinal);
         var rates=source.IndexOf("expected.Rates.MatchesNative(rates)",StringComparison.Ordinal);
         Assert.True(capture>=0 && rates>capture && confirm>rates);
-        Assert.Contains("ReadRestComponentRates(reader, 14), confirm)",source);
+        Assert.Contains("ReadRestComponentRates(reader, 14), confirm,",source);
 
         var captured=new SqlServerStages.RestComponentRates(120d,null,10d,15d,null);
         Assert.True(captured.MatchesNative(captured));
@@ -156,7 +156,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.Contains("plan = new RestComponentRefreshPlan(components, rootInputs)", source);
 
         var captured = new SqlServerStages.RestRootOriginal("{\"price\":\"=2*3\",\"qty\":\"=1+2\"}",
-            new SqlServerStages.RestComponentRates(120d, null, 2d, 10d, null), AreaManual: null);
+            new SqlServerStages.RestComponentRates(120d, null, 2d, 10d, null), AreaManual: null, Order: 0);
         var normalized = captured.WithQuantityWrite();
         Assert.Equal("{\"price\":\"=2*3\"}", normalized.Formula);
         Assert.True(normalized.MatchesNative(normalized));
@@ -166,7 +166,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { WorkCost = 0d } }));
         Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { PurchasePrice = 0d } }));
         Assert.False(normalized.MatchesNative(normalized with { Rates = normalized.Rates with { Price = Math.BitIncrement(120d) } }));
-        var noFormula = new SqlServerStages.RestRootOriginal(null, default, AreaManual: null);
+        var noFormula = new SqlServerStages.RestRootOriginal(null, default, AreaManual: null, Order: 0);
         Assert.False(noFormula.MatchesNative(noFormula with { Formula = "" }));
         Assert.Equal("{}", noFormula.WithQuantityWrite().Formula);
         var negativeZero = BitConverter.Int64BitsToDouble(long.MinValue);
@@ -174,7 +174,7 @@ public sealed class RestComponentFormulaReadbackTests
             noFormula with { Rates = noFormula.Rates with { WorkCost = 0d } }));
         // No quantity write: exact original spelling and NULLs are preserved.
         var untouched = new SqlServerStages.RestRootOriginal(" { \"price\" : \"=2*3\" } ",
-            new SqlServerStages.RestComponentRates(null, null, null, null, 0d), AreaManual: null);
+            new SqlServerStages.RestComponentRates(null, null, null, null, 0d), AreaManual: null, Order: 0);
         Assert.False(untouched.MatchesNative(untouched.WithQuantityWrite()));
     }
 
@@ -201,9 +201,31 @@ public sealed class RestComponentFormulaReadbackTests
     }
 
     [Fact]
+    public void RefreshProvesUserOrderForExistingRowsAndSourceOrderForNewComponents()
+    {
+        var route = AppResourceSource.AppDirectory().Replace("GmcSmeta.App", "GmcSmeta.Core");
+        var source = File.ReadAllText(Path.Combine(route, "Db", "SqlServerStages.RestReadback.cs"));
+        Assert.Contains("CASE WHEN dst.id IS NULL THEN src.[order] ELSE dst.[order] END", source);
+        Assert.Contains("CASE WHEN d.id IS NULL THEN src.[order] ELSE d.[order] END", source);
+        Assert.Contains("p.[order],d.[order]", source);
+        var retained = new SqlServerStages.RestRootOriginal("{}", default, null, Order: 19);
+        Assert.Equal(19, retained.WithQuantityWrite().Order);
+        Assert.False(retained.MatchesNative(retained with { Order = 7 }));
+        var existing = new SqlServerStages.RestComponentRefresh(3, 10d, 25, "{}", default, Order: -4);
+        Assert.True(existing.MatchesOrder(25, -4));
+        Assert.False(existing.MatchesOrder(25, 7));
+        Assert.False(existing.MatchesOrder(25, null));
+        var pending = existing with { DestinationId = null, Order = 0 };
+        Assert.True(pending.MatchesOrder(null, null));
+        Assert.False(pending.MatchesOrder(null, 0));
+        Assert.True((pending with { DestinationId = 29 }).MatchesOrder(29, 0));
+        Assert.False((pending with { DestinationId = 29 }).MatchesOrder(29, -4));
+    }
+
+    [Fact]
     public void RestRootManualAreaRetainsNullZeroAndNativeBits()
     {
-        var retainedZero = new SqlServerStages.RestRootOriginal("{\"qty\":\"=1+2\"}", default, AreaManual: 0d);
+        var retainedZero = new SqlServerStages.RestRootOriginal("{\"qty\":\"=1+2\"}", default, AreaManual: 0d, Order: 0);
         var copiedNull = retainedZero with { AreaManual = null };
         var nativeArea = retainedZero with { AreaManual = 2.5d };
         Assert.True(retainedZero.MatchesNative(retainedZero));
@@ -248,7 +270,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(Math.BitIncrement(7d), 7d));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
 
-        var component = new SqlServerStages.RestComponentRefresh(10, 7d, 25, "{\"price\":\"=2*3\"}", default);
+        var component = new SqlServerStages.RestComponentRefresh(10, 7d, 25, "{\"price\":\"=2*3\"}", default, Order: 0);
         Assert.True(component.Matches(10, 7d, 25, component.Formula));
         Assert.False(component.Matches(11, 7d, 25, component.Formula));
         Assert.False(component.Matches(10, Math.BitIncrement(7d), 25, component.Formula));

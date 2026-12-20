@@ -739,38 +739,43 @@ public partial class ActsEditorView
         finally { _scopedExtraQuantityPreparing=false; }
     }
 
-    private SqlWritePreparedCommand PrepareScopedQuantities(IReadOnlyList<(long PositionId,decimal Qty)> edits) =>
-        PrepareScopedQuantityEdits(edits.Select(edit=>new SqlServerActs.ActQuantityEdit(edit.PositionId,edit.Qty,"",false)).ToArray());
-
     private bool NeedsScopedQuantityGraph(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits) =>
+        NeedsScopedQuantityGraph(edits.Count, edits.Any(edit=>edit.Formula.Length!=0));
+
+    private bool NeedsScopedQuantityGraph(int count,bool newFormula) =>
         _details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} ||
             _scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0} ||
             _scopedInputs?.FormulaGraph is {AllowExtraFinancialMetadata:true} ||
             _scopedInputs?.FormulaGraph is {AllowChildStage:true} ||
-            edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
-            edits.Any(edit=>edit.Formula.Length!=0) ||
+            count>SqlActQuantityCommand.MaxSelectionRows || newFormula ||
             _scopedInputs?.HasStoredFormula==true;
 
     private SqlWritePreparedCommand PrepareScopedQuantityEdits(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits)
     {
         if(!ScopedCanSubmit || edits.Count==0)
             throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
-        if(NeedsScopedQuantityGraph(edits))
+        return PrepareScopedQuantityEdits(_scopedReadNonce!,_scopedSession,_scopedInputs!,NeedsScopedQuantityGraph(edits),edits);
+    }
+
+    private static SqlWritePreparedCommand PrepareScopedQuantityEdits(string nonce,Guid session,ScopedActInputs inputs,
+        bool useGraph,IReadOnlyList<SqlServerActs.ActQuantityEdit> edits)
+    {
+        if(useGraph)
         {
-            var graph=_scopedInputs!.FormulaGraph ??
+            var graph=inputs.FormulaGraph ??
                 throw new InvalidOperationException("S-01: для формул нужен полный проверенный состав акта; ничего не сохранено.");
-            return PrepareScopedFormulaQuantity(_scopedReadNonce!,_scopedSession,graph,edits);
+            return PrepareScopedFormulaQuantity(nonce,session,graph,edits);
         }
         if(edits.Select(edit=>edit.PositionId).Distinct().Count()!=edits.Count)
             throw new InvalidOperationException("S-01: недопустимый размер или состав пакета; ничего не сохранено.");
-        var originals=edits.Select(edit=>_scopedInputs!.Quantities.TryGetValue(edit.PositionId,out var basis)
+        var originals=edits.Select(edit=>inputs.Quantities.TryGetValue(edit.PositionId,out var basis)
             ? basis : throw new InvalidOperationException("S-01: пакет содержит неподдерживаемую строку; ничего не сохранено.")).ToArray();
         var header=originals[0].Header;
         if(originals.Any(b=>b.Header.Identity!=header.Identity || b.Header.ActId!=header.ActId))
             throw new InvalidOperationException("S-01: исходные данные относятся к разным актам.");
         var combined=new SqlActQuantityCommand.Original(header,originals.SelectMany(b=>b.Rows).ToArray(),
             originals.SelectMany(b=>b.OtherLines).OrderBy(line=>line.LineId).ToArray());
-        var command=SqlActQuantityCommand.CreateOwnedSchema32(_scopedReadNonce!,combined,Guid.NewGuid(),_scopedSession,
+        var command=SqlActQuantityCommand.CreateOwnedSchema32(nonce,combined,Guid.NewGuid(),session,
             edits.ToDictionary(edit=>edit.PositionId,edit=>edit.Qty),edits.Count>1 ? Guid.NewGuid() : null);
         return SqlWriteExecutor.Prepare(command.Intent,command);
     }
@@ -794,39 +799,87 @@ public partial class ActsEditorView
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) &&
             CanClearScopedSelection(selection) && _scopedInputs?.FormulaGraph is not null &&
             KsBatchQuantities.Clear(SelectedPositionStates(selection)).SequenceEqual(edits);
-        try
+        if(!Current() || !GridEditInteraction.TryCommitEditor(ActGrid) || !Current() ||
+            _scopedInputs is not { FormulaGraph:{ } displayedGraph } inputs ||
+            !Confirm("Удаление строк из КС-2","Убрать выделенные строки из КС-2?") ||
+            !Current() || !ReferenceEquals(_scopedInputs,inputs)) return;
+        var requests = edits.ToArray();
+        var ids=SelectedPositionStates(selection).Where(row=>row.OutOfKp && row.LineQty!=0m)
+            .Select(row=>row.PositionId).ToArray();
+        if(ids.Length==0) return;
+        var nonce = target.ScopedNonce!;
+        var session = _scopedSession;
+        await RunScopedQuantityBatchAsync(target,sheet,inputs,selection,async own =>
         {
-            if(!Current() || !GridEditInteraction.TryCommitEditor(ActGrid) || !Current() ||
-                _scopedInputs?.FormulaGraph is not { } displayedGraph) return;
-            var ids=SelectedPositionStates(selection).Where(row=>row.OutOfKp && row.LineQty!=0m)
-                .Select(row=>row.PositionId).ToArray();
-            if(ids.Length==0) return;
-            var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,target.ScopedNonce!,
+            var graph=await SqlActQuantityCommand.CaptureForExtraSheetAsync(target.ConnectionString,nonce,
                 target.ContractId,target.ActId,sheet,displayedGraph,target.ScopedCursor!.ProtocolEpoch,ids);
-            if(!Current() || !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
-                GridEditInteraction.HasPendingEdit(ActGrid)) return;
-            var command=SqlActQuantityCommand.CreateFormulaOwnedSchema32(target.ScopedNonce!,graph,
-                Guid.NewGuid(),_scopedSession,edits.Select(edit=>new SqlServerActs.ActQuantityEdit(
-                    edit.PositionId,edit.Qty,"",false)).ToArray(),Guid.NewGuid());
-            if(!Confirm("Удаление строк из КС-2","Убрать выделенные строки из КС-2?") ||
-                !Current() || !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
-                GridEditInteraction.HasPendingEdit(ActGrid)) return;
-            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),"Удаление выделенных строк: "+edits.Count);
-        }
-        catch(Exception ex) { ShowActBatchWarning(ex.Message); }
+            if(!own()) return null;
+            var command=await Task.Run(() => PrepareScopedFormulaQuantity(nonce,session,graph,QuantityBatchEdits(requests)));
+            return (command,"Удаление выделенных строк: "+requests.Length);
+        });
     }
 
-    private async Task SaveScopedBatchAsync(List<(long PositionId,decimal Qty)> edits)
+    private async Task SaveScopedBatchAsync(ActCommandTarget target,List<(long PositionId,decimal Qty)> edits,
+        KsRowVm[]? selection=null)
     {
         if(!ScopedCanSubmit || ScopedChargeHasPendingInput() ||
-            !GridEditInteraction.TryCommitEditor(ActGrid) || !ScopedCanSubmit) return;
+            !GridEditInteraction.TryCommitEditor(ActGrid) || !ScopedCanSubmit ||
+            _sheet is not { } sheet || _scopedInputs is not { } inputs) return;
         if(edits.Count==0) { SetStatus("Нет объёмов для изменения."); return; }
+        var requests = edits.ToArray();
+        var needsGraph = NeedsScopedQuantityGraph(requests.Length,false);
+        var nonce = target.ScopedNonce!;
+        var session = _scopedSession;
+        await RunScopedQuantityBatchAsync(target,sheet,inputs,selection,async _ =>
+        {
+            // Only the published SQL originals and the captured numeric intents cross the dispatcher boundary.
+            var frozen = needsGraph && inputs.FormulaGraph is { } graph
+                ? inputs with { FormulaGraph=CaptureFormulaPreparationInput(graph) } : inputs;
+            return await Task.Run(() => (PrepareScopedQuantityEdits(nonce,session,frozen,needsGraph,QuantityBatchEdits(requests)),
+                string.Join("\n",requests.Select(edit=>$"{edit.PositionId}: {edit.Qty}"))));
+        });
+    }
+
+    private static SqlServerActs.ActQuantityEdit[] QuantityBatchEdits((long PositionId,decimal Qty)[] requests) =>
+        requests.Select(edit=>new SqlServerActs.ActQuantityEdit(edit.PositionId,edit.Qty,"",false)).ToArray();
+
+    private async Task RunScopedQuantityBatchAsync(ActCommandTarget target,SqlServerActs.ActSheetData sheet,
+        ScopedActInputs inputs,KsRowVm[]? selection,
+        Func<Func<bool>,Task<(SqlWritePreparedCommand Command,string Input)?>> build)
+    {
+        if(!ScopedCanSubmit || Window.GetWindow(this) is not { IsLoaded:true } owner) return;
+        var observed = _scopedActFeedCursor;
+        var source = ActGrid.ItemsSource;
+        var agreementId = _scopedActAgreementId;
+        bool SameView() => owner.IsLoaded && IsVisible && ReferenceEquals(owner,Window.GetWindow(this)) &&
+            IsCurrentReadCommand(target) && ReferenceEquals(ScopedReadCursor, target.ScopedCursor) &&
+            ReferenceEquals(_scopedActFeedCursor, observed) && _scopedActAgreementId==agreementId &&
+            ReferenceEquals(_scopedInputs,inputs) && ReferenceEquals(_sheet,sheet) &&
+            ReferenceEquals(ActGrid.ItemsSource, source) &&
+            (selection is null || GridSelectionScope.MatchesRows(ActGrid, selection)) &&
+            !GridEditInteraction.HasPendingEdit(ActGrid);
+        if(!SameView()) return;
+
+        var preparation = new object();
+        bool OwnView() => ReferenceEquals(_scopedFormulaQuantityPreparation,preparation) && SameView();
+        _scopedFormulaQuantityPreparation = preparation;
         try
         {
-            var prepared=PrepareScopedQuantities(edits);
-            await BeginScopedActWrite(prepared,string.Join("\n",edits.Select(edit=>$"{edit.PositionId}: {edit.Qty}")));
+            AttachScopedWriteCloseGuards(owner);
+            var prepared = await build(OwnView);
+            if(!OwnView() || prepared is not { } batch) return;
+            // Release our exact reservation and enter the existing FIFO on the same dispatcher turn.
+            _scopedFormulaQuantityPreparation = null;
+            await BeginScopedActWrite(batch.Command,batch.Input);
         }
-        catch(Exception ex) { ShowActBatchWarning(ex.Message); }
+        catch(Exception ex) { if(SameView()) ShowActBatchWarning(ex.Message); }
+        finally
+        {
+            if(ReferenceEquals(_scopedFormulaQuantityPreparation,preparation))
+                _scopedFormulaQuantityPreparation = null;
+            if(_scopedPending is null && _scopedFormulaQuantityPreparation is null)
+                DetachScopedWriteCloseGuards();
+        }
     }
 
     private bool _issuedPreparing;

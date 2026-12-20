@@ -121,7 +121,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     {
         var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         var start = scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync(", StringComparison.Ordinal);
-        var end = scoped.IndexOf("private SqlWritePreparedCommand PrepareScopedQuantities(", start, StringComparison.Ordinal);
+        var end = scoped.IndexOf("private bool NeedsScopedQuantityGraph(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = scoped[start..end];
         Assert.Contains("ActQuantityInput.Parse(input,RefNumbers())", method);
@@ -157,7 +157,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     {
         var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs").Replace("\r\n", "\n");
         var start = scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync(", StringComparison.Ordinal);
-        var end = scoped.IndexOf("private SqlWritePreparedCommand PrepareScopedQuantities(", start, StringComparison.Ordinal);
+        var end = scoped.IndexOf("private bool NeedsScopedQuantityGraph(", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var method = scoped[start..end];
         Assert.Contains("var linked=parsed.Formula.Contains('@') ||", method);

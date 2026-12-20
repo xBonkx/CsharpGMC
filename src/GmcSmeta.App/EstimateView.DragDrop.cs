@@ -21,12 +21,12 @@ public partial class EstimateView
     private enum DragKind { Rows, RootSystem, Subsection }
     private sealed record ScopedDragBasis(EstimateDocument Snapshot, SqlWriteFeedCursor Cursor,
         SqlSectionIdentity Identity, string Nonce, Guid Owner, string Connection, EditableEstimateRow[] Selection,
-        DragGesture? Gesture = null);
+        DragGesture? Gesture = null, ScopedTransferSelectionWatch? SelectionWatch = null,
+        bool TransferAdmittedAtStart = false);
     private sealed record DragPayload(int ContractId, string Revision,
         DragKind Kind, long[] Ids, EstimateDocument? Preview, ScopedDragBasis? Scoped = null)
     {
-        internal IReadOnlySet<long> RootSet { get; } = Ids.ToHashSet();
-        internal IReadOnlyDictionary<long, long?>? Before { get; init; }
+        internal EstimateRowViewIndex.DragPositionSelection? Positions { get; init; }
         internal EstimateDocument? ScopedSnapshot => Scoped?.Snapshot;
     }
     private sealed record DragDestination(long SystemId, long? AfterId, string Description);
@@ -70,17 +70,17 @@ public partial class EstimateView
 
     private IReadOnlyList<EditableEstimateRow> DragRows => _movePreviewIndex?.Rows ?? _rows;
 
-    private bool IsLiveDragRow(EditableEstimateRow row) =>
-        !row.IsVirtual && (!row.IsAreaSummary || IsAreaStructuralRoot(row)) && row.Source.SystemId > 0 &&
-        (row.IsSystem || row.Id > 0) &&
-        (_movePreviewIndex is { } index
-            ? ReferenceEquals(row.IsSystem ? index.FindSection(row.Source.SystemId)
-                : index.ByPositionId.GetValueOrDefault(row.Id), row)
-            : IsRealCommandRow(row) || IsAreaStructuralAnchor(row));
+    private bool IsLiveDragRow(EditableEstimateRow row)
+    {
+        if (row.IsVirtual || (row.IsAreaSummary && !IsAreaStructuralRoot(row)) ||
+            row.Source.SystemId <= 0 || (!row.IsSystem && row.Id <= 0)) return false;
+        var index = _movePreviewIndex ?? RowViewIndex;
+        return ReferenceEquals(row.IsSystem ? index.FindSection(row.Source.SystemId)
+            : index.ByPositionId.GetValueOrDefault(row.Id), row);
+    }
 
     private bool DragSelectionReal(IReadOnlyList<EditableEstimateRow> rows) =>
-        _movePreviewIndex is null ? IsRealCommandSelection(rows, allowAreaSummary: true) :
-            rows.Count > 0 && rows.All(IsLiveDragRow);
+        rows.Count > 0 && rows.All(IsLiveDragRow);
 
     private bool DragSelectionMatches(IReadOnlyList<EditableEstimateRow> rows) =>
         EstimateGrid.SelectedItems.Count == rows.Count &&
@@ -90,9 +90,10 @@ public partial class EstimateView
     private bool DragSelectionCurrent(IReadOnlyList<EditableEstimateRow> rows) =>
         DragSelectionMatches(rows) && DragSelectionReal(rows);
 
-    // Used again immediately before the FIFO is reserved. The command has
-    // already marked itself pending by then; don't use the ordinary idle gate.
-    private bool ScopedDragOwnerCurrent(ScopedDragBasis basis) =>
+    // Per-pointer checks use the captured selection's invalidation event,
+    // not a re-enumeration of all selected rows or the full table.
+    private bool ScopedDragContextCurrent(ScopedDragBasis basis) =>
+        basis.SelectionWatch is { Changed: false } && EstimateGrid.SelectedItems.Count == basis.Selection.Length &&
         basis.Gesture is { } gesture && gesture.Visit == _scopedEstimateVisit &&
         gesture.StageVersion == _inlineStagesVersion && gesture.InlineStages == _inlineStagesOn &&
         !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
@@ -102,14 +103,18 @@ public partial class EstimateView
         ReferenceEquals(basis.Snapshot, _estimate) &&
         basis.Nonce == _scopedReadNonce && basis.Owner == _scopedSession &&
         basis.Connection == _sqlConnectionString && basis.Identity == _scopedStructureIdentity &&
-        _scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true &&
-        DragSelectionMatches(basis.Selection);
+        _scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true;
+
+    // Immediately before FIFO reservation use the exact selection again.
+    // The command already marked itself pending; don't use the idle gate.
+    private bool ScopedDragOwnerCurrent(ScopedDragBasis basis) =>
+        ScopedDragContextCurrent(basis) && DragSelectionMatches(basis.Selection);
 
     private bool DragPayloadCurrent(DragPayload data) =>
         data.ContractId == _contractId && data.Ids.Length > 0 &&
         (_scopedReadNonce is not null
             ? data.Scoped is { } basis && data.Preview is null &&
-                ScopedDragOwnerCurrent(basis) &&
+                ScopedDragContextCurrent(basis) &&
                 ScopedStructureContextReady(basis.Snapshot, allowInlineOrder: data.Kind == DragKind.Rows) && ScopedOrderViewReady
             : data.ScopedSnapshot is null && (data.Preview is null
                 ? CanReorderEstimateRows && data.Revision == _serverRevision
@@ -228,10 +233,12 @@ public partial class EstimateView
             return;
         }
         var scopedSnapshot = _scopedReadNonce is not null ? _estimate : null;
+        var transferAdmitted = scopedSnapshot is not null && !selected.IsSystem &&
+            ScopedPositionTransferContextReady(scopedSnapshot);
         if (scopedSnapshot is not null &&
             !(ScopedStructureReady(scopedSnapshot, selection, reorder: true) &&
                 (selected.IsSystem || ScopedPositionOrderAdmitted)) &&
-            !CanStartScopedPositionTransfer(selection, allowAreaSummary: true))
+            !transferAdmitted)
         {
             SetStatus("Перенос выбранных строк недоступен в текущем режиме S-01.", true);
             return;
@@ -250,22 +257,12 @@ public partial class EstimateView
         }
         else if (selection.All(x => !x.IsSystem && !x.IsVirtual))
         {
-            // Normalize selected components to their roots before sorting;
-            // this preserves the original block order even for mixed roots/subs.
-            var rootIds = selection.Select(x => x.Source.ParentPositionId ?? x.Id).ToHashSet();
-            var ids = DragRows.Where(x => !x.IsSystem && !x.IsSub && rootIds.Contains(x.Id))
-                .Select(x => (long)x.Id).ToArray();
-            if (ids.Length != rootIds.Count || ids.Length > EstimateDragPlan.MaxPositions) return;
-            if (ids.Length > 0)
-            {
-                payload = new DragPayload(_contractId, dragRevision, DragKind.Rows, ids, preview);
-                payload = payload with
-                {
-                    Before = EstimateDragPlan.PreviousSurvivorRoots(
-                        DragRows.Where(x => !x.IsSystem && !x.IsSub)
-                            .Select(x => ((long)x.Id, (long)x.Source.SystemId)), payload.RootSet)
-                };
-            }
+            // The index retains the displayed order and stationary anchors.
+            // Normalize components to roots without scanning the full view.
+            var index = _movePreviewIndex ?? RowViewIndex;
+            var roots = index.FreezeDragPositions(selection.Select(x => x.Source.ParentPositionId ?? x.Id));
+            if (roots is not null)
+                payload = new DragPayload(_contractId, dragRevision, DragKind.Rows, roots.Ids, preview) { Positions = roots };
         }
         if (payload is null)
         {
@@ -273,6 +270,9 @@ public partial class EstimateView
             return;
         }
 
+        // Keep the gesture watch through the routed drag loop. An accepted
+        // cross-section drop starts its own watch before yielding to its worker.
+        using var selectionWatch = scopedSnapshot is null ? null : new ScopedTransferSelectionWatch(EstimateGrid, watchItems: true);
         if (scopedSnapshot is not null)
         {
             if (_scopedCursor is not { IsPartial: false } cursor ||
@@ -281,7 +281,7 @@ public partial class EstimateView
             // DoDragDrop runs routed callbacks before returning. Preserve the
             // displayed tree, native owner and selection across that loop.
             payload = payload with { Scoped = new(scopedSnapshot, cursor, identity, nonce,
-                _scopedSession, _sqlConnectionString, selection, gesture) };
+                _scopedSession, _sqlConnectionString, selection, gesture, selectionWatch, transferAdmitted) };
         }
 
         try
@@ -383,26 +383,14 @@ public partial class EstimateView
         // Python: drop on section header inserts immediately after header
         // (first row). On a component, normalise to its root.
         var targetSystem = (long)on.Source.SystemId;
-        if (data.Scoped is { } orderBasis && !ScopedPositionOrderAdmitted &&
-            orderBasis.Selection.All(r => r.Source.SystemId == targetSystem)) return false;
-        if (data.Scoped is { } scoped &&
-                !CanStartScopedPositionTransfer(scoped.Selection, allowAreaSummary: true) ||
-            _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)
-        {
-            // A large selected block must not scan the whole estimate per ID
-            // on every DragOver. Use the existing snapshot index.
-            if (data.Ids.Any(id => id <= 0 || id > int.MaxValue ||
-                !index.ByPositionId.TryGetValue((int)id, out var r) || r.Source.SystemId != targetSystem))
-                return false;
-        }
+        if (data.Positions is not { } positions) return false;
+        var sameSystem = positions.SingleSourceSystem == targetSystem;
+        if (data.Scoped is { } scoped && (sameSystem ? !ScopedPositionOrderAdmitted :
+                !scoped.TransferAdmittedAtStart || !ScopedPositionTransferContextReady(scoped.Snapshot)) ||
+            !sameSystem && (_inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)) return false;
         long? anchor = null;
-        if (!on.IsSystem)
-        {
-            var root = on.Source.ParentPositionId ?? on.Id;
-            if (data.RootSet.Contains(root) || data.Before is not { } roots ||
-                !roots.TryGetValue(root, out var prior)) return false;
-            anchor = before ? prior : root;
-        }
+        if (!on.IsSystem && !positions.TryGetAnchor(on.Source.ParentPositionId ?? on.Id, targetSystem, before, out anchor))
+            return false;
         destination = new DragDestination(targetSystem, anchor,
             $"Позиции → {section.Name}" +
             (anchor is long id ? $" после строки {id}" : " в начало"));

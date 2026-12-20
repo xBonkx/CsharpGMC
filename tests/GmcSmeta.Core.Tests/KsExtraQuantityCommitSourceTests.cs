@@ -24,7 +24,7 @@ public sealed class KsExtraQuantityCommitSourceTests
         Assert.Contains("ReferenceEquals(Window.GetWindow(this),owner)",inline);
         Assert.Contains("KsReadRevisionPolicy.IsSameGeneration(",inline);
         var prepare=scoped[scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync(",StringComparison.Ordinal)..
-            scoped.IndexOf("private SqlWritePreparedCommand PrepareScopedQuantities(",StringComparison.Ordinal)];
+            scoped.IndexOf("private bool NeedsScopedQuantityGraph(",StringComparison.Ordinal)];
         var yield=prepare.IndexOf("await Task.Yield();",StringComparison.Ordinal);
         var sameRow=prepare.IndexOf("ReferenceEquals(edit.CurrentEditItem,row)",StringComparison.Ordinal);
         var finish=prepare.IndexOf("GridEditInteraction.FinishIdleRowEdit(ActGrid)",StringComparison.Ordinal);

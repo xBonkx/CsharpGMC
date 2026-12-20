@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core.Db;
@@ -12,12 +13,17 @@ public partial class EstimateView
     private sealed class ScopedTransferSelectionWatch : IDisposable
     {
         private readonly DataGrid _grid;
+        private readonly INotifyCollectionChanged? _items;
         internal bool Changed { get; private set; }
 
-        internal ScopedTransferSelectionWatch(DataGrid grid)
+        internal ScopedTransferSelectionWatch(DataGrid grid, bool watchItems = false)
         {
             _grid = grid;
             _grid.SelectionChanged += OnSelectionChanged;
+            // A CollectionView can reset or replace rows without changing its
+            // ItemsSource reference. A pointer gesture owns its original layout.
+            if (watchItems) _items = _grid.Items;
+            if (_items is not null) _items.CollectionChanged += OnItemsChanged;
         }
 
         private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -25,18 +31,28 @@ public partial class EstimateView
             if (ReferenceEquals(e.OriginalSource, _grid)) Changed = true;
         }
 
-        public void Dispose() => _grid.SelectionChanged -= OnSelectionChanged;
+        private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e) => Changed = true;
+
+        public void Dispose()
+        {
+            _grid.SelectionChanged -= OnSelectionChanged;
+            if (_items is not null) _items.CollectionChanged -= OnItemsChanged;
+        }
     }
 
     private bool ScopedPositionTransferVisitCurrent(long visit) =>
         !_detached && IsLoaded && EstimateTablePanel.IsVisible && visit == _scopedEstimateVisit;
 
-    private bool CanStartScopedPositionTransfer(IReadOnlyList<EditableEstimateRow> selection, bool allowAreaSummary = false) =>
+    private bool ScopedPositionTransferContextReady(EstimateDocument snapshot) =>
         _scopedReadNonce is not null &&
         _scopedFeedKinds?.Contains(SqlPositionTransferCommand.FixtureKind) == true &&
-        _estimate is { MoneyFromStages: false } snapshot && !_inlineStagesOn &&
+        !snapshot.MoneyFromStages && !_inlineStagesOn &&
         _scopedStructureIdentity is { } identity && SqlPositionTransferOriginal.SupportsOwner(identity) &&
-        ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && CommandSelectionCurrent(selection, allowAreaSummary) &&
+        ScopedStructureContextReady(snapshot) && ScopedOrderViewReady;
+
+    private bool CanStartScopedPositionTransfer(IReadOnlyList<EditableEstimateRow> selection, bool allowAreaSummary = false) =>
+        _estimate is { } snapshot && ScopedPositionTransferContextReady(snapshot) &&
+        CommandSelectionCurrent(selection, allowAreaSummary) &&
         selection.Count > 0 && selection.All(row => !row.IsSystem && row.Id > 0);
 
     // The picker and worker both yield to the dispatcher. Pin the displayed

@@ -185,7 +185,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
         var drag = File.ReadAllText(Path.Combine(app, "EstimateView.DragDrop.cs"));
         Assert.Contains("bool allowAreaSummary = false", transfer);
         Assert.Contains("CommandSelectionCurrent(selection, allowAreaSummary)", transfer);
-        Assert.Contains("CanStartScopedPositionTransfer(scoped.Selection, allowAreaSummary: true)", drag);
+        Assert.Contains("ScopedPositionTransferContextReady(scoped.Snapshot)", drag);
         Assert.Contains("MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected,", drag);
         Assert.Contains("ownerCurrent: () => OwnerCurrent() && transferOwner(), allowAreaSummary: true", drag);
         Assert.Contains("CaptureScopedPositionTransferOwner(selection) is not", transfer);
