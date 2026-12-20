@@ -33,6 +33,7 @@
 | Договоры | [AGR TODO](AGREEMENT_ANNEX_TODO_20261127.md), [модель](AGREEMENT_STORAGE_PROPOSAL_20261127.md), [карта](MAP.md) |
 | Совместная запись и скорость SQL | [SQL-CONCUR-01: отдельный TODO, 54 подзадачи](SQL_CONCURRENCY_TODO_20261213.md) |
 | Архитектура | [ARCH TODO](ARCHITECTURE_SIZE_TODO_20261126.md) |
+| Лишнее, устаревшее, быстродействие, тесты исходников | [Аудит кода 20.12.2026](CODE_AUDIT_20261220.md) — статический срез по `9f616b7e4`, предложения не являются поручением |
 | Тестовый режим | [DEMO TODO](DEMO_MODE_TODO_20261128.md) |
 | Перенос, выпуск, SQL | [Python parity](PYTHON_0664_TO_0679_PARITY.md), [SQL release](SQL_MIGRATION_RELEASE_TODO.md), [миграция](MIGRATION.md), [Pilot E2E](SQL_PILOT_E2E.md), [Remote setup](REMOTE_SQL_SETUP.md) |
 | Экспорт | [КС](KS_EXPORT_PARITY.md), [Golden КС](KS_FORMS_GOLDEN_ACCEPTANCE.md), [Golden документы](DOCUMENTS_GOLDEN_ACCEPTANCE.md), [DOCX](DOCX_PARITY_ACCEPTANCE.md), [договоры](CONTRACT_EXPORT_ACCEPTANCE_20261121.md) |
