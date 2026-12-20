@@ -7,7 +7,8 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SummarySystemPriceJournalProofTests
 {
-    static SqlScopedNumericCell Row(long id, double? native, bool formula)
+    static SqlScopedNumericCell Row(long id, double? native, bool formula,
+        SqlPositionNumericField field = SqlPositionNumericField.SalePrice)
     {
         var b=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
         void Set(string name, object value)=>typeof(SqlNoteWriteBaseline)
@@ -16,8 +17,11 @@ public sealed class SummarySystemPriceJournalProofTests
         Set(nameof(b.ObjectId),13L); Set(nameof(b.ContractId),12L); Set(nameof(b.SystemId),14L);
         Set(nameof(b.PositionId),id); Set(nameof(b.Field),"note"); Set(nameof(b.Name),SqlWriteValue.From("Фланец"));
         Set(nameof(b.Unit),SqlWriteValue.From("шт")); Set(nameof(b.CatalogId),SqlWriteValue.From(null)); Set(nameof(b.Form),SqlWriteValue.From(""));
-        return new(b,SqlPositionNumericField.SalePrice,SqlWriteValue.From(native),
-            SqlFormulaKeyEvidence.Read(SqlWriteValue.From(formula?"{\"price\":\"=10+2\",\"qty\":\"=2+2\"}":"{\"qty\":\"=2+2\"}"),"price"));
+        var column = SqlPositionNumericPolicy.Column(field);
+        var formulas = formula
+            ? "{\"" + column + "\":\"=10+2\",\"qty\":\"=2+2\"}"
+            : "{\"qty\":\"=2+2\"}";
+        return new(b,field,SqlWriteValue.From(native),SqlFormulaKeyEvidence.Read(SqlWriteValue.From(formulas),column));
     }
     static SqlCostGroupOriginal Group(SqlScopedNumericCell cell, SqlCostGroupMode mode,long hidden)=>
         mode == SqlCostGroupMode.System ? SqlCostGroupOriginal.FromOwnedSummary([cell],mode,systemId:14,fullGroupIds:[15,hidden]) :
@@ -62,6 +66,99 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", clear);
         Assert.Contains("targets.ToDictionary(cell => cell.PositionId, _ => string.Empty)", clear);
         Assert.DoesNotContain("SetWorkUnitPrices", clear);
+    }
+
+    [Fact]
+    public void SummaryMenuMassMaterialClearUsesTheExistingFullSelectionRoute()
+    {
+        var entry = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        var menuStart = entry.IndexOf("internal void SummaryGrid_ContextMenuOpening(", StringComparison.Ordinal);
+        var menu = entry[menuStart..entry.IndexOf("private long[] SummarySupplierIds()", menuStart, StringComparison.Ordinal)];
+        Assert.Contains("AddScopedSummaryWorkClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
+
+        var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        var ordinary = clear[..clear.IndexOf("private void AddSummaryMaterialClearItems", StringComparison.Ordinal)];
+        Assert.Contains("IsTransport: false, IsFact: false, HasKids: false", ordinary);
+        Assert.Contains("SupplierMixed: false, SupplierGroupKey: null, SupplierRaw.Length: 0", ordinary);
+        Assert.Contains("row.MemberIds is [var member] && member == row.PositionId", ordinary);
+        var scoped = clear[clear.IndexOf("private void AddScopedSummaryWorkClearItems", StringComparison.Ordinal)..];
+        Assert.Contains("if (selection.Length > 1)", scoped);
+        Assert.Contains("""Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");""", scoped);
+        Assert.Contains("selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions", scoped);
+        Assert.Contains("row.PositionId <= 0 || row.SystemId != system || !ids.Add(row.PositionId)", scoped);
+        Assert.Contains("!originals.Numbers.TryGetValue((row.PositionId, field), out var number)", scoped);
+        Assert.Contains("number.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false }", scoped);
+        Assert.Contains("procurement?.GetValueOrDefault(row.PositionId) is { IsProcurementAbsent: false }", scoped);
+        Assert.Contains("SummaryWorkClearRowMatches(row, number)) return;", scoped);
+        Assert.Contains("selection.Where((row, i) => !SummaryWorkClearRowMatches(row, targets[i])).Any() == false", scoped);
+        Assert.Contains("""$"{prompt} у выбранных позиций: {targets.Length}? Остальные цены не изменятся.""", scoped);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedSummary(targets, SqlCostGroupMode.System", scoped);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", scoped);
+        Assert.Contains("targets.ToDictionary(cell => cell.PositionId, _ => string.Empty)", scoped);
+        Assert.Contains("ownerBeforeAdmission: Current", scoped);
+        Assert.DoesNotContain("SaveSummaryCells", scoped);
+        Assert.DoesNotContain("SetWorkUnitPrices", scoped);
+
+        var history = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
+        Assert.Contains("Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice", history);
+        Assert.Contains("number.RequiresOwnedSummarySaleJournalProof", history);
+        Assert.Contains("number.MatchesOwnedReadback(receipt, numbers.Numbers)", history);
+    }
+
+    [Fact]
+    public void ClearingMaterialPurchaseGroupKeepsFormulaAndOtherPricesInOwnInverse()
+    {
+        var session = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        var originals = new[]
+        {
+            Row(15, 0d, true, SqlPositionNumericField.PurchasePrice),
+            Row(16, 42.375d, true, SqlPositionNumericField.PurchasePrice),
+            Row(17, null, false, SqlPositionNumericField.PurchasePrice)
+        };
+        var group = SqlCostGroupOriginal.FromOwnedSummary(originals, SqlCostGroupMode.System,
+            systemId: 14, fullGroupIds: [15, 16, 17, 18]);
+        var clear = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, originals.Reverse(),
+            Guid.NewGuid(), session, originals.ToDictionary(cell => cell.PositionId, _ => string.Empty),
+            Guid.NewGuid(), group, requireInEstimate: true);
+
+        Assert.True(clear.RequiresOwnedSummarySaleJournalProof);
+        Assert.False(clear.HasMarkupCostDependency);
+        Assert.Contains(group.Evidence, clear.Intent.Expectations);
+        var prices = clear.Intent.Changes.Where(change => change.Target.Field == "purchase_price").ToArray();
+        Assert.Equal(new long[] { 15, 16, 17 }, prices.Select(change => change.Target.Id));
+        Assert.All(prices, change => Assert.Equal(SqlWriteValue.From(null), change.Desired));
+        var formulas = clear.Intent.Changes.Where(change => change.Target.Field == "formula_purchase_price").ToArray();
+        Assert.Equal(new long[] { 15, 16, 17 }, formulas.Select(change => change.Target.Id));
+        Assert.Equal(originals.Select(cell => cell.FormulaEvidence), formulas.Select(change => change.Expected));
+        Assert.All(formulas, change => Assert.Equal(SqlWriteValue.From(null), change.Desired));
+        Assert.All(clear.Intent.Changes, change =>
+            Assert.Contains(change.Target.Field, new[] { "purchase_price", "formula_purchase_price" }));
+        Assert.Throws<InvalidOperationException>(() => clear.Apply(null!, null!, clear.Intent));
+
+        var confirmed = Confirm(clear);
+        var after = new Dictionary<(long Id, string Field), SqlScopedNumericCell>();
+        foreach (var cell in originals)
+            after[(cell.PositionId, "purchase_price")] = new(cell.Identity, SqlPositionNumericField.PurchasePrice,
+                SqlWriteValue.From(null), SqlWriteValue.From(null));
+        Assert.True(clear.MatchesOwnedReadback(confirmed.Receipt!, after));
+        after[(16, "purchase_price")] = new(originals[1].Identity, SqlPositionNumericField.PurchasePrice,
+            SqlWriteValue.From(Math.BitIncrement(42.375d)), SqlWriteValue.From(null));
+        Assert.False(clear.MatchesOwnedReadback(confirmed.Receipt!, after));
+
+        var undo = clear.CreateInverse(session, confirmed, Guid.NewGuid());
+        Assert.True(undo.RequiresOwnedSummarySaleJournalProof);
+        Assert.Contains(group.Evidence, undo.Intent.Expectations);
+        Assert.Equal(originals.Select(cell => cell.Value.Value),
+            undo.Intent.Changes.Where(change => change.Target.Field == "purchase_price").Select(change => change.Desired.Value));
+        Assert.Equal(originals.Select(cell => cell.FormulaEvidence),
+            undo.Intent.Changes.Where(change => change.Target.Field == "formula_purchase_price").Select(change => change.Desired));
+        Assert.Throws<InvalidOperationException>(() => undo.Apply(null!, null!, undo.Intent));
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(clear.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        Assert.DoesNotContain(redo.Intent.Changes, change => change.Target.Id == 18);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummary(
+            originals, SqlCostGroupMode.System, systemId: 14, fullGroupIds: [15, 16, 18]));
     }
 
     [Fact]
@@ -165,7 +262,8 @@ public sealed class SummarySystemPriceJournalProofTests
     [InlineData(SqlPositionNumericField.SalePrice, true, true)]
     [InlineData(SqlPositionNumericField.WorkCost, true, true)]
     [InlineData(SqlPositionNumericField.WorkSell, true, true)]
-    [InlineData(SqlPositionNumericField.PurchasePrice, true, false)]
+    [InlineData(SqlPositionNumericField.PurchasePrice, true, true)]
+    [InlineData(SqlPositionNumericField.PurchasePrice, false, false)]
     [InlineData(SqlPositionNumericField.SalePrice, false, false)]
     // Work fields have no stored formula, so their existing out_of_kp dependency
     // always binds them to the estimate even when the caller omits the flag.

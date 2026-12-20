@@ -72,10 +72,15 @@ public partial class EstimateView
         var filter = _summaryTransportFilterVersion;
         var source = SummaryGrid.ItemsSource;
         var procurement = _scopedSummarySuppliers;
-        Add("work_cost", "Очистить закуп СМР", "закупочную");
-        Add("work_sell", "Очистить розницу СМР", "розничную");
+        // One selected KP row keeps the existing direct m_ucost item in
+        // AddSummaryMaterialClearItems. Multi-row clearing reuses the atomic
+        // full-selection route below.
+        if (selection.Length > 1)
+            Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");
+        Add("work_cost", "Очистить закуп СМР", "Очистить закупочную цену СМР");
+        Add("work_sell", "Очистить розницу СМР", "Очистить розничную цену СМР");
 
-        void Add(string field, string caption, string price)
+        void Add(string field, string caption, string prompt)
         {
             var targets = new SqlScopedNumericCell[selection.Length];
             var ids = new HashSet<long>();
@@ -93,11 +98,11 @@ public partial class EstimateView
             }
             if (targets.All(cell => cell.Value.Value is null)) return;
             var item = new MenuItem { Header = caption };
-            item.Click += async (_, _) => await ClearAsync(targets, field, caption, price);
+            item.Click += async (_, _) => await ClearAsync(targets, field, caption, prompt);
             menu.Items.Add(item);
         }
 
-        async Task ClearAsync(SqlScopedNumericCell[] targets, string field, string caption, string price)
+        async Task ClearAsync(SqlScopedNumericCell[] targets, string field, string caption, string prompt)
         {
             // Revalidate after the modal, after worker preparation and at FIFO
             // admission. Current must not test the common writer's own busy flag.
@@ -113,7 +118,7 @@ public partial class EstimateView
                 selection.Where((row, i) => !SummaryWorkClearRowMatches(row, targets[i])).Any() == false;
             bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && Current();
             if (!Ready()) return;
-            if (MessageBox.Show(window, $"Очистить {price} цену СМР у выбранных позиций: {targets.Length}? Остальные цены не изменятся.",
+            if (MessageBox.Show(window, $"{prompt} у выбранных позиций: {targets.Length}? Остальные цены не изменятся.",
                 caption, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             const string changed = "Выбор или данные «Сводной» изменились. Откройте меню снова.";
             try

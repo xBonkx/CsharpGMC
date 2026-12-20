@@ -775,11 +775,13 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&
         displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog;
 
-    // Summary «Цена клиенту» for an ordinary same or system group owns
-    // displayed prices and the full selector proof, even for a filtered singleton.
+    // Summary customer, work and material purchase prices on an ordinary
+    // same or system group own displayed prices and the full selector proof,
+    // even for a filtered singleton.
     internal bool RequiresOwnedSummarySaleJournalProof =>
         FixtureNonce is not null &&
-        Field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
+        Field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or
+            SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
         RequiresInEstimate && Intent.AtomicGroupId is not null &&
         displayGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
     internal bool RequiresOwnedSummaryWorkJournalProof =>

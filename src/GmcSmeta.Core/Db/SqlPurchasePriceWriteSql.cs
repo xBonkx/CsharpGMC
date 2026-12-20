@@ -59,7 +59,8 @@ internal static class SqlPurchasePriceWriteSql
             terminalGroup?.Mode == SqlCostGroupMode.EstimateCatalog && edits[0].Original.Identity.Schema32Fixture;
         var materialsSaleGroup = field == SqlPositionNumericField.SalePrice &&
             terminalGroup?.IsOwnedMaterials == true && edits[0].Original.Identity.Schema32Fixture;
-        var summarySaleGroup = field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
+        var summarySaleGroup = field is SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice or
+                SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
             terminalGroup is { IsOwnedSummary: true, Mode: SqlCostGroupMode.Same or SqlCostGroupMode.System };
         if (summarySaleGroup && (!recordTerminalGroup || !logicalKey || markup || intent.AtomicGroupId is null ||
             edits.Any(e => e.Original.Identity is not { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) ||
