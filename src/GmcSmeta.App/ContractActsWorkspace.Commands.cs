@@ -125,7 +125,7 @@ public partial class ContractActsWorkspace
         RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null };
         RequisitesMenuItem.ToolTip = _ownedKs2Nonce is null ? null : target?.PrintScope is null
             ? "Дождитесь загрузки данных выбранного договора КС."
-            : "Печатные реквизиты выбранного договора. В S-01 доступны для просмотра.";
+            : "Реквизиты выбранного приложения и его договора.";
         InitialCostsMenuItem.IsEnabled = target?.InitialCostsScope is not null &&
             (target.ScopedNonce is null || target.Cursor is { IsPartial:false });
     }

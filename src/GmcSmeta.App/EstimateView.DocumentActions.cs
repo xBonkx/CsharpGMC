@@ -79,7 +79,8 @@ public partial class EstimateView
 
         Group("Документ");
         var propertiesPanel = ScopedContractHeaderPanel();
-        Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" : "Свойства: название, организация, примечание…",
+        Add(_scopedReadNonce is null ? "Свойства: номер, дата, организация, НДС…" :
+                IsLinkedApplicationHeader(document) ? "Свойства: название и примечание приложения…" : "Свойства: название, организация, примечание…",
             EditTitle_Click, "Edit", () => ordinary && (_scopedReadNonce is null
                 ? Write(false) : Current() && ReferenceEquals(propertiesPanel, ScopedContractHeaderPanel()) &&
                     CanStartScopedContractHeader(snapshot)), ordinary,

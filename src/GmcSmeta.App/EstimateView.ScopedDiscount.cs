@@ -278,7 +278,7 @@ public partial class EstimateView
                 try
                 {
                     var basis = ContractHeaderCommand.ReadInSnapshot(conn, tx, _contractId, header.ObjectId,
-                        cursor.ProtocolEpoch, ct);
+                        cursor.ProtocolEpoch, ct, expectedAgreementId: header.AgreementId);
                     if (header.MatchesReadback(basis, confirmedHeader.Receipt))
                         headerReadback = confirmedHeader.Receipt.OperationId;
                 }

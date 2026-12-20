@@ -214,7 +214,9 @@ internal static class SqlWriteProtocolAdmission
         { SqlServerWorkspace.SqlObjectHeaderCommand.EmptyModeFixtureKind, adapter => adapter is SqlServerWorkspace.SqlObjectHeaderCommand h && h.IsEmptyMode ? h.FixtureNonce : null },
         { SqlOwnedEmptyAgreementCreate.FixtureKind, adapter => (adapter as SqlOwnedEmptyAgreementCreate)?.FixtureNonce },
         { SqlOwnedAgreementSubjectCommand.FixtureKind, adapter => (adapter as SqlOwnedAgreementSubjectCommand)?.FixtureNonce },
-        { SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind, adapter => (adapter as SqlServerWorkspace.SqlContractHeaderCommand)?.FixtureNonce },
+        { SqlServerWorkspace.SqlContractHeaderCommand.FixtureKind, adapter => adapter switch
+            { SqlServerWorkspace.SqlContractHeaderCommand header => header.FixtureNonce,
+              SqlKsSitePartCommand part => part.FixtureNonce, _ => null } },
         { SqlSectionCreateCommand.FixtureKind, adapter => (adapter as SqlSectionCreateCommand)?.FixtureNonce },
         { SqlMaterialComponentUnitCommand.FixtureKind, adapter => (adapter as SqlMaterialComponentUnitCommand)?.FixtureNonce },
         { SqlMaterialSupplierCreateCommand.FixtureKind, adapter => (adapter as SqlMaterialSupplierCreateCommand)?.FixtureNonce },

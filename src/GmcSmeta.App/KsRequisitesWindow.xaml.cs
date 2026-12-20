@@ -7,7 +7,7 @@ using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
-/// <summary>SQL Server KS print requisites: legacy edit, or an exact owned read-only view.</summary>
+/// <summary>SQL Server KS print requisites: legacy edit or an exact owned projection with a document-local edit.</summary>
 public partial class KsRequisitesWindow : Window
 {
     private readonly string _connectionString;
@@ -38,6 +38,9 @@ public partial class KsRequisitesWindow : Window
     {
         _owned = new(nonce, print, currentFloor);
         SaveButton.Visibility = Visibility.Collapsed;
+        SitePartBox.MaxLength = 255;
+        SitePartBox.TextChanged += (_, _) => UpdateOwnedButtons();
+        ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _saving || _attempt is { Confirmed: null });
         RequisitesNote.Text = "Печатные данные выбранного договора. Значения можно выделить и скопировать.";
     }
 
@@ -95,7 +98,7 @@ public partial class KsRequisitesWindow : Window
         try
         {
             var token = _readLifetime.Token;
-            var (values, cursor) = await SqlServerKsRequisites.ReadOwnedSnapshotAsync(_connectionString, owned.Nonce, _contractId, owned.Print.ObjectId, owned.Print.AgreementId, start, token);
+            var (values, cursor, editable) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(_connectionString, owned.Nonce, _contractId, owned.Print.ObjectId, owned.Print.AgreementId, start, token);
             if (_closed || !IsLoaded) return;
             if (values.ObjectId != owned.Print.ObjectId || !cursor.IsCompletedContinuationOf(start) ||
                 !cursor.IsCompletedContinuationOf(owned.CurrentFloor()))
@@ -103,12 +106,7 @@ public partial class KsRequisitesWindow : Window
                 StatusText.Text = changed;
                 return;
             }
-            foreach (var box in new TextBox[] { CustomerFullBox, SiteFullBox, SitePartBox, CustOrgBox, CustPostBox,
-                CustNameBox, SecondRoleBox, SecondOrgBox, SecondPostBox, SecondNameBox, WorkTitleBox, WorksStartBox })
-                box.IsReadOnly = true;
-            DisplayValues(values);
-            RequisitesFields.IsEnabled = true;
-            StatusText.Text = "Только просмотр. Сохранение в S-01 пока недоступно.";
+            PublishOwned(values, cursor, editable);
         }
         catch (OperationCanceledException) when (_closed) { }
         catch (Exception ex)
@@ -117,9 +115,29 @@ public partial class KsRequisitesWindow : Window
         }
     }
 
+    private void PublishOwned(SqlServerKsRequisites.Values values, SqlWriteFeedCursor cursor,
+        SqlKsSitePartCommand.Basis? editable)
+    {
+        foreach (var box in new TextBox[] { CustomerFullBox, SiteFullBox, SitePartBox, CustOrgBox, CustPostBox,
+            CustNameBox, SecondRoleBox, SecondOrgBox, SecondPostBox, SecondNameBox, WorkTitleBox, WorksStartBox })
+            box.IsReadOnly = true;
+        DisplayValues(values);
+        _loaded = values;
+        _displayed = cursor;
+        _editable = editable;
+        RequisitesFields.IsEnabled = true;
+        SitePartBox.IsReadOnly = editable is null;
+        SaveButton.Visibility = editable is null ? Visibility.Collapsed : Visibility.Visible;
+        if (editable is not null) SaveButton.Content = "Сохранить";
+        RequisitesNote.Text = editable is null ? "Значения можно выделить и скопировать." :
+            "Можно изменить только часть объекта в этом приложении. Текущие шаблоны КС это поле не печатают.";
+        StatusText.Text = editable is null ? "Только просмотр." : string.Empty;
+        UpdateOwnedButtons();
+    }
+
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (_owned is not null) return;
+        if (_owned is { } owned) { await SaveOwnedAsync(owned); return; }
         if (_closed || _saving || _loaded is null || string.IsNullOrWhiteSpace(_revision) || !SaveButton.IsEnabled) return;
         if (!LegacyAdmissionCurrent)
         {
@@ -196,6 +214,11 @@ public partial class KsRequisitesWindow : Window
         {
             e.Cancel = true;
             StatusText.Text = "Дождитесь подтверждения сохранения реквизитов.";
+        }
+        else if (_attempt is { Confirmed: null })
+        {
+            e.Cancel = true;
+            StatusText.Text = "Сначала нажмите «Сверить запись».";
         }
     }
 

@@ -335,16 +335,28 @@ public static class SqlServerAgreements
             throw new InvalidOperationException("К исходному юридическому договору прикреплены файлы. Перенос без согласованного переноса юридического контекста запрещён.");
     }
 
-    internal static long TransferTarget(SqlConnection conn, SqlTransaction tx, Values source, long targetObject)
+    internal static long TransferTarget(SqlConnection conn, SqlTransaction tx, Values source, long targetObject, out IReadOnlyList<SqlWriteValue> original)
     {
         // Count archived cards as well: a new clone must not obscure a previous
         // legal context, and no existing agreement may be silently substituted.
         using var target=new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.agreements WITH(UPDLOCK,HOLDLOCK) WHERE object_id=@id",conn,tx);
         target.Parameters.Add("@id",SqlDbType.BigInt).Value=targetObject;
         var count=SqlInteger.RequireInt64(target.ExecuteScalar());
-        using var files=new SqlCommand("SELECT TOP(1) id FROM dbo.agreement_files WITH(UPDLOCK,HOLDLOCK) WHERE agreement_id=@id",conn,tx);
-        files.Parameters.Add("@id",SqlDbType.BigInt).Value=source.Id;
-        ValidateTransferDestination(count==0?0:1,files.ExecuteScalar() is not null);
+        using (var guard = new SqlCommand($$"""
+            SELECT {{SqlEmptyObjectAgreementCreate.NativeColumns}},CASE WHEN EXISTS(SELECT 1 FROM dbo.agreement_files WITH(UPDLOCK,HOLDLOCK)
+                WHERE agreement_id=a.id) THEN 1 ELSE 0 END
+            FROM dbo.agreements a WITH(UPDLOCK,HOLDLOCK) WHERE a.id=@id AND a.object_id=@source AND a.archived=0
+            """,conn,tx))
+        {
+            guard.Parameters.Add("@id",SqlDbType.BigInt).Value=source.Id;
+            guard.Parameters.Add("@source",SqlDbType.BigInt).Value=source.ObjectId;
+            using var row=guard.ExecuteReader();
+            if(!row.Read())
+                throw new DBConcurrencyException("Исходный юридический договор изменился.");
+            original=SqlEmptyObjectAgreementCreate.ReadNativeValues(row,0);
+            SqlServerWorkspace.RequireTransferSource(original,source);
+            ValidateTransferDestination(count==0?0:1,SqlFlag.Read(row,original.Count));
+        }
         var print=source.Print with{ObjectId=targetObject};
         return Save(conn,tx,source with{Id=0,ObjectId=targetObject,Print=print},captureWithTrigger:true);
     }

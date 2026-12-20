@@ -17,6 +17,47 @@ public sealed class SqlContractHeaderCommandTests
         Command.Create(Guid.NewGuid().ToString("N"), basis, properties, Guid.NewGuid(), Guid.NewGuid());
 
     [Fact]
+    public void Linked_numbered_main_can_edit_its_own_name_and_note_without_changing_the_card()
+    {
+        var old = Original("A");
+        var doc = old.Row.Display with { Kind = "main" };
+        var basis = old with { Identity = old.Identity with { DocumentKind = "main", AnnexNumber = "2" }, Row = old.Row with { Display = doc }, Card = new(19, "0011223344556677") };
+        var request = new ContractProperties(Kind: "main", Name: "B", Note: "Новая запись") { AgreementId = 19L, AnnexNumber = "2" };
+        var command = Create(basis, request)!;
+        Assert.Equal(new[] { "name", "note" }, command.Intent.Changes.Select(c => c.Target.Field).ToArray());
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var inverse = command.CreateInverse(command.Intent.ClientSessionId, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Null(inverse.Intent.Changes.Single(c => c.Target.Field == "note").Desired.Value);
+        var updated = basis with { Row = basis.Row with { Name = "B", Note = "Новая запись" } };
+        Assert.True(command.MatchesReadback(updated, receipt));
+        Assert.False(command.MatchesReadback(updated with { Card = new(19, "0011223344556678") }, receipt));
+        Assert.False(command.MatchesReadback(updated with { Card = new(20, "0011223344556677") }, receipt));
+        Assert.Contains(command.Intent.Expectations, x => x.Target.Entity == SqlWriteEntity.Agreement && x.Target.Id == 19 && x.Target.Field == "row_version");
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { Card = null }, request));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { Row = basis.Row with { Display = doc with { Locked = true } } }, request));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, request with { CompanyId = 7L }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, request with { AgreementId = 20L }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, request with { AnnexNumber = "3" }));
+    }
+
+    [Fact]
+    public void Application_text_write_and_post_journal_verify_the_same_card_and_all_its_signed_acts()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var src = File.ReadAllText(Path.Combine(app, "..", "GmcSmeta.Core", "Db", "SqlServerWorkspace.ContractHeaderCommand.cs"));
+        Assert.Contains("WHERE g.id=@agreement AND g.object_id=@object AND g.archived=0", src);
+        Assert.Contains("ON a.contract_id=member.id", src);
+        Assert.Contains("WHERE member.agreement_id=@agreement AND (a.signed IS NULL OR a.signed<>0)", src);
+        var apply = src[src.IndexOf("private SqlWriteReceipt ApplyCore", StringComparison.Ordinal)..];
+        Assert.Contains("before.Card != original.Card", apply);
+        var terminal = apply[apply.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal)..];
+        Assert.Contains("original.Epoch, true, default, AgreementId)", terminal);
+        Assert.Contains("after.Card != before.Card", terminal);
+        var readback = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
+        Assert.Contains("expectedAgreementId: header.AgreementId", readback);
+    }
+
+    [Fact]
     public void Existing_kp_owner_evidence_keeps_the_original_wire_digest()
     {
         var before = Original() with
@@ -385,7 +426,8 @@ public sealed class SqlContractHeaderCommandTests
         Assert.Contains("dialog.RestoreScopedCompanyDraft(draft.CompanyId, vatText)", source);
         Assert.Contains("changedCompany || changedVat ? dialog.VatBox.Text : null", source);
         Assert.Contains("if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;", source);
-        Assert.DoesNotContain("dialog.CompanyCombo.IsEnabled = ", source);
+        Assert.Contains("if (linkedApplication)", source);
+        Assert.Contains("dialog.CompanyCombo.IsEnabled = false;", source);
         Assert.Contains("includeNumberAdmission: true", source);
         Assert.Contains("dialog.NumberBox.IsReadOnly = !basis.NumberEligible;", source);
         Assert.Contains("basis.NumberEligible && StringComparer.Ordinal.Equals(draft.BasisNumber, basis.Identity.NativeNumber)", source);

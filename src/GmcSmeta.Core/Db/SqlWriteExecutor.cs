@@ -172,6 +172,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(kpArchive.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlEmptyKpTrashCommand emptyKpTrash)
                 return (SqlWriteJournalResult.Recorded(emptyKpTrash.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlKsSitePartCommand part)
+                return (SqlWriteJournalResult.Recorded(part.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerWorkspace.SqlContractHeaderCommand header)
                 return (SqlWriteJournalResult.Recorded(header.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlActChargeCommand { RequiresTerminalGraph: true } charge)

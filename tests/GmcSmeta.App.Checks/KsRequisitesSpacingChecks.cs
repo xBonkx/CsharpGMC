@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using GmcSmeta.App;
+using GmcSmeta.Core.Db;
 using Microsoft.Data.SqlClient;
 
 /// <summary>
@@ -25,6 +26,7 @@ internal static class KsRequisitesSpacingChecks
 
     internal static void Run(string? outputDirectory = null, bool writeEvidence = true)
     {
+        CheckOwnedSitePartControls();
         var output = Path.GetFullPath(outputDirectory ?? Path.Combine("outputs", "space13"));
         if (writeEvidence) Directory.CreateDirectory(output);
         var report = new List<string> { "scope\twidth\tleft\tright\tgap\texpected" };
@@ -65,6 +67,34 @@ internal static class KsRequisitesSpacingChecks
             "heading 7 DIP, separator 10 DIP, signer columns 8 DIP, footer 10 DIP; " +
             "multiline fields use MinHeight, not a fixed Height, at 780 and 650 DIP.");
         if (writeEvidence) Console.WriteLine("SPACE-13 evidence: " + output);
+    }
+
+    // Actual WPF controls, without showing the dialog or connecting to SQL.
+    private static void CheckOwnedSitePartControls()
+    {
+        var epoch = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(epoch, 10, 0, 7);
+        var window = new KsRequisitesWindow("", 3, "unused", new(1, 2, cursor), () => cursor);
+        try
+        {
+            var values = new SqlServerKsRequisites.Values(1, "Объект", "", "", "", "", "", "", "", "", "", "", "", "Часть");
+            var basis = new SqlKsSitePartCommand.Basis(epoch, 3, 1, 2, "main", null, null, null, "0000000000000001", "Часть");
+            var publish = typeof(KsRequisitesWindow).GetMethod("PublishOwned",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("Нет публикации снимка реквизитов.");
+            var field = Named<TextBox>(window, "SitePartBox");
+            var signer = Named<TextBox>(window, "CustNameBox");
+            var save = Named<Button>(window, "SaveButton");
+            publish.Invoke(window, [values, cursor, null]);
+            Require(field.IsReadOnly && signer.IsReadOnly && save.Visibility == Visibility.Collapsed, "Unadmitted requisites became writable.");
+            publish.Invoke(window, [values, cursor, basis]);
+            Require(!field.IsReadOnly && signer.IsReadOnly && save.Visibility == Visibility.Visible && !save.IsEnabled, "An unchanged or shared field is writable.");
+            field.Text = "Цех";
+            Require(save.IsEnabled, "Changing the admitted site part did not enable Save.");
+            field.Text = "Часть";
+            Require(!save.IsEnabled, "Restoring the original value left Save enabled.");
+        }
+        finally { window.Close(); }
     }
 
     private static KsRequisitesWindow CreateWindow()
@@ -133,7 +163,10 @@ internal static class KsRequisitesSpacingChecks
         Require(Math.Abs(gap - expected.Top) <= Tolerance,
             $"{scope}: footer top gap is {gap:0.#} DIP, expected LayoutFormFooterGap {expected.Top:0.#} DIP.");
         report.Add($"{scope}\t{width:0}\tRequisitesBody\tRequisitesFooter\t{gap:0.##}\t{expected.Top:0.##}");
-        var buttons = footer.Children.OfType<Button>().OrderBy(button => Grid.GetColumn(button)).ToArray();
+        var legacyUndo = footer.Children.OfType<Button>().Single(button => button.Name == "UndoSitePartButton");
+        Require(legacyUndo.Visibility == Visibility.Collapsed, $"{scope}: S-01 Undo appeared in the legacy form.");
+        var buttons = footer.Children.OfType<Button>().Where(button => button.Visibility == Visibility.Visible)
+            .OrderBy(button => Grid.GetColumn(button)).ToArray();
         Require(buttons.Length == 2, $"{scope}: the footer has {buttons.Length} action buttons instead of 2.");
         var actionGap = (Thickness)footer.FindResource("LayoutDialogActionGap");
         var buttonGap = Bounds(buttons[1], footer).Left - Bounds(buttons[0], footer).Right;

@@ -97,11 +97,14 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="StatusText" Foreground="{StaticResource UiMutedTextBrush}"
                        VerticalAlignment="Center" TextWrapping="Wrap" Margin="2,0,12,0"/>
-            <Button x:Name="CloseButton" Grid.Column="1" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" Click="Close_Click" Margin="{StaticResource LayoutDialogActionGap}"/>
-            <Button x:Name="SaveButton" Grid.Column="2" Content="Сохранить реквизиты"
+            <Button x:Name="UndoSitePartButton" Grid.Column="1" Content="Отменить правку" Visibility="Collapsed"
+                    Click="UndoOwned_Click" Style="{StaticResource PythonToolbarButton}" Margin="{StaticResource LayoutDialogActionGap}"/>
+            <Button x:Name="CloseButton" Grid.Column="2" Style="{StaticResource PythonToolbarButton}" Content="Закрыть" Click="Close_Click" Margin="{StaticResource LayoutDialogActionGap}"/>
+            <Button x:Name="SaveButton" Grid.Column="3" Content="Сохранить реквизиты"
                     IsEnabled="False" Click="Save_Click" Style="{StaticResource PrimaryButton}"/>
         </Grid>
     </Grid>

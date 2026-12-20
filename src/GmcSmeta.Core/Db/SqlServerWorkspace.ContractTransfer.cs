@@ -150,7 +150,7 @@ public static partial class SqlServerWorkspace
     }
 
     private static void VerifyTransferPostimage(SqlConnection conn, SqlTransaction tx, long contractId,
-        long sourceId, long targetId, long? sourceLegal, long? targetLegal, IReadOnlyList<TransferDocument> expected)
+        long sourceId, long targetId, long? sourceLegal, long? targetLegal, IReadOnlyList<TransferDocument> expected, TransferLegalProof? print)
     {
         RequireTransferDocumentPostimage(expected, ReadTransferGroup(conn, tx, contractId,
             readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true));
@@ -168,17 +168,57 @@ public static partial class SqlServerWorkspace
             """;
         // Pre-legal installations never reference the optional agreement schema.
         using var proof = new SqlCommand("SELECT CASE WHEN " + endpoints +
-            (sourceLegal.HasValue ? "\n" + legal : "") + "\nTHEN 1 ELSE 0 END", conn, tx);
+            (sourceLegal.HasValue ? "\n" + legal : "") + "\nTHEN 1 ELSE 0 END;" +
+            (sourceLegal.HasValue ? "SELECT " + SqlEmptyObjectAgreementCreate.NativeColumns +
+                " FROM dbo.agreements a WHERE (a.id=@sourceLegal AND a.object_id=@source OR a.id=@targetLegal AND a.object_id=@target)" +
+                " AND a.archived=0 ORDER BY CASE WHEN a.id=@sourceLegal THEN 0 ELSE 1 END;" : ""), conn, tx);
         proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceId;
         proof.Parameters.Add("@target", SqlDbType.BigInt).Value = targetId;
         if (sourceLegal is long oldLegal)
         {
+            if (print is null || targetLegal is null) throw new DBConcurrencyException("Нет исходных реквизитов переноса.");
             proof.Parameters.Add("@sourceLegal", SqlDbType.BigInt).Value = oldLegal;
             proof.Parameters.Add("@targetLegal", SqlDbType.BigInt).Value = (object?)targetLegal ?? DBNull.Value;
             proof.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
         }
-        if (SqlInteger.RequireInt64(proof.ExecuteScalar()) != 1)
+        using var row = proof.ExecuteReader();
+        if (!row.Read() || SqlInteger.ReadInt64(row,0) != 1)
             throw new DBConcurrencyException("Объекты или юридические связи переноса не подтверждены.");
+        if (print is not null)
+        {
+            if (!row.NextResult()) throw new DBConcurrencyException("Нет подтверждения реквизитов перенесённого договора.");
+            RequireTransferLegalPostimages(row, print.SourceValues, print.CloneValues);
+        }
+    }
+
+    // The preview mapper maps nullable text to "" and integer widths to long.
+    // Compare its logical fields when obtaining locks, but keep the exact provider
+    // values for the end-of-transaction proof of the unchanged source card.
+    internal static void RequireTransferSource(IReadOnlyList<SqlWriteValue> native,SqlServerAgreements.Values shown)
+    {
+        var projected=SqlEmptyObjectAgreementCreate.NativeValues(shown);
+        if(native.Count!=projected.Count) throw new DBConcurrencyException("Состав реквизитов договора изменился.");
+        for(int i=0;i<native.Count;i++)
+        {
+            var current=native[i].Value;
+            if(projected[i].MatchesNative(current) || (current is null && projected[i].Value is "") ||
+                (i==2 && current is not null && projected[i].Value is long company && SqlInteger.RequireInt64(current)==company)) continue;
+            throw new DBConcurrencyException("Реквизиты исходного договора изменились до переноса.");
+        }
+    }
+
+    internal static void RequireTransferLegalPostimages(DbDataReader row,IReadOnlyList<SqlWriteValue> source,
+        IReadOnlyList<SqlWriteValue> clone)
+    {
+        bool Matches(IReadOnlyList<SqlWriteValue> expected)
+        {
+            if(row.FieldCount!=expected.Count || !row.Read()) return false;
+            for(var i=0;i<expected.Count;i++)
+                if(!expected[i].MatchesNative(row.IsDBNull(i)?null:row.GetValue(i))) return false;
+            return true;
+        }
+        if (!Matches(source) || !Matches(clone) || row.Read())
+            throw new DBConcurrencyException("Реквизиты исходного договора или его копии изменились при переносе.");
     }
 
     public static void TransferContract(string cs,long contractId,long sourceId,long targetId,
@@ -192,12 +232,13 @@ public static partial class SqlServerWorkspace
         var applied = ApplyContractTransferInTransaction(conn, tx, contractId, sourceId, targetId, expectedIds);
         BumpRevision(conn,tx);
         VerifyTransferPostimage(conn, tx, applied.ContractId, applied.SourceId, applied.TargetId,
-            applied.SourceLegalId, applied.TargetLegalId, applied.Documents);
+            applied.SourceLegalId, applied.TargetLegalId, applied.Documents, applied.LegalProof);
         tx.Commit();
     }
 
     private sealed record AppliedContractTransfer(long ContractId, long SourceId, long TargetId,
-        long? SourceLegalId, long? TargetLegalId, IReadOnlyList<TransferDocument> Documents);
+        long? SourceLegalId, long? TargetLegalId, IReadOnlyList<TransferDocument> Documents, TransferLegalProof? LegalProof);
+    private sealed record TransferLegalProof(IReadOnlyList<SqlWriteValue> SourceValues, IReadOnlyList<SqlWriteValue> CloneValues);
 
     // One business mutation/audit body. The caller owns admission, its transaction and finally
     // verifies the returned physical IDs and document images after its revision/journal write.
@@ -233,7 +274,15 @@ public static partial class SqlServerWorkspace
         max.Parameters.Add("@target",SqlDbType.BigInt).Value=targetId;
         var order=SqlInteger.RequireInt32(max.ExecuteScalar());
         var hasLegal=legal is not null;
-        long? targetLegal=legal is not null?SqlServerAgreements.TransferTarget(conn,tx,legal,targetId):null;
+        long? targetLegal=null;
+        TransferLegalProof? legalProof=null;
+        if(legal is not null)
+        {
+            targetLegal=SqlServerAgreements.TransferTarget(conn,tx,legal,targetId,out var original);
+            var cloned=SqlEmptyObjectAgreementCreate.NativeValues(SqlServerAgreements.Validate(legal)).ToArray();
+            cloned[2]=original[2]; // same native company_id column, including legacy integer widths
+            legalProof=new(original,cloned);
+        }
         var expectedPostimage = new List<TransferDocument>(group.Count);
         foreach(var doc in group)
         {
@@ -260,6 +309,6 @@ public static partial class SqlServerWorkspace
             expectedPostimage.Add(doc with { ObjectId = targetId, Order = order, LegalId = targetLegal });
             Log(conn,tx,"contract",doc.Id,"move",$"Из «{source.Name}» в «{target.Name}»",doc.Id,targetId);
         }
-        return new(contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage);
+        return new(contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage, legalProof);
     }
 }

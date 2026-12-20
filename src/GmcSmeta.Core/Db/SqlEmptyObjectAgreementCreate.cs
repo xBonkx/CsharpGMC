@@ -38,10 +38,13 @@ internal static class SqlEmptyObjectAgreementCreate
         return SqlServerAgreements.Save(conn,tx,v,captureWithTrigger:true);
     }
 
+    // Physical values written by SqlServerAgreements.Save, in NativeValues order.
+    internal const string NativeColumns = "a.number,a.agreement_date,a.company_id,a.subject,a.works_start,a.works_end," +
+        "a.customer_address,a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full," +
+        "a.cust_org,a.cust_post,a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title";
+
     internal static string CreatedProofSql(bool requireEmptyObject) => $$"""
-            SELECT a.id,a.object_id,a.archived,a.number,a.agreement_date,a.company_id,a.subject,a.works_start,a.works_end,
-              a.customer_address,a.contractor_full,a.contractor_post,a.contractor_name,a.customer_full,
-              a.cust_org,a.cust_post,a.cust_name,a.second_role,a.second_org,a.second_post,a.second_name,a.work_title,
+            SELECT a.id,a.object_id,a.archived,{{NativeColumns}},
               CASE WHEN EXISTS(SELECT 1 FROM dbo.contracts WHERE agreement_id=a.id)
                   {{(requireEmptyObject?"OR EXISTS(SELECT 1 FROM dbo.contracts WHERE object_id=@object) ":"")}}OR EXISTS(SELECT 1 FROM dbo.agreement_migration_links WHERE agreement_id=a.id)
                   OR EXISTS(SELECT 1 FROM dbo.agreement_files WHERE agreement_id=a.id) THEN 1 ELSE 0 END
@@ -57,11 +60,14 @@ internal static class SqlEmptyObjectAgreementCreate
         if(id<=0 || !row.Read() || SqlInteger.ReadInt64(row,0)!=id || SqlInteger.ReadInt64(row,1)!=objectId ||
             SqlFlag.Read(row,2) || row.GetInt32(22)!=0)
             throw new DBConcurrencyException("Созданный юридический договор не подтверждён.");
-        var actual=Enumerable.Range(3,19).Select(i=>SqlWriteValue.From(row.IsDBNull(i)?null:row.GetValue(i))).ToArray();
+        var actual=ReadNativeValues(row,3);
         if(row.Read() || !actual.SequenceEqual(NativeValues(v)))
             throw new DBConcurrencyException("Записанные реквизиты или состав юридических договоров изменились.");
         return new(id,objectId,SqlActSignatureCommand.Digest(actual.Select(x=>x.Value).ToArray()));
     }
+
+    internal static IReadOnlyList<SqlWriteValue> ReadNativeValues(System.Data.Common.DbDataReader row,int start) =>
+        Enumerable.Range(start,19).Select(i=>SqlWriteValue.From(row.IsDBNull(i)?null:row.GetValue(i))).ToArray();
 
     internal static IReadOnlyList<SqlWriteValue> NativeValues(SqlServerAgreements.Values v)
     {

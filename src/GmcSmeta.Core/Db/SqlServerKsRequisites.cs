@@ -50,6 +50,23 @@ public static class SqlServerKsRequisites
         }, token);
     }
 
+    internal static Task<(Values Data, SqlWriteFeedCursor Cursor, SqlKsSitePartCommand.Basis? Editable)> ReadOwnedEditableSnapshotAsync(
+        string connectionString, string nonce, long contractId, long expectedObjectId, long expectedAgreementId,
+        SqlWriteFeedCursor floor, CancellationToken token = default)
+    {
+        if (contractId <= 0 || expectedObjectId <= 0 || expectedAgreementId <= 0 || floor is not { IsPartial:false })
+            throw new SqlWriteDependencyException("Нет выбранного приложения договора.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn,tx,ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
+            var data = Read(conn, contractId, ct, tx, (expectedObjectId, expectedAgreementId));
+            var editable = SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(SqlKsSitePartCommand.HeaderKind)
+                ? SqlKsSitePartCommand.Capture(conn,tx,cursor.ProtocolEpoch,contractId,expectedObjectId,expectedAgreementId,ct)
+                : null;
+            return (data, cursor, editable);
+        },token);
+    }
+
     // Read-only, revision-checked default for the first KS-2 or a backdated act.
     public static (DateTime? Start, string Revision) ReadCreationStartSnapshot(
         string connectionString, long contractId, string? expectedRevision = null,

@@ -67,7 +67,7 @@ public sealed class ContractTransferPolicyTests
         Assert.DoesNotContain("CheckRevision(", body);
         Assert.DoesNotContain("BumpRevision(", body);
         Assert.DoesNotContain("tx.Commit(", body);
-        Assert.Contains("return new(contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage);", body);
+        Assert.Contains("return new(contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage, legalProof);", body);
         var legal = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlServerAgreements.cs"))
             .Split("internal static long TransferTarget(", StringSplitOptions.None)[1];
         Assert.Contains("ValidateTransferDestination(", legal);
