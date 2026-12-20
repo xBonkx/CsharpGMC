@@ -893,8 +893,19 @@ public partial class EstimateView
                 prepared.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true }) &&
             (prepared.Adapter is not SqlStageRestoreCommand stage || stage.AffectsLiveContract(_contractId)))
         {
-            _stageReadbackRequired = true;
-            RefreshInlineStagesSelectionButtons();
+            void RequireStageReadback()
+            {
+                _stageReadbackRequired = true;
+                RefreshInlineStagesSelectionButtons();
+            }
+            if (prepared.Adapter is SqlPositionOrderCommand && ownerBeforeAdmission is not null)
+            {
+                // A reentrant view change can still refuse a mouse reorder.
+                // No FIFO admission means no stage readback is owed.
+                var begin = displayAccepted;
+                displayAccepted = () => { RequireStageReadback(); begin?.Invoke(); };
+            }
+            else RequireStageReadback();
         }
         SetStatus($"Сохранение… ({pending})", false);
 

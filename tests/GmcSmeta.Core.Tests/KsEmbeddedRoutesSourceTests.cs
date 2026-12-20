@@ -32,8 +32,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("EmbeddedEditor.ScopedReadCursor is not { IsPartial: false } cursor", workspace);
         Assert.Contains("_ownedProgressEpoch = cursor.ProtocolEpoch;", workspace);
         Assert.Contains("await RefreshOwnedProgressAsync(nonce);", workspace);
-        Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;", workspace);
-        Assert.Contains("CanOpenSettings => _ownedKs2Nonce is null", Source("ContractActsWorkspace.Commands.cs"));
+        Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null || acts ? Visibility.Visible : Visibility.Collapsed;", workspace);
+        Assert.Contains("SettingsButton.IsEnabled = CanOpenSettings", workspace);
         var ownedWorkspace = Source("ContractActsWorkspace.OwnedKs2.cs");
         var admission = ownedWorkspace.IndexOf("RequireOwnedFixtureTarget", StringComparison.Ordinal);
         var binding = ownedWorkspace.IndexOf("BindOwnedSchema32EditableAsync", StringComparison.Ordinal);
@@ -487,11 +487,51 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("ReferenceEquals(target.Overview, _allActs)", commands);
         Assert.Contains("overview.RequestInitialCosts(scope);", commands);
         Assert.Contains("ReferenceEquals(scope, CaptureInitialCostsScope())", tree);
-        Assert.Contains("CurrentSettingsTarget(sender) is null", host);
+        Assert.Contains("ReferenceEquals(CurrentSettingsTarget(sender), target)", host);
         Assert.Contains("new KsRequisitesWindow(target.Connection, target.Document, LegacyTargetCurrent)", host);
         Assert.Contains("bool LegacyTargetCurrent() => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible", host);
         Assert.Contains("target.Connection == _connectionString && target.Document == _contractId", host);
         Assert.Contains("ReferenceEquals(target.Overview, _allActs)", host);
+    }
+
+    [Fact]
+    public void OwnedSettingsOfferOnlyInitialCostsAndPinTheSameWorkspaceThroughConfirmation()
+    {
+        var commands = Source("ContractActsWorkspace.Commands.cs");
+        var host = Source("ContractActsWorkspace.xaml.cs");
+        var tree = Source("AllContractActsWindow.ActCommands.cs");
+        var initial = Source("AllContractActsWindow.InitialCosts.cs");
+        Assert.Contains("ActsPage.IsVisible && EditorGroupHost.Content is null", commands);
+        Assert.Contains("EditorGroupHost.IsVisibleChanged += (_, _) => SettingsButton.IsEnabled = CanOpenSettings;", host);
+        Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null || acts ? Visibility.Visible : Visibility.Collapsed;", host);
+        Assert.Contains("x:Name=\"SettingsButton\" IsEnabled=\"False\"", Source("ContractActsWorkspace.xaml"));
+        Assert.Contains("_allActs?.CaptureInitialCostsScope() is not null", commands);
+        Assert.Contains("RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null };", commands);
+        Assert.Contains("CurrentSettingsTarget(sender) is not { ScopedNonce: null } target", host);
+        Assert.Contains("target.ScopedNonce == _ownedKs2Nonce", commands);
+        Assert.Contains("ReferenceEquals(overview.ScopedOverviewCursor, target.Cursor)", commands);
+        Assert.Contains("overview.RequestInitialCosts(scope, OwnedTargetCurrent);", commands);
+        Assert.Contains("hostCurrent?.Invoke() != false", tree);
+        Assert.Contains("cardCurrent?.Invoke() == false", initial);
+        Assert.Contains("TryBeginGroupMutation(cardCurrent)", initial);
+        Assert.Contains("SqlKsGroupCommand.CorrectInitialOwnedSchema32(_scopedNonce!", initial);
+    }
+
+    [Fact]
+    public void CachedActReturnRefreshesSettingsAndCannotReviveAnOldMenuVisit()
+    {
+        var host = Source("ContractActsWorkspace.xaml.cs");
+        Assert.Contains("ActsPage.IsVisibleChanged += (_, _) => SettingsButton.IsEnabled = CanOpenSettings;", host);
+        var visibility = host[host.IndexOf("IsVisibleChanged += (_, _) =>\n", StringComparison.Ordinal)..
+            host.IndexOf("public void Bind(", StringComparison.Ordinal)];
+        Assert.Contains("SettingsButton.IsEnabled = CanOpenSettings;", visibility);
+        var commands = Source("ContractActsWorkspace.Commands.cs");
+        Assert.Contains("_allActs?.ScopedOverviewCursor, owner, _groupPresentationVersion", commands);
+        Assert.Contains("target.Visit == _groupPresentationVersion", commands);
+        Assert.Contains("bool OwnedTargetCurrent() => IsCurrentSettingsHost(target)", commands);
+        var reports = Source("ContractActsWorkspace.GroupReport.cs");
+        var suspend = reports[reports.IndexOf("private void SuspendEditorGroupReport()", StringComparison.Ordinal)..];
+        Assert.Contains("++_groupPresentationVersion", suspend);
     }
 
     [Fact]

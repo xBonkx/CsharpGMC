@@ -342,7 +342,7 @@ public sealed class EstimateDocumentActionsSourceTests
         var drag = Source("EstimateView.DragDrop.cs");
         Assert.Contains("await DropScopedOrderAsync(snapshot, source, destination)", drag);
         Assert.Contains("allowCrossSystem: false", drag);
-        Assert.Contains("await ApplyScopedOrderAsync(snapshot, selected, step.Preview)", drag);
+        Assert.Contains("await ApplyScopedOrderAsync(snapshot, selected, step.Preview,", drag);
         Assert.Contains("allowInlineOrder: data.Kind == DragKind.Rows", drag);
         Assert.Contains("!selected.Select(r => (long)(r.Source.ParentPositionId ?? r.Id)).ToHashSet().SetEquals(source.Ids)", drag);
         Assert.DoesNotContain("selection.Any(r => r.IsSub)", drag);

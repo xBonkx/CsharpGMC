@@ -17,6 +17,7 @@ public sealed class ProcurementOrderDialog : Window
     private readonly ComboBox _stage;
     private readonly TextBox _order;
     private readonly TextBox _invoice;
+    private readonly CheckBox _clearInvoice;
     private readonly CheckBox _setPayment;
     private readonly CheckBox _clearPayment;
     private readonly DatePicker _payment;
@@ -26,7 +27,8 @@ public sealed class ProcurementOrderDialog : Window
         _supplier.Text.Trim() : null;
     public string? Stage => (_stage.SelectedItem as Choice)?.Code;
     public string? OrderRef => _single || !string.IsNullOrWhiteSpace(_order.Text) ? _order.Text.Trim() : null;
-    public string? InvoiceRef => _single || !string.IsNullOrWhiteSpace(_invoice.Text) ? _invoice.Text.Trim() : null;
+    public string? InvoiceRef => _clearInvoice.IsChecked == true ? string.Empty :
+        _single || !string.IsNullOrWhiteSpace(_invoice.Text) ? _invoice.Text.Trim() : null;
     public DateTime? PaidDate => _setPayment.IsChecked == true ? _payment.SelectedDate : null;
     public bool ClearPaidDate => _clearPayment.IsChecked == true;
     internal bool ChangesOwnedSupplier { get; private set; }
@@ -39,6 +41,13 @@ public sealed class ProcurementOrderDialog : Window
         if (_single || selectedCount < 2) return;
         _clearPayment.Content = $"Очистить дату у всех ({selectedCount})";
         _clearPayment.IsEnabled = true;
+    }
+
+    internal void AllowReviewedInvoiceClear(int selectedCount)
+    {
+        if (_single || selectedCount < 2) return;
+        _clearInvoice.Content = $"Очистить у всех ({selectedCount})";
+        _clearInvoice.Visibility = Visibility.Visible;
     }
 
     public ProcurementOrderDialog(IReadOnlyList<ProcurementPreviewRow> rows,
@@ -190,7 +199,17 @@ public sealed class ProcurementOrderDialog : Window
         _order = new TextBox { Text = current?.OrderRef ?? "", ToolTip = "заявка 146 / заказ № 191 / ЗВК 219" };
         Place(form, "Заявка / заказ", _order, 3);
         _invoice = new TextBox { Text = current?.InvoiceRef ?? "", ToolTip = "№ счёта" };
-        Place(form, "Счёт", _invoice, 4);
+        _clearInvoice = new CheckBox { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
+        _clearInvoice.SetResourceReference(MarginProperty, "LayoutOrderDateOptionGap");
+        System.Windows.Automation.AutomationProperties.SetName(_clearInvoice, "Очистить номера счетов у всех выделенных");
+        _clearInvoice.Checked += (_, _) => _invoice.IsEnabled = false;
+        _clearInvoice.Unchecked += (_, _) => _invoice.IsEnabled = true;
+        var invoiceRow = new DockPanel();
+        DockPanel.SetDock(_clearInvoice, Dock.Right);
+        invoiceRow.Children.Add(_clearInvoice);
+        DynamicFormLayout.Field(_invoice);
+        invoiceRow.Children.Add(_invoice);
+        Place(form, "Счёт", invoiceRow, 4);
         var paymentRow = new WrapPanel { Orientation = Orientation.Horizontal };
         _setPayment = new CheckBox
         {
@@ -260,11 +279,12 @@ public sealed class ProcurementOrderDialog : Window
         _stage.TabIndex = 2;
         _order.TabIndex = 3;
         _invoice.TabIndex = 4;
-        _setPayment.TabIndex = 5;
-        _payment.TabIndex = 6;
-        _clearPayment.TabIndex = 7;
-        save.TabIndex = 8;
-        cancel.TabIndex = 9;
+        _clearInvoice.TabIndex = 5;
+        _setPayment.TabIndex = 6;
+        _payment.TabIndex = 7;
+        _clearPayment.TabIndex = 8;
+        save.TabIndex = 9;
+        cancel.TabIndex = 10;
         buttons.Children.Add(save);
         buttons.Children.Add(cancel);
         Content = DynamicFormLayout.WithFooter(root, buttons);

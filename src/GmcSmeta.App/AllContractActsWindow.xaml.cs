@@ -530,7 +530,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (!CanUseTree || _scope is null || !_visibleRows.ContainsKey(act.Id)) return;
         if (_scopedNonce is not null)
         {
-            _ = TryOpenOwnedAct(act);
+            if (!TryOpenOwnedAct(act)) QueueTreeSelection();
             return; // never use the legacy ActRequested in an owned context
         }
         if (ActRequested is not { } open) return;

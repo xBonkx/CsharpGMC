@@ -66,7 +66,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     internal static KsGroupReportWindow CreateOwnedSchema32(string cs,string nonce,SqlWriteFeedCursor cursor,
         long contractId,string key,IReadOnlyList<long>? selectedActIds=null,SqlServerActs.ActInfo? member=null,
-        Func<SqlWriteFeedCursor?>? liveCursor=null)
+        Func<SqlWriteFeedCursor?>? liveCursor=null, long? expectedAgreementId=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         ArgumentNullException.ThrowIfNull(cursor);
@@ -82,13 +82,16 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 throw new SqlWriteDependencyException("Исходный список КС изменился. Откройте отчёт заново.");
             return SqlFeedSnapshot.RequireRecoveryBasis(cursor,live)!;
         }
-        return new(cs,contractId,key,null,selected,member?.Id,token=>
+        return new(cs,contractId,key,null,selected,member?.Id,async token=>
         {
             var floor = ReadFloor();
-            return member is not null
-                ? SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,floor,contractId,member.Id,
+            var package = member is not null
+                ? await SqlServerKsPrintData.ReadOwnedActAsync(cs,nonce,floor,contractId,member.Id,
                     member.Number,member.Date,single:false,token:token,forceGroup:true,expectedGroup:key)
-                : SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,floor,contractId,key,selected,token);
+                : await SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,floor,contractId,key,selected,token);
+            if (expectedAgreementId is long agreement && package.Scope.LegalAgreementId != agreement)
+                throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
+            return package;
         },nonce,ReadFloor);
     }
 

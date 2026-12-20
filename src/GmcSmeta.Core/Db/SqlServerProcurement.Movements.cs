@@ -482,46 +482,54 @@ public static partial class SqlServerProcurement
     // Only the native, unfiltered leading position key can authorize this
     // extra proof; an unavailable/oversized range does not extend legacy admission.
     private const int IndependentMovementLedgerLimit = 4096;
-    internal const string IndependentMovementIndexSql = """
+    private const string LeadingPositionIndexPrefix = """
         SELECT TOP (1) i.name FROM sys.indexes i
         JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
           AND k.key_ordinal=1 AND k.is_included_column=0
         JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
-        WHERE i.object_id=OBJECT_ID(N'dbo.movements',N'U') AND i.type IN (1,2)
+        WHERE i.object_id=
+        """;
+    private const string LeadingPositionIndexSuffix = """
+         AND i.type IN (1,2) AND i.data_space_id>0
           AND i.has_filter=0 AND i.is_disabled=0 AND i.is_hypothetical=0
           AND c.name=N'position_id' AND c.system_type_id=TYPE_ID(N'bigint')
           AND c.user_type_id=c.system_type_id AND c.max_length=8 AND c.is_computed=0
         ORDER BY i.index_id;
         """;
+    internal const string IndependentMovementIndexSql = LeadingPositionIndexPrefix +
+        "OBJECT_ID(N'dbo.movements',N'U')" + LeadingPositionIndexSuffix;
 
     internal readonly record struct IndependentMovementLedgerRow(long Id, string? Kind, long? Shipment, long? QuantityBits);
     private sealed record IndependentMovementLedger(string IndexName, IReadOnlyList<IndependentMovementLedgerRow> Rows);
 
-    internal static string IndependentMovementLedgerSql(string indexName)
+    internal static string IndependentMovementLedgerSql(string indexName, bool boundedKind = false)
     {
         if (string.IsNullOrEmpty(indexName) || indexName.Length > 128)
             throw new InvalidDataException("Invalid movement index name.");
         // Only a sys.indexes identifier is interpolated; brackets are escaped.
         // No ordering step: stock Pilot has (position_id, kind), not (position_id, id).
         var indexIdentifier = "[" + indexName.Replace("]", "]]", StringComparison.Ordinal) + "]";
+        // The narrow receipt proof never materializes an unsupported long historical kind.
+        var kind = boundedKind ? "CASE WHEN DATALENGTH(m.kind)<=64 THEN LEFT(m.kind,32) END" : "m.kind";
         return $"""
-            SELECT TOP (@take) m.id,m.kind,m.shipment_id,m.qty
+            SELECT TOP (@take) m.id,{kind},m.shipment_id,m.qty
             FROM dbo.movements AS m WITH (HOLDLOCK,FORCESEEK ({indexIdentifier} (position_id)))
             WHERE m.position_id=@position;
             """;
     }
 
     private static IReadOnlyList<IndependentMovementLedgerRow>? ReadIndependentMovementLedger(
-        SqlConnection conn, SqlTransaction tx, long positionId, string indexName)
+        SqlConnection conn, SqlTransaction tx, long positionId, string indexName, bool firstReceipt = false)
     {
-        using var command = new SqlCommand(IndependentMovementLedgerSql(indexName), conn, tx);
-        command.Parameters.Add("@take", SqlDbType.Int).Value = IndependentMovementLedgerLimit + 1;
+        var limit = firstReceipt ? 1 : IndependentMovementLedgerLimit;
+        using var command = new SqlCommand(IndependentMovementLedgerSql(indexName, boundedKind: firstReceipt), conn, tx);
+        command.Parameters.Add("@take", SqlDbType.Int).Value = limit + 1;
         command.Parameters.Add("@position", SqlDbType.BigInt).Value = positionId;
         using var reader = command.ExecuteReader();
         var rows = new List<IndependentMovementLedgerRow>();
         while (reader.Read())
         {
-            if (rows.Count == IndependentMovementLedgerLimit) return null;
+            if (rows.Count == limit) return null;
             rows.Add(new(SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : SqlInteger.ReadInt64(reader, 2),
                 reader.IsDBNull(3) ? null : BitConverter.DoubleToInt64Bits(reader.GetDouble(3))));

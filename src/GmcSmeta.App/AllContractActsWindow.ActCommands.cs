@@ -50,10 +50,11 @@ public partial class AllContractActsWindow
 
     internal SqlServerKsContractScope.Scope? CaptureInitialCostsScope() =>
         CanUseTree && _scope is { LegalAgreementId: not null } scope &&
-        HasGroupWriteSnapshot(scope) ? scope : null;
+        _groups.Count != 0 && HasGroupWriteSnapshot(scope) ? scope : null;
 
-    internal void RequestInitialCosts(SqlServerKsContractScope.Scope scope)
+    internal void RequestInitialCosts(SqlServerKsContractScope.Scope scope, Func<bool>? hostCurrent = null)
     {
-        if (ReferenceEquals(scope, CaptureInitialCostsScope())) EditInitialCosts();
+        if (hostCurrent?.Invoke() != false && ReferenceEquals(scope, CaptureInitialCostsScope()))
+            EditInitialCosts(hostCurrent);
     }
 }

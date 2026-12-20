@@ -18,7 +18,7 @@ public partial class AllContractActsWindow
 
     private async void EditInitialCosts(Func<bool>? cardCurrent = null)
     {
-        if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
+        if (cardCurrent?.Invoke() == false || !CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
             !HasGroupWriteSnapshot(scope) || _groups.FirstOrDefault() is not { } first) return;
         var owner = Window.GetWindow(this);
         if (scope.Opening is not null || scope.Acts.Any(a => a.Signed))

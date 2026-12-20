@@ -201,6 +201,7 @@ public partial class ActsEditorView
         var attachment = target.AttachmentGeneration;
         bool IsSameView() => IsLoaded && IsVisible &&
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration;
+        var expectedAgreementId = _scopedActAgreementId;
         SqlWriteFeedCursor? exportCursor = null;
         IReadOnlySet<string>? exportKinds = null;
         SqlWriteFeedCursor? validatedCursor = null;
@@ -209,7 +210,7 @@ public partial class ActsEditorView
             token.ThrowIfCancellationRequested();
             if (!IsSameView()) throw new OperationCanceledException();
             if(target.ScopedNonce is null) RequireCurrentActCommand(target);
-            else if(!IsCurrentReadCommand(target) ||
+            else if(!IsCurrentReadCommand(target) || expectedAgreementId != _scopedActAgreementId ||
                 _scopedActFeedCursor is not { IsPartial:false } observed ||
                 !observed.IsCompletedContinuationOf(target.ScopedCursor) ||
                 validatedCursor is not null && !validatedCursor.IsCompletedContinuationOf(observed) ||
@@ -250,6 +251,8 @@ public partial class ActsEditorView
                     IReadOnlyList<SqlServerKsPrintData.Package> ordered => ordered,
                     _ => throw new InvalidOperationException("Не найден пакет экспорта КС.")
                 };
+                if (expectedAgreementId is long agreement && rendered.Any(p => p.Scope.LegalAgreementId != agreement))
+                    throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
             }
             RequireExportContext();
             if (checkRequisites)
@@ -330,6 +333,7 @@ public partial class ActsEditorView
             if(GroupReportRequested is not { } open) return;
             var report=KsGroupReportWindow.CreateOwnedSchema32(target.ConnectionString,target.ScopedNonce,
                 target.ScopedCursor!,target.ContractId,KsWorkspaceProjection.GroupKey(current),member:current,
+                expectedAgreementId: _scopedActAgreementId,
                 liveCursor: () => IsCurrentReadCommand(target) ? _scopedActFeedCursor : null);
             try { open(this,report); }
             catch(Exception ex) { report.Dispose(); SetStatus("Ошибка расчёта КС-3: "+ex.Message,true); }

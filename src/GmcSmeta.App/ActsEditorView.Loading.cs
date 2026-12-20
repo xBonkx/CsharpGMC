@@ -17,12 +17,13 @@ public partial class ActsEditorView
         ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false,
         IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false,
         (string? Key, DateTime? Date)? LinkedGroup = null, bool LinkedReportLinesConfirmed = false,
-        bool? ConfirmedTargetsMatch = null);
+        bool? ConfirmedTargetsMatch = null, long? ScopedAgreementId = null);
 
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
     private string? _scopedReadNonce;
     private SqlWriteFeedCursor? _scopedActLaunchCursor;
+    private long? _scopedActAgreementId;
     internal SqlWriteFeedCursor? ScopedReadCursor { get; private set; }
 
     internal Task BindOwnedSchema32ReadOnlyAsync(string connectionString, string nonce,
@@ -34,13 +35,32 @@ public partial class ActsEditorView
     }
 
     internal Task BindOwnedSchema32EditableAsync(string connectionString, string nonce,
-        int contractId, string title, long actId, SqlWriteFeedCursor? launchCursor = null)
+        int contractId, string title, long actId, SqlWriteFeedCursor? launchCursor = null, long? expectedAgreementId = null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(connectionString, nonce);
         if (launchCursor is { IsPartial:true }) throw new ArgumentException("Требуется полный исходный курсор КС-2.");
         if (contractId <= 0 || actId < 0) throw new ArgumentOutOfRangeException(nameof(actId));
         return BindDocument(connectionString, contractId, title, actId, exactAct: actId>0,
-            scopedReadNonce: nonce, scopedEditable: true, scopedLaunchCursor: launchCursor);
+            scopedReadNonce: nonce, scopedEditable: true, scopedLaunchCursor: launchCursor,
+            scopedAgreementId: expectedAgreementId);
+    }
+
+    internal bool TryStartOwnedTreeDraft(string connection, string nonce, int contractId, string title,
+        long actId, long agreementId, SqlWriteFeedCursor readFloor)
+    {
+        bool OwnsEditor() => IsLoaded && IsVisible && _scopedEditable && _ownedLinkedAct is null &&
+            _connectionString == connection && _scopedReadNonce == nonce && _contractId == contractId;
+        if (actId <= 0 || agreementId <= 0 || readFloor.IsPartial || !OwnsEditor() || !CanNavigateWorkspace ||
+            _scopedActAgreementId is long existing && existing != agreementId) return false;
+
+        // ReloadAsync claims its exact ID and generation before yielding. A refused,
+        // re-entrant or superseded bind must not move the overview highlight.
+        var generation = _actLoadGeneration + 1;
+        _ = BindOwnedSchema32EditableAsync(connection, nonce, contractId, title, actId, readFloor, agreementId);
+        return OwnsEditor() && _actLoadGeneration == generation && SelectedActId == actId &&
+            _scopedActAgreementId == agreementId && _scopedActLaunchCursor?.IsCompletedContinuationOf(readFloor) == true &&
+            (_loadingAct || !_loadFailed && _publishedActId == actId &&
+                ScopedReadCursor?.IsCompletedContinuationOf(readFloor) == true);
     }
 
     private sealed record OwnedLinkedAct(string Connection, string Nonce, int OverviewDocumentId,
@@ -195,7 +215,7 @@ public partial class ActsEditorView
         SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,OwnedLinkedAct? linked=null,
         SqlWriteFeedCursor? ownerCursor=null,SqlWriteFeedCursor? requiredDisplayed=null,
         SqlWriteFeedCursor? launchCursor=null, bool requireLinkedReportProof=false,
-        ScopedConfirmedAct? confirmedReadback=null)
+        ScopedConfirmedAct? confirmedReadback=null, long? expectedAgreementId=null)
     {
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
@@ -215,6 +235,11 @@ public partial class ActsEditorView
                 requiredDisplayed is not null && !cursor.IsCompletedContinuationOf(requiredDisplayed) ||
                 launchCursor is not null && !cursor.IsCompletedContinuationOf(launchCursor))
                 throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
+            // The direct tree draft still belongs to the selected legal agreement.
+            // Check even the unchanged-feed path, in the same Snapshot as exact act and originals.
+            if (expectedAgreementId is long agreement &&
+                (!editable || SqlServerKsExplicitGroups.AgreementId(conn,tx,contractId,ct)!=agreement))
+                throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
             (string? Key, DateTime? Date)? linkedGroup = null;
             var linkedReportLinesConfirmed = false;
             if (linked is { } target)
@@ -240,7 +265,8 @@ public partial class ActsEditorView
             }
             if(checkpoint.Unchanged)
                 return new ActLoadSnapshot(new(),requestedId,"",null,null,null,null,new(),false,
-                    ScopedCursor:cursor,EnabledKinds:checkpoint.EnabledKinds,ReusePublished:true);
+                    ScopedCursor:cursor,EnabledKinds:checkpoint.EnabledKinds,ReusePublished:true,
+                    ScopedAgreementId:expectedAgreementId);
             var acts=SqlServerActs.ActsOfVersion(conn,contractId,tx,32,ct);
             var id=ResolveRequestedAct(acts,requestedId,exactRequested);
             var (totals,rules)=Totals.ReadOneWithRules(conn,contractId,ct,tx,32);
@@ -267,7 +293,8 @@ public partial class ActsEditorView
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,
                 EnabledKinds:checkpoint.EnabledKinds,FeedHistoryLost:checkpoint.HistoryLost,LinkedGroup:linkedGroup,
-                LinkedReportLinesConfirmed:linkedReportLinesConfirmed,ConfirmedTargetsMatch:confirmedTargetsMatch);
+                LinkedReportLinesConfirmed:linkedReportLinesConfirmed,ConfirmedTargetsMatch:confirmedTargetsMatch,
+                ScopedAgreementId:expectedAgreementId);
         },token);
     }
 
@@ -419,12 +446,14 @@ public partial class ActsEditorView
         // the retention basis of the still-owned local history.
         var publishedCursor = ScopedReadCursor ?? _scopedHistoryCursor;
         var launchCursor = _scopedActLaunchCursor;
+        var expectedAgreementId = _scopedActAgreementId;
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? publishedTargetsMatch = null;
         var linked = _ownedLinkedAct;
         bool SameLoadOwner() => !(contractId != _contractId ||
             connectionString != _connectionString || scopedNonce != _scopedReadNonce ||
-            scopedEditable != _scopedEditable || !ReferenceEquals(linked, _ownedLinkedAct));
+            scopedEditable != _scopedEditable || expectedAgreementId != _scopedActAgreementId ||
+            !ReferenceEquals(linked, _ownedLinkedAct));
         var attachment = _exportAttachmentGeneration;
         var readbackActId = _actId;
         bool LogicalLoadCurrent() => !(token.IsCancellationRequested || generation != _actLoadGeneration) && SameLoadOwner();
@@ -481,7 +510,8 @@ public partial class ActsEditorView
                         : await ReadOwnedActSnapshotAsync(connectionString,scopedNonce,contractId,requested,exactRequested,scopedEditable,token,displayed:ownerCursor,linked:linked,
                             requiredDisplayed:publishedCursor,launchCursor:launchCursor,
                             requireLinkedReportProof:linked?.ExpectedReportLines is not null && _publishedActId == 0,
-                            confirmedReadback:confirmedReadback ?? historyReadback));
+                            confirmedReadback:confirmedReadback ?? historyReadback,
+                            expectedAgreementId: expectedAgreementId));
                 }
                 catch (Exception ex) when (ex is not SqlWriteDependencyException &&
                     LogicalLoadCurrent() && !ConfirmedAttachmentCurrent())
@@ -494,6 +524,8 @@ public partial class ActsEditorView
                 if (ConfirmedAttachmentCurrent()) break;
             } while (true);
             if (!LoadOwnerCurrent()) return null;
+            if (scopedNonce is not null && loaded.ScopedAgreementId != expectedAgreementId)
+                throw new SqlWriteDependencyException("Не подтверждена юридическая принадлежность КС-2.");
             if (scopedNonce is not null && (loaded.ScopedCursor is not { IsPartial:false } next ||
                 ownerCursor is not null && !next.IsCompletedContinuationOf(ownerCursor) ||
                 publishedCursor is not null && !next.IsCompletedContinuationOf(publishedCursor) ||

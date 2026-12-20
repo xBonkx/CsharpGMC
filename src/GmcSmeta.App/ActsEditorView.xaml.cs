@@ -133,7 +133,7 @@ public partial class ActsEditorView : UserControl
 
     private Task BindDocument(string connectionString, int contractId, string title,
         long? selectedActId, bool exactAct, string? scopedReadNonce = null, bool scopedEditable = false,
-        SqlWriteFeedCursor? scopedLaunchCursor = null)
+        SqlWriteFeedCursor? scopedLaunchCursor = null, long? scopedAgreementId = null)
     {
         // A retained owned editor must never be rebound through a legacy route.
         if (_scopedReadNonce is not null && scopedReadNonce is null ||
@@ -161,6 +161,8 @@ public partial class ActsEditorView : UserControl
         if(!sameDocument) ResetScopedActHistory();
         _scopedReadNonce = scopedReadNonce;
         _scopedEditable = scopedEditable;
+        // The current editor's lawfully selected agreement survives same-owner rebinds and recovery.
+        _scopedActAgreementId = scopedAgreementId ?? (sameOwner && scopedEditable ? _scopedActAgreementId : null);
         _scopedInputs = null;
         ScopedReadCursor = null;
         if (_connectionString != connectionString) ClearActViewports();

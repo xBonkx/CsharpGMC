@@ -48,11 +48,13 @@ public partial class ContractActsWorkspace
     }
 
     private sealed record SettingsTarget(string Connection, int Document, AllContractActsWindow? Overview,
-        SqlServerKsContractScope.Scope? InitialCostsScope);
+        SqlServerKsContractScope.Scope? InitialCostsScope, string? ScopedNonce, SqlWriteFeedCursor? Cursor, Window Owner, long Visit);
 
-    private bool CanOpenSettings => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible &&
+    private bool CanOpenSettings => _bound && IsLoaded && IsVisible &&
         !_creatingAct && !_treeCommandPending && _allActs?.IsBusy != true &&
-        EmbeddedEditor.CanNavigateWorkspace;
+        EmbeddedEditor.CanNavigateWorkspace &&
+        (_ownedKs2Nonce is null || ActsPage.IsVisible && EditorGroupHost.Content is null &&
+            _allActs?.CaptureInitialCostsScope() is not null);
 
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
@@ -66,21 +68,42 @@ public partial class ContractActsWorkspace
     {
         // Native right click/keyboard opening must capture the same target as
         // the explicit toolbar click. Never resolve a new document at Click.
-        var target = CanOpenSettings ? new SettingsTarget(_connectionString, _contractId,
-            _allActs, ActsPage.IsVisible ? _allActs?.CaptureInitialCostsScope() : null) : null;
+        var target = CanOpenSettings && Window.GetWindow(this) is { IsLoaded:true, IsVisible:true } owner
+            ? new SettingsTarget(_connectionString, _contractId, _allActs,
+                ActsPage.IsVisible ? _allActs?.CaptureInitialCostsScope() : null,
+                _ownedKs2Nonce, _allActs?.ScopedOverviewCursor, owner, _groupPresentationVersion)
+            : null;
         RequisitesMenuItem.Tag = InitialCostsMenuItem.Tag = target;
-        RequisitesMenuItem.IsEnabled = target is not null;
-        InitialCostsMenuItem.IsEnabled = target?.InitialCostsScope is not null;
+        RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null };
+        RequisitesMenuItem.ToolTip = _ownedKs2Nonce is null ? null : "Редактирование реквизитов печати пока недоступно в S-01.";
+        InitialCostsMenuItem.IsEnabled = target?.InitialCostsScope is not null &&
+            (target.ScopedNonce is null || target.Cursor is { IsPartial:false });
     }
 
-    private SettingsTarget? CurrentSettingsTarget(object sender) =>
-        sender is MenuItem { Tag: SettingsTarget target, IsEnabled: true } && CanOpenSettings &&
+    private bool IsCurrentSettingsHost(SettingsTarget target) => CanOpenSettings &&
+        (target.ScopedNonce is null || target.Visit == _groupPresentationVersion) &&
         target.Connection == _connectionString && target.Document == _contractId &&
-        ReferenceEquals(target.Overview, _allActs) ? target : null;
+        target.ScopedNonce == _ownedKs2Nonce && ReferenceEquals(target.Overview, _allActs) &&
+        target.Owner is { IsLoaded:true, IsVisible:true } && ReferenceEquals(Window.GetWindow(this), target.Owner);
+
+    private SettingsTarget? CurrentSettingsTarget(object sender) =>
+        sender is MenuItem { Tag: SettingsTarget target, IsEnabled: true } && IsCurrentSettingsHost(target)
+            ? target : null;
 
     private void InitialCosts_Click(object sender, RoutedEventArgs e)
     {
-        if (ActsPage.IsVisible && CurrentSettingsTarget(sender) is { InitialCostsScope: { } scope, Overview: { } overview })
+        if (!ActsPage.IsVisible || CurrentSettingsTarget(sender) is not { InitialCostsScope: { } scope, Overview: { } overview } target)
+            return;
+        if (target.ScopedNonce is null)
+        {
             overview.RequestInitialCosts(scope);
+            return;
+        }
+        // This is the tree's admitted accounting Snapshot, not the print
+        // snapshot or a linked editor underneath the toolbar.
+        bool OwnedTargetCurrent() => IsCurrentSettingsHost(target) &&
+            target.Cursor is { IsPartial:false } && ReferenceEquals(overview.ScopedOverviewCursor, target.Cursor) &&
+            ReferenceEquals(overview.CaptureInitialCostsScope(), scope);
+        overview.RequestInitialCosts(scope, OwnedTargetCurrent);
     }
 }

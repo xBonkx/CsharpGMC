@@ -75,10 +75,17 @@ public partial class ActsEditorView
         var cid=_contractId;
         var generation=_actLoadGeneration;
         var attachment=_exportAttachmentGeneration;
+        var expectedAgreementId = _scopedActAgreementId;
+        if (expectedAgreementId is long shownAgreement && displayedScope is not null &&
+            displayedScope.LegalAgreementId != shownAgreement)
+        {
+            SetStatus("Изменилась юридическая принадлежность КС-2. Откройте договор заново.",true);
+            return;
+        }
         bool SameTarget()=>ScopedCreateCanSubmit && stillCurrent() && _connectionString==cs &&
             _scopedReadNonce==nonce &&
             _contractId==cid && _actLoadGeneration==generation && _exportAttachmentGeneration==attachment &&
-            ReferenceEquals(cursor,ScopedReadCursor);
+            expectedAgreementId == _scopedActAgreementId && ReferenceEquals(cursor,ScopedReadCursor);
         bool CurrentTarget()=>SameTarget() &&
             !ScopedChargeHasPendingInput() && !GridEditInteraction.HasPendingEdit(ActGrid);
         if(!SameTarget() || !TryCommitWorkspaceNavigation() || !CurrentTarget()) return;
@@ -86,7 +93,9 @@ public partial class ActsEditorView
         try
         {
             var basis=await SqlActLifecycleCommand.CaptureCreationAsync(cs,nonce,cid,cursor);
-            if(!CurrentTarget() || !basis.Scope.Acts.Where(a=>a.ContractId==cid)
+            if(!CurrentTarget() || expectedAgreementId is long agreement &&
+                (basis.AgreementId != agreement || basis.Scope.LegalAgreementId != agreement) ||
+                !basis.Scope.Acts.Where(a=>a.ContractId==cid)
                 .Select(a=>a with { SourceName="",Ks3OrderGroup=null,Ks3OrderIndex=null,
                     ExplicitKs3Group=null,ExplicitKs3Date=null }).SequenceEqual(_acts) ||
                 displayedScope is not null && !SqlServerKsContractScope.MatchesGroupWrite(displayedScope,basis.Scope))

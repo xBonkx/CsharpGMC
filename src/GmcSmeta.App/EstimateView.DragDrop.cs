@@ -20,7 +20,8 @@ public partial class EstimateView
 {
     private enum DragKind { Rows, RootSystem, Subsection }
     private sealed record ScopedDragBasis(EstimateDocument Snapshot, SqlWriteFeedCursor Cursor,
-        SqlSectionIdentity Identity, string Nonce, Guid Owner, string Connection, EditableEstimateRow[] Selection);
+        SqlSectionIdentity Identity, string Nonce, Guid Owner, string Connection, EditableEstimateRow[] Selection,
+        DragGesture? Gesture = null);
     private sealed record DragPayload(int ContractId, string Revision,
         DragKind Kind, long[] Ids, EstimateDocument? Preview, ScopedDragBasis? Scoped = null)
     {
@@ -29,9 +30,10 @@ public partial class EstimateView
     private sealed record DragDestination(long SystemId, long? AfterId, string Description);
     private const string DragFormat = "GMC-Smeta-EstimateDrag/v1";
 
-    private Point? _dragStart;
-    private EditableEstimateRow? _dragStartRow;
-    private EditableEstimateRow[]? _dragStartSelection;
+    private sealed record DragGesture(Point Start, EditableEstimateRow Row, EditableEstimateRow[] Selection,
+        object? Source, EstimateDocument? Snapshot, EstimateDocument? Preview, long Visit, Window Window,
+        int StageVersion, bool InlineStages);
+    private DragGesture? _dragStart;
     private EstimateInsertionAdorner? _dragMarker;
     private AdornerLayer? _dragMarkerLayer;
     private DragPayload? _activeDragPayload;
@@ -58,11 +60,11 @@ public partial class EstimateView
 
     private bool CanPlaceEstimateRows => CanReorderEstimateRows && !_inlineStagesOn && IsDragPilot();
 
-    private bool CanDragEstimate => _isKp && IsDragPilot() && !IsMovePickerPinned &&
+    private bool CanDragEstimate => _isKp && !IsMovePickerPinned &&
         (_scopedReadNonce is not null
             ? _estimate is { } snapshot && _scopedCursor is { IsPartial: false } &&
                 ScopedStructureContextReady(snapshot, allowInlineOrder: true) && ScopedOrderViewReady
-            : CanReorderEstimateRows || CanQueueMovePlacement);
+            : IsDragPilot() && (CanReorderEstimateRows || CanQueueMovePlacement));
 
     private IReadOnlyList<EditableEstimateRow> DragRows => _movePreviewIndex?.Rows ?? _rows;
 
@@ -78,20 +80,34 @@ public partial class EstimateView
         _movePreviewIndex is null ? IsRealCommandSelection(rows, allowAreaSummary: true) :
             rows.Count > 0 && rows.All(IsLiveDragRow);
 
-    private bool DragSelectionCurrent(IReadOnlyList<EditableEstimateRow> rows) =>
-        DragSelectionReal(rows) && EstimateGrid.SelectedItems.Count == rows.Count &&
+    private bool DragSelectionMatches(IReadOnlyList<EditableEstimateRow> rows) =>
+        EstimateGrid.SelectedItems.Count == rows.Count &&
         EstimateGrid.SelectedItems.OfType<EditableEstimateRow>()
             .SequenceEqual(rows, ReferenceEqualityComparer.Instance);
+
+    private bool DragSelectionCurrent(IReadOnlyList<EditableEstimateRow> rows) =>
+        DragSelectionMatches(rows) && DragSelectionReal(rows);
+
+    // Used again immediately before the FIFO is reserved. The command has
+    // already marked itself pending by then; don't use the ordinary idle gate.
+    private bool ScopedDragOwnerCurrent(ScopedDragBasis basis) =>
+        basis.Gesture is { } gesture && gesture.Visit == _scopedEstimateVisit &&
+        gesture.StageVersion == _inlineStagesVersion && gesture.InlineStages == _inlineStagesOn &&
+        !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+        _visibleEstimateMode == "estimate" &&
+        ReferenceEquals(gesture.Window, Window.GetWindow(this)) &&
+        ReferenceEquals(gesture.Source, EstimateGrid.ItemsSource) &&
+        ReferenceEquals(basis.Snapshot, _estimate) &&
+        basis.Nonce == _scopedReadNonce && basis.Owner == _scopedSession &&
+        basis.Connection == _sqlConnectionString && basis.Identity == _scopedStructureIdentity &&
+        _scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true &&
+        DragSelectionMatches(basis.Selection);
 
     private bool DragPayloadCurrent(DragPayload data) =>
         data.ContractId == _contractId && data.Ids.Length > 0 &&
         (_scopedReadNonce is not null
             ? data.Scoped is { } basis && data.Preview is null &&
-                basis.Nonce == _scopedReadNonce && basis.Owner == _scopedSession &&
-                basis.Connection == _sqlConnectionString && basis.Identity == _scopedStructureIdentity &&
-                _scopedCursor?.IsCompletedContinuationOf(basis.Cursor) == true &&
-                EstimateGrid.SelectedItems.Count == basis.Selection.Length &&
-                (basis.Selection.Length != 1 || ReferenceEquals(EstimateGrid.SelectedItem, basis.Selection[0])) &&
+                ScopedDragOwnerCurrent(basis) &&
                 ScopedStructureContextReady(basis.Snapshot, allowInlineOrder: data.Kind == DragKind.Rows) && ScopedOrderViewReady
             : data.ScopedSnapshot is null && (data.Preview is null
                 ? CanReorderEstimateRows && data.Revision == _serverRevision
@@ -153,8 +169,6 @@ public partial class EstimateView
     private void EstimateGrid_DragMouseDown(object sender, MouseButtonEventArgs e)
     {
         _dragStart = null;
-        _dragStartRow = null;
-        _dragStartSelection = null;
         if (TryRenameSectionOnDoubleClick(e)) return;
         if (e.OriginalSource is not DependencyObject hit || VisualAncestor<RowDragHandle>(hit) is null) return;
         e.Handled = true; // unavailable grips must not fall through to range selection
@@ -166,68 +180,66 @@ public partial class EstimateView
         var row = VisualAncestor<DataGridRow>(hit);
         if (row?.Item is not EditableEstimateRow item || !IsLiveDragRow(item) || cell is null ||
             e.ClickCount != 1 || cell.IsEditing || GridEditInteraction.IsEditorInput(hit) ||
-            Keyboard.Modifiers != ModifierKeys.None) return;
-        _dragStart = e.GetPosition(EstimateGrid);
-        _dragStartRow = item;
-        if (!EstimateGrid.SelectedItems.Contains(item))
-        {
-            EstimateGrid.SelectedItems.Clear();
-            EstimateGrid.SelectedItem = item;
-        }
-        e.Handled = true; // grip owns the gesture; WPF must not start range selection
-        // WPF can collapse Extended selection on a plain mouse-down on the
-        // selected number cell. Capture it before default selection handling,
-        // but only restore it once the pointer crosses the drag threshold.
-        if (Keyboard.Modifiers == ModifierKeys.None && EstimateGrid.SelectedItems.Contains(item))
-        {
-            var picked = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-            if (picked.Length > 1 && DragSelectionCurrent(picked) && picked.All(r => !r.IsSystem))
-                _dragStartSelection = picked;
-        }
+            Keyboard.Modifiers != ModifierKeys.None || Window.GetWindow(this) is not { } window) return;
+        var source = EstimateGrid.ItemsSource;
+        var snapshot = _estimate;
+        var preview = _movePreview;
+        var visit = _scopedEstimateVisit;
+        var stageVersion = _inlineStagesVersion;
+        var inlineStages = _inlineStagesOn;
+        // The handled preview event already prevents native range selection.
+        // Leave an existing multi-selection intact: clearing/re-adding it
+        // synchronously raises callbacks and can retarget the gesture.
+        if (!GridSelectionScope.IsSelectedRow(EstimateGrid, item) &&
+            !GridSelectionScope.SelectSingleRow(EstimateGrid, item)) return;
+        var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (!ReferenceEquals(source, EstimateGrid.ItemsSource) || !ReferenceEquals(snapshot, _estimate) ||
+            !ReferenceEquals(preview, _movePreview) || visit != _scopedEstimateVisit ||
+            !ReferenceEquals(window, Window.GetWindow(this)) || stageVersion != _inlineStagesVersion ||
+            inlineStages != _inlineStagesOn || !selection.Contains(item) || !DragSelectionCurrent(selection)) return;
+        _dragStart = new(e.GetPosition(EstimateGrid), item, selection, source, snapshot, preview, visit,
+            window, stageVersion, inlineStages);
     }
 
-    private void EstimateGrid_DragMouseUp(object sender, MouseButtonEventArgs e)
-    {
-        _dragStart = null;
-        _dragStartRow = null;
-        _dragStartSelection = null;
-    }
+    private void EstimateGrid_DragMouseUp(object sender, MouseButtonEventArgs e) => _dragStart = null;
 
     private void EstimateGrid_DragMouseMove(object sender, MouseEventArgs e)
     {
-        if (_dragMoving || _dragStart is not Point start ||
-            _dragStartRow is not EditableEstimateRow selected ||
+        if (_dragMoving || _dragStart is not { } gesture ||
             e.LeftButton != MouseButtonState.Pressed || !CanDragEstimate)
             return;
         var where = e.GetPosition(EstimateGrid);
-        if (Math.Abs(where.X - start.X) < SystemParameters.MinimumHorizontalDragDistance + 3 &&
-            Math.Abs(where.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance + 3)
+        if (Math.Abs(where.X - gesture.Start.X) < SystemParameters.MinimumHorizontalDragDistance + 3 &&
+            Math.Abs(where.Y - gesture.Start.Y) < SystemParameters.MinimumVerticalDragDistance + 3)
             return;
         _dragStart = null;
-        _dragStartRow = null;
 
-        var captured = _dragStartSelection;
-        _dragStartSelection = null;
-        if (captured is not null && captured.Contains(selected) &&
-            DragSelectionReal(captured) && captured.All(r => EstimateGrid.Items.Contains(r)))
+        var selected = gesture.Row;
+        var selection = gesture.Selection;
+        if (gesture.Visit != _scopedEstimateVisit || !ReferenceEquals(gesture.Source, EstimateGrid.ItemsSource) ||
+            !ReferenceEquals(gesture.Snapshot, _estimate) || !ReferenceEquals(gesture.Preview, _movePreview) ||
+            !ReferenceEquals(gesture.Window, Window.GetWindow(this)) || gesture.StageVersion != _inlineStagesVersion ||
+            gesture.InlineStages != _inlineStagesOn || !DragSelectionCurrent(selection) || (selected.IsSystem && !IsDragPilot())) return;
+        if (selection.Length > 1 && selection.Any(row => row.IsSystem))
         {
-            EstimateGrid.SelectedItems.Clear();
-            foreach (var member in captured) EstimateGrid.SelectedItems.Add(member);
+            SetStatus("Перетаскивай либо позиции, либо одну систему или подраздел.", true);
+            return;
         }
-        var selection = EstimateGrid.SelectedItems
-            .OfType<EditableEstimateRow>().ToList();
-        if (!selection.Contains(selected)) selection = new List<EditableEstimateRow> { selected };
-        if (!DragSelectionCurrent(selection)) return;
         var scopedSnapshot = _scopedReadNonce is not null ? _estimate : null;
         if (scopedSnapshot is not null &&
-            !ScopedStructureReady(scopedSnapshot, selection, reorder: true) && !CanStartScopedPositionTransfer(selection, allowAreaSummary: true))
+            !(ScopedStructureReady(scopedSnapshot, selection, reorder: true) &&
+                (selected.IsSystem || ScopedPositionOrderAdmitted)) &&
+            !CanStartScopedPositionTransfer(selection, allowAreaSummary: true))
+        {
+            SetStatus("Перенос выбранных строк недоступен в текущем режиме S-01.", true);
             return;
+        }
         var preview = scopedSnapshot is null && CanQueueMovePlacement ? _movePreview : null;
         var dragRevision = preview is null ? _serverRevision : _publishedEstimateRevision;
         DragPayload? payload = null;
         if (selected.IsSystem)
         {
-            if (selection.Count == 1)
+            if (selection.Length == 1)
             {
                 payload = new DragPayload(_contractId, dragRevision,
                     selected.ParentSystemId is null ? DragKind.RootSystem : DragKind.Subsection,
@@ -259,7 +271,7 @@ public partial class EstimateView
             // DoDragDrop runs routed callbacks before returning. Preserve the
             // displayed tree, native owner and selection across that loop.
             payload = payload with { Scoped = new(scopedSnapshot, cursor, identity, nonce,
-                _scopedSession, _sqlConnectionString, selection.ToArray()) };
+                _scopedSession, _sqlConnectionString, selection, gesture) };
         }
 
         try
@@ -471,7 +483,11 @@ public partial class EstimateView
         _dragPointer = null;
         ClearDragMarker();
         e.Handled = true;
-        if (!valid || _estimate is not { } snapshot) return;
+        if (!valid || _estimate is not { } snapshot)
+        {
+            e.Effects = DragDropEffects.None;
+            return;
+        }
         if (source.ScopedSnapshot is not null)
         {
             await DropScopedOrderAsync(snapshot, source, destination);
@@ -508,9 +524,14 @@ public partial class EstimateView
         if (source.Scoped is not { } basis || !DragPayloadCurrent(source) ||
             !ReferenceEquals(snapshot, basis.Snapshot) || !DragSelectionCurrent(basis.Selection)) return;
         var selected = basis.Selection;
+        bool OwnerCurrent() => ScopedDragOwnerCurrent(basis) && ScopedOrderViewReady &&
+            (!_inlineStagesOn || ScopedInlinePositionOrderReady) &&
+            !_serverConflict && _publishedEstimateRevision == _serverRevision && !HasActiveEstimateEdit();
         if (source.Kind == DragKind.Rows && selected.Any(row => row.Source.SystemId != destination.SystemId))
         {
-            await MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected, allowAreaSummary: true);
+            if (CaptureScopedPositionTransferOwner(selected, allowAreaSummary: true) is not { } transferOwner) return;
+            await MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected,
+                ownerCurrent: () => OwnerCurrent() && transferOwner(), allowAreaSummary: true);
             return;
         }
         if (!ScopedStructureReady(snapshot, selected, reorder: true)) return;
@@ -536,7 +557,9 @@ public partial class EstimateView
         // Financial projections are published by the authoritative readback.
         if (step is not null && (!step.ChangesMoneyOwner ||
                 source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady))
-            await ApplyScopedOrderAsync(snapshot, selected, step.Preview);
+            await ApplyScopedOrderAsync(snapshot, selected, step.Preview,
+                ownerBeforeAdmission: () => OwnerCurrent() && (source.Kind == DragKind.Rows
+                    ? ScopedPositionOrderAdmitted : _scopedFeedKinds?.Contains(SqlSectionOrderCommand.FixtureKind) == true));
     }
 
     private void QueueDragPlacement(EstimateDocument preview, DragPayload source, DragDestination destination)

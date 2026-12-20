@@ -370,6 +370,30 @@ public sealed class ProcurementReviewedBulkScalarTests
         Assert.Contains("_setPayment.IsChecked = false;", dialog);
     }
 
+    [Fact]
+    public void F4OffersMultiRowInvoiceClearOnlyForTheReviewedSelectionAndNeverByDefault()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementOrderDialog.cs"))) root = root.Parent;
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var pane = File.ReadAllText(Path.Combine(app, "ProcurementPane.Requests.cs"));
+        var start = pane.IndexOf("private void OpenScopedBuyOrder", StringComparison.Ordinal);
+        var end = pane.IndexOf("private async void ProcurementOrder_Click", start, StringComparison.Ordinal);
+        var order = pane[start..end];
+        var enable = order.IndexOf("dialog.AllowReviewedInvoiceClear(selected.Length)", StringComparison.Ordinal);
+        var show = order.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        Assert.True(enable > order.IndexOf("if (!Current()", StringComparison.Ordinal) && enable < show);
+        Assert.Contains("if (!Current())", order[show..]);
+        Assert.Contains("dialog.InvoiceRef", order[show..]);
+        Assert.DoesNotContain("AllowReviewedInvoiceClear", pane[end..]);
+        var dialog = File.ReadAllText(Path.Combine(app, "ProcurementOrderDialog.cs"));
+        Assert.Contains("InvoiceRef => _clearInvoice.IsChecked == true ? string.Empty :", dialog);
+        Assert.Contains("Visibility = Visibility.Collapsed", dialog);
+        Assert.Contains("_clearInvoice.Checked += (_, _) => _invoice.IsEnabled = false", dialog);
+        Assert.Contains("_clearInvoice.Unchecked += (_, _) => _invoice.IsEnabled = true", dialog);
+        Assert.DoesNotContain("_clearInvoice.IsChecked = true", dialog);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -405,6 +429,21 @@ public sealed class ProcurementReviewedBulkScalarTests
             nonce, Guid.NewGuid(), session, Guid.NewGuid(), originals, false, null, null,
             null, null, null, clear, null, paid);
         Assert.Null(PaymentOnly(false));
+        var clearInvoice = Assert.IsType<SqlProcurementFieldCommand>(SqlMixedCellWriteCommand.CreateOwnedOrder(
+            nonce, Guid.NewGuid(), session, Guid.NewGuid(), originals, false, null, null,
+            null, "", null, false, null, paid)!.Adapter);
+        Assert.NotNull(clearInvoice.Intent.AtomicGroupId);
+        Assert.Equal(ids.Select(id=>10000+id), clearInvoice.Intent.Changes.Select(c=>c.Target.Id));
+        Assert.All(clearInvoice.Intent.Changes, c =>
+        {
+            Assert.Equal("invoice_ref", c.Target.Field);
+            Assert.Equal(SqlWriteValue.From(""), c.Desired);
+        });
+        var invoiceReceipt = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(clearInvoice.Intent,clearInvoice.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undoInvoice = clearInvoice.CreateInverse(session,invoiceReceipt,Guid.NewGuid());
+        Assert.Equal(new[]{"Счёт  ",""},undoInvoice.Intent.Changes.Select(c=>(string)c.Desired.Value!));
+        Assert.Throws<InvalidOperationException>(()=>clearInvoice.CreateInverse(Guid.NewGuid(),invoiceReceipt,Guid.NewGuid()));
         var cleared = Assert.IsType<SqlProcurementFieldCommand>(PaymentOnly(true)!.Adapter);
         Assert.NotNull(cleared.Intent.AtomicGroupId);
         Assert.Equal(ids.Select(id => 10000 + id), cleared.Intent.Changes.Select(c => c.Target.Id));

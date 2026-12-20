@@ -6,6 +6,36 @@ namespace GmcSmeta.Core.Tests;
 public sealed class IndependentMovementResidualBasisTests
 {
     [Theory]
+    [InlineData("before", true)]
+    [InlineData("before-peer", false)]
+    [InlineData("exact", true)]
+    [InlineData("wrong-id", false)]
+    [InlineData("wrong-bits", false)]
+    [InlineData("wrong-kind", false)]
+    [InlineData("shipment", false)]
+    [InlineData("second-row", false)]
+    [InlineData("missing-row", false)]
+    [InlineData("unbounded", false)]
+    public void FirstReceiptLedgerWitnessIsExactAndOwn(string variant, bool wanted)
+    {
+        var row = new SqlServerProcurement.IndependentMovementLedgerRow(11, "in", null, BitConverter.DoubleToInt64Bits(2.5));
+        SqlServerProcurement.IndependentMovementLedgerRow? expected = variant.StartsWith("before", StringComparison.Ordinal)
+            ? null : row;
+        IReadOnlyList<SqlServerProcurement.IndependentMovementLedgerRow>? rows = variant switch
+        {
+            "before" or "missing-row" => [],
+            "wrong-id" => [row with { Id = 13 }],
+            "wrong-bits" => [row with { QuantityBits = row.QuantityBits + 1 }],
+            "wrong-kind" => [row with { Kind = "in " }],
+            "shipment" => [row with { Shipment = 17 }],
+            "second-row" => [row, row with { Id = 13 }],
+            "unbounded" => null,
+            _ => [row]
+        };
+        Assert.Equal(wanted, SqlServerProcurement.MatchesFirstReceiptLedger(rows, expected));
+    }
+
+    [Theory]
     [InlineData("null")]
     [InlineData("native")]
     [InlineData("zero-not-null")]

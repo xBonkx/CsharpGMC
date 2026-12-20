@@ -72,7 +72,8 @@ public partial class AllContractActsWindow
 
     internal sealed record OwnedReadOnlyActTarget(string Connection, string Nonce, long AgreementId,
         int OverviewDocumentId, SqlWriteFeedCursor Cursor, SqlServerActs.ActInfo Act,
-        IReadOnlyList<SqlServerKsPrintData.Line>? ReportLines = null, SqlWriteFeedCursor? ReadFloor = null);
+        IReadOnlyList<SqlServerKsPrintData.Line>? ReportLines = null, SqlWriteFeedCursor? ReadFloor = null,
+        bool FromTree = false);
 
     // Keep an owned navigation consumer separate from the legacy event. It
     // must re-admit the exact agreement/act in its own authoritative Snapshot.
@@ -103,7 +104,8 @@ public partial class AllContractActsWindow
         {
             var floor = RequiredOverviewCursor(cursor, _scopedOverviewFeedCursor, printCursor);
             if (floor?.IsCompletedContinuationOf(cursor) != true) return false;
-            if (!open(new(_connectionString, nonce, agreement, _contractId, cursor, act, shownReportLines, floor))) return false;
+            if (!open(new(_connectionString, nonce, agreement, _contractId, cursor, act, shownReportLines, floor,
+                FromTree: shownReportCursor is null))) return false;
         }
         catch (Exception ex)
         {

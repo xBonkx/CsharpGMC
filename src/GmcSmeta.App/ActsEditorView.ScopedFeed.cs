@@ -64,6 +64,7 @@ public partial class ActsEditorView
         var observed = _scopedActFeedCursor;
         var launch = _scopedActLaunchCursor;
         var editable = _scopedEditable;
+        var expectedAgreementId = _scopedActAgreementId;
         var linked = _ownedLinkedAct;
         bool Current() => !token.IsCancellationRequested && CanPollScopedAct() &&
             generation == _actLoadGeneration && attachment == _exportAttachmentGeneration &&
@@ -71,7 +72,8 @@ public partial class ActsEditorView
             id == _actId && ReferenceEquals(displayed, ScopedReadCursor) &&
             ReferenceEquals(history, _scopedHistoryCursor) && ReferenceEquals(historyReadback, ScopedHistoryReadbackFor(id)) &&
             ReferenceEquals(observed, _scopedActFeedCursor) && ReferenceEquals(launch, _scopedActLaunchCursor) &&
-            editable == _scopedEditable && ReferenceEquals(linked, _ownedLinkedAct);
+            editable == _scopedEditable && expectedAgreementId == _scopedActAgreementId &&
+            ReferenceEquals(linked, _ownedLinkedAct);
         try
         {
             var canReuse = historyReadback is null && !_loadFailed && displayed is not null && _publishedActId == id;
@@ -80,8 +82,10 @@ public partial class ActsEditorView
                 probeKinds: canReuse ? _scopedActFeedKinds : null, linked: linked,
                 ownerCursor: observed ?? displayed ?? launch, requiredDisplayed: retained, launchCursor: launch,
                 requireLinkedReportProof: linked?.ExpectedReportLines is not null && _publishedActId == 0,
-                confirmedReadback: historyReadback);
+                confirmedReadback: historyReadback, expectedAgreementId: expectedAgreementId);
             if (!Current()) return;
+            if (loaded.ScopedAgreementId != expectedAgreementId)
+                throw new SqlWriteDependencyException("Не подтверждена юридическая принадлежность КС-2.");
             if (loaded.ReusePublished)
             {
                 if (loaded.ScopedCursor is not { IsPartial:false } next ||

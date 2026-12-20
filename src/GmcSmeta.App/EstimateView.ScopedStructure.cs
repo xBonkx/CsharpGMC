@@ -244,9 +244,10 @@ public partial class EstimateView
         if (preview is not null && !moneyPending) await ApplyScopedOrderAsync(snapshot, new[] { row }, preview);
     }
 
-    private async Task ApplyScopedOrderAsync(EstimateDocument snapshot, EditableEstimateRow[] selection, EstimateDocument preview)
+    private async Task ApplyScopedOrderAsync(EstimateDocument snapshot, EditableEstimateRow[] selection,
+        EstimateDocument preview, Func<bool>? ownerBeforeAdmission = null)
     {
-        if (!ScopedStructureReady(snapshot, selection, reorder: true)) return;
+        if (!ScopedStructureReady(snapshot, selection, reorder: true) || ownerBeforeAdmission?.Invoke() == false) return;
         var nonce = _scopedReadNonce!;
         var row = selection[0];
         try
@@ -297,12 +298,12 @@ public partial class EstimateView
                     _scopedSession, Guid.NewGuid(), Positions(preview, systemId).Select(x => x.Id));
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
-            if (!ScopedStructureReady(snapshot, selection, reorder: true))
+            if (!ScopedStructureReady(snapshot, selection, reorder: true) || ownerBeforeAdmission?.Invoke() == false)
                 throw new SqlWriteDependencyException("Выделение или смета изменились.");
             var display = ScopedMoveDisplay(snapshot, preview);
             await SubmitScopedEstimateAsync(prepared, "Перестановка", "order",
                 string.Join(", ", selection.Select(r => r.Name)),
-                cellOutcome: display.Complete, displayAccepted: display.Begin);
+                ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: display.Complete, displayAccepted: display.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
 

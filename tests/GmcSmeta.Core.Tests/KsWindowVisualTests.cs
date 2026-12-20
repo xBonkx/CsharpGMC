@@ -23,7 +23,7 @@ public sealed class KsWindowVisualTests
         var workspace = Source("ContractActsWorkspace.xaml.cs");
         Assert.Contains("ModeOptionsPanel.Visibility = Visibility.Visible;", workspace);
         // The settings menu still uses legacy routes; the admitted owner must not expose it.
-        Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;", workspace);
+        Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null || acts ? Visibility.Visible : Visibility.Collapsed;", workspace);
         Assert.Contains("CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;", workspace);
         var tree = Source("AllContractActsWindow.xaml");
         Assert.DoesNotContain("ToolTip=\"{Binding Caption}\"", tree);

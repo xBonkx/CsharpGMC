@@ -187,20 +187,12 @@ internal static class PilotAgreementProcurementCases
     {
         using var owner = p.Conn();
         using var peer = p.Conn();
-        PilotRunner.Check(SqlServerProcurement.MovementsForPosition(owner, contract, position)
-            is [{ Kind: "in", ShipmentId: null }], "Expected exactly one independent receipt");
+        var history = SqlServerProcurement.MovementsForPosition(owner, contract, position);
+        PilotRunner.Check(history is [{ Kind: "in", ShipmentId: null }], "Expected exactly one independent receipt");
+        var receipt = new SqlServerProcurement.IndependentMovementLedgerRow(history[0].Id, "in", null,
+            BitConverter.DoubleToInt64Bits((double)history[0].Qty)); // controlled fixture stores 2 exactly
         PilotRunner.Check(PilotRunner.Long(peer, "SELECT COUNT_BIG(*) FROM dbo.shipments WHERE id=@id AND fixed=0",
             ("@id", sheet)) == 1, "Expected a draft issue sheet");
-        bool AnyLine(SqlConnection c, SqlTransaction tx)
-        {
-            using var q = new SqlCommand("""
-                SELECT TOP (1) position_id FROM dbo.shipment_lines
-                WITH (HOLDLOCK,FORCESEEK (IX_pilot_shipment_lines_position (position_id)))
-                WHERE position_id=@id;
-                """, c, tx);
-            q.Parameters.Add("@id", SqlDbType.BigInt).Value = position;
-            return q.ExecuteScalar() is not null;
-        }
         void Reserve(SqlTransaction tx)
         {
             using var add = new SqlCommand("""
@@ -213,7 +205,7 @@ internal static class PilotAgreementProcurementCases
 
         using (var locked = owner.BeginTransaction(IsolationLevel.ReadCommitted))
         {
-            PilotRunner.Check(!AnyLine(owner, locked), "Unrelated sheets matched the receipt position");
+            SqlServerProcurement.RequireFirstReceiptStock(owner, locked, position, receipt);
             PilotRunner.Execute(peer, "SET LOCK_TIMEOUT 300;");
             using var racing = peer.BeginTransaction();
             bool blocked = false;
@@ -226,7 +218,11 @@ internal static class PilotAgreementProcurementCases
 
         using var after = peer.BeginTransaction();
         Reserve(after);
-        PilotRunner.Check(AnyLine(peer, after), "Draft line was not seen for the received position");
+        var blockedByDraft = false;
+        try { SqlServerProcurement.RequireFirstReceiptStock(peer, after, position, receipt); }
+        catch (SqlWriteDependencyException ex) when (ex.Message.Contains("уже в ведомости", StringComparison.Ordinal))
+        { blockedByDraft = true; }
+        PilotRunner.Check(blockedByDraft, "Draft line was not seen for the received position");
         PilotRunner.Check(SqlServerProcurement.MovementsForPosition(peer, contract, position, tx: after)
             is [{ Kind: "in", ShipmentId: null }], "Draft reservation unexpectedly created a movement");
         after.Rollback();

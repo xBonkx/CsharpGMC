@@ -333,7 +333,7 @@ public partial class ContractActsWorkspace
         bool StaleTarget() => !ReferenceEquals(_allActs, overview) || !IsLoaded || !IsVisible ||
             !ActsPage.IsVisible ||
             target.Nonce != _ownedKs2Nonce || target.Connection != _connectionString ||
-            target.OverviewDocumentId != _contractId || target.Act.ContractId <= 0 ||
+            target.OverviewDocumentId != _contractId || target.Act.Id <= 0 || target.Act.ContractId <= 0 ||
             target.Act.ContractId > int.MaxValue ||
             !ReferenceEquals(launchFloor, _ownedKs2LaunchCursor) ||
             !ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor);
@@ -342,6 +342,15 @@ public partial class ContractActsWorkspace
         ClearPendingGroup();
         CloseEditorGroupReport(visit, refresh: false);
         if (StaleTarget() || visit != _groupPresentationVersion || EditorGroupHost.Content is not null) return false;
+        // A direct click on this document's draft belongs to the existing editable editor.
+        // Linked/report visits retain the prior independent report/member proof.
+        if (target.FromTree && target.ReportLines is null && target.Act.ContractId == _contractId && !target.Act.Signed)
+        {
+            if (_creatingAct || _treeCommandPending || overview.IsBusy) return false;
+            return EmbeddedEditor.TryStartOwnedTreeDraft(target.Connection, target.Nonce,
+                target.OverviewDocumentId, _title, target.Act.Id, target.AgreementId, readFloor) &&
+                !StaleTarget() && visit == _groupPresentationVersion && EditorGroupHost.Content is null;
+        }
         var editor = new ActsEditorView();
         editor.ShowActSelector(false);
         editor.ShowListToggle(false);

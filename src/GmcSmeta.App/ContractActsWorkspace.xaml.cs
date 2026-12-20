@@ -96,6 +96,10 @@ public partial class ContractActsWorkspace : UserControl
         InitializeComponent();
         EmbeddedEditor.ActsChanged += Editor_ActsChanged;
         EmbeddedEditor.GroupReportRequested += (_, report) => ShowEditorGroupReport(report);
+        EditorGroupHost.IsVisibleChanged += (_, _) => SettingsButton.IsEnabled = CanOpenSettings;
+        // On a cached return an unchanged SQL feed need not start a full read
+        // or announce a new state. Recheck when ActsPage visibility settles.
+        ActsPage.IsVisibleChanged += (_, _) => SettingsButton.IsEnabled = CanOpenSettings;
         Unloaded += (_, _) => { SuspendEditorGroupReport(); _allActs?.CancelOverviewRead(); InvalidateSummary(); UpdateOwnedProgressPolling(); };
         Loaded += (_, _) => { EnsureAllActs(); ResumeSummaryIfNeeded(); UpdateOwnedProgressPolling(); };
         IsVisibleChanged += (_, _) =>
@@ -113,6 +117,7 @@ public partial class ContractActsWorkspace : UserControl
                 _allActs?.RequestRefresh();
                 ResumeSummaryIfNeeded();
             }
+            SettingsButton.IsEnabled = CanOpenSettings;
             UpdateOwnedProgressPolling();
         };
     }
@@ -197,7 +202,9 @@ public partial class ContractActsWorkspace : UserControl
         if (ModeOptionsPanel is null || WorkspaceTreeToggle is null || CreateActPanel is null || EditorGroupHost is null) return;
         var acts = ActsPage.Visibility == Visibility.Visible;
         ModeOptionsPanel.Visibility = Visibility.Visible;
-        SettingsButton.Visibility = _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;
+        SettingsButton.Visibility = _ownedKs2Nonce is null || acts ? Visibility.Visible : Visibility.Collapsed;
+        SettingsButton.ToolTip = _ownedKs2Nonce is null
+            ? "Настройки договора: реквизиты и начальные стоимости" : "Начальные стоимости КС-3";
         WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         // Both bindings use this panel; UpdateTreeCommandState gates the exact creation target.
         CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
@@ -231,8 +238,9 @@ public partial class ContractActsWorkspace : UserControl
 
     private void Requisites_Click(object sender, RoutedEventArgs e)
     {
-        if (CurrentSettingsTarget(sender) is not { } target || !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;
-        if (CurrentSettingsTarget(sender) is null) return;
+        if (CurrentSettingsTarget(sender) is not { ScopedNonce: null } target ||
+            !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;
+        if (!ReferenceEquals(CurrentSettingsTarget(sender), target)) return;
         bool LegacyTargetCurrent() => _ownedKs2Nonce is null && _bound && IsLoaded && IsVisible &&
             target.Connection == _connectionString && target.Document == _contractId &&
             ReferenceEquals(target.Overview, _allActs);

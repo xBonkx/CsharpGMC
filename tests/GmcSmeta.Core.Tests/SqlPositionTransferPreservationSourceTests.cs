@@ -65,7 +65,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("ownerBeforeAdmission: ownerCurrent", transfer);
         var submit = shared[shared.IndexOf("private async Task SubmitScopedEstimateAsync(", StringComparison.Ordinal)..];
         var callbacks = submit.IndexOf("SetStatus($\"Сохранение… ({pending})\", false);", StringComparison.Ordinal);
-        var dispatch = submit.IndexOf("DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission)", StringComparison.Ordinal);
+        var dispatch = submit.IndexOf("DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted)", StringComparison.Ordinal);
         Assert.True(callbacks >= 0 && dispatch > callbacks);
         var boundary = submit[submit.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringComparison.Ordinal)..];
         var guard = boundary.IndexOf("ownerBeforeAdmission?.Invoke() == false", StringComparison.Ordinal);
@@ -119,7 +119,8 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("bool allowAreaSummary = false", transfer);
         Assert.Contains("CommandSelectionCurrent(selection, allowAreaSummary)", transfer);
         Assert.Contains("CanStartScopedPositionTransfer(scoped.Selection, allowAreaSummary: true)", drag);
-        Assert.Contains("MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected, allowAreaSummary: true)", drag);
+        Assert.Contains("MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected,", drag);
+        Assert.Contains("ownerCurrent: () => OwnerCurrent() && transferOwner(), allowAreaSummary: true", drag);
         Assert.Contains("CaptureScopedPositionTransferOwner(selection) is not", transfer);
     }
 

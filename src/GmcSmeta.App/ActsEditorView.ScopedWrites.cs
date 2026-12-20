@@ -92,6 +92,7 @@ public partial class ActsEditorView
             linkedDeletionTarget.HasValue?ScopedExtraDeleteCanSubmit:ScopedExtraCanSubmit;
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        var expectedAgreementId = _scopedActAgreementId;
         var displayedGraph=_scopedInputs?.FormulaGraph;
         var displayedExtraHeader=protectedEditTarget.HasValue?_scopedInputs?.ExtraEditHeader:
             linkedDeletionTarget.HasValue && displayedGraph is {Header.Identity.GrossAdjustmentCents:not 0L}
@@ -105,9 +106,12 @@ public partial class ActsEditorView
             allowDeletionFinancialMetadata:linkedDeletionTarget.HasValue && displayedGraph?.AllowExtraFinancialMetadata==true,
             allowDeletionChildStage:linkedDeletionTarget.HasValue && displayedGraph?.AllowChildStage==true);
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
+            expectedAgreementId != _scopedActAgreementId ||
             !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
             protectedEditTarget.HasValue && !ReferenceEquals(_scopedInputs?.ExtraEditHeader,displayedExtraHeader))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
+        if (expectedAgreementId is long agreement && basis.Header.Identity.AgreementId != agreement)
+            throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
         if(displayedExtraHeader is not null &&
             (!displayedExtraHeader.Identity.SameNative(basis.Header.Identity) ||
                 !displayedExtraHeader.Value.Equals(basis.Header.Value)))
@@ -802,6 +806,12 @@ public partial class ActsEditorView
             command.Intent.ClientSessionId!=_scopedSession ||
             Window.GetWindow(this) is not { IsLoaded:true } owner)
             throw new InvalidOperationException("Контекст S-01 изменился. Обновите КС.");
+        // Every KS-2 adapter derives its one Agreement/Identity key from the
+        // same exact legal original it validates in its transaction. A fresh
+        // recapture cannot enqueue a different agreement in this editor.
+        if (_scopedActAgreementId is long agreement &&
+            !command.DomainScope.TryGetMode(new(SqlWriteEntity.Agreement, agreement, SqlWriteScopeRole.Identity), out _))
+            throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
         var pending=new ScopedPending(command,input,direction,cursor,_connectionString,nonce,_contractId,_actId,owner,
             _ownedLinkedAct is null && _sheet is { Form:"" } && command.Adapter is
                 (SqlActQuantityCommand { RequiresTerminalGraph:false } or SqlActChargeCommand { RequiresTerminalGraph:false }),
