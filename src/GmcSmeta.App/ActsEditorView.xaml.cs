@@ -1359,6 +1359,11 @@ public partial class ActsEditorView : UserControl
     /// <summary>«Сдать то, что выдано на объект» (acts.fill mode=issued).</summary>
     private async void FillIssued_Click(object sender, RoutedEventArgs e)
     {
+        if(_scopedReadNonce is not null)
+        {
+            await FillScopedIssuedAsync(sender);
+            return;
+        }
         var target = CaptureMoreCommand(sender, selectionRequired: true);
         if (target is null || _signed || _contractLocked) return;
         var current = Current;
@@ -2159,6 +2164,7 @@ public partial class ActsEditorView : UserControl
                 GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray());
             DeleteActMenuItem.Tag=PreSignMenuItem.Tag=ExportActMenuItem.Tag=VorMenuItem.Tag=ExportAllMenuItem.Tag=scopedSnapshot;
             FillRestButton.Tag=ClearButton.Tag=CloseSectionsMenuItem.Tag=RestAllMenuItem.Tag=scopedSnapshot;
+            IssuedMenuItem.Tag=scopedSnapshot;
             ActDiscountMenuItem.Tag=SectionAmountsMenuItem.Tag=ExtraMenuItem.Tag=scopedSnapshot;
         }
         PreSignMenuItem.IsEnabled = exportReady && !_exportInProgress;
@@ -2166,7 +2172,9 @@ public partial class ActsEditorView : UserControl
         VorMenuItem.IsEnabled = ExportAllMenuItem.IsEnabled = exportReady && !_exportInProgress;
         DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit && scopedExport is not null;
         ExtraMenuItem.IsEnabled = editable || ScopedExtraCanSubmit && scopedExport is not null;
-        IssuedMenuItem.IsEnabled = editable;
+        IssuedMenuItem.IsEnabled = editable || scopedExport is not null && CanFillScopedIssued() &&
+            ReferenceEquals(sender,CloseVolumesButton.ContextMenu) &&
+            SelectedPositionStates().Any(s=>!s.OutOfKp && !s.Linked);
         var scopedBatch = ScopedCanSubmit && _scopedInputs?.Quantities.Count>0 && !ScopedChargeHasPendingInput();
         CloseSectionsMenuItem.IsEnabled = editable || scopedBatch;
         FillRestButton.IsEnabled = editable && hasSelection ||

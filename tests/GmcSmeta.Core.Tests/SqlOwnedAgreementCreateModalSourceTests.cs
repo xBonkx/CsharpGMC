@@ -32,6 +32,28 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
     }
 
     [Fact]
+    public void ContractRequisitesButtonUsesItsDisplayedOwnedCardNotTheKpHeaderEditor()
+    {
+        var shell = Source("MainWindow.xaml.cs").Split("private void ObjectProperties_Click(")[1]
+            .Split("private void EditObjectProperties(")[0];
+        Assert.Contains("if (_selectedObject is not { } obj) return;",shell);
+        Assert.Contains("ScopedShellNonce is not null && CurrentMode == NavigationMode.Contracts",shell);
+        Assert.Contains("_objectHeaderPending is null",shell); // unresolved prior header must still reconcile
+        Assert.Contains("!_objectHeaderBusy && _ownedPageRenameDraft is null && CanOpenOwnedObjectLegalCard(obj)",shell);
+        Assert.Contains("return;",shell.Split("OpenAgreementCard(obj);")[1].Split("EditObjectProperties(obj.Id)")[0]);
+        var cards = Source("MainWindow.ObjectCards.cs");
+        Assert.Contains("if (CanOpenOwnedObjectLegalCard(o)) ObjectPropertiesButton.IsEnabled = true;",cards);
+        Assert.True(cards.IndexOf("_displayedObjectId = o.Id;",StringComparison.Ordinal) <
+            cards.IndexOf("if (CanOpenOwnedObjectLegalCard(o)) ObjectPropertiesButton.IsEnabled = true;",StringComparison.Ordinal));
+        var admission=Source("MainWindow.AgreementCard.cs")
+            .Split("private bool CanOpenOwnedObjectLegalCard(")[1].Split("private void OpenAgreementCard(")[0];
+        foreach(var guard in new[]{"!target.Archived","!_objectCardTransitionPending",
+            "ReferenceEquals(PageHost.Content,ObjectPage)","_selectedObject?.Id == target.Id",
+            "_displayedObjectId == target.Id"})
+            Assert.Contains(guard,admission);
+    }
+
+    [Fact]
     public void PendingCreationUsesJournalRecoveryAndExactAuthoritativeCard()
     {
         var modal=Source("AgreementCardView.OwnedLegalCreate.cs");

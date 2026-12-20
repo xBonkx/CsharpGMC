@@ -8,7 +8,7 @@ namespace GmcSmeta.App;
 
 public partial class AllContractActsWindow
 {
-    private async void EditDeductions(KsWorkspaceProjection.Ks3Group group)
+    private async void EditDeductions(KsWorkspaceProjection.Ks3Group group, Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
             !HasGroupWriteSnapshot(scope) || group.Acts.Any(a => a.Signed) ||
@@ -100,7 +100,7 @@ public partial class AllContractActsWindow
         var key = group.Key;
         var connection = _connectionString;
         var document = _contractId;
-        if (!TryBeginGroupMutation()) return;
+        if (!TryBeginGroupMutation(cardCurrent)) return;
         OverviewStatus.Text = "Сохраняю удержания КС-3…";
         try
         {

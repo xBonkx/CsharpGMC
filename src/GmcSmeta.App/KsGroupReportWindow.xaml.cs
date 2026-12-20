@@ -46,6 +46,10 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     internal event EventHandler<SqlServerActs.ActInfo>? ActRequested;
     internal event EventHandler<Button>? GroupActionsRequested;
+    internal Func<SqlServerKsPrintData.Package, Button?, bool>? TryOwnedGroupActions { private get; set; }
+    internal void RefreshOwnedGroupActions() => UpdateCardCommands();
+    internal bool CanLeaveForOwnedGroupMutation => IsScopedReadOnly && IsEmbeddedInstalled && IsSavedGroup &&
+        !_closed && !_exportInProgress && IsLoaded && IsVisible;
     internal string? ExpectedRevision => _expectedRevision;
     private SqlServerActs.ActInfo? _vorMenuAct;
     private long _actSelectionGeneration;
@@ -207,6 +211,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             {
                 // The exact staged rows can configure buttons, but handlers cannot
                 // use the package until all synchronous UI callbacks have returned.
+                GroupActionsButton.IsEnabled = TryOwnedGroupActions?.Invoke(package, null) == true;
+                if (!CanPublish()) return;
                 if (!SetExportButtons(true, CanPublish, package) || !CanPublish()) return;
             }
             else if (!CurrentView()) return;
@@ -238,6 +244,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 {
                     ActGrid.ItemsSource = null;
                     if (OwnsStaging()) PreviousGrid.ItemsSource = null;
+                    if (OwnsStaging()) GroupActionsButton.IsEnabled = false;
                     if (OwnsStaging()) SetExportButtons(false, OwnsStaging);
                     if (OwnsStaging()) TitleText.Text = "КС-3 № " + _groupKey;
                 }
@@ -326,8 +333,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private void UpdateCardCommands()
     {
         if (GroupActionsButton is null) return;
-        GroupActionsButton.IsEnabled = !IsScopedReadOnly && !_closed && !_exportInProgress && IsSavedGroup &&
-            _package is not null && !string.IsNullOrWhiteSpace(_expectedRevision);
+        GroupActionsButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup && _package is { } package &&
+            (IsScopedReadOnly ? TryOwnedGroupActions?.Invoke(package, null) == true :
+                !string.IsNullOrWhiteSpace(_expectedRevision));
     }
 
     private void ActGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -378,6 +386,12 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     private void GroupActions_Click(object sender, RoutedEventArgs e)
     {
+        if (IsScopedReadOnly && _package is { } package)
+        {
+            if (TryOwnedGroupActions?.Invoke(package, GroupActionsButton) != true && !_closed)
+                StatusText.Text = "Состав КС-3 изменился. Откройте её заново из дерева.";
+            return;
+        }
         if (!IsScopedReadOnly && !_closed && !_exportInProgress && IsSavedGroup && _package is not null)
             GroupActionsRequested?.Invoke(this, GroupActionsButton);
     }

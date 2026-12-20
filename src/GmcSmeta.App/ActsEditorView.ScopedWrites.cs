@@ -605,6 +605,34 @@ public partial class ActsEditorView
         catch(Exception ex) { ShowActBatchWarning(ex.Message); }
     }
 
+    private bool _issuedPreparing;
+    private bool CanFillScopedIssued() => ScopedCanSubmit && !_issuedPreparing && !ScopedChargeHasPendingInput() &&
+        _details is { Signed:false,ContractLocked:false } && _scopedInputs?.FormulaGraph is {FullFormulaScope:true};
+
+    private async Task FillScopedIssuedAsync(object sender)
+    {
+        if(!CanFillScopedIssued() || CaptureReadCommand(sender,selectionRequired:true) is not { } target ||
+            _scopedInputs?.FormulaGraph is not { } graph || _sheet is not { } sheet) return;
+        var selection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+        var ids=SelectedPositionStates(selection).Where(row=>!row.OutOfKp && !row.Linked).Select(row=>row.PositionId).ToHashSet();
+        if(ids.Count==0) { SetStatus("Выделите обычные строки или систему."); return; }
+        var shown=sheet.Positions.Where(p=>ids.Contains(p.PositionId)).ToDictionary(p=>p.PositionId,p=>p.Issued);
+        _issuedPreparing=true;
+        try
+        {
+            var command=await SqlActQuantityCommand.PrepareIssuedAsync(target.ConnectionString,target.ScopedNonce!,
+                graph,shown,target.ScopedCursor!,_scopedSession);
+            if(!ScopedCanSubmit || !IsCurrentReadCommand(target) || !ReferenceEquals(graph,_scopedInputs?.FormulaGraph) ||
+                !ReferenceEquals(sheet,_sheet) || _details is not {Signed:false,ContractLocked:false} ||
+                !GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) ||
+                GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput()) return;
+            if(command is null) { SetStatus("Нечего добавлять: всё уже сдано или не выдано."); return; }
+            await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),"Сдать выданное на объект");
+        }
+        catch(Exception ex) { if(IsVisible && IsCurrentReadCommand(target)) ShowActBatchWarning(ex.Message); }
+        finally { _issuedPreparing=false; }
+    }
+
     private async Task FillScopedAllRestAsync()
     {
         if(!ScopedCanSubmit || ScopedChargeHasPendingInput() ||

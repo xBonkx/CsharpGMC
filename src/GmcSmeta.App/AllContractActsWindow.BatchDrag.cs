@@ -44,6 +44,6 @@ public partial class AllContractActsWindow
                 "Пакетный перенос КС-2", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes || !canMove() || RequiredTransferDate(to, ids) != date) return;
         // The existing group mutation validates every member atomically.
-        await ReassignAsync(from, to, ids, false, date);
+        await ReassignAsync(from, to, ids, false, date, canMove);
     }
 }

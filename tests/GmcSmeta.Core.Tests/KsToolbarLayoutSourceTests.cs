@@ -65,10 +65,10 @@ public sealed class KsToolbarLayoutSourceTests
         Assert.Contains("marked &= row.CanMark;", code);
         Assert.Contains("if (rows[i].CanMark) SetMarked(rows[i], true);", code);
         Assert.Contains("SetEquals(ids)", code);
-        Assert.Contains("MergePreview_Click(item, new RoutedEventArgs());", code);
+        Assert.Contains("_ = MergeMarkedAsync(cardCurrent);", code);
         Assert.DoesNotContain("SqlServer", code);
         Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent);", Source("AllContractActsWindow.ActCommands.cs"));
-        Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent);", Source("AllContractActsWindow.Groups.cs"));
+        Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent, cardCurrent);", Source("AllContractActsWindow.Groups.cs"));
     }
 
     [Fact]
@@ -107,7 +107,7 @@ public sealed class KsToolbarLayoutSourceTests
         Assert.Contains("SetEquals(payload.Ids)", drag);
         Assert.Contains("rows.Any(r => !r.CanMark || KsWorkspaceProjection.GroupKey(r.Info) != from)", drag);
         Assert.Contains("payload.Ids.All(id =>", drag);
-        Assert.Contains("await ReassignAsync(from, to, ids, false, date);", drag);
+        Assert.Contains("await ReassignAsync(from, to, ids, false, date, canMove);", drag);
         Assert.Contains("MessageBoxResult.No) != MessageBoxResult.Yes || !canMove()", drag);
         Assert.Contains("ConfirmMarkedTransferAsync(payload.From, target, payload.Ids", groups);
         Assert.Contains("Task Move(string to) => ConfirmMarkedTransferAsync(from, to, ids", groups);

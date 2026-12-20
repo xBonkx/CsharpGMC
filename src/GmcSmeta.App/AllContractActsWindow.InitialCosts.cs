@@ -16,7 +16,7 @@ public partial class AllContractActsWindow
             CultureInfo.InvariantCulture, out amount);
     }
 
-    private async void EditInitialCosts()
+    private async void EditInitialCosts(Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
             !HasGroupWriteSnapshot(scope) || _groups.FirstOrDefault() is not { } first) return;
@@ -112,7 +112,7 @@ public partial class AllContractActsWindow
         var firstKey = first.Key;
         var startValue = targetStart;
         var yearValue = targetYear;
-        if (!TryBeginGroupMutation()) return;
+        if (!TryBeginGroupMutation(cardCurrent)) return;
         OverviewStatus.Text = "Сохраняю начальные стоимости КС-3…";
         try
         {

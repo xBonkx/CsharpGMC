@@ -24,6 +24,26 @@ public sealed class KsGroupReportTests
     }
 
     [Fact]
+    public void CardActionsRequireTheSameSavedGroupAndLegalSnapshot()
+    {
+        var scope = Example() with { LegalAgreementId = 4,
+            Storage = new SqlServerKsContractScope.GroupStorage(null,null,null) };
+        var g = KsWorkspaceProjection.Build(scope.Acts).Single(x => x.Key == "2");
+        var r = KsGroupReport.Calculate(scope,"2");
+        bool Match(SqlServerKsContractScope.Scope printed, KsGroupReport report) =>
+            SqlKsGroupCommand.MatchesDisplayedReport(scope,g,printed,report);
+        Assert.True(Match(scope with { Acts=scope.Acts.ToArray() },r));
+        Assert.False(Match(scope with { LegalAgreementId=5 },r));
+        Assert.False(Match(scope with { SelectedDocumentId=11 },r));
+        Assert.False(Match(scope with { Storage=null },r));
+        Assert.False(Match(scope with { Storage=scope.Storage with { Order="changed" } },r));
+        Assert.False(Match(scope with { Acts=scope.Acts.Select(a=>a with { Signed=!a.Signed }).ToArray() },r));
+        Assert.False(Match(scope,r with { Key="3" }));
+        Assert.False(Match(scope,r with { Acts=r.Acts.Take(1).ToArray() }));
+        Assert.False(Match(scope,r with { Acts=r.Acts.Reverse().ToArray() }));
+    }
+
+    [Fact]
     public void GroupIncludesKs2FromMultipleDocumentsWithoutDoubleCounting()
     {
         var scope = Example();

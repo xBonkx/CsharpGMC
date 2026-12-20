@@ -23,7 +23,7 @@ public partial class AllContractActsWindow
     private bool HasGroupWriteSnapshot(SqlServerKsContractScope.Scope scope)=>
         _scopedNonce is null ? !string.IsNullOrWhiteSpace(scope.Revision) :
         _scopedGroupEnabled && _scopedBasis is { } basis && ReferenceEquals(scope,basis.Scope) &&
-        _scopedCursor is { IsPartial:false } displayed && displayed.ProtocolEpoch==basis.Epoch &&
+        _scopedCursor is { IsPartial:false } displayed && displayed.ProtocolEpoch==basis.Epoch && CoversOwnedLaunch(displayed) &&
         (_scopedOverviewFeedCursor is null || _scopedOverviewFeedCursor.IsCompletedContinuationOf(displayed)) &&
         _pendingScopedGroup is null && _confirmedGroupReadback is null;
 

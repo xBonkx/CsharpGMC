@@ -141,6 +141,14 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         new(nonce,original,null,Ks3InitialCosts.FromTargets(original.Scope,firstKey,targetStart,targetYear),
             firstKey,operation,session);
 
+    // A card reads a separate print Snapshot. An equal number or newer feed cursor alone
+    // cannot identify the legal group whose saved fields are about to be edited.
+    internal static bool MatchesDisplayedReport(SqlServerKsContractScope.Scope tree,
+        KsWorkspaceProjection.Ks3Group group, SqlServerKsContractScope.Scope printed, KsGroupReport report) =>
+        tree.LegalAgreementId is > 0 && tree.Storage is not null && printed.Storage is not null &&
+        report.Key == group.Key && group.Acts.SequenceEqual(report.Acts) &&
+        SqlServerKsContractScope.MatchesGroupWrite(tree, printed);
+
     // Verify the exact own metadata against the already captured overview.
     // This is readback, not COMMIT proof or permission to replay a write.
     internal bool MatchesReadback(Guid owner, SqlWriteExecutionResult result, Original current)

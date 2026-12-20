@@ -143,7 +143,7 @@ public partial class AllContractActsWindow
                 // for a proven empty/irrelevant window.
                 if (loaded.Cursor is not { IsPartial: false } cursor ||
                     !cursor.IsCompletedContinuationOf(observed ?? displayed) ||
-                    !ReferenceEquals(loaded.Basis, basis) || (loaded.Editable && !OwnedNavigationOnly) != _scopedGroupEnabled)
+                    !ReferenceEquals(loaded.Basis, basis) || loaded.Editable != _scopedGroupEnabled)
                     throw new InvalidDataException("Неподтверждённое продолжение журнала КС-3.");
                 _scopedOverviewFeedCursor=cursor;
                 ResumeIdleTreeSelection();

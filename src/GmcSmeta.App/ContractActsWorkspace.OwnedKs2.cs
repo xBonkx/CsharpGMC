@@ -206,8 +206,8 @@ public partial class ContractActsWorkspace
             {
                 // The host can own a command before the editor reserves its FIFO ticket.
                 // Do not change the command's launch floor during that interval.
-                if (_creatingAct || _treeCommandPending)
-                    throw new InvalidOperationException("Завершите текущую команду КС-2 перед обновлением договора.");
+                if (_creatingAct || _treeCommandPending || _allActs?.IsMutating == true)
+                    throw new InvalidOperationException("Завершите текущую команду КС перед обновлением договора.");
                 // Both consumers must admit the same owner generation before
                 // the host advances its floor. A busy editor keeps its input.
                 EmbeddedEditor.AdmitOwnedWorkspaceLaunch(connection, nonce, contractId, title, launchCursor);
@@ -257,22 +257,44 @@ public partial class ContractActsWorkspace
     private void EnsureOwnedKs3(string nonce)
     {
         var overview = AllContractActsWindow.CreateOwnedSchema32(_connectionString, nonce, _contractId, _title);
-        overview.OwnedNavigationOnly = true;
         overview.OwnedLaunchCursor = () => _ownedKs2LaunchCursor;
         overview.CanReadOverview = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
             ActsPage.IsVisible && !_creatingAct && !_treeCommandPending;
         overview.CanNavigate = () => ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible &&
             ActsPage.IsVisible && !_creatingAct && !_treeCommandPending && EmbeddedEditor.CanNavigateWorkspace;
-        overview.CanMutate = () => false;
-        // The tree is read-only for group mutations; its current legal
-        // snapshot still supplies the existing editor's create button.
+        // Linked KS-2 controls and draft/exporting reports are not write owners.
+        // The overview's own verified legal snapshot and capability gate remain mandatory.
+        bool CurrentGroupHost() => overview.CanNavigate() && _ownedKs2Nonce == nonce &&
+            (EditorGroupHost.Content is null || EditorGroupHost.Content is KsGroupReportWindow report &&
+                ReferenceEquals(report, _publishedGroupReport) && report.CanLeaveForOwnedGroupMutation);
+        overview.CanMutate = () =>
+            CurrentGroupHost() && EmbeddedEditor.TryCommitWorkspaceNavigation() && CurrentGroupHost();
+        overview.IsGroupHostReleased = () => CurrentGroupHost() && EditorGroupHost.Content is null;
+        overview.ReportInvalidated += (_, _) =>
+        {
+            if (!ReferenceEquals(_allActs, overview)) return;
+            ClearPendingGroup();
+            CloseEditorGroupReport(refresh: false);
+        };
+        overview.MutationCompleted += (_, _) =>
+        {
+            if (!ReferenceEquals(_allActs, overview) || !IsLoaded || !IsVisible || !ActsPage.IsVisible)
+            {
+                overview.DiscardMutationResult();
+                return;
+            }
+            if (!overview.TryOpenMutationResult() && EditorGroupHost.Content is null)
+                EmbeddedEditor.RefreshOnTabReturn();
+        };
         overview.OverviewReadCompleted += (_, _) =>
         {
             if (ReferenceEquals(_allActs, overview)) RefreshCreationSources(overview);
         };
         overview.StateChanged += (_, _) =>
         {
-            if (ReferenceEquals(_allActs, overview)) UpdateTreeCommandState();
+            if (!ReferenceEquals(_allActs, overview)) return;
+            UpdateTreeCommandState();
+            _publishedGroupReport?.RefreshOwnedGroupActions();
         };
         overview.OpenOwnedReadOnlyAct = target => OpenOwnedLinkedKs2(overview, target);
         overview.ReportRequested += (_, report) =>

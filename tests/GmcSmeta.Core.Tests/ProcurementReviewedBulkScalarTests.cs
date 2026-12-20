@@ -350,6 +350,26 @@ public sealed class ProcurementReviewedBulkScalarTests
         Assert.Contains("SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce, originals", scoped);
     }
 
+    [Fact]
+    public void ReviewedMultiRowOrderDialogEnablesExplicitClearPaymentOnlyAfterExactSelectionCheck()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementOrderDialog.cs"))) root = root.Parent;
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var pane = File.ReadAllText(Path.Combine(app, "ProcurementPane.Requests.cs"));
+        var start = pane.IndexOf("private void OpenScopedBuyOrder", StringComparison.Ordinal);
+        var end = pane.IndexOf("private async void ProcurementOrder_Click", start, StringComparison.Ordinal);
+        var order = pane[start..end];
+        var enable = order.IndexOf("dialog.AllowReviewedPaymentClear(selected.Length)", StringComparison.Ordinal);
+        var show = order.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        Assert.True(enable > order.IndexOf("if (!Current()", StringComparison.Ordinal) && enable < show);
+        Assert.Contains("if (!Current())", order[show..]);
+        Assert.DoesNotContain("AllowReviewedPaymentClear", pane[end..]);
+        var dialog = File.ReadAllText(Path.Combine(app, "ProcurementOrderDialog.cs"));
+        Assert.Contains("_clearPayment.IsEnabled = true;", dialog);
+        Assert.Contains("_setPayment.IsChecked = false;", dialog);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -379,6 +399,25 @@ public sealed class ProcurementReviewedBulkScalarTests
             [SqlProcurementField.PaidDate] = Rows(SqlProcurementField.PaidDate, id => id == 1 ? originalPaid : null)
         };
         Assert.All(originals.Values.SelectMany(rows=>rows), row => Assert.True(reviewed.Includes(row.PositionId,row.ProcurementId)));
+        // A blank multi-row dialog changes nothing. Only the explicit clear flag
+        // changes paid_date, including a selected row whose native value was already NULL.
+        SqlWritePreparedCommand? PaymentOnly(bool clear) => SqlMixedCellWriteCommand.CreateOwnedOrder(
+            nonce, Guid.NewGuid(), session, Guid.NewGuid(), originals, false, null, null,
+            null, null, null, clear, null, paid);
+        Assert.Null(PaymentOnly(false));
+        var cleared = Assert.IsType<SqlProcurementFieldCommand>(PaymentOnly(true)!.Adapter);
+        Assert.NotNull(cleared.Intent.AtomicGroupId);
+        Assert.Equal(ids.Select(id => 10000 + id), cleared.Intent.Changes.Select(c => c.Target.Id));
+        Assert.All(cleared.Intent.Changes, c =>
+        {
+            Assert.Equal("paid_date", c.Target.Field);
+            Assert.Equal(SqlWriteValue.From(null), c.Desired);
+        });
+        var clearedReceipt = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cleared.Intent, cleared.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undoClear = cleared.CreateInverse(session, clearedReceipt, Guid.NewGuid());
+        foreach (var before in cleared.Intent.Changes)
+            Assert.Equal(before.Expected, Assert.Single(undoClear.Intent.Changes, c => c.Target == before.Target).Desired);
         SqlWritePreparedCommand Prepare() => SqlMixedCellWriteCommand.CreateOwnedOrder(
             nonce,Guid.NewGuid(),session,Guid.NewGuid(),originals,false,null,null,
             clearPaid ? null : "З-1","С-2",clearPaid ? null : paid,clearPaid,null,paid)!;

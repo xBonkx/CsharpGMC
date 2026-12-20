@@ -133,7 +133,7 @@ public sealed class KsPersistentTreeSourceTests
         Assert.True(drag >= 0 && cancelDrag > drag && native > cancelDrag && end > native);
         Assert.Contains("!token.IsCancellationRequested && CanPollScopedOverview()", feed);
         Assert.Contains("!cursor.IsCompletedContinuationOf(observed ?? displayed)", feed);
-        Assert.Contains("!ReferenceEquals(loaded.Basis, basis) || (loaded.Editable && !OwnedNavigationOnly) != _scopedGroupEnabled", feed);
+        Assert.Contains("!ReferenceEquals(loaded.Basis, basis) || loaded.Editable != _scopedGroupEnabled", feed);
         Assert.Contains("!System.Windows.Interop.ComponentDispatcher.IsThreadModal",feed);
         Assert.Contains("requiredCursor:required",feed);
         Assert.Contains("RequiredOverviewCursor(displayed,observed,launch)",feed);

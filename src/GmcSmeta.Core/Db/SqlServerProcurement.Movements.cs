@@ -482,7 +482,7 @@ public static partial class SqlServerProcurement
     // Only the native, unfiltered leading position key can authorize this
     // extra proof; an unavailable/oversized range does not extend legacy admission.
     private const int IndependentMovementLedgerLimit = 4096;
-    private const string IndependentMovementIndexSql = """
+    internal const string IndependentMovementIndexSql = """
         SELECT TOP (1) i.name FROM sys.indexes i
         JOIN sys.index_columns k ON k.object_id=i.object_id AND k.index_id=i.index_id
           AND k.key_ordinal=1 AND k.is_included_column=0

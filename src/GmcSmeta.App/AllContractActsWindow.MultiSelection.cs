@@ -75,7 +75,7 @@ public partial class AllContractActsWindow
         UpdateSelectedButtons();
     }
 
-    private void AppendMarkedMergeCommand(ContextMenu menu, Func<bool> stillCurrent)
+    private void AppendMarkedMergeCommand(ContextMenu menu, Func<bool> stillCurrent, Func<bool>? cardCurrent = null)
     {
         if (_scope?.LegalAgreementId is null) return;
         var ids = MarkedActs().Select(r => r.Id).ToHashSet();
@@ -84,7 +84,7 @@ public partial class AllContractActsWindow
         item.Click += (_, _) =>
         {
             if (stillCurrent() && MarkedActs().Select(r => r.Id).ToHashSet().SetEquals(ids))
-                MergePreview_Click(item, new RoutedEventArgs());
+                _ = MergeMarkedAsync(cardCurrent);
         };
         menu.Items.Add(item);
     }

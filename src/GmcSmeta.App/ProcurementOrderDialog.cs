@@ -32,6 +32,15 @@ public sealed class ProcurementOrderDialog : Window
     internal bool ChangesOwnedSupplier { get; private set; }
     internal SqlSupplierChoice? SelectedOwnedSupplier { get; private set; }
 
+    // Called only for a scoped order after every selected physical row has been captured.
+    // Enable the existing opt-in; opening or saving the dialog must never select it.
+    internal void AllowReviewedPaymentClear(int selectedCount)
+    {
+        if (_single || selectedCount < 2) return;
+        _clearPayment.Content = $"Очистить дату у всех ({selectedCount})";
+        _clearPayment.IsEnabled = true;
+    }
+
     public ProcurementOrderDialog(IReadOnlyList<ProcurementPreviewRow> rows,
         IEnumerable<string> supplierNames) : this(rows, supplierNames, null, null) { }
 

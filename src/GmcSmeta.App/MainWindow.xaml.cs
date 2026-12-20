@@ -569,7 +569,15 @@ public partial class MainWindow : Window
     }
     private void ObjectProperties_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedObject is { } obj) EditObjectProperties(obj.Id);
+        if (_selectedObject is not { } obj) return;
+        if (ScopedShellNonce is not null && CurrentMode == NavigationMode.Contracts && _objectHeaderPending is null)
+        {
+            if (!_objectHeaderBusy && _ownedPageRenameDraft is null && CanOpenOwnedObjectLegalCard(obj))
+                OpenAgreementCard(obj);
+            return;
+        }
+        // Keep unresolved object-header receipts on their original reconciliation route.
+        EditObjectProperties(obj.Id);
     }
     private void EditObjectProperties(int? id)
     {

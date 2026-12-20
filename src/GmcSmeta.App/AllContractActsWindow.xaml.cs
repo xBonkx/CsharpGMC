@@ -94,7 +94,6 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     internal Func<bool>? CanMutate { get; set; }
     internal bool IsBusy => _loading || IsMutating;
     internal bool IsMutating => _mutating || HasUnsettledScopedGroup;
-    internal bool OwnedNavigationOnly { private get; set; }
     private bool CanUseTree => !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&
         _scope is not null && (_scopedNonce is null ||
             _scopedCursor is { IsPartial:false } && ReferenceEquals(_scope,_scopedBasis?.Scope) &&
@@ -199,12 +198,15 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         _ = RefreshActsAsync(allowRevisionHit: !force);
     }
 
-    private bool TryBeginGroupMutation()
+    internal Func<bool>? IsGroupHostReleased { private get; set; }
+    private bool TryBeginGroupMutation(Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { } scope || !HasGroupWriteSnapshot(scope) ||
-            CanMutate?.Invoke() != true || !CanUseTree || !ReferenceEquals(scope,_scope)) return false;
+            CanMutate?.Invoke() != true || !CanUseTree || !ReferenceEquals(scope,_scope) || cardCurrent?.Invoke() == false) return false;
         _mutationResult = null;
         CloseGroupReport();
+        if (_scopedNonce is not null && (!CanUseTree || IsGroupHostReleased?.Invoke() != true || !ReferenceEquals(scope,_scope) ||
+            !HasGroupWriteSnapshot(scope))) return false;
         _mutating = _loading = true;
         UpdateSelectedButtons();
         return true;
@@ -341,7 +343,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             else PublishTreeRows(RequestCurrent);
             if (!RequestCurrent() || incompleteOwnedBind && !ReferenceEquals(_visibleGroups, _groups)) return;
             _scope = scope;
-            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable && !OwnedNavigationOnly;
+            _scopedBasis=basis; _scopedCursor=cursor; _scopedGroupEnabled=editable;
             _scopedOverviewFeedCursor=cursor; _scopedOverviewFeedKinds=kinds;
             incompleteOwnedBind = false;
             OverviewStatus.Text = CompleteConfirmedGroupReadback(basis,cursor) ?? (acts.Count == 0
@@ -567,6 +569,31 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 }
                 report=KsGroupReportWindow.CreateOwnedSchema32(_connectionString,nonce,cursor,
                     sourceDocumentId??_contractId,key,member:member,liveCursor:CurrentReportFloor);
+                // Only a saved card opened by this tree delegates actions back to the tree.
+                // Recheck the accepted package, launch floor and membership on menu activation too.
+                SqlServerKsPrintData.Package? checkedPackage = null;
+                bool sameGroup = false;
+                report.TryOwnedGroupActions = (package, anchor) =>
+                {
+                    var group = _groups.SingleOrDefault(g => g.Key == key);
+                    if (group is null || !ReferenceEquals(scope, _scope)) return false;
+                    if (!ReferenceEquals(package, checkedPackage))
+                    {
+                        sameGroup = SqlKsGroupCommand.MatchesDisplayedReport(scope, group, package.Scope, package.Report);
+                        checkedPackage = package;
+                    }
+                    bool Current() => sameGroup && report.CanLeaveForOwnedGroupMutation &&
+                        CanUseTree && ReferenceEquals(scope, _scope) && ReferenceEquals(cursor, _scopedCursor) &&
+                        _selectedGroupKey == key && HasGroupWriteSnapshot(scope) &&
+                        package.Scope.SelectedDocumentId == report.SourceDocumentId &&
+                        package.ReadKinds?.Contains(SqlKsGroupCommand.FixtureKind) == true &&
+                        package.ReadCursor is { } printed && printed.IsCompletedContinuationOf(cursor) &&
+                        (_scopedOverviewFeedCursor is null || printed.IsCompletedContinuationOf(_scopedOverviewFeedCursor)) &&
+                        CoversOwnedLaunch(printed);
+                    if (!Current()) return false;
+                    if (anchor is not null) ShowGroupActionsMenu(group!, anchor, false, Current);
+                    return true;
+                };
                 report.OpenOwnedReadOnlyAct = (requested, lines, printCursor) => TryOpenOwnedAct(requested, cursor, key, lines, printCursor);
             }
             else
@@ -592,7 +619,9 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private async void MergePreview_Click(object sender, RoutedEventArgs e)
+    private async void MergePreview_Click(object sender, RoutedEventArgs e) => await MergeMarkedAsync();
+
+    private async Task MergeMarkedAsync(Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { } scope) return;
         var selected = MarkedActs();
@@ -603,12 +632,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (dialog.ShowDialog() != true || !CanUseTree || !ReferenceEquals(scope, _scope) ||
             !MarkedActs().Select(r => r.Id).ToHashSet().SetEquals(ids)) return;
         var groupNumber = dialog.GroupNumber; // capture WPF input before entering the worker
+        var began = false;
         try
         {
             _ = scope.ExplicitGroups.Merge(scope, ids, groupNumber);
             if (!HasGroupWriteSnapshot(scope))
                 throw new InvalidOperationException("Обновите список КС.");
-            if (!TryBeginGroupMutation()) return;
+            if (!(began = TryBeginGroupMutation(cardCurrent))) return;
             OverviewStatus.Text = "Сохраняю состав КС-3…";
             await RunGroupWriteAsync(scope,()=>SqlServerKsExplicitGroups.Save(
                 _connectionString, _contractId, ids, groupNumber, scope.Revision!, scope),
@@ -625,11 +655,11 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
         finally
         {
-            if (_mutating) await FinishGroupMutationAsync();
+            if (began) await FinishGroupMutationAsync();
         }
     }
 
-    private async void DissolveSelectedGroup(KsWorkspaceProjection.Ks3Group group)
+    private async void DissolveSelectedGroup(KsWorkspaceProjection.Ks3Group group, Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { } scope || !HasGroupWriteSnapshot(scope) ||
             group.Acts.Any(a => a.Signed || a.ExplicitKs3Group != group.Key)) return;
@@ -637,9 +667,10 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         if (MessageBox.Show(Window.GetWindow(this), $"Разъединить КС-3 № {group.Key}? Номера КС-2 сохранятся.",
                 "КС-3", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
             !ReferenceEquals(scope, _scope) || !CanUseTree || _selectedGroupKey != group.Key) return;
+        var began = false;
         try
         {
-            if (!TryBeginGroupMutation()) return;
+            if (!(began = TryBeginGroupMutation(cardCurrent))) return;
             await RunGroupWriteAsync(scope,()=>SqlServerKsExplicitGroups.Dissolve(
                 _connectionString,_contractId,ids,group.Key,scope.Revision!,scope),
                 basis=>SqlKsGroupCommand.CreateOwnedSchema32(_scopedNonce!,basis,
@@ -653,7 +684,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
         finally
         {
-            if (_mutating) await FinishGroupMutationAsync();
+            if (began) await FinishGroupMutationAsync();
         }
     }
 

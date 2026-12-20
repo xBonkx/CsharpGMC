@@ -53,7 +53,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("ReferenceEquals(_ownedProgressObserved, result.Checkpoint.Cursor) && ReachesLiveParent(result.Checkpoint.Cursor)",ownedWorkspace);
         var progressCursor=ownedWorkspace.IndexOf("_ownedProgressCursor = result.Checkpoint.Cursor;",publishProgress,StringComparison.Ordinal);
         Assert.True(publishProgress>=0 && verifyProgress>publishProgress && progressCursor>verifyProgress);
-        var hostCommandGate = ownedWorkspace.IndexOf("if (_creatingAct || _treeCommandPending)", StringComparison.Ordinal);
+        var hostCommandGate = ownedWorkspace.IndexOf("if (_creatingAct || _treeCommandPending || _allActs?.IsMutating == true)", StringComparison.Ordinal);
         Assert.True(hostCommandGate >= 0 && hostCommandGate < rebind);
         var ownerGate = ownedWorkspace.IndexOf("internal void AdmitOwnedWorkspaceLaunch(", StringComparison.Ordinal);
         var reuse = ownedWorkspace.IndexOf("displayed.IsCompletedContinuationOf(launchCursor)", ownerGate, StringComparison.Ordinal);
@@ -134,7 +134,13 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.True(report.IndexOf("PreviousGrid.ItemsSource=r.Previous;", StringComparison.Ordinal) <
             report.IndexOf("_package=package;", StringComparison.Ordinal));
         Assert.Contains("Откройте КС-3 заново из актуального списка", report);
-        Assert.Contains("GroupActionsButton.IsEnabled = !IsScopedReadOnly", report);
+        Assert.Contains("TryOwnedGroupActions", report);
+        Assert.Contains("TryOwnedGroupActions?.Invoke(package, GroupActionsButton)", report);
+        Assert.Contains("TryOwnedGroupActions = (package, anchor)", overview);
+        Assert.Contains("SqlKsGroupCommand.MatchesDisplayedReport(scope, group, package.Scope, package.Report)", overview);
+        Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", overview);
+        Assert.Contains("package.ReadKinds?.Contains(SqlKsGroupCommand.FixtureKind) == true", overview);
+        Assert.Contains("HasGroupWriteSnapshot(scope)", overview);
         Assert.Contains("cursor.IsPartial || contractId<=0", report);
         Assert.Contains("KsWorkspaceProjection.GroupKey(member),key,StringComparison.Ordinal", report);
         Assert.Contains("forceGroup:true,expectedGroup:key", report);
@@ -166,6 +172,29 @@ public sealed class KsEmbeddedRoutesSourceTests
         var gate = print.IndexOf("!string.Equals(KsWorkspaceProjection.GroupKey(act),expectedGroup,StringComparison.Ordinal)", StringComparison.Ordinal);
         Assert.True(gate >= 0);
         Assert.True(print.IndexOf("return read(conn,tx,scope,cursor,kinds,ct);", gate, StringComparison.Ordinal) > gate);
+    }
+
+    [Fact]
+    public void GroupCardAuthoritySurvivesOnlyItsOwnDialogAndChecksTheReleasedHost()
+    {
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        var gate = tree[tree.IndexOf("private bool TryBeginGroupMutation(", StringComparison.Ordinal)..
+            tree.IndexOf("private async Task FinishGroupMutationAsync", StringComparison.Ordinal)];
+        var card = gate.IndexOf("cardCurrent?.Invoke() == false", StringComparison.Ordinal);
+        var close = gate.IndexOf("CloseGroupReport();",StringComparison.Ordinal);
+        var released = gate.IndexOf("IsGroupHostReleased?.Invoke() != true",StringComparison.Ordinal);
+        var acquire = gate.IndexOf("_mutating = _loading = true;",StringComparison.Ordinal);
+        Assert.True(card >= 0 && close > card && released > close && acquire > released);
+        Assert.Contains("IsGroupHostReleased = () => CurrentGroupHost() && EditorGroupHost.Content is null",Source("ContractActsWorkspace.OwnedKs2.cs"));
+        foreach (var file in new[] {"InitialCosts","Deductions"})
+            Assert.Contains("TryBeginGroupMutation(cardCurrent)", Source("AllContractActsWindow." + file + ".cs"));
+        var groups=Source("AllContractActsWindow.Groups.cs");
+        Assert.Contains("EditGroupNumber(group, cardCurrent)",groups);
+        Assert.Contains("true, date.Date, cardCurrent)",groups);
+        Assert.Contains("date, cardCurrent);",groups);
+        Assert.Contains("DissolveSelectedGroup(group, cardCurrent)",groups);
+        Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent, cardCurrent)",groups);
+        Assert.Contains("if (began) await FinishGroupMutationAsync();",groups);
     }
 
     [Fact]
@@ -291,8 +320,12 @@ public sealed class KsEmbeddedRoutesSourceTests
     {
         var host = Source("ContractActsWorkspace.OwnedKs2.cs");
         Assert.Contains("AllContractActsWindow.CreateOwnedSchema32(_connectionString, nonce", host);
-        Assert.Contains("overview.OwnedNavigationOnly = true", host);
-        Assert.Contains("overview.CanMutate = () => false", host);
+        Assert.Contains("overview.CanMutate = () =>", host);
+        Assert.Contains("CurrentGroupHost() && EmbeddedEditor.TryCommitWorkspaceNavigation() && CurrentGroupHost()", host);
+        Assert.Contains("overview.ReportInvalidated +=", host);
+        Assert.Contains("overview.MutationCompleted +=", host);
+        Assert.Contains("overview.TryOpenMutationResult()", host);
+        Assert.Contains("if (_creatingAct || _treeCommandPending || _allActs?.IsMutating == true)", host);
         Assert.Contains("!report.IsScopedReadOnly", host);
         Assert.Contains("!ReferenceEquals(target.Cursor, overview.ScopedOverviewCursor)", host);
         Assert.Contains("var targetFloor = target.ReadFloor ?? target.Cursor;", host);
@@ -335,7 +368,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.DoesNotContain("editor.Bind(", host);
         Assert.DoesNotContain("BindOwnedSchema32ReadOnlyAsync", host);
         var view = Source("AllContractActsWindow.xaml.cs");
-        Assert.Contains("_scopedGroupEnabled=editable && !OwnedNavigationOnly", view);
+        Assert.Contains("_scopedGroupEnabled=editable;", view);
     }
 
     [Fact]
@@ -418,7 +451,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("ShowGroupActionsMenu(group, item, includeNavigationAndExport: true)", groups);
         Assert.Contains("ReferenceEquals(scope, _scope)", groups);
         Assert.Contains("if (StillCurrent()) await TransferAsync", groups);
-        Assert.Contains("() => EditGroupNumber(group)", groups);
+        Assert.Contains("() => EditGroupNumber(group, cardCurrent)", groups);
         Assert.DoesNotContain("Исключить в отдельную КС-3", groups);
         Assert.DoesNotContain("Исключить в отдельную КС-3", Source("AllContractActsWindow.ActCommands.cs"));
         Assert.Contains("anchor.IsLoaded && anchor.IsVisible", groups);
@@ -545,7 +578,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("outcome = DragDrop.DoDragDrop", code);
         Assert.Contains("await TransferAsync(payload.Ids[0], target)", code);
         Assert.Contains("MessageBoxResult.No) != MessageBoxResult.Yes", code);
-        Assert.Contains("await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, ids, false, date)", code);
-        Assert.Contains("await ReassignAsync(from, to, ids, false, date)", Source("AllContractActsWindow.BatchDrag.cs"));
+        Assert.Contains("await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, ids, false, date, cardCurrent)", code);
+        Assert.Contains("await ReassignAsync(from, to, ids, false, date, canMove)", Source("AllContractActsWindow.BatchDrag.cs"));
     }
 }

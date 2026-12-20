@@ -329,7 +329,7 @@ public partial class AllContractActsWindow
         e.Effects = DragDropEffects.Move;
     }
 
-    private async Task TransferAsync(long id, string to)
+    private async Task TransferAsync(long id, string to, Func<bool>? cardCurrent = null)
     {
         if (TransferBlockReason(id, to) is { } reason)
         {
@@ -348,17 +348,18 @@ public partial class AllContractActsWindow
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!ReferenceEquals(scope, _scope) || !CanTransfer(id, to) || RequiredTransferDate(to, ids) != date) return;
         }
-        await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, ids, false, date);
+        await ReassignAsync(KsWorkspaceProjection.GroupKey(act), to, ids, false, date, cardCurrent);
     }
 
-    internal async Task ReassignAsync(string from, string to, long[] ids, bool rename, DateTime? date = null)
+    internal async Task ReassignAsync(string from, string to, long[] ids, bool rename, DateTime? date = null, Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { LegalAgreementId: not null } scope ||
             !HasGroupWriteSnapshot(scope)) return;
+        var began = false;
         try
         {
             _ = scope.ExplicitGroups.Reassign(scope, from, to, ids, rename, date);
-            if (!TryBeginGroupMutation())
+            if (!(began = TryBeginGroupMutation(cardCurrent)))
             {
                 OverviewStatus.Text = "Не удалось начать перенос: завершите редактирование или дождитесь сохранения.";
                 return;
@@ -379,7 +380,7 @@ public partial class AllContractActsWindow
         }
         finally
         {
-            if (_mutating) await FinishGroupMutationAsync();
+            if (began) await FinishGroupMutationAsync();
         }
     }
 
@@ -400,13 +401,13 @@ public partial class AllContractActsWindow
     }
 
     private void ShowGroupActionsMenu(KsWorkspaceProjection.Ks3Group group, FrameworkElement anchor,
-        bool includeNavigationAndExport)
+        bool includeNavigationAndExport, Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { } scope ||
             !(_scopedNonce is not null ? _scopedCursor is not null : !string.IsNullOrWhiteSpace(scope.Revision)) ||
             !_groups.Any(g => ReferenceEquals(g, group))) return;
         var key = group.Key;
-        bool StillCurrent() => anchor.IsLoaded && anchor.IsVisible && CanUseTree && ReferenceEquals(scope, _scope) &&
+        bool StillCurrent() => cardCurrent?.Invoke() != false && anchor.IsLoaded && anchor.IsVisible && CanUseTree && ReferenceEquals(scope, _scope) &&
             _groups.Any(g => ReferenceEquals(g, group));
         var editable = HasGroupWriteSnapshot(scope) && scope.LegalAgreementId is not null && group.Acts.All(a => !a.Signed);
         var menu = new ContextMenu { PlacementTarget = anchor,
@@ -418,21 +419,21 @@ public partial class AllContractActsWindow
             menu.Items.Add(entry);
         }
         if (includeNavigationAndExport) Add("Открыть КС-3", true, () => OpenGroupKs3(key));
-        Add("Изменить номер и дату КС-3…", editable, () => EditGroupNumber(group));
-        Add("Удержания…", editable, () => EditDeductions(group));
+        Add("Изменить номер и дату КС-3…", editable, () => EditGroupNumber(group, cardCurrent));
+        Add("Удержания…", editable, () => EditDeductions(group, cardCurrent));
         Add("Скорректировать начальные стоимости…", HasGroupWriteSnapshot(scope) && scope.LegalAgreementId is not null,
-            () => EditInitialCosts());
+            () => EditInitialCosts(cardCurrent));
         var add = new MenuItem { Header = "Добавить существующую КС-2", IsEnabled = editable };
         foreach (var act in _acts.Where(a => CanTransfer(a.Id, key)))
         {
             var id = act.Id;
             var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
-            entry.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, key); };
+            entry.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, key, cardCurrent); };
             add.Items.Add(entry);
         }
         if (add.Items.Count == 0) add.IsEnabled = false;
         menu.Items.Add(add);
-        AppendMarkedMergeCommand(menu, StillCurrent);
+        AppendMarkedMergeCommand(menu, StillCurrent, cardCurrent);
         AddMarkedTransferCommands(menu, group, StillCurrent);
         var edit = new MenuItem { Header = "Перенести КС-2 из этой КС-3", IsEnabled = editable };
         foreach (var act in group.Acts)
@@ -443,7 +444,7 @@ public partial class AllContractActsWindow
             {
                 var to = target.Key;
                 var destination = new MenuItem { Header = "КС-3 № " + to };
-                destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, to); };
+                destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, to, cardCurrent); };
                 entry.Items.Add(destination);
             }
             if (entry.Items.Count > 0) edit.Items.Add(entry);
@@ -451,7 +452,7 @@ public partial class AllContractActsWindow
         edit.IsEnabled = editable && edit.Items.Count > 0;
         menu.Items.Add(edit);
         Add("Разъединить КС-3", editable && group.Acts.All(a => a.ExplicitKs3Group == key),
-            () => { if (_groups.Any(g => g.Key == key)) { SetSelectedAct(group.Acts[0]); DissolveSelectedGroup(group); } });
+            () => { if (_groups.Any(g => g.Key == key)) { if (cardCurrent is null) SetSelectedAct(group.Acts[0]); DissolveSelectedGroup(group, cardCurrent); } });
         if (includeNavigationAndExport)
         {
             menu.Items.Add(new Separator());
@@ -500,7 +501,7 @@ public partial class AllContractActsWindow
         menu.Items.Add(moveMarked);
     }
 
-    private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group)
+    private async void EditGroupNumber(KsWorkspaceProjection.Ks3Group group, Func<bool>? cardCurrent = null)
     {
         if (!CanUseTree || _scope is not { } scope || group.Acts.Any(a => a.Signed)) return;
         var input = new TextBox { Text = group.Key,
@@ -522,6 +523,6 @@ public partial class AllContractActsWindow
         var number = input.Text.Trim();
         if (datePicker.SelectedDate is not DateTime date) return;
         if (number == group.Key && date.Date == group.Date.Date) return;
-        await ReassignAsync(group.Key, number, group.Acts.Select(a => a.Id).ToArray(), true, date.Date);
+        await ReassignAsync(group.Key, number, group.Acts.Select(a => a.Id).ToArray(), true, date.Date, cardCurrent);
     }
 }

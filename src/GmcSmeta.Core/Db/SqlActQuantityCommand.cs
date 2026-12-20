@@ -11,7 +11,7 @@ namespace GmcSmeta.Core.Db;
 /// The logical line key is (act,position), not the disposable identity of
 /// a row in act_lines. Only the reviewed leaf schema without inbound FKs
 /// admits this route; historical native line prices are journaled separately.</summary>
-internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
+internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_act_quantity";
     internal string FixtureNonce { get; }
@@ -307,9 +307,9 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal bool IsStructural=>extraPlan?.Edits.Any(edit=>edit.AfterLine is null)==true;
 
-    private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null)
+    private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null, IssuedSource? issued=null)
     {
-        FixtureNonce = nonce; this.original = original; Intent = intent; this.fullRest=fullRest;
+        FixtureNonce = nonce; this.original = original; Intent = intent; this.fullRest=fullRest; this.issued=issued;
         var selected=original.Rows.Select(row=>row.PositionId).ToHashSet();
         RequirePeerEvidenceBudget(original);
         if(original.OtherLines.Any(line=>!selected.Contains(line.PositionId)))
@@ -1225,7 +1225,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
                 inverse.Expectations.Where(e=>e.Target.Field is not ("quantity_fixed_extras" or "quantity_linked_extra_evidence"))
                     .Concat(advanced),inverse.AtomicGroupId,inverse.ProtocolEpoch);
         }
-        return new(FixtureNonce,next,inverse,nextRest);
+        return new(FixtureNonce,next,inverse,nextRest,issued);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -1248,7 +1248,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         original.Header.Identity.LinkedInitialNet is not null ||
         // Ordinary full-rest's native contract/peer money witness must
         // survive the provisional journal, including a no-op.
-        fullRest is not null || extraPlan?.Evidence.ProtectedLinks is {Count:>0};
+        issued is not null || fullRest is not null || extraPlan?.Evidence.ProtectedLinks is {Count:>0};
 
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>
         ApplyCore(conn,tx,intent,recordReceipt:false);
@@ -1264,6 +1264,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
     {
         RequireIntent(intent);
         var header=original.Header;
+        issued?.RequireCurrent(conn,tx,header.Identity.ContractId);
         var ids=original.Rows.Select(row=>row.PositionId).ToArray();
         var captureCharges=extraPlan is not null || fullRest is not null || wholeContractScope || RequiresTerminalGraph;
         var initialOnly=header.Identity.LinkedInitialNet is { };
@@ -1429,6 +1430,7 @@ internal sealed class SqlActQuantityCommand : ISqlWriteAdapter
         var after=ReadRows(conn,tx,afterHeader,ids,default,original.FullFormulaScope,
             priorExtraGraph:current.LinkedExtraEvidence is null ? null : current,
             captureRestMoney:fullRest is not null);
+        issued?.RequireCurrent(conn,tx,header.Identity.ContractId);
         if(fullRest is not null) RequireFullRestMoney(current.RestMoneyDigest,after.RestMoneyDigest);
         if(RequiresSpecialWorkProof && (current.SpecialWork is null || !current.SpecialWork.Equals(after.SpecialWork)))
             throw new SqlWriteDependencyException("Special-form work changed native DS requisites.");

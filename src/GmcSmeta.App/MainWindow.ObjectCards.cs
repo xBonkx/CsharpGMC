@@ -279,6 +279,7 @@ public partial class MainWindow
         ObjectSmrCaption.Text = documents.VatTop > .005m ? "СМР (без НДС)" : "СМР";
         _displayedObjectId = o.Id;
         ShowPage(ObjectPage);
+        if (CanOpenOwnedObjectLegalCard(o)) ObjectPropertiesButton.IsEnabled = true;
         if (resetScroll) ObjectCardsScroll.ScrollToTop();
         ResizeCards();
         StatusText.Text = $"{o.Name}  ·  документов: {documents.Cards.Count}  ·  SQL Server";

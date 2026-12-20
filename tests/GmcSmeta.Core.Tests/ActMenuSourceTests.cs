@@ -68,7 +68,9 @@ public sealed class ActMenuSourceTests
         Assert.Contains("bool CanExecute() => menuTarget.ScopedNonce is null", code);
         Assert.Contains("DeleteActMenuItem.IsEnabled = editable || ScopedDeleteCanSubmit", code);
         Assert.Contains("ExtraMenuItem.IsEnabled = editable || ScopedExtraCanSubmit && scopedExport is not null;", code);
-        Assert.Contains("IssuedMenuItem.IsEnabled = editable;", code);
+        Assert.Contains("IssuedMenuItem.IsEnabled = editable || scopedExport is not null && CanFillScopedIssued()", code);
+        Assert.Contains("IssuedMenuItem.Tag=scopedSnapshot;", code);
+        Assert.Contains("await FillScopedIssuedAsync(sender);", code);
         Assert.Contains("RestAllMenuItem.IsEnabled = editable && !manualSections && _totals is not null ||", code);
         Assert.Contains("FillRestButton.IsEnabled = editable && hasSelection ||", code);
         Assert.Contains("ClearButton.IsEnabled=_scopedReadNonce is null ? FillRestButton.IsEnabled",code);
@@ -128,11 +130,12 @@ public sealed class ActMenuSourceTests
             var start = code.IndexOf("private async void " + handler, StringComparison.Ordinal);
             Assert.True(start >= 0);
             var next = code.IndexOf("var target = CaptureMoreCommand(sender", start, StringComparison.Ordinal);
-            Assert.InRange(next - start, 1, 1600);
+            var end=code.IndexOf("private async void ",start+16,StringComparison.Ordinal);
+            Assert.InRange(next,start+1,end<0 ? code.Length-1 : end-1);
             var scopedGuard=code.IndexOf("CaptureReadCommand(sender",start,StringComparison.Ordinal);
             Assert.True(scopedGuard>start && scopedGuard<next);
         }
-        Assert.Contains("audit.Revision != target.Revision", Read("GmcSmeta.App/ActsEditorView.PreSign.cs"));
+        Assert.Matches(@"audit\.Revision\s*!=\s*target\.Revision", Read("GmcSmeta.App/ActsEditorView.PreSign.cs"));
         Assert.Contains("before != expectedRevision", Read("GmcSmeta.Core/Db/SqlServerKsPrintData.cs"));
     }
 }
