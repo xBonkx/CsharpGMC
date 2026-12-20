@@ -41,6 +41,9 @@ public sealed class SummarySystemPriceJournalProofTests
         var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
         Assert.Contains("AddSummaryMaterialClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
         var material = clear[..clear.IndexOf("private void AddScopedSummaryWorkClearItems", StringComparison.Ordinal)];
+        Assert.Contains("""Add("w_ucost",""", material);
+        Assert.Contains("""Add("w_usell",""", material);
+        Assert.Contains("ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals)", material);
         Assert.Contains("selection.Length != 1", material);
         Assert.Contains("""if (!hit.IsFact) Add("m_ucost",""", material);
         Assert.Contains("""Add("m_uprice",""", material);
@@ -82,6 +85,7 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("SupplierMixed: false, SupplierGroupKey: null, SupplierRaw.Length: 0", ordinary);
         Assert.Contains("row.MemberIds is [var member] && member == row.PositionId", ordinary);
         var scoped = clear[clear.IndexOf("private void AddScopedSummaryWorkClearItems", StringComparison.Ordinal)..];
+        Assert.Contains("""Add("price",""", scoped);
         Assert.Contains("if (selection.Length > 1)", scoped);
         Assert.Contains("""Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");""", scoped);
         Assert.Contains("selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions", scoped);
@@ -108,16 +112,20 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("number.MatchesOwnedReadback(receipt, numbers.Numbers)", history);
     }
 
-    [Fact]
-    public void ClearingMaterialPurchaseGroupKeepsFormulaAndOtherPricesInOwnInverse()
+    [Theory]
+    [InlineData(SqlPositionNumericField.PurchasePrice)]
+    [InlineData(SqlPositionNumericField.SalePrice)]
+    public void ClearingMaterialGroupKeepsFormulaAndOtherPricesInOwnInverse(SqlPositionNumericField field)
     {
+        var column = SqlPositionNumericPolicy.Column(field);
+        var formulaKey = SqlPositionNumericPolicy.FormulaTarget(field);
         var session = Guid.NewGuid();
         var nonce = Guid.NewGuid().ToString("N");
         var originals = new[]
         {
-            Row(15, 0d, true, SqlPositionNumericField.PurchasePrice),
-            Row(16, 42.375d, true, SqlPositionNumericField.PurchasePrice),
-            Row(17, null, false, SqlPositionNumericField.PurchasePrice)
+            Row(15, 0d, true, field),
+            Row(16, 42.375d, true, field),
+            Row(17, null, false, field)
         };
         var group = SqlCostGroupOriginal.FromOwnedSummary(originals, SqlCostGroupMode.System,
             systemId: 14, fullGroupIds: [15, 16, 17, 18]);
@@ -128,24 +136,25 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.True(clear.RequiresOwnedSummarySaleJournalProof);
         Assert.False(clear.HasMarkupCostDependency);
         Assert.Contains(group.Evidence, clear.Intent.Expectations);
-        var prices = clear.Intent.Changes.Where(change => change.Target.Field == "purchase_price").ToArray();
+        var prices = clear.Intent.Changes.Where(change => change.Target.Field == column).ToArray();
         Assert.Equal(new long[] { 15, 16, 17 }, prices.Select(change => change.Target.Id));
-        Assert.All(prices, change => Assert.Equal(SqlWriteValue.From(null), change.Desired));
-        var formulas = clear.Intent.Changes.Where(change => change.Target.Field == "formula_purchase_price").ToArray();
+        var cleared = SqlWriteValue.From(field == SqlPositionNumericField.SalePrice ? 0d : (double?)null);
+        Assert.All(prices, change => Assert.Equal(cleared, change.Desired));
+        var formulas = clear.Intent.Changes.Where(change => change.Target.Field == formulaKey).ToArray();
         Assert.Equal(new long[] { 15, 16, 17 }, formulas.Select(change => change.Target.Id));
         Assert.Equal(originals.Select(cell => cell.FormulaEvidence), formulas.Select(change => change.Expected));
         Assert.All(formulas, change => Assert.Equal(SqlWriteValue.From(null), change.Desired));
         Assert.All(clear.Intent.Changes, change =>
-            Assert.Contains(change.Target.Field, new[] { "purchase_price", "formula_purchase_price" }));
+            Assert.Contains(change.Target.Field, new[] { column, formulaKey }));
         Assert.Throws<InvalidOperationException>(() => clear.Apply(null!, null!, clear.Intent));
 
         var confirmed = Confirm(clear);
         var after = new Dictionary<(long Id, string Field), SqlScopedNumericCell>();
         foreach (var cell in originals)
-            after[(cell.PositionId, "purchase_price")] = new(cell.Identity, SqlPositionNumericField.PurchasePrice,
-                SqlWriteValue.From(null), SqlWriteValue.From(null));
+            after[(cell.PositionId, column)] = new(cell.Identity, field,
+                cleared, SqlWriteValue.From(null));
         Assert.True(clear.MatchesOwnedReadback(confirmed.Receipt!, after));
-        after[(16, "purchase_price")] = new(originals[1].Identity, SqlPositionNumericField.PurchasePrice,
+        after[(16, column)] = new(originals[1].Identity, field,
             SqlWriteValue.From(Math.BitIncrement(42.375d)), SqlWriteValue.From(null));
         Assert.False(clear.MatchesOwnedReadback(confirmed.Receipt!, after));
 
@@ -153,9 +162,9 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.True(undo.RequiresOwnedSummarySaleJournalProof);
         Assert.Contains(group.Evidence, undo.Intent.Expectations);
         Assert.Equal(originals.Select(cell => cell.Value.Value),
-            undo.Intent.Changes.Where(change => change.Target.Field == "purchase_price").Select(change => change.Desired.Value));
+            undo.Intent.Changes.Where(change => change.Target.Field == column).Select(change => change.Desired.Value));
         Assert.Equal(originals.Select(cell => cell.FormulaEvidence),
-            undo.Intent.Changes.Where(change => change.Target.Field == "formula_purchase_price").Select(change => change.Desired));
+            undo.Intent.Changes.Where(change => change.Target.Field == formulaKey).Select(change => change.Desired));
         Assert.Throws<InvalidOperationException>(() => undo.Apply(null!, null!, undo.Intent));
         var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
         Assert.Equal(clear.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());

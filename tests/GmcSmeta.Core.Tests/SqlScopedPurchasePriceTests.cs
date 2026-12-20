@@ -522,6 +522,20 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.Equal("work_sell", Assert.Single(direct.Intent.Changes).Target.Field);
         Assert.Equal(90d, Assert.Single(directInverse.Intent.Changes).Desired.Value);
         Assert.Contains(directGroup.Evidence, directInverse.Intent.Expectations);
+        foreach (var target in invoiceFact.HasValue ? new[] { sell } : new[] { sell, cost })
+        {
+            var group = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost([target], "Поставщик", members);
+            var clear = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Guid.NewGuid().ToString("N"),
+                [target], Guid.NewGuid(), owner, new Dictionary<long, string> { [15] = string.Empty },
+                Guid.NewGuid(), group, requireInEstimate: true);
+            var change = Assert.Single(clear.Intent.Changes);
+            Assert.Equal(15L, change.Target.Id);
+            Assert.Equal(SqlPositionNumericPolicy.Column(target.Field), change.Target.Field);
+            Assert.Null(change.Desired.Value);
+            var restore = clear.CreateInverse(owner, Confirm(clear), Guid.NewGuid());
+            Assert.Equal(target.Value, Assert.Single(restore.Intent.Changes).Desired);
+            Assert.Contains(group.Evidence, restore.Intent.Expectations);
+        }
         var confirmed = Confirm(write);
         var inverse = write.CreateInverse(owner, confirmed, Guid.NewGuid());
         var redo = inverse.CreateInverse(owner, Confirm(inverse), Guid.NewGuid());

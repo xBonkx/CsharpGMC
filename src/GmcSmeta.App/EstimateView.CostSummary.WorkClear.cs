@@ -29,6 +29,11 @@ public partial class EstimateView
 
         if (!hit.IsFact) Add("m_ucost", "Очистить закупочную цену материала");
         Add("m_uprice", "Очистить цену материала для клиента");
+        if (SingleSummaryWorkSupplier(hit, "w_ucost") is not null)
+        {
+            Add("w_ucost", "Очистить закуп СМР");
+            Add("w_usell", "Очистить розницу СМР");
+        }
 
         void Add(string field, string caption)
         {
@@ -36,6 +41,9 @@ public partial class EstimateView
                 SummaryGrid.Columns.FirstOrDefault(c => SummaryColumnKey(c) == field) is not { } column ||
                 CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed) is not { } edit) return;
 
+            if (field is "w_ucost" or "w_usell" &&
+                (edit.SingleSaleBasis is not null || edit.SingleWorkSupplier is null ||
+                 edit.NumericOriginals is null || ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals) is null)) return;
             bool Current() => menuOwnerCurrent() && window.IsLoaded && window.IsVisible &&
                 ReferenceEquals(window, Window.GetWindow(this)) && !HasGridEdit(SummaryGrid) &&
                 ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
@@ -72,11 +80,14 @@ public partial class EstimateView
         var filter = _summaryTransportFilterVersion;
         var source = SummaryGrid.ItemsSource;
         var procurement = _scopedSummarySuppliers;
-        // One selected KP row keeps the existing direct m_ucost item in
+        // One selected KP row keeps the existing direct material items in
         // AddSummaryMaterialClearItems. Multi-row clearing reuses the atomic
         // full-selection route below.
         if (selection.Length > 1)
+        {
             Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");
+            Add("price", "Очистить цену материала для клиента", "Очистить цену материала для клиента");
+        }
         Add("work_cost", "Очистить закуп СМР", "Очистить закупочную цену СМР");
         Add("work_sell", "Очистить розницу СМР", "Очистить розничную цену СМР");
 
