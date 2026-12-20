@@ -25,9 +25,13 @@ public partial class EstimateView
 
     private async void EditTitle_Click(object sender, RoutedEventArgs e)
     {
-        if (_scopedReadNonce is not null && !_doc.IsStage)
+        if (_scopedReadNonce is not null)
         {
-            if (_estimate is { } owned) await EditScopedContractHeaderAsync(owned);
+            if (_estimate is { } owned)
+            {
+                if (_doc.IsStage) await RenameScopedChildKpAsync(owned);
+                else await EditScopedContractHeaderAsync(owned);
+            }
             else ShowScopedHeaderIssue("Смета ещё загружается. Откройте реквизиты после появления строк.");
             return;
         }
@@ -82,11 +86,7 @@ public partial class EstimateView
             if (denial is not null) throw new InvalidOperationException(denial);
 
             var name = StageMutationPolicy.EditableName(parent.Name, stage.Name);
-            var dialog = new PromptDialog("Название этапа", "Название дочернего КП", name)
-                { Owner = Window.GetWindow(this) };
-            if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.Value) || dialog.Value == name)
-                return;
-            var newName = dialog.Value;
+            if (PromptChildKpName(name) is not { } newName) return;
             if (StageMutationPolicy.ComposeName(parent.Name, newName).Length > 255)
                 throw new InvalidOperationException("Название этапа вместе с названием полного КП не должно превышать 255 символов.");
             if (!ReferenceEquals(document, _doc)) return;
@@ -104,6 +104,14 @@ public partial class EstimateView
                     MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally { _stageRenameOpening = false; }
+    }
+
+    private string? PromptChildKpName(string name)
+    {
+        var dialog = new PromptDialog("Название этапа", "Название дочернего КП", name)
+            { Owner = Window.GetWindow(this) };
+        return dialog.ShowDialog() == true && !string.IsNullOrWhiteSpace(dialog.Value) && dialog.Value != name
+            ? dialog.Value : null;
     }
 
     // ---------------------------------------------------------------- фаза подготовки КП (sync_kp_phase)

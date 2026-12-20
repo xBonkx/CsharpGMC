@@ -90,7 +90,9 @@ public partial class EstimateView
                 ? Write(false) : Current() && ReferenceEquals(propertiesPanel, ScopedContractHeaderPanel()) &&
                     CanStartScopedContractHeader(snapshot)), ordinary,
             disabledReason: _scopedReadNonce is null ? null : ScopedHeaderUnavailableReason);
-        Add("Название этапа…", EditTitle_Click, "Edit", () => Write(false), _doc.IsStage && !_doc.StageRest);
+        Add("Название этапа…", EditTitle_Click, "Edit", () => _scopedReadNonce is null
+            ? Write(false) : Current() && CanStartScopedChildStageRename(snapshot), document.IsStage && !document.StageRest,
+            disabledReason: _scopedReadNonce is null ? null : ScopedChildStageRenameUnavailableReason);
         Add(snapshot.Locked ? "Снять блокировку сметы" : "Заблокировать — смета подписана",
             LockToggle_Click, "Check", () => Current() && (_scopedReadNonce is null
                 ? Write(true) : CanStartScopedContractLock(snapshot)) && (!_isKp || snapshot.Locked),

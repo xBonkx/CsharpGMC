@@ -290,6 +290,71 @@ public partial class EstimateView
         catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
     }
 
+    private bool CanStartScopedChildStageRename(EstimateDocument snapshot) =>
+        !_stageRenameOpening && ScopedEstimateReady(snapshot) && CanTransferDocument && !snapshot.Locked &&
+        _doc is { Kind: "kp", StageOf: > 0, StageRest: false, Locked: false, IsKpArchived: false,
+            BaseContractId: null, LegalIdentity: not null } &&
+        _scopedFeedKinds?.Contains(SqlStageRenameCommand.FixtureKind) == true &&
+        Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
+
+    private string ScopedChildStageRenameUnavailableReason() =>
+        _scopedFeedKinds?.Contains(SqlStageRenameCommand.FixtureKind) != true
+            ? "На этом подключении S-01 не разрешено переименование этапа."
+            : "Откройте неподписанный этап и дождитесь завершения записи и сверки.";
+
+    private async Task RenameScopedChildKpAsync(EstimateDocument estimate)
+    {
+        if (_stageRenameOpening) return;
+        var document = _doc;
+        if (!CanStartScopedChildStageRename(estimate) || _scopedReadNonce is not { } nonce ||
+            _scopedCursor is not { } displayed || document.StageOf is not int fullId ||
+            Window.GetWindow(this) is not MainWindow main)
+        {
+            SetStatus(ScopedChildStageRenameUnavailableReason(), true);
+            return;
+        }
+
+        var connection = _sqlConnectionString;
+        var stageId = _contractId;
+        var session = _scopedSession;
+        var observed = _scopedFeedCursor;
+        var visit = _scopedEstimateVisit;
+        var owner = CaptureScopedStageOwner(null, nonce);
+        var admissionOwner = CaptureScopedStageOwner(null, nonce, forOwnSubmission: true);
+        bool SamePage() => ReferenceEquals(document, _doc) && visit == _scopedEstimateVisit &&
+            main.IsCurrentEstimatePage(stageId, document.ObjectId, this) &&
+            _scopedFeedKinds?.Contains(SqlStageRenameCommand.FixtureKind) == true;
+        bool Current() => SamePage() && owner() && CanTransferDocument;
+        bool BeforeAdmission() => SamePage() && admissionOwner() && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            !_serverConflict && _scopedUnresolved is null && _saveError is null && !_saveAwaitingReadback;
+
+        _stageRenameOpening = true;
+        try
+        {
+            var original = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+            {
+                var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed: displayed,
+                    retainedDisplayed: observed);
+                if (checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(displayed) ||
+                    !checkpoint.EnabledKinds.Contains(SqlStageRenameCommand.FixtureKind))
+                    throw new SqlWriteDependencyException("Изменился допуск этапа. Обновите документ.");
+                return SqlStageRenameCommand.Read(conn, tx, fullId, stageId, ct);
+            }, default);
+            if (!Current()) return;
+            if (original.Epoch != displayed.ProtocolEpoch || !original.MatchesDisplayedChild(document))
+                throw new SqlWriteDependencyException("Этап изменился. Обновите документ и повторите.");
+
+            var name = StageMutationPolicy.EditableName(original.ParentName, original.Name);
+            if (PromptChildKpName(name) is not { } input || !Current()) return;
+            var command = SqlStageRenameCommand.CreateOwnedSchema32(nonce, original, input, Guid.NewGuid(), session);
+            if (command.Intent.Changes[0].Expected.Equals(command.Intent.Changes[0].Desired)) return;
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Название этапа", "name", input,
+                ownerBeforeAdmission: BeforeAdmission);
+        }
+        catch (Exception ex) { if (SamePage()) SetStatus("Переименование этапа: " + ex.Message, true); }
+        finally { _stageRenameOpening = false; }
+    }
+
     private async Task InvokeScopedStageActionAsync(SqlServerStages.StageInfo stage, string action, InlineStagesSnapshot snapshot)
     {
         if (_scopedReadNonce is not { } nonce || !CanRunInlineStageCommand(snapshot)) return;

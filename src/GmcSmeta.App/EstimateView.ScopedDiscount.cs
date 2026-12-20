@@ -145,6 +145,12 @@ public partial class EstimateView
                 .GetAwaiter().GetResult();
             var metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)
                 ?? throw new InvalidOperationException("Документ удалён или недоступен.");
+            // As in the legacy header, resolve only this linked child's parent
+            // in the same Snapshot; no parent read for an ordinary document.
+            var stageParent = metadata is { Kind: "kp", StageOf: int parentId } && parentId > 0 && parentId != metadata.Id &&
+                Workspace.ReadDocumentMetadata(conn, parentId, ct, tx) is
+                    { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } parent &&
+                parent.Id == parentId && parent.ObjectId == metadata.ObjectId ? parent : null;
             SqlContractDiscountCommand.Original? discount = null;
             if (metadata.Kind != "kp" || !document.MoneyFromStages && document.SupportsFinalDiscount &&
                 enabled.Contains(SqlContractDiscountCommand.FixtureKind))
@@ -323,7 +329,7 @@ public partial class EstimateView
                 rates.FixtureNonce == nonce && rates.MatchesTargetReadback(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedRates.Receipt, ct)
                 ? confirmedRates.Receipt.OperationId : null;
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                null, null, metadata, null, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
+                null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
                 PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,

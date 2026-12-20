@@ -24,6 +24,8 @@
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}, Converter={StaticResource NonBlankToolTip}}"/>
             </StackPanel>
             <WrapPanel x:Name="GroupActionsPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button x:Name="ViewReportRequisitesButton" Content="Посмотреть реквизиты отчёта…" Visibility="Collapsed"
+                    IsEnabled="False" Click="ViewReportRequisites_Click" Style="{StaticResource PythonToolbarButton}" Margin="0,0,4,2"/>
             <Button x:Name="ExportButton" Content="Экспорт" ContentTemplate="{StaticResource IconLabelDownload}"
                     Click="ExportMenu_Click" IsEnabled="False" Style="{StaticResource PythonToolbarPrimary}" Margin="0,0,4,2"
                     ToolTip="Комплект КС-2 и КС-3 в Excel/PDF, ВОР выбранного акта. Excel использует бланки ДНС/Р4 и ВОР из Python; PDF создаётся в типовом печатном оформлении. «Днепровский» требует внешний оригинал. Перед подписанием сверьте суммы и вид формы.">

@@ -13,6 +13,7 @@ public partial class KsRequisitesWindow : Window
     private readonly string _connectionString;
     private readonly long _contractId;
     private readonly Func<bool>? _legacyAdmission;
+    private readonly bool _reportSnapshotOnly;
     private sealed record OwnedRead(string Nonce, AllContractActsWindow.OwnedPrintRequisitesTarget Print,
         Func<SqlWriteFeedCursor?> CurrentFloor);
     private readonly OwnedRead? _owned;
@@ -44,6 +45,22 @@ public partial class KsRequisitesWindow : Window
         CustNameBox.TextChanged += (_, _) => UpdateOwnedButtons();
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _saving || _attempt is { Confirmed: null });
         RequisitesNote.Text = "Печатные данные выбранного договора. Значения можно выделить и скопировать.";
+    }
+
+    internal static KsRequisitesWindow FromReportSnapshot(SqlServerKsRequisites.Values report) => new(report);
+
+    private KsRequisitesWindow(SqlServerKsRequisites.Values report)
+    {
+        _connectionString = string.Empty;
+        _contractId = 0;
+        _reportSnapshotOnly = true;
+        InitializeComponent();
+        SetFieldsReadOnly();
+        DisplayValues(report);
+        RequisitesFields.IsEnabled = true;
+        SaveButton.IsEnabled = false;
+        SaveButton.Visibility = UndoSitePartButton.Visibility = Visibility.Collapsed;
+        RequisitesNote.Text = "Реквизиты из снимка открытой КС-3. Только просмотр; не все поля используются в каждом шаблоне.";
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -118,13 +135,18 @@ public partial class KsRequisitesWindow : Window
         }
     }
 
-    private void PublishOwned(SqlServerKsRequisites.Values values, SqlWriteFeedCursor cursor,
-        SqlKsSitePartCommand.Basis? editable, SqlKsCustomerSignerCommand.Basis? signerEditable,
-        SqlKsCustomerSignerCommand.ReadOnlyReason signerStatus)
+    private void SetFieldsReadOnly()
     {
         foreach (var box in new TextBox[] { CustomerFullBox, SiteFullBox, SitePartBox, CustOrgBox, CustPostBox,
             CustNameBox, SecondRoleBox, SecondOrgBox, SecondPostBox, SecondNameBox, WorkTitleBox, WorksStartBox })
             box.IsReadOnly = true;
+    }
+
+    private void PublishOwned(SqlServerKsRequisites.Values values, SqlWriteFeedCursor cursor,
+        SqlKsSitePartCommand.Basis? editable, SqlKsCustomerSignerCommand.Basis? signerEditable,
+        SqlKsCustomerSignerCommand.ReadOnlyReason signerStatus)
+    {
+        SetFieldsReadOnly();
         DisplayValues(values);
         _loaded = values;
         _displayed = cursor;
@@ -162,6 +184,7 @@ public partial class KsRequisitesWindow : Window
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
+        if (_reportSnapshotOnly) return;
         if (_owned is { } owned) { await SaveOwnedAsync(owned); return; }
         if (_closed || _saving || _loaded is null || string.IsNullOrWhiteSpace(_revision) || !SaveButton.IsEnabled) return;
         if (!LegacyAdmissionCurrent)

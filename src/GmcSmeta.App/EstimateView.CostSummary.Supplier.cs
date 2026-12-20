@@ -10,16 +10,21 @@ public partial class EstimateView
 
     private SqlServerCostSummary.SummarySupplierWitness? ScopedSummarySupplierOriginal(SummaryRow row)
     {
-        if (_summaryMode != "kp" || row.Kind != "pos" || row.IsWork || row.HasKids ||
-            row.SupplierMixed || row.PositionId <= 0 || row.MemberIds.Length != 1 || row.MemberIds[0] != row.PositionId ||
-            _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
+        if (_summaryMode != "kp" || _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) != true ||
             _scopedSummarySuppliers is not { } originals || !originals.TryGetValue(row.PositionId, out var witness) ||
             witness.IsProcurementAbsent && _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) != true ||
-            witness.SystemId != row.SystemId || (witness.PositionName ?? "") != row.Name ||
-            (witness.Unit ?? "") != row.Unit || (witness.SupplierName ?? "") != row.SupplierRaw)
+            !MatchesScopedSummarySupplierRow(row, witness))
             return null;
         return witness;
+    }
+
+    private static bool MatchesScopedSummarySupplierRow(SummaryRow row, SqlServerCostSummary.SummarySupplierWitness witness)
+    {
+        if (row.Kind != "pos" || row.IsWork || row.HasKids || row.SupplierMixed || row.PositionId <= 0 ||
+            row.MemberIds.Length != 1 || row.MemberIds[0] != row.PositionId) return false;
+        return witness.SystemId == row.SystemId && (witness.PositionName ?? "") == row.Name &&
+            (witness.Unit ?? "") == row.Unit && (witness.SupplierName ?? "") == row.SupplierRaw;
     }
 
     private async Task SubmitScopedSummarySupplierAsync(ScopedSummaryInlineEdit edit, string input)
@@ -115,6 +120,130 @@ public partial class EstimateView
         catch (Exception ex)
         {
             if (Current()) SetStatus("Поставщик не сохранён: " + ex.Message, true);
+        }
+        finally { _summarySupplierReadPending = false; }
+    }
+
+    private sealed record SummarySupplierTarget(long Id, SummaryRow Row,
+        SqlServerCostSummary.SummarySupplierWitness SelectedOriginal);
+
+    private bool SummarySupplierSelectionDocument => _doc is
+        { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false,
+          BaseContractId: null, CompanyId: null, LegalIdentity: { AgreementId: null, CompanyId: null } };
+
+    private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
+    {
+        if (_scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
+            !SummarySupplierSelectionDocument || selection.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions)
+            return null;
+        var seen = new HashSet<long>();
+        var result = new SummarySupplierTarget[selection.Length];
+        for (var i = 0; i < selection.Length; i++)
+        {
+            var row = selection[i];
+            if (ScopedSummarySupplierOriginal(row) is not { IsProcurementAbsent: false, Form: "" or "kp" } original ||
+                !seen.Add(row.PositionId)) return null; // never silently skip an ineligible selected row
+            result[i] = new(row.PositionId, row, original);
+        }
+        return result;
+    }
+
+    private async Task ApplyScopedSummarySupplierSelectionAsync(SummarySupplierTarget[] batch, SummaryRow hit,
+        Func<bool> menuOwnerCurrent)
+    {
+        if (_summarySupplierReadPending || _estimate is not { Locked: false } estimate ||
+            _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
+            _summaryFeedObserved is not { IsPartial: false } observed || _scopedSummarySuppliers is not { } originals)
+            return;
+        var window = Window.GetWindow(this);
+        var connection = _sqlConnectionString;
+        var contract = _contractId;
+        var revision = _serverRevision;
+        var session = _scopedSession;
+        var filter = _summaryTransportFilterVersion;
+        var rows = batch.Select(row => row.Row).ToArray();
+        var witnesses = batch.Select(row => (row.Id, row.SelectedOriginal)).ToArray();
+        var ids = witnesses.Select(row => row.Id).ToArray();
+
+        // The shared writer sets its own busy flag before rechecking this
+        // witness. Only Ready(), not the FIFO owner fence, checks writer idle.
+        bool OwnerCurrent() => !_detached && !_serverConflict && !_summaryLoading && !_summaryBusy &&
+            !_summarySearchDirty && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
+            _summaryDeferredRows is null && _visibleEstimateMode == "summary" && _summaryMode == "kp" &&
+            SummarySupplierSelectionDocument && window is { IsLoaded: true, IsVisible: true } &&
+            ReferenceEquals(window, Window.GetWindow(this)) && ReferenceEquals(estimate, _estimate) &&
+            session == _scopedSession && revision == _serverRevision && filter == _summaryTransportFilterVersion &&
+            ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(originals, _scopedSummarySuppliers) &&
+            (_summaryFeedObserved is { } current && current.Version == observed.Version &&
+                current.IsCompletedContinuationOf(observed)) &&
+            _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) == true &&
+            menuOwnerCurrent() && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, rows, hit) &&
+            batch.All(target => target.Row.PositionId == target.Id &&
+                ReferenceEquals(originals.GetValueOrDefault(target.Id), target.SelectedOriginal) &&
+                MatchesScopedSummarySupplierRow(target.Row, target.SelectedOriginal));
+        bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && !HasGridEdit(SummaryGrid) && OwnerCurrent();
+        if (!Ready()) return;
+
+        _summarySupplierReadPending = true;
+        try
+        {
+            var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
+            var dialog = new PromptDialog("Поставщик",
+                $"Поставщик для {batch.Length} позиций. Введите существующее имя; пустое поле — снять назначение.",
+                currentNames.Length == 1 ? currentNames[0] : "", allowDefault: false) { Owner = window };
+            dialog.EnableSupplierCompletion(SummaryRecs.Select(row => row.Supplier));
+            if (dialog.ShowDialog() != true) return;
+            var input = dialog.Value;
+            if (input.Length > SqlServerSuppliers.NameLimit)
+                throw new InvalidOperationException("Слишком длинное имя поставщика.");
+            if (!Ready()) throw new SqlWriteDependencyException("Изменилось выделение. Откройте меню снова.");
+            if (input.Length == 0 && MessageBox.Show(window,
+                $"Убрать поставщика у {batch.Length} позиций?", "Очистка поставщика",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!Ready()) throw new SqlWriteDependencyException("Изменилось выделение. Откройте меню снова.");
+
+            var prepared = await Task.Run(() =>
+            {
+                var captured = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, token) =>
+                {
+                    _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, observed);
+                    if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token))
+                        throw new SqlWriteDependencyException("Изменился допуск поставщика S-01.");
+                    var native = SqlProcurementFieldOriginal.ReadCurrent(conn, tx, ids.Select(id => ((long)contract, id)).ToArray(),
+                        SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true);
+                    var byId = native.ToDictionary(row => row.PositionId);
+                    if (byId.Count != witnesses.Length || witnesses.Any(target => !byId.TryGetValue(target.Id, out var row) ||
+                        !target.SelectedOriginal.Matches(row, cursor.ProtocolEpoch, contract, target.Id)))
+                        throw new SqlWriteDependencyException("Изменились поставщик или строка закупки. Обновите сводную.");
+                    var directory = input.Length == 0 ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token);
+                    if (!SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice))
+                        throw new InvalidOperationException("Назначение возможно только для однозначного имени из справочника.");
+                    return (Native: native, Choice: choice);
+                }, CancellationToken.None);
+                if (captured.Native.All(row => Equals(row.Value.Value, captured.Choice?.Id))) return null;
+                var command = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, captured.Native,
+                    Guid.NewGuid(), session, captured.Choice, Guid.NewGuid());
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            if (prepared is null) return;
+            if (!Ready())
+            {
+                if (!_detached && ReferenceEquals(estimate, _estimate))
+                {
+                    const string message = "Изменились данные или выделение, поставщик не отправлен.";
+                    _cellRecovery.RecordFailure(_cellRecovery.Begin(ids, "supplier", input, "Поставщик выбранных позиций"),
+                        false, message);
+                    SetStatus(message, true);
+                }
+                return;
+            }
+            await SubmitScopedCellAsync(prepared, ids, "Поставщик выбранных позиций", "supplier", input,
+                ownerBeforeAdmission: OwnerCurrent);
+        }
+        catch (Exception ex)
+        {
+            if (!_detached && ReferenceEquals(estimate, _estimate) && _visibleEstimateMode == "summary")
+                SetStatus("Поставщик не сохранён: " + ex.Message, true);
         }
         finally { _summarySupplierReadPending = false; }
     }

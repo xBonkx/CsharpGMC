@@ -14,7 +14,17 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     internal sealed record Original(Guid Epoch, long ObjectId, long FullId, long StageId,
-        string ParentName, string Name, long? AgreementId, string? AgreementVersion, long? CompanyId);
+        string ParentName, string Name, long? AgreementId, string? AgreementVersion, long? CompanyId)
+    {
+        internal bool OwnsDocument(long documentId) => documentId == FullId || documentId == StageId;
+
+        internal bool MatchesDisplayedChild(DocRow stage) =>
+            stage is { Kind: "kp", StageRest: false, Locked: false, IsKpArchived: false, BaseContractId: null,
+                LegalIdentity: { } legal } &&
+            stage.Id == StageId && stage.StageOf == FullId && stage.ObjectId == ObjectId &&
+            stage.Name == Name && stage.CompanyId == CompanyId && legal.AgreementId == AgreementId &&
+            (AgreementId is null || legal.ActiveCard);
+    }
     private readonly Original original;
     private readonly SqlWriteScopePlan scope;
 
@@ -142,11 +152,13 @@ internal sealed class SqlStageRenameCommand : ISqlWriteAdapter
     // Later authoritative readback must still belong to the exact original
     // object/agreement. A peer may change an unrelated parent name or legal
     // row version; those are not receipt targets.
-    internal string ReadReceiptName(SqlConnection conn, SqlTransaction tx, long fullId, CancellationToken token)
+    internal string ReadReceiptName(SqlConnection conn, SqlTransaction tx, long documentId, CancellationToken token)
     {
-        if(fullId!=original.FullId)
+        // Either the full-KP stage panel or this exact child can publish the
+        // receipt. Both must re-read the same original full/child pair.
+        if (!original.OwnsDocument(documentId))
             throw new SqlWriteDependencyException("Изменился исходный владелец этапа.");
-        var current=Read(conn,tx,fullId,original.StageId,token);
+        var current=Read(conn,tx,original.FullId,original.StageId,token);
         if(current.Epoch!=original.Epoch || current.ObjectId!=original.ObjectId ||
             current.AgreementId!=original.AgreementId || current.CompanyId!=original.CompanyId)
             throw new SqlWriteDependencyException("Изменилась принадлежность переименованного этапа.");

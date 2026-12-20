@@ -120,6 +120,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         {
             ++_visibilityGeneration;
             if (IsScopedReadOnly && IsVisible) StartInitialRead();
+            UpdateReportRequisitesCommand();
         };
     }
 
@@ -221,6 +222,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             else if (!CurrentView()) return;
             _package=package;
             committed = true;
+            if (IsScopedReadOnly) UpdateReportRequisitesCommand();
             if (!IsScopedReadOnly)
             {
                 SetExportButtons(true);
@@ -333,8 +335,50 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         (_package ?? staged) is { } p && ActGrid.SelectedItem is SqlServerActs.ActInfo selected
             ? p.Report.Acts.SingleOrDefault(a => a.Id == selected.Id && a.ContractId == selected.ContractId) : null;
 
+    private bool CanViewReportRequisites(SqlServerKsPrintData.Package package, Window? owner)
+    {
+        if (!IsScopedReadOnly || !IsSavedGroup || !IsEmbeddedInstalled || _closed || _exportInProgress ||
+            !IsLoaded || !IsVisible || owner is not { IsLoaded: true, IsVisible: true } ||
+            !ReferenceEquals(Window.GetWindow(this), owner) || !ReferenceEquals(_package, package) ||
+            !string.Equals(package.Report.Key, _groupKey, StringComparison.Ordinal) ||
+            package.Scope.SelectedDocumentId != _contractId || package.Scope.LegalAgreementId is not > 0 ||
+            !package.Scope.Documents.Any(d => d.Id == _contractId && d.ObjectId > 0 &&
+                d.ObjectId == package.Requisites.ObjectId) ||
+            package.ReadCursor is not { IsPartial: false } cursor || package.ReadKinds is null)
+            return false;
+        try
+        {
+            return _scopedReadFloor?.Invoke() is { IsPartial: false } floor && cursor.IsCompletedContinuationOf(floor);
+        }
+        catch (SqlWriteDependencyException) { return false; }
+    }
+
+    private void UpdateReportRequisitesCommand()
+    {
+        if (ViewReportRequisitesButton is not { } button) return;
+        var available = IsScopedReadOnly && IsSavedGroup && !_closed && _package is not null;
+        button.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        button.IsEnabled = available && _package is { } package && CanViewReportRequisites(package, Window.GetWindow(this));
+    }
+
+    private void ViewReportRequisites_Click(object sender, RoutedEventArgs e)
+    {
+        var owner = Window.GetWindow(this);
+        if (_package is not { } package || !CanViewReportRequisites(package, owner)) return;
+        var visit = _visibilityGeneration;
+        var dialog = KsRequisitesWindow.FromReportSnapshot(package.Requisites);
+        if (visit != _visibilityGeneration || !CanViewReportRequisites(package, owner))
+        {
+            dialog.Close();
+            return;
+        }
+        dialog.Owner = owner;
+        dialog.ShowDialog();
+    }
+
     private void UpdateCardCommands()
     {
+        UpdateReportRequisitesCommand();
         if (GroupActionsButton is null) return;
         GroupActionsButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup && _package is { } package &&
             (IsScopedReadOnly ? TryOwnedGroupActions?.Invoke(package, null) == true :

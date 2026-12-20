@@ -66,6 +66,42 @@ public sealed class AgreementCardTests
     }
 
     [Fact]
+    public void Scoped_card_keeps_the_published_application_grid_available_for_read_only_use()
+    {
+        var markup = System.Xml.Linq.XDocument.Parse(AppResourceSource.ReadSource("AgreementCardView.xaml"));
+        System.Xml.Linq.XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        System.Xml.Linq.XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var grid = Assert.Single(markup.Descendants(ui + "DataGrid"),
+            element => (string?)element.Attribute(xaml + "Name") == "SourceGrid");
+        Assert.Equal("True", (string?)grid.Attribute("IsReadOnly"));
+        Assert.Equal("False", (string?)grid.Attribute("CanUserAddRows"));
+        Assert.Equal("False", (string?)grid.Attribute("CanUserDeleteRows"));
+        Assert.Null(grid.Attribute("IsEnabled"));
+        var card = AppResourceSource.ReadSource("AgreementCardView.xaml.cs");
+        Assert.DoesNotContain("SourceGrid.IsEnabled = false", card);
+        var bind = card.IndexOf("SourceGrid.ItemsSource = snapshot.Documents;", StringComparison.Ordinal);
+        var ready = card.IndexOf("Fields.IsEnabled = true;", bind, StringComparison.Ordinal);
+        Assert.True(bind > 0 && ready > bind);
+        Assert.Contains("if (!Current()) return false;", card[bind..ready]);
+    }
+
+    [Fact]
+    public void Scoped_card_builds_no_legacy_edit_cells_for_the_application_grid()
+    {
+        var markup = AppResourceSource.ReadSource("AgreementCardView.xaml");
+        var card = AppResourceSource.ReadSource("AgreementCardView.xaml.cs");
+        var initialize = card.IndexOf("InitializeComponent();", StringComparison.Ordinal);
+        var unload = card.IndexOf("Unloaded +=", initialize, StringComparison.Ordinal);
+        var scoped = card[initialize..unload];
+        Assert.Contains("if (_scopedNonce is not null)", scoped);
+        Assert.Contains("SourceGrid.Columns.Remove(EditSourceDocumentColumn);", scoped);
+        Assert.Contains("x:Name=\"EditSourceDocumentColumn\"", markup);
+        Assert.Contains("Click=\"EditDocument_Click\"", markup);
+        var handler = card[card.IndexOf("private void EditDocument_Click", StringComparison.Ordinal)..];
+        Assert.Contains("if (!LegacyCardCurrent()", handler);
+    }
+
+    [Fact]
     public void EmbeddedPageAndKsReadTheSameSharedObjectFields()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -73,7 +73,8 @@ public sealed class EstimateHeaderMutationSourceTests
         Assert.Contains("SqlServerStages.RenameStage(_sqlConnectionString, fullId, document.Id, newName, revision)", code);
         Assert.Contains("await SaveHeaderMutationAsync(snapshot, revision, false", code);
         var menu = Source("GmcSmeta.App", "EstimateView.DocumentActions.cs");
-        Assert.Contains("Add(\"Название этапа…\", EditTitle_Click, \"Edit\", () => Write(false), _doc.IsStage && !_doc.StageRest)", menu);
+        Assert.Contains("Add(\"Название этапа…\", EditTitle_Click, \"Edit\", () => _scopedReadNonce is null", menu);
+        Assert.Contains("? Write(false) : Current() && CanStartScopedChildStageRename(snapshot), document.IsStage && !document.StageRest", menu);
     }
 
     [Fact]

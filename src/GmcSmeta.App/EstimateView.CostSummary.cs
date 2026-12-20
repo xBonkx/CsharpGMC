@@ -1862,8 +1862,10 @@ public partial class EstimateView
             return;
         }
         var ids = SummarySelectedIds();
+        var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
         var supplierIds = _scopedReadNonce is null ? SummarySupplierIds() : Array.Empty<long>();
-        if (ids.Count == 0 && supplierIds.Length == 0)
+        var supplierBatch = CaptureScopedSummarySupplierSelection(selection);
+        if (ids.Count == 0 && supplierIds.Length == 0 && supplierBatch is null)
         {
             e.Handled = true;
             return;
@@ -1871,7 +1873,6 @@ public partial class EstimateView
         var contractId = _contractId;
         var revision = _summaryRevision;
         var connection = _sqlConnectionString;
-        var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
         var nonce = _scopedReadNonce;
         var cursor = _scopedSummaryCursor;
         var owner = _scopedCursor;
@@ -1882,13 +1883,14 @@ public partial class EstimateView
         var mode = _summaryMode;
         var visit = _summaryFeedVisit;
         var load = _summaryLoadVersion;
-        bool MenuCurrent() => MenuReady() && _contractId == contractId &&
+        bool MenuCurrent() => MenuReady() && MenuOwnerCurrent() &&
+            ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
+        bool MenuOwnerCurrent() => _contractId == contractId &&
             _summaryRevision == revision && connection == _sqlConnectionString && _scopedReadNonce == nonce &&
             ReferenceEquals(estimateAtMenu, _estimate) && ReferenceEquals(data, _costSummaryData) &&
             mode == _summaryMode && visit == _summaryFeedVisit && load == _summaryLoadVersion &&
             (nonce is null || session == _scopedSession && ReferenceEquals(owner, _scopedCursor) &&
-                ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(originals, _scopedSummaryNumbers)) &&
-            ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
+                ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(originals, _scopedSummaryNumbers));
         var menu = new ContextMenu();
         // The Python action has no icon.
         var item = new MenuItem { Header = "Наценка на СМР…", IsEnabled = _estimate?.Locked == false &&
@@ -1907,6 +1909,16 @@ public partial class EstimateView
             supplier.Click += async (_, _) =>
             {
                 if (MenuCurrent()) await SummarySupplierAsync(contractId, revision, supplierIds);
+                else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
+            };
+            menu.Items.Add(supplier);
+        }
+        if (supplierBatch is { } batch)
+        {
+            var supplier = new MenuItem { Header = $"Поставщик для выбранных ({batch.Length})…" };
+            supplier.Click += async (_, _) =>
+            {
+                if (MenuCurrent()) await ApplyScopedSummarySupplierSelectionAsync(batch, hit, MenuOwnerCurrent);
                 else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
             };
             menu.Items.Add(supplier);

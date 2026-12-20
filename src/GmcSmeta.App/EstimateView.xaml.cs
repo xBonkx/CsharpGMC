@@ -876,7 +876,9 @@ public partial class EstimateView : UserControl
         Group("Строки");
         Add("Строку", AddRow_Click, shortcut: "Insert", scopedGuard: () => CanStartScopedPositionInsert(row));
         Add("Комплектующее к строке (без цены)", AddComponent_Click,
-            row is { IsSystem: false, IsVirtual: false }, "Shift+Insert", "Stage");
+            row is { IsSystem: false, IsVirtual: false }, "Shift+Insert", "Stage",
+            scopedGuard: () => ReferenceEquals(row, EstimateGrid.CurrentItem) &&
+                CanStartScopedPositionInsert(row, component: true));
         Group("Системы");
         Add("Систему (П1, В3, К1…)", AddSection_Click, shortcut: "Ctrl+Shift+Insert", glyph: "Layers", scopedGuard: CanStartScopedSystemCreate);
         Add("Подраздел в систему («отм. +0,000», «1 этаж»)", AddSubsection_Click,
@@ -888,7 +890,8 @@ public partial class EstimateView : UserControl
             AddFromCatalog_Click,
             shortcut: "Ctrl+K", glyph: "Book", scopedGuard: CanOpenScopedCatalogFromEstimate);
         Add("Строки из Excel (скопированные)", PasteRows_Click, shortcut: "Ctrl+V", glyph: "Download");
-        Add("Загрузить строки из файла Excel…", ImportFile_Click, glyph: "Upload");
+        Add("Загрузить строки из файла Excel…", ImportFile_Click, glyph: "Upload",
+            scopedGuard: () => CanStartScopedExcelAppend(snapshot));
         AddSpecificationUpdateCommand(menu);
         menu.IsOpen = true;
     }

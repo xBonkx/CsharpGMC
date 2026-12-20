@@ -94,6 +94,22 @@ public sealed class EstimateTypographyAndToolsSourceTests
             .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0]);
     }
 
+    [Fact]
+    public void AddToolbarComponentBindsTheSameCurrentAnchorAndScopedHandler()
+    {
+        var menu = Source("EstimateView.xaml.cs").Split("private void AddOptions_Click", StringSplitOptions.None)[1]
+            .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0];
+        var component = menu.Split("Add(\"Комплектующее к строке (без цены)\", AddComponent_Click,", StringSplitOptions.None)[1]
+            .Split("Group(\"Системы\")", StringSplitOptions.None)[0];
+        Assert.Contains("scopedGuard: () => ReferenceEquals(row, EstimateGrid.CurrentItem) &&", component);
+        Assert.Contains("CanStartScopedPositionInsert(row, component: true)", component);
+        Assert.Contains("visit == _scopedEstimateVisit", menu);
+        Assert.Contains("ReferenceEquals(row, EstimateGrid.SelectedItem)", menu);
+        Assert.Contains("SequenceEqual(selected, ReferenceEqualityComparer.Instance) && scopedGuard()", menu);
+        Assert.Contains("if (!item.IsEnabled || !Ready())", menu);
+        Assert.Contains("await AddPositionAsync(component: true)", Source("EstimateView.Sections.cs"));
+    }
+
     private static XElement Named(XDocument doc, string name) =>
         Assert.Single(doc.Descendants().Where(e => (string?)e.Attribute(X + "Name") == name));
 

@@ -48,14 +48,14 @@ public sealed class ScopedSummarySupplierTests
         Assert.True(awaitedLookup >= 0 && recheck > awaitedLookup && prepare > recheck);
         Assert.Contains("groups: [], summarySingleton: true", route);
         var writer = Source("GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");
-        Assert.Contains("if (!summarySingleton) return;", writer);
+        Assert.Contains("if (!summaryLeaves) return;", writer);
         Assert.Contains("WHERE parent_id=@position", writer);
         Assert.Contains("summary_supplier_leaf", writer);
-        Assert.Contains("materialGroup, reverse, materialInvoiceFact, summarySingleton", writer);
+        Assert.Contains("materialGroup, reverse, materialInvoiceFact, summaryLeaves", writer);
         var validate = writer.IndexOf("public void Validate(", StringComparison.Ordinal);
         var apply = writer.IndexOf("public SqlWriteReceipt Apply(", StringComparison.Ordinal);
-        Assert.Contains("RequireSummarySingleton(connection, transaction, default);", writer[validate..apply]);
-        Assert.Contains("RequireSummarySingleton(connection, transaction, token);", writer[..validate]);
+        Assert.Contains("RequireSummaryLeaves(connection, transaction, default);", writer[validate..apply]);
+        Assert.Contains("RequireSummaryLeaves(connection, transaction, token);", writer[..validate]);
         Assert.Contains("ReadRequestReceiptValues(connection, transaction, ContractId, default)", writer[apply..]);
         Assert.Contains("SubmitScopedCellAsync", route);
         Assert.Contains("if (Current()) SetStatus(", route);

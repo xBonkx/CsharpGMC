@@ -76,7 +76,7 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.True(dialog > start && submit > dialog);
         var capture = source[start..dialog];
         var guard = source[dialog..submit];
-        Assert.Contains("var exactClear = field is \"cost_note\" or \"price\";", capture);
+        Assert.Contains("var exactClear = field is \"cost_note\" or \"price\" || existingPlanClear;", capture);
         Assert.Contains("var clearVisit = _materialsFeedVisit;", capture);
         Assert.Contains("var clearCursor = _scopedMaterialsCursor;", capture);
         Assert.Contains("var clearNonce = _scopedReadNonce;", capture);

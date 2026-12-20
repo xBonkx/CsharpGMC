@@ -274,7 +274,8 @@ public partial class EstimateView
 
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
-    private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false)
+    private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false,
+        bool clearExistingPlan = false)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
@@ -290,6 +291,12 @@ public partial class EstimateView
             row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_price" or "cost_note" or "cost_color" or "supplier") ||
             MaterialsGrid?.Items.Contains(row) != true)
             return null;
+        // A single visible plan with an existing procurement row uses the same
+        // exact NULL-invoice witness as typing an empty value. No group fallback.
+        if (clearExistingPlan)
+            return field == "purchase_price" && ScopedExistingMaterialsPrice(row, field, cursor) is { } direct &&
+                (direct.Cell.Value.Value is not null || direct.Cell.FormulaEvidence.Value is not null)
+                ? [row.PositionId] : null;
         // This extra typed original belongs only to a literal single inline price,
         // never the name/unit alias, menu clear, percent or grouped operations.
         if (inline && ScopedMaterialsCompanyQuantityBasis(row, field, cursor) is not null) return [row.PositionId];
@@ -636,6 +643,10 @@ public partial class EstimateView
         }
     }
 
+    private static bool ExistingMaterialsPlanClear(string field, long[] ids, MaterialsRow[] rows) =>
+        field == "purchase_price" && ids.Length == 1 && rows.Length == 1 &&
+        rows[0].Source?.NativeProcurementId is > 0;
+
     // Explicit rows and complete same-groups can share one atomic selection.
     // Each group is checked before the union is formed; hidden members remain included.
     private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null)
@@ -650,7 +661,8 @@ public partial class EstimateView
         var targets = new HashSet<long>();
         foreach (var row in rows)
         {
-            if (ScopedMaterialsTargets(row, field) is not { } exact) return null;
+            if (ScopedMaterialsTargets(row, field,
+                    clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows)) is not { } exact) return null;
             foreach (var id in exact) targets.Add(id);
         }
         return targets.SetEquals(ids) ? rows : null;
@@ -671,8 +683,10 @@ public partial class EstimateView
                 await SubmitScopedMaterialSupplierAbsentClearAsync(supplierBasis, ids);
                 return;
             }
+            var existingPlanRow = input.Length == 0 && ExistingMaterialsPlanClear(field, ids, selection)
+                ? selection[0] : null;
             var prepared = PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,
-                selection.Where(row => row.IsGroup).ToArray(), clearSalePrice);
+                selection.Where(row => row.IsGroup).ToArray(), clearSalePrice, markupRow: existingPlanRow);
             await SubmitScopedCellAsync(prepared, ids, caption, field, input, ownerBeforeAdmission);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
@@ -1862,7 +1876,9 @@ public partial class EstimateView
         var priceMenuVisit = _materialsFeedVisit;
         var priceMenuSnapshot = _materialsData;
         var supplierBasis = _scopedMaterialsSupplier;
-        var invoiceClearCurrent = scoped && clearField?.Field == "cost_price"
+        var existingPlanMenu = clearField?.Field == "purchase_price" && clearIds is [var planId] &&
+            _materialsById.TryGetValue(planId, out var planSource) && planSource.NativeProcurementId is > 0;
+        var invoiceClearCurrent = scoped && (clearField?.Field == "cost_price" || existingPlanMenu)
             ? CaptureScopedMaterialsInvoiceClearContext() : null;
         bool CanExecute() => (scoped ? _scopedReadNonce is not null && ReferenceEquals(originalCells, _scopedMaterialsCells) &&
             ReferenceEquals(supplierBasis, _scopedMaterialsSupplier) :
@@ -1980,18 +1996,23 @@ public partial class EstimateView
             }
             var originals = _scopedMaterialsCells;
             var supplierContextCurrent = field == "supplier" ? CaptureScopedMaterialsSupplierContext() : null;
-            var invoiceContextCurrent = field == "cost_price" ? CaptureScopedMaterialsInvoiceClearContext() : null;
+            var existingPlanClear = ExistingMaterialsPlanClear(field, ids, selection);
+            var invoiceContextCurrent = field == "cost_price" || existingPlanClear ? CaptureScopedMaterialsInvoiceClearContext() : null;
             // Confirmation pumps the dispatcher. Do not clear an identical-looking
             // selection from a later Materials visit or a replacement feed owner.
-            var exactClear = field is "cost_note" or "price";
+            var exactClear = field is "cost_note" or "price" || existingPlanClear;
             var clearVisit = _materialsFeedVisit;
             var clearCursor = _scopedMaterialsCursor;
             var clearNonce = _scopedReadNonce;
             var clearSession = _scopedSession;
             var clearSnapshot = _materialsData;
+            var clearOwner = _scopedCursor;
+            var clearSource = existingPlanClear ? selection[0].Source : null;
             bool ExactClearOwnerChanged() => clearVisit != _materialsFeedVisit ||
                 !ReferenceEquals(clearCursor, _scopedMaterialsCursor) || clearNonce != _scopedReadNonce ||
-                clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData);
+                clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData) ||
+                existingPlanClear && (!ReferenceEquals(clearOwner, _scopedCursor) ||
+                    !ReferenceEquals(clearSource, selection[0].Source) || invoiceContextCurrent?.Invoke() != true);
             var clearGrid = MaterialsGrid;
             var clearRows = clearGrid?.ItemsSource;
             var clearLoad = _materialsLoadVersion;

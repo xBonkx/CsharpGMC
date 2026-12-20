@@ -63,4 +63,25 @@ public sealed class ContextNavigationAndClearSourceTests
         Assert.Contains("ClearMaterialCells(connection, contract, ids, field, expected)", code);
         Assert.Contains("MessageBoxResult.No", code);
     }
+
+    [Fact]
+    public void ClearingAnExistingPurchasePlanUsesTheExactSingleRowWriterAndKeepsTheModalOwner()
+    {
+        var code = Source("EstimateView.Materials.cs");
+        var select = code.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection(", StringComparison.Ordinal);
+        var submit = code.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync(", StringComparison.Ordinal);
+        Assert.Contains("clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows)", code[select..submit]);
+        Assert.Contains("ScopedExistingMaterialsPrice(row, field, cursor) is { } direct", code);
+        Assert.Contains("direct.Cell.Value.Value is not null || direct.Cell.FormulaEvidence.Value is not null", code);
+        Assert.Contains("markupRow: existingPlanRow", code[submit..]);
+
+        var start = code.IndexOf("private async Task ClearMaterialsAsync(", StringComparison.Ordinal);
+        var end = code.IndexOf("if (!MaterialsSnapshotReady", start, StringComparison.Ordinal);
+        var clear = code[start..end];
+        Assert.Contains("ExistingMaterialsPlanClear(field, ids, selection)", clear);
+        Assert.Contains("field == \"cost_price\" || existingPlanClear", clear);
+        Assert.Contains("!ReferenceEquals(clearSource, selection[0].Source)", clear);
+        Assert.True(clear.IndexOf("MessageBoxResult.Yes) return", StringComparison.Ordinal) <
+            clear.IndexOf("ownerBeforeAdmission: exactClear ? ExactClearCurrent : null", StringComparison.Ordinal));
+    }
 }

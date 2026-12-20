@@ -214,7 +214,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     public void StageReceiptReadbackRetainsOriginalOwnerWithoutComparingUnrelatedValues()
     {
         var rename = Read("GmcSmeta.Core/Db/SqlStageRenameCommand.cs");
-        Assert.Contains("if(fullId!=original.FullId)", rename);
+        Assert.Contains("if (!original.OwnsDocument(documentId))", rename);
+        Assert.Contains("Read(conn,tx,original.FullId,original.StageId,token)", rename);
         Assert.Contains("current.Epoch!=original.Epoch || current.ObjectId!=original.ObjectId", rename);
         Assert.Contains("current.AgreementId!=original.AgreementId || current.CompanyId!=original.CompanyId", rename);
         var target = Read("GmcSmeta.Core/Db/SqlStageTargetCommand.cs");

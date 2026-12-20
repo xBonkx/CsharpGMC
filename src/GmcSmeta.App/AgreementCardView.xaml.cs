@@ -47,7 +47,14 @@ public partial class AgreementCardView : UserControl
         _initialLegalId = legalId;
         InitializeComponent();
         Loaded += LoadOnce;
-        if (_scopedNonce is not null) Loaded += (_, _) => UpdatePdfRecovery();
+        if (_scopedNonce is not null)
+        {
+            // The approved result already contains these documents. Keep the
+            // read-only grid interactive, without constructing its legacy writer button.
+            SourceGrid.Columns.Remove(EditSourceDocumentColumn);
+            SourceDocumentHint.Text = "У ДС собственные номер и дата.";
+            Loaded += (_, _) => UpdatePdfRecovery();
+        }
         Unloaded += (_, _) => ++_cardVisit;
     }
 
@@ -259,7 +266,6 @@ public partial class AgreementCardView : UserControl
         BrowseFolderButton.IsEnabled = !readOnly;
         if (_scopedNonce is not null)
         {
-            SourceGrid.IsEnabled = false;
             foreach (var field in new[] { AgreementNumberBox, AgreementDateBox, LegalSubjectBox,
                 LegalCustomerAddressBox, LegalContractorFullBox, LegalContractorPostBox,
                 LegalContractorNameBox, LegalWorksEndBox })

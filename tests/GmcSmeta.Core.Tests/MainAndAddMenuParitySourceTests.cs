@@ -61,11 +61,24 @@ public sealed class MainAndAddMenuParitySourceTests
         Assert.True(menu.IndexOf("Group(\"Системы\")", StringComparison.Ordinal) <
             menu.IndexOf("Group(\"Готовые позиции\")", StringComparison.Ordinal));
         Assert.Contains("SequenceEqual(selected, ReferenceEqualityComparer.Instance)", menu);
-        Assert.Contains("if (!item.IsEnabled || !Current())", menu);
+        Assert.Contains("if (!item.IsEnabled || !Ready())", menu);
+        Assert.Contains("_scopedReadNonce is null || scopedGuard is null ? Current() :", menu);
         Assert.Contains("CanEditEstimateHeader(_contractId, _objectId)", menu);
         Assert.Contains("glyph: \"Copy\"", menu);
         Assert.Contains("glyph: \"Download\"", menu);
         Assert.Contains("Загрузить строки из файла Excel…", menu);
         Assert.Contains("M4 6h16M4 12h9M4 18h9 M18 14v6M15 17h6", Source("Theme/ToolbarIcons.xaml"));
+    }
+    [Fact]
+    public void AddMenuOffersStructuredExcelOnlyThroughTheSameScopedAdmissionAsItsHandler()
+    {
+        var menu = Source("EstimateView.xaml.cs").Split("private void AddOptions_Click", StringSplitOptions.None)[1]
+            .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0];
+        var option = menu.Split("Add(\"Загрузить строки из файла Excel…\", ImportFile_Click,", StringSplitOptions.None)[1]
+            .Split(");", StringSplitOptions.None)[0];
+        Assert.Contains("scopedGuard: () => CanStartScopedExcelAppend(snapshot)", option);
+        var import = Source("EstimateView.Import.cs");
+        Assert.Contains("if (!RouteIdentityCurrent() || !CanStartScopedExcelAppend(snapshot))", import);
+        Assert.Contains("ImportStructuredExcelFile(picker.FileName, revision, null, RouteIdentityCurrent)", import);
     }
 }
