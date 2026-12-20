@@ -46,7 +46,7 @@ public partial class ActsEditorView
     private readonly List<Window> _scopedWriteCloseOwners=new();
     internal Task? ScopedWriteCompletion { get; private set; }
 
-    private bool ScopedCommandReady => !_scopedQuantityRecoveryPending && _scopedEditable && _scopedReadNonce is not null &&
+    private bool ScopedCommandReady => _scopedEditable && _scopedReadNonce is not null &&
         ScopedReadCursor is { IsPartial:false } cursor && _scopedActFeedCursor is { IsPartial:false } observed &&
         observed.IsCompletedContinuationOf(cursor) &&
         (_scopedActLaunchCursor is null || cursor.IsCompletedContinuationOf(_scopedActLaunchCursor)) &&
@@ -342,11 +342,13 @@ public partial class ActsEditorView
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
         CloseVolumesButton.IsEnabled=available && (_scopedInputs?.Quantities.Count>0 ||
             _scopedInputs?.ExtraDeletionEnabled==true && _sheet?.Positions.Any(row=>row.OutOfKp && row.LineQty>0)==true);
-        WriteAccessText.Text=admitted && _scopedInputs is { } inputs &&
+        var hasWriteAction=admitted && _scopedInputs is { } inputs &&
             (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null || inputs.Adjustment is not null ||
-                inputs.Charges.Count>0 || inputs.Quantities.Count>0 || inputs.ExtrasEnabled || inputs.ExtraDeletionEnabled || inputs.ExtraEditEnabled))
-            ? "S-01: доступны проверенные операции. Ctrl+Z / Ctrl+Y — свои правки; статус подписи меняется отдельно."
-            : "S-01: только просмотр. Неподдерживаемые операции отключены.";
+                inputs.Charges.Count>0 || inputs.Quantities.Count>0 || inputs.ExtrasEnabled || inputs.ExtraDeletionEnabled || inputs.ExtraEditEnabled));
+        var notice=_scopedPending is not null ? null : _signed ? "Акт подписан. Данные акта не редактируются." :
+            hasWriteAction ? null : "Только просмотр: изменение этого акта недоступно.";
+        WriteAccessText.Text=notice ?? "";
+        WriteAccessHint.Visibility=notice is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private static string FormatChargeInput(decimal value) => value == 0m ? "0" : Money.Format(value);
@@ -387,7 +389,6 @@ public partial class ActsEditorView
         }
     }
 
-    private bool _scopedQuantityRecoveryPending;
 
     private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e)
     {
@@ -425,7 +426,18 @@ public partial class ActsEditorView
             var parsed=ActQuantityInput.Parse(raw,RefNumbers());
             if(parsed.Quantity==row.NowValue && parsed.Formula==basis.Rows.Single().Formula)
             { box.Text=row.Now; DetachQuantityEditor(); return; }
-            var prepared=PrepareScopedQuantityEdits([new(row.PositionId,parsed.Quantity,parsed.Formula,false)]);
+            SqlServerActs.ActQuantityEdit[] edits=[new(row.PositionId,parsed.Quantity,parsed.Formula,false)];
+            if(!NeedsScopedQuantityGraph(edits) &&
+                SqlActQuantityCommand.TryGetConfirmedOverrun(basis,row.PositionId,parsed.Quantity,out var remaining) &&
+                Window.GetWindow(this) is {IsLoaded:true} owner)
+            {
+                box.Text=row.Now;
+                DetachQuantityEditor();
+                _moveAfter=0;
+                ScopedWriteCompletion=ConfirmScopedQuantityOverrunAsync(owner,row,basis,parsed.Quantity,remaining,raw);
+                return;
+            }
+            var prepared=PrepareScopedQuantityEdits(edits);
             // WPF commits the old confirmed text, not an unacknowledged value.
             box.Text=row.Now;
             DetachQuantityEditor();
@@ -444,25 +456,56 @@ public partial class ActsEditorView
             DetachQuantityEditor();
             _moveAfter=0;
             SetStatus("Объём не сохранён: "+ex.Message,true);
-            // Do not open a modal reentrantly in CellEditEnding, or for an old
-            // act after navigation. A copy remains available through «Ещё».
-            var window=Window.GetWindow(this);
-            var actId=_actId;
-            var generation=_actLoadGeneration;
-            var attachment=_exportAttachmentGeneration;
-            _scopedQuantityRecoveryPending=true;
-            Dispatcher.BeginInvoke(new Action(()=>
-            {
-                try
-                {
-                    if(window is {IsLoaded:true,IsVisible:true} && IsLoaded && IsVisible &&
-                        ReferenceEquals(window,Window.GetWindow(this)) && _actId==actId &&
-                        KsReadRevisionPolicy.IsSameGeneration(generation,attachment,_actLoadGeneration,_exportAttachmentGeneration))
-                        ShowActRecoveryText(recovery);
-                }
-                finally { _scopedQuantityRecoveryPending=false; }
-            }));
+            // No write was admitted. Keep the text copyable from «Ещё» without a recovery dialog.
         }
+    }
+
+    private bool _scopedQuantityConfirmationOpen;
+
+    private async Task ConfirmScopedQuantityOverrunAsync(Window owner,KsRowVm row,
+        SqlActQuantityCommand.Original basis,decimal quantity,decimal remaining,string raw)
+    {
+        if(_scopedQuantityConfirmationOpen) return;
+        var sheet=_sheet;
+        var cursor=ScopedReadCursor;
+        var inputs=_scopedInputs;
+        var source=ActGrid.ItemsSource;
+        var generation=_actLoadGeneration;
+        var attachment=_exportAttachmentGeneration;
+        var actId=_actId;
+        var contractId=_contractId;
+        var nonce=_scopedReadNonce;
+        var position=row.PositionId;
+        bool Current()=>ScopedCanSubmit && owner.IsLoaded && owner.IsVisible &&
+            ReferenceEquals(Window.GetWindow(this),owner) && _contractId==contractId && _actId==actId &&
+            KsReadRevisionPolicy.IsSameGeneration(generation,attachment,_actLoadGeneration,_exportAttachmentGeneration) &&
+            _scopedReadNonce==nonce && ReferenceEquals(_sheet,sheet) && ReferenceEquals(ScopedReadCursor,cursor) &&
+            ReferenceEquals(_scopedInputs,inputs) && ReferenceEquals(ActGrid.ItemsSource,source) &&
+            !GridEditInteraction.HasPendingEdit(ActGrid) &&
+            inputs?.Quantities.TryGetValue(position,out var current)==true && ReferenceEquals(current,basis);
+        _scopedQuantityConfirmationOpen=true;
+        try
+        {
+            // The original cell commit and navigation events must finish before asking.
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            if(!Current()) return;
+            if(MessageBox.Show(owner,
+                $"{row.Name}\nПо смете осталось {Qty(remaining)}. Вписать {Qty(quantity)}?",
+                "Больше, чем по смете",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
+                return;
+            if(!Current()) return;
+            var command=SqlActQuantityCommand.CreateOwnedSchema32(nonce!,basis,Guid.NewGuid(),_scopedSession,
+                new Dictionary<long,decimal>{{position,quantity}},allowConfirmedOverrun: true);
+            var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+            if(!Current()) return;
+            var completion=BeginScopedActWrite(prepared,row.Name+": "+raw);
+            await ShowScopedQuantityInputAsync(row,raw,completion);
+        }
+        catch(Exception ex)
+        {
+            if(Current()) SetStatus("Объём не сохранён: "+ex.Message,true);
+        }
+        finally { _scopedQuantityConfirmationOpen=false; }
     }
 
     private void LastRejectedQuantity_Click(object sender,RoutedEventArgs e)
@@ -554,17 +597,20 @@ public partial class ActsEditorView
     private SqlWritePreparedCommand PrepareScopedQuantities(IReadOnlyList<(long PositionId,decimal Qty)> edits) =>
         PrepareScopedQuantityEdits(edits.Select(edit=>new SqlServerActs.ActQuantityEdit(edit.PositionId,edit.Qty,"",false)).ToArray());
 
-    private SqlWritePreparedCommand PrepareScopedQuantityEdits(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits)
-    {
-        if(!ScopedCanSubmit || edits.Count==0)
-            throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
-        if(_details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} ||
+    private bool NeedsScopedQuantityGraph(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits) =>
+        _details?.SmrMode=="pos" || _scopedInputs?.FormulaGraph is {Header.Identity.GrossAdjustmentCents:not 0L} ||
             _scopedInputs?.FormulaGraph is {HasManualFinancialSettings:true,FixedExtras.Count:>0} ||
             _scopedInputs?.FormulaGraph is {AllowExtraFinancialMetadata:true} ||
             _scopedInputs?.FormulaGraph is {AllowChildStage:true} ||
             edits.Count>SqlActQuantityCommand.MaxSelectionRows ||
             edits.Any(edit=>edit.Formula.Length!=0) ||
-            _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true)
+            _sheet?.Positions.Any(row=>!string.IsNullOrEmpty(row.LineFormula))==true;
+
+    private SqlWritePreparedCommand PrepareScopedQuantityEdits(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits)
+    {
+        if(!ScopedCanSubmit || edits.Count==0)
+            throw new InvalidOperationException("S-01: контекст изменился; ничего не сохранено.");
+        if(NeedsScopedQuantityGraph(edits))
         {
             var graph=_scopedInputs!.FormulaGraph ??
                 throw new InvalidOperationException("S-01: для формул нужен полный проверенный состав акта; ничего не сохранено.");

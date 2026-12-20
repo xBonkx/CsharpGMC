@@ -95,10 +95,10 @@ public partial class AllContractActsWindow
 
     private async Task<OverviewLoad> ReadScopedOverviewAsync(string nonce,CancellationToken token,
         SqlKsGroupCommand.Original? previous=null,SqlWriteFeedCursor? observed=null,
-        IReadOnlySet<string>? kinds=null,SqlWriteFeedCursor? requiredCursor=null)
+        IReadOnlySet<string>? kinds=null,SqlWriteFeedCursor? requiredCursor=null,SqlWriteFeedCursor? retainedDisplayed=null)
     {
         var owned=await SqlKsGroupCommand.CaptureOverviewOwnedSchema32Async(
-            _connectionString,nonce,_contractId,token,previous,observed,kinds,requiredCursor).ConfigureAwait(false);
+            _connectionString,nonce,_contractId,token,previous,observed,kinds,requiredCursor,retainedDisplayed).ConfigureAwait(false);
         var scope=owned.Basis.Scope;
         if (owned.ReusePublished)
             return new(scope,null,null,owned.Basis,owned.Cursor,owned.Editable,owned.EnabledKinds);
@@ -135,7 +135,8 @@ public partial class AllContractActsWindow
             // when the tree's older probe window itself is unchanged.
             var reuse=launch is null || displayed?.IsCompletedContinuationOf(launch)==true;
             var loaded=await ReadScopedOverviewAsync(_scopedNonce!,token,reuse ? basis : null,
-                reuse ? observed??displayed : null,reuse ? _scopedOverviewFeedKinds : null,requiredCursor:required);
+                reuse ? observed??displayed : null,reuse ? _scopedOverviewFeedKinds : null,requiredCursor:required,
+                retainedDisplayed:displayed);
             if (!Current()) return;
             if (loaded.Groups is null)
             {

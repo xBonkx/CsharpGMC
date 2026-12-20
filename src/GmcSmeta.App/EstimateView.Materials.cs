@@ -758,9 +758,16 @@ public partial class EstimateView
         if (!force && (HasGridEdit(MaterialsGrid) || _materialsBusy)) return;
         if (!force && supplierRetry is null && _materialsData is not null &&
             _materialsRevision == _serverRevision && _materialsPendingOrder is not { IsDisplayed: true } &&
-            _materialsSalePreviews.Count == 0 && _scopedEstimatePollCancellation is null && CanPollScopedMaterials(foreground: true))
+            _materialsSalePreviews.Count == 0 && CanPollScopedMaterials(foreground: true))
         {
-            await PollScopedMaterialsAsync(foreground: true);
+            var probeVisit = _materialsFeedVisit;
+            var probeDocument = _estimate;
+            var probeOwner = _scopedCursor;
+            await RunForegroundScopedCostProbeAsync(MaterialsPanel,
+                () => probeVisit == _materialsFeedVisit && ReferenceEquals(probeOwner, _scopedCursor) &&
+                    ReferenceEquals(probeDocument, _estimate) && _materialsSalePreviews.Count == 0 &&
+                    _materialsPendingOrder is not { IsDisplayed: true } && CanPollScopedMaterials(foreground: true),
+                () => PollScopedMaterialsAsync(foreground: true));
             return;
         }
         var expected = _serverRevision;
@@ -1559,21 +1566,19 @@ public partial class EstimateView
         if (sender is DataGrid grid) GridEditInteraction.FocusTextEditor(grid, e);
     }
 
-    private static TextBox? MaterialsEditorTextBox(DependencyObject? container) =>
-        GridEditInteraction.FindTextEditor(container);
-
     // Текстовые блоки плитки «Транспорт» живут внутри ControlTemplate кнопки.
     private TextBlock? MatTileTransCaption;
     private TextBlock? MatTileTransValue;
 
     private void MaterialsGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        if (sender is DataGrid grid)
         {
-            if (!e.Cancel && sender is DataGrid grid && ReferenceEquals(grid, MaterialsGrid))
-                GridEditInteraction.FinishIdleRowEdit(grid);
-            FlushMaterialsCellFilter();
-        }));
+            var visit = _materialsFeedVisit;
+            GridEditInteraction.FinishRowAfterCellEdit(grid, e, System.Windows.Threading.DispatcherPriority.Background,
+                () => !_detached && visit == _materialsFeedVisit && ReferenceEquals(grid, MaterialsGrid),
+                FlushMaterialsCellFilter);
+        }
         var scoped = _scopedMaterialsEditor;
         if (e.EditAction != DataGridEditAction.Commit)
         {
@@ -1583,7 +1588,7 @@ public partial class EstimateView
         if (scoped is not null || _scopedReadNonce is not null)
         {
             e.Cancel = scoped is null || e.Row.Item is not MaterialsRow scopedRow ||
-                MaterialsEditorTextBox(e.EditingElement) is not { } scopedEditor ||
+                GridEditInteraction.FindTextEditor(e.EditingElement) is not { } scopedEditor ||
                 !TrySubmitScopedMaterialsCell(scoped, scopedRow, e.Column, scopedEditor.Text);
             // WPF keeps the same editor alive after a canceled commit. Keep
             // its original intent context too, so correction of invalid input
@@ -1595,7 +1600,7 @@ public partial class EstimateView
         if (!MaterialsCellReady) { e.Cancel = true; return; }
         if (e.Row.Item is not MaterialsRow row) return;
         if (row.IsSystemHeader) { e.Cancel = true; return; }
-        var editor = MaterialsEditorTextBox(e.EditingElement);
+        var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
         if (editor is null) return;
         var column = e.Column.Header?.ToString() ?? "";
         var text = editor.Text;

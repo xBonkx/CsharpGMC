@@ -227,7 +227,10 @@ public partial class ActsEditorView
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
                 displayed: mayReuse ? null : recoveryBasis,
                 probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null,
-                retainedDisplayed: requiredDisplayed);
+                retainedDisplayed: requiredDisplayed,
+                canReuseWindow: mayReuse && linked is null && confirmedReadback is null
+                    ? page => SqlKsForeignFeed.CanReuse(conn,tx,contractId,expectedAgreementId,probeCursor!,page,ct)
+                    : null);
             var cursor=checkpoint.Cursor;
             // A full reread may recover expired feed history, but must not
             // silently attach an existing editor to a different generation.

@@ -243,9 +243,16 @@ public partial class EstimateView
         if (_summaryLoading || _summaryCellWorkerActive) return;
         if (!force && (HasGridEdit(SummaryGrid) || _summaryBusy)) return;
         if (!force && _costSummaryData is not null && SummarySnapshotReady &&
-            _summarySalePreviewOwner is null && _scopedEstimatePollCancellation is null && CanPollScopedSummary(foreground: true))
+            _summarySalePreviewOwner is null && CanPollScopedSummary(foreground: true))
         {
-            await PollScopedSummaryAsync(foreground: true);
+            var probeVisit = _summaryFeedVisit;
+            var probeDocument = _estimate;
+            var probeOwner = _scopedCursor;
+            await RunForegroundScopedCostProbeAsync(SummaryPanel,
+                () => probeVisit == _summaryFeedVisit && ReferenceEquals(probeOwner, _scopedCursor) &&
+                    ReferenceEquals(probeDocument, _estimate) && _summarySalePreviewOwner is null &&
+                    CanPollScopedSummary(foreground: true),
+                () => PollScopedSummaryAsync(foreground: true));
             return;
         }
         var expected = _serverRevision;
@@ -1457,14 +1464,13 @@ public partial class EstimateView
 
     internal void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        // Run after WPF has actually committed/cancelled the cell. Close only
-        // the idle row transaction, never a new active editor or invalid input.
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        if (sender is DataGrid grid)
         {
-            if (!e.Cancel && sender is DataGrid grid && ReferenceEquals(grid, SummaryGrid))
-                GridEditInteraction.FinishIdleRowEdit(grid);
-            FlushDeferredSummaryRows();
-        }));
+            var visit = _summaryFeedVisit;
+            GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded,
+                () => !_detached && visit == _summaryFeedVisit && ReferenceEquals(grid, SummaryGrid),
+                FlushDeferredSummaryRows);
+        }
         if (e.EditAction != DataGridEditAction.Commit)
         {
             _scopedSummaryInlineEdit = null;
@@ -1472,7 +1478,7 @@ public partial class EstimateView
         }
         if (!SummarySnapshotReady) { e.Cancel = true; return; }
         if (e.Row.Item is not SummaryRow row) { e.Cancel = true; return; }
-        var editor = MaterialsEditorTextBox(e.EditingElement);
+        var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
         if (editor is null) { e.Cancel = true; return; }
         var column = SummaryColumnKey(e.Column);
         var originalEdit = _scopedSummaryInlineEdit;
@@ -1694,12 +1700,6 @@ public partial class EstimateView
                 _reloadTimer.Start();
             }
         }
-    }
-
-    private static string RequireSummarySaved(SqlServerDatabase.SaveResult result)
-    {
-        if (!result.Saved) throw new InvalidOperationException(result.Error ?? "Не сохранено");
-        return result.Revision;
     }
 
     private Task SummaryCommitAsync(string column, List<long> ids, string text, string revision) =>

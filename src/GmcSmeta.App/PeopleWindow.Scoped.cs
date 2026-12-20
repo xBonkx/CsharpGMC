@@ -160,13 +160,6 @@ public partial class PeopleView
             _pendingCarActive is null && !_loading && !_operationBusy && !_inlinePending;
     }
 
-    private bool RequireScopedRevision()
-    {
-        if (!ScopedAdmissionCurrent || _scopedBasis is null || string.IsNullOrWhiteSpace(_revision))
-            return false;
-        return _pendingCarActive is null;
-    }
-
     private async Task ReloadScopedDirectoryAsync()
     {
         if (_closed || _loading || _operationBusy || _inlinePending || _reloadCancellation is not null) return;

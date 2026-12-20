@@ -115,11 +115,14 @@ public partial class EstimateView
         {
             // Even a confirmed no-op cell has native evidence to reconcile.
             // Never replace that mandatory projection with a cursor-only hit.
-            var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;
-            recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(attachFloor, recoveryBasis);
+            var cachedBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;
+            var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(attachFloor, cachedBasis);
+            // The shell can be ahead of the detached editor. Its watermark
+            // sets the minimum result; only the editor's own journal window
+            // can prove that its older rows and history still apply.
             var mayReuse = pending is null && stageReadbacks.Length == 0 && !hasCellReadbacks &&
                 !string.IsNullOrEmpty(publishedRevision) && probeCursor is not null &&
-                ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null;
+                ReferenceEquals(probeCursor, cachedBasis) && probeKinds is not null;
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
                 displayed: mayReuse ? null : recoveryBasis,
                 probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null,
@@ -128,6 +131,7 @@ public partial class EstimateView
             // A full read (including a fallback after lost feed history) must
             // not regress the last observed cursor merely because reuse is off.
             if (cursor.IsPartial ||
+                (recoveryBasis is not null && !cursor.IsCompletedContinuationOf(recoveryBasis)) ||
                 (_scopedLaunchCursor is not null && !cursor.IsCompletedContinuationOf(_scopedLaunchCursor)) ||
                 (requiredDisplayed is not null && !cursor.IsCompletedContinuationOf(requiredDisplayed)) ||
                 (requiredObserved is not null && !cursor.IsCompletedContinuationOf(requiredObserved)))

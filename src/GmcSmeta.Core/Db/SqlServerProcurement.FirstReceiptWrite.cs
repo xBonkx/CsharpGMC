@@ -25,14 +25,6 @@ public static partial class SqlServerProcurement
         row is { Identity.ParentId:null, NativeParentId:null, LegalOutOfKp:false, LegalBase:null, DocumentLocked:false,
             LegalOwner:{Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Locked:false} };
 
-    internal static Task<bool> CanOfferFirstReceiptAsync(string cs,string nonce,SqlWriteFeedCursor observed,
-        CancellationToken token=default) =>
-        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
-        {
-            _=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,observed);
-            return OwnedFirstReceipt.IsEnabled(conn,tx) && OwnedFirstReceipt.ReviewedShape(conn,tx);
-        },token);
-
     internal static Task<OwnedFirstReceipt> PrepareFirstReceiptAsync(string cs,string nonce,ScopedBuySnapshot displayed,
         SqlWriteFeedCursor observed,MovementInput row,DateTime? date,string doc,string note,Guid session,
         CancellationToken token=default)
@@ -354,11 +346,8 @@ public static partial class SqlServerProcurement
         }
         private Proof ReadProtected(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,CancellationToken ct)
         {
-            using var command=new SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql,conn,tx);
-            SqlWriteGeneratedIds.BindPayloadRead(command,source,ProofBytes);
-            using var reader=SqlReadCancellation.ExecuteReader(command,ct);
-            var data=SqlWriteGeneratedIds.DecodePayloadRow(reader,ProofBytes);
-            if (data is null || reader.NextResult()) throw new SqlWriteDependencyException("Не найден защищённый ID прихода.");
+            var data=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,ProofBytes,ct)
+                ?? throw new SqlWriteDependencyException("Не найден защищённый ID прихода.");
             return DecodeProof(data,source,FixtureNonce);
         }
 

@@ -47,14 +47,8 @@ public partial class ProcurementPane
         try
         {
             if (!Current()) return;
-            var admitted = await SqlServerProcurement.CanOfferFirstReceiptAsync(connection, nonce, observed);
-            if (!Current()) { RefuseChangedSelection(); return; }
-            if (!admitted)
-            {
-                SetStatus("Первый приход недоступен: сервер ещё не подтвердил допуск или индексы движений и ведомостей.");
-                return;
-            }
-
+            // The displayed snapshot is enough to open the form. Server
+            // admission, indexes and current stock are checked after input.
             // Same date, quantity, document and note as the ordinary receipt.
             // This route deliberately handles only the first delivery of one row.
             var dialog = new ProcurementMovementDialog("in", selected, firstReceiptOnly: true) { Owner = owner };

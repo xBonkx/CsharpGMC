@@ -1054,16 +1054,6 @@ public static partial class SqlServerActs
         if(SqlDmlCount.Execute(update)!=1) throw new DBConcurrencyException("Общий объём доппозиции не подтверждён.");
     }
 
-    private static long? lineId1(SqlConnection conn, SqlTransaction tx, long actId, long positionId)
-    {
-        using var cmd = new SqlCommand(
-            "SELECT TOP(1) id FROM dbo.act_lines WHERE act_id=@act AND position_id=@pos", conn, tx);
-        cmd.Parameters.AddWithValue("@act", actId);
-        cmd.Parameters.AddWithValue("@pos", positionId);
-        var value = cmd.ExecuteScalar();
-        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
-    }
-
     /// <summary>
     /// Reject legacy or corrupted cross-document, child or duplicate act lines
     /// before a mutation can recalculate quantities or delete shared extras.

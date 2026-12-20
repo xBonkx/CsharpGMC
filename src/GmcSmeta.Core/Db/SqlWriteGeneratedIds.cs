@@ -124,11 +124,15 @@ internal static class SqlWriteGeneratedIds
         CancellationToken token) => ReadPayload(conn, tx, intent, PayloadBytes(count), token);
 
     internal static byte[]? ReadPayload(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent,
+        int payloadBytes, CancellationToken token) =>
+        ReadPayload(conn, tx, new RequestIdentity(intent), payloadBytes, token);
+
+    internal static byte[]? ReadPayload(SqlConnection conn, SqlTransaction tx, RequestIdentity identity,
         int payloadBytes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand(ReadPayloadSql, conn, tx);
-        BindPayloadRead(cmd, intent, payloadBytes);
+        BindPayloadRead(cmd, identity, payloadBytes);
         using var cancel = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         var payload = DecodePayloadRow(reader, payloadBytes);

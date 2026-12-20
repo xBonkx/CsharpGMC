@@ -1281,21 +1281,6 @@ public partial class ProcurementPane : UserControl
         MovementMenu.IsOpen = true;
     }
 
-    /// <summary>Run the multi-position Python-compatible movement flow.</summary>
-    private void AddMovementFlow(ProcurementPreviewRow row, string kind) =>
-        _ = OpenMovementDialogAsync(row, kind);
-
-    private long ObjectIdOfPosition(long positionId)
-    {
-        using var conn = SqlServerDatabase.Open(_connectionString);
-        using var cmd = new SqlCommand(
-            "SELECT o.id FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "JOIN dbo.contracts c ON c.id=sy.contract_id JOIN dbo.objects o ON o.id=c.object_id " +
-            "WHERE p.id=@id", conn);
-        cmd.Parameters.AddWithValue("@id", positionId);
-        return SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L);
-    }
-
     private void SetStatus(string message)
     {
         if (IsLoaded)

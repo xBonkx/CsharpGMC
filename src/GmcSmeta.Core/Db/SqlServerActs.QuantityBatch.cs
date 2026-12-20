@@ -16,14 +16,19 @@ public static partial class SqlServerActs
     // False is returned only before ANY business DML. Ordinary callers
     // cannot bypass the no-formula guard. Only the exact scoped full graph
     // caller may supply final formula strings after the shared domain planner.
-    // Never use for extras, repeated IDs or individually confirmed overruns.
+    // Never use for extras or repeated IDs. An individually confirmed overrun
+    // requires the same typed proof and transaction-local native originals.
     internal static bool TryApplyPlainQuantityBatch(SqlConnection conn, SqlTransaction tx,
         long actId, long contractId, IReadOnlyList<(long PositionId, decimal Qty)> changes,
         bool allowSingle = false,IReadOnlyDictionary<long,string>? plannedFormulas=null,
         SqlActQuantityCommand.Original? scopedOriginal=null,
-        IReadOnlyDictionary<long,(double? Price,double? Work)>? restoredPrices=null)
+        IReadOnlyDictionary<long,(double? Price,double? Work)>? restoredPrices=null,
+        SqlActQuantityCommand? confirmedOverrun=null)
     {
         if (changes.Count < (allowSingle ? 1 : 2)) return false;
+        if(confirmedOverrun is not null && (changes is not [var only] || scopedOriginal is null ||
+            plannedFormulas is not null || !confirmedOverrun.AllowsBatchOverrun(scopedOriginal,only.PositionId,only.Qty)))
+            throw new SqlWriteDependencyException("No exact confirmation for this quantity overrun.");
         if(restoredPrices is {Count:>0} &&
             (scopedOriginal is null || restoredPrices.Any(pair=>
                 !scopedOriginal.Rows.Any(row=>row.PositionId==pair.Key && row.Quantity.Value is null) ||
@@ -103,7 +108,8 @@ public static partial class SqlServerActs
         foreach (var (id, qty) in changes)
         {
             var row = originals[id];
-            if (ActQuantityPolicy.ExceedsKp(qty, row.Limit, closed.GetValueOrDefault(id), row.OldQty, Eps))
+            if (ActQuantityPolicy.ExceedsKp(qty, row.Limit, closed.GetValueOrDefault(id), row.OldQty, Eps) &&
+                confirmedOverrun is null)
                 throw new QuantityOverrunException(
                     $"Сверх КП: доступно {ActQuantityPolicy.Remaining(row.Limit, closed.GetValueOrDefault(id)):0.######}, " +
                     $"требуется {qty:0.######}.\nПозиция: {row.Name}");

@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -69,7 +68,7 @@ public partial class EstimateView
         _scopedTextEditStarted = true;
         if (field is null || _scopedCursor is not { IsPartial: false } cursor ||
             !CanEditScopedCell(row, field) || DisplayedTextOriginal(row.Id, field) is not { } original ||
-            FindTextBox(e.EditingElement) is not { } editor) return;
+            GridEditInteraction.FindTextEditor(e.EditingElement) is not { } editor) return;
         _scopedTextEdit = new(row, e.Column, editor, nonce, _sqlConnectionString, _contractId,
             _scopedSession, cursor, original, editor.Text, e.EditingEventArgs is not TextCompositionEventArgs);
         editor.Unloaded += ScopedTextEditor_Unloaded;
@@ -150,7 +149,7 @@ public partial class EstimateView
             e.Row.Item is EditableEstimateRow { IsPendingInsert: false } areaRow)
         {
             var areaOriginal = DisplayedAreaOriginal(areaRow.Id);
-            var areaEditor = FindTextBox(e.EditingElement);
+            var areaEditor = GridEditInteraction.FindTextEditor(e.EditingElement);
             _scopedAreaEdit = new(areaRow, e.Column, areaEditor, areaNonce, _sqlConnectionString,
                 _contractId, _scopedSession, _scopedCursor, areaOriginal, _scopedEstimateVisit);
             if (areaOriginal is not null)
@@ -182,7 +181,7 @@ public partial class EstimateView
         }
         var row = e.Row.Item as EditableEstimateRow;
         var field = Field(e.Column);
-        var editor = FindTextBox(e.EditingElement);
+        var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
         // Fail before any competing route, even when the stale event now
         // advertises a different row kind, column or editor.
         if ((_scopedTextEditStarted || (_scopedReadNonce is not null && IsEstimateTextField(field) &&
@@ -246,7 +245,7 @@ public partial class EstimateView
         if (formulaCommit is not null && !FormulaCommitCurrent()) { e.Cancel = true; return; }
         if (_inlineStageColumns.Contains(e.Column))
         {
-            if (FindTextBox(e.EditingElement) is not { } stageEditor ||
+            if (GridEditInteraction.FindTextEditor(e.EditingElement) is not { } stageEditor ||
                 !SaveInlineStageCell(row, e.Column, stageEditor.Text)) e.Cancel = true;
             return;
         }
@@ -538,17 +537,4 @@ public partial class EstimateView
             }
         }
     }
-
-    private static TextBox? FindTextBox(DependencyObject? root)
-    {
-        if (root is TextBox box) return box;
-        if (root is null) return null;
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var result = FindTextBox(VisualTreeHelper.GetChild(root, i));
-            if (result is not null) return result;
-        }
-        return null;
-    }
-
 }

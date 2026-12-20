@@ -26,7 +26,7 @@ public sealed class KsSummaryQuantityNavigationTests
     }
 
     [Fact]
-    public void RejectedDraftEndsEditingBeforeShowingCopyableRecovery()
+    public void RejectedDraftRestoresConfirmedValueAndKeepsInputCopyableWithoutModal()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);
         while(root is not null && !Directory.Exists(Path.Combine(root.FullName,"src","GmcSmeta.App"))) root=root.Parent;
@@ -38,20 +38,14 @@ public sealed class KsSummaryQuantityNavigationTests
         Assert.Contains("box.Text=row.Now;",rejected);
         Assert.Contains("DetachQuantityEditor();",rejected);
         Assert.DoesNotContain("e.Cancel=true",rejected);
-        var later=rejected.IndexOf("Dispatcher.BeginInvoke",StringComparison.Ordinal);
-        Assert.True(later>rejected.IndexOf("box.Text=row.Now;",StringComparison.Ordinal));
-        Assert.Contains("ShowActRecoveryText",rejected[later..]);
-        Assert.Contains("raw",rejected);
-        Assert.Contains("LastRejectedQuantity.Tag=recovery;",rejected[..later]);
-        Assert.Contains("ReferenceEquals(window,Window.GetWindow(this)) && _actId==actId",rejected[later..]);
-        Assert.Contains("KsReadRevisionPolicy.IsSameGeneration(generation,attachment,",rejected[later..]);
-        Assert.True(rejected.IndexOf("_scopedQuantityRecoveryPending=true;",StringComparison.Ordinal)<later);
-        Assert.Contains("finally { _scopedQuantityRecoveryPending=false; }",rejected[later..]);
-        Assert.Contains("ScopedCommandReady => !_scopedQuantityRecoveryPending",source);
+        var manual=rejected.IndexOf("private bool _scopedQuantityConfirmationOpen",StringComparison.Ordinal);
+        Assert.True(manual>0);
+        Assert.DoesNotContain("Dispatcher.BeginInvoke",rejected[..manual]);
+        Assert.DoesNotContain("ShowActRecoveryText",rejected[..manual]);
+        Assert.Contains("LastRejectedQuantity.Tag=recovery;",rejected[..manual]);
+        Assert.Contains("SetStatus(\"Объём не сохранён: ",rejected[..manual]);
+        Assert.Contains("ShowActRecoveryText(text);",rejected[manual..]);
         var host=File.ReadAllText(Path.Combine(app,"ActsEditorView.xaml.cs"));
-        var gate=host[host.IndexOf("private bool HasWorkspaceActivity(",StringComparison.Ordinal)
-            ..host.IndexOf("internal bool CanNavigateWorkspace",StringComparison.Ordinal)];
-        Assert.Contains("_scopedQuantityRecoveryPending",gate);
         Assert.Contains("CommitScopedQuantity(e);",host);
         Assert.Contains("CellEditEnding=\"ActGrid_CellEditEnding\"",File.ReadAllText(Path.Combine(app,"ActsEditorView.xaml")));
     }

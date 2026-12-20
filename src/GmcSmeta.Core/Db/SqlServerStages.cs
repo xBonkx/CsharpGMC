@@ -322,25 +322,6 @@ public static partial class SqlServerStages
         return node.ToJsonString();
     }
 
-    private static List<long> ChildrenOfStage(SqlConnection conn, SqlTransaction tx, long stageRowId)
-    {
-        var ids = new List<long>();
-        using var cmd = new SqlCommand(
-            "SELECT id FROM dbo.positions WHERE parent_id=@id ORDER BY [order],id", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = stageRowId;
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
-            ids.Add(SqlInteger.ReadInt64(r, 0));
-        return ids;
-    }
-
-    private static long ChildSrcOf(SqlConnection conn, SqlTransaction tx, long stageRowId)
-    {
-        using var cmd = new SqlCommand("SELECT stage_src FROM dbo.positions WHERE id=@id", conn, tx);
-        cmd.Parameters.Add("@id", SqlDbType.BigInt).Value = stageRowId;
-        return SqlInteger.RequireInt64(cmd.ExecuteScalar() ?? 0L);
-    }
-
     /// <summary>Раздел этапа по источнику: создаются недостающие с привязкой stage_sys_src.</summary>
     private static long StageSystemFor(SqlConnection conn, SqlTransaction tx, long stageId,
         long fullId, long srcSystemId, HashSet<long>? creating = null,

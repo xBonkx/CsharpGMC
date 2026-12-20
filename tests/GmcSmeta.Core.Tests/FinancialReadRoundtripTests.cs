@@ -29,7 +29,9 @@ public sealed class FinancialReadRoundtripTests
     public void ReadTotalsUsesOneMetadataCommandAndPreservesWriteGuard()
     {
         var code = Source("Db/SqlServerCostTotals.cs");
-        var read = code[..code.IndexOf("private static readonly string[] NumericFields", StringComparison.Ordinal)];
+        var writeStart = code.IndexOf("public static SqlServerDatabase.SaveResult SaveTotalsField", StringComparison.Ordinal);
+        Assert.True(writeStart > 0);
+        var read = code[..writeStart];
         Assert.Contains("new SqlCommand(TotalsMetadataReadSql, conn)", read);
         Assert.Contains("fromStages = SqlFlag.Read(r, 11)", read);
         Assert.Contains("!locked && smrMode == \"sum\" && (stageOf is not null || !fromStages)", read);
@@ -37,6 +39,23 @@ public sealed class FinancialReadRoundtripTests
         var write = code[code.IndexOf("public static SqlServerDatabase.SaveResult SaveTotalsField", StringComparison.Ordinal)..];
         Assert.Contains("WITH (UPDLOCK,HOLDLOCK)", write);
         Assert.Contains("SELECT TOP(1) 1 FROM dbo.contracts WHERE stage_of=@id", write);
+    }
+
+    [Fact]
+    public void OwnedTotalsConsumesItsMetadataFromTheExistingSummaryCommand()
+    {
+        var totals = Source("Db/SqlServerCostTotals.cs");
+        var summary = Source("Db/SqlServerCostSummary.Read.cs");
+        var owned = totals[totals.IndexOf("private static OwnedTotals ReadOwnedTotals", StringComparison.Ordinal)..
+            totals.IndexOf("// Caller supplies the summary", StringComparison.Ordinal)];
+        Assert.Contains("totalsMetadata: capture", owned);
+        Assert.Contains("BuildTotalsFromMetadata(summary, document, rules, metadata, ct)", owned);
+        Assert.DoesNotContain("BuildTotals(conn, contractId", owned);
+        Assert.Contains("stageGroupHint: metadata.StageOf is not null || metadata.FromStages", owned);
+        Assert.Contains("SqlServerCostTotals.TotalsMetadataReadSql", summary);
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, transaction!)", summary);
+        Assert.Contains("SqlServerCostTotals.ReadDisplayMetadata(r, token)", summary);
+        Assert.Contains("CostArticleProjection.Append", summary);
     }
 
     [Fact]

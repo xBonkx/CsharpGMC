@@ -84,13 +84,6 @@ public partial class EstimateView
         return ids;
     }
 
-    private void InlineStagesGrid_SelectionChanged(object sender,
-        SelectionChangedEventArgs e)
-    {
-        if (_inlineStagesOn && InlineStagesSelectionButtons is not null)
-            RefreshInlineStagesSelectionButtons();
-    }
-
     private void RefreshInlineStagesSelectionButtons()
     {
         RefreshInlineStageCommandButtons();

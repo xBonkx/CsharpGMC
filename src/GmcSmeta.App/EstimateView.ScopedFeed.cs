@@ -17,6 +17,7 @@ public partial class EstimateView
     private IReadOnlySet<string>? _summaryFeedKinds;
     private DispatcherTimer? _scopedEstimatePollTimer;
     private CancellationTokenSource? _scopedEstimatePollCancellation;
+    private TaskCompletionSource? _scopedEstimatePollDrained;
     private FrameworkElement? _scopedEstimatePollOwner;
     private long _scopedEstimateVisit;
 
@@ -80,14 +81,38 @@ public partial class EstimateView
     private void BeginScopedEstimatePoll(FrameworkElement owner, CancellationTokenSource cancellation)
     {
         _scopedEstimatePollOwner = owner;
+        _scopedEstimatePollDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _scopedEstimatePollCancellation = cancellation;
     }
 
     private void EndScopedEstimatePoll(CancellationTokenSource cancellation)
     {
         if (!ReferenceEquals(_scopedEstimatePollCancellation, cancellation)) return;
+        var drained = _scopedEstimatePollDrained!;
+        _scopedEstimatePollDrained = null;
         _scopedEstimatePollCancellation = null;
         _scopedEstimatePollOwner = null;
+        drained.SetResult();
+    }
+
+    private async Task RunForegroundScopedCostProbeAsync(FrameworkElement panel, Func<bool> current, Func<Task> poll)
+    {
+        // During rapid tab switches the old poll is cancelled, but still
+        // owns the slot until its Snapshot and worker dispose. Keep the warm
+        // route instead of starting a full projection beside that reader.
+        while (_scopedEstimatePollCancellation is { } active)
+        {
+            if (!current()) return;
+            var drained = _scopedEstimatePollDrained!;
+            if (!active.IsCancellationRequested)
+            {
+                if (ReferenceEquals(_scopedEstimatePollOwner, panel) ||
+                    _scopedEstimatePollOwner is not { IsVisible: false }) return;
+                active.Cancel();
+            }
+            await drained.Task;
+        }
+        if (current()) await poll();
     }
 
     private bool CanPollScopedEstimate() => CanReadSettledEstimate && ScopedEstimateFeedContextCurrent();

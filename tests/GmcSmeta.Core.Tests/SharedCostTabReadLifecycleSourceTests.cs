@@ -48,6 +48,41 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("request.Dispose();", load[publication..]);
     }
 
+    [Theory]
+    [InlineData("EstimateView.Materials.cs", "Materials", "materials")]
+    [InlineData("EstimateView.CostSummary.cs", "Summary", "summary")]
+    public void WarmCostTabWaitsForRetiredPollAndUsesOnlyItsOwnVisit(string file, string owner, string tab)
+    {
+        var source = Read(file);
+        int request = source.IndexOf($"RunForegroundScopedCostProbeAsync({owner}Panel,", StringComparison.Ordinal);
+        int load = source.LastIndexOf("private async Task Load", request < 0 ? 0 : request, StringComparison.Ordinal);
+        Assert.True(request > load && load >= 0);
+        Assert.DoesNotContain("_scopedEstimatePollCancellation is null", source[load..request]);
+        int probe = source.IndexOf($"PollScoped{owner}Async(foreground: true)", request, StringComparison.Ordinal);
+        int full = source.IndexOf("var expected = _serverRevision;", request, StringComparison.Ordinal);
+        Assert.True(probe > request && full > probe);
+        Assert.Contains($"probeVisit == _{tab}FeedVisit", source[request..probe]);
+        Assert.Contains("ReferenceEquals(probeOwner, _scopedCursor)", source[request..probe]);
+        Assert.Contains("ReferenceEquals(probeDocument, _estimate)", source[request..probe]);
+        Assert.Contains($"CanPollScoped{owner}(foreground: true)", source[request..probe]);
+
+        var shared = Read("EstimateView.ScopedFeed.cs");
+        int begin = shared.IndexOf("private void BeginScopedEstimatePoll", StringComparison.Ordinal);
+        int end = shared.IndexOf("private void EndScopedEstimatePoll", begin, StringComparison.Ordinal);
+        int wait = shared.IndexOf("private async Task RunForegroundScopedCostProbeAsync", end, StringComparison.Ordinal);
+        Assert.True(begin >= 0 && end > begin && wait > end);
+        Assert.Contains("TaskCreationOptions.RunContinuationsAsynchronously", shared[begin..end]);
+        int release = shared.IndexOf("_scopedEstimatePollCancellation = null;", end, StringComparison.Ordinal);
+        int signal = shared.IndexOf("drained.SetResult();", end, StringComparison.Ordinal);
+        Assert.True(release > end && signal > release && wait > signal);
+        int awaitDrain = shared.IndexOf("await drained.Task;", wait, StringComparison.Ordinal);
+        int run = shared.IndexOf("if (current()) await poll();", wait, StringComparison.Ordinal);
+        Assert.True(awaitDrain > wait && run > awaitDrain);
+        Assert.Contains("if (!current()) return;", shared[wait..awaitDrain]);
+        Assert.Contains("ReferenceEquals(_scopedEstimatePollOwner, panel)", shared[wait..awaitDrain]);
+        Assert.Contains("!active.IsCancellationRequested", shared[wait..awaitDrain]);
+    }
+
     [Fact]
     public void ScopedTotalsFullRecoveryRetainsBothHistoryWitnesses()
     {

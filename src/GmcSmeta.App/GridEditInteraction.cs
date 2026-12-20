@@ -288,14 +288,41 @@ internal static class GridEditInteraction
 
     // The summary persists on CellEditEnding, not RowEditEnding. WPF may
     // retain a row transaction even after its cell editor has closed.
-    internal static bool FinishIdleRowEdit(DataGrid grid)
+    // CellEditEnding is raised before WPF leaves the editor. Its queued
+    // continuation belongs to the old row and visible grid visit, not to
+    // whichever transaction may be active when the Dispatcher gets here.
+    internal static void FinishRowAfterCellEdit(DataGrid grid, DataGridCellEditEndingEventArgs e,
+        DispatcherPriority priority, Func<bool> ownerCurrent, Action? after = null)
+    {
+        var source = grid.ItemsSource;
+        var items = grid.Items;
+        var row = e.Row.Item;
+        var retired = false;
+        void Retire(object sender, DependencyPropertyChangedEventArgs args) => retired = true;
+        bool Current() => !retired && grid.IsLoaded && grid.IsVisible && ownerCurrent() &&
+            !retired && ReferenceEquals(grid.ItemsSource, source) && ReferenceEquals(grid.Items, items);
+        grid.IsVisibleChanged += Retire;
+        grid.Dispatcher.BeginInvoke(priority, new Action(() =>
+        {
+            try
+            {
+                if (Current() && !e.Cancel && items is System.ComponentModel.IEditableCollectionView view &&
+                    ReferenceEquals(view.CurrentEditItem, row))
+                    FinishIdleRowEdit(grid, Current);
+                if (Current()) after?.Invoke();
+            }
+            finally { grid.IsVisibleChanged -= Retire; }
+        }));
+    }
+
+    internal static bool FinishIdleRowEdit(DataGrid grid, Func<bool>? ownerCurrent = null)
     {
         if (grid.Items is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true } editView)
             return !HasPendingEdit(grid);
         var itemsSource = grid.ItemsSource;
         var cell = grid.CurrentCell;
         var owner = editView.CurrentEditItem;
-        bool SameContext() => ReferenceEquals(grid.ItemsSource, itemsSource) &&
+        bool SameContext() => ownerCurrent?.Invoke() != false && ReferenceEquals(grid.ItemsSource, itemsSource) &&
             ReferenceEquals(grid.Items, editView) &&
             ReferenceEquals(grid.CurrentCell.Item, cell.Item) &&
             ReferenceEquals(grid.CurrentCell.Column, cell.Column);

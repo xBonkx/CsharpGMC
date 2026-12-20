@@ -88,7 +88,7 @@ public partial class EstimateView
         var field = Field(e.Column);
         _formulaWasScoped = _scopedReadNonce is not null && !row.IsPendingInsert &&
             !_inlineStageColumns.Contains(e.Column) && field is not null;
-        if (FindTextBox(e.EditingElement) is not { } editor) return;
+        if (GridEditInteraction.FindTextEditor(e.EditingElement) is not { } editor) return;
         if (_formulaWasScoped)
         {
             if (_scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
@@ -112,7 +112,7 @@ public partial class EstimateView
                 ReferenceEquals(cursor, _scopedCursor) &&
                 ReferenceEquals(financial, NeedsFinancialEditorGraph(ids, field) ? _scopedEstimateFinancial : null) &&
                 ReferenceEquals(row, e.Row.Item) &&
-                ReferenceEquals(editor, FindTextBox(e.EditingElement)) && CanEditScopedCell(row, field);
+                ReferenceEquals(editor, GridEditInteraction.FindTextEditor(e.EditingElement)) && CanEditScopedCell(row, field);
             // Typed activation already contains the user's replacement input.
             // Otherwise a single cell starts from native formula/NULL/FLOAT evidence.
             var preserveUntouched = e.EditingEventArgs is not TextCompositionEventArgs;
@@ -359,7 +359,7 @@ public partial class EstimateView
         {
             if (_scopedFormulaEdit is not { } pinned || field is null ||
                 !ReferenceEquals(pinned.Row, e.Row.Item) || !ReferenceEquals(pinned.Column, e.Column) ||
-                !ReferenceEquals(pinned.Editor, FindTextBox(e.EditingElement)) ||
+                !ReferenceEquals(pinned.Editor, GridEditInteraction.FindTextEditor(e.EditingElement)) ||
                 pinned.Nonce != _scopedReadNonce || pinned.Connection != _sqlConnectionString ||
                 pinned.Contract != _contractId || pinned.Session != _scopedSession ||
                 !ReferenceEquals(pinned.Cursor, _scopedCursor) || !CanEditScopedCell(pinned.Row, field) ||

@@ -630,7 +630,7 @@ public partial class EstimateView
         if (!TotalsSnapshotReady) { e.Cancel = true; return; }
         if (e.Row.Item is not TotalsRow row || TotalsGrid?.Items.Contains(row) != true)
         { e.Cancel = true; return; }
-        var editor = MaterialsEditorTextBox(e.EditingElement);
+        var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
         if (editor is null) return;
         var column = e.Column.SortMemberPath ?? "";
         var transport = e.EditingElement.Tag as TotalsTransportInput;
@@ -644,16 +644,9 @@ public partial class EstimateView
             {
                 // A same-row move ends the cell but not WPF's row transaction.
                 var visit = _totalsFeedVisit;
-                var source = grid.ItemsSource;
-                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-                {
-                    if (!e.Cancel && !_detached && visit == _totalsFeedVisit &&
-                        ReferenceEquals(grid, TotalsGrid) && ReferenceEquals(source, grid.ItemsSource) &&
-                        ReferenceEquals(transport, _totalsTransportInput) &&
-                        grid.Items is System.ComponentModel.IEditableCollectionView view &&
-                        ReferenceEquals(view.CurrentEditItem, row))
-                        GridEditInteraction.FinishIdleRowEdit(grid);
-                }));
+                GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded,
+                    () => !_detached && visit == _totalsFeedVisit && ReferenceEquals(grid, TotalsGrid) &&
+                        ReferenceEquals(transport, _totalsTransportInput));
             }
         }
         var text = editor.Text.Trim().Replace("₽", "").Trim();

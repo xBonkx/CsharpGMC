@@ -14,12 +14,6 @@ public static class SqlServerKsExplicitGroups
 
     internal static string OrderKey(long agreementId) => $"ks3_act_order:v1:{agreementId}";
 
-    internal static Dictionary<string, long[]> ReadActOrder(SqlConnection conn, SqlTransaction? tx,
-        long agreementId, CancellationToken token = default)
-    {
-        return ParseOrder(ReadMeta(conn,tx,OrderKey(agreementId),token));
-    }
-
     internal static Dictionary<string,long[]> ParseOrder(string? json) => json is null
         ? new(StringComparer.Ordinal)
         : JsonSerializer.Deserialize<Dictionary<string,long[]>>(json)

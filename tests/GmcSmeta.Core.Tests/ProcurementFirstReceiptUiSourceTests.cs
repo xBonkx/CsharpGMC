@@ -2,12 +2,12 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class ProcurementFirstReceiptUiSourceTests
 {
-    private static string Source(string file)
+    private static string Source(string file, string project = "GmcSmeta.App")
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", file))) root = root.Parent;
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", project, file))) root = root.Parent;
         Assert.NotNull(root);
-        return File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", file));
+        return File.ReadAllText(Path.Combine(root!.FullName, "src", project, file));
     }
 
     [Fact]
@@ -27,11 +27,13 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("selected is [var row]", scoped);
         Assert.Contains("SqlServerProcurement.CanSelectFirstReceipt(basis, row.PositionId)", scoped);
         Assert.Contains("!HasUnsubmittedBuyDetails()", scoped);
-        var preflight = scoped.IndexOf("CanOfferFirstReceiptAsync(connection, nonce, observed)", StringComparison.Ordinal);
         var dialog = scoped.IndexOf("new ProcurementMovementDialog(\"in\", selected, firstReceiptOnly: true)", StringComparison.Ordinal);
         var prepare = scoped.IndexOf("await SqlServerProcurement.PrepareFirstReceiptAsync", StringComparison.Ordinal);
         var enqueue = scoped.IndexOf("SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, reviewedEdit: true)", StringComparison.Ordinal);
-        Assert.True(preflight >= 0 && dialog > preflight && prepare > dialog && enqueue > prepare);
+        Assert.True(dialog > 0 && prepare > dialog && enqueue > prepare);
+        Assert.DoesNotContain("await ", scoped[..dialog]);
+        Assert.Contains("if (!Current()) return;", scoped[..dialog]);
+        Assert.Contains("if (dialog.ShowDialog() != true) return;", scoped[dialog..prepare]);
         Assert.Contains("!Current() || dialog.Items is not [var item]", scoped[dialog..prepare]);
         Assert.Contains("!Current() || command.PositionId != item.PositionId", scoped[prepare..enqueue]);
         Assert.Contains("ReferenceEquals(basis, _scopedBuySnapshot)", scoped);
@@ -41,6 +43,22 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("следующую поставку этой позиции здесь не провести", Source("ProcurementMovementDialog.cs"));
         Assert.DoesNotContain("AddMovements(", scoped);
         Assert.DoesNotContain("TryBeginOperation(", scoped);
+    }
+
+    [Fact]
+    public void RemovingDialogPreflightDoesNotRemoveAuthoritativePrepareOrWriteValidation()
+    {
+        var core = Source("Db/SqlServerProcurement.FirstReceiptWrite.cs", "GmcSmeta.Core");
+        var prepare = core[core.IndexOf("internal static Task<OwnedFirstReceipt> PrepareFirstReceiptAsync", StringComparison.Ordinal)..
+            core.IndexOf("internal static Task<ScopedBuySnapshot> ReadOwnedFirstReceiptAsync", StringComparison.Ordinal)];
+        Assert.Contains("CaptureSchema32ReadCursor(conn,tx,ct,observed)", prepare);
+        Assert.Contains("!OwnedFirstReceipt.IsEnabled(conn,tx) || !OwnedFirstReceipt.ReviewedShape(conn,tx)", prepare);
+        Assert.Contains("OwnedFirstReceipt.RequireOwner(conn,tx,original)", prepare);
+        Assert.Contains("MatchesFirstReceiptStock(conn,tx,row.PositionId,null,lockRows:false)", prepare);
+        Assert.Contains("ReadPlannedQuantity(conn,tx,row.PositionId)", prepare);
+        Assert.Contains("public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)", core);
+        Assert.Contains("tx.IsolationLevel!=IsolationLevel.ReadCommitted || !ReviewedShape(conn,tx)", core);
+        Assert.DoesNotContain("CanOfferFirstReceiptAsync", core);
     }
 
     [Fact]

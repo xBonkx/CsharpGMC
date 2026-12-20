@@ -99,7 +99,7 @@ internal static class SqlFeedSnapshot
     internal static OwnedProjectionCheckpoint CaptureOwnedProjectionCheckpoint(SqlConnection conn,
         SqlTransaction tx, CancellationToken token, SqlWriteFeedCursor? displayed = null,
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null,
-        SqlWriteFeedCursor? retainedDisplayed = null)
+        SqlWriteFeedCursor? retainedDisplayed = null, Func<SqlWriteFeedPage, bool>? canReuseWindow = null)
     {
         var recoveryBasis = RequireRecoveryBasis(displayed, probeCursor);
         recoveryBasis = RequireRecoveryBasis(retainedDisplayed, recoveryBasis);
@@ -115,7 +115,8 @@ internal static class SqlFeedSnapshot
                 var enabled = ReadEnabledSchema32Kinds(conn, tx, token);
                 historyLost |= CannotRetainHistory(page.Cursor, retainedDisplayed, probeMinimum);
                 return new(page.Cursor, enabled, !historyLost && enabled.SetEquals(probeKinds) &&
-                    SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget),
+                    (SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget) ||
+                        canReuseWindow?.Invoke(page) == true),
                     historyLost);
             }
         }

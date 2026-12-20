@@ -12,7 +12,6 @@ namespace GmcSmeta.Core.Db;
 /// </summary>
 internal static class SqlFormulaKeyEvidence
 {
-    internal const string PurchaseTarget = "formula_purchase_price";
     private static readonly HashSet<string> KnownKeys = new(["qty", "price", "purchase_price", "work_price"], StringComparer.OrdinalIgnoreCase);
     private static readonly JsonSerializerOptions Options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 

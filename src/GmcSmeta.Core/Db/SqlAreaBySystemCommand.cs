@@ -122,15 +122,10 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         else
         {
             // Bind the inverse to the same owner's protected, acknowledged IDs.
-            using var journal = new SqlCommand(SqlWriteGeneratedIds.ReadPayloadSql, conn, tx);
             var length = SqlWriteGeneratedIds.PayloadBytes(inverse.Ids.Length);
-            SqlWriteGeneratedIds.BindPayloadRead(journal, inverse.Source, length);
-            using (var reader = journal.ExecuteReader())
-            {
-                var payload = SqlWriteGeneratedIds.DecodePayloadRow(reader, length);
-                if (reader.NextResult() || !ReadOwnIds(payload, inverse.Source).SequenceEqual(inverse.Ids))
-                    throw new SqlWriteDependencyException("Состав собственной свёртки м² не подтверждён журналом.");
-            }
+            var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, inverse.Source, length, default);
+            if (!ReadOwnIds(payload, inverse.Source).SequenceEqual(inverse.Ids))
+                throw new SqlWriteDependencyException("Состав собственной свёртки м² не подтверждён журналом.");
             SqlServerDatabase.ExpandOwnAreaBySystemInTransaction(conn, tx, original, inverse.Ids);
             expected = original.Image;
         }

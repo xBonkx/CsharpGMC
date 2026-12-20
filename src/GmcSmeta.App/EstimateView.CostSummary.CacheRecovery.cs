@@ -14,7 +14,7 @@ public partial class EstimateView
         {
             if (grid.CurrentCell.Item is not SummaryRow row ||
                 grid.CurrentCell.Column is not { } column ||
-                MaterialsEditorTextBox(content) is not { } editor) return false;
+                GridEditInteraction.FindTextEditor(content) is not { } editor) return false;
             var ids = row.MemberIds.Where(id => id > 0).Distinct().ToArray();
             if (ids.Length == 0 && row.PositionId > 0) ids = [row.PositionId];
             if (ids.Length == 0 && !row.IsTransport) return false;

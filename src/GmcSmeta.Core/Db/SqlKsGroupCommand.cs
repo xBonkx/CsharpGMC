@@ -110,14 +110,17 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
         bool ReusePublished)> CaptureOverviewOwnedSchema32Async(
         string cs,string nonce,long document,CancellationToken token=default,
         Original? previous=null,SqlWriteFeedCursor? probeCursor=null,IReadOnlySet<string>? probeKinds=null,
-        SqlWriteFeedCursor? requiredCursor=null)=>
+        SqlWriteFeedCursor? requiredCursor=null,SqlWriteFeedCursor? retainedDisplayed=null)=>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var mayReuse=previous is not null && previous.Scope.SelectedDocumentId==document &&
                 previous.Epoch==probeCursor?.ProtocolEpoch;
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,
                 displayed:mayReuse ? null : requiredCursor,
-                probeCursor:mayReuse ? probeCursor : null,probeKinds:probeKinds);
+                probeCursor:mayReuse ? probeCursor : null,probeKinds:probeKinds,retainedDisplayed:retainedDisplayed,
+                canReuseWindow:mayReuse
+                    ? page => SqlKsForeignFeed.CanReuse(conn,tx,document,previous!.AgreementId,probeCursor!,page,ct)
+                    : null);
             // A forced read, expired probe, or capability change must not
             // replace the last accepted journal generation with another one.
             if(requiredCursor is not null && !checkpoint.Cursor.IsCompletedContinuationOf(requiredCursor))

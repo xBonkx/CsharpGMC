@@ -61,7 +61,7 @@ public partial class ActsEditorView : UserControl
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => HasWorkspaceActivity(includeGridEdit: true);
     private bool HasWorkspaceActivity(bool includeGridEdit) => ActWritePending || _loadingAct || _exportInProgress ||
-        _scopedExtraQuantityPreparing || _scopedQuantityRecoveryPending ||
+        _scopedExtraQuantityPreparing ||
         (includeGridEdit && ActGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) ||
         ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;
@@ -430,10 +430,9 @@ public partial class ActsEditorView : UserControl
     {
             _contractLocked = !loaded.ContractCanWrite || (loaded.Details?.ContractLocked ?? false) ||
                 SqlSchemaCompatibility.IsPreviewDatabase(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(_connectionString).InitialCatalog);
-            WriteAccessHint.Visibility = _contractLocked ? Visibility.Visible : Visibility.Collapsed;
-            WriteAccessText.Text = loaded.ScopedCursor is not null
-                ? "S-01: согласованный снимок КС. Доступны только проверенные операции; остальные отключены."
-                : "КС открыта только для просмотра: запись недоступна для этого подключения или документа.";
+            WriteAccessHint.Visibility = loaded.ScopedCursor is null && _contractLocked
+                ? Visibility.Visible : Visibility.Collapsed;
+            WriteAccessText.Text = "КС открыта только для просмотра: запись недоступна для этого подключения или документа.";
             var current = Current;
             SyncActSelector();
             if (!isCurrent()) return false;

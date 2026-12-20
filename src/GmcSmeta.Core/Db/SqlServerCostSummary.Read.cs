@@ -57,6 +57,12 @@ public static partial class SqlServerCostSummary
         SummarySystemsSql + ";" + SummaryPositionsSql + ";" +
         SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
 
+    // For owned Totals only, replace (not append) the existing article
+    // result with the exact superset consumed by both display projections.
+    private const string OwnedTotalsSummaryReadBatchSql =
+        SummarySystemsSql + ";" + SummaryPositionsSql + ";" +
+        SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SqlServerCostTotals.TotalsMetadataReadSql + ";";
+
     private const string FinancialSummaryReadBatchSql =
         SummarySystemsSql + ";" + FinancialPositionsSelectSql + SummaryPositionsOrderSql + ";" +
         SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
@@ -154,14 +160,20 @@ public static partial class SqlServerCostSummary
         out ContractTotals? documentTotals, out TagRules rules, CancellationToken token = default,
         SqlTransaction? transaction = null, int? rehearsalSchema = null,
         Dictionary<long, long>? financialProcurements = null, Totals.ClientCapture? clientCapture = null,
-        Dictionary<long, SummarySupplierWitness>? supplierWitnesses = null, bool includeSupplierAbsences = false)
+        Dictionary<long, SummarySupplierWitness>? supplierWitnesses = null, bool includeSupplierAbsences = false,
+        SqlServerCostTotals.DisplayMetadataCapture? totalsMetadata = null)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
         if (supplierWitnesses is not null && (rehearsalSchema != 32 || transaction is null))
             throw new InvalidOperationException("Supplier evidence requires an owned Summary Snapshot.");
-        if (supplierWitnesses is not null) SqlFeedSnapshot.RequireSnapshot(conn, transaction!);
+        if (totalsMetadata is not null && (rehearsalSchema != 32 || transaction is null ||
+            supplierWitnesses is not null || financialProcurements is not null || totalsMetadata.Value is not null))
+            throw new InvalidOperationException("Totals display metadata requires its own capture in an owned Summary Snapshot.");
+        if (supplierWitnesses is not null || totalsMetadata is not null)
+            SqlFeedSnapshot.RequireSnapshot(conn, transaction!);
         using var command = new SqlCommand(supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
+            totalsMetadata is not null ? OwnedTotalsSummaryReadBatchSql :
             financialProcurements is null ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql, conn);
         var supplierBudgetExceeded = false;
         // A large set of missing rows must not revoke previously admitted
@@ -300,15 +312,27 @@ public static partial class SqlServerCostSummary
         decimal pnrSell = 0m, transportSell = 0m;
         if (r.Read())
         {
-            decimal? Article(int i) => r.IsDBNull(i) ? null :
-                Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
-            transportSell = Article(0) ?? 0m;
-            transportCost = Article(1);
-            pnrCost = Article(2);
-            pnrSell = Article(3) ?? 0m;
-            consumables = Article(4);
-            otherCost = Article(5);
-            reserve = Article(6);
+            if (totalsMetadata is null)
+            {
+                decimal? Article(int i) => r.IsDBNull(i) ? null :
+                    Money.FromDouble(Convert.ToDouble(r.GetValue(i), CultureInfo.InvariantCulture));
+                transportSell = Article(0) ?? 0m;
+                transportCost = Article(1);
+                pnrCost = Article(2);
+                pnrSell = Article(3) ?? 0m;
+                consumables = Article(4);
+                otherCost = Article(5);
+                reserve = Article(6);
+            }
+            else
+            {
+                var metadata = SqlServerCostTotals.ReadDisplayMetadata(r, token);
+                (transportSell, transportCost, pnrCost, pnrSell, consumables, otherCost, reserve) =
+                    (metadata.TransportAmount ?? 0m, metadata.TransportCost, metadata.PnrCost,
+                    metadata.PnrAmount ?? 0m, metadata.Consumables, metadata.Other, metadata.Reserve);
+                if (r.Read()) throw new SqlWriteDependencyException("Неоднозначные реквизиты итогов.");
+                totalsMetadata.Value = metadata;
+            }
         }
         CostArticleProjection.Append(extra, notes, pnrCost, pnrSell, transportCost, transportSell,
             consumables, otherCost, reserve);

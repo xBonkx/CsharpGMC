@@ -123,15 +123,20 @@ public static class SqlServerCostTotals
     private static OwnedTotals ReadOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
         SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct)
     {
+        var capture = new DisplayMetadataCapture();
         var summary = SqlServerCostSummary.Summary(conn, contractId, out var document, out var rules, ct,
-            transaction: tx, rehearsalSchema: 32);
-        if (document is null || document.Id != contractId)
+            transaction: tx, rehearsalSchema: 32, totalsMetadata: capture);
+        if (document is null || document.Id != contractId || capture.Value is not { } metadata)
             throw new SqlWriteDependencyException("Документ итогов недоступен.");
-        var totals = BuildTotals(conn, contractId, summary, document, rules, ct, tx);
+        var totals = BuildTotalsFromMetadata(summary, document, rules, metadata, ct);
         SqlTotalsArticleOriginal? original = null;
         if (checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
         {
-            try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct); }
+            // The narrower direct owner rejects a physical stage or a parent
+            // with any stage. This canonical Snapshot proves the cases in which
+            // it would certainly refuse. The exact extended guard still runs.
+            try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct,
+                stageGroupHint: metadata.StageOf is not null || metadata.FromStages); }
             catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
         }
         ct.ThrowIfCancellationRequested();
@@ -194,6 +199,29 @@ public static class SqlServerCostTotals
         "WHERE stage.stage_of=c.id AND stage.stage_sum IS NOT NULL AND ISNULL(stage.stage_rest,0)=0) " +
         "THEN 1 ELSE 0 END) FROM dbo.contracts c WHERE c.id=@id";
 
+    // Display projection: preserve SQL NULL here because Summary distinguishes
+    // a missing article from explicit zero. Totals converts to its prior UI
+    // conventions only after reading the same exact values.
+    internal sealed record DisplayMetadata(bool Locked,int? StageOf,string SmrMode,string Form,
+        decimal? PnrCost,decimal? PnrAmount,decimal? TransportCost,decimal? TransportAmount,
+        decimal? Consumables,decimal? Other,decimal? Reserve,bool FromStages);
+
+    internal sealed class DisplayMetadataCapture
+    {
+        internal DisplayMetadata? Value { get; set; }
+    }
+
+    internal static DisplayMetadata ReadDisplayMetadata(IDataRecord r, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        decimal? Article(int index) => r.IsDBNull(index) ? null :
+            Money.FromDouble(Convert.ToDouble(r.GetValue(index), CultureInfo.InvariantCulture));
+        var fromStages = SqlFlag.Read(r, 11);
+        return new(SqlFlag.Read(r, 0), r.IsDBNull(1) ? null : SqlInteger.ReadInt32(r, 1),
+            r.IsDBNull(2) ? "sum" : r.GetString(2), r.IsDBNull(3) ? "" : r.GetString(3),
+            Article(4), Article(5), Article(6), Article(7), Article(8), Article(9), Article(10), fromStages);
+    }
+
     internal static CostTotalsData BuildTotals(SqlConnection conn, int contractId,
         CostSummaryData summary, ContractTotals? totals, TagRules rules, CancellationToken token,
         SqlTransaction? transaction = null, CostSummaryAmounts.Snapshot? prepared = null)
@@ -202,45 +230,33 @@ public static class SqlServerCostTotals
         if (prepared is not null && !ReferenceEquals(prepared.Data, summary))
             throw new ArgumentException("Prepared amounts belong to another summary.", nameof(prepared));
         using var timing = StartupTrace.Measure("cost_totals_projection_and_metadata");
+        DisplayMetadata metadata;
+        using (var read = new SqlCommand(TotalsMetadataReadSql, conn))
+        {
+            if (transaction is not null) read.Transaction = transaction;
+            read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
+            using var cancellation = SqlReadCancellation.Register(read, token);
+            using var r = SqlReadCancellation.ExecuteReader(read, token);
+            var found = r.Read();
+            token.ThrowIfCancellationRequested();
+            if (!found) throw new ArgumentException("Документ не найден.");
+            metadata = ReadDisplayMetadata(r, token);
+        }
+        return BuildTotalsFromMetadata(summary, totals, rules, metadata, token, prepared);
+    }
+
+    internal static CostTotalsData BuildTotalsFromMetadata(CostSummaryData summary, ContractTotals? totals,
+        TagRules rules, DisplayMetadata metadata, CancellationToken token, CostSummaryAmounts.Snapshot? prepared = null)
+    {
         var noCost = prepared?.NoCost ?? 0;
         var amounts = prepared?.Amounts ?? CostSummaryAmounts.CalculateForTotals(summary, token, out noCost);
-        bool locked;
-        string smrMode = "sum", form = "";
-        int? stageOf;
-        decimal pnrCost = 0m, pnrAmount = 0m, transportCost = 0m, transportAmount = 0m,
-            consumables = 0m, other = 0m, reserve = 0m;
-        {
-            bool fromStages;
-            using (var read = new SqlCommand(TotalsMetadataReadSql, conn))
-            {
-                if (transaction is not null) read.Transaction = transaction;
-                read.Parameters.Add("@id", SqlDbType.BigInt).Value = contractId;
-                using var cancellation = SqlReadCancellation.Register(read, token);
-                using var r = SqlReadCancellation.ExecuteReader(read, token);
-                var found = r.Read();
-                token.ThrowIfCancellationRequested();
-                if (!found) throw new ArgumentException("Документ не найден.");
-                locked = SqlFlag.Read(r, 0);
-                stageOf = r.IsDBNull(1) ? null : SqlInteger.ReadInt32(r, 1);
-                smrMode = r.IsDBNull(2) ? "sum" : r.GetString(2);
-                form = r.IsDBNull(3) ? "" : r.GetString(3);
-                pnrCost = r.IsDBNull(4) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(4), CultureInfo.InvariantCulture));
-                pnrAmount = r.IsDBNull(5) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(5), CultureInfo.InvariantCulture));
-                transportCost = r.IsDBNull(6) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(6), CultureInfo.InvariantCulture));
-                transportAmount = r.IsDBNull(7) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(7), CultureInfo.InvariantCulture));
-                consumables = r.IsDBNull(8) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(8), CultureInfo.InvariantCulture));
-                other = r.IsDBNull(9) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(9), CultureInfo.InvariantCulture));
-                reserve = r.IsDBNull(10) ? 0m : Money.FromDouble(Convert.ToDouble(r.GetValue(10), CultureInfo.InvariantCulture));
-                fromStages = SqlFlag.Read(r, 11);
-                token.ThrowIfCancellationRequested();
-            }
-            var smrEditable = !locked && smrMode == "sum" && (stageOf is not null || !fromStages);
-
-            var vatTop = rules.Has(form, "vat_top");
-            token.ThrowIfCancellationRequested();
-            return ProjectTotals(amounts, totals, noCost, vatTop, locked, smrEditable,
-                pnrCost, pnrAmount, transportCost, transportAmount, consumables, other, reserve);
-        }
+        var (locked,stageOf,smrMode,form,pnrCost,pnrAmount,transportCost,transportAmount,consumables,other,reserve,fromStages) = metadata;
+        var smrEditable = !locked && smrMode == "sum" && (stageOf is not null || !fromStages);
+        var vatTop = rules.Has(form, "vat_top");
+        token.ThrowIfCancellationRequested();
+        return ProjectTotals(amounts, totals, noCost, vatTop, locked, smrEditable,
+            pnrCost ?? 0m, pnrAmount ?? 0m, transportCost ?? 0m, transportAmount ?? 0m,
+            consumables ?? 0m, other ?? 0m, reserve ?? 0m);
     }
 
     // The full SQL reader and offline parity checks use this exact projection.

@@ -279,6 +279,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
     private readonly SqlActExtraCommand.FormulaDeletionPlan? extraPlan;
     private readonly SqlWriteScopePlan scope;
     private readonly bool wholeContractScope;
+    private readonly decimal? approvedOverrun;
+    private const string ApprovedOverrunField = "confirmed_quantity_overrun";
     internal IEnumerable<(long LineId,long PositionId)> ReceiptLineOwners =>
         extraPlan?.Edits.Select(e=>(e.Before.Id,e.Before.PositionId)) ?? Enumerable.Empty<(long,long)>();
     internal IEnumerable<(long PositionId,long SystemId)> ReceiptPositionOwners =>
@@ -307,9 +309,11 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
 
     internal bool IsStructural=>extraPlan?.Edits.Any(edit=>edit.AfterLine is null)==true;
 
-    private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null, IssuedSource? issued=null)
+    private SqlActQuantityCommand(string nonce, Original original, SqlWriteIntent intent,FullRestOriginal? fullRest=null,
+        IssuedSource? issued=null,decimal? approvedOverrun=null)
     {
         FixtureNonce = nonce; this.original = original; Intent = intent; this.fullRest=fullRest; this.issued=issued;
+        this.approvedOverrun=approvedOverrun;
         var selected=original.Rows.Select(row=>row.PositionId).ToHashSet();
         RequirePeerEvidenceBudget(original);
         if(original.OtherLines.Any(line=>!selected.Contains(line.PositionId)))
@@ -910,7 +914,10 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         reader.Close();
         original=CaptureExtraEvidence(conn,tx,original,ids,token,priorExtraGraph,extraTargets);
         var closed=original.ClosedTotals();
-        if(rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
+        // An existing confirmed literal overrun is a native value, not an
+        // instruction to increase it again. Keep the read narrow and allow
+        // the normal receipt/Undo path to prove the complete before/after.
+        if(!SupportsLiteralOverrun(original) && rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
             Amount(row.Limit),closed.GetValueOrDefault(row.PositionId),0m)))
             throw new SqlWriteDependencyException("Existing quantity is above the remaining KP balance.");
         token.ThrowIfCancellationRequested();
@@ -1016,8 +1023,48 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 $"{KsQuantityDisplay.Display(ActQuantityPolicy.Remaining(limit,closed))}.");
     }
 
+    private static bool SupportsLiteralOverrun(Original captured)
+    {
+        var owner=captured.Header.Identity;
+        return !captured.FullFormulaScope && !captured.AllowChildStage && !captured.AllowExtraFinancialMetadata &&
+            !captured.HasManualFinancialSettings && captured.FixedExtras.Count==0 && captured.LinkedExtraEvidence is null &&
+            !owner.Signed && string.IsNullOrEmpty(owner.Form) && owner.SpecialForm is null && owner.GrossAdjustmentCents==0 &&
+            owner.LinkedInitialNet is null && SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,owner.SmrMode) &&
+            captured.Rows.All(row=>row.ActId==captured.Header.ActId && row.Formula.Length==0);
+    }
+
+    internal static bool TryGetConfirmedOverrun(Original captured,long positionId,decimal quantity,out decimal remaining)
+    {
+        remaining=0m;
+        if(positionId<=0 || quantity<=0.000001m || quantity>1_000_000_000_000m ||
+            captured.Rows is not [var row] || row.PositionId!=positionId || !SupportsLiteralOverrun(captured) ||
+            captured.OtherLines.Any(line=>line.PositionId!=positionId || line.Formula?.Value is string { Length:>0 })) return false;
+        try { if(NativeAmount(SqlWriteValue.From((double)quantity))!=quantity) return false; }
+        catch(SqlWriteDependencyException) { return false; }
+        var closed=captured.ClosedElsewhere(positionId);
+        remaining=ActQuantityPolicy.Remaining(Amount(row.Limit),closed);
+        return ActQuantityPolicy.ExceedsKp(quantity,Amount(row.Limit),closed,Amount(row.Quantity));
+    }
+
+    private static IEnumerable<SqlWriteExpectation> WithOverrunEvidence(IEnumerable<SqlWriteExpectation> originals,
+        long actId,decimal? amount)
+    {
+        foreach(var dependency in originals)
+            if(dependency.Target.Field!=ApprovedOverrunField) yield return dependency;
+        if(amount is decimal approved)
+            yield return new(new(SqlWriteEntity.Act,actId,ApprovedOverrunField),SqlWriteValue.From((double)approved));
+    }
+
+    // Called only by the existing batch writer with its transaction-local
+    // scoped originals. A bool alone must not skip the writer's own guard.
+    internal bool AllowsBatchOverrun(Original current,long positionId,decimal quantity) =>
+        approvedOverrun==quantity && TryGetConfirmedOverrun(current,positionId,quantity,out _) &&
+        current.Header.ActId==original.Header.ActId && current.Header.Identity.SameNative(original.Header.Identity) &&
+        SameNativeRows(current.Rows,original.Rows) && current.OtherLines.SequenceEqual(original.OtherLines);
+
     internal static SqlActQuantityCommand CreateOwnedSchema32(string nonce, Original captured,
-        Guid operation, Guid session, IReadOnlyDictionary<long,decimal> inputs, Guid? atomicGroup = null)
+        Guid operation, Guid session, IReadOnlyDictionary<long,decimal> inputs, Guid? atomicGroup = null,
+        bool allowConfirmedOverrun=false)
     {
         ArgumentNullException.ThrowIfNull(captured);
         ArgumentNullException.ThrowIfNull(inputs);
@@ -1034,17 +1081,30 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         // Freeze the original array; no caller mutation after submission.
         var original = new Original(captured.Header,captured.Rows.ToArray(),captured.OtherLines.ToArray());
         var closed=original.ClosedTotals();
+        if(ids.Length!=1 && original.Rows.Any(row=>ActQuantityPolicy.ExceedsKp(Amount(row.Quantity),
+            Amount(row.Limit),closed.GetValueOrDefault(row.PositionId),0m)))
+            throw new SqlWriteDependencyException("Строку с превышением измените отдельно.");
+        decimal? approved=null;
+        if(allowConfirmedOverrun)
+        {
+            if(atomicGroup is not null || ids.Length!=1 || !TryGetConfirmedOverrun(captured,ids[0],inputs[ids[0]],out _))
+                throw new SqlWriteDependencyException("Подтверждённое превышение относится только к одной проверенной строке без формул.");
+            approved=inputs[ids[0]];
+        }
         var changes = original.Rows.Select(row=>
         {
             var qty=inputs[row.PositionId];
             RequireQuantityInRange(qty);
-            RequireWithinBalance(row,qty,closed.GetValueOrDefault(row.PositionId),0m);
+            if(approved is null)
+                RequireWithinBalance(row,qty,closed.GetValueOrDefault(row.PositionId),
+                    SupportsLiteralOverrun(captured) ? Amount(row.Quantity) : 0m);
             var desired=SqlWriteValue.From(qty<=0.000001m ? null : (object)(double)qty);
             if(desired.Value is not null) _=NativeAmount(desired);
             return new[]{new SqlWriteChange(row.Target,row.Quantity,desired)}.Concat(row.HistoricalChanges(desired));
         }).SelectMany(changes=>changes).ToArray();
         return new(nonce,original,new(operation,session,FixtureKind,changes,
-            Dependencies(original),atomicGroup,original.Header.Identity.Epoch));
+            WithOverrunEvidence(Dependencies(original),original.Header.ActId,approved),atomicGroup,original.Header.Identity.Epoch),
+            approvedOverrun:approved);
     }
 
     internal static SqlActQuantityCommand CreateFormulaOwnedSchema32(string nonce,Original captured,
@@ -1236,7 +1296,17 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 inverse.Expectations.Where(e=>e.Target.Field is not ("quantity_fixed_extras" or "quantity_linked_extra_evidence"))
                     .Concat(advanced),inverse.AtomicGroupId,inverse.ProtocolEpoch);
         }
-        return new(FixtureNonce,next,inverse,nextRest,issued);
+        decimal? approved=null;
+        if(next.Rows is [var row] && !next.FullFormulaScope && inverse.AtomicGroupId is null)
+        {
+            var prior=inverse.Changes.Single(change=>change.Target==row.Target).Desired;
+            if(prior.Value is double && TryGetConfirmedOverrun(next,row.PositionId,NativeAmount(prior),out _))
+                approved=NativeAmount(prior); // exact prior value from own confirmed receipt, not a new edit
+        }
+        if(approved is not null || inverse.Expectations.Any(e=>e.Target.Field==ApprovedOverrunField))
+            inverse=new(operation,owner,FixtureKind,inverse.Changes,
+                WithOverrunEvidence(inverse.Expectations,next.Header.ActId,approved),inverse.AtomicGroupId,inverse.ProtocolEpoch);
+        return new(FixtureNonce,next,inverse,nextRest,issued,approvedOverrun:approved);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -1254,7 +1324,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         (original.Header.Identity.SmrMode=="pos" || original.LinkedExtraEvidence is not null ||
             original.FullFormulaScope && original.Header.Identity.GrossAdjustmentCents!=0 || RequiresManualExtraProof ||
             original.AllowExtraFinancialMetadata || original.AllowChildStage);
-    internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||
+    internal bool RequiresTerminalGraph=>approvedOverrun is not null || IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||
         original.AllowExtraFinancialMetadata || original.AllowChildStage ||
         original.Header.Identity.LinkedInitialNet is not null ||
         // Ordinary full-rest's native contract/peer money witness must
@@ -1392,7 +1462,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         if(desired.Count!=0)
         {
             if(!SqlServerActs.TryApplyPlainQuantityBatch(conn,tx,header.ActId,header.Identity.ContractId,desired,
-                allowSingle:true,plannedFormulas:formulas,scopedOriginal:current,restoredPrices:restoredPrices))
+                allowSingle:true,plannedFormulas:formulas,scopedOriginal:current,restoredPrices:restoredPrices,
+                confirmedOverrun:approvedOverrun is null ? null : this))
                 throw new SqlWriteDependencyException("Ordinary quantity batch no longer eligible.");
         }
         else if(extraPlan is not null && header.Identity.SmrMode=="pos")

@@ -49,9 +49,16 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.True(attach > route.IndexOf("var cursor = RequireScopedShellCursor();", StringComparison.Ordinal));
         var owned = ReadApp("EstimateView.ScopedDiscount.cs");
         Assert.Contains("RequireRecoveryBasis(_scopedAttachFloor ?? _scopedLaunchCursor, shellCursor)", owned);
-        Assert.Contains("RequireRecoveryBasis(attachFloor, recoveryBasis)", owned);
-        var probe = owned.IndexOf("ReferenceEquals(probeCursor, recoveryBasis)", StringComparison.Ordinal);
-        Assert.True(probe > owned.IndexOf("RequireRecoveryBasis(attachFloor, recoveryBasis)", StringComparison.Ordinal));
+        // The shell's newer watermark is a publication floor, not the
+        // origin of a feed proving that this editor's old rows are unchanged.
+        var basis = owned.IndexOf("RequireRecoveryBasis(requiredDisplayed, requiredObserved)", StringComparison.Ordinal);
+        var floor = owned.IndexOf("RequireRecoveryBasis(attachFloor, cachedBasis)", StringComparison.Ordinal);
+        var probe = owned.IndexOf("ReferenceEquals(probeCursor, cachedBasis)", StringComparison.Ordinal);
+        var query = owned.IndexOf("probeCursor: mayReuse ? probeCursor : null", StringComparison.Ordinal);
+        var verifyFloor = owned.IndexOf("!cursor.IsCompletedContinuationOf(recoveryBasis)", StringComparison.Ordinal);
+        var noChange = owned.IndexOf("if (checkpoint.Unchanged)", StringComparison.Ordinal);
+        Assert.True(basis >= 0 && floor > basis && probe > floor && query > probe &&
+            verifyFloor > query && noChange > verifyFloor);
         Assert.Contains("retainedDisplayed: requiredDisplayed", owned[probe..]);
         var read = ReadEditor();
         var verify = read.IndexOf("!ReferenceEquals(attachFloor, _scopedAttachFloor)", StringComparison.Ordinal);
@@ -256,9 +263,10 @@ public sealed class EstimateReloadSchedulingSourceTests
         Assert.Contains("_scopedEstimatePollCancellation?.Cancel();", feed);
         Assert.Contains("CanReadSettledEstimate && ScopedEstimateFeedContextCurrent()", feed);
         Assert.Contains("CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;", source);
-        var settled = source.Split("private bool CanReadSettledEstimate =>")[1].Split(';')[0];
-        Assert.Contains("!CacheReadOrWriteInProgress && !HasUnsettledCacheWrites", settled);
-        Assert.Contains("!HasActiveEstimateEdit() && !HasNestedCacheActivity", settled);
+        Assert.Contains("CanReadSettledEstimate => IsSettledForRead(allowHiddenMaterialsPrewarm: false);", source);
+        var settled = source.Split("private bool IsSettledForRead(bool allowHiddenMaterialsPrewarm) =>")[1].Split(';')[0];
+        Assert.Contains("!CacheReadOrWriteInProgress", settled);
+        Assert.Contains("!HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm)", settled);
         var idleContext = feed.Split("private bool ScopedEstimateFeedContextCurrent() =>")[1].Split(';')[0];
         Assert.Contains("!_cellRecoveryDialogOpen", idleContext);
         Assert.Contains("(!HasCellRecovery || (_isKp && !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&", idleContext);
@@ -299,8 +307,8 @@ public sealed class EstimateReloadSchedulingSourceTests
         var reuse = read.IndexOf("if (checkpoint.Unchanged)", checkpoint, StringComparison.Ordinal);
         var full = read.IndexOf("EstimateReader.LoadSqlAsync", checkpoint, StringComparison.Ordinal);
         Assert.True(checkpoint >= 0 && required > checkpoint && reuse > required && full > reuse);
-        Assert.Contains("var recoveryBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;", read[..checkpoint]);
-        Assert.Contains("ReferenceEquals(probeCursor, recoveryBasis) && probeKinds is not null", read[..checkpoint]);
+        Assert.Contains("var cachedBasis = SqlFeedSnapshot.RequireRecoveryBasis(requiredDisplayed, requiredObserved) ?? _scopedLaunchCursor;", read[..checkpoint]);
+        Assert.Contains("ReferenceEquals(probeCursor, cachedBasis) && probeKinds is not null", read[..checkpoint]);
         Assert.Contains("displayed: mayReuse ? null : recoveryBasis", read[checkpoint..reuse]);
         Assert.Contains("probeKinds: mayReuse ? probeKinds : null", read[checkpoint..reuse]);
         Assert.Contains("retainedDisplayed: requiredDisplayed", read[checkpoint..required]);

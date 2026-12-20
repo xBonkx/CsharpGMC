@@ -24,10 +24,12 @@ public sealed class ScopedTotalsIdleRowReadbackTests
     {
         var handler = AppResourceSource.ReadSource("EstimateView.CostTotals.cs")
             .Split("private void TotalsGrid_CellEditEnding")[1];
-        Assert.Contains("Dispatcher.BeginInvoke", handler);
-        Assert.Contains("!e.Cancel", handler);
+        Assert.Contains("GridEditInteraction.FinishRowAfterCellEdit(grid, e, DispatcherPriority.Loaded", handler);
         Assert.Contains("ReferenceEquals(grid, TotalsGrid)", handler);
-        Assert.Contains("ReferenceEquals(view.CurrentEditItem, row)", handler);
-        Assert.Contains("GridEditInteraction.FinishIdleRowEdit(grid)", handler);
+        Assert.Contains("ReferenceEquals(transport, _totalsTransportInput)", handler);
+        var shared = AppResourceSource.ReadSource("GridEditInteraction.cs");
+        Assert.Contains("!e.Cancel", shared);
+        Assert.Contains("ReferenceEquals(view.CurrentEditItem, row)", shared);
+        Assert.Contains("FinishIdleRowEdit(grid, Current)", shared);
     }
 }

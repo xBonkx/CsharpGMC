@@ -1105,9 +1105,6 @@ public partial class EstimateView
         else SetStatus("Перенос недоступен. Дождитесь сверки сметы.", true);
     }
 
-    private async void PasteExcel_Click(object sender, RoutedEventArgs e) =>
-        await PasteExcelAsync();
-
     private async Task PasteExcelAsync(string? validatedText = null)
     {
         if (_estimate?.Locked != false) return;
