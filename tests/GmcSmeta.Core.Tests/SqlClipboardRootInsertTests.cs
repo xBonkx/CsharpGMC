@@ -84,6 +84,51 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void ActualDuplicateUsesScopedRootRouteWithoutClipboardMutation()
+    {
+        var ui=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        var start=ui.IndexOf("private async void Duplicate_Click",StringComparison.Ordinal);
+        var end=ui.IndexOf("/// <summary>Ctrl+Shift+V",start,StringComparison.Ordinal);
+        Assert.True(start>=0 && end>start);
+        var duplicate=ui[start..end];
+        var scoped=duplicate.IndexOf("if (_scopedReadNonce is not null)",StringComparison.Ordinal);
+        var call=duplicate.IndexOf("await DuplicateScopedRootAsync();",StringComparison.Ordinal);
+        var legacy=duplicate.IndexOf("MoveWriteBaseline(revision)",StringComparison.Ordinal);
+        Assert.True(scoped>=0 && call>scoped && legacy>call);
+        Assert.DoesNotContain("SetDataObject",duplicate);
+        Assert.DoesNotContain("Clipboard.Set",duplicate);
+        Assert.DoesNotContain("ClipboardRows",duplicate);
+
+        var route=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
+        var duplicateRoute=route.IndexOf("private async Task DuplicateScopedRootAsync()",StringComparison.Ordinal);
+        var paste=route.IndexOf("private Task PasteScopedClipboardRootAsync",duplicateRoute,StringComparison.Ordinal);
+        var shared=route.IndexOf("private async Task InsertScopedClipboardRootAsync",paste,StringComparison.Ordinal);
+        Assert.True(duplicateRoute>=0 && paste>duplicateRoute && shared>paste);
+        var duplicateBody=route[duplicateRoute..paste];
+        Assert.Contains("var picked=BuildClipboardFromSelection();",duplicateBody);
+        Assert.Contains("CanStartScopedDuplicateRoot(anchor,picked[0])",duplicateBody);
+        Assert.Contains("await InsertScopedClipboardRootAsync(anchor,picked[0],\"Копия строки\");",duplicateBody);
+        Assert.DoesNotContain("SetDataObject",duplicateBody);
+        Assert.DoesNotContain("Clipboard.Set",duplicateBody);
+        Assert.DoesNotContain("ClipboardRows",duplicateBody);
+        var pasteBody=route[paste..shared];
+        Assert.Contains("InsertScopedClipboardRootAsync(anchor,row,\"Вставка строки из буфера\")",pasteBody);
+        var sharedBody=route[shared..];
+        Assert.Contains("SqlRootPositionInsertCommand.CreateOwnedClipboardRoot",sharedBody);
+        Assert.Contains("SubmitScopedEstimateAsync(prepared,caption,\"root_position_creation\"",sharedBody);
+        Assert.Contains("ownerBeforeAdmission:BeforeAdmission",sharedBody);
+        Assert.Contains("row.Children is not { Count:>0 }",route);
+
+        var menu=AppResourceSource.ReadSource("EstimateView.TemporaryView.cs");
+        Assert.Contains("var picked = BuildClipboardFromSelection();",menu);
+        Assert.Contains("CanStartScopedDuplicateRoot(selected, picked[0])",menu);
+        Assert.Contains("_scopedReadNonce is null ? canWrite && positionsOnly : scopedDuplicateReady",menu);
+        Assert.Contains("writeGuard: _scopedReadNonce is null ? null : ScopedDuplicateReady",menu);
+        var hotkey=AppResourceSource.ReadSource("EstimateView.Undo.cs");
+        Assert.Contains("if (e.Key == Key.D) { Duplicate_Click(sender, e); e.Handled = true; return; }",hotkey);
+    }
+
+    [Fact]
     public void CopyRefusesComponentsNonDenseLayoutAndUnprotectedIdentityWithoutSql()
     {
         Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedClipboardRoot(

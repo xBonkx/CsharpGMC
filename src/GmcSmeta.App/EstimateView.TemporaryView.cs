@@ -242,9 +242,19 @@ public partial class EstimateView
                 PasteReady(), "Ctrl+V", glyph: "Download", writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);
         if (realSelected && selected is { IsSystem: false })
         {
+            bool ScopedDuplicateReady()
+            {
+                if (_scopedReadNonce is null || !positionsOnly || selection.Length != 1 ||
+                    !ReferenceEquals(selected, selection[0])) return false;
+                var picked = BuildClipboardFromSelection();
+                return picked.Count == 1 && CanStartScopedDuplicateRoot(selected, picked[0]);
+            }
+            var scopedDuplicateReady = _scopedReadNonce is not null && ScopedDuplicateReady();
             Add(nSel > 1 ? $"Дублировать выделенные ({nSel})" : "Копия строки",
                 () => Duplicate_Click(this, new RoutedEventArgs()),
-                canWrite && positionsOnly, "Ctrl+D", needsAnchor: false, glyph: "Duplicate");
+                _scopedReadNonce is null ? canWrite && positionsOnly : scopedDuplicateReady,
+                "Ctrl+D", needsAnchor: false, glyph: "Duplicate",
+                writeGuard: _scopedReadNonce is null ? null : ScopedDuplicateReady);
             bool IndentReady(bool makeSub) => _scopedReadNonce is not null
                 ? CanStartScopedIndent(selected, makeSub)
                 : CanWrite() && CanPlaceEstimateRows && selection.Length == 1 && CanIndentRow(selected, makeSub);

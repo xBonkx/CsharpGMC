@@ -298,6 +298,11 @@ public partial class EstimateView
     private async void Duplicate_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate?.Locked != false) return;
+        if (_scopedReadNonce is not null)
+        {
+            await DuplicateScopedRootAsync();
+            return;
+        }
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         var revision = _serverRevision;
         var baseline = MoveWriteBaseline(revision);
