@@ -143,6 +143,76 @@ public sealed class EstimateContextSelectionSourceTests
     }
 
     [Fact]
+    public void DisabledEstimateMenuCommandsExplainLockS01AndSelection()
+    {
+        var menu = Source("EstimateView.TemporaryView.cs").Replace("\r\n", "\n");
+        Assert.Contains("ExplainDisabled(duplicate, DuplicateDisabledReason);", menu);
+        Assert.Contains("ExplainDisabled(toSections, ToSectionsDisabledReason);", menu);
+        Assert.Contains("ExplainDisabled(copySystem, CopySystemDisabledReason);", menu);
+
+        var explain = LocalFunction(menu, "void ExplainDisabled(MenuItem item, Func<string> reason)");
+        Assert.Contains("if (item.IsEnabled) return;", explain);
+        Assert.Contains("item.ToolTip = reason();", explain);
+        Assert.Contains("ToolTipService.SetShowOnDisabled(item, true);", explain);
+
+        var duplicate = LocalFunction(menu, "string DuplicateDisabledReason()");
+        Assert.Contains("return nSel > 1", duplicate);
+        Assert.Contains("Массовое дублирование пока недоступно.\\nВыберите одну позицию без комплектующих.", duplicate);
+        Assert.Contains("В S-01 доступна копия одной обычной позиции без комплектующих в подходящем разделе.", duplicate);
+        Assert.Contains("Выберите обычные позиции или комплектующие без заголовков и групп.", duplicate);
+
+        var toSections = LocalFunction(menu, "string ToSectionsDisabledReason()");
+        Assert.Contains("В S-01 превращение позиций в раздел пока недоступно.", toSections);
+        Assert.Contains("Превратить в раздел можно только верхние позиции одной системы.", toSections);
+
+        var copySystem = LocalFunction(menu, "string CopySystemDisabledReason()");
+        Assert.Contains("В S-01 копирование системы пока недоступно.", copySystem);
+        Assert.Contains("Выберите одну систему или её позицию.", copySystem);
+
+        string[] userText =
+        [
+            "Смета подписана и заблокирована.",
+            "Дождитесь сохранения или обновления сметы.",
+            "Массовое дублирование пока недоступно.",
+            "Выберите одну позицию без комплектующих.",
+            "В S-01 доступна копия одной обычной позиции без комплектующих в подходящем разделе.",
+            "Выберите обычные позиции или комплектующие без заголовков и групп.",
+            "В S-01 превращение позиций в раздел пока недоступно.",
+            "Превратить в раздел можно только верхние позиции одной системы.",
+            "В S-01 копирование системы пока недоступно.",
+            "Выберите одну систему или её позицию."
+        ];
+        foreach (var text in userText)
+            Assert.DoesNotContain("_", text);
+
+        foreach (var body in new[] { duplicate, toSections, copySystem })
+        {
+            Assert.Contains("if (document?.Locked == true)", body);
+            Assert.Contains("Смета подписана и заблокирована.", body);
+            Assert.Contains("if (_scopedReadNonce is not null)", body);
+            Assert.Contains("if (!canWrite)", body);
+            Assert.Contains("Дождитесь сохранения или обновления сметы.", body);
+            var locked = body.IndexOf("document?.Locked == true", StringComparison.Ordinal);
+            var scoped = body.IndexOf("_scopedReadNonce is not null", StringComparison.Ordinal);
+            var write = body.IndexOf("!canWrite", StringComparison.Ordinal);
+            Assert.True(locked >= 0 && locked < scoped && scoped < write);
+        }
+
+        Assert.Contains("canWrite && positionsOnly", menu);
+        Assert.Contains("canWrite && rootsOnly && selection.All(row => row.Source.SystemId == selected.Source.SystemId)", menu);
+        Assert.Contains("ordinaryAnchor && CopySourceSystem(selected) is not null", menu);
+    }
+
+    private static string LocalFunction(string source, string signature)
+    {
+        var start = source.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(start >= 0, "Missing local function: " + signature);
+        var end = source.IndexOf("\n        }", start, StringComparison.Ordinal);
+        Assert.True(end > start, "Missing local function end: " + signature);
+        return source[start..end];
+    }
+
+    [Fact]
     public void DirectClipboardAndStructuralCommandsDoNotDropMixedSelections()
     {
         var guard = Source("EstimateView.CommandSelection.cs");

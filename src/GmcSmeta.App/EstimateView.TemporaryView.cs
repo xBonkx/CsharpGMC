@@ -154,6 +154,44 @@ public partial class EstimateView
             item.ToolTip = ScopedClipboardPasteHint(clipboardPreview, selected);
             ToolTipService.SetShowOnDisabled(item, true);
         }
+        void ExplainDisabled(MenuItem item, Func<string> reason)
+        {
+            if (item.IsEnabled) return;
+            item.ToolTip = reason();
+            ToolTipService.SetShowOnDisabled(item, true);
+        }
+        string DuplicateDisabledReason()
+        {
+            if (document?.Locked == true)
+                return "Смета подписана и заблокирована.";
+            if (_scopedReadNonce is not null)
+                return nSel > 1
+                    ? "Массовое дублирование пока недоступно.\nВыберите одну позицию без комплектующих."
+                    : "В S-01 доступна копия одной обычной позиции без комплектующих в подходящем разделе.";
+            if (!canWrite)
+                return "Дождитесь сохранения или обновления сметы.";
+            return "Выберите обычные позиции или комплектующие без заголовков и групп.";
+        }
+        string ToSectionsDisabledReason()
+        {
+            if (document?.Locked == true)
+                return "Смета подписана и заблокирована.";
+            if (_scopedReadNonce is not null)
+                return "В S-01 превращение позиций в раздел пока недоступно.";
+            if (!canWrite)
+                return "Дождитесь сохранения или обновления сметы.";
+            return "Превратить в раздел можно только верхние позиции одной системы.";
+        }
+        string CopySystemDisabledReason()
+        {
+            if (document?.Locked == true)
+                return "Смета подписана и заблокирована.";
+            if (_scopedReadNonce is not null)
+                return "В S-01 копирование системы пока недоступно.";
+            if (!canWrite)
+                return "Дождитесь сохранения или обновления сметы.";
+            return "Выберите одну систему или её позицию.";
+        }
         async void PasteAtTarget()
         {
             // A numeric clipboard column writes from CurrentCell, not SelectedItem.
@@ -263,11 +301,12 @@ public partial class EstimateView
                 return picked.Count == 1 && CanStartScopedDuplicateRoot(selected, picked[0]);
             }
             var scopedDuplicateReady = _scopedReadNonce is not null && ScopedDuplicateReady();
-            Add(nSel > 1 ? $"Дублировать выделенные ({nSel})" : "Копия строки",
+            var duplicate = Add(nSel > 1 ? $"Дублировать выделенные ({nSel})" : "Копия строки",
                 () => Duplicate_Click(this, new RoutedEventArgs()),
                 _scopedReadNonce is null ? canWrite && positionsOnly : scopedDuplicateReady,
                 "Ctrl+D", needsAnchor: false, glyph: "Duplicate",
                 writeGuard: _scopedReadNonce is null ? null : ScopedDuplicateReady);
+            ExplainDisabled(duplicate, DuplicateDisabledReason);
             bool IndentReady(bool makeSub) => _scopedReadNonce is not null
                 ? CanStartScopedIndent(selected, makeSub)
                 : CanWrite() && CanPlaceEstimateRows && selection.Length == 1 && CanIndentRow(selected, makeSub);
@@ -278,9 +317,10 @@ public partial class EstimateView
             else
                 Add("Сделать обычной строкой", () => _ = IndentSelectedAsync(false),
                     IndentReady(false), "Ctrl+[", glyph: "Outdent", writeGuard: () => IndentReady(false));
-            Add("Превратить в раздел", () => ToSections_Click(this, new RoutedEventArgs()),
+            var toSections = Add("Превратить в раздел", () => ToSections_Click(this, new RoutedEventArgs()),
                 canWrite && rootsOnly && selection.All(row => row.Source.SystemId == selected.Source.SystemId),
                 needsAnchor: false, glyph: "Layers");
+            ExplainDisabled(toSections, ToSectionsDisabledReason);
             Add("Перенести в другую систему…", () => MoveSection_Click(this, new RoutedEventArgs()),
                 _scopedReadNonce is not null ? CanStartScopedPositionTransfer(selection) : canWrite && positionsOnly && CanPlaceEstimateRows,
                 "Ctrl+M", needsAnchor: false, glyph: "Layers",
@@ -317,8 +357,9 @@ public partial class EstimateView
         }
         if (realSelected)
         {
-            Add("Копировать систему…", () => CopySection_Click(this, new RoutedEventArgs()),
+            var copySystem = Add("Копировать систему…", () => CopySection_Click(this, new RoutedEventArgs()),
                 canWrite && ordinaryAnchor && CopySourceSystem(selected) is not null, glyph: "Copy");
+            ExplainDisabled(copySystem, CopySystemDisabledReason);
             if (selected is { IsSystem: true, IsVirtual: false })
             {
                 Add("Переименовать систему", () => RenameSection_Click(this, new RoutedEventArgs()),
