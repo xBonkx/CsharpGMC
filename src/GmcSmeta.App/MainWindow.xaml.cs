@@ -1507,8 +1507,19 @@ public partial class MainWindow : Window
                         _ = RunOwnedEmptyDopAsync(doc, menuNonce);
                 };
                 menu.Items.Add(dop);
-                var move = ContextMenuIcons.Create("Перенести в другой договор / группу…", "FilePlus", activeWrite && !doc.IsStage);
-                move.Click += (_, _) => RunDocumentWrite(() => MoveCurrentContract(doc));
+                var move = ContextMenuIcons.Create("Перенести в другой договор / группу…", "FilePlus",
+                    menuNonce is null ? activeWrite && !doc.IsStage : CanOfferOwnedLegalTransfer(doc));
+                if (menuNonce is not null && !move.IsEnabled)
+                {
+                    move.ToolTip = "Откройте неподписанное основное приложение и завершите запись. Для переноса нужен допуск на этом подключении S-01.";
+                    ToolTipService.SetShowOnDisabled(move, true);
+                }
+                move.Click += (_, _) =>
+                {
+                    if (menuNonce is null) RunDocumentWrite(() => MoveCurrentContract(doc));
+                    else if (ValidDocumentTarget() && CanOfferOwnedLegalTransfer(doc))
+                        _ = RunOwnedLegalTransferAsync(doc);
+                };
                 menu.Items.Add(move);
             }
             menu.Items.Add(new Separator());
@@ -1734,6 +1745,11 @@ public partial class MainWindow : Window
         if (KpApplicationAffects(contractId))
         {
             StatusText.Text = "Сначала сверьте оформление этого КП через F5.";
+            return;
+        }
+        if (LegalTransferAffects(contractId))
+        {
+            StatusText.Text = "Сначала сверьте перенос приложения через F5.";
             return;
         }
         if (_kpArchivePending is { } archivePending && archivePending.Command.DocumentId == contractId &&

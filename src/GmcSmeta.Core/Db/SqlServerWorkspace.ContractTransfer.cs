@@ -38,18 +38,20 @@ public static partial class SqlServerWorkspace
     }
 
     private static List<TransferDocument> ReadTransferGroup(SqlConnection conn,SqlTransaction tx,long contractId,
-        bool readLegal = false, bool validate = true, bool captureNativeHeader = false)
+        bool readLegal = false, bool validate = true, bool captureNativeHeader = false,
+        bool lockForWrite = true, CancellationToken token = default)
     {
-        // Only the writer and its terminal read need these unmodified scalars.
-        // Leave the preview and pre-legal projection independent of agreement columns.
+        // Keep the legacy preview and pre-legal projection independent of agreement columns.
         var header = captureNativeHeader ? ",number,[date],company_id,vat_rate,form,locked,locked_by,locked_at" +
             (readLegal ? ",annex_number" : "") : "";
         using var cmd=new SqlCommand(
             "SELECT id,object_id,kind,stage_of,base_contract_id,[order]" +
-            (readLegal ? ",agreement_id" : "") + header + " FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) "+
+            (readLegal ? ",agreement_id" : "") + header + " FROM dbo.contracts" +
+            (lockForWrite ? " WITH (UPDLOCK,HOLDLOCK)" : "") + " "+
             "WHERE id=@id OR base_contract_id=@id ORDER BY CASE WHEN id=@id THEN 0 ELSE 1 END,[order],id",conn,tx);
         cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=contractId;
-        using var r=cmd.ExecuteReader();
+        using var cancellation=SqlReadCancellation.Register(cmd,token);
+        using var r=SqlReadCancellation.ExecuteReader(cmd,token);
         var result=new List<TransferDocument>();
         while(r.Read()) result.Add(new(SqlInteger.ReadInt64(r, 0),SqlInteger.ReadInt64(r, 1),
             r.GetString(2),r.IsDBNull(3)?null:SqlInteger.ReadInt64(r, 3))
@@ -153,7 +155,8 @@ public static partial class SqlServerWorkspace
         long sourceId, long targetId, long? sourceLegal, long? targetLegal, IReadOnlyList<TransferDocument> expected, TransferLegalProof? print)
     {
         RequireTransferDocumentPostimage(expected, ReadTransferGroup(conn, tx, contractId,
-            readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true));
+            readLegal: sourceLegal.HasValue, validate: false, captureNativeHeader: true,
+            lockForWrite: tx.IsolationLevel != IsolationLevel.Snapshot));
 
         const string endpoints = """
             (SELECT COUNT_BIG(*) FROM dbo.objects o WHERE o.id IN (@source,@target) AND o.archived=0)=2
@@ -243,33 +246,33 @@ public static partial class SqlServerWorkspace
     // One business mutation/audit body. The caller owns admission, its transaction and finally
     // verifies the returned physical IDs and document images after its revision/journal write.
     private static AppliedContractTransfer ApplyContractTransferInTransaction(SqlConnection conn, SqlTransaction tx,
-        long contractId, long sourceId, long targetId, IReadOnlyList<long> expectedIds)
+        long contractId, long sourceId, long targetId, IReadOnlyList<long> expectedIds, TransferOriginal? owned = null,
+        List<WorkspaceAuditEvidence>? audit = null)
     {
         var group=ReadTransferGroup(conn,tx,contractId, readLegal: SqlServerAgreements.Enabled(conn,tx), captureNativeHeader: true);
         var ids=group.Select(d=>d.Id).ToHashSet();
         if(group[0].ObjectId!=sourceId||ids.Count!=expectedIds.Count||!ids.SetEquals(expectedIds))
             throw new DBConcurrencyException("Объект или состав документов изменился. Откройте перенос заново.");
-        var source=ReadObjectName(conn,tx,sourceId);
-        var target=ReadObjectName(conn,tx,targetId);
-        if(source.Archived||target.Archived) throw new InvalidOperationException("Выберите другой действующий объект.");
-        var legal=ReadTransferLegalContext(conn,tx,group);
-        // Query each ID rather than creating an unbounded IN parameter list.
-        foreach(var id in ids)
+        string sourceName, targetName;
+        SqlServerAgreements.Values? legal;
+        if (owned is null)
         {
-            using(var stages=new SqlCommand("SELECT id FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE stage_of=@id",conn,tx))
-            {
-                stages.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
-                using var r=stages.ExecuteReader();
-                while(r.Read()) if(!ids.Contains(SqlInteger.ReadInt64(r, 0)))
-                    throw new InvalidOperationException("Перенос разорвёт группу этапов.");
-            }
-            using var shipments=new SqlCommand(
-                "SELECT TOP(1) sl.id FROM dbo.shipment_lines sl WITH (UPDLOCK,HOLDLOCK) "+
-                "JOIN dbo.positions p ON p.id=sl.position_id JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id=@id",conn,tx);
-            shipments.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
-            if(shipments.ExecuteScalar() is not null)
-                throw new InvalidOperationException("Позиции входят в ведомости выдачи. Перенос недоступен.");
+            var source=ReadObjectName(conn,tx,sourceId);
+            var target=ReadObjectName(conn,tx,targetId);
+            if(source.Archived||target.Archived) throw new InvalidOperationException("Выберите другой действующий объект.");
+            sourceName=source.Name;
+            targetName=target.Name;
+            legal=ReadTransferLegalContext(conn,tx,group);
         }
+        else
+        {
+            var current=ReadOwnedTransfer(conn,tx,owned.Cursor,contractId,sourceId,targetId,group);
+            owned.RequireSame(current);
+            sourceName=current.Source.Name.Value as string ?? "";
+            targetName=current.Destination.Name.Value as string ?? "";
+            legal=current.Legal;
+        }
+        RequireTransferStageAndShipment(conn,tx,ids,scoped:owned is not null);
         using var max=new SqlCommand("SELECT COALESCE(MAX([order]),0) FROM dbo.contracts WITH (UPDLOCK,HOLDLOCK) WHERE object_id=@target",conn,tx);
         max.Parameters.Add("@target",SqlDbType.BigInt).Value=targetId;
         var order=SqlInteger.RequireInt32(max.ExecuteScalar());
@@ -278,7 +281,7 @@ public static partial class SqlServerWorkspace
         TransferLegalProof? legalProof=null;
         if(legal is not null)
         {
-            targetLegal=SqlServerAgreements.TransferTarget(conn,tx,legal,targetId,out var original);
+            targetLegal=SqlServerAgreements.TransferTarget(conn,tx,legal,targetId,out var original,owned?.LegalSourceValues);
             var cloned=SqlEmptyObjectAgreementCreate.NativeValues(SqlServerAgreements.Validate(legal)).ToArray();
             cloned[2]=original[2]; // same native company_id column, including legacy integer widths
             legalProof=new(original,cloned);
@@ -307,8 +310,37 @@ public static partial class SqlServerWorkspace
             update.Parameters.Add("@order",SqlDbType.Int).Value=checked(++order);
             if(update.ExecuteNonQuery()!=1) throw new DBConcurrencyException("Документ изменился при переносе.");
             expectedPostimage.Add(doc with { ObjectId = targetId, Order = order, LegalId = targetLegal });
-            Log(conn,tx,"contract",doc.Id,"move",$"Из «{source.Name}» в «{target.Name}»",doc.Id,targetId);
+            var captured=Log(conn,tx,"contract",doc.Id,"move",$"Из «{sourceName}» в «{targetName}»",doc.Id,targetId,
+                captureExact:audit is not null);
+            if(audit is not null)
+                audit.Add(captured??throw new DBConcurrencyException("Не получен ID записи переноса."));
         }
         return new(contractId, sourceId, targetId, legal?.Id, targetLegal, expectedPostimage, legalProof);
+    }
+
+    private static void RequireTransferStageAndShipment(SqlConnection conn,SqlTransaction tx,
+        IReadOnlySet<long> ids,CancellationToken token=default,bool scoped=false)
+    {
+        var hint=tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (UPDLOCK,HOLDLOCK)";
+        var ownedHint=scoped ? hint : "";
+        // Query each ID rather than creating an unbounded IN parameter list.
+        foreach(var id in ids)
+        {
+            using(var stages=new SqlCommand("SELECT id FROM dbo.contracts"+hint+" WHERE stage_of=@id",conn,tx))
+            {
+                stages.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+                using var cancellation=SqlReadCancellation.Register(stages,token);
+                using var r=SqlReadCancellation.ExecuteReader(stages,token);
+                while(r.Read()) if(!ids.Contains(SqlInteger.ReadInt64(r, 0)))
+                    throw new InvalidOperationException("Перенос разорвёт группу этапов.");
+            }
+            using var shipments=new SqlCommand(
+                 "SELECT TOP(1) sl.id FROM dbo.shipment_lines sl"+hint+
+                " JOIN dbo.positions p"+ownedHint+" ON p.id=sl.position_id JOIN dbo.systems s"+
+                ownedHint+" ON s.id=p.system_id WHERE s.contract_id=@id",conn,tx);
+            shipments.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+            if(SqlReadCancellation.Scalar(shipments,token) is not null)
+                throw new InvalidOperationException("Позиции входят в ведомости выдачи. Перенос недоступен.");
+        }
     }
 }

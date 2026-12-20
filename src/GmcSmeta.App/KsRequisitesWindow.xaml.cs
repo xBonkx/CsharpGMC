@@ -100,7 +100,7 @@ public partial class KsRequisitesWindow : Window
         try
         {
             var token = _readLifetime.Token;
-            var (values, cursor, editable, signerEditable) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(
+            var (values, cursor, editable, signerEditable, signerStatus) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(
                 _connectionString, owned.Nonce, _contractId, owned.Print.ObjectId, owned.Print.AgreementId, start, token);
             if (_closed || !IsLoaded) return;
             if (values.ObjectId != owned.Print.ObjectId || !cursor.IsCompletedContinuationOf(start) ||
@@ -109,7 +109,7 @@ public partial class KsRequisitesWindow : Window
                 StatusText.Text = changed;
                 return;
             }
-            PublishOwned(values, cursor, editable, signerEditable);
+            PublishOwned(values, cursor, editable, signerEditable, signerStatus);
         }
         catch (OperationCanceledException) when (_closed) { }
         catch (Exception ex)
@@ -119,7 +119,8 @@ public partial class KsRequisitesWindow : Window
     }
 
     private void PublishOwned(SqlServerKsRequisites.Values values, SqlWriteFeedCursor cursor,
-        SqlKsSitePartCommand.Basis? editable, SqlKsCustomerSignerCommand.Basis? signerEditable)
+        SqlKsSitePartCommand.Basis? editable, SqlKsCustomerSignerCommand.Basis? signerEditable,
+        SqlKsCustomerSignerCommand.ReadOnlyReason signerStatus)
     {
         foreach (var box in new TextBox[] { CustomerFullBox, SiteFullBox, SitePartBox, CustOrgBox, CustPostBox,
             CustNameBox, SecondRoleBox, SecondOrgBox, SecondPostBox, SecondNameBox, WorkTitleBox, WorksStartBox })
@@ -139,9 +140,25 @@ public partial class KsRequisitesWindow : Window
             (true, false) => part + " ФИО подписанта доступно только для просмотра.",
             _ => "Значения можно выделить и скопировать."
         };
-        StatusText.Text = editable is null && signerEditable is null ? "Только просмотр." : string.Empty;
+        var signerExplanation = signerEditable is null ? SignerReadOnlyText(signerStatus) : null;
+        CustNameBox.ToolTip = signerExplanation;
+        StatusText.Text = editable is null && signerEditable is null
+            ? "Только просмотр. " + signerExplanation : string.Empty;
         UpdateOwnedButtons();
     }
+
+    private static string SignerReadOnlyText(SqlKsCustomerSignerCommand.ReadOnlyReason reason) => reason switch
+    {
+        SqlKsCustomerSignerCommand.ReadOnlyReason.AdapterNotEnabled =>
+            "Сохранение ФИО подписанта в этой установке не настроено.",
+        SqlKsCustomerSignerCommand.ReadOnlyReason.DocumentIndexNotProved =>
+            "Для сохранения ФИО нужен индекс документов по договору. SQL Server его не подтвердил.",
+        SqlKsCustomerSignerCommand.ReadOnlyReason.ActIndexNotProved =>
+            "Для сохранения ФИО нужен индекс актов по документу. SQL Server его не подтвердил.",
+        SqlKsCustomerSignerCommand.ReadOnlyReason.ContractNotEligible =>
+            "Редактирование ФИО возможно в открытом основном договоре без приложений и подписанных КС.",
+        _ => "SQL Server не подтвердил структуру базы для безопасного сохранения ФИО."
+    };
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {

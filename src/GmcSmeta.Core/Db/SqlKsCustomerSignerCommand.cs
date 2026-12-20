@@ -14,6 +14,11 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         string? Number, string? AnnexNumber, string LegalVersion, string CustomerName);
     private sealed record Native(Basis Basis, IReadOnlyList<SqlWriteValue> LegalValues);
 
+    internal enum ReadOnlyReason
+    {
+        None, UnreviewedSqlShape, DocumentIndexNotProved, ActIndexNotProved, AdapterNotEnabled, ContractNotEligible
+    }
+
     private readonly Basis original;
     private Basis? witnessed;
     public string Kind => FixtureKind;
@@ -84,46 +89,57 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
         throw new InvalidOperationException("Customer signer editing requires terminal proof after journal.");
 
-    internal static Basis? Capture(SqlConnection conn, SqlTransaction tx, Guid epoch, long document, long obj, long agreement,
-        string displayed, CancellationToken token)
+    internal static (Basis? Editable, ReadOnlyReason Reason) Capture(SqlConnection conn, SqlTransaction tx,
+        Guid epoch, long document, long obj, long agreement, string displayed, CancellationToken token)
     {
-        if (!ReviewedShape(conn, tx, token)) return null;
+        var shape = ReviewShape(conn, tx, token);
+        if (shape != ReadOnlyReason.None) return (null, shape);
         try
         {
             var basis = Read(conn, tx, epoch, document, obj, agreement, false, token)?.Basis;
-            return basis?.CustomerName == displayed ? basis : null;
+            return basis is not null && basis.CustomerName == displayed
+                ? (basis, ReadOnlyReason.None) : (null, ReadOnlyReason.ContractNotEligible);
         }
         catch (SqlException error) when (!token.IsCancellationRequested && error.Errors.Count > 0 &&
             error.Errors.Cast<SqlError>().All(e => SqlKsSitePartCommand.UnsupportedEditProjection(e.Number)))
         {
             // Only optional editing can fall back. The normal owned print read
             // still returned the authoritative, guarded view of the requisites.
-            return null;
+            return (null, ReadOnlyReason.UnreviewedSqlShape);
         }
     }
 
-    private static bool ReviewedShape(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    private static ReadOnlyReason ReviewShape(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
-        using var cmd = new SqlCommand("""
-            SELECT CASE WHEN EXISTS(
+        // One result from the same existing catalog check. No extra SQL
+        // statement or probing elsewhere to explain an unavailable edit.
+        using var cmd = new SqlCommand($"""
+            WITH reviewed_leading_keys AS (
+                SELECT i.object_id,c.name
+                FROM sys.indexes i JOIN sys.index_columns k
+                    ON i.object_id=k.object_id AND i.index_id=k.index_id AND k.key_ordinal=1
+                  JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+                WHERE i.type IN (1,2) AND i.is_disabled=0 AND i.is_hypothetical=0
+                  AND i.has_filter=0 AND i.allow_row_locks=1 AND c.is_computed=0
+                  AND c.system_type_id=c.user_type_id AND c.system_type_id=TYPE_ID(N'bigint')
+            )
+            SELECT CASE WHEN NOT EXISTS(
                 SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U') AND name=N'cust_name'
                   AND system_type_id=TYPE_ID(N'nvarchar') AND user_type_id=system_type_id
                   AND max_length IN (510,4000) AND is_nullable=0 AND is_computed=0)
-              AND EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U')
+              OR NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U')
                   AND name=N'row_version' AND system_type_id=TYPE_ID(N'timestamp') AND user_type_id=system_type_id
                   AND max_length=8 AND is_nullable=0)
-              AND NOT EXISTS(
-                SELECT 1 FROM (VALUES (N'contracts',N'agreement_id'),(N'acts',N'contract_id')) AS required(tbl,col)
-                WHERE NOT EXISTS(SELECT 1 FROM sys.indexes i JOIN sys.index_columns k
-                    ON i.object_id=k.object_id AND i.index_id=k.index_id AND k.key_ordinal=1
-                  JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
-                  WHERE i.object_id=OBJECT_ID(N'dbo.'+required.tbl,N'U') AND i.type IN (1,2)
-                    AND i.is_disabled=0 AND i.is_hypothetical=0 AND i.has_filter=0 AND i.allow_row_locks=1
-                    AND c.name=required.col AND c.is_computed=0 AND c.system_type_id=c.user_type_id
-                    AND c.system_type_id=TYPE_ID(N'bigint')))
-              THEN 1 ELSE 0 END;
+              THEN {(int)ReadOnlyReason.UnreviewedSqlShape}
+              WHEN NOT EXISTS (SELECT 1 FROM reviewed_leading_keys
+                  WHERE object_id=OBJECT_ID(N'dbo.contracts',N'U') AND name=N'agreement_id')
+              THEN {(int)ReadOnlyReason.DocumentIndexNotProved}
+              WHEN NOT EXISTS (SELECT 1 FROM reviewed_leading_keys
+                  WHERE object_id=OBJECT_ID(N'dbo.acts',N'U') AND name=N'contract_id')
+              THEN {(int)ReadOnlyReason.ActIndexNotProved}
+              ELSE {(int)ReadOnlyReason.None} END;
             """, conn, tx);
-        return SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token)) == 1;
+        return (ReadOnlyReason)SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token));
     }
 
     private static Native? Read(SqlConnection conn, SqlTransaction tx, Guid epoch, long document, long obj, long agreement,
@@ -173,7 +189,7 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         RequireExact(intent);
         witnessed = null;
         Native? Current() => Read(conn, tx, original.Epoch, original.DocumentId, original.ObjectId, original.AgreementId, true);
-        if (!ReviewedShape(conn, tx, default) || Current() is not { } before || before.Basis != original)
+        if (ReviewShape(conn, tx, default) != ReadOnlyReason.None || Current() is not { } before || before.Basis != original)
             throw new SqlWriteDependencyException("Подписант, договор или статус КС изменились. Откройте окно заново.");
         var change = intent.Changes.Single();
         using var cmd = new SqlCommand("""

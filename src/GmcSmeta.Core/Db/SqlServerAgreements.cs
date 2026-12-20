@@ -335,7 +335,8 @@ public static class SqlServerAgreements
             throw new InvalidOperationException("К исходному юридическому договору прикреплены файлы. Перенос без согласованного переноса юридического контекста запрещён.");
     }
 
-    internal static long TransferTarget(SqlConnection conn, SqlTransaction tx, Values source, long targetObject, out IReadOnlyList<SqlWriteValue> original)
+    internal static long TransferTarget(SqlConnection conn, SqlTransaction tx, Values source, long targetObject, out IReadOnlyList<SqlWriteValue> original,
+        IReadOnlyList<SqlWriteValue>? ownedNative = null)
     {
         // Count archived cards as well: a new clone must not obscure a previous
         // legal context, and no existing agreement may be silently substituted.
@@ -355,6 +356,8 @@ public static class SqlServerAgreements
                 throw new DBConcurrencyException("Исходный юридический договор изменился.");
             original=SqlEmptyObjectAgreementCreate.ReadNativeValues(row,0);
             SqlServerWorkspace.RequireTransferSource(original,source);
+            if (ownedNative is not null && !original.SequenceEqual(ownedNative))
+                throw new DBConcurrencyException("Реквизиты исходного договора изменились до переноса.");
             ValidateTransferDestination(count==0?0:1,SqlFlag.Read(row,original.Count));
         }
         var print=source.Print with{ObjectId=targetObject};

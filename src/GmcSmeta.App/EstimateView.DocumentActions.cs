@@ -9,6 +9,11 @@ namespace GmcSmeta.App;
 /// <summary>Document-wide actions, grouped as Python kp_editor.btn_more.</summary>
 public partial class EstimateView
 {
+    internal bool OffersOwnedLegalTransfer(string connection, string nonce, SqlWriteFeedCursor floor) =>
+        CanOpenOwnedFiles(connection, nonce) && !_estimateReadbackPublicationPending &&
+        _scopedFeedCursor?.IsCompletedContinuationOf(floor) == true &&
+        _scopedFeedKinds?.Contains(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind) == true;
+
     private ContextMenu? _documentActionsMenu;
 
     internal string? OwnedKpCopyCapabilityIssue(string connection, string nonce, SqlWriteFeedCursor cursor)
@@ -102,9 +107,10 @@ public partial class EstimateView
             () => _scopedReadNonce is null ? Write(false) : Current() && main.CanOfferOwnedKpApplication(document), kp);
         Add("Создать допсоглашение к этому приложению…", CreateDop_Click, "FilePlus",
             () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedEmptyDop(document), annex);
-        Add("Перенести в другой договор / группу…", MoveContract_Click, null, () => Write(true), annex,
+        Add("Перенести в другой договор / группу…", MoveContract_Click, null,
+            () => _scopedReadNonce is null ? Write(true) : Current() && CanTransferDocument && main.CanOfferOwnedLegalTransfer(document), annex,
             disabledReason: _scopedReadNonce is null ? null : () =>
-                "Перенос приложения и его допсоглашений между договорами пока не подключён в режиме S-01.");
+                "Для переноса нужны неподписанное основное приложение, завершённое сохранение и допуск переноса на этом подключении S-01.");
         Add("Этапы — вычесть приложения из КП (режим вкл / выкл)", ToggleInlineStages_Click, "Layers",
             () => Settled() && !_inlineStageCommandBusy && _inlineStagesOn == stageMode, kp);
         Add("Сравнить с другим документом…", CompareDocs_Click, "List",

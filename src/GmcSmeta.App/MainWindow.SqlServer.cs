@@ -708,6 +708,8 @@ public partial class MainWindow
             throw new InvalidOperationException("Сначала завершите текущие правки и сверку.");
         if (KpCopyUndoAffects(restored.Id))
             throw new InvalidOperationException("Сначала сверьте отмену копии КП через F5.");
+        if (LegalTransferAffects(restored.Id))
+            throw new InvalidOperationException("Сначала сверьте перенос приложения через F5.");
         if (_shellTrashPending is { } pending && TrashAffectsContract(pending.Command.Adapter, restored.Id))
             throw new InvalidOperationException("Сначала сверьте операцию корзины через F5.");
         if (_estimateCache.TryGetValue(restored.Id, out var cached) && !cached.CanTransferDocument)

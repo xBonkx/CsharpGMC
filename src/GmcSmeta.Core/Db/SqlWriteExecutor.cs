@@ -217,6 +217,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(stageTarget.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlPurchasePriceKeyCommand { IsOwnedSummarySupplierWorkCost: true } summarySupplier)
                 return (SqlWriteJournalResult.Recorded(summarySupplier.ApplyAndRecordOwnedSummarySupplier(conn, tx, intent)), false);
+            if (adapter is SqlServerWorkspace.SqlOwnedLegalTransfer legalTransfer)
+                return (SqlWriteJournalResult.Recorded(legalTransfer.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlServerProcurement.OwnedFirstReceipt firstReceipt)
                 return (SqlWriteJournalResult.Recorded(firstReceipt.ApplyAndRecord(conn,tx,intent)), false);
             if (adapter is SqlServerProcurement.OwnedSheetInvoiceWrite invoice)

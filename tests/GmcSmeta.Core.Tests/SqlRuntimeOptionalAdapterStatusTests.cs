@@ -104,6 +104,26 @@ public sealed class SqlRuntimeOptionalAdapterStatusTests
         Assert.Contains("WHERE kind=@kind AND protocol_version=2 AND enabled=1 AND DATALENGTH(kind)=DATALENGTH(@kind)", command.CommandText);
     }
 
+    [Fact]
+    public void EmptyLegalTransferUsesProtectedGeneratedIdentityAndExactRuntimeAdmission()
+    {
+        const string kind = "fixture32_transfer_empty_legal_object";
+        const string manifestParameter = "@manifestEmptyLegalTransferKind";
+        Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind));
+        Assert.False(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(kind.ToUpperInvariant()));
+        Assert.DoesNotContain(kind, SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        Assert.DoesNotContain(kind, SqlWriteProtocolAdmission.Fixture32Kinds);
+        Assert.Throws<ArgumentException>(() => SqlWriteProtocolAdmission.RequireFixtureNonce(kind, new GenericAdapter(kind)));
+        using var bind = new SqlCommand();
+        var manifest = SqlWriteProtocolAdmission.BindSchema32RuntimeManifest(bind);
+        Assert.Equal(kind, bind.Parameters[manifestParameter].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128)," + manifestParameter + ")", manifest);
+        using var missing = new SqlCommand();
+        SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(missing, kind);
+        Assert.Contains(SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate, missing.CommandText);
+        Assert.Equal(kind, missing.Parameters["@generatedFenceKind"].Value);
+    }
+
     private sealed class GenericAdapter(string kind) : ISqlWriteAdapter
     {
         public string Kind => kind;

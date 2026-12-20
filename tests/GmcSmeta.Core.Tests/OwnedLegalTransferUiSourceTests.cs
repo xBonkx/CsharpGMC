@@ -1,0 +1,51 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class OwnedLegalTransferUiSourceTests
+{
+    [Fact]
+    public void BothEntriesRequireOwnedAdmissionAndCannotFallIntoLegacy()
+    {
+        var header = Source("EstimateView.DocumentActions.cs");
+        var tree = Source("MainWindow.xaml.cs");
+        var legacy = Source("MainWindow.ContractTransfer.cs");
+        Assert.Contains("main.CanOfferOwnedLegalTransfer(document)", header);
+        Assert.Contains("CanOfferOwnedLegalTransfer(doc)", tree);
+        Assert.Contains("if (ScopedShellNonce is not null)", legacy);
+        Assert.Contains("RunOwnedLegalTransferAsync(doc)", legacy);
+    }
+
+    [Fact]
+    public void ConfirmationPrecedesOneFifoWriteAndRecoveryNeverReplays()
+    {
+        var owned = Source("MainWindow.OwnedLegalTransfer.cs");
+        var capture = owned.IndexOf("CaptureOwnedTransferAsync(", StringComparison.Ordinal);
+        var confirm = owned.IndexOf("MessageBoxButton.YesNo", StringComparison.Ordinal);
+        var fifo = owned.IndexOf("queue.EnqueueScoped(", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && confirm > capture && fifo > confirm);
+        var recovery = owned[owned.IndexOf("private async Task FinishOwnedLegalTransferAsync(", StringComparison.Ordinal)..];
+        Assert.Contains("ReconcileOwnedSchema32(", recovery);
+        Assert.DoesNotContain("EnqueueScoped(", recovery);
+        Assert.Contains("RecoverOwnedLegalTransferAsync()", Source("MainWindow.Navigation.cs"));
+    }
+
+    [Fact]
+    public void SourceAndDestinationPublishOnlyAfterSameSnapshotPostimage()
+    {
+        var owned = Source("MainWindow.OwnedLegalTransfer.cs");
+        var verify = owned.IndexOf("ReadConfirmedTargetLegalIdInSnapshot(", StringComparison.Ordinal);
+        var source = owned.IndexOf("PublishScopedObjectRows(fresh.Source)", StringComparison.Ordinal);
+        var destination = owned.IndexOf("PublishScopedObjectRows(fresh.Destination)", StringComparison.Ordinal);
+        Assert.True(verify >= 0 && source > verify && destination > source);
+        Assert.Contains("RunOwnedSchema32Async(", owned);
+        Assert.Contains("LegalTransferAffects(contractId)", Source("MainWindow.xaml.cs"));
+    }
+
+    private static string Source(string name)
+    {
+        const string app = "src/GmcSmeta.App";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, app))) root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, app, name));
+    }
+}

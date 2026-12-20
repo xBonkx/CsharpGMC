@@ -51,7 +51,8 @@ public static class SqlServerKsRequisites
     }
 
     internal static Task<(Values Data, SqlWriteFeedCursor Cursor, SqlKsSitePartCommand.Basis? Editable,
-        SqlKsCustomerSignerCommand.Basis? SignerEditable)> ReadOwnedEditableSnapshotAsync(
+        SqlKsCustomerSignerCommand.Basis? SignerEditable, SqlKsCustomerSignerCommand.ReadOnlyReason SignerStatus)>
+        ReadOwnedEditableSnapshotAsync(
         string connectionString, string nonce, long contractId, long expectedObjectId, long expectedAgreementId,
         SqlWriteFeedCursor floor, CancellationToken token = default)
     {
@@ -65,11 +66,11 @@ public static class SqlServerKsRequisites
             var editable = kinds.Contains(SqlKsSitePartCommand.HeaderKind)
                 ? SqlKsSitePartCommand.Capture(conn,tx,cursor.ProtocolEpoch,contractId,expectedObjectId,expectedAgreementId,ct)
                 : null;
-            var signer = kinds.Contains(SqlKsCustomerSignerCommand.FixtureKind)
+            var (signer, signerStatus) = kinds.Contains(SqlKsCustomerSignerCommand.FixtureKind)
                 ? SqlKsCustomerSignerCommand.Capture(conn, tx, cursor.ProtocolEpoch, contractId, expectedObjectId,
                     expectedAgreementId, data.CustomerName, ct)
-                : null;
-            return (data, cursor, editable, signer);
+                : (null, SqlKsCustomerSignerCommand.ReadOnlyReason.AdapterNotEnabled);
+            return (data, cursor, editable, signer, signerStatus);
         },token);
     }
 

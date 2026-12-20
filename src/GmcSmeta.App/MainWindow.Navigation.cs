@@ -384,6 +384,7 @@ public partial class MainWindow
         if (_emptyKpTrashBusy) return;
         if (_emptyKpTrashPending is not null) { await RecoverEmptyKpTrashAsync(); return; }
         if (HasKpApplicationToSettle) { await RecoverKpApplicationAsync(); return; }
+        if (HasLegalTransferToSettle) { await RecoverOwnedLegalTransferAsync(); return; }
         if (HasKpCopyToSettle) { await RecoverOwnedKpCopyAsync(); return; }
         if (_objectArchiveBusy) return;
         if (_objectArchivePending is not null) { await RecoverOwnedObjectArchiveAsync(); return; }

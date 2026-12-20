@@ -161,7 +161,7 @@ public partial class KsRequisitesWindow
         pending = _attempt = pending with { Confirmed = result };
         var current = owned.CurrentFloor() ?? throw new SqlWriteDependencyException("Изменился выбранный документ.");
         var floor = SqlFeedSnapshot.RequireRecoveryBasis(pending.Cursor, current)!;
-        var (values, cursor, editable, signerEditable) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(_connectionString,
+        var (values, cursor, editable, signerEditable, signerStatus) = await SqlServerKsRequisites.ReadOwnedEditableSnapshotAsync(_connectionString,
             owned.Nonce, _contractId, owned.Print.ObjectId, owned.Print.AgreementId, floor, _readLifetime.Token);
         if (_closed || !ReferenceEquals(_attempt, pending)) return;
         if (values.ObjectId != owned.Print.ObjectId || !cursor.IsCompletedContinuationOf(floor) ||
@@ -170,7 +170,7 @@ public partial class KsRequisitesWindow
         var matches = cmd.Matches(result, (editable, signerEditable));
         _attempt = null;
         _last = matches ? pending : null;
-        PublishOwned(values, cursor, editable, signerEditable);
+        PublishOwned(values, cursor, editable, signerEditable, signerStatus);
         StatusText.Text = matches ? "Изменение сохранено." :
             "SQL подтвердил запись, но её результат не удалось сверить. Показаны текущие значения.";
     }
