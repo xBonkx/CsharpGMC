@@ -13,9 +13,9 @@ public sealed class ScopedSummarySalePreviewSourceTests
         var owner = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         Assert.Contains("cellOutcome: pricePreview", owner);
         Assert.Contains("NotifyPendingCellOutcome(pricePreview, PendingCellOutcome.Rejected)", owner);
-        Assert.Contains("var pricePreview = BeginScopedSummarySalePreview(edit, text);", owner);
+        Assert.Contains("pricePreview = BeginScopedSummarySalePreview(edit, input);", owner);
         var preview = AppResourceSource.ReadSource("EstimateView.CostSummary.SalePreview.cs");
-        Assert.Contains("edit.Field is not", preview);
+        Assert.Contains("!IsScopedSummaryRate(edit.Field)", preview);
         Assert.Contains("edit.MemberIds is not [var id]", preview);
         Assert.Contains("id != row.PositionId", preview);
         Assert.Contains("ReferenceEquals(_summarySalePreviewOwner, token)", preview);

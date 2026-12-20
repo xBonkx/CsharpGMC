@@ -13,11 +13,14 @@ public partial class EstimateView
     private string _totalsCellBaselineRevision = "";
 
     private sealed record TotalsTransportInput(TotalsRow Row, DataGridColumn Column, SqlTotalsArticleOriginal Original,
-        SqlTotalsArticle Article, Func<bool> Current);
+        SqlTotalsArticle Article, bool Direct, Func<bool> Current, Func<bool> OwnerCurrent);
     private TotalsTransportInput? _totalsTransportInput;
 
     // This is a label, never a Totals input, SQL preimage or computed total.
-    private sealed record TotalsPendingDisplay(TotalsRow Row);
+    private sealed record TotalsPendingDisplay(TotalsRow Row)
+    {
+        internal PendingCellOutcome? Outcome { get; set; }
+    }
     private TotalsPendingDisplay? _totalsPendingDisplay;
 
     private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
@@ -27,24 +30,35 @@ public partial class EstimateView
         pending?.Row.SetPendingDisplay(null, "");
     }
 
-    private async Task ShowTotalsPendingAsync(Task save, TotalsTransportInput transport, string column,
-        decimal? value)
+    private async Task ShowTotalsPendingAsync(TotalsTransportInput transport, string column, decimal? value,
+        Func<Func<bool>, Action<PendingCellOutcome>, Task> save)
     {
-        TotalsPendingDisplay? pending = null;
-        // Submit validates the original editor and admits the FIFO before its
-        // first suspension. Do not mark an already refused or retired edit.
-        if (!save.IsCompleted && transport.Current() && _totalsPendingDisplay is null)
+        if (!transport.Current() || _totalsPendingDisplay is not null) return;
+        var pending = new TotalsPendingDisplay(transport.Row);
+        _totalsPendingDisplay = pending;
+        var display = value is decimal amount ? GmcSmeta.Core.Money.Format(amount) : "—";
+        bool IsOwned() => ReferenceEquals(_totalsPendingDisplay, pending);
+        void Complete(PendingCellOutcome outcome)
         {
-            _totalsPendingDisplay = pending = new(transport.Row);
-            transport.Row.SetPendingDisplay(column, (value is decimal amount ? GmcSmeta.Core.Money.Format(amount) : "—") + "  ⏳");
+            if (!IsOwned()) return;
+            pending.Outcome = outcome;
+            if (outcome == PendingCellOutcome.Rejected) ClearTotalsPendingDisplay(pending);
+            else if (outcome == PendingCellOutcome.Uncertain)
+                transport.Row.SetPendingDisplay(column, display + " ?");
         }
-        try { await save; }
+        try
+        {
+            // Value-only overlay. No calculation, native original or editors
+            // use it. Binding callbacks can retire the visit before dispatch.
+            transport.Row.SetPendingDisplay(column, display);
+            if (!IsOwned() || !transport.Current()) return;
+            await save(IsOwned, Complete);
+        }
         finally
         {
-            // Keep the label across the confirmed document reload if the
-            // separate Totals read is already in flight. Its bind retires it.
-            if (!_totalsLoading || _serverConflict || _saveError is not null)
-                ClearTotalsPendingDisplay(pending);
+            // Only a terminal callback or a fresh Totals publication may
+            // replace this token. Never clear a newer visit's preview.
+            if (pending.Outcome is null) ClearTotalsPendingDisplay(pending);
         }
     }
 
@@ -74,19 +88,24 @@ public partial class EstimateView
         _ => null
     };
 
-    private bool IsPlainTotalsAmount(TotalsRow row, string column) =>
-        PlainTotalsArticle(row, column) is not null;
-
     private SqlTotalsArticle? PlainTotalsArticle(TotalsRow row, string column) =>
         _scopedReadNonce is not null && _doc is { Kind: "kp", IsStage: false } &&
         _scopedTotalsGridOriginal is { LegalOwner: null, StageGroup: false } ? PlainTotalsArticle(row.Key, column) : null;
 
     private TotalsTransportInput? CaptureTotalsTransportInput(DataGrid grid, TotalsRow row, DataGridColumn column)
     {
-        if (PlainTotalsArticle(row, column.SortMemberPath) is not { } article ||
-            _scopedTotalsGridOriginal is not { } original ||
+        if (_scopedReadNonce is null || _scopedTotalsGridOriginal is not { } original ||
+            !SqlTotalsArticlePolicy.TryFind(TotalsField(row.Key, column.SortMemberPath), out var article) ||
+            !ScopedArticleAvailable(original, article) ||
             !ReferenceEquals(row, grid.CurrentCell.Item) || !ReferenceEquals(column, grid.CurrentCell.Column) ||
             VisualAncestor<DataGridCell>(column.GetCellContent(row)) is not { } cell) return null;
+        var parentMoney = original.CanUseParentMoneyArticle(article);
+        var groupMoney = parentMoney || original.CanUseStageMoneyArticle(article);
+        bool KindCurrent() => groupMoney
+            ? _totalsFeedKinds?.Contains(SqlStageTargetCommand.FixtureKind) == true &&
+                (!parentMoney || _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true)
+            : _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true;
+        if (!KindCurrent()) return null;
         var source = grid.ItemsSource;
         var document = _estimate;
         var cursor = _scopedCursor;
@@ -95,7 +114,7 @@ public partial class EstimateView
         var visit = _totalsFeedVisit;
         var load = _totalsLoadVersion;
         // Submit sets its own pending flag before calling the admission guard.
-        return new(row, column, original, article, () => !_detached && IsLoaded && IsVisible && IsEnabled &&
+        bool CurrentOwner() => !_detached && IsLoaded && IsVisible && IsEnabled &&
             TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending &&
             !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
             visit == _totalsFeedVisit && load == _totalsLoadVersion &&
@@ -104,42 +123,23 @@ public partial class EstimateView
             _totalsPublishedCursor is { } published && published.IsCompletedContinuationOf(cursor) &&
             _totalsFeedObserved?.IsCompletedContinuationOf(published) == true &&
             nonce == _scopedReadNonce && session == _scopedSession && original.ContractId == _contractId &&
-            ReferenceEquals(original, _scopedTotalsGridOriginal) && _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
-            ReferenceEquals(grid, TotalsGrid) && grid.Items.Contains(row) &&
-            // WPF can select the destination before it raises CellEditEnding on this cell.
-            ReferenceEquals(source, grid.ItemsSource) && cell.IsEditing && ReferenceEquals(cell.DataContext, row) &&
-            ReferenceEquals(cell.Column, column) && ReferenceEquals(VisualAncestor<DataGrid>(cell), grid) &&
-            cell.Content is System.Windows.FrameworkElement editor && _totalsTransportInput is { } input &&
-            ReferenceEquals(editor.Tag, input));
+            ReferenceEquals(original, _scopedTotalsGridOriginal) && KindCurrent() && ScopedArticleAvailable(original, article) &&
+            ReferenceEquals(grid, TotalsGrid) && grid.Items.Contains(row) && ReferenceEquals(source, grid.ItemsSource);
+        // WPF can select the destination before it raises CellEditEnding. The
+        // background group capture may finish after this editor is gone.
+        return new(row, column, original, article, PlainTotalsArticle(row, column.SortMemberPath) == article,
+            () => CurrentOwner() && cell.IsEditing && ReferenceEquals(cell.DataContext, row) &&
+                ReferenceEquals(cell.Column, column) && ReferenceEquals(VisualAncestor<DataGrid>(cell), grid) &&
+                cell.Content is System.Windows.FrameworkElement editor && _totalsTransportInput is { } input &&
+                ReferenceEquals(editor.Tag, input), CurrentOwner);
     }
 
     private Task TotalsCommitAsync(string key, string column, string field, decimal? value, string input,
         TotalsTransportInput? transport)
     {
         if (!TotalsSnapshotReady || _costTotalsData is not { } data) return Task.CompletedTask;
-        if (transport is not null)
-        {
-            try
-            {
-                var grid = TotalsGrid!;
-                var destination = grid.CurrentCell;
-                var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, transport.Original,
-                    Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
-                var save = SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), [], "Итоги", field, input,
-                    ownerBeforeAdmission: () => ReferenceEquals(transport, _totalsTransportInput) && transport.Current() &&
-                        grid.CurrentCell.Equals(destination));
-                return ShowTotalsPendingAsync(save, transport, column, value);
-            }
-            catch (Exception ex)
-            {
-                _cellRecovery.RecordFailure(_cellRecovery.BeginContract(_contractId, field, input, "Итоги"), false, ex.Message);
-                SetStatus("Итоги: " + ex.Message, true);
-                ScheduleCellRecoveryReport();
-                return Task.CompletedTask;
-            }
-        }
         if (_scopedReadNonce is not null)
-            return ApplyScopedArticleAsync(_scopedTotalsGridOriginal, field, value, "Итоги", input);
+            return transport is not null ? SubmitTotalsPreviewAsync(transport, column, field, value, input) : Task.CompletedTask;
         return QueueCostTabEdit("totals", "Итоги", _totalEdits, data,
             snapshot => snapshot.PreviewLine(key, column, value),
             (connection, contract, revision) => RequireCostTabSaved(
@@ -149,6 +149,34 @@ public partial class EstimateView
             (conn, contract) => SqlServerCostTotals.SummaryAndTotals(conn, contract).Totals,
             (connection, contract, revision, baseline) => new CostTabScopedReceipt(
                 SqlServerCostTotals.SaveTotalsField(connection, contract, field, value, revision, baseline)));
+    }
+
+    private async Task SubmitTotalsPreviewAsync(TotalsTransportInput transport, string column, string field,
+        decimal? value, string input)
+    {
+        try
+        {
+            var grid = TotalsGrid!;
+            var destination = grid.CurrentCell;
+            await ShowTotalsPendingAsync(transport, column, value, (isOwned, complete) =>
+            {
+                if (!transport.Direct)
+                    return ApplyScopedArticleAsync(transport.Original, field, value, "Итоги", input,
+                        ownerBeforeAdmission: () => isOwned() && transport.OwnerCurrent() &&
+                            ReferenceEquals(transport, _totalsTransportInput), cellOutcome: complete);
+                var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, transport.Original,
+                    Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
+                return SubmitScopedCellAsync(SqlWriteExecutor.Prepare(command.Intent, command), [], "Итоги", field, input,
+                    ownerBeforeAdmission: () => isOwned() && ReferenceEquals(transport, _totalsTransportInput) && transport.Current() &&
+                        grid.CurrentCell.Equals(destination), cellOutcome: complete);
+            });
+        }
+        catch (Exception ex)
+        {
+            _cellRecovery.RecordFailure(_cellRecovery.BeginContract(_contractId, field, input, "Итоги"), false, ex.Message);
+            SetStatus("Итоги: " + ex.Message, true);
+            ScheduleCellRecoveryReport();
+        }
     }
 
     private void PublishTotalsCellProjection(CostTotalsData data)

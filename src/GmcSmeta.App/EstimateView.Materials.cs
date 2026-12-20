@@ -246,7 +246,6 @@ public partial class EstimateView
             _scopedWritePending = true;
             preparing = true;
             pricePreview = BeginMaterialsSalePreview(editor, input);
-            SetStatus("Подготовка цены материала…", false);
             var position = editor.Ids[0];
             var prepared = await Task.Run(() =>
             {
@@ -1031,6 +1030,8 @@ public partial class EstimateView
     private void MaterialsSystemLabel(long systemId, string value) =>
         _materialsLabels[systemId] = value;
 
+    private static string MissingMaterialPurchaseText(decimal sale) => sale == 0m ? "" : "—";
+
     private static MaterialsRow MaterialsPositionRow(CostMaterialsPosition p, string num, string? systemLabel = null, MaterialsRow? parent = null)
     {
         var values = MaterialsProjection.Position(p);
@@ -1068,14 +1069,10 @@ public partial class EstimateView
             costText = "работа";
             costWork = true;
         }
-        else if (!sub && p.Price != 0m)
-        {
-            costText = "—";
-            costMissing = true;
-        }
         else
         {
-            costText = "";
+            costText = !sub ? MissingMaterialPurchaseText(p.Price) : "";
+            costMissing = costText.Length != 0;
         }
         return new MaterialsRow
         {

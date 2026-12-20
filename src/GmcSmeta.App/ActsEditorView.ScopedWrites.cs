@@ -457,12 +457,13 @@ public partial class ActsEditorView
                 return;
             }
             var prepared=PrepareScopedQuantityEdits(edits);
+            var displayed=PreparedQuantityText(prepared,basis.Rows.Single().Target,row.Now);
             // WPF commits the old confirmed text, not an unacknowledged value.
             box.Text=row.Now;
             DetachQuantityEditor();
             _moveAfter=0;
             var completion=BeginScopedActWrite(prepared,row.Name+": "+raw);
-            ScopedWriteCompletion=ShowScopedQuantityInputAsync(row,raw,completion);
+            ScopedWriteCompletion=ShowScopedQuantityInputAsync(row,displayed,completion);
         }
         catch(Exception ex)
         {
@@ -517,8 +518,9 @@ public partial class ActsEditorView
                 new Dictionary<long,decimal>{{position,quantity}},allowConfirmedOverrun: true);
             var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
             if(!Current()) return;
+            var displayed=PreparedQuantityText(prepared,basis.Rows.Single().Target,row.Now);
             var completion=BeginScopedActWrite(prepared,row.Name+": "+raw);
-            await ShowScopedQuantityInputAsync(row,raw,completion);
+            await ShowScopedQuantityInputAsync(row,displayed,completion);
         }
         catch(Exception ex)
         {
@@ -534,15 +536,31 @@ public partial class ActsEditorView
             ShowActRecoveryText(text);
     }
 
+    private static string PreparedQuantityText(SqlWritePreparedCommand prepared,SqlWriteTarget target,string unchangedText)
+    {
+        var index=SqlWriteReceipt.FindTarget(prepared.Intent,target);
+        // A formula-only change can leave its evaluated quantity unchanged.
+        if(index<0) return unchangedText;
+        return prepared.Intent.Changes[index].Desired.Value switch
+        {
+            double value => Qty(Money.FromDouble(value)),
+            null => "",
+            _ => unchangedText
+        };
+    }
+
     private async Task ShowScopedQuantityInputAsync(KsRowVm row,string input,Task completion)
     {
         var preview=row.BeginQuantityPreview(input);
+        var pending=_scopedPending;
         try { await completion; }
         finally
         {
-            // Unknown outcome retains the requested value until the existing recovery read.
-            row.CompleteQuantityPreview(preview,_scopedPending is null
-                ? PendingCellOutcome.Rejected : PendingCellOutcome.Uncertain);
+            // Unknown outcome retains this editor's preview until recovery,
+            // never because a later, different write happens to be pending.
+            bool uncertain=pending is null ? _scopedPending is not null : ReferenceEquals(_scopedPending,pending);
+            row.CompleteQuantityPreview(preview,uncertain
+                ? PendingCellOutcome.Uncertain : PendingCellOutcome.Rejected);
         }
     }
 

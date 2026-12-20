@@ -58,8 +58,8 @@ public sealed class CostSummaryCommandScopeSourceTests
         var source = Source("EstimateView.CostSummary.cs");
         var plan = source[source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummaryNumeric", StringComparison.Ordinal)..
             source.IndexOf("private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup", StringComparison.Ordinal)];
-        var guarded = plan.IndexOf("var directRootPrice = group is null && _summaryMode == \"kp\"", StringComparison.Ordinal);
-        var terminal = plan.IndexOf("? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, rows[0], operation, _scopedSession, input)", StringComparison.Ordinal);
+        var guarded = plan.IndexOf("var directRootPrice = group is null && plan.Mode == \"kp\"", StringComparison.Ordinal);
+        var terminal = plan.IndexOf("? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(plan.Nonce, rows[0], operation, session, input)", StringComparison.Ordinal);
         var ordinary = plan.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogical(", StringComparison.Ordinal);
         var grouped = plan.IndexOf("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(", StringComparison.Ordinal);
         Assert.True(guarded >= 0 && terminal > guarded && ordinary > terminal && grouped > ordinary);
@@ -89,10 +89,10 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.Contains("SqlCostGroupMode.Same", eligibility);
         Assert.Contains("SqlCostGroupMode.Supplier", eligibility);
         Assert.Contains("ScopedSummaryFullSameIds", eligibility);
-        Assert.Contains("SummaryRecs.Where(r => r.Supplier == supplier).Select(r => r.Id)", eligibility);
-        Assert.Contains("SummaryRecs.Where(r => r.SystemId == row.SystemId).Select(r => r.Id)", eligibility);
-        Assert.Contains("SummaryRecs.Where(row => keys.Contains(MaterialsMerge.IdentityKey(row.Name, row.Unit)))", eligibility);
-        Assert.Contains("row.MemberIds.Select(id => originals.Numbers[(id, field)])", eligibility);
+        Assert.Contains("plan.SummaryRows.Where(r => r.Supplier == groupSupplier).Select(r => r.Id)", eligibility);
+        Assert.Contains("plan.SummaryRows.Where(r => r.SystemId == plan.SystemId).Select(r => r.Id)", eligibility);
+        Assert.Contains("summaryRows.Where(row => keys.Contains(MaterialsMerge.IdentityKey(row.Name, row.Unit)))", eligibility);
+        Assert.Contains("plan.MemberIds.Select(id => plan.Originals.Numbers[(id, plan.Field)])", eligibility);
         Assert.DoesNotContain("return ScopedSummaryUnfiltered &&", eligibility);
         Assert.Contains("CreateOwnedLogicalGroup", eligibility);
         Assert.Contains("CreateOwnedSummaryTransportCost", eligibility);
@@ -283,6 +283,32 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.True(capture >= 0 && save > capture);
         Assert.Contains("foreach (var values in snapshot)", method[save..]);
         Assert.DoesNotContain("SummaryGrid.Items", method[save..]);
+    }
+
+    [Fact]
+    public void ScopedSummarySystemTransferPreparesAQuietDetachedCommandButRechecksTheCapturedOwnerAtFifo()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var start = source.IndexOf("private async Task ApplyScopedSummaryTransferAsync()", StringComparison.Ordinal);
+        var end = source.IndexOf("internal async void SummaryTransferSmr_Click", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var body = source[start..end];
+        var confirm = body.IndexOf("SummaryTransferConfirmDialog.Confirm(", StringComparison.Ordinal);
+        var pending = body.IndexOf("_scopedWritePending = true;", StringComparison.Ordinal);
+        var prepare = body.IndexOf("await Task.Run(() =>", StringComparison.Ordinal);
+        var release = body.IndexOf("_scopedWritePending = false;", StringComparison.Ordinal);
+        var submit = body.IndexOf("await SubmitScopedCellAsync(", StringComparison.Ordinal);
+        Assert.True(confirm >= 0 && pending > confirm && prepare > pending && release > prepare && submit > release);
+        Assert.Contains("ownerBeforeAdmission: OwnerCurrent", body[submit..]);
+        Assert.Contains("ReferenceEquals(estimateOwner, _scopedCursor)", body);
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved)", body);
+        var worker = body[prepare..release];
+        Assert.Contains("SqlSystemSmrTransferCommand.CreateOwnedSchema32(nonce, original", worker);
+        Assert.Contains("SqlWriteExecutor.Prepare(command.Intent, command)", worker);
+        Assert.DoesNotContain("_scopedSession", worker);
+        Assert.DoesNotContain("SetStatus(", worker);
+        Assert.DoesNotContain("Подготовка переноса СМР", body);
+        Assert.DoesNotContain("Сохранение…", body);
     }
 
     [Fact]

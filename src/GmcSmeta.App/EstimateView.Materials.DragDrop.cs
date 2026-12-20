@@ -32,6 +32,7 @@ public partial class EstimateView
                 snapshot.Positions.Where(p => p.ParentId is null).Select(p => (p.Id, p.SystemId)), roots.ToHashSet());
     }
     private MaterialsDrag? _materialsDrag;
+    private object? _materialsTransferRelease;
     private EstimateInsertionAdorner? _materialsDragMarker;
     private AdornerLayer? _materialsDragLayer;
 
@@ -265,30 +266,26 @@ public partial class EstimateView
         e.Handled = true;
         ClearMaterialsDragMarker();
         if (e.Data.GetData(MaterialsDragFormat) is not MaterialsDrag source ||
-            !TryMaterialsDrop(source, e.GetPosition(MaterialsGrid), out var system, out var after, out _, out _)) return;
-        try { await MoveMaterialsRowsAsync(source, system, after); }
-        catch (Exception ex) { SetStatus("Перенос не подтверждён: " + ex.Message + ". Проверьте данные перед повтором.", true); }
+            !TryMaterialsDrop(source, e.GetPosition(MaterialsGrid), out var system, out var after, out var hit, out _) ||
+            hit?.Item is not MaterialsRow destination) return;
+        try { await MoveMaterialsRowsAsync(source, system, after, destination); }
+        catch (Exception ex)
+        {
+            if (MaterialsGrid is { } grid && MaterialsGestureCurrent(source.Gesture, grid))
+                SetStatus("Перенос не подтверждён: " + ex.Message + ". Проверьте данные перед повтором.", true);
+        }
     }
 
-    private Task MoveMaterialsRowsAsync(MaterialsDrag source, long system, long? after)
+    private Task MoveMaterialsRowsAsync(MaterialsDrag source, long system, long? after, MaterialsRow destination)
     {
         if (!MaterialsDragCurrent(source)) return Task.CompletedTask;
-        if (_scopedReadNonce is not null)
+        if (_scopedReadNonce is { } nonce)
         {
             if (source.Order is { } order && source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))
                 return ReorderMaterialsSectionAsync(source, order, after);
             if (source.Scoped is not { } scoped || !scoped.Current() ||
                 (source.SourceSystems.Count == 1 && source.SourceSystems.Contains(system))) return Task.CompletedTask;
-            var command = SqlPositionTransferCommand.CreateOwnedSchema32(_scopedReadNonce, scoped.Original,
-                Guid.NewGuid(), _scopedSession, Guid.NewGuid(), source.Roots, system, after);
-            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
-            if (!MaterialsDragCurrent(source)) return Task.CompletedTask;
-            // Keep the exact cost-tab visit/selection until FIFO admission.
-            // After admission the common receipt/readback owns completion.
-            return SubmitScopedEstimateAsync(prepared, "Перемещение материалов", "system_id", "",
-                recoveryPositions: source.Roots,
-                ownerBeforeAdmission: () => ReferenceEquals(source, _materialsDrag) && scoped.Current() &&
-                    MaterialsGrid is { } grid && MaterialsGestureCurrent(source.Gesture, grid));
+            return PrepareReleasedMaterialsTransferAsync(source, scoped, nonce, system, after, destination);
         }
         // Same ordered gate, original baseline, transactional receipt, local Undo
         // and mandatory readback as other material writers. No optimistic reorder.
@@ -298,5 +295,70 @@ public partial class EstimateView
             _cellRecovery.Begin(source.Roots, "order", "", "Перемещение материалов"),
             (connection, contract, revision, baseline) => new CostTabScopedReceipt(SqlServerDatabase.DragPositions(
                 connection, contract, source.Roots, system, after, revision, baseline), "Строки перемещены; порядок сметы обновлён."));
+    }
+
+    private async Task PrepareReleasedMaterialsTransferAsync(MaterialsDrag source, ScopedMaterialsTransfer scoped,
+        string nonce, long system, long? after, MaterialsRow destination)
+    {
+        if (_materialsTransferRelease is not null || _scopedWritePending) return;
+        var destinationSource = destination.Source;
+        var destinationId = destination.PositionId;
+        var destinationIsHeader = destination.IsSystemHeader;
+        var roots = source.Roots.ToArray();
+        var original = scoped.Original;
+        var session = _scopedSession;
+        var release = new object();
+
+        // DoDragDrop clears its live gesture in finally as soon as the drop
+        // handler awaits. Keep the one accepted drop without rerunning hit tests.
+        bool ReleasedOwnerCurrent() => ReferenceEquals(_materialsTransferRelease, release) &&
+            (_materialsDrag is null || ReferenceEquals(_materialsDrag, source)) && scoped.Current() &&
+            MaterialsGrid is { } grid && MaterialsGestureCurrent(source.Gesture, grid) &&
+            destination.SystemId == system && destination.PositionId == destinationId &&
+            destination.IsSystemHeader == destinationIsHeader && ReferenceEquals(destination.Source, destinationSource) &&
+            GridSelectionScope.IsCurrentRow(grid, destination);
+
+        _materialsTransferRelease = release;
+        try
+        {
+            var resumeReload = _reloadTimer.IsEnabled;
+            _reloadTimer.Stop();
+            AttachSaveCloseGuard();
+            _scopedWritePending = true;
+            Interlocked.Increment(ref _pendingWrites);
+            SqlWritePreparedCommand prepared;
+            try
+            {
+                prepared = await Task.Run(() =>
+                {
+                    var command = SqlPositionTransferCommand.CreateOwnedSchema32(nonce, original,
+                        Guid.NewGuid(), session, Guid.NewGuid(), roots, system, after);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                });
+            }
+            finally
+            {
+                _scopedWritePending = false;
+                Interlocked.Decrement(ref _pendingWrites);
+                if (resumeReload && !_detached && IsLoaded) _reloadTimer.Start();
+                if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
+            }
+
+            if (!ReleasedOwnerCurrent())
+            {
+                if (MaterialsGrid is { } grid && MaterialsGestureCurrent(source.Gesture, grid))
+                    SetStatus("Выбор или место вставки изменились. Перенос не отправлен.", true);
+                return;
+            }
+
+            // Do not guess the new structure. The existing receipt and
+            // authoritative readback alone publish a cross-section move.
+            await SubmitScopedEstimateAsync(prepared, "Перемещение материалов", "system_id", "",
+                recoveryPositions: roots, ownerBeforeAdmission: ReleasedOwnerCurrent);
+        }
+        finally
+        {
+            if (ReferenceEquals(_materialsTransferRelease, release)) _materialsTransferRelease = null;
+        }
     }
 }

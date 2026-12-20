@@ -360,7 +360,7 @@ public partial class EstimateView
     }
 
     private bool CanPollScopedSummary(bool foreground = false) =>
-        _estimate is { } estimate && ScopedEstimateReady(estimate) && SummaryGrid is not null &&
+        _estimate is { } estimate && !_scopedWritePending && ScopedEstimateReady(estimate) && SummaryGrid is not null &&
         SummaryPanel.IsVisible && _visibleEstimateMode == "summary" &&
         Window.GetWindow(this) is { IsActive: true } && !_reloadAfterAttach &&
         !_reloadTimer.IsEnabled && CanTransferDocument && _summarySearchDebounce?.IsEnabled != true &&

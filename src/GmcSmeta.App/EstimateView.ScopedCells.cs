@@ -854,7 +854,10 @@ public partial class EstimateView
             }
             if (prepared.Adapter is not SqlFinancialGraphCommand && !row.IsGroup && IsScopedBurstField(field))
                 return AcceptScopedCellBurst(row, field, input, prepared);
-            _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission);
+            if (row.IsGroup && IsScopedGroupPreviewPrice(field))
+                _ = SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, ownerBeforeAdmission);
+            else
+                _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }
@@ -937,7 +940,7 @@ public partial class EstimateView
     }
 
     private async Task SubmitScopedCellAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids, string name, string field, string input,
-        Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null)
+        Func<bool>? ownerBeforeAdmission = null, Action<PendingCellOutcome>? cellOutcome = null, Action? displayAccepted = null)
     {
         var outcomePublished = false;
         void PublishOutcome(PendingCellOutcome outcome)
@@ -948,7 +951,8 @@ public partial class EstimateView
         try
         {
             await SubmitScopedEstimateAsync(prepared, name, field, input, recoveryPositions: ids.Count == 0 ? null : ids,
-                ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: cellOutcome is null ? null : PublishOutcome);
+                ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: cellOutcome is null ? null : PublishOutcome,
+                displayAccepted: displayAccepted);
         }
         catch (Exception ex)
         {

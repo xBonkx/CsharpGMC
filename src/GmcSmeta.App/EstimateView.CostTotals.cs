@@ -67,7 +67,7 @@ public partial class EstimateView
     private bool _totalsBindingIncomplete;
     private readonly SemaphoreSlim _totalsReadGate = new(1, 1);
     private bool TotalsSnapshotReady => _visibleEstimateMode == "totals" &&
-        !_totalsLoading && !_serverConflict &&
+        !_totalsLoading && !_serverConflict && _totalsPendingDisplay is null &&
         !string.IsNullOrWhiteSpace(_totalsRevision) && _totalsRevision == _serverRevision &&
         (_scopedReadNonce is not null
             ? _estimate is { } estimate && ScopedEstimateReady(estimate) && _scopedTotalsGridOriginal is not null &&
@@ -120,7 +120,7 @@ public partial class EstimateView
 
         // A protected document may have perfectly current figures but no article writer.
         var unconfirmed = _scopedReadNonce is not null &&
-            (_totalsBindingIncomplete || _saveAwaitingReadback || _serverConflict || Volatile.Read(ref _pendingWrites) != 0 ||
+            (_totalsPendingDisplay is not null || _totalsBindingIncomplete || _saveAwaitingReadback || _serverConflict || Volatile.Read(ref _pendingWrites) != 0 ||
              _totalsRevision.Length == 0 || _totalsRevision != _serverRevision || _publishedEstimateRevision != _serverRevision ||
              !ReferenceEquals(_totalsFeedOwner, _scopedCursor));
         var notice = unconfirmed ? Visibility.Visible : Visibility.Collapsed;
@@ -165,16 +165,21 @@ public partial class EstimateView
         }
     }
 
+    // Preflight and an unresolved COMMIT cannot authorize a preview clear.
+    private TotalsPendingDisplay? CaptureTotalsPendingReadback() =>
+        !_scopedWritePending && _scopedUnresolved is null && Volatile.Read(ref _pendingWrites) == 0 &&
+        _totalsPendingDisplay is { Outcome: not null } settled ? settled : null;
+
     private async Task LoadCostTotalsAsync()
     {
         if (_estimate is null || TotalsPanel is null || _detached) return;
         if (_totalsLoading || _costTabSavingMode == "totals") return;
         // Refreshes and cache checks must not instantiate an unopened tab.
         if (TotalsView is null && _visibleEstimateMode != "totals") return;
-        if (HasGridEdit(TotalsGrid)) return;
+        if (HasGridEdit(TotalsGrid) || _totalsPendingDisplay is { Outcome: null }) return;
         if (ReferenceEquals(_scopedEstimatePollOwner, TotalsPanel))
             _scopedEstimatePollCancellation?.Cancel();
-        var pendingDisplay = Volatile.Read(ref _pendingWrites) == 0 ? _totalsPendingDisplay : null;
+        var pendingDisplay = CaptureTotalsPendingReadback();
         var expected = _serverRevision;
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -264,7 +269,7 @@ public partial class EstimateView
                 }
                 finally { _totalsReadGate.Release(); }
                 if (financial is null || !ScopedContextCurrent() || !financial.Cursor.IsCompletedContinuationOf(displayed)) return;
-                PublishScopedTotals(financial, displayed, expected);
+                PublishScopedTotals(financial, displayed, expected, pendingDisplay);
                 return;
             }
             var result = await Task.Run(async () =>
@@ -311,14 +316,14 @@ public partial class EstimateView
             {
                 request.Dispose(); // release ownership before updating UI state
                 _totalsLoading = false;
-                if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);
                 SyncTotalsEditAvailability();
                 if (nonce is not null) UpdateUndoButtons();
             }
         }
     }
 
-    private void PublishScopedTotals(SqlServerCostTotals.OwnedTotals financial, SqlWriteFeedCursor owner, string revision)
+    private void PublishScopedTotals(SqlServerCostTotals.OwnedTotals financial, SqlWriteFeedCursor owner, string revision,
+        TotalsPendingDisplay? pendingDisplay = null)
     {
         var contract = _contractId;
         var connection = _sqlConnectionString;
@@ -358,6 +363,8 @@ public partial class EstimateView
             _totalsFeedKinds = financial.EnabledKinds;
             _totalsRevision = revision; // local publication generation, not a SQL CAS
             _totalsBindingIncomplete = false;
+            if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);
+            if (!PublicationCurrent()) return;
             SyncTotalsEditAvailability();
             if (PublicationCurrent()) UpdateUndoButtons();
         }
@@ -378,6 +385,7 @@ public partial class EstimateView
         _estimate is { } estimate && ScopedEstimateReady(estimate) &&
         TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && Window.GetWindow(this) is { IsActive: true } &&
         !_reloadAfterAttach && !_reloadTimer.IsEnabled && CanTransferDocument && !_totalsLoading &&
+        _totalsPendingDisplay is not { Outcome: null } &&
         _costTabSavingMode is null && !_totalsProjection.IsPending && TotalsGrid is { } grid && !HasGridEdit(grid) &&
         !System.Windows.Interop.ComponentDispatcher.IsThreadModal && Mouse.LeftButton == MouseButtonState.Released &&
         !(Keyboard.FocusedElement is TextBox input && IsInside(input, this));
@@ -398,14 +406,18 @@ public partial class EstimateView
         var original = _scopedTotalsGridOriginal;
         var observed = _totalsFeedObserved;
         var published = _totalsPublishedCursor;
-        var canReuse = previous is not null && published is not null &&
+        // The immediate read may have encountered a WPF row transaction.
+        // Retry through the existing idle poll without an unchanged shortcut.
+        var pendingDisplay = CaptureTotalsPendingReadback();
+        var canReuse = pendingDisplay is null && previous is not null && published is not null &&
             _totalsRevision == revision && ReferenceEquals(owner, _totalsFeedOwner) &&
             observed?.IsCompletedContinuationOf(owner) == true;
         bool Current() => !token.IsCancellationRequested && CanPollScopedTotals() &&
             _contractId == contract && _sqlConnectionString == connection && _scopedReadNonce == nonce &&
             _totalsLoadVersion == version && _totalsFeedVisit == visit && _serverRevision == revision &&
             ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(previous, _costTotalsData) &&
-            ReferenceEquals(original, _scopedTotalsGridOriginal) && ReferenceEquals(observed, _totalsFeedObserved);
+            ReferenceEquals(original, _scopedTotalsGridOriginal) && ReferenceEquals(observed, _totalsFeedObserved) &&
+            ReferenceEquals(pendingDisplay, _totalsPendingDisplay);
         try
         {
             await _totalsReadGate.WaitAsync(token);
@@ -421,7 +433,7 @@ public partial class EstimateView
                 (observed is not null && !result.Checkpoint.Cursor.IsCompletedContinuationOf(observed)))
                 throw new InvalidOperationException("Изменилось поколение S-01. Повторно откройте документ.");
             if (result.Data is { } financial)
-                PublishScopedTotals(financial, owner, revision);
+                PublishScopedTotals(financial, owner, revision, pendingDisplay);
             else
             {
                 // A proven unchanged window only advances observation. Keep the
@@ -648,7 +660,7 @@ public partial class EstimateView
         if (editor is null) return;
         var column = e.Column.SortMemberPath ?? "";
         var transport = e.EditingElement.Tag as TotalsTransportInput;
-        if (transport is not null || IsPlainTotalsAmount(row, column))
+        if (_scopedReadNonce is not null || transport is not null)
         {
             if (transport is null || !ReferenceEquals(transport, _totalsTransportInput) ||
                 !ReferenceEquals(transport.Row, row) || !ReferenceEquals(transport.Column, e.Column) ||

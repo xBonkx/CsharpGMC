@@ -12,9 +12,10 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input)
     {
         var row = edit.Row;
-        if (edit.Field is not ("m_uprice" or "m_ucost" or "w_ucost" or "w_usell") || edit.Mode != "kp" || row.Kind != "pos" ||
-            row.IsTransport || row.SupplierGroupKey is not null || edit.MemberIds is not [var id] ||
-            id <= 0 || id != row.PositionId || !ScopedSummaryInlineAdmissionCurrent(edit) ||
+        if (!IsScopedSummaryRate(edit.Field) || row.Kind is not ("pos" or "system") || row.IsTransport ||
+            edit.MemberIds.Length == 0 ||
+            row.Kind == "pos" && edit.Mode == "kp" && (edit.MemberIds is not [var id] || id <= 0 || id != row.PositionId) ||
+            !ScopedSummaryInlineAdmissionCurrent(edit) ||
             SqlServerDatabase.ValidateCellInput(ScopedSummaryNumericField(edit.Field)!, input, out _, out _, out var value) is not null)
             return null;
 
@@ -24,8 +25,9 @@ public partial class EstimateView
         if (!ScopedSummaryInlineAdmissionCurrent(edit) || !ReferenceEquals(source, SummaryGrid.ItemsSource))
             return null;
         var token = _summarySalePreviewOwner = new(row);
-        var complete = row.BeginSalePricePreview(edit.Field is "w_ucost" or "w_usell"
-            ? Money.Format(value ?? 0m) : value is > 0m ? Money.Format(value.Value) : "—", edit.Field);
+        // This is the operator's pending unit rate, not a financial total.
+        // Group members, margins and dependent totals still require the SQL readback.
+        var complete = row.BeginSalePricePreview(value is decimal rate ? Money.Format(rate) : "", edit.Field);
         return outcome =>
         {
             if (ReferenceEquals(_summarySalePreviewOwner, token) && visit == _summaryFeedVisit &&
@@ -55,7 +57,6 @@ public partial class EstimateView
         public string PreviewWorkCostText => PreviewText("w_ucost", WorkCostText);
         public string PreviewWorkSellText => PreviewText("w_usell", WorkSellText);
         public string PreviewSalePriceText => PreviewText("m_uprice", PriceUnitText);
-        public string PreviewSalePriceStatus => SalePreviews.TryGetValue(this, out var slot) ? slot.Status : "";
 
         internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice")
         {
@@ -82,7 +83,6 @@ public partial class EstimateView
                 Notify(nameof(PreviewCostText));
                 Notify(nameof(PreviewWorkCostText));
                 Notify(nameof(PreviewWorkSellText));
-                Notify(nameof(PreviewSalePriceStatus));
             }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }

@@ -367,8 +367,15 @@ public partial class EstimateView
     }
 
     private async Task ApplyScopedArticleAsync(SqlTotalsArticleOriginal? original,
-        string field, decimal? value, string caption, string input, Func<bool>? ownerBeforeAdmission = null)
+        string field, decimal? value, string caption, string input, Func<bool>? ownerBeforeAdmission = null,
+        Action<PendingCellOutcome>? cellOutcome = null)
     {
+        var outcomePublished = false;
+        Action<PendingCellOutcome>? outcomeCallback = cellOutcome is null ? null : outcome =>
+        {
+            outcomePublished = true;
+            NotifyPendingCellOutcome(cellOutcome, outcome);
+        };
         try
         {
             if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
@@ -406,16 +413,17 @@ public partial class EstimateView
                         article, value, Guid.NewGuid(), _scopedSession);
                 }
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(grouped.Intent, grouped), caption, field, input,
-                    ownerBeforeAdmission: ownerBeforeAdmission);
+                    ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: outcomeCallback);
                 return;
             }
             var command = SqlTotalsArticleCommand.CreateOwnedSchema32(_scopedReadNonce!, original,
                 Guid.NewGuid(), _scopedSession, new Dictionary<SqlTotalsArticle, decimal?> { [article] = value });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), caption, field, input,
-                ownerBeforeAdmission: ownerBeforeAdmission);
+                ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: outcomeCallback);
         }
         catch (Exception ex)
         {
+            if (!outcomePublished) NotifyPendingCellOutcome(cellOutcome, PendingCellOutcome.Rejected);
             _cellRecovery.RecordFailure(_cellRecovery.BeginContract(_contractId, field, input, caption), false, ex.Message);
             SetStatus(caption + ": " + ex.Message, true);
             ScheduleCellRecoveryReport();
@@ -894,7 +902,7 @@ public partial class EstimateView
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
         _scopedWritePending = true;
-        var pending = Interlocked.Increment(ref _pendingWrites);
+        Interlocked.Increment(ref _pendingWrites);
         InvalidateSparseReadback(); // structural financial edit: full reload
         if (_inlineStagesOn && (IsScopedStageCommand(prepared.Adapter) || prepared.Adapter is SqlPositionOrderCommand ||
                 prepared.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true }) &&
@@ -914,7 +922,7 @@ public partial class EstimateView
             }
             else RequireStageReadback();
         }
-        SetStatus($"Сохранение… ({pending})", false);
+        SyncTotalsEditAvailability();
 
         string? failure = null;
         SqlWriteExecutionResult? confirmed = null;
@@ -955,7 +963,7 @@ public partial class EstimateView
                     RecordScopedFinancialHistory(prepared, confirmed, historyDirection, historySource: historySource);
                     _saveAwaitingReadback = true;
                     _saveError = null;
-                    SetStatus(caption + ": записано, идёт сверка…", false);
+                    SyncTotalsEditAvailability();
                 }
                 else
                 {

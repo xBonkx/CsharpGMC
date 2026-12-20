@@ -359,7 +359,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     }
     private PendingCellDisplay? _pricePreview;
     public string PreviewPriceText => _pricePreview?.Text ?? DisplayPriceText;
-    public string PreviewPriceStatus => _pricePreview?.Status ?? "";
+    public string PreviewPriceStatus => IsGroup ? "" : _pricePreview?.Status ?? "";
 
     internal Action<PendingCellOutcome> BeginPricePreview(string text)
     {

@@ -502,7 +502,7 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <StackPanel VerticalAlignment="Center" ToolTip="{Binding PreviewSalePriceStatus}">
+                        <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="{Binding PreviewSalePriceText}">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">

@@ -6,7 +6,7 @@ public sealed class ScopedTotalsIdleRowReadbackTests
     public void NavigationCommitsTheTaggedEditorNotTheDestination()
     {
         var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
-        var guard = helper.Split("return new(row, column, original, article, () =>")[1]
+        var guard = helper.Split("bool CurrentOwner() =>")[1]
             .Split("private Task TotalsCommitAsync")[0];
         Assert.DoesNotContain("grid.CurrentCell", guard);
         Assert.Contains("cell.IsEditing", guard);

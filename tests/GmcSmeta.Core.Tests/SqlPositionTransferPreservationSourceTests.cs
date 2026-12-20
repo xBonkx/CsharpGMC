@@ -64,7 +64,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
         var shared = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedDiscount.cs"));
         Assert.Contains("ownerBeforeAdmission: ownerCurrent", transfer);
         var submit = shared[shared.IndexOf("private async Task SubmitScopedEstimateAsync(", StringComparison.Ordinal)..];
-        var callbacks = submit.IndexOf("SetStatus($\"Сохранение… ({pending})\", false);", StringComparison.Ordinal);
+        var callbacks = submit.IndexOf("SyncTotalsEditAvailability();", StringComparison.Ordinal);
         var dispatch = submit.IndexOf("DispatchScopedEstimateAsync(prepared, connectionString, nonce, cursor.ProtocolEpoch, ownerBeforeAdmission, displayAccepted)", StringComparison.Ordinal);
         Assert.True(callbacks >= 0 && dispatch > callbacks);
         var boundary = submit[submit.IndexOf("private async Task<ScopedDispatchOutcome> DispatchScopedEstimateAsync(", StringComparison.Ordinal)..];
@@ -99,15 +99,26 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("original.MatchesMaterialsProjection(data)", source);
         Assert.Contains("Rows.Where(e => e.Outside != true)", native);
         var route = source[source.IndexOf("private Task MoveMaterialsRowsAsync", StringComparison.Ordinal)..];
-        var owned = route.IndexOf("if (_scopedReadNonce is not null)", StringComparison.Ordinal);
-        var prepare = route.IndexOf("SqlWriteExecutor.Prepare(command.Intent, command)", StringComparison.Ordinal);
-        var fifo = route.IndexOf("return SubmitScopedEstimateAsync", StringComparison.Ordinal);
+        var owned = route.IndexOf("if (_scopedReadNonce", StringComparison.Ordinal);
         var legacy = route.IndexOf("return QueueMaterialsChange", StringComparison.Ordinal);
-        Assert.True(owned >= 0 && prepare > owned && fifo > prepare && legacy > fifo);
-        Assert.Contains("ownerBeforeAdmission: () => ReferenceEquals(source, _materialsDrag) && scoped.Current()", route[fifo..legacy]);
+        Assert.True(owned >= 0 && legacy > owned);
         Assert.DoesNotContain("SqlServerDatabase.DragPositions", route[owned..legacy]);
+        Assert.Contains("return ReorderMaterialsSectionAsync(source, order, after);", route[owned..legacy]);
+        Assert.Contains("return PrepareReleasedMaterialsTransferAsync", route[owned..legacy]);
+
+        var release = route[route.IndexOf("private async Task PrepareReleasedMaterialsTransferAsync", StringComparison.Ordinal)..];
+        var worker = release.IndexOf("prepared = await Task.Run(", StringComparison.Ordinal);
+        var prepared = release.IndexOf("return SqlWriteExecutor.Prepare(command.Intent, command)", StringComparison.Ordinal);
+        var recheck = release.IndexOf("if (!ReleasedOwnerCurrent())", StringComparison.Ordinal);
+        var fifo = release.IndexOf("await SubmitScopedEstimateAsync", StringComparison.Ordinal);
+        Assert.True(worker >= 0 && prepared > worker && recheck > prepared && fifo > recheck);
+        Assert.DoesNotContain("MaterialsGrid", release[worker..prepared]);
+        Assert.DoesNotContain("scoped.Current()", release[worker..prepared]);
+        Assert.Contains("ReferenceEquals(_materialsTransferRelease, release)", release);
+        Assert.Contains("(_materialsDrag is null || ReferenceEquals(_materialsDrag, source))", release);
+        Assert.Contains("GridSelectionScope.IsCurrentRow(grid, destination)", release);
+        Assert.Contains("ownerBeforeAdmission: ReleasedOwnerCurrent", release[fifo..]);
         Assert.Contains("sameSystem ? source.Order?.DragCurrent() != true : source.Scoped?.Current() != true", source);
-        Assert.Contains("return ReorderMaterialsSectionAsync(source, order, after);", route[owned..prepare]);
     }
 
     [Fact]

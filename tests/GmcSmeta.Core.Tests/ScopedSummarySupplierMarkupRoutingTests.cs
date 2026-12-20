@@ -23,7 +23,8 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
     {
         var source = Source("EstimateView.CostSummary.cs");
         var begin = Between(source, "internal void SummaryGrid_BeginningEdit", "internal void SummaryGrid_PreparingCellForEdit");
-        Assert.Contains("IsScopedSummarySupplierMarkup(row, column) || SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null", begin);
+        Assert.Contains("IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is (\"w_ucost\" or \"w_usell\")", begin);
+        Assert.Contains("SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null", begin);
         var admit = Between(source, "private bool ScopedSummaryInlineAdmissionCurrent", "private static string? SummaryInlineText");
         Assert.Contains("ReferenceEquals(edit.SupplierMarkupWitnesses, _scopedSummarySuppliers)", admit);
         Assert.Contains("ReferenceEquals(edit.NumericOriginals, _scopedSummaryNumbers)", admit);
@@ -37,8 +38,8 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
         Assert.DoesNotContain("SqlFinancialGraphCommand", prepare);
         var proof = Between(source, "private IReadOnlyDictionary<long, SqlCostGroupOriginal.SummarySupplierMember>? ScopedSummarySupplierWorkMembers",
             "private bool ScopedSummaryNumericReady");
-        Assert.Contains("SummaryRecs.Where(entry", proof);
-        Assert.Contains("row.MemberIds.All(full.ContainsKey)", proof);
+        Assert.Contains("summaryRows.Where(entry", proof);
+        Assert.Contains("memberIds.All(full.ContainsKey)", proof);
         Assert.Contains("witness.ProcurementId, supplierId, witness.Source", proof);
         Assert.Contains("!witness.IsProcurementAbsent", source);
     }

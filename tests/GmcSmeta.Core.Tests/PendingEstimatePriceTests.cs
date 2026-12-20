@@ -56,4 +56,23 @@ public sealed class PendingEstimatePriceTests
         var view = File.ReadAllText(Path.Combine(app, "EstimateView.PricePreview.cs"));
         Assert.DoesNotContain("PriceText =", view);
     }
+
+    [Fact]
+    public void ScopedGroupPriceUsesExactProjectedOwnerAndShowsOnlyAfterAdmission()
+    {
+        var app = AppResourceSource.AppDirectory();
+        var preview = File.ReadAllText(Path.Combine(app, "EstimateView.PricePreview.cs"));
+        Assert.Contains("row.IsVirtual && !row.IsGroup", preview);
+        Assert.Contains("EstimateGrid.Items.Contains(row)", preview);
+        Assert.Contains("row.GroupMemberIds.SequenceEqual(ids)", preview);
+        Assert.Contains("ScopedIdentityHandoffReady()", preview);
+        Assert.Contains("displayAccepted:", preview);
+        Assert.Contains("group?.ClearPricePreview()", preview);
+
+        var cells = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedCells.cs"));
+        Assert.Contains("SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, ownerBeforeAdmission)", cells);
+        Assert.Contains("displayAccepted: displayAccepted", cells);
+        var row = File.ReadAllText(Path.Combine(app, "EditableEstimateRow.cs"));
+        Assert.Contains("PreviewPriceStatus => IsGroup ? \"\"", row);
+    }
 }

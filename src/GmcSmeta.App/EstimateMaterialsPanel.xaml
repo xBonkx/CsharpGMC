@@ -229,11 +229,11 @@
                                     CellStyle="{StaticResource MaterialsCellOrange}" HeaderStyle="{StaticResource CompactCostMoneyHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding PendingCostText}" ToolTip="{Binding CostTooltip, Converter={StaticResource NonBlankToolTip}}">
+                        <TextBlock Text="{Binding PendingCostText}" ToolTip="{Binding PendingCostTooltip, Converter={StaticResource NonBlankToolTip}}">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource CompactCostMoney}">
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding CostMissing}" Value="True">
+                                        <DataTrigger Binding="{Binding PendingCostMissing}" Value="True">
                                             <Setter Property="Foreground" Value="#DC2626"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding CostWork}" Value="True">

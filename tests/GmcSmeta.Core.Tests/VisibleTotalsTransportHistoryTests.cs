@@ -47,7 +47,8 @@ public sealed class VisibleTotalsTransportHistoryTests
         Assert.DoesNotContain("(\"smr\", \"sell\") => SqlTotalsArticle.SmrAmount,", helper);
         Assert.Contains("[transport.Article] = value", helper);
         Assert.Contains("PlainTotalsCell(change.Field) is { } cell && PlainTotalsArticle(cell.Key, cell.Column) is not null", helper);
-        Assert.Contains("IsPlainTotalsAmount(row, column)", App("EstimateView.CostTotals.cs"));
+        Assert.Contains("if (_scopedReadNonce is not null || transport is not null)", view);
+        Assert.Contains("PlainTotalsArticle(row, column.SortMemberPath) == article", helper);
     }
 
     [Fact]
@@ -77,7 +78,8 @@ public sealed class VisibleTotalsTransportHistoryTests
         Assert.Contains("ReferenceEquals(header, _headerTotalsInput) && header.Current()", header);
         Assert.Contains("ownerBeforeAdmission: ownerBeforeAdmission", route);
         Assert.Contains("IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])", route);
-        Assert.Contains("if (IsVisibleHeaderTotalsHistory(previous.Command))\r\n                numericOwner = CaptureHeaderTotalsHistoryOwner(undo, previous);", route);
+        Assert.Contains("if (IsVisibleHeaderTotalsHistory(previous.Command))\n                numericOwner = CaptureHeaderTotalsHistoryOwner(undo, previous);",
+            route.Replace("\r\n", "\n", StringComparison.Ordinal));
     }
 
     [Fact]

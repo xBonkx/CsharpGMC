@@ -16,14 +16,14 @@ public sealed class VisibleTotalsTransportSubmitTests
         var submit = App("EstimateView.ScopedDiscount.cs");
         Assert.Contains("_totalsTransportInput = CaptureTotalsTransportInput(grid, row, e.Column)", edit);
         Assert.Contains("e.EditingElement.Tag = _totalsTransportInput", edit);
-        Assert.Contains("transport is not null || IsPlainTotalsAmount(row, column)", edit);
+        Assert.Contains("_scopedReadNonce is not null || transport is not null", edit);
         Assert.Contains("ReferenceEquals(transport.Column, e.Column)", edit);
         Assert.Contains("ReferenceEquals(transport.Row, row)", edit);
         Assert.Contains("transport.Current()", edit);
         Assert.Contains("transport.Original", helper);
         Assert.Contains("ownerBeforeAdmission:", helper);
         Assert.Contains("ReferenceEquals(transport, _totalsTransportInput) && transport.Current()", helper);
-        Assert.DoesNotContain("TotalsSnapshotReady", helper[helper.IndexOf("return new(row, column, original, article, () =>", StringComparison.Ordinal)..helper.IndexOf("private Task TotalsCommitAsync", StringComparison.Ordinal)]);
+        Assert.DoesNotContain("TotalsSnapshotReady", helper[helper.IndexOf("bool CurrentOwner() =>", StringComparison.Ordinal)..helper.IndexOf("private Task TotalsCommitAsync", StringComparison.Ordinal)]);
         foreach (var fence in new[] { "ReferenceEquals(row, grid.CurrentCell.Item)", "ReferenceEquals(column, grid.CurrentCell.Column)",
             "ReferenceEquals(original, _scopedTotalsGridOriginal)", "visit == _totalsFeedVisit", "load == _totalsLoadVersion" })
             Assert.Contains(fence, helper);
@@ -42,14 +42,51 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("{Binding CostRaw, Mode=OneTime}", view);
         Assert.Contains("{Binding SellRaw, Mode=OneTime}", view);
         Assert.Contains("transport.Original", helper);
-        Assert.Contains("if (!save.IsCompleted && transport.Current()", helper);
-        Assert.Contains("await save;", helper);
-        Assert.Contains("_serverConflict || _saveError is not null", helper);
+        Assert.Contains("if (!IsOwned() || !transport.Current()) return;", helper);
+        Assert.Contains("await save(IsOwned, Complete);", helper);
+        Assert.Contains("outcome == PendingCellOutcome.Rejected) ClearTotalsPendingDisplay(pending)", helper);
+        Assert.Contains("outcome == PendingCellOutcome.Uncertain", helper);
+        Assert.Contains("_totalsPendingDisplay is { Outcome: not null } settled", pane);
+        var publication = pane[pane.IndexOf("private void PublishScopedTotals", StringComparison.Ordinal)..];
+        Assert.True(publication.IndexOf("_totalsRevision = revision", StringComparison.Ordinal) <
+            publication.IndexOf("ClearTotalsPendingDisplay(pendingDisplay)", StringComparison.Ordinal));
         Assert.Contains("if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;", helper);
         Assert.Contains("if (!view.TotalsGrid.IsVisible) ClearTotalsPendingDisplay", pane);
         Assert.Contains("if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);", pane);
         Assert.Contains("""CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : CostText""", helper);
         Assert.Contains("""SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : SellText""", helper);
+    }
+
+    [Fact]
+    public void Every_admitted_totals_article_displays_only_entered_value_before_sql_path()
+    {
+        var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
+        var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
+        var shared = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        var show = helper.IndexOf("transport.Row.SetPendingDisplay(column, display);", StringComparison.Ordinal);
+        var dispatch = helper.IndexOf("await save(IsOwned, Complete);", StringComparison.Ordinal);
+        Assert.True(show >= 0 && dispatch > show);
+        Assert.Contains("SqlTotalsArticlePolicy.TryFind(TotalsField(row.Key, column.SortMemberPath), out var article)", helper);
+        Assert.Contains("!ScopedArticleAvailable(original, article)", helper);
+        Assert.Contains("ApplyScopedArticleAsync(transport.Original", helper);
+        Assert.Contains("CurrentOwner()", helper);
+        Assert.Contains("cellOutcome: complete", helper);
+        Assert.Contains("_totalsPendingDisplay is not null || _totalsBindingIncomplete", pane);
+        Assert.Contains("cellOutcome: outcomeCallback", shared);
+        Assert.DoesNotContain("⏳", helper);
+    }
+
+    [Fact]
+    public void Settled_value_can_still_be_published_after_the_first_read_met_an_active_row_editor()
+    {
+        var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
+        var poll = pane[pane.IndexOf("private bool CanPollScopedTotals()", StringComparison.Ordinal)..
+            pane.IndexOf("// ------------------------------------------------------------------ show", StringComparison.Ordinal)];
+        Assert.Contains("_totalsPendingDisplay is not { Outcome: null }", poll);
+        Assert.Contains("var pendingDisplay = CaptureTotalsPendingReadback();", poll);
+        Assert.Contains("var canReuse = pendingDisplay is null &&", poll);
+        Assert.Contains("ReferenceEquals(pendingDisplay, _totalsPendingDisplay)", poll);
+        Assert.Contains("PublishScopedTotals(financial, owner, revision, pendingDisplay);", poll);
     }
 
     [Theory]

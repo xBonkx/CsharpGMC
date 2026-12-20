@@ -21,7 +21,13 @@ public partial class EstimateView
             if (_detached || !IsLoaded || !IsVisible || CacheReadOrWriteInProgress ||
                 HasUnsettledCacheWrites || HasActiveEstimateEdit() ||
                 _cellRecovery.ReportVersion <= _lastPresentedCellRecovery) return;
-            ShowCellRecoveryReport(Window.GetWindow(this));
+            if (_scopedReadNonce is not null)
+            {
+                // Keep the exact recovery ledger and manual menu. A background
+                // completion must not steal focus or interrupt the next editor.
+                SetStatus("Есть неподтверждённые правки · ПКМ → Несохранённые правки…", true);
+            }
+            else ShowCellRecoveryReport(Window.GetWindow(this));
         }), DispatcherPriority.Background);
     }
 

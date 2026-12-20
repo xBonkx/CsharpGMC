@@ -10,6 +10,9 @@ public partial class EstimateView
         private bool _previewCost;
         public string PendingSaleText => !_previewCost ? _salePreview?.Text ?? PriceText : PriceText;
         public string PendingCostText => _previewCost ? _salePreview?.Text ?? CostText : CostText;
+        public bool PendingCostMissing => _previewCost && _salePreview?.Text is { } pending
+            ? pending == "—" : CostMissing;
+        public string PendingCostTooltip => _previewCost && _salePreview?.Text is not null ? "" : CostTooltip;
         public string PendingSaleStatus => _salePreview?.Status ?? "";
         public string PendingSaleMarker => PendingSaleStatus switch
         {
@@ -17,7 +20,7 @@ public partial class EstimateView
             "Исход неизвестен" => "?",
             _ => "…"
         };
-        public string PriceTooltip => PendingSaleStatus;
+        public string PriceTooltip => _previewCost ? "" : PendingSaleStatus;
 
         internal PendingCellDisplay.Edit BeginSalePreview(string text, bool cost = false)
         {
@@ -36,6 +39,8 @@ public partial class EstimateView
             {
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleText)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingCostText)));
+                PropertyChanged?.Invoke(this, new(nameof(PendingCostMissing)));
+                PropertyChanged?.Invoke(this, new(nameof(PendingCostTooltip)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleStatus)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleMarker)));
                 PropertyChanged?.Invoke(this, new(nameof(PriceTooltip)));
@@ -57,7 +62,11 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginMaterialsSalePreview(ScopedMaterialsEditor editor, string input)
     {
         var row = editor.Row;
-        if (editor.Field is not ("price" or "cost_price" or "work_cost" or "work_sell") || row.IsGroup || row.IsSub || row.IsSystemHeader ||
+        var plannedPurchase = editor.Field == "purchase_price";
+        if (!plannedPurchase && editor.Field is not ("price" or "cost_price" or "work_cost" or "work_sell") ||
+            row.IsGroup || row.IsSub || row.IsSystemHeader ||
+            (plannedPurchase && (row.IsWork || row.HasFact ||
+                row.Source is not { ParentId: null, Fact: null, IsAreaSummary: false, Work: false })) ||
             editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId ||
             editor.Visit != _materialsFeedVisit || editor.Contract != _contractId ||
             editor.Nonce != _scopedReadNonce || !ReferenceEquals(editor.Snapshot, _materialsData) ||
@@ -67,8 +76,11 @@ public partial class EstimateView
                 row.IsWork && editor.Field == "price" ? "work_sell" : editor.Field, input, out _, out _, out var value) is not null)
             return null;
 
-        var token = row.BeginSalePreview(value is decimal amount ? MatMoney(amount) : MatMoney(0m),
-            cost: editor.Field is "cost_price" or "work_cost");
+        // Preview the edited unit price only. The authoritative projection
+        // still owns sums and margin; a planned value must not hide an invoice fact.
+        var text = plannedPurchase && value is null ? MissingMaterialPurchaseText(row.Price)
+            : MatMoney(value ?? 0m);
+        var token = row.BeginSalePreview(text, cost: plannedPurchase || editor.Field is "cost_price" or "work_cost");
         var preview = new MaterialsSalePreview(token, editor.Visit);
         _materialsSalePreviews[row] = preview;
         row.NotifySalePreview();
