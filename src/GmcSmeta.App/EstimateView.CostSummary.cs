@@ -197,6 +197,7 @@ public partial class EstimateView
         ++_summaryViewRestoreGeneration;
         _summaryLoading = false;
         _summaryLoadRequest.Cancel();
+        SummaryView?.ClearFirstPaint();
     }
 
     private void InvalidateCostSummary()
@@ -288,11 +289,32 @@ public partial class EstimateView
         var version = ++_summaryLoadVersion;
         using var request = _summaryLoadRequest.Begin();
         var token = request.Token;
+        var previewView = !force && nonce is not null && SummaryGrid.ItemsSource is null &&
+            _costSummaryData is null && _summaryPendingView is null ? SummaryView : null;
+        bool ReadCurrent() => CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) &&
+            !_detached && _scopedReadNonce == nonce;
+        bool ScopedReadCurrent(SqlWriteFeedCursor? result) =>
+            _visibleEstimateMode == "summary" && expected == _serverRevision &&
+            visit == _summaryFeedVisit && ReferenceEquals(document, _estimate) &&
+            ReferenceEquals(summaryBasis, _summaryFeedBasis) && ReferenceEquals(observed, _summaryFeedObserved) &&
+            ReferenceEquals(displayed, _scopedCursor) && result?.IsCompletedContinuationOf(displayed) == true &&
+            Volatile.Read(ref _pendingWrites) == 0 && !HasGridEdit(SummaryGrid);
         try
         {
             if (nonce is not null) UpdateUndoButtons();
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
+            var dispatcher = Dispatcher;
+            void PostFirstRows(SqlWriteFeedCursor cursor, SummaryFirstPaintRow[] rows) =>
+                dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    if (previewView is null || !ReadCurrent() || !ScopedReadCurrent(cursor) ||
+                        !ReferenceEquals(SummaryView, previewView) || !previewView.IsVisible ||
+                        SummaryGrid.ItemsSource is not null || _costSummaryData is not null ||
+                        !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
+                    previewView.ShowFirstPaint(rows);
+                    StartupTrace.Mark("embedded_summary_initial_rows_bound");
+                }));
             var snapshot = await Task.Run(async () =>
             {
                 if (nonce is not null)
@@ -305,7 +327,8 @@ public partial class EstimateView
                         var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct);
                         return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
                     }, token);
-                    var scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache);
+                    var scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache,
+                        previewView is null ? null : rows => PostFirstRows(scopedData.Cursor, rows));
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
                         Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared,
@@ -331,17 +354,10 @@ public partial class EstimateView
                     Labels: (Dictionary<long, string>?)prepared.Input.Labels, Search: (CostSummarySearchIndex?)prepared.Input.Index,
                     Baseline: (CellWriteBaseline?)baseline, Prepared: (PreparedSummaryProjection?)prepared, Cursor: (SqlWriteFeedCursor?)null, Owned: (OwnedSummarySnapshot?)null, Kinds: (IReadOnlySet<string>?)null);
             }, token);
-            if (!CostReadCurrent(request, version, _summaryLoadVersion, contract, connection) || _detached ||
-                _scopedReadNonce != nonce) return;
+            if (!ReadCurrent()) return;
             if (nonce is not null)
             {
-                if (_visibleEstimateMode != "summary" || expected != _serverRevision ||
-                    visit != _summaryFeedVisit || !ReferenceEquals(document, _estimate) ||
-                    !ReferenceEquals(summaryBasis, _summaryFeedBasis) ||
-                    !ReferenceEquals(observed, _summaryFeedObserved) ||
-                    !ReferenceEquals(displayed, _scopedCursor) ||
-                    snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true ||
-                    Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(SummaryGrid)) return;
+                if (!ScopedReadCurrent(snapshot.Cursor)) return;
             }
             else if (!ConfirmCostTabRevision(expected, snapshot.Revision)) return;
             if (snapshot.Data is null)
@@ -369,6 +385,7 @@ public partial class EstimateView
             {
                 request.Dispose(); // release ownership before updating UI state
                 _summaryLoading = false;
+                previewView?.ClearFirstPaint();
                 if (nonce is not null) UpdateUndoButtons();
                 SummaryUpdateTransferButton();
             }
@@ -764,6 +781,7 @@ public partial class EstimateView
     // ------------------------------------------------------------------ toolbar events
     internal void SummarySearch_TextChanged(object sender, TextChangedEventArgs e)
     {
+        SummaryView?.ClearFirstPaint();
         if (_costSummaryData is null || _detached) return;
         ++_summaryTransportFilterVersion;
         CancelSummarySearchProjection();
@@ -899,6 +917,7 @@ public partial class EstimateView
     // choice. Dirty state blocks edits/exports against the old visible rows.
     private void SummaryRefreshExplicitView(bool forceRebind = true)
     {
+        SummaryView?.ClearFirstPaint();
         if (_costSummaryData is { } data && data.Rows.Count >= BackgroundSearchRowThreshold &&
             !_summaryCellWorkerActive && !_summaryProjection.IsPending &&
             !string.IsNullOrWhiteSpace(_summaryRevision) && _summaryRevision == _serverRevision &&

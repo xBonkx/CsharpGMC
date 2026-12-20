@@ -48,7 +48,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
     // initial rows. On the worker all inputs are private snapshots.
     internal List<EditableEstimateRow> BuildVisibleDocumentRows(
         IReadOnlyList<EstimateRow> projected, IReadOnlyList<EstimateRow> documentRows,
-        IReadOnlySet<int> collapsedSections, IReadOnlySet<int> expandedAreas,
+        Func<int, bool> sectionCollapsed, IReadOnlySet<int> expandedAreas,
         bool ordinaryComponentsCollapsed, bool honorFolds, bool flat,
         bool showPositionNumbers, CancellationToken token = default)
     {
@@ -59,13 +59,18 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         foreach (var row in Project(projected, documentRows))
         {
             token.ThrowIfCancellationRequested();
-            if (row.IsSystem && row.Level == 0)
+            if (row.IsSystem)
             {
-                rootFolded = honorFolds && collapsedSections.Contains(row.Source.SystemId);
-                subFolded = false;
+                var collapsed = honorFolds && sectionCollapsed(row.Source.SystemId);
+                row.IsCollapsed = collapsed;
+                if (row.Level == 0)
+                {
+                    rootFolded = collapsed;
+                    subFolded = false;
+                }
+                else if (row.Level == 1)
+                    subFolded = collapsed;
             }
-            else if (row.IsSystem && row.Level == 1)
-                subFolded = honorFolds && collapsedSections.Contains(row.Source.SystemId);
 
             if (rootFolded && row.Level > 0) continue;
             if (subFolded && row.Level > 1) continue;
@@ -102,7 +107,7 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         HashSet<int> expandedAreas, bool ordinaryComponentsCollapsed, CancellationToken token)
     {
         var index = new EstimateRowViewIndex(rows);
-        var visible = index.BuildVisibleDocumentRows(sources, sources, collapsedSections,
+        var visible = index.BuildVisibleDocumentRows(sources, sources, collapsedSections.Contains,
             expandedAreas, ordinaryComponentsCollapsed, honorFolds: true, flat: false,
             showPositionNumbers: false, token: token);
         return new InitialProjection(index, sources, collapsedSections, expandedAreas,

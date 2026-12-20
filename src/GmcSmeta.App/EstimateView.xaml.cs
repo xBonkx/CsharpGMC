@@ -274,7 +274,8 @@ public partial class EstimateView : UserControl
     }
 
     private bool SetDocument(EstimateDocument est, DocRow metadata, DocRow? stageParent,
-        long request, long visit, CancellationToken token, List<EditableEstimateRow>? initialRows = null, EstimateLoad? scopedInsert = null)
+        long request, long visit, CancellationToken token, List<EditableEstimateRow>? initialRows = null,
+        EstimateLoad? scopedInsert = null, EstimateRowViewIndex.InitialProjection? initialProjection = null)
     {
         var focusCursor = _scopedCursor;
         // Only a revision-fenced authoritative readback may clear an uncertain deletion.
@@ -316,7 +317,9 @@ public partial class EstimateView : UserControl
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
             nextRows = initialRows is not null && previousRows.Count == 0
                 ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, !_inlineStagesOn);
-        if (_rowViewIndex is { } index &&
+        if (initialProjection is not null && ReferenceEquals(initialProjection.Index.Rows, nextRows))
+            _rowViewIndex = initialProjection.Index;
+        else if (_rowViewIndex is { } index &&
             (!ReferenceEquals(index.Rows, _rows) || !index.TryAdvance(nextRows)))
             _rowViewIndex = null;
         _rows = nextRows;
@@ -324,8 +327,15 @@ public partial class EstimateView : UserControl
             section.IsCollapsed = _collapsedSectionIds.Contains(section.Source.SystemId);
         foreach (var summary in _rows.Where(r => r.IsAreaSummary))
             summary.IsCollapsed = !_expandedAreaSummaries.Contains(summary.Id);
+        // The earlier SetDocument stages can invoke UI callbacks; a plan
+        // belongs only to the same completed read at the binding boundary.
+        var initialOwnerCurrent = initialProjection is not null &&
+            _reloadGate.IsLatest(request) && !token.IsCancellationRequested && visit == _scopedEstimateVisit &&
+            ReferenceEquals(est, _estimate) && ReferenceEquals(focusCursor, _scopedCursor) &&
+            (focusCursor is null || MeetsScopedEstimateReadFloor(focusCursor));
         using (StartupTrace.Measure("estimate_ui_projection"))
-            if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback)) return false;
+            if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback,
+                initialProjection: initialOwnerCurrent ? initialProjection : null)) return false;
         var insertedFocus = ScopedInsertedPositionFocus(scopedInsert);
         var focusId = insertedFocus ?? _focusAfterReload ?? selectedId;
         var focusSystem = insertedFocus.HasValue ? null : _focusSystemAfterReload;
@@ -951,7 +961,14 @@ public partial class EstimateView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private bool ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false, bool bulkReadback = false)
+    private bool CanPrepareInitialEstimateProjection() =>
+        _isKp && !_detached && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+        _temporaryGroupMode == EstimateViewProjection.DocumentOrder &&
+        _temporarySort == EstimateViewProjection.DocumentOrder && !_flatTemporaryView &&
+        !_noPriceTemporaryView && string.IsNullOrWhiteSpace(EstimateSearch.Text);
+
+    private bool ApplyFilter(bool expandAllGroups = false, bool deleteReadback = false, bool moveReadback = false,
+        bool bulkReadback = false, EstimateRowViewIndex.InitialProjection? initialProjection = null)
     {
         // Synchronous projection callbacks must not start another rebind or
         // begin editing a row while the source and its selection are changing.
@@ -959,7 +976,7 @@ public partial class EstimateView : UserControl
         _estimateProjectionPublishing = true;
         try
         {
-            if (ApplyFilterCore(expandAllGroups, deleteReadback, moveReadback, bulkReadback)) return true;
+            if (ApplyFilterCore(expandAllGroups, deleteReadback, moveReadback, bulkReadback, initialProjection)) return true;
             return DeferEstimateProjection();
         }
         finally { _estimateProjectionPublishing = false; }
@@ -972,7 +989,8 @@ public partial class EstimateView : UserControl
         return false;
     }
 
-    private bool ApplyFilterCore(bool expandAllGroups, bool deleteReadback, bool moveReadback, bool bulkReadback)
+    private bool ApplyFilterCore(bool expandAllGroups, bool deleteReadback, bool moveReadback, bool bulkReadback,
+        EstimateRowViewIndex.InitialProjection? initialProjection)
     {
         _estimateSearchTimer?.Stop();
         _estimateSearchRequest.Cancel();
@@ -982,57 +1000,37 @@ public partial class EstimateView : UserControl
         if (ApplyGroupedFilter(expandAllGroups, deleteReadback: deleteReadback, moveReadback: moveReadback) is bool groupedPublished)
             return groupedPublished;
 
-        // The temporary view is a read-only projection of authoritative
-        // SQL-loaded rows. SortKey and position IDs remain unchanged.
-        var projected = EstimateViewProjection.Apply(
-            display.Rows, EstimateSearch.Text, _noPriceTemporaryView,
-            _temporarySort, _flatTemporaryView, _frozenTemporaryOrder, SearchIndexFor(display.Rows));
-        // Preserve the visible order of existing rows after saving a price
-        // (Python _view_key). A manual view change explicitly resets ranks.
-        if (_temporarySort != EstimateViewProjection.DocumentOrder)
-            foreach (var row in projected.Where(row => !row.IsSystem && !row.IsSub))
-                if (!_frozenTemporaryOrder.ContainsKey(row.Id))
-                    _frozenTemporaryOrder[row.Id] = _frozenTemporaryOrder.Count;
         var index = _deletePreviewIndex ?? _movePreviewIndex ?? RowViewIndex;
-
-        // A stage filter must still reveal rows hidden inside collapsed
-        // systems, or the user could see a blank result with no expandable
-        // header to reach the undistributed positions.
-        // Reveal section headers for filtered matches, not their component folds.
         _estimateSearchDisclosure.UpdateQuery(EstimateSearch.Text);
-        var revealStageSections = _inlineStagesOn && _inlineStagesFilter != StageAllocationPresentation.All;
-        var honorFolds = !_flatTemporaryView && !revealStageSections;
-        var rootFolded = false;
-        var subFolded = false;
-        var visible = new List<EditableEstimateRow>(projected.Count);
-        var areaSummaryIds = index.AreaSummaryIds;
-        var showPositionNumbers = EstimateViewProjection.SortField(_temporarySort) == EstimateViewProjection.ByNumber;
-        foreach (var row in index.Project(projected, display.Rows))
+        List<EditableEstimateRow> visible;
+        if (initialProjection is not null && ReferenceEquals(display, _estimate) &&
+            !deleteReadback && !moveReadback && !bulkReadback && CanPrepareInitialEstimateProjection() &&
+            initialProjection.Matches(index, display.Rows, _collapsedSectionIds,
+                _expandedAreaSummaries, _ordinaryComponentsCollapsed))
         {
-            if (row.IsSystem)
-            {
-                var collapsed = honorFolds && _estimateSearchDisclosure.IsCollapsed(
-                    row.Source.SystemId, _collapsedSectionIds.Contains(row.Source.SystemId));
-                row.IsCollapsed = collapsed;
-                if (row.Level == 0)
-                {
-                    rootFolded = collapsed;
-                    subFolded = false;
-                }
-                else if (row.Level == 1)
-                    subFolded = collapsed;
-            }
-
-            if (rootFolded && row.Level > 0) continue;
-            if (subFolded && row.Level > 1) continue;
-            if (row.IsSub && row.Source.ParentPositionId is int parentId &&
-                !EstimateNestedVisibility.ShowComponents(areaSummaryIds.Contains(parentId),
-                    _expandedAreaSummaries.Contains(parentId), _ordinaryComponentsCollapsed))
-                continue;
-            // Prepare only rows surviving search and folds. Stage filtering
-            // below needs their current presentation depth to find ancestors.
-            index.PrepareDocumentRow(row, _flatTemporaryView, showPositionNumbers);
-            visible.Add(row);
+            // Complete worker projection of these exact originals; the
+            // common source pass below still owns selection and publication.
+            visible = initialProjection.Visible;
+        }
+        else
+        {
+            // A changed view uses the current search/sort/folds and the
+            // same projection builder, never a partial or stale worker list.
+            var projected = EstimateViewProjection.Apply(
+                display.Rows, EstimateSearch.Text, _noPriceTemporaryView,
+                _temporarySort, _flatTemporaryView, _frozenTemporaryOrder, SearchIndexFor(display.Rows));
+            // Preserve visible order after saving a price (Python _view_key).
+            if (_temporarySort != EstimateViewProjection.DocumentOrder)
+                foreach (var row in projected.Where(row => !row.IsSystem && !row.IsSub))
+                    if (!_frozenTemporaryOrder.ContainsKey(row.Id))
+                        _frozenTemporaryOrder[row.Id] = _frozenTemporaryOrder.Count;
+            // A stage filter still reveals hidden sections, not their component folds.
+            var revealStageSections = _inlineStagesOn && _inlineStagesFilter != StageAllocationPresentation.All;
+            visible = index.BuildVisibleDocumentRows(projected, display.Rows,
+                id => _estimateSearchDisclosure.IsCollapsed(id, _collapsedSectionIds.Contains(id)),
+                _expandedAreaSummaries, _ordinaryComponentsCollapsed,
+                honorFolds: !_flatTemporaryView && !revealStageSections, flat: _flatTemporaryView,
+                showPositionNumbers: EstimateViewProjection.SortField(_temporarySort) == EstimateViewProjection.ByNumber);
         }
 
         visible = ApplyInlineStagesFilter(visible);
@@ -1319,12 +1317,23 @@ public partial class EstimateView : UserControl
                 // SQL resources and the read slot have already been released.
                 // No live view model or WPF object is touched by this worker.
                 List<EditableEstimateRow>? initialRows = null;
+                EstimateRowViewIndex.InitialProjection? initialProjection = null;
                 if (prepareInitialRows && loaded.Estimate is { } initial)
                 {
-                    initialRows = await Task.Run(() =>
+                    var prepareProjection = CanPrepareInitialEstimateProjection();
+                    var collapsed = prepareProjection ? new HashSet<int>(_collapsedSectionIds) : null;
+                    var expanded = prepareProjection ? new HashSet<int>(_expandedAreaSummaries) : null;
+                    var componentsCollapsed = _ordinaryComponentsCollapsed;
+                    (initialRows, initialProjection) = await Task.Run(() =>
                     {
-                        using var timing = StartupTrace.Measure("estimate_initial_rows_prepare");
-                        return EstimateRowViewIndex.PrepareUnpublished(initial.Rows, prepareInitialArea, token);
+                        List<EditableEstimateRow> rows;
+                        using (StartupTrace.Measure("estimate_initial_rows_prepare"))
+                            rows = EstimateRowViewIndex.PrepareUnpublished(initial.Rows, prepareInitialArea, token);
+                        if (collapsed is null || expanded is null)
+                            return (rows, (EstimateRowViewIndex.InitialProjection?)null);
+                        using var timing = StartupTrace.Measure("estimate_initial_projection_prepare");
+                        return (rows, EstimateRowViewIndex.PrepareInitialProjection(
+                            rows, initial.Rows, collapsed, expanded, componentsCollapsed, token));
                     }, token);
                 }
 
@@ -1467,11 +1476,14 @@ public partial class EstimateView : UserControl
                     if (_reloadGate.IsLatest(request)) RetryEstimatePublication();
                     return false;
                 }
+                var useInitialProjection = firstLoad && !identityChanged &&
+                    prepareInitialArea == (_uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible);
                 StartupTrace.Mark("estimate_publish_begin");
                 bool rowsPublished;
                 using (StartupTrace.Measure("estimate_ui_publish"))
                     rowsPublished = SetDocument(loaded.Estimate, metadata, loaded.StageParent,
-                        request, visit, token, firstLoad ? initialRows : null, scopedContinuation ? loaded : null);
+                        request, visit, token, firstLoad ? initialRows : null, scopedContinuation ? loaded : null,
+                        useInitialProjection ? initialProjection : null);
                 StartupTrace.Mark("estimate_publish_end");
                 if (!rowsPublished)
                 {

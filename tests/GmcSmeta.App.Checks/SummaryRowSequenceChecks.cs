@@ -184,6 +184,27 @@ internal static class SummaryRowSequenceChecks
                 Equals(actual.Amounts, expected.Amounts), "Cached projection differs from full summary.");
         }
         var original = Build(Input(data));
+        var large = Input(data with { Rows = Enumerable.Range(1, 2500)
+            .Select(i => Make(i, i <= 3 ? 1 : 2, $"Позиция {i}", i, i + 1)).ToArray() });
+        var prefixes = new List<EstimateView.SummaryFirstPaintRow[]>();
+        var progressive = EstimateView.BuildSummaryProjection(large, default, prefixes.Add);
+        Equal(progressive, Build(large));
+        Require(prefixes.Count == 1 && prefixes[0].Length == 28 && prefixes[0].SequenceEqual(
+            progressive.Rows.Take(28).Select(r => new EstimateView.SummaryFirstPaintRow(r.Name, r.QtyText, r.Unit, r.IsSystemHeader))),
+            "First-paint data must match only the initial ordered rows, including system headings.");
+        prefixes.Clear();
+        _ = EstimateView.BuildSummaryProjection(large with { Sort = "name" }, default, prefixes.Add);
+        _ = EstimateView.BuildSummaryProjection(large with { Search = "1" }, default, prefixes.Add);
+        Require(prefixes.Count == 0, "An alternate sort or active search must not publish the preliminary view.");
+        using (var afterFirstRows = new System.Threading.CancellationTokenSource())
+        {
+            try
+            {
+                _ = EstimateView.BuildSummaryProjection(large, afterFirstRows.Token, _ => afterFirstRows.Cancel());
+                throw new Exception("First paint must precede completion of the full projection.");
+            }
+            catch (OperationCanceledException) when (afterFirstRows.IsCancellationRequested) { }
+        }
         var indices = EstimateView.RefreshSummaryIndices(data, null, default);
         Require(ReferenceEquals(indices, EstimateView.RefreshSummaryIndices(data, indices, default)),
             "Same immutable snapshot must reuse all indices.");

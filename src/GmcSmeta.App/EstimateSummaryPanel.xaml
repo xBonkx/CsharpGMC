@@ -793,6 +793,40 @@
         </DataGrid.Columns>
     </DataGrid>
         <local:SummaryHeaderBands SourceGrid="{Binding ElementName=SummaryGrid}" Height="80" VerticalAlignment="Top" IsHitTestVisible="False"/>
+        <!-- Separate read-only first view; never participates in actual grid selection or commands. -->
+        <Border x:Name="SummaryFirstPaintOverlay" Visibility="Collapsed" Background="White"
+                IsHitTestVisible="False" Focusable="False" ClipToBounds="True">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Margin="12,10,12,8"
+                           Foreground="{StaticResource UiMutedTextBrush}" Text="Загружаются остальные строки…"/>
+                <ItemsControl x:Name="SummaryFirstPaintItems" VerticalAlignment="Top">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Height="27" Margin="12,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="90"/>
+                                    <ColumnDefinition Width="65"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsSystem}" Value="True">
+                                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <TextBlock Grid.Column="1" Text="{Binding Quantity}" VerticalAlignment="Center" TextAlignment="Right" Margin="0,0,10,0"/>
+                                <TextBlock Grid.Column="2" Text="{Binding Unit}" VerticalAlignment="Center"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </DockPanel>
+        </Border>
         </Grid>
     </local:SummaryTableFrame>
     <!-- примечание под таблицей (⚠ Неполно / Показано по фильтру) -->
@@ -801,6 +835,15 @@
     <!-- плитки (cost_summary_view tiles): материалы / СМР / себестоимость /
          цена клиенту / маржа материалов + работ -->
     <Grid Grid.Row="4" Margin="0,10,0,0">
+        <Grid.Style>
+            <Style TargetType="Grid">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Visibility, ElementName=SummaryFirstPaintOverlay}" Value="Visible">
+                        <Setter Property="Visibility" Value="Hidden"/>
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </Grid.Style>
         <Grid.Resources>
             <Style x:Key="SummaryTileFrame" TargetType="Border" BasedOn="{StaticResource PythonTile}">
                 <Setter Property="Effect" Value="{x:Null}"/>

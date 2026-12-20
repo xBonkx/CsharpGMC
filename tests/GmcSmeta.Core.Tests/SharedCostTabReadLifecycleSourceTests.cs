@@ -34,7 +34,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.True(workerEnd > worker);
         // The owned branch publishes separately before the legacy worker.
         // Match the corresponding legacy publication, not that earlier guard.
-        var publication = load.IndexOf("!CostReadCurrent(request, version, _" + tab + "LoadVersion, contract, connection)",
+        var ownership = "CostReadCurrent(request, version, _" + tab + "LoadVersion, contract, connection)";
+        if (tab == "summary") Assert.Contains("bool ReadCurrent() => " + ownership, load[..worker]);
+        var publication = load.IndexOf(tab == "summary" ? "if (!ReadCurrent()) return;" : "!" + ownership,
             workerEnd, StringComparison.Ordinal);
         Assert.True(worker >= 0 && workerEnd > worker && publication > workerEnd);
         Assert.Contains("var contract = _contractId;", load[..worker]);
@@ -258,8 +260,9 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed)", scoped);
         Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct)", scoped);
-        Assert.Contains("visit != _summaryFeedVisit || !ReferenceEquals(document, _estimate)", summary);
-        Assert.Contains("!ReferenceEquals(observed, _summaryFeedObserved)", summary);
+        var admission = summary.Split("bool ScopedReadCurrent(")[1].Split("try")[0];
+        Assert.Contains("visit == _summaryFeedVisit && ReferenceEquals(document, _estimate)", admission);
+        Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved)", admission);
         Assert.Contains("ReferenceEquals(_scopedEstimatePollOwner, SummaryPanel)", summary);
         var sharedReader=Read("EstimateView.ScopedSummaryFeed.cs");
         Assert.Contains("transaction: tx, rehearsalSchema: 32", sharedReader);
@@ -270,10 +273,11 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
         Assert.True(scoped.IndexOf("}, token);", StringComparison.Ordinal) <
             scoped.IndexOf("PrepareSummaryProjection", StringComparison.Ordinal));
-        Assert.Contains("snapshot.Cursor?.IsCompletedContinuationOf(displayed) != true", summary);
+        Assert.Contains("if (!ScopedReadCurrent(snapshot.Cursor)) return;", summary);
+        Assert.Contains("result?.IsCompletedContinuationOf(displayed) == true", admission);
         Assert.Contains("ReferenceEquals(_scopedSummaryOwner, _scopedCursor)", summary);
         Assert.Contains("_scopedSummaryCursor = _scopedSummaryOwner = null;", summary);
-        Assert.Contains("HasGridEdit(SummaryGrid)) return;", summary);
+        Assert.Contains("!HasGridEdit(SummaryGrid)", admission);
         Assert.Contains("SummaryWriteReady => _scopedReadNonce is null", summary);
         var roundTrip = Read("EstimateView.SummaryRoundTrip.cs");
         Assert.Contains("if (_scopedReadNonce is not null)", roundTrip);

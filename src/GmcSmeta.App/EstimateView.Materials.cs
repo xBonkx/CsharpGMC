@@ -742,6 +742,7 @@ public partial class EstimateView
         CancelMaterialsViewProjection();
         // A materials mutation owns its forced readback until it completes.
         if (_materialsBusy || !_materialsLoading) return;
+        HideMaterialsOpeningViewport(_materialsLoadVersion);
         ++_materialsLoadVersion;
         _materialsLoading = false;
         _materialsLoadRequest.Cancel();
@@ -826,19 +827,7 @@ public partial class EstimateView
                     var checkpoint = CaptureMaterialsRecoveryCheckpoint(conn, tx, ct, owner, materialsBasis, observed);
                     return ReadScopedMaterialsSnapshot(conn, tx, nonce, contract, kind, checkpoint, ct, stageGroupHint);
                 }, token);
-                // Release the SQL Snapshot before CPU-heavy UI projection.
-                var (prepared, supplierMatches) = await Task.Run(() =>
-                    (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter),
-                        supplierPublication is not null && scoped.Suppliers is { } suppliers &&
-                        supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent,
-                            scoped.Cursor.ProtocolEpoch, supplierPublication.Receipt, token)), token);
-                // A prewarm binds rows only while the estimate is idle; its SQL read is complete.
-                if (prewarm && _visibleEstimateMode == "estimate")
-                {
-                    try { await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle); }
-                    catch (OperationCanceledException) { return; }
-                }
-                if (!CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
+                bool ScopedLoadInvalid() => !CostReadCurrent(request, version, _materialsLoadVersion, contract, connection) ||
                     _detached || !OwnerMode() || expected != _serverRevision ||
                     _scopedReadNonce != nonce ||
                     !MaterialsLoadVisitMatches(visit, _materialsFeedVisit, prewarm,
@@ -848,7 +837,33 @@ public partial class EstimateView
                     !ReferenceEquals(observed, _materialsFeedObserved) ||
                     !ReferenceEquals(supplierPublication, _materialsSupplierPublication) ||
                     (supplierPublication is not null && _scopedConfirmedReadback?.Receipt.OperationId == supplierPublication.Receipt.OperationId) ||
-                    Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;
+                    Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid);
+                // Reuse the same complete owned SQL read. Only an unfiltered cold view
+                // can show a display-only viewport while the canonical formatter continues.
+                Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null;
+                if (initialFilter is { NoCost: false, NoPrice: false, SystemId: null } filter &&
+                    string.IsNullOrWhiteSpace(filter.Query) && _materialsData is null &&
+                    options is { Mode: "kp", Sort: "kp" } && scoped.Data.Positions.Count >= MaterialsOpeningMinimumPositions)
+                {
+                    openingViewport = rows => _ = Dispatcher.InvokeAsync(() => ShowMaterialsOpeningViewport(version, rows,
+                        () => !ScopedLoadInvalid() && options.OrderVersion == _materialsOrderVersion &&
+                            options.Mode == _materialsMode && options.Sort == _materialsSort),
+                        DispatcherPriority.Background, token);
+                }
+                // Release the SQL Snapshot before CPU-heavy UI projection.
+                var (prepared, supplierMatches) = await Task.Run(() =>
+                    (PrepareMaterialsProjection(scoped.Data, options, token, initialFilter, openingViewport: openingViewport),
+                        supplierPublication is not null && scoped.Suppliers is { } suppliers &&
+                        supplierPublication.Command.MatchesMaterialSupplierPublication(scoped.Data, suppliers.Originals, suppliers.Absent,
+                            scoped.Cursor.ProtocolEpoch, supplierPublication.Receipt, token)), token);
+                // A prewarm binds rows only while the estimate is idle; its SQL read is complete.
+                if (prewarm && _visibleEstimateMode == "estimate")
+                {
+                    try { await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle); }
+                    catch (OperationCanceledException) { return; }
+                }
+                if (ScopedLoadInvalid()) return;
+                HideMaterialsOpeningViewport(version);
                 PublishScopedMaterialsSnapshot(scoped, prepared, expected, supplierPublication, supplierMatches,
                     pricePreviewReadback, prewarm);
                 if (prewarm && _visibleEstimateMode == "estimate") LayoutPreparedMaterials();
@@ -903,6 +918,7 @@ public partial class EstimateView
         }
         finally
         {
+            HideMaterialsOpeningViewport(version);
             if (request.IsCurrent)
             {
                 var retrySettled = supplierRetry is not null &&
@@ -1122,9 +1138,21 @@ public partial class EstimateView
     private static List<MaterialsRow> MaterialsBuildKp(CostMaterialsData data,
         List<CostMaterialsPosition> top, Dictionary<long, string> labels,
         IReadOnlyDictionary<long, (decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice)> countsBySystem,
-        CancellationToken token)
+        CancellationToken token, Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null)
     {
         var rows = new List<MaterialsRow>();
+        List<MaterialsOpeningRow>? opening = openingViewport is null ? null : new(MaterialsOpeningRowLimit);
+        void Add(MaterialsRow row, bool visible = true)
+        {
+            rows.Add(row);
+            if (!visible || opening is null) return;
+            opening.Add(new(row.Num, row.Name, row.Unit, row.QtyText, row.PriceText, row.CostText, row.IsSystemHeader));
+            if (opening.Count == MaterialsOpeningRowLimit)
+            {
+                openingViewport!(opening.AsReadOnly());
+                opening = null;
+            }
+        }
         token.ThrowIfCancellationRequested();
         var children = data.Positions.Where(p => p.ParentId is not null)
             .ToLookup(p => p.ParentId!.Value);
@@ -1136,17 +1164,18 @@ public partial class EstimateView
             var members = topBySystem[id];
             var header = MaterialsKpHeader(id, name != "Без системы" ? num.ToString(Ru) : "",
                 labels.GetValueOrDefault(id, name), isSub, countsBySystem.GetValueOrDefault(id));
-            rows.Add(header);
+            Add(header, visible: opening is not null && members.Any());
             if (name != "Без системы") num++;
             foreach (var p in members)
             {
                 token.ThrowIfCancellationRequested();
                 var position = MaterialsPositionRow(p, num.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
-                rows.Add(position);
+                Add(position);
                 foreach (var kid in children[p.Id])
                 {
                     token.ThrowIfCancellationRequested();
-                    rows.Add(MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), position));
+                    Add(MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), position),
+                        visible: position.IsExpanded);
                 }
                 num++;
             }
@@ -1645,6 +1674,7 @@ public partial class EstimateView
     private void MaterialsRefreshExplicitFilter()
     {
         if (MaterialsGrid is null || _materialsUpdatingSystemFilter) return;
+        HideMaterialsOpeningViewport(_materialsLoadVersion);
         if (_materialsBuilt.Count >= BackgroundSearchRowThreshold &&
             !_materialsViewProjection.IsPending && !_materialsProjection.IsPending &&
             !string.IsNullOrWhiteSpace(_materialsRevision) && _materialsRevision == _serverRevision &&
@@ -1667,6 +1697,7 @@ public partial class EstimateView
 
     private void MaterialsSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
+        HideMaterialsOpeningViewport(_materialsLoadVersion);
         if (_materialsData is null || _detached) return;
         CancelMaterialsSearchProjection();
         _materialsSearchDirty = true;

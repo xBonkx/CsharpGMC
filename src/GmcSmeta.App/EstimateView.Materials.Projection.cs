@@ -30,7 +30,8 @@ public partial class EstimateView
 
     private static MaterialsPreparedProjection PrepareMaterialsProjection(CostMaterialsData data,
         MaterialsProjectionOptions options, CancellationToken token, MaterialsFilterOptions? initialFilter = null,
-        MaterialsPreparationCounts? previousCounts = null)
+        MaterialsPreparationCounts? previousCounts = null,
+        Action<IReadOnlyList<MaterialsOpeningRow>>? openingViewport = null)
     {
         token.ThrowIfCancellationRequested();
         var (top, byId, topIndices) = MaterialsProjection.BuildLookup(data.Positions, token);
@@ -42,7 +43,7 @@ public partial class EstimateView
         {
             var grouped = MaterialsTileTotals.TryReuseGrouped(data.Positions, previousCounts?.Grouped, token) ??
                 MaterialsTileTotals.CountBySystem(data.Positions, token);
-            var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token);
+            var rows = MaterialsBuildKp(data, top, labels, grouped.BySystem, token, openingViewport);
             return new(data, top, byId, topIndices, labels, grouped.Total, rows, options, grouped,
                 InitialVisibility: PrepareVisibility(rows));
         }

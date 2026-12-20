@@ -74,9 +74,12 @@ public sealed class MaterialsPrewarmSourceTests
         var idle = load.IndexOf("await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);", StringComparison.Ordinal);
         var publish = load.IndexOf("pricePreviewReadback, prewarm);", StringComparison.Ordinal);
         Assert.True(idle >= 0 && publish > idle);
-        Assert.Contains("_detached || !OwnerMode() || expected != _serverRevision", load[(idle + 1)..publish]);
-        Assert.Contains("!ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor)", load[(idle + 1)..publish]);
-        Assert.Contains("Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid)) return;", load[(idle + 1)..publish]);
+        var guard = load.IndexOf("bool ScopedLoadInvalid() =>", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < idle);
+        Assert.Contains("_detached || !OwnerMode() || expected != _serverRevision", load[guard..idle]);
+        Assert.Contains("!ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor)", load[guard..idle]);
+        Assert.Contains("Volatile.Read(ref _pendingWrites) != 0 || HasGridEdit(MaterialsGrid);", load[guard..idle]);
+        Assert.Contains("if (ScopedLoadInvalid()) return;", load[(idle + 1)..publish]);
         var tail = load[(publish + 1)..];
         Assert.Contains("if (prewarm && _visibleEstimateMode == \"estimate\") LayoutPreparedMaterials();", tail);
 

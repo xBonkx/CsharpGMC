@@ -23,6 +23,18 @@ public partial class EstimateSummaryPanel : Grid
         };
     }
 
+    internal void ShowFirstPaint(IReadOnlyList<EstimateView.SummaryFirstPaintRow> rows)
+    {
+        SummaryFirstPaintItems.ItemsSource = rows;
+        SummaryFirstPaintOverlay.Visibility = Visibility.Visible;
+    }
+
+    internal void ClearFirstPaint()
+    {
+        SummaryFirstPaintOverlay.Visibility = Visibility.Collapsed;
+        SummaryFirstPaintItems.ItemsSource = null;
+    }
+
     private void SyncSidebar()
     {
         if (!IsLoaded || Owner is null) return;

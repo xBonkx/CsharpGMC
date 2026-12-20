@@ -394,7 +394,8 @@ public sealed class EstimateReloadSchedulingSourceTests
         var document = source[source.IndexOf("private bool SetDocument(", StringComparison.Ordinal)..
             source.IndexOf("private void PublishEstimateMoney(", StringComparison.Ordinal)];
         Assert.Contains("var focusCursor = _scopedCursor;", document);
-        Assert.Contains("if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback)) return false;", document);
+        Assert.Contains("if (!ApplyFilter(deleteReadback: deleteReadback, moveReadback: moveReadback, bulkReadback: bulkReadback,", document);
+        Assert.Contains("initialProjection: initialOwnerCurrent ? initialProjection : null)) return false;", document);
         var publicationBlocked = reload.IndexOf("if (!rowsPublished)", bind, StringComparison.Ordinal);
         Assert.True(publicationBlocked > bind && publicationBlocked < bindCheck);
         Assert.Contains("RetryEstimatePublication();", reload[publicationBlocked..bindCheck]);
