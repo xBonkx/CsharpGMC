@@ -1001,6 +1001,21 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         yield return new(LogicalQuantity(line.ActId,line.PositionId),line.Quantity);
     }
 
+    private static void RequireQuantityInRange(decimal requested)
+    {
+        if(requested<0m || requested>1_000_000_000_000m)
+            throw new ArgumentOutOfRangeException(null,"Количество должно быть от 0 до 1 000 000 000 000.");
+    }
+
+    private static void RequireWithinBalance(Row row,decimal requested,decimal closed,decimal existing)
+    {
+        var limit=Amount(row.Limit);
+        if(ActQuantityPolicy.ExceedsKp(requested,limit,closed,existing))
+            throw new ArgumentOutOfRangeException(null,
+                $"Объём {KsQuantityDisplay.Display(requested)} превышает доступный остаток по смете: "+
+                $"{KsQuantityDisplay.Display(ActQuantityPolicy.Remaining(limit,closed))}.");
+    }
+
     internal static SqlActQuantityCommand CreateOwnedSchema32(string nonce, Original captured,
         Guid operation, Guid session, IReadOnlyDictionary<long,decimal> inputs, Guid? atomicGroup = null)
     {
@@ -1022,10 +1037,8 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         var changes = original.Rows.Select(row=>
         {
             var qty=inputs[row.PositionId];
-            if(qty<0m || qty>1_000_000_000_000m ||
-                ActQuantityPolicy.ExceedsKp(qty,Amount(row.Limit),
-                    closed.GetValueOrDefault(row.PositionId),0m))
-                throw new ArgumentOutOfRangeException(nameof(inputs),"Only exact ordinary quantities within KP balance are admitted.");
+            RequireQuantityInRange(qty);
+            RequireWithinBalance(row,qty,closed.GetValueOrDefault(row.PositionId),0m);
             var desired=SqlWriteValue.From(qty<=0.000001m ? null : (object)(double)qty);
             if(desired.Value is not null) _=NativeAmount(desired);
             return new[]{new SqlWriteChange(row.Target,row.Quantity,desired)}.Concat(row.HistoricalChanges(desired));
@@ -1107,8 +1120,7 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         var independentLines=new Dictionary<long,(string QtyFormula,decimal Qty)>();
         foreach(var edit in edits)
         {
-            if(edit.Qty<0m || edit.Qty>1_000_000_000_000m)
-                throw new ArgumentOutOfRangeException(nameof(edits));
+            RequireQuantityInRange(edit.Qty);
             if(edit.Formula.Length!=0 && !edit.Formula.Contains('@'))
             {
                 var parsed=ActQuantityInput.Parse(edit.Formula,new Dictionary<long,string>());
@@ -1121,10 +1133,9 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
                 linkedEvaluation?lines:independentLines,sources,edit.PositionId,edit.Qty,edit.Formula))
             {
                 var old=lines.GetValueOrDefault(pid).Qty;
-                if(newQty<0m || newQty>1_000_000_000_000m ||
-                    byId.TryGetValue(pid,out var row) && ActQuantityPolicy.ExceedsKp(
-                        newQty,Amount(row.Limit),closed.GetValueOrDefault(pid),old))
-                    throw new ArgumentOutOfRangeException(nameof(edits),"Formula quantity exceeds remaining KP balance.");
+                RequireQuantityInRange(newQty);
+                if(byId.TryGetValue(pid,out var row))
+                    RequireWithinBalance(row,newQty,closed.GetValueOrDefault(pid),old);
                 if(linkedExtras.ContainsKey(pid))
                     extraQuantities[pid]=(newQty,formula,fromEdit || extraQuantities.GetValueOrDefault(pid).FromEdit);
                 else

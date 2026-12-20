@@ -41,8 +41,12 @@ public partial class EstimateView : UserControl
         _materialsViewProjection.IsPending ||
         _contractProcurementPane?.HasCacheActivity == true ||
         _contractShipmentsPane?.HasCacheActivity == true || ContractActsControl?.HasCacheActivity == true;
-    internal bool HasNestedCacheActivity => _summaryBusy || _costTabSavingMode is not null || _materialsBusy ||
-        _summaryLoading || _totalsLoading || _materialsLoading || _inlineStagesLoading ||
+    internal bool HasNestedCacheActivity => HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm: false);
+    private bool HasNestedCacheActivityFor(bool allowHiddenMaterialsPrewarm) =>
+        _summaryBusy || _costTabSavingMode is not null || _materialsBusy || _summaryLoading || _totalsLoading ||
+        _materialsLoading && !(allowHiddenMaterialsPrewarm && _materialsLoadingAsPrewarm &&
+            _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible && !MaterialsPanel.IsVisible) ||
+        _inlineStagesLoading ||
         _materialsViewProjection.IsPending ||
         _contractProcurementPane?.HasCacheActivity == true ||
         _contractShipmentsPane?.HasCacheActivity == true ||
@@ -65,8 +69,9 @@ public partial class EstimateView : UserControl
         }) is { IsVisible: true } grid &&
         GridEditInteraction.EditingCellContent(grid) is not null;
 
-    private bool CanReadSettledEstimate => !CacheReadOrWriteInProgress && !HasUnsettledCacheWrites &&
-        !HasActiveEstimateEdit() && !HasNestedCacheActivity;
+    private bool CanReadSettledEstimate => IsSettledForRead(allowHiddenMaterialsPrewarm: false);
+    private bool IsSettledForRead(bool allowHiddenMaterialsPrewarm) => !CacheReadOrWriteInProgress &&
+        !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm);
     internal bool CanTransferDocument => CanReadSettledEstimate && !HasCellRecovery;
     // Row counts are an inexpensive proxy for retained editor size, not bytes.
     // Include the independently materialized materials/summary projections.
@@ -388,7 +393,7 @@ public partial class EstimateView : UserControl
             $"{est.Systems} {CountForm(est.Systems, "система", "системы", "систем")}";
         EditTitleButton.IsEnabled = !est.Locked && !_doc.StageRest;
         EditTitleButton.ToolTip = _doc.IsStage ? "Изменить название дочернего КП" :
-            "Номер, дата и название документа. Двойной щелчок — изменить";
+            "Изменить номер, дату и название документа";
         UpdatePhaseButton();
         TransferRatesButton.Visibility = _isKp ? Visibility.Visible : Visibility.Collapsed;
         SetSmrControls(est);

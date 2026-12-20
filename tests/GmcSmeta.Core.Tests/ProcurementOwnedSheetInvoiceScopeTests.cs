@@ -60,8 +60,49 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Assert.Equal("  Готово  ",reviewed.Targets[1].Note);
     }
 
-    [Fact]
-    public void NoteOnlyReceiptAndOwnInverseKeepExactBlankWhitespaceAndExcludeManualPeer()
+    [Theory]
+    [InlineData("fill")]
+    [InlineData("mixed")]
+    [InlineData("manual")]
+    [InlineData("time")]
+    [InlineData("long")]
+    [InlineData("collateral")]
+    [InlineData("missing-id")]
+    public void ReplacementOnlySheetPreservesPeerAndRejectsOtherWrites(string shape)
+    {
+        var plan=Plan();
+        var row=plan.Rows[0] with { InvoiceRef="", Replacement="  Клапан Б  " };
+        var target=plan.Targets[0] with { Replacement=" \t" };
+        var peer=row with { PositionId=12,Name="Peer",Replacement="готово" };
+        var peerTarget=target with { Id=12,Name="Peer",Replacement=" ГОТОВО " };
+        switch(shape)
+        {
+            case "mixed": peer=peer with { Note="заказано" }; break;
+            case "manual": target=target with { Replacement="Клапан А" }; break;
+            case "time": target=target with { DueDate=new DateTime(2026,12,21,9,0,0) }; break;
+            case "long": row=row with { Replacement=new string('x',1001) }; break;
+            case "collateral": target=target with { Note="  " }; break;
+            case "missing-id": peer=peer with { PositionId=null }; break;
+        }
+        var rows=new[]{row,peer};
+        var targets=new[]{target,peerTarget};
+        var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        if(shape!="fill")
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Replacement));
+            return;
+        }
+        Assert.Equal(SqlProcurementField.Replacement,ClassifyOwnedSheetFill(reviewed));
+        var input=Assert.Single(RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Replacement));
+        Assert.Equal(11L,input.Key);
+        Assert.Equal("Клапан Б",input.Value);
+    }
+
+    [Theory]
+    [InlineData(SqlProcurementField.Note, "kp")]
+    [InlineData(SqlProcurementField.Replacement, "kp")]
+    [InlineData(SqlProcurementField.Replacement, "main")]
+    public void TextOnlyReceiptAndOwnInverseKeepExactBlankWhitespaceAndExcludeManualPeer(SqlProcurementField field,string kind)
     {
         const string nonce="abcdef0123456789abcdef0123456789";
         const string blank="  \t\u00a0";
@@ -72,6 +113,11 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
             plan.Rows[0] with { PositionId=12, Name="Peer", InvoiceRef="", Note="Всегда сохранить" }};
         var targets=new[]{plan.Targets[0] with { Note=blank },
             plan.Targets[0] with { Id=12, Name="Peer", Note="  Всегда сохранить  " }};
+        if(field==SqlProcurementField.Replacement)
+        {
+            rows=rows.Select(r=>r with { Replacement=r.Note, Note="" }).ToArray();
+            targets=targets.Select(r=>r with { Replacement=r.Note, Note="" }).ToArray();
+        }
         var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
         var identity=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
         void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
@@ -85,13 +131,23 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         Set(nameof(identity.PositionId),11L);
         foreach(var property in new[]{nameof(identity.Name),nameof(identity.Unit),nameof(identity.Form),nameof(identity.CatalogId)})
             Set(property,SqlWriteValue.From(null));
-        var original=new SqlProcurementFieldOriginal(identity,91,SqlProcurementField.Note,SqlWriteValue.From(blank),null);
-        var inputs=RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.Note);
+        Set(nameof(identity.Form),SqlWriteValue.From("ordinary"));
+        var owner=new SqlSectionIdentity(1,2,identity.ProtocolEpoch,"ordinary",kind,null,
+            kind=="main" ? 7L : null,null,"1",kind=="main" ? "v1" : null,"№1",null,false,true);
+        SqlProcurementFieldOriginal Original(SqlProcurementField f,SqlSectionIdentity? o,long? parent,bool? outside) =>
+            new(identity,91,f,SqlWriteValue.From(blank),null,legalOwner:o,nativeParentId:parent,legalOutOfKp:outside);
+        var original=Original(field,owner,null,false);
+        Assert.True(IsOwnedSheetTextRoot(original));
+        Assert.False(IsOwnedSheetTextRoot(Original(field,owner,null,true)));
+        Assert.False(IsOwnedSheetTextRoot(Original(field,owner,13,false)));
+        Assert.False(IsOwnedSheetTextRoot(Original(field,null,null,null)));
+        if(kind=="main") Assert.False(IsOwnedSheetTextRoot(Original(SqlProcurementField.Note,owner,null,false)));
+        var inputs=RequireOwnedSheetFillInputs(reviewed,field);
         var writer=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,[original],Guid.NewGuid(),session,inputs,default,Guid.NewGuid());
         var sheet=new OwnedSheetInvoiceWrite(nonce,reviewed,writer,inputs);
         Assert.Equal(11L,Assert.Single(sheet.PositionIds));
         var change=Assert.Single(sheet.Intent.Changes);
-        Assert.Equal("note",change.Target.Field);
+        Assert.Equal(SqlProcurementFieldPolicy.Column(field),change.Target.Field);
         Assert.Equal(blank,change.Expected.Value);
         Assert.Equal(desired,change.Desired.Value);
         var receipt=new SqlWriteReceipt(sheet.Intent,[new(change.Target,change.Expected,change.Desired)]);

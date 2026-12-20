@@ -46,7 +46,7 @@ public partial class ActsEditorView
     private readonly List<Window> _scopedWriteCloseOwners=new();
     internal Task? ScopedWriteCompletion { get; private set; }
 
-    private bool ScopedCommandReady => _scopedEditable && _scopedReadNonce is not null &&
+    private bool ScopedCommandReady => !_scopedQuantityRecoveryPending && _scopedEditable && _scopedReadNonce is not null &&
         ScopedReadCursor is { IsPartial:false } cursor && _scopedActFeedCursor is { IsPartial:false } observed &&
         observed.IsCompletedContinuationOf(cursor) &&
         (_scopedActLaunchCursor is null || cursor.IsCompletedContinuationOf(_scopedActLaunchCursor)) &&
@@ -383,6 +383,8 @@ public partial class ActsEditorView
         }
     }
 
+    private bool _scopedQuantityRecoveryPending;
+
     private void CommitScopedQuantity(DataGridCellEditEndingEventArgs e)
     {
         if(!ScopedCanSubmit || e.Row.Item is not KsRowVm row || GridEditInteraction.FindTextEditor(e.EditingElement) is not { } box ||
@@ -429,12 +431,41 @@ public partial class ActsEditorView
         }
         catch(Exception ex)
         {
-            // The common admission can refuse synchronously after the box
-            // was restored to its confirmed display. Keep the entered text.
-            box.Text=raw;
-            e.Cancel=true;
+            // Do not leave a rejected value painted as a second editor when the
+            // user tabs or clicks another row. The original input remains copyable.
+            var recovery=$"КС-2 ID {_actId}, строка {row.Num} «{row.Name}»\nВведено: {raw}\n{ex.Message}";
+            LastRejectedQuantity.Tag=recovery;
+            LastRejectedQuantity.Visibility=Visibility.Visible;
+            box.Text=row.Now;
+            DetachQuantityEditor();
+            _moveAfter=0;
             SetStatus("Объём не сохранён: "+ex.Message,true);
+            // Do not open a modal reentrantly in CellEditEnding, or for an old
+            // act after navigation. A copy remains available through «Ещё».
+            var window=Window.GetWindow(this);
+            var actId=_actId;
+            var generation=_actLoadGeneration;
+            var attachment=_exportAttachmentGeneration;
+            _scopedQuantityRecoveryPending=true;
+            Dispatcher.BeginInvoke(new Action(()=>
+            {
+                try
+                {
+                    if(window is {IsLoaded:true,IsVisible:true} && IsLoaded && IsVisible &&
+                        ReferenceEquals(window,Window.GetWindow(this)) && _actId==actId &&
+                        KsReadRevisionPolicy.IsSameGeneration(generation,attachment,_actLoadGeneration,_exportAttachmentGeneration))
+                        ShowActRecoveryText(recovery);
+                }
+                finally { _scopedQuantityRecoveryPending=false; }
+            }));
         }
+    }
+
+    private void LastRejectedQuantity_Click(object sender,RoutedEventArgs e)
+    {
+        if(LastRejectedQuantity.Tag is string text && IsLoaded && IsVisible &&
+            Window.GetWindow(this) is {IsLoaded:true,IsVisible:true})
+            ShowActRecoveryText(text);
     }
 
     private async Task ShowScopedQuantityInputAsync(KsRowVm row,string input,Task completion)

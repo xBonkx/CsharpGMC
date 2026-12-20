@@ -9,6 +9,19 @@ public sealed class ProcurementMovementBatchTests
         new(11L, 1.25m), new(12L, 0.000002m), new(13L, 2m)
     };
 
+    [Fact]
+    public void SyntheticFirstReceiptCanSeekDraftReferencesByThePhysicalPosition()
+    {
+        const string relative = "tests/GmcSmeta.Pilot.E2E/PilotSchema.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var ddl = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        // A unique sheet-first key cannot protect the inverse's position-first range.
+        Assert.Contains("UNIQUE (shipment_id,position_id)", ddl);
+        Assert.Contains("CREATE INDEX IX_pilot_shipment_lines_position ON dbo.shipment_lines(position_id);", ddl);
+    }
+
     [Theory]
     [InlineData("in")]
     [InlineData("out")]

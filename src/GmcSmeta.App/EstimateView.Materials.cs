@@ -122,6 +122,7 @@ public partial class EstimateView
     private string _materialsMode = "kp";
     private string _materialsSort = "kp";
     private bool _materialsLoading;
+    private bool _materialsLoadingAsPrewarm; // meaningful only while this load owns _materialsLoading
     private int _materialsLoadVersion;
     private readonly GridSearchRequestSlot _materialsLoadRequest = new();
     private GridSearchDebounce? _materialsSearchDebounce;
@@ -780,6 +781,7 @@ public partial class EstimateView
             _materialsCellBaselineRevision == _materialsRevision ? _materialsRevision : "";
         CancelMaterialsSearchProjection();
         CancelMaterialsViewProjection();
+        _materialsLoadingAsPrewarm = prewarm;
         _materialsLoading = true;
         _materialsRevision = "";
         _scopedMaterialsCells = null;

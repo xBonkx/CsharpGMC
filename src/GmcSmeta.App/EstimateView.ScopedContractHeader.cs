@@ -32,19 +32,40 @@ public partial class EstimateView
         _doc is { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } &&
         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
 
+    // A read-only preparation of the hidden Materials tab does not edit the header.
+    // Foreground loads, write/readback and recovery barriers still apply.
     private bool ScopedContractHeaderCurrent(EstimateDocument snapshot) =>
-        ScopedContractHeaderLifecycleCurrent(snapshot) && ScopedEstimateReady(snapshot) && CanTransferDocument;
+        ScopedContractHeaderLifecycleCurrent(snapshot) && ScopedEstimateReady(snapshot) &&
+        IsSettledForRead(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery;
+
+    private string ScopedHeaderUnavailableReason() => _estimate?.Locked == true
+        ? "Документ подписан. Изменять реквизиты нельзя."
+        : _scopedFeedKinds is { } kinds && !kinds.Contains(ContractHeaderCommand.FixtureKind)
+            ? "На этом подключении S-01 не разрешено изменение реквизитов КП."
+            : _doc is not { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false,
+                BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } }
+                ? "Здесь можно изменить реквизиты самостоятельного КП или несвязанного ДС."
+                : "Смета ещё не готова к изменению реквизитов. Завершите ввод и дождитесь сверки.";
+
+    private void ShowScopedHeaderIssue(string reason)
+    {
+        if (_detached || !IsVisible || Window.GetWindow(this) is not MainWindow main ||
+            !main.IsCurrentEstimatePage(_contractId, _objectId, this)) return;
+        SetStatus(reason, true);
+        MessageBox.Show(main, reason, "Реквизиты документа", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 
     private bool CanStartScopedContractHeader(EstimateDocument snapshot) =>
         !_scopedContractHeaderOpening && ScopedContractHeaderCurrent(snapshot);
 
     private async Task EditScopedContractHeaderAsync(EstimateDocument snapshot)
     {
+        if (_scopedContractHeaderOpening) return;
         if (!CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { } cursor || ScopedContractHeaderPanel() is not { IsVisible: true } ownerPanel ||
             Window.GetWindow(this) is not MainWindow main)
         {
-            SetStatus("Реквизиты недоступны: проверьте, что КП не подписано, данные обновлены и сохранение завершилось.", true);
+            ShowScopedHeaderIssue(ScopedHeaderUnavailableReason());
             return;
         }
         var document = _doc;
@@ -68,7 +89,7 @@ public partial class EstimateView
             _contractId == id && _objectId == objectId && visit == _scopedEstimateVisit &&
             _sqlConnectionString == connection && _scopedReadNonce == nonce && _scopedSession == session &&
             ScopedContractHeaderLifecycleCurrent(snapshot);
-        bool Current() => OwnerBeforeAdmission() && ScopedEstimateReady(snapshot) && CanTransferDocument;
+        bool Current() => OwnerBeforeAdmission() && ScopedContractHeaderCurrent(snapshot);
         _scopedContractHeaderOpening = true;
         Unloaded += LostPage;
         ownerPanel.IsVisibleChanged += LostEstimate;
@@ -86,7 +107,11 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("КП изменилось. Обновите вкладку и повторите.");
                 return ContractHeaderCommand.ReadInSnapshot(conn, tx, id, document.ObjectId, checkpoint.Cursor.ProtocolEpoch, ct, includeCompanies: true, includeNumberAdmission: true);
             }, cancellation.Token);
-            if (!Current()) return;
+            if (!Current())
+            {
+                if (!cancellation.IsCancellationRequested) ShowScopedHeaderIssue(ScopedHeaderUnavailableReason());
+                return;
+            }
             var info = basis.Row.Display;
             var companies = basis.Companies!.Select(company => company.Display).ToList();
             if (info.CompanyId is long existing && companies.All(company => company.Id != existing))
@@ -105,6 +130,7 @@ public partial class EstimateView
             if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;
             dialog.KindCombo.IsEnabled = dialog.TagCombo.IsEnabled = false;
             dialog.NumberBox.IsReadOnly = !basis.NumberEligible;
+            if (!basis.NumberEligible) dialog.NumberBox.ToolTip = "Номер нельзя изменить: для этого КП не подтверждено безопасное перенумерование.";
             var initialVatText = dialog.VatBox.Text;
             var initialVatValue = dialog.VatValue();
             dialog.CompanyCombo.SelectionChanged += (_, _) =>
@@ -166,7 +192,7 @@ public partial class EstimateView
                 ownerBeforeAdmission: OwnerBeforeAdmission);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception ex) { if (IsLoaded && !_detached && !cancellation.IsCancellationRequested) SetStatus(ex.Message, true); }
+        catch (Exception ex) { if (!cancellation.IsCancellationRequested) ShowScopedHeaderIssue(ex.Message); }
         finally
         {
             Unloaded -= LostPage;
@@ -178,7 +204,7 @@ public partial class EstimateView
     private async Task OpenScopedKpPhaseAsync(Button button, EstimateDocument snapshot)
     {
         if (_scopedContractHeaderOpening) return;
-        if (_visibleEstimateMode != "estimate" || !CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
+        if (_visibleEstimateMode != "estimate" || !CanTransferDocument || !CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { } cursor || Window.GetWindow(this) is not MainWindow main)
         {
             SetStatus("Изменение этапа подготовки недоступно: проверьте, что КП открыто, не подписано и данные обновлены.", true);

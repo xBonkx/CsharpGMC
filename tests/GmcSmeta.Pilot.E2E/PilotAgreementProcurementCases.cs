@@ -1,3 +1,5 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -146,6 +148,11 @@ internal static class PilotAgreementProcurementCases
                 print.Lines.Single(x => x.Name == "QA relocated material").Quantity == 1m &&
                 p.Revision() == printRevision, "Shipment export omitted or changed a legal annex");
 
+            // The foreign object's position has a real independent receipt and no issue.
+            // Adding it to its OWN open sheet creates no outgoing movement yet.
+            var receiptSheet = SqlServerShipments.Create(cs, other, p.Revision());
+            CheckUnconsumedFirstReceiptRange(p, foreign, pf, receiptSheet);
+
             var draft = SqlServerShipments.Create(cs, obj, p.Revision());
             var draftRev = p.Revision();
             PilotRunner.Check(!SqlServerShipments.AddRowsBatch(cs, draft,
@@ -173,5 +180,55 @@ internal static class PilotAgreementProcurementCases
         {
             PilotRunner.Execute(conn, "ALTER TABLE dbo.contracts DROP COLUMN agreement_id");
         }
+    }
+
+    // This exercises only a prerequisite for own Undo, NOT the S-01 command.
+    private static void CheckUnconsumedFirstReceiptRange(PilotRunner p, int contract, long position, long sheet)
+    {
+        using var owner = p.Conn();
+        using var peer = p.Conn();
+        PilotRunner.Check(SqlServerProcurement.MovementsForPosition(owner, contract, position)
+            is [{ Kind: "in", ShipmentId: null }], "Expected exactly one independent receipt");
+        PilotRunner.Check(PilotRunner.Long(peer, "SELECT COUNT_BIG(*) FROM dbo.shipments WHERE id=@id AND fixed=0",
+            ("@id", sheet)) == 1, "Expected a draft issue sheet");
+        bool AnyLine(SqlConnection c, SqlTransaction tx)
+        {
+            using var q = new SqlCommand("""
+                SELECT TOP (1) position_id FROM dbo.shipment_lines
+                WITH (HOLDLOCK,FORCESEEK (IX_pilot_shipment_lines_position (position_id)))
+                WHERE position_id=@id;
+                """, c, tx);
+            q.Parameters.Add("@id", SqlDbType.BigInt).Value = position;
+            return q.ExecuteScalar() is not null;
+        }
+        void Reserve(SqlTransaction tx)
+        {
+            using var add = new SqlCommand("""
+                INSERT dbo.shipment_lines(shipment_id,position_id,qty) VALUES(@sheet,@pos,1);
+                """, peer, tx);
+            add.Parameters.Add("@sheet", SqlDbType.BigInt).Value = sheet;
+            add.Parameters.Add("@pos", SqlDbType.BigInt).Value = position;
+            add.ExecuteNonQuery();
+        }
+
+        using (var locked = owner.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            PilotRunner.Check(!AnyLine(owner, locked), "Unrelated sheets matched the receipt position");
+            PilotRunner.Execute(peer, "SET LOCK_TIMEOUT 300;");
+            using var racing = peer.BeginTransaction();
+            bool blocked = false;
+            try { Reserve(racing); }
+            catch (SqlException ex) when (ex.Number == 1222) { blocked = true; }
+            finally { if (racing.Connection is not null) racing.Rollback(); }
+            PilotRunner.Check(blocked, "A new draft line slipped through the protected empty position range");
+            locked.Rollback();
+        }
+
+        using var after = peer.BeginTransaction();
+        Reserve(after);
+        PilotRunner.Check(AnyLine(peer, after), "Draft line was not seen for the received position");
+        PilotRunner.Check(SqlServerProcurement.MovementsForPosition(peer, contract, position, tx: after)
+            is [{ Kind: "in", ShipmentId: null }], "Draft reservation unexpectedly created a movement");
+        after.Rollback();
     }
 }

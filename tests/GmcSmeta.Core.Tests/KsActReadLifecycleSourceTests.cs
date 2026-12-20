@@ -269,7 +269,7 @@ public sealed class KsActReadLifecycleSourceTests
             begin.IndexOf("RunScopedActWriteAsync(pending,reconcileOnly:false)",StringComparison.Ordinal));
         var inline=scoped[scoped.IndexOf("private void CommitScopedQuantity",StringComparison.Ordinal)..
             scoped.IndexOf("private async Task CommitScopedExtraQuantityAsync",StringComparison.Ordinal)];
-        Assert.Contains("box.Text=raw;",inline[inline.IndexOf("catch(Exception ex)",StringComparison.Ordinal)..]);
+        Assert.Contains("Введено: {raw}",inline[inline.IndexOf("catch(Exception ex)",StringComparison.Ordinal)..]);
         Assert.Contains("!pending.Cursor.IsCompletedContinuationOf(previousHistory)", scoped);
         Assert.Contains("!ReferenceEquals(previousHistory,_scopedHistoryCursor)", scoped);
         Assert.Contains("else if(pending.Direction!=0 || result.Receipt!.Changes.Any", scoped);

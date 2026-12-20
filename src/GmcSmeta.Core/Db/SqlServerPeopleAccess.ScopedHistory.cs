@@ -1,0 +1,51 @@
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Db;
+
+public sealed partial class SqlServerPeopleAccess
+{
+    internal sealed record Issue(long Id, long ObjectId, DateTime CreatedAt, string Author)
+    {
+        public string Caption => $"№ {Id} · {CreatedAt:dd.MM.yyyy HH:mm} · {Author}";
+    }
+    // Never read a stored file path, personal details, or the payload for all historical lists.
+    private const string ListOwner = """
+         FROM dbo.access_lists a JOIN dbo.objects o ON o.id=a.object_id
+         WHERE a.object_id=@owner AND o.archived=0 AND a.kind=N'list'
+        """;
+    internal static Task<(List<Issue> Items, bool More, SqlWriteFeedCursor Cursor)> IssuedListsAsync(
+        string connection, string nonce, SqlWriteFeedCursor floor, long owner, CancellationToken token)
+    {
+        if (owner <= 0) throw new ArgumentOutOfRangeException(nameof(owner));
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
+            using var cmd = Command(conn, tx, "SELECT TOP (201) a.id,a.object_id,a.created_at,a.[user],a.kind " + ListOwner + " ORDER BY a.id DESC", ("@owner",owner));
+            using var r = cmd.ExecuteReaderAsync(ct).GetAwaiter().GetResult();
+            var items = new List<Issue>();
+            while (r.ReadAsync(ct).GetAwaiter().GetResult())
+            {
+                if (SqlInteger.ReadInt64(r,1) != owner || r.GetString(4) != "list") throw new InvalidDataException("Некорректный владелец или вид записи допуска.");
+                if (items.Count == 200) return (items,true,cursor);
+                items.Add(new(SqlInteger.ReadInt64(r,0),owner,r.GetDateTime(2),r.GetString(3)));
+            }
+            return (items,false,cursor);
+        },token);
+    }
+    internal static Task<(IReadOnlyList<AccessListHistoryPreview.Row> Rows, SqlWriteFeedCursor Cursor)> IssuedListRowsAsync(
+        string connection, string nonce, SqlWriteFeedCursor floor, long owner, Issue issue, CancellationToken token)
+    {
+        if (owner <= 0 || issue.ObjectId != owner || issue.Id <= 0) throw new ArgumentException("Список другого объекта.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
+            using var cmd = Command(conn, tx, "SELECT a.id,a.object_id,a.created_at,a.[user],a.kind,CASE WHEN DATALENGTH(a.[data])<=4194304 THEN a.[data] END " + ListOwner + " AND a.id=@id", ("@owner",owner),("@id",issue.Id));
+            using var r = cmd.ExecuteReaderAsync(ct).GetAwaiter().GetResult();
+            if (!r.ReadAsync(ct).GetAwaiter().GetResult() || r.GetString(4) != "list" ||
+                new Issue(SqlInteger.ReadInt64(r,0), SqlInteger.ReadInt64(r,1), r.GetDateTime(2),r.GetString(3)) != issue)
+                throw new SqlWriteDependencyException("Запись выдачи изменилась. Откройте историю заново.");
+            if (r.IsDBNull(5)) throw new InvalidDataException("Сохранённый состав отсутствует или слишком велик для просмотра.");
+            return (AccessListHistoryPreview.Read(r.GetString(5)),cursor);
+        },token);
+    }
+}

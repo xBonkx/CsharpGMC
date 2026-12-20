@@ -237,7 +237,7 @@ public partial class ContractActsWorkspace
         _title = title;
         ModeBarPanel.Visibility = Visibility.Visible;
         SummarySourceText.Text = "Сводная: " + title;
-        ListToggleApply(true, save: false);
+        ListToggleApply(_uiSettings.KsListOpen, save: false);
         ShowMode("acts");
         EmbeddedEditor.ShowActSelector(true);
         EmbeddedEditor.ShowListToggle(false);

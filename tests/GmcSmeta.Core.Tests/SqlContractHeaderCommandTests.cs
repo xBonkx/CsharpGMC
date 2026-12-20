@@ -402,6 +402,51 @@ public sealed class SqlContractHeaderCommandTests
     }
 
     [Fact]
+    public void Header_title_double_click_and_edit_button_share_the_same_guarded_action()
+    {
+        var root = FindApp();
+        var xaml = System.Xml.Linq.XDocument.Load(Path.Combine(root, "EstimateView.xaml"));
+        var name = System.Xml.Linq.XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml");
+        var title = xaml.Descendants().Single(e => (string?)e.Attribute(name) == "TitleText");
+        var button = xaml.Descendants().Single(e => (string?)e.Attribute(name) == "EditTitleButton");
+        Assert.Equal("EditTitle_Click", (string?)button.Attribute("Click"));
+        Assert.Equal("TitleText_MouseLeftButtonDown", (string?)title.Attribute("MouseLeftButtonDown"));
+        var handler = File.ReadAllText(Path.Combine(root, "EstimateView.Header.cs"));
+        var gesture = handler[handler.IndexOf("private void TitleText_MouseLeftButtonDown", StringComparison.Ordinal)..
+            handler.IndexOf("private async void EditTitle_Click", StringComparison.Ordinal)];
+        Assert.Contains("e.ClickCount != 2", gesture);
+        Assert.Contains("!EditTitleButton.IsEnabled", gesture);
+        Assert.Contains("EditTitle_Click(EditTitleButton, e)", gesture);
+    }
+
+    [Fact]
+    public void Hidden_prewarm_is_not_a_header_editor_but_foreground_reads_and_write_guards_remain()
+    {
+        var root = FindApp();
+        var view = File.ReadAllText(Path.Combine(root, "EstimateView.xaml.cs"));
+        var scoped = File.ReadAllText(Path.Combine(root, "EstimateView.ScopedContractHeader.cs"));
+        var materials = File.ReadAllText(Path.Combine(root, "EstimateView.Materials.cs"));
+        Assert.Contains("_materialsLoadingAsPrewarm = prewarm;", materials);
+        Assert.Contains("_materialsLoading && !(allowHiddenMaterialsPrewarm && _materialsLoadingAsPrewarm &&", view);
+        Assert.Contains("_visibleEstimateMode == \"estimate\" && EstimateTablePanel.IsVisible && !MaterialsPanel.IsVisible", view);
+        Assert.Contains("HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm: false)", view);
+        Assert.Contains("IsSettledForRead(allowHiddenMaterialsPrewarm: true) && !HasCellRecovery", scoped);
+        Assert.Contains("ownerBeforeAdmission: OwnerBeforeAdmission", scoped);
+        Assert.Contains("ContractHeaderCommand.FixtureKind", scoped);
+        Assert.DoesNotContain("if (!Current()) return;", scoped[..scoped.IndexOf("private async Task OpenScopedKpPhaseAsync", StringComparison.Ordinal)]);
+    }
+
+    private static string FindApp()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "GmcSmeta.App");
+            if (File.Exists(Path.Combine(candidate, "EstimateView.xaml"))) return candidate;
+        }
+        throw new DirectoryNotFoundException("EstimateView.xaml");
+    }
+
+    [Fact]
     public void Header_submit_rechecks_original_view_after_synchronous_status_without_refusing_its_own_pending_write()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

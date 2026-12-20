@@ -90,9 +90,9 @@
                             </TextBlock.Style>
                         </TextBlock>
                         <Button x:Name="EditTitleButton" DockPanel.Dock="Right" Click="EditTitle_Click" Margin="4,0,0,0"
-                                ToolTip="Номер, дата и название документа. Двойной щелчок — изменить"
+                                ToolTip="Изменить номер, дату и название документа"
                                 Style="{StaticResource DocumentTitleEdit}" Content="Изменить" ContentTemplate="{StaticResource IconLabelEdit}" AutomationProperties.Name="Изменить реквизиты документа"/>
-                        <TextBlock x:Name="TitleText" FontSize="{StaticResource UiValueSize}" VerticalAlignment="Center" FontWeight="Bold"
+                        <TextBlock x:Name="TitleText" MouseLeftButtonDown="TitleText_MouseLeftButtonDown" FontSize="{StaticResource UiValueSize}" VerticalAlignment="Center" FontWeight="Bold"
                                    Foreground="#0F172A" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </DockPanel>

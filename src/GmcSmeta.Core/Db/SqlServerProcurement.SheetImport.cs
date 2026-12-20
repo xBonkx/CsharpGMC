@@ -440,7 +440,7 @@ public static partial class SqlServerProcurement
         if(invoiceWrites is not null && (!preserveOthersOnly || invoiceWrites.Count==0 ||
             !invoiceWrites.IsSubsetOf(ids)))
             throw new SqlWriteDependencyException("Недопустимый состав изменений счетов.");
-        if(field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate or SqlProcurementField.Note) ||
+        if(field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate or SqlProcurementField.Note or SqlProcurementField.Replacement) ||
             requiredLegacyFillParity is not null && (requiredLegacyFillParity.Count==0 || !requiredLegacyFillParity.IsSubsetOf(ids)))
             throw new SqlWriteDependencyException("Недопустимый состав проверяемых полей импорта.");
         var invoice = preserveOthersOnly && field==SqlProcurementField.InvoiceRef ? "NULL AS invoice_ref" : "pr.invoice_ref";
@@ -449,6 +449,8 @@ public static partial class SqlServerProcurement
         // note-only import. JSON escaping does not define the native proof.
         var note = field!=SqlProcurementField.Note ? "pr.note" : preserveOthersOnly
             ? "CAST(NULL AS varbinary(max)) AS note_native" : "CONVERT(varbinary(max),pr.note) AS note_native";
+        var replacement = field!=SqlProcurementField.Replacement ? "pr.replacement" : preserveOthersOnly
+            ? "CAST(NULL AS varbinary(max)) AS replacement_native" : "CONVERT(varbinary(max),pr.replacement) AS replacement_native";
         var modified = preserveOthersOnly
             ? "NULL AS updated_at,NULL AS updated_by" : "pr.updated_at,pr.updated_by";
         if(invoiceWrites is not null && invoiceWrites.Count!=ids.Count)
@@ -458,6 +460,7 @@ public static partial class SqlServerProcurement
             var mask="CASE WHEN p.id IN ("+written+") THEN NULL ELSE pr.";
             if(field==SqlProcurementField.InvoiceRef) invoice=mask+"invoice_ref END AS invoice_ref";
             else if(field==SqlProcurementField.DueDate) due=mask+"due_date END AS due_date";
+            else if(field==SqlProcurementField.Replacement) replacement="CASE WHEN p.id IN ("+written+") THEN NULL ELSE CONVERT(varbinary(max),pr.replacement) END AS replacement_native";
             else note="CASE WHEN p.id IN ("+written+") THEN NULL ELSE CONVERT(varbinary(max),pr.note) END AS note_native";
             modified=mask+"updated_at END AS updated_at,"+mask+"updated_by END AS updated_by";
         }
@@ -479,10 +482,7 @@ public static partial class SqlServerProcurement
             """ + invoice + "," + """
 
                     CONVERT(binary(8),pr.cost_price) AS cost_price,
-            """ + due + "," + """
-
-                    pr.replacement,
-            """ + note + "," + """
+            """ + due + "," + replacement + "," + note + "," + """
 
                     pr.source,pr.paid_date,pr.responsible,pr.direct_to_site,pr.buy_name,
             """ + modified + " " + """

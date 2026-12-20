@@ -71,6 +71,8 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.Contains("due_date END AS due_date",proof);
         Assert.Contains("else if(field==SqlProcurementField.DueDate) due=mask",proof);
         Assert.Contains("ELSE CONVERT(varbinary(max),pr.note) END AS note_native",proof);
+        Assert.Contains("ELSE CONVERT(varbinary(max),pr.replacement) END AS replacement_native",proof);
+        Assert.Contains("CAST(NULL AS varbinary(max)) AS replacement_native",proof);
         Assert.Contains("proof.cost_price IS NOT NULL OR p.purchase_price IS NULL",proof);
         Assert.Contains("proof.stage IS NOT NULL AND proof.order_ref IS NOT NULL AND proof.invoice_ref IS NOT NULL",proof);
         Assert.Contains("updated_at END AS updated_at",proof);

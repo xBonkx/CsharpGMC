@@ -16,11 +16,19 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
 
+    private void TitleText_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2 || !EditTitleButton.IsEnabled) return;
+        e.Handled = true;
+        EditTitle_Click(EditTitleButton, e);
+    }
+
     private async void EditTitle_Click(object sender, RoutedEventArgs e)
     {
         if (_scopedReadNonce is not null && !_doc.IsStage)
         {
             if (_estimate is { } owned) await EditScopedContractHeaderAsync(owned);
+            else ShowScopedHeaderIssue("Смета ещё загружается. Откройте реквизиты после появления строк.");
             return;
         }
         if (_estimate is not { } snapshot || !CanChangeHeader(snapshot, _serverRevision, false))

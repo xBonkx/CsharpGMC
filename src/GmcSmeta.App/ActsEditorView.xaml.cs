@@ -61,7 +61,7 @@ public partial class ActsEditorView : UserControl
     private bool ActWritePending => _inSave || _signingAct || _pendingActWrites > 0;
     internal bool HasCacheActivity => HasWorkspaceActivity(includeGridEdit: true);
     private bool HasWorkspaceActivity(bool includeGridEdit) => ActWritePending || _loadingAct || _exportInProgress ||
-        _scopedExtraQuantityPreparing ||
+        _scopedExtraQuantityPreparing || _scopedQuantityRecoveryPending ||
         (includeGridEdit && ActGrid is not null && GridEditInteraction.HasLayoutBlockingEdit(ActGrid)) ||
         ScopedChargeHasPendingInput() || _scopedPending is not null;
     internal bool CanNavigateWorkspace => !_building && !_actLoadRequired && !HasCacheActivity;

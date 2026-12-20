@@ -198,7 +198,7 @@ public partial class ContractActsWorkspace : UserControl
         var acts = ActsPage.Visibility == Visibility.Visible;
         ModeOptionsPanel.Visibility = Visibility.Visible;
         SettingsButton.Visibility = _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;
-        WorkspaceTreeToggle.Visibility = acts && _ownedKs2Nonce is null ? Visibility.Visible : Visibility.Collapsed;
+        WorkspaceTreeToggle.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
         // Both bindings use this panel; UpdateTreeCommandState gates the exact creation target.
         CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;
     }

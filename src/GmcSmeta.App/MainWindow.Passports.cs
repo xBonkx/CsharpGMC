@@ -30,8 +30,16 @@ public partial class MainWindow
             connection, obj, _docs.Where(doc => doc.ObjectId == obj.Id).Select(doc => (long)doc.Id).ToHashSet()));
     }
 
-    private void ObjectAccess_Click(object sender, RoutedEventArgs e) =>
+    private void ObjectAccess_Click(object sender, RoutedEventArgs e)
+    {
+        if (ScopedShellNonce is not null)
+        {
+            if (_selectedObject is { } selected)
+                OpenAccessListHistory(selected, () => ReferenceEquals(PageHost.Content, ObjectPage) && Equals(_selectedObject, selected));
+            return;
+        }
         OpenObjectTool("Допуск", (connection, obj) => new PeopleWindow(connection, obj.Id));
+    }
 
     private void ObjectOrders_Click(object sender, RoutedEventArgs e) =>
         OpenObjectTool("Приказы", (connection, obj) =>

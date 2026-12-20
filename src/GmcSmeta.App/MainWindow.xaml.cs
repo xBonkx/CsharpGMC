@@ -1385,8 +1385,13 @@ public partial class MainWindow : Window
             }
             if (menuMode == NavigationMode.Contracts)
             {
-                AddObjectCommand("Список людей на допуск…", obj =>
-                    OpenObjectTool(obj, "Допуск", (connection, current) => new PeopleWindow(connection, current.Id)), "Users");
+                if (menuNonce is not null)
+                    AddObjectCommand("Выданные списки допуска…", obj => OpenAccessListHistory(obj,
+                        () => MenuCurrent() && _objectNodes.TryGetValue(obj.Id, out var node) && ReferenceEquals(node,target)),
+                        "Users", !selected.Archived && ScopedShellCursor is not null, ownedHeader:true);
+                else
+                    AddObjectCommand("Список людей на допуск…", obj =>
+                        OpenObjectTool(obj, "Допуск", (connection, current) => new PeopleWindow(connection, current.Id)), "Users");
                 AddObjectCommand("Приказы об ответственных…", obj =>
                     OpenObjectTool(obj, "Приказы", (connection, current) =>
                         new OrdersWindow(connection, current.Id)), "File");

@@ -163,6 +163,8 @@ CREATE TABLE dbo.shipment_lines (
     qty float NOT NULL, note nvarchar(max) NOT NULL DEFAULT N'',
     CONSTRAINT UQ_pilot_shipment_position UNIQUE (shipment_id,position_id)
 );
+-- Test-only reverse range for first receipt / own Undo. The sheet-first uniqueness stays unchanged.
+CREATE INDEX IX_pilot_shipment_lines_position ON dbo.shipment_lines(position_id);
 CREATE TABLE dbo.movements (
     id bigint IDENTITY(1,1) NOT NULL PRIMARY KEY,
     position_id bigint NOT NULL REFERENCES dbo.positions(id),
