@@ -649,3 +649,5 @@ SqlFinancialGraphCommand.CompanyQuantity.cs DirectCompanyQuantitySql(false) вс
 
 ### Команды цены из меню Сводной
 R27.02, 8df8fd0fc. Для очистки одной цены материала в EstimateView.CostSummary.WorkClear.cs использовать CaptureSummaryEdit при открытии меню и SubmitScopedSummarySinglePriceAsync с пустой строкой. Для прямой цены нужен SummaryRatePlan, для SingleSaleBasis уже захвачен финансовый граф. Проверку выделения передавать до допуска в очередь, без проверки собственного busy. Не распространять на группы. Сборка и адресная проверка маршрута по исходникам, без живой приёмки.
+
+Для поставщика одной позиции Сводной (729fcf431) тот же CaptureSummaryEdit фиксирует SupplierOriginal. В SubmitScopedSummarySupplierAsync передавать проверку выбора до и после чтения и при допуске в очередь. Не ослаблять минимальный размер пакетной команды — у неё иной допуск первого назначения. Проверены сборка и адресные тесты, без живой SQL/WPF-приёмки.
