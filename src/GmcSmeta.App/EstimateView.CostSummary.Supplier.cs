@@ -27,14 +27,15 @@ public partial class EstimateView
             (witness.Unit ?? "") == row.Unit && (witness.SupplierName ?? "") == row.SupplierRaw;
     }
 
-    private async Task SubmitScopedSummarySupplierAsync(ScopedSummaryInlineEdit edit, string input)
+    private async Task SubmitScopedSummarySupplierAsync(ScopedSummaryInlineEdit edit, string input,
+        Func<bool>? selectionCurrent = null)
     {
         if (_summarySupplierReadPending || edit.SupplierOriginal is not { } frozen) return;
         var row = edit.Row;
         var position = row.PositionId;
         var session = _scopedSession;
         var window = Window.GetWindow(this);
-        bool Current() => session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
+        bool Current() => selectionCurrent?.Invoke() != false && session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
             ReferenceEquals(window, Window.GetWindow(this)) && SummaryPanel.IsVisible &&
             ScopedSummaryInlineCurrent(edit, row, edit.Column) &&
             SummaryGrid.ItemsSource is IEnumerable<SummaryRow> visible && visible.Any(r => ReferenceEquals(r, row));
@@ -86,7 +87,7 @@ public partial class EstimateView
                 ? PrepareFirstSupplier(absence)
                 : result.CreateByName ? PrepareNewSupplier() : PrepareKnownSupplier();
             await SubmitScopedCellAsync(prepared, [position], row.Name, "supplier", input,
-                ownerBeforeAdmission: () => session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
+                ownerBeforeAdmission: () => selectionCurrent?.Invoke() != false && session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
                     ReferenceEquals(window, Window.GetWindow(this)) && ScopedSummaryInlineAdmissionCurrent(edit) &&
                     ReferenceEquals(_scopedSummarySuppliers?.GetValueOrDefault(position), frozen) &&
                     (!(result.CreateByName || result.Absence is not null) ||

@@ -1949,6 +1949,29 @@ public partial class EstimateView
             };
             menu.Items.Add(supplier);
         }
+        if (selection.Length == 1 && ReferenceEquals(selection[0], hit) && nonce is not null &&
+            cursor is { IsPartial: false } && owner is { IsPartial: false } &&
+            _summaryFeedObserved is { IsPartial: false } observed && observed.IsCompletedContinuationOf(cursor) &&
+            SummaryCellAllowed(hit, "supplier") &&
+            SummaryGrid.Columns.FirstOrDefault(c => SummaryColumnKey(c) == "supplier") is { } column &&
+            CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed) is { SupplierOriginal: not null } edit)
+        {
+            var supplier = new MenuItem { Header = "Поставщик для позиции…" };
+            var filter = _summaryTransportFilterVersion;
+            bool Current() => MenuOwnerCurrent() && filter == _summaryTransportFilterVersion &&
+                !HasGridEdit(SummaryGrid) && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
+            bool Ready() => Current() && SummaryCellAllowed(hit, "supplier") &&
+                ScopedSummaryInlineCurrent(edit, hit, column) && ScopedSummaryInlineAdmissionCurrent(edit);
+            supplier.Click += async (_, _) =>
+            {
+                if (!Ready()) { SetStatus("Выбор или данные изменились. Откройте меню снова.", true); return; }
+                var value = PromptSummarySupplier(1, [hit.SupplierRaw], null);
+                if (value is null || value == edit.OriginalText) return;
+                if (!Ready()) { SetStatus("Выбор или данные изменились. Откройте меню снова.", true); return; }
+                await SubmitScopedSummarySupplierAsync(edit, value, Current);
+            };
+            menu.Items.Add(supplier);
+        }
         if (supplierBatch is { } batch)
         {
             var supplier = new MenuItem { Header = $"Поставщик для выбранных ({batch.Length})…" };
@@ -1984,36 +2007,43 @@ public partial class EstimateView
         var selected = ids.ToHashSet();
         var suppliers = SummaryRecs.Where(row => selected.Contains(row.Id)).Select(row => row.Supplier)
             .Distinct(StringComparer.Ordinal).ToArray();
-        var initial = suppliers.Length == 1 ? suppliers[0] : "";
-        var dialog = new PromptDialog("Поставщик",
-            $"Поставщик для {ids.Length} позиций (пусто — убрать поставщика):" +
-            (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial)
-        { Owner = Window.GetWindow(this) };
-        dialog.EnableSupplierCompletion(SummaryRecs.Select(p => p.Supplier), _sqlConnectionString);
-        string value;
-        _summarySupplierDialogOpen = true;
-        try
-        {
-            if (dialog.ShowDialog() != true) return;
-            value = dialog.Value.Trim();
-            if (value.Length > 255)
-            {
-                SetStatus("Слишком длинное имя поставщика.", true);
-                return;
-            }
-            if (value.Length == 0 && MessageBox.Show(Window.GetWindow(this),
-                $"Убрать поставщика у {ids.Length} позиций?", "Очистка поставщика",
-                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-                return;
-        }
-        finally { _summarySupplierDialogOpen = false; }
-
+        var value = PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString);
+        if (value is null) return;
         if (!SummarySupplierScopeCurrent(contractId, revision, ids))
         {
             SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
             return;
         }
         await QueueSummaryCellAsync("supplier", ids.ToList(), value, revision);
+    }
+
+    private string? PromptSummarySupplier(int count, string[] suppliers, string? connection)
+    {
+        var initial = suppliers.Length == 1 ? suppliers[0] : "";
+        var target = count == 1 ? "одной позиции" : $"{count} позиций";
+        var dialog = new PromptDialog("Поставщик",
+            $"Поставщик для {target} (пусто — убрать поставщика):" +
+            (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial)
+        { Owner = Window.GetWindow(this) };
+        dialog.EnableSupplierCompletion(SummaryRecs.Select(p => p.Supplier), connection);
+        string value;
+        _summarySupplierDialogOpen = true;
+        try
+        {
+            if (dialog.ShowDialog() != true) return null;
+            value = dialog.Value.Trim();
+            if (value.Length > SqlServerSuppliers.NameLimit)
+            {
+                SetStatus("Слишком длинное имя поставщика.", true);
+                return null;
+            }
+            if (value.Length == 0 && MessageBox.Show(Window.GetWindow(this),
+                $"Убрать поставщика у {target}?", "Очистка поставщика",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return null;
+        }
+        finally { _summarySupplierDialogOpen = false; }
+        return value;
     }
 
     private List<long> SummarySelectedIds()

@@ -40,6 +40,10 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("SubmitScopedSummarySupplierAsync(originalEdit, text)", grid);
 
         var route = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
+        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null)", grid);
+        Assert.Contains("SubmitScopedSummarySupplierAsync(edit, value, Current)", grid);
+        Assert.Contains("bool Current() => selectionCurrent?.Invoke() != false", route);
+        Assert.Contains("ownerBeforeAdmission: () => selectionCurrent?.Invoke() != false", route);
         Assert.Contains("row.MemberIds.Length != 1", route);
         Assert.Contains("frozen.Matches(original, edit.Cursor.ProtocolEpoch, edit.Contract, position)", route);
         var awaitedLookup = route.IndexOf("await SqlFeedSnapshot.RunOwnedSchema32Async", StringComparison.Ordinal);

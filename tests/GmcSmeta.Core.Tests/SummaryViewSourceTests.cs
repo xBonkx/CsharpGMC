@@ -361,11 +361,14 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("new HashSet<long>(ids).SetEquals(SummarySupplierIds())", source);
         var start = source.IndexOf("private async Task SummarySupplierAsync(", StringComparison.Ordinal);
         Assert.True(start >= 0);
-        var dialog = source.IndexOf("dialog.ShowDialog()", start, StringComparison.Ordinal);
+        var dialog = source.IndexOf("PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString)", start, StringComparison.Ordinal);
         var scope = source.IndexOf("if (!SummarySupplierScopeCurrent(contractId, revision, ids))", dialog, StringComparison.Ordinal);
         var write = source.IndexOf("await QueueSummaryCellAsync(\"supplier\"", scope, StringComparison.Ordinal);
         Assert.True(start < dialog && dialog < scope && scope < write);
-        Assert.Contains("MessageBoxResult.No", source[dialog..scope]);
+        var prompt = source.IndexOf("private string? PromptSummarySupplier(", write, StringComparison.Ordinal);
+        var endPrompt = source.IndexOf("private List<long> SummarySelectedIds()", prompt, StringComparison.Ordinal);
+        Assert.Contains("dialog.ShowDialog() != true", source[prompt..endPrompt]);
+        Assert.Contains("MessageBoxResult.No", source[prompt..endPrompt]);
         Assert.Contains("SqlServerCostOperations.SetSupplierBatch(", source);
         Assert.Contains("await WriteSummaryCellSqlAsync", SummarySource("EstimateView.CostSummary.Queue.cs"));
     }
