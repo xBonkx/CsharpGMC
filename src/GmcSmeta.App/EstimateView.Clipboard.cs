@@ -186,7 +186,8 @@ public partial class EstimateView
             }
             if (scoped)
             {
-                SetStatus("В S-01 здесь доступна вставка числового столбца. Вставка новых строк пока недоступна.", true);
+                SetStatus("Формат буфера обмена не поддерживается: в S-01 из Excel вставляется только числовой столбец, " +
+                    "а строки — Ctrl+C в смете, затем Ctrl+V (одна обычная строка без комплектующих).", true);
                 return;
             }
             await PasteExcelAsync(text);            // parse exactly the text already validated
@@ -196,11 +197,22 @@ public partial class EstimateView
         {
             // CommitEdit and the OS clipboard can re-enter WPF. A copy never
             // retargets a different row or document because either pumped messages.
-            if (!isInternal || expectedClipboardSequence==0 || expectedClipboardSequence!=ClipboardSequenceAtCopy ||
-                expectedClipboardSequence!=ClipboardMenuMetadata.Sequence || clipboardAnchor is null || !ReferenceEquals(clipboardDocument,_estimate) ||
-                !ReferenceEquals(clipboardAnchor.Source,anchorSource) || !CanStartScopedClipboardRoot(clipboardAnchor))
+            if (!isInternal)
             {
-                SetStatus("Выберите обычную строку и скопируйте одну позицию без комплектующих.", true);
+                SetStatus(ScopedClipboardRootRefusalMessage(ScopedClipboardRefusal.ClipboardFormat, ClipboardRows.Count), true);
+                return;
+            }
+            if (expectedClipboardSequence==0 || expectedClipboardSequence!=ClipboardSequenceAtCopy ||
+                expectedClipboardSequence!=ClipboardMenuMetadata.Sequence || clipboardAnchor is null ||
+                !ReferenceEquals(clipboardDocument,_estimate) || !ReferenceEquals(clipboardAnchor.Source,anchorSource))
+            {
+                SetStatus("Буфер обмена или выделение изменились. Скопируйте одну обычную строку заново (Ctrl+C) и повторите вставку.", true);
+                return;
+            }
+            var refusal = ScopedClipboardRootRefusal(clipboardAnchor, isInternal);
+            if (refusal != ScopedClipboardRefusal.None)
+            {
+                SetStatus(ScopedClipboardRootRefusalMessage(refusal, ClipboardRows.Count), true);
                 return;
             }
             await PasteScopedClipboardRootAsync(clipboardAnchor,ClipboardRows[0]);

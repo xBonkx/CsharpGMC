@@ -263,7 +263,11 @@ public partial class EstimateView
             !CanRunEditingClipboardShortcut(key, modifiers))
         {
             e.Handled = true;
-            SetStatus("Выбери актуальную строку и заверши сохранение перед командой.", true);
+            SetStatus(_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control &&
+                !_detached && _estimate is not null && IsLoaded && IsEnabled && EstimateGrid.IsEnabled &&
+                EstimateGrid.Items.Count > 0
+                ? ScopedClipboardPasteRefusal()
+                : "Выбери актуальную строку и заверши сохранение перед командой.", true);
             return;
         }
 

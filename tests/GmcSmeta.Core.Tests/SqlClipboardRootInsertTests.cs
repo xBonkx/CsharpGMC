@@ -129,6 +129,38 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void ScopedClipboardPasteRefusalsNameReasonsThroughTheExistingGate()
+    {
+        var ui = AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        Assert.DoesNotContain("Вставка новых строк пока недоступна", ui);
+        Assert.Contains("ScopedClipboardRootRefusalMessage(ScopedClipboardRefusal.ClipboardFormat, ClipboardRows.Count)", ui);
+        Assert.Contains("ScopedClipboardRootRefusalMessage(refusal, ClipboardRows.Count)", ui);
+        Assert.Contains("Скопируйте одну обычную строку заново (Ctrl+C)", ui);
+
+        var route = AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
+        Assert.Contains("private ScopedClipboardRefusal ScopedClipboardRootRefusal(", route);
+        Assert.Contains("CanStartScopedClipboardRoot(anchor) ? ScopedClipboardRefusal.None : ScopedClipboardRefusal.Location", route);
+        Assert.Contains("ClipboardRows.Count > 1", route);
+        Assert.Contains("ClipboardRows[0].Children is { Count: > 0 }", route);
+        Assert.Contains("EstimateGrid.SelectedItems.Count > 1", route);
+        foreach (var reason in new[] { "Формат буфера обмена не поддерживается", "Скопировано строк:",
+            "Строка содержит комплектующие", "Выделено несколько строк", "Неподходящее место вставки" })
+            Assert.Contains(reason, route);
+        Assert.Contains("ScopedClipboardRootRefusal(anchor, ClipboardIsOurs)", route);
+        Assert.Contains("private string ScopedClipboardPasteRefusal()", route);
+
+        var menu = AppResourceSource.ReadSource("EstimateView.TemporaryView.cs");
+        Assert.Contains("AddScopedPasteHint(pasteExternal)", menu);
+        Assert.Contains("AddScopedPasteHint(pasteInternal)", menu);
+        Assert.Contains("AddScopedPasteHint(pasteUnknown)", menu);
+        Assert.Contains("ToolTipService.SetShowOnDisabled(item, true)", menu);
+        Assert.Contains("ScopedClipboardPasteHint(clipboardPreview, selected)", menu);
+
+        var hotkey = AppResourceSource.ReadSource("EstimateView.Undo.cs");
+        Assert.Contains("? ScopedClipboardPasteRefusal()", hotkey);
+    }
+
+    [Fact]
     public void CopyRefusesComponentsNonDenseLayoutAndUnprotectedIdentityWithoutSql()
     {
         Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedClipboardRoot(

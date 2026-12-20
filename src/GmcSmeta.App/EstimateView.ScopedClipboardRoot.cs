@@ -1,10 +1,82 @@
+using System.Linq;
 using System.Windows;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    private enum ScopedClipboardRefusal
+    {
+        None,
+        ClipboardFormat,
+        MultipleRows,
+        Components,
+        MultipleSelection,
+        Location
+    }
+
+    private ScopedClipboardRefusal ScopedClipboardRootRefusal(EditableEstimateRow? anchor, bool ownedClipboard)
+    {
+        if (!ownedClipboard || ClipboardRows.Count == 0) return ScopedClipboardRefusal.ClipboardFormat;
+        if (ClipboardRows.Count > 1) return ScopedClipboardRefusal.MultipleRows;
+        if (ClipboardRows[0].Children is { Count: > 0 }) return ScopedClipboardRefusal.Components;
+        if (EstimateGrid.SelectedItems.Count > 1) return ScopedClipboardRefusal.MultipleSelection;
+        return CanStartScopedClipboardRoot(anchor) ? ScopedClipboardRefusal.None : ScopedClipboardRefusal.Location;
+    }
+
+    private static string ScopedClipboardRootRefusalMessage(ScopedClipboardRefusal refusal, int copiedCount) => refusal switch
+    {
+        ScopedClipboardRefusal.ClipboardFormat =>
+            "Формат буфера обмена не поддерживается. Скопируйте одну обычную строку в смете (Ctrl+C).",
+        ScopedClipboardRefusal.MultipleRows =>
+            $"Скопировано строк: {copiedCount}. В S-01 вставляется одна обычная строка без комплектующих.",
+        ScopedClipboardRefusal.Components =>
+            "Строка содержит комплектующие. В S-01 вставляется одна обычная строка без комплектующих.",
+        ScopedClipboardRefusal.MultipleSelection =>
+            "Выделено несколько строк. Для вставки выберите одну обычную строку.",
+        _ => "Неподходящее место вставки: выберите одну обычную строку КП в подходящем разделе."
+    };
+
+    private string ScopedClipboardPasteRefusal()
+    {
+        var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        if (selected.Length > 1)
+            return ScopedClipboardRootRefusalMessage(ScopedClipboardRefusal.MultipleSelection, ClipboardRows.Count);
+        var anchor = EstimateGrid.SelectedItem as EditableEstimateRow;
+        if (selected.Length != 1 || anchor is null || !ReferenceEquals(selected[0], anchor))
+            return "Выберите одну актуальную строку для вставки.";
+        if (!CommandSelectionCurrent(selected))
+            return "Выбери актуальную строку и заверши сохранение перед командой.";
+        var clipboard = ReadClipboardMenuAvailability();
+        if (clipboard.Kind == ClipboardMenuKind.InternalHint)
+        {
+            var refusal = ScopedClipboardRootRefusal(anchor, ClipboardIsOurs);
+            return refusal == ScopedClipboardRefusal.None
+                ? "Вставка сейчас недоступна: завершите редактирование или дождитесь сверки сметы."
+                : ScopedClipboardRootRefusalMessage(refusal, ClipboardRows.Count);
+        }
+        var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
+        if (!cell.IsValid || cell.Item is not EditableEstimateRow target || !ReferenceEquals(target, anchor))
+            return "Неподходящее место вставки: выберите ячейку в обычной строке сметы.";
+        if (!CanPasteScopedNumber(anchor, Field(cell.Column)))
+            return "Неподходящее место вставки: выберите ячейку количества, цены, закупки или работы " +
+                "в доступной строке. В S-01 из Excel вставляется только числовой столбец.";
+        return "Вставка сейчас недоступна: завершите редактирование или дождитесь сверки сметы.";
+    }
+
+    private string ScopedClipboardPasteHint(ClipboardMenuAvailability clipboard, EditableEstimateRow? selected)
+    {
+        if (clipboard.Kind != ClipboardMenuKind.InternalHint)
+            return "В S-01 из Excel вставляется только числовой столбец — в ячейку количества, цены, закупки " +
+                "или работы обычной строки.";
+        var refusal = ScopedClipboardRootRefusal(selected, ClipboardIsOurs);
+        return refusal == ScopedClipboardRefusal.None
+            ? "Для вставки выберите одну обычную строку и ячейку в подходящем разделе."
+            : ScopedClipboardRootRefusalMessage(refusal, ClipboardRows.Count);
+    }
+
     private bool CanStartScopedClipboardInsert(EditableEstimateRow? anchor, CopiedRow? row) =>
         anchor is { IsVirtual:false, IsSystem:false, IsSub:false, IsAreaSummary:false } && !anchor.Source.OutOfKp &&
         row is not null && row.Children is not { Count:>0 } &&
@@ -78,7 +150,7 @@ public partial class EstimateView
         {
             if (!BeforeAdmission()) return;
             if (!await Task.Run(() => SqlRootPositionInsertCommand.SupportsClipboardRoot(section,row,anchorId)))
-                throw new SqlWriteDependencyException("Эта строка или порядок раздела пока не поддерживаются вставкой в S-01.");
+                throw new SqlWriteDependencyException("Неподходящее место вставки: эта строка или порядок раздела не поддерживаются в S-01.");
             if (!BeforeAdmission()) return;
             var catalogId=await SqlRootPositionInsertCommand.CaptureClipboardCatalogAsync(cs,nonce,row,cursor);
             if (!BeforeAdmission()) return;

@@ -148,6 +148,12 @@ public partial class EstimateView
             menu.Items.Add(item);
             return item;
         }
+        void AddScopedPasteHint(MenuItem item)
+        {
+            if (_scopedReadNonce is null || item.IsEnabled) return;
+            item.ToolTip = ScopedClipboardPasteHint(clipboardPreview, selected);
+            ToolTipService.SetShowOnDisabled(item, true);
+        }
         async void PasteAtTarget()
         {
             // A numeric clipboard column writes from CurrentCell, not SelectedItem.
@@ -226,20 +232,27 @@ public partial class EstimateView
                 _estimate?.Locked == false && allReal && selection.All(row => !row.IsAreaSummary), "Ctrl+C", write: false, needsAnchor: false, glyph: "Copy");
         if (clipboardPreview.Kind == ClipboardMenuKind.ExternalHint)
         {
-            Add(_scopedReadNonce is null ? "Вставить из Excel" : "Вставить столбец чисел", PasteAtTarget,
+            var pasteExternal = Add(_scopedReadNonce is null ? "Вставить из Excel" : "Вставить столбец чисел", PasteAtTarget,
                 PasteReady(), "Ctrl+V", glyph: "Download", writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);
+            AddScopedPasteHint(pasteExternal);
             if (realSelected && rootsOnly && !selected!.IsSystem)
                 Add(nSel > 1 ? $"Заменить выделенные ({nSel}) строками из Excel"
                         : "Заменить эту строку строками из Excel",
                     async () => await ReplaceRowsAsync(clipboardPreview), canWrite, "Ctrl+Shift+V", needsAnchor: false, glyph: "Copy");
         }
         else if (clipboardPreview.Kind == ClipboardMenuKind.InternalHint && ClipboardRows.Count > 0)
-            Add($"Вставить скопированные ({ClipboardRows.Count})",
+        {
+            var pasteInternal = Add($"Вставить скопированные ({ClipboardRows.Count})",
                 PasteAtTarget, PasteReady(), "Ctrl+V", glyph: "Download",
                 writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);
+            AddScopedPasteHint(pasteInternal);
+        }
         else if (clipboardPreview.Kind == ClipboardMenuKind.UnknownText)
-            Add("Вставить из буфера обмена", PasteAtTarget,
+        {
+            var pasteUnknown = Add("Вставить из буфера обмена", PasteAtTarget,
                 PasteReady(), "Ctrl+V", glyph: "Download", writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);
+            AddScopedPasteHint(pasteUnknown);
+        }
         if (realSelected && selected is { IsSystem: false })
         {
             bool ScopedDuplicateReady()
