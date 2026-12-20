@@ -47,21 +47,23 @@ public partial class ContractActsWorkspace
         }
     }
 
-    private async Task ExecuteOwnedTreeDeletionAsync(AllContractActsWindow overview,
-        AllContractActsWindow.OwnedTreeDeletion command)
+    private async Task ExecuteOwnedTreeActCommandAsync(AllContractActsWindow overview,
+        AllContractActsWindow.OwnedTreeActCommand command)
     {
         var target = command.Target;
         var launch = _ownedKs2LaunchCursor;
-        if (_creatingAct || _treeCommandPending || launch is not { IsPartial:false } ||
+        if (_creatingAct || _treeCommandPending || Window.GetWindow(this) is not { IsLoaded:true } owner ||
+            launch is not { IsPartial:false } ||
             target.ReadFloor is not { IsPartial:false } floor) return;
         var readFloor = floor.IsCompletedContinuationOf(launch) ? floor :
             launch.IsCompletedContinuationOf(floor) ? launch : null;
         var visit = _groupPresentationVersion;
         bool CurrentHost() => readFloor is not null && ReferenceEquals(_ownedKs2LaunchCursor, launch) &&
             ReferenceEquals(_allActs, overview) && IsLoaded && IsVisible && ActsPage.IsVisible &&
+            owner.IsLoaded && ReferenceEquals(owner, Window.GetWindow(this)) &&
             visit == _groupPresentationVersion && target.Nonce == _ownedKs2Nonce &&
             target.Connection == _connectionString && target.OverviewDocumentId == _contractId &&
-            target.Act.ContractId == _contractId && overview.IsCurrentOwnedTreeDeletion(command);
+            target.Act.ContractId == _contractId && overview.IsCurrentOwnedTreeActCommand(command);
         if (!CurrentHost() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || !CurrentHost()) return;
         _treeCommandPending = true;
         visit = ++_groupPresentationVersion;
@@ -77,12 +79,16 @@ public partial class ContractActsWorkspace
             if (!CurrentHost()) return;
             RightHost.IsEnabled = true;
             if (!CurrentHost()) return;
-            await EmbeddedEditor.DeleteOwnedTreeActAsync(target, CurrentHost);
+            if (command.Action == AllContractActsWindow.ActAction.Properties)
+                await EmbeddedEditor.EditOwnedTreeActAsync(target, CurrentHost);
+            else if (command.Action == AllContractActsWindow.ActAction.Delete)
+                await EmbeddedEditor.DeleteOwnedTreeActAsync(target, CurrentHost);
         }
         catch (SqlWriteDependencyException error)
         {
-            if (CurrentHost()) MessageBox.Show(Window.GetWindow(this), error.Message,
-                "Удаление КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (CurrentHost()) MessageBox.Show(owner, error.Message,
+                command.Action == AllContractActsWindow.ActAction.Properties ? "Свойства КС-2" : "Удаление КС-2",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {

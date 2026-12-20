@@ -110,7 +110,7 @@ public sealed class CatalogSnapshotLifecycleTests
             sql.IndexOf("// Resolve the stable catalog page",StringComparison.Ordinal)];
         Assert.Contains("RunOwnedSchema32Async",owned);
         Assert.Contains("CaptureSchema32ReadCursor(conn,tx,ct,cursor)",owned);
-        Assert.Contains("ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id)",owned);
+        Assert.Contains("ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id,includeEstimateOffer)",owned);
         Assert.Contains("current.Count!=1 || current[0]!=displayed",owned);
         Assert.Contains("ReadPriceHistory(conn,tx,displayed.Id,ct)",owned);
         Assert.DoesNotContain("Revision(",owned);
@@ -223,10 +223,11 @@ public sealed class CatalogSnapshotLifecycleTests
         var history = sql[sql.IndexOf("CatalogOwnedHistoryAsync", StringComparison.Ordinal)..
             sql.IndexOf("// Resolve the stable catalog page", StringComparison.Ordinal)];
         var newer = history.IndexOf("if(actual.Version>verifiedAt.Version)", StringComparison.Ordinal);
-        var shownPage = history.IndexOf("ReadCatalogPage(conn,page.Query,page.Skip,page.Take,true,ct,tx)", StringComparison.Ordinal);
+        Assert.Contains("var includeEstimateOffer = displayed.EstimateOffer is not null;", history);
+        var shownPage = history.IndexOf("ReadCatalogPage(conn,page.Query,page.Skip,page.Take,true,ct,tx,", StringComparison.Ordinal);
         var equality = history.IndexOf("page.Matches(current,displayed)", StringComparison.Ordinal);
         var unchanged = history.IndexOf("else", equality >= 0 ? equality : 0, StringComparison.Ordinal);
-        var single = history.IndexOf("ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id)", StringComparison.Ordinal);
+        var single = history.IndexOf("ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id,includeEstimateOffer)", StringComparison.Ordinal);
         Assert.True(newer>=0 && newer<shownPage && shownPage<equality && equality<unchanged && unchanged<single);
         var app = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "WorkspaceQueryWindows.cs"));
         Assert.Contains("new(search,skip,201,result.Rows)", app);

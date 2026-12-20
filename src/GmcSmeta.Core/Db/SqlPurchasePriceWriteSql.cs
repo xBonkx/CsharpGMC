@@ -350,6 +350,7 @@ internal static class SqlPurchasePriceWriteSql
             sql.Length = finalReadStart;
             if (summarySaleGroup && hasFormula || clipboardPrice) sql.AppendLine("SELECT id,bp,bf FROM @actual ORDER BY id;");
             else if (exactPreimageFormula) sql.AppendLine("SELECT id,bp,bf FROM @actual;");
+            else if (summarySaleGroup) sql.AppendLine("SELECT id,bp FROM @actual ORDER BY id;");
             else sql.AppendLine("SELECT id,bp FROM @actual;");
         }
         cmd.CommandText = bulk ? sql.ToString().Replace("@requested", SqlNumericBatchTransport.TableName) : sql.ToString();

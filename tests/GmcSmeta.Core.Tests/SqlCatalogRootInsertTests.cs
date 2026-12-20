@@ -14,6 +14,62 @@ public sealed class SqlCatalogRootInsertTests
     }
 
     [Fact]
+    public void ExistingPickerChecksTheExactDisplayedOfferBeforePreparingItsOneWrite()
+    {
+        var navigation = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs");
+        Assert.Contains("latest.price,latest.purchase_price,", navigation);
+        Assert.Contains(",latest.id ", navigation);
+        var window = AppResourceSource.ReadSource("WorkspaceQueryWindows.cs");
+        Assert.Contains("includeEstimateOffer: _pickOneForEstimate", window);
+        Assert.Contains("entry.EstimateOffer is null", window);
+        var route = AppResourceSource.ReadSource("EstimateView.ScopedCatalogInsert.cs");
+        var compare = route.IndexOf("choice.Item.MatchesEstimateOffer(pick)", StringComparison.Ordinal);
+        var capture = route.IndexOf("await SqlRootPositionInsertCommand.CaptureCatalogPickAsync(", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && compare > capture);
+        Assert.True(compare < route.IndexOf("await Task.Run(", StringComparison.Ordinal));
+        Assert.Contains("ownerBeforeAdmission:BeforeAdmission", route);
+    }
+
+    [Fact]
+    public void DisplayedOfferDistinguishesTheExactDonorMissingPurchaseAndNativeRate()
+    {
+        var (_, pick) = Sample(null);
+        var shown = new SqlServerWorkspaceNavigation.CatalogEntry(pick.CatalogId, pick.Name, pick.Unit, 8m, 0m, 1)
+        {
+            EstimateOffer = (pick.DonorId, pick.Price, pick.PurchasePrice)
+        };
+
+        Assert.True(shown.MatchesEstimateOffer(pick));
+        Assert.False(shown.MatchesEstimateOffer(pick with { DonorId = 12 }));
+        Assert.False(shown.MatchesEstimateOffer(pick with { CatalogId = 92 }));
+        Assert.False(shown.MatchesEstimateOffer(pick with { Unit = "PCS" }));
+        Assert.False(shown.MatchesEstimateOffer(pick with { Price = SqlWriteValue.From(8d) }));
+        Assert.False(shown.MatchesEstimateOffer(pick with { PurchasePrice = SqlWriteValue.From(0d) }));
+        Assert.Equal("—", shown.PurchaseText);
+        var zero = shown with { EstimateOffer = (pick.DonorId, pick.Price, SqlWriteValue.From(0d)) };
+        Assert.False(zero.MatchesEstimateOffer(pick));
+        Assert.NotEqual(shown, zero);
+        Assert.NotEqual(shown.PurchaseText, zero.PurchaseText);
+        var browsing = shown with { EstimateOffer = null };
+        Assert.False(browsing.MatchesEstimateOffer(pick));
+        Assert.Equal(zero.PurchaseText, browsing.PurchaseText);
+    }
+
+    [Fact]
+    public void OnlyTheInsertPickerAddsExactDonorAndDoesNotCoalescePurchase()
+    {
+        var old = SqlServerWorkspaceNavigation.CatalogPageSql([], true);
+        Assert.DoesNotContain("latest.id", old);
+        Assert.Contains("COALESCE(latest.purchase_price,0)", old);
+        var picked = SqlServerWorkspaceNavigation.CatalogPageSql([], true, includeEstimateOffer: true);
+        Assert.Contains("latest.id FROM catalog_page", picked);
+        Assert.Contains("latest.price,latest.purchase_price,", picked);
+        Assert.Contains("SELECT TOP (1) p.id,p.price,p.purchase_price", picked);
+        Assert.Contains("p.price>0 ORDER BY p.id DESC", picked);
+        Assert.DoesNotContain("COALESCE(latest.purchase_price,0)", picked);
+    }
+
+    [Fact]
     public void CompanyKpCatalogInsertionBindsNativeDonorAndPreservesNullVersusZero()
     {
         var (section,pick) = Sample(null);

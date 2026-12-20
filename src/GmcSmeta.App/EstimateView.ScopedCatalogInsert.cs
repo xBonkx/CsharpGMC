@@ -71,10 +71,7 @@ public partial class EstimateView
             // by visible text. Show native values before the deliberate write.
             var pick=await SqlRootPositionInsertCommand.CaptureCatalogPickAsync(connection,nonce,section,choice.Item.Id,choice.Cursor);
             if (!SameInsertOwner() || !CanStartScopedPositionInsert(anchor)) return;
-            if (!string.Equals(pick.Name,choice.Item.Name,StringComparison.Ordinal) ||
-                !string.Equals(pick.Unit,choice.Item.Unit,StringComparison.Ordinal) ||
-                Convert.ToDecimal(pick.Price.Value)!=choice.Item.Price ||
-                Convert.ToDecimal(pick.PurchasePrice.Value)!=choice.Item.PurchasePrice)
+            if (!choice.Item.MatchesEstimateOffer(pick))
                 throw new SqlWriteDependencyException("Позиция или цены изменились. Откройте справочник снова.");
 
             var prepared=await Task.Run(() =>

@@ -1,0 +1,122 @@
+using System.Windows;
+using System.Windows.Controls;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private static bool SummaryWorkClearRowMatches(SummaryRow row, SqlScopedNumericCell original) =>
+        row is { Kind: "pos", IsTransport: false, IsFact: false, HasKids: false,
+            SupplierMixed: false, SupplierGroupKey: null, SupplierRaw.Length: 0 } &&
+        row.MemberIds is [var member] && member == row.PositionId && member == original.PositionId &&
+        row.SystemId == original.Identity.SystemId &&
+        string.Equals(row.Name, original.Identity.Name.Value as string ?? "", StringComparison.Ordinal) &&
+        string.Equals(row.Unit, original.Identity.Unit.Value as string ?? "", StringComparison.Ordinal);
+
+    private void AddScopedSummaryWorkClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
+        Func<bool> menuOwnerCurrent)
+    {
+        if (_summaryMode != "kp" || _doc is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } ||
+            _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
+            _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
+            _summaryFeedObserved is not { IsPartial: false } observed ||
+            _scopedSummaryNumbers is not { } originals || _costSummaryData is not { } data ||
+            _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
+            Window.GetWindow(this) is not { } window ||
+            selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            !selection.Any(row => ReferenceEquals(row, hit)) || hit.SystemId <= 0) return;
+
+        var system = hit.SystemId;
+        var session = _scopedSession;
+        var contract = _contractId;
+        var filter = _summaryTransportFilterVersion;
+        var source = SummaryGrid.ItemsSource;
+        var procurement = _scopedSummarySuppliers;
+        Add("work_cost", "Очистить закуп СМР", "закупочную");
+        Add("work_sell", "Очистить розницу СМР", "розничную");
+
+        void Add(string field, string caption, string price)
+        {
+            var targets = new SqlScopedNumericCell[selection.Length];
+            var ids = new HashSet<long>();
+            for (var i = 0; i < selection.Length; i++)
+            {
+                var row = selection[i];
+                if (row.PositionId <= 0 || row.SystemId != system || !ids.Add(row.PositionId) ||
+                    !originals.Numbers.TryGetValue((row.PositionId, field), out var number) ||
+                    !number.Identity.Schema32Fixture || number.Identity.ProtocolEpoch != cursor.ProtocolEpoch ||
+                    number.ContractId != contract ||
+                    number.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
+                    procurement?.GetValueOrDefault(row.PositionId) is { IsProcurementAbsent: false } ||
+                    !SummaryWorkClearRowMatches(row, number)) return; // the complete selection, never an eligible subset
+                targets[i] = number;
+            }
+            if (targets.All(cell => cell.Value.Value is null)) return;
+            var item = new MenuItem { Header = caption };
+            item.Click += async (_, _) => await ClearAsync(targets, field, caption, price);
+            menu.Items.Add(item);
+        }
+
+        async Task ClearAsync(SqlScopedNumericCell[] targets, string field, string caption, string price)
+        {
+            // Revalidate after the modal, after worker preparation and at FIFO
+            // admission. Current must not test the common writer's own busy flag.
+            bool Current() => menuOwnerCurrent() && SummaryDisplayCurrent && _visibleEstimateMode == "summary" &&
+                SummaryPanel.IsVisible && _estimate is { Locked: false } && !HasGridEdit(SummaryGrid) &&
+                !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
+                window.IsLoaded && window.IsVisible && ReferenceEquals(window, Window.GetWindow(this)) &&
+                filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
+                ReferenceEquals(procurement, _scopedSummarySuppliers) && _summaryFeedObserved is { } currentObserved &&
+                currentObserved.Version == observed.Version && currentObserved.IsCompletedContinuationOf(observed) &&
+                _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
+                ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit) &&
+                selection.Where((row, i) => !SummaryWorkClearRowMatches(row, targets[i])).Any() == false;
+            bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && Current();
+            if (!Ready()) return;
+            if (MessageBox.Show(window, $"Очистить {price} цену СМР у выбранных позиций: {targets.Length}? Остальные цены не изменятся.",
+                caption, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            const string changed = "Выбор или данные «Сводной» изменились. Откройте меню снова.";
+            try
+            {
+                if (!Ready()) throw new SqlWriteDependencyException(changed);
+                var resumeReload = _reloadTimer.IsEnabled;
+                _reloadTimer.Stop();
+                AttachSaveCloseGuard();
+                _scopedWritePending = true;
+                Interlocked.Increment(ref _pendingWrites);
+                SqlWritePreparedCommand prepared;
+                try
+                {
+                    prepared = await Task.Run(() =>
+                    {
+                        // Full membership is a witness only. The command
+                        // clears exactly the selected IDs, including native 0.
+                        var fullGroupIds = data.Rows.Where(record => record.SystemId == system).Select(record => record.Id);
+                        var group = SqlCostGroupOriginal.FromOwnedSummary(targets, SqlCostGroupMode.System,
+                            systemId: system, fullGroupIds: fullGroupIds);
+                        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, targets, Guid.NewGuid(), session,
+                            targets.ToDictionary(cell => cell.PositionId, _ => string.Empty), Guid.NewGuid(), group,
+                            requireInEstimate: true);
+                        return SqlWriteExecutor.Prepare(command.Intent, command);
+                    });
+                }
+                finally
+                {
+                    _scopedWritePending = false;
+                    Interlocked.Decrement(ref _pendingWrites);
+                    if (resumeReload && !_detached && IsLoaded) _reloadTimer.Start();
+                    if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
+                }
+                if (!Ready()) throw new SqlWriteDependencyException(changed);
+                await SubmitScopedEstimateAsync(prepared, caption, field, string.Empty,
+                    recoveryPositions: targets.Select(cell => cell.PositionId).ToArray(), ownerBeforeAdmission: Current);
+            }
+            catch (Exception ex)
+            {
+                if (menuOwnerCurrent() && _visibleEstimateMode == "summary" && SummaryPanel.IsVisible)
+                    SetStatus(ex.Message, true);
+            }
+        }
+    }
+}

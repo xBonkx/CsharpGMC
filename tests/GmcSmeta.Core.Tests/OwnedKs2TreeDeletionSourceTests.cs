@@ -24,6 +24,36 @@ public sealed class OwnedKs2TreeDeletionSourceTests
         Assert.Contains("await BeginScopedActWrite", write[apply..]);
     }
 
+    [Fact]
+    public void OwnedTreePropertiesBindTheSameUnsignedActAndUseTheExistingScopedPropertiesWriter()
+    {
+        var menu = Source("AllContractActsWindow.ActCommands.cs");
+        var owned = menu[..menu.IndexOf("private void ShowActActionsMenu(", StringComparison.Ordinal)];
+        Assert.Contains("Add(ActAction.Properties, \"Свойства акта…\"", owned);
+        Assert.Contains("SqlActPropertiesCommand.FixtureKind", owned);
+        Assert.Contains("d.Form.Length == 0", owned);
+        Assert.Contains("target.Act.ContractId == _contractId && !target.Act.Signed", owned);
+        Assert.Contains("ReferenceEquals(target.Cursor, _scopedCursor)", owned);
+        var workspace = Source("ContractActsWorkspace.Commands.cs");
+        var bind = workspace.IndexOf("await EmbeddedEditor.BindOwnedSchema32EditableAsync", StringComparison.Ordinal);
+        var recheck = workspace.IndexOf("if (!CurrentHost()) return;", bind + 1, StringComparison.Ordinal);
+        var use = workspace.IndexOf("await EmbeddedEditor.EditOwnedTreeActAsync", StringComparison.Ordinal);
+        Assert.True(bind >= 0 && recheck > bind && use > recheck);
+        Assert.Contains("target.AgreementId", workspace[bind..recheck]);
+        var route = Source("ActsEditorView.TreeCommands.cs");
+        Assert.Contains("MatchesOwnedTreeActTarget(target)", route);
+        Assert.Contains("OpenScopedPropertiesAsync(workspaceCurrent)", route);
+        var editor = Source("ActsEditorView.xaml.cs");
+        var properties = editor.Split("private async Task OpenScopedPropertiesAsync(", StringSplitOptions.None)[1]
+            .Split("private async Task SavePropsAsync(", StringSplitOptions.None)[0];
+        Assert.Contains("workspaceCurrent?.Invoke() != false", properties);
+        var dialog = properties.IndexOf("KsActPropertiesDialog.Show", StringComparison.Ordinal);
+        var fifo = properties.IndexOf("await BeginScopedActWrite", StringComparison.Ordinal);
+        Assert.True(dialog >= 0 && fifo > dialog);
+        Assert.Contains("!StillCurrent()", properties[dialog..fifo]);
+        Assert.DoesNotContain("SavePropsAsync", properties);
+    }
+
     private static string Source(string file) =>
         File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), file));
 }

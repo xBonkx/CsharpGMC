@@ -1928,6 +1928,7 @@ public partial class EstimateView
             };
             menu.Items.Add(supplier);
         }
+        AddScopedSummaryWorkClearItems(menu, selection, hit, MenuOwnerCurrent);
         ContextMenuTarget.OpenRowMenu(SummaryGrid, e, menu);
     }
 

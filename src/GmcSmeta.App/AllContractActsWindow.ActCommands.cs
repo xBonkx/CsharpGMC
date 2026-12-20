@@ -17,12 +17,20 @@ public partial class AllContractActsWindow
         command.Scope.Documents.Any(d => d.Id == command.Act.ContractId) &&
         _acts.Any(a => a.Id == command.Act.Id && a.ContractId == command.Act.ContractId && !a.Signed);
 
-    internal sealed record OwnedTreeDeletion(OwnedReadOnlyActTarget Target, SqlServerKsContractScope.Scope Scope);
-    internal Func<OwnedTreeDeletion, Task>? DeleteOwnedTreeAct { get; set; }
+    internal sealed record OwnedTreeActCommand(OwnedReadOnlyActTarget Target,
+        SqlServerKsContractScope.Scope Scope, ActAction Action);
+    internal Func<OwnedTreeActCommand, Task>? ExecuteOwnedTreeAct { get; set; }
 
-    internal bool IsCurrentOwnedTreeDeletion(OwnedTreeDeletion command)
+    internal bool IsCurrentOwnedTreeActCommand(OwnedTreeActCommand command)
     {
         var target = command.Target;
+        var kind = command.Action switch
+        {
+            ActAction.Delete => SqlActLifecycleCommand.FixtureKind,
+            ActAction.Properties when command.Scope.Documents.Any(d => d.Id == target.Act.ContractId &&
+                d.Form.Length == 0) => SqlActPropertiesCommand.FixtureKind,
+            _ => null
+        };
         return !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&
             target.Nonce == _scopedNonce && target.Connection == _connectionString &&
             target.OverviewDocumentId == _contractId && target.Act.ContractId == _contractId && !target.Act.Signed &&
@@ -32,7 +40,7 @@ public partial class AllContractActsWindow
             CoversOwnedLaunch(target.Cursor) && ReferenceEquals(command.Scope, _scope) &&
             ReferenceEquals(command.Scope, _scopedBasis?.Scope) && command.Scope.LegalAgreementId == target.AgreementId &&
             command.Scope.Acts.Contains(target.Act) &&
-            _scopedOverviewFeedKinds?.Contains(SqlActLifecycleCommand.FixtureKind) == true;
+            kind is not null && _scopedOverviewFeedKinds?.Contains(kind) == true;
     }
 
     private void ShowOwnedActActionsMenu(Ks2RowVm row, FrameworkElement anchor)
@@ -45,22 +53,30 @@ public partial class AllContractActsWindow
         var floor = RequiredOverviewCursor(cursor, _scopedOverviewFeedCursor, null);
         var target = new OwnedReadOnlyActTarget(_connectionString, nonce, agreement, _contractId,
             cursor, act, ReadFloor:floor, FromTree:true);
-        var command = new OwnedTreeDeletion(target, scope);
         var menu = new ContextMenu { PlacementTarget = anchor,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        var delete = ContextMenuIcons.Create("Удалить акт…", "Trash", danger: true);
-        delete.IsEnabled = DeleteOwnedTreeAct is not null && IsCurrentOwnedTreeDeletion(command);
-        ToolTipService.SetShowOnDisabled(delete, true);
-        delete.ToolTip = act.Signed ? "Подписанный акт защищён от удаления." :
-            act.ContractId != _contractId ? "Откройте приложение, которому принадлежит этот акт." :
-            !delete.IsEnabled ? "Удаление этого акта недоступно в текущем снимке." : null;
-        delete.Click += async (_, _) =>
+        void Add(ActAction action, string title, string glyph, string disabled, bool danger = false)
         {
-            if (anchor.IsLoaded && anchor.IsVisible && CanUseTree && IsCurrentOwnedTreeDeletion(command) &&
-                DeleteOwnedTreeAct is { } execute)
-                await execute(command);
-        };
-        menu.Items.Add(delete);
+            var command = new OwnedTreeActCommand(target, scope, action);
+            var entry = ContextMenuIcons.Create(title, glyph, danger: danger);
+            entry.IsEnabled = ExecuteOwnedTreeAct is not null && IsCurrentOwnedTreeActCommand(command);
+            ToolTipService.SetShowOnDisabled(entry, true);
+            entry.ToolTip = act.Signed ? (danger ? "Подписанный акт защищён от удаления." :
+                "Реквизиты подписанного акта защищены от изменения.") :
+                act.ContractId != _contractId ? "Откройте приложение, которому принадлежит этот акт." :
+                !entry.IsEnabled ? disabled : null;
+            entry.Click += async (_, _) =>
+            {
+                if (anchor.IsLoaded && anchor.IsVisible && CanUseTree && IsCurrentOwnedTreeActCommand(command) &&
+                    _visibleRows.TryGetValue(row.Id, out var visible) && ReferenceEquals(row, visible) &&
+                    ExecuteOwnedTreeAct is { } execute)
+                    await execute(command);
+            };
+            menu.Items.Add(entry);
+        }
+        Add(ActAction.Properties, "Свойства акта…", "Edit", "Свойства этого акта недоступны в текущем снимке.");
+        menu.Items.Add(new Separator());
+        Add(ActAction.Delete, "Удалить акт…", "Trash", "Удаление этого акта недоступно в текущем снимке.", danger: true);
         OpenOverviewMenu(menu);
     }
 

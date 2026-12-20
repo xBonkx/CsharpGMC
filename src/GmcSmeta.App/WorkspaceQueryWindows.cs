@@ -435,6 +435,7 @@ public sealed class CatalogWindow : Window
     private SqlWriteFeedCursor? _catalogObservedCursor;
     private readonly Func<bool> _catalogRouteCurrent;
     private readonly Func<SqlWriteFeedCursor?>? _liveCatalogCursor;
+    private readonly bool _pickOneForEstimate;
     internal (SqlServerWorkspaceNavigation.CatalogEntry Item, SqlWriteFeedCursor Cursor, decimal Quantity)? EstimatePick { get; private set; }
 
     private bool PageInvalidationCurrent(int generation) =>
@@ -473,6 +474,7 @@ public sealed class CatalogWindow : Window
         _connectionString = connectionString;
         _catalogNonce=ownedNonce;
         _liveCatalogCursor=liveCatalogCursor;
+        _pickOneForEstimate=pickOneForEstimate;
         _catalogCursor=displayed;
         _catalogObservedCursor=displayed;
         _catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));
@@ -597,7 +599,7 @@ public sealed class CatalogWindow : Window
     private void SelectForEstimate(string input)
     {
         if (_closed || _catalogNonce is null || !_catalogRouteCurrent() || _delay.IsEnabled ||
-            Selected is not { } entry || _catalogCursor is not { IsPartial:false } shown ||
+            Selected is not { } entry || entry.EstimateOffer is null || _catalogCursor is not { IsPartial:false } shown ||
             _catalogPage is not { } page || !page.Rows.Any(row => ReferenceEquals(row,entry)))
             return;
         try
@@ -648,7 +650,7 @@ public sealed class CatalogWindow : Window
             {
                 var floor=RequireCatalogReadFloor(_catalogObservedCursor ?? _catalogCursor);
                 var result=await SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(
-                    _connectionString,nonce,search,skip,201,floor,token);
+                    _connectionString,nonce,search,skip,201,floor,token,includeEstimateOffer: _pickOneForEstimate);
                 if (!IsCurrent()) return;
                 if(result.Cursor.IsPartial ||
                     (_catalogObservedCursor is { } observed && !result.Cursor.IsCompletedContinuationOf(observed)) ||

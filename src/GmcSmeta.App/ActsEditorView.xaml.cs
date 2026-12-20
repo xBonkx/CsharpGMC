@@ -2047,8 +2047,9 @@ public partial class ActsEditorView : UserControl
         finally { _openingActProperties = false; }
     }
 
-    private async Task OpenScopedPropertiesAsync()
+    private async Task OpenScopedPropertiesAsync(Func<bool>? workspaceCurrent = null)
     {
+        if (_openingActProperties || workspaceCurrent?.Invoke() == false) return;
         var target=CaptureScopedReadTarget();
         var native=_scopedInputs?.Properties;
         var details=_details;
@@ -2059,11 +2060,11 @@ public partial class ActsEditorView : UserControl
             SetStatus("Загрузка списка КС-3…");
             var basis=await SqlActPropertiesCommand.CaptureOwnedSchema32Async(target.ConnectionString,
                 target.ScopedNonce!,target.ContractId,target.ActId,target.ScopedCursor,displayedNative:native);
-            bool StillCurrent()=>ScopedPropertiesCanSubmit && IsCurrentReadCommand(target) &&
+            bool StillCurrent()=>workspaceCurrent?.Invoke() != false && ScopedPropertiesCanSubmit && IsCurrentReadCommand(target) &&
                 ReferenceEquals(native,_scopedInputs?.Properties) && ReferenceEquals(details,_details);
             if(!StillCurrent() || basis.Native!=native)
             {
-                SetStatus("Свойства КС изменились. Обновите акт.",true);
+                if (workspaceCurrent?.Invoke() != false) SetStatus("Свойства КС изменились. Обновите акт.",true);
                 return;
             }
             var accepted=KsActPropertiesDialog.Show(this,details,_isContract && _dsPerAct,basis.Scope);
@@ -2075,7 +2076,7 @@ public partial class ActsEditorView : UserControl
                 "Свойства КС-2 № "+result.Edit.Number+
                 (result.Message.Length>0 ? " · "+result.Message : ""));
         }
-        catch(Exception ex) { SetStatus("Свойства КС-2: "+ex.Message,true); }
+        catch(Exception ex) { if (workspaceCurrent?.Invoke() != false) SetStatus("Свойства КС-2: "+ex.Message,true); }
         finally { _openingActProperties=false; }
     }
 

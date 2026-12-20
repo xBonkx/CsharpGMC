@@ -297,7 +297,7 @@ public partial class ContractActsWorkspace
             _publishedGroupReport?.RefreshOwnedGroupActions();
         };
         overview.OpenOwnedReadOnlyAct = target => OpenOwnedLinkedKs2(overview, target);
-        overview.DeleteOwnedTreeAct = command => ExecuteOwnedTreeDeletionAsync(overview, command);
+        overview.ExecuteOwnedTreeAct = command => ExecuteOwnedTreeActCommandAsync(overview, command);
         overview.ReportRequested += (_, report) =>
         {
             var launch = _ownedKs2LaunchCursor;

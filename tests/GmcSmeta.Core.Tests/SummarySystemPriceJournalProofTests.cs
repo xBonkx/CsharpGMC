@@ -28,6 +28,86 @@ public sealed class SummarySystemPriceJournalProofTests
     static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand c)=>new(SqlWriteExecutionState.ConfirmedApplied,
         new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
     [Fact]
+    public void SummaryMenuReusesExactSelectedWorkClearCommandWithConfirmation()
+    {
+        var entry = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        var menuStart = entry.IndexOf("internal void SummaryGrid_ContextMenuOpening(", StringComparison.Ordinal);
+        var menu = entry[menuStart..entry.IndexOf("private long[] SummarySupplierIds()", menuStart, StringComparison.Ordinal)];
+        Assert.Contains("AddScopedSummaryWorkClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
+        var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        Assert.Contains("Очистить закуп СМР", clear);
+        Assert.Contains("Очистить розницу СМР", clear);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit)", clear);
+        Assert.Contains("MessageBoxResult.No", clear);
+        var confirm = clear.IndexOf("MessageBox.Show", StringComparison.Ordinal);
+        var prepare = clear.IndexOf("await Task.Run", StringComparison.Ordinal);
+        var submit = clear.IndexOf("await SubmitScopedEstimateAsync", StringComparison.Ordinal);
+        Assert.True(confirm >= 0 && prepare > confirm && submit > prepare);
+        Assert.Contains("if (!Ready())", clear[confirm..prepare]);
+        Assert.Contains("if (!Ready())", clear[prepare..submit]);
+        Assert.Contains("ownerBeforeAdmission: Current", clear[submit..]);
+        Assert.Contains("record.SystemId == system", clear);
+        Assert.Contains("SqlCostGroupOriginal.FromOwnedSummary(targets, SqlCostGroupMode.System", clear);
+        Assert.Contains("fullGroupIds: fullGroupIds", clear);
+        Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", clear);
+        Assert.Contains("targets.ToDictionary(cell => cell.PositionId, _ => string.Empty)", clear);
+        Assert.DoesNotContain("SetWorkUnitPrices", clear);
+    }
+
+    [Fact]
+    public void SummaryScalarGroupStreamsItsPreimageInTheSameIdOrderAsTheReceiptDecoder()
+    {
+        var sql = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlPurchasePriceWriteSql.cs"));
+        var start = sql.IndexOf("if (preimageOnly)", StringComparison.Ordinal);
+        var query = sql[start..sql.IndexOf("cmd.CommandText", start, StringComparison.Ordinal)];
+        Assert.Contains("else if (summarySaleGroup) sql.AppendLine(\"SELECT id,bp FROM @actual ORDER BY id;\");", query);
+        Assert.Contains("reader.GetInt64(0) != change.Target.Id", sql);
+    }
+
+    [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost, "work_cost")]
+    [InlineData(SqlPositionNumericField.WorkSell, "work_sell")]
+    public void ClearingAnExactVisibleSubsetPreservesNativeZeroNullAndOtherColumnsInOneInverse(
+        SqlPositionNumericField field, string column)
+    {
+        var session = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        var originals = new[] { Row(15, 0d, false), Row(16, 42.375d, false), Row(17, null, false) }
+            .Select(cell => new SqlScopedNumericCell(cell.Identity, field, cell.Value, SqlWriteValue.From(null))).ToArray();
+        var group = SqlCostGroupOriginal.FromOwnedSummary(originals, SqlCostGroupMode.System,
+            systemId: 14, fullGroupIds: [15, 16, 17, 18]);
+        var mixed = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, originals.Reverse(), Guid.NewGuid(), session,
+            originals.ToDictionary(cell => cell.PositionId, _ => string.Empty), Guid.NewGuid(), group, requireInEstimate: true);
+
+        Assert.True(mixed.RequiresOwnedSummarySaleJournalProof);
+        Assert.False(mixed.HasMarkupCostDependency);
+        Assert.NotNull(mixed.Intent.AtomicGroupId);
+        Assert.Equal(new long[] { 15, 16, 17 }, mixed.Intent.Changes.Select(x => x.Target.Id));
+        Assert.All(mixed.Intent.Changes, change =>
+        {
+            Assert.Equal(column, change.Target.Field);
+            Assert.Null(change.Desired.Value);
+        });
+        Assert.Contains(group.Evidence, mixed.Intent.Expectations);
+        Assert.Throws<InvalidOperationException>(() => mixed.Apply(null!, null!, mixed.Intent));
+        var receipt = Confirm(mixed);
+        Assert.Equal(0d, receipt.Receipt!.Changes[0].Before.Value);
+        Assert.Equal(42.375d, receipt.Receipt.Changes[1].Before.Value);
+        Assert.Null(receipt.Receipt.Changes[2].Before.Value);
+        var inverse = mixed.CreateInverse(session, receipt, Guid.NewGuid());
+        Assert.Equal(originals.Select(cell => cell.Value.Value), inverse.Intent.Changes.Select(change => change.Desired.Value));
+        Assert.All(inverse.Intent.Changes, change => Assert.Equal(column, change.Target.Field));
+        Assert.True(inverse.RequiresOwnedSummarySaleJournalProof);
+        Assert.Contains(group.Evidence, inverse.Intent.Expectations);
+        Assert.Throws<InvalidOperationException>(() => mixed.CreateInverse(Guid.NewGuid(), receipt, Guid.NewGuid()));
+        var redo = inverse.CreateInverse(session, Confirm(inverse), Guid.NewGuid());
+        Assert.Equal(mixed.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        Assert.DoesNotContain(redo.Intent.Changes, change => change.Target.Id == 18);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummary(
+            originals, SqlCostGroupMode.System, systemId: 14, fullGroupIds: [15, 16, 18]));
+    }
+
+    [Fact]
     public void FilteredSystemOwnsMembershipWithSameCountReplacementButOnlyWritesVisibleId()
     {
         var cell=Row(15,null,true); var ab=Group(cell,SqlCostGroupMode.System,16); var ac=Group(cell,SqlCostGroupMode.System,19);

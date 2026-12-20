@@ -27,8 +27,18 @@ public static class SqlServerWorkspaceNavigation
     public sealed record CatalogEntry(long Id, string Name, string Unit,
         decimal Price, decimal PurchasePrice, long Uses)
     {
+        // Only the scoped one-row insertion picker asks for native evidence.
+        // The display decimals are still suitable for browsing, not for write admission.
+        internal (long? DonorId, SqlWriteValue Price, SqlWriteValue PurchasePrice)? EstimateOffer { get; init; }
+
         public string PriceText => Price.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
-        public string PurchaseText => PurchasePrice.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
+        public string PurchaseText => EstimateOffer is { } offer && offer.PurchasePrice.Value is null
+            ? "—" : PurchasePrice.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
+
+        internal bool MatchesEstimateOffer(SqlCatalogRootPick current) => EstimateOffer is { } offer &&
+            Id == current.CatalogId && Name == current.Name && Unit == current.Unit &&
+            offer.DonorId == current.DonorId && offer.Price.Equals(current.Price) &&
+            offer.PurchasePrice.Equals(current.PurchasePrice);
     }
 
     public sealed record PriceHistoryEntry(long Id, string Object, string Contract,
@@ -263,13 +273,14 @@ public static class SqlServerWorkspaceNavigation
     }
 
     internal static Task<(IReadOnlyList<CatalogEntry> Rows,SqlWriteFeedCursor Cursor)> CatalogOwnedPageAsync(
-        string cs,string nonce,string? query,int skip,int take,SqlWriteFeedCursor? displayed,CancellationToken token)
+        string cs,string nonce,string? query,int skip,int take,SqlWriteFeedCursor? displayed,CancellationToken token,
+        bool includeEstimateOffer = false)
     {
         if(skip<0 || take is <1 or >500) throw new ArgumentOutOfRangeException(nameof(take));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
-            return (ReadCatalogPage(conn,query,skip,take,true,ct,tx),cursor);
+            return (ReadCatalogPage(conn,query,skip,take,true,ct,tx,includeEstimateOffer:includeEstimateOffer),cursor);
         },token);
     }
 
@@ -286,6 +297,7 @@ public static class SqlServerWorkspaceNavigation
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var actual=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);
+            var includeEstimateOffer = displayed.EstimateOffer is not null;
             if(!actual.IsCompletedContinuationOf(verifiedAt))
                 throw new DBConcurrencyException("Снимок справочника устарел.");
             if(actual.Version>verifiedAt.Version)
@@ -293,13 +305,14 @@ public static class SqlServerWorkspaceNavigation
                 // A selected row can remain unchanged while a peer changes another
                 // visible row or the look-ahead. Replace the exact-ID read with the
                 // original bounded page query inside the same history snapshot.
-                var current=ReadCatalogPage(conn,page.Query,page.Skip,page.Take,true,ct,tx);
+                var current=ReadCatalogPage(conn,page.Query,page.Skip,page.Take,true,ct,tx,
+                    includeEstimateOffer:includeEstimateOffer);
                 if(!page.Matches(current,displayed))
                     throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
             }
             else
             {
-                var current=ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id);
+                var current=ReadCatalogPage(conn,null,0,1,true,ct,tx,displayed.Id,includeEstimateOffer);
                 if(current.Count!=1 || current[0]!=displayed)
                     throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
             }
@@ -309,24 +322,29 @@ public static class SqlServerWorkspaceNavigation
 
     // Resolve the stable catalog page before calculating its position-dependent
     // projections. Preserve both prices from the same latest priced position.
-    internal static string CatalogPageSql(string[] words, bool includeUsageCount,bool exactItem=false) =>
+    internal static string CatalogPageSql(string[] words, bool includeUsageCount,bool exactItem=false,
+        bool includeEstimateOffer=false) =>
         ";WITH catalog_page AS (SELECT c.id,c.name,c.unit FROM dbo.catalog_items c WHERE " +
         MatchSql(["c.name"], words) +
         (exactItem ? " AND c.id=@catalog_id" : "") +
         " ORDER BY c.name,c.id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY) " +
-        "SELECT c.id,c.name,c.unit,COALESCE(latest.price,0),COALESCE(latest.purchase_price,0)," +
-        (includeUsageCount ? "(SELECT COUNT_BIG(*) FROM dbo.positions p WHERE p.catalog_item_id=c.id) " : "CAST(0 AS bigint) ") +
+        "SELECT c.id,c.name,c.unit," +
+        (includeEstimateOffer ? "latest.price,latest.purchase_price," : "COALESCE(latest.price,0),COALESCE(latest.purchase_price,0),") +
+        (includeUsageCount ? "(SELECT COUNT_BIG(*) FROM dbo.positions p WHERE p.catalog_item_id=c.id)" : "CAST(0 AS bigint)") +
+        (includeEstimateOffer ? ",latest.id " : " ") +
         "FROM catalog_page c OUTER APPLY " +
-        "(SELECT TOP (1) p.price,p.purchase_price FROM dbo.positions p " +
+        "(SELECT TOP (1) " + (includeEstimateOffer ? "p.id," : "") + "p.price,p.purchase_price FROM dbo.positions p " +
         " WHERE p.catalog_item_id=c.id AND p.price>0 ORDER BY p.id DESC) latest " +
         "ORDER BY c.name,c.id";
 
     private static IReadOnlyList<CatalogEntry> ReadCatalogPage(SqlConnection conn, string? query,
-        int skip, int take, bool includeUsageCount, CancellationToken token,SqlTransaction? tx=null,long? exactItem=null)
+        int skip, int take, bool includeUsageCount, CancellationToken token,SqlTransaction? tx=null,long? exactItem=null,
+        bool includeEstimateOffer=false)
     {
         token.ThrowIfCancellationRequested();
         var words = Words(query);
-        using var cmd = new SqlCommand(CatalogPageSql(words, includeUsageCount,exactItem.HasValue), conn,tx) { CommandTimeout = 30 };
+        using var cmd = new SqlCommand(CatalogPageSql(words, includeUsageCount,exactItem.HasValue,includeEstimateOffer),
+            conn,tx) { CommandTimeout = 30 };
         if(exactItem is long id) cmd.Parameters.Add("@catalog_id",SqlDbType.BigInt).Value=id;
         AddWords(cmd, words);
         cmd.Parameters.Add("@skip", SqlDbType.Int).Value = skip;
@@ -337,10 +355,18 @@ public static class SqlServerWorkspaceNavigation
         while (r.Read())
         {
             token.ThrowIfCancellationRequested();
-            rows.Add(new CatalogEntry(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture), r.GetString(1), r.IsDBNull(2) ? "" : r.GetString(2),
+            var entry = new CatalogEntry(Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture), r.GetString(1), r.IsDBNull(2) ? "" : r.GetString(2),
                 r.IsDBNull(3) ? 0m : Convert.ToDecimal(r.GetValue(3), CultureInfo.InvariantCulture),
                 r.IsDBNull(4) ? 0m : Convert.ToDecimal(r.GetValue(4), CultureInfo.InvariantCulture),
-                Convert.ToInt64(r.GetValue(5), CultureInfo.InvariantCulture)));
+                Convert.ToInt64(r.GetValue(5), CultureInfo.InvariantCulture));
+            if (includeEstimateOffer)
+                entry = entry with
+                {
+                    EstimateOffer = (r.IsDBNull(6) ? null : SqlInteger.ReadInt64(r,6),
+                        SqlWriteValue.From(r.IsDBNull(3) ? 0d : r.GetDouble(3)),
+                        SqlWriteValue.From(r.IsDBNull(4) ? null : r.GetDouble(4)))
+                };
+            rows.Add(entry);
         }
         token.ThrowIfCancellationRequested();
         return rows;

@@ -118,13 +118,7 @@ public partial class ActsEditorView
     internal Task DeleteOwnedTreeActAsync(AllContractActsWindow.OwnedReadOnlyActTarget target,
         Func<bool> workspaceCurrent)
     {
-        if (!workspaceCurrent() || target.Act.Signed || target.ReportLines is not null || !target.FromTree ||
-            _ownedLinkedAct is not null || _scopedActAgreementId != target.AgreementId ||
-            CaptureScopedReadTarget() is not { } shown || shown.ContractId != target.OverviewDocumentId ||
-            shown.ActId != target.Act.Id || shown.ActNumber != target.Act.Number || shown.ActDate != target.Act.Date ||
-            shown.ScopedNonce != target.Nonce || shown.ConnectionString != target.Connection ||
-            shown.ScopedCursor?.IsCompletedContinuationOf(target.ReadFloor) != true)
-            return Task.CompletedTask;
+        if (!workspaceCurrent() || !MatchesOwnedTreeActTarget(target)) return Task.CompletedTask;
         return DeleteScopedActAsync(this, workspaceCurrent);
     }
 
