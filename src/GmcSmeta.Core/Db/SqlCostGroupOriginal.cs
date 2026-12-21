@@ -567,6 +567,22 @@ public sealed class SqlCostGroupOriginal
         return result;
     }
 
+    internal static SqlCostGroupOriginal FromOwnedMaterialSupplierAbsences(
+        IReadOnlyList<SqlMaterialSupplierAbsence> rows, (string Name, string Unit) displayedGroup)
+    {
+        if (rows.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions)
+            throw new SqlWriteDependencyException("Недоступен полный состав группы без закупок.");
+        var first = rows[0];
+        var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.Same, null,
+            displayedGroup.Name, displayedGroup.Unit, null, rows.Select(row => row.PositionId), ownedMaterials: true)
+        { ProtocolEpoch = first.ProtocolEpoch };
+        if (result.ProtocolEpoch == Guid.Empty || rows.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
+            row.ProtocolEpoch != first.ProtocolEpoch || row.Locked || row.ParentId is not null ||
+            !result.Matches(row.SystemId, row.Name, row.Unit, null)))
+            throw new SqlWriteDependencyException("Изменился исходный состав группы без закупок.");
+        return result;
+    }
+
     private static SqlCostGroupOriginal FromOwnedMaterialSelection(IReadOnlyList<SqlNoteWriteBaseline> rows,
         IEnumerable<(string Name, string Unit)> groups, bool requiresUnsigned,
         int maxPositions = SqlPurchasePriceWriteCommand.MaxPositions)

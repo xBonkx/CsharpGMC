@@ -238,6 +238,25 @@ public sealed class SqlActExtraDeleteQuantityTests
             Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with
                 {Header=MatchingHeader(scope with {SmrMode="unknown"})}));
         }
+        var rate=smrMode=="percent" ? 100d : 12.345678901234d;
+        var inherited=scope with {Discount=rate,ContractDiscount=rate};
+        var discountHeader=MatchingHeader(inherited);
+        var discountCommand=Delete(original with {Header=discountHeader});
+        Assert.True(discountCommand.IsDeletion);
+        Assert.DoesNotContain(discountCommand.Intent.Changes,c=>c.Target.Field=="discount_percent");
+        foreach(var entity in new[]{SqlWriteEntity.Contract,SqlWriteEntity.Act})
+            Assert.Contains(discountCommand.Intent.Expectations,e=>e.Target.Entity==entity &&
+                e.Target.Field=="discount_percent" && e.Expected.MatchesNative(rate));
+        var changedRate=Math.BitDecrement(rate);
+        Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(discountHeader,
+            MatchingHeader(inherited with {Discount=changedRate,ContractDiscount=changedRate})));
+        foreach(var unsupported in new[]{
+            inherited with {Discount=changedRate}, inherited with {DiscountOverride=true},
+            inherited with {ManualTotalCents=1,DiscountOverride=true},
+            inherited with {Discount=100.001d,ContractDiscount=100.001d},
+            inherited with {Discount=-0.001d,ContractDiscount=-0.001d}})
+            Assert.False(SqlActExtraCommand.CanDeleteSpecialEmpty(MatchingHeader(unsupported)));
+        Assert.True(SqlActExtraCommand.CanDeleteSpecialEmpty(MatchingHeader(scope with {Discount=-0d})));
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=MatchingHeader(haveDs:false)}));
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {SpecialRequisites=null}));
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Positions=[empty],Lines=[zero]}));

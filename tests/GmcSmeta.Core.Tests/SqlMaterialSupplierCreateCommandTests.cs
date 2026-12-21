@@ -70,6 +70,44 @@ public sealed class SqlMaterialSupplierCreateCommandTests
         Assert.Equal(proof, selected.DecodeProof(selectedPayload, new(selected.Intent)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FirstAssignmentOfDisplayedGroupBindsExactMembershipAndOwnInverse(bool known)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var a = new SqlMaterialSupplierAbsence(1, 2, epoch, 3, 4, null, "Фильтр", "шт.", false, null, null)
+            { OrdinaryRootForm = "kp" };
+        var b = a with { PositionId = 41, SystemId = 22 };
+        var choice = new SqlSupplierChoice(55, "Ёлка", epoch);
+        SqlMaterialSupplierCreateCommand Prepare(SqlMaterialSupplierAbsence[] rows, (string Name, string Unit)? group) => known
+            ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, rows, choice, operation, session, group)
+            : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, rows, choice.Name, operation, session, group);
+        var command = Prepare([b, a], (a.Name, a.Unit));
+        Assert.NotEqual(Prepare([b, a], null).Intent.RequestFingerprint, command.Intent.RequestFingerprint);
+        Assert.Equal(new long[] { 2, 41 }, command.Intent.Changes.Select(c => c.Target.Id));
+        var evidence = Assert.Single(command.Intent.Expectations, x => x.Target.Field == "display_group");
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare([a, b with { Name = "Отвод" }], (a.Name, a.Unit)));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare([a, b with { ObjectId = 55 }], (a.Name, a.Unit)));
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,
+            x => x.Key == new SqlWriteScopeKey(SqlWriteEntity.Contract, 1, SqlWriteScopeRole.Membership) && x.Mode == SqlWriteLockMode.Exclusive);
+        var proofs = new SqlMaterialSupplierCreateCommand.CreatedProof[]
+        {
+            new(102, new DateTime(123456), "operator", new(55, "Ёлка")),
+            new(141, new DateTime(123456), "operator", new(55, "Ёлка"))
+        };
+        var payload = command.EncodeBatchProof(proofs);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))) { GeneratedIdentity = payload };
+        var undo = command.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Contains(evidence, undo.Intent.Expectations);
+        Assert.Equal(proofs, undo.DecodeBatchProof(payload, new(command.Intent)));
+        Assert.All(undo.Intent.Changes, change => Assert.Null(change.Desired.Value));
+    }
+
     [Fact]
     public void SingletonComponentFirstAssignmentBindsParentInSnapshotIntentAndTerminalRead()
     {

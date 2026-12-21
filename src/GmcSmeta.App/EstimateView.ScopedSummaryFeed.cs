@@ -112,15 +112,21 @@ public partial class EstimateView
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
         var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token);
-        // Keep all earlier Summary permissions unchanged. Only these clear-price
-        // menus require the stronger MAIN identity shared by the estimate readback.
-        if (financial is { } candidate && SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(candidate.Original))
-            try
-            {
-                if (SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, contract, token) == candidate.Original.Identity)
-                    financial = candidate with { LegalMainSummaryPriceProven = true };
-            }
-            catch (SqlWriteDependencyException) { /* legal MAIN without the full proof remains unavailable */ }
+        // Only clear-price menus consume this stronger same-Snapshot proof.
+        if (financial is { } candidate)
+        {
+            var legalMain = SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(candidate.Original);
+            var legalAddendum = SqlFinancialGraphCommand.SupportsSummaryLegalAddendumPlanClear(
+                candidate.Original with { EstimateCells = true });
+            if (legalMain || legalAddendum)
+                try
+                {
+                    if (SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, contract, token,
+                        ordinaryAddendumBase: legalAddendum) == candidate.Original.Identity)
+                        financial = candidate with { LegalMainSummaryPriceProven = legalMain, LegalAddendumSummaryPlanProven = legalAddendum };
+                }
+                catch (SqlWriteDependencyException) { /* legal document without full proof remains unavailable */ }
+        }
         // Numbered MAIN has private evidence for one plan clear. Do not publish
         // it as the general financial basis used by all other Summary commands.
         var numberedPlan = financial is null && !locked && document.Kind == "main" &&
@@ -363,6 +369,8 @@ public partial class EstimateView
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
                     (group.Original.Identity.Kind != "main" ||
                      financial is { LegalMainSummaryPriceProven: true } && financial.Original.Identity == group.Original.Identity) &&
+                    (!group.IsSummaryAddendumPlanClear ||
+                     financial is { LegalAddendumSummaryPlanProven: true } && financial.Original.Identity == group.Original.Identity) &&
                     data is not null && group.MatchesSummaryPlanClearProjection(data);
             }
             if (previous.Command.Adapter is SqlFinancialGraphCommand clear && (clear.IsSummaryMainSaleClear || clear.IsSummaryWorkClear))

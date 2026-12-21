@@ -22,6 +22,37 @@ public sealed class PairedEmptyDopTrashWriteTests
     }
 
     [Fact]
+    public void TaggedFolderWitnessSurvivesOnlyTheIntendedChildMoveAndRestore()
+    {
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 8, 3, 5);
+        var folder = new SqlEmptyKpCreateCommand.Basis(3, "Объект", "r4",
+            [new(11, 1, 6), new(17, 2, 6), new(19, 3, null)], [], cursor);
+        var approved = SqlServerTrash.EmptyDopFolderNativeDigest(folder, 17);
+        var moved = folder with { Members = [new(11, 1, 6), new(19, 3, null)] };
+        var restored = folder with { Members = [new(11, 1, 6), new(19, 3, null), new(23, 2, 6)] };
+        Assert.Equal(approved, SqlServerTrash.EmptyDopFolderNativeDigest(moved, null));
+        Assert.Equal(approved, SqlServerTrash.EmptyDopFolderNativeDigest(restored, 23));
+        foreach (var other in new string?[] { null, "", "R4", "r4 " })
+            Assert.NotEqual(approved, SqlServerTrash.EmptyDopFolderNativeDigest(folder with { Form = other }, 17));
+        Assert.NotEqual(SqlServerTrash.EmptyDopFolderNativeDigest(folder with { Form = "" }, 17),
+            SqlServerTrash.EmptyDopFolderNativeDigest(folder with { Form = null }, 17));
+        Assert.NotEqual(approved, SqlServerTrash.EmptyDopFolderNativeDigest(folder with { Name = "Объект " }, 17));
+        Assert.NotEqual(approved, SqlServerTrash.EmptyDopFolderNativeDigest(moved with { Members = [new(11, 1, 6)] }, null));
+        Assert.Throws<System.Text.EncoderFallbackException>(() =>
+            SqlServerTrash.EmptyDopFolderNativeDigest(folder with { Form = "\uD800" }, 17));
+
+        var db = Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db");
+        var write = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopWrite.cs"));
+        Assert.Contains("allowTaggedFolder: true", write);
+        Assert.Contains("!SqlEmptyDopCreateCommand.SupportsParent(main)", write);
+        Assert.Contains("EmptyDopFolderNativeDigest(folder, expectedChildId)", write);
+        var restore = File.ReadAllText(Path.Combine(db, "SqlServerTrash.EmptyDopRestore.cs"));
+        Assert.Contains("SqlEmptyDopTrashCommand.RequireSourceReceipt", restore);
+        Assert.Contains("ReadEmptyDopFamilyWitness", restore);
+        Assert.Contains("RequireRestoredEmptyDopRows(original.Envelope, restored, ids.RootId)", restore);
+    }
+
+    [Fact]
     public void CommittedTrashIdIsBoundToExactPayloadAndOriginalOperation()
     {
         const string nonce = "e8f820f8daec4d42b7a605da87ff624f";

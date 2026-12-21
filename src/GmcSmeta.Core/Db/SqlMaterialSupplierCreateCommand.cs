@@ -59,12 +59,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     internal static SqlMaterialSupplierCreateCommand CreateBatch(string nonce, SqlMaterialSupplierAbsence[] selection,
-        SqlSupplierChoice choice, Guid operation, Guid session) =>
-        CreateBatchCore(nonce, selection, choice, null, operation, session);
+        SqlSupplierChoice choice, Guid operation, Guid session, (string Name, string Unit)? groupKey = null) =>
+        CreateBatchCore(nonce, selection, choice, null, operation, session, groupKey: groupKey);
 
     internal static SqlMaterialSupplierCreateCommand CreateBatchByName(string nonce, SqlMaterialSupplierAbsence[] selection,
-        string name, Guid operation, Guid session) =>
-        CreateBatchCore(nonce, selection, null, RequireName(name), operation, session);
+        string name, Guid operation, Guid session, (string Name, string Unit)? groupKey = null) =>
+        CreateBatchCore(nonce, selection, null, RequireName(name), operation, session, groupKey: groupKey);
 
     internal static SqlMaterialSupplierCreateCommand CreateSummaryBatch(string nonce,
         (SqlMaterialSupplierAbsence Original, long? CatalogId)[] selection, SqlSupplierChoice? choice,
@@ -89,7 +89,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     private static SqlMaterialSupplierCreateCommand CreateBatchCore(string nonce, SqlMaterialSupplierAbsence[] selection,
         SqlSupplierChoice? choice, string? name, Guid operation, Guid session, string? summaryName = null,
-        IReadOnlyDictionary<long, long?>? summaryCatalogs = null)
+        IReadOnlyDictionary<long, long?>? summaryCatalogs = null, (string Name, string Unit)? groupKey = null)
     {
         if (selection.Length < 2 || !FitsCreationScope(0, selection.Length))
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
@@ -101,10 +101,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked))
             throw new SqlWriteDependencyException("Не подтверждён общий владелец, снимок или поставщик.");
         foreach (var target in targets) RequireOriginal(nonce, target);
+        var group = groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierAbsences(targets, displayedGroup) : null;
         return new(nonce, first, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name), name,
             operation, session, null, false, creation: targets, summaryLeaves: summaryName is not null,
             summaryFirstName: summaryName, summaryCatalogId: summaryCatalogs?.GetValueOrDefault(first.PositionId),
-            summaryBatchCatalogIds: summaryCatalogs);
+            summaryBatchCatalogIds: summaryCatalogs, materialGroup: group);
     }
 
     internal static SqlMaterialSupplierCreateCommand CreateByName(string nonce, SqlMaterialSupplierAbsence original,
@@ -356,7 +357,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             Scope(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.State),
             Scope(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Structure),
             Scope(SqlWriteEntity.Contract, original.ContractId, SqlWriteScopeRole.Membership,
-                reassignment is null && !summaryLeaves ? SqlWriteLockMode.Shared : SqlWriteLockMode.Exclusive),
+                reassignment is null && !summaryLeaves && materialGroup is null ? SqlWriteLockMode.Shared : SqlWriteLockMode.Exclusive),
             Scope(SqlWriteEntity.System, original.SystemId, SqlWriteScopeRole.Structure),
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Structure),
             Scope(SqlWriteEntity.Position, original.PositionId, SqlWriteScopeRole.Identity),
@@ -465,6 +466,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     private SqlWriteReceipt ApplyCreateBatch(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
+        materialGroup?.RequireCurrent(conn, tx);
         var prior = previous is { } history ? ReadBatchProof(conn, tx, history, default) : null;
         var known = prior?[0].Supplier ?? selected;
         if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
@@ -482,6 +484,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
         { GeneratedIdentity = EncodeBatchProof(proofs) };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+        materialGroup?.RequireCurrent(conn, tx);
         if (!ReadNativeBatch(conn, tx, delete ? null : proofs, default, supplier) ||
             !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
             throw new SqlWriteDependencyException("После журнала изменились закупки или подтверждение назначения.");
@@ -755,6 +758,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (createTargets.Length > 1)
         {
             var proofs = ReadBatchProof(conn, tx, new(Intent), token);
+            materialGroup?.RequireCurrent(conn, tx);
             return ReadNativeBatch(conn, tx, delete ? null : proofs, token, proofs[0].Supplier)
                 ? Intent.Changes.ToDictionary(c => c.Target, c => c.Desired) : null;
         }

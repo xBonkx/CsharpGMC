@@ -183,6 +183,73 @@ public sealed class ProcurementReviewedBulkScalarTests
     }
 
     [Theory]
+    [InlineData("same-rows")]
+    [InlineData("disjoint-zero")]
+    [InlineData("existing-price")]
+    [InlineData("existing-zero")]
+    [InlineData("another-field")]
+    [InlineData("linked")]
+    public void PairedSheetCostAndInvoicePreserveExactNativePriceAndOwnUndo(string scenario)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var op=Guid.NewGuid(); var group=Guid.NewGuid();
+        var disjoint=scenario=="disjoint-zero";
+        var proposed=disjoint ? 0m : 12345.67m;
+        var rows=new[]{
+            new SqlServerProcurement.SheetRow(1,"С","А","шт",1,"","","",disjoint ? "" : "INV-1",
+                proposed,null,scenario=="another-field" ? "Новая замена" : "",""),
+            new SqlServerProcurement.SheetRow(2,"С","Б","шт",1,"","","",disjoint ? "INV-2" : "",
+                null,null,"","")
+        };
+        var targets=new[]{
+            new SqlServerProcurement.SheetCandidate(1,"С","А","шт",1,scenario=="linked",null,"","ordered",
+                "Ручной заказ",disjoint ? "Ручной счёт" : "",
+                scenario switch { "existing-price" => 75.69m, "existing-zero" => 0m, _ => null },null,"","") { NativeSource="buy" },
+            new SqlServerProcurement.SheetCandidate(2,"С","Б","шт",1,false,null,"","ordered",
+                "","",disjoint ? 89.01m : null,null,"","") { NativeSource="buy" }
+        };
+        var plan=new SqlServerProcurement.OwnedSheetPlan(17,null!,rows,SqlServerProcurement.PlanSheet(rows,targets,false),
+            targets,[],new string('A',64));
+        var selected=SqlServerProcurement.ClassifyOwnedSheetFill(plan);
+        if(scenario is not ("same-rows" or "disjoint-zero"))
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>
+            {
+                if(SqlServerProcurement.ReviewPairedInvoice(plan,selected) is null)
+                    _=SqlServerProcurement.RequireOwnedSheetFillInputs(plan,selected);
+            });
+            return;
+        }
+        Assert.Equal(SqlProcurementField.FactCost,selected);
+        var (prices,invoices)=SqlServerProcurement.ReviewPairedInvoice(plan,selected)!.Value;
+        Assert.Equal(1L,Assert.Single(prices).Key);
+        var invoiceId=disjoint ? 2L : 1L;
+        Assert.Equal(invoiceId,Assert.Single(invoices).Key);
+        SqlProcurementFieldCommand Part(SqlProcurementField field,IReadOnlyDictionary<long,string> inputs)
+        {
+            var id=Assert.Single(inputs).Key;
+            var original=new SqlProcurementFieldOriginal(Original(epoch,id,SqlProcurementField.DueDate).Identity,
+                10000+id,field,SqlWriteValue.From(field==SqlProcurementField.FactCost ? null : ""),null);
+            return SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,[original],op,session,inputs,default,group);
+        }
+        var cmd=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,Part(selected,prices),
+            prices,Part(SqlProcurementField.InvoiceRef,invoices));
+        Assert.Equal(2,cmd.Intent.Changes.Count);
+        var cost=cmd.Intent.Changes.Single(c=>c.Target.Field=="cost_price");
+        Assert.Equal(10001L,cost.Target.Id);
+        Assert.Null(cost.Expected.Value);
+        Assert.Equal(BitConverter.DoubleToInt64Bits((double)proposed),
+            BitConverter.DoubleToInt64Bits(Assert.IsType<double>(cost.Desired.Value)));
+        Assert.Equal(10000+invoiceId,cmd.Intent.Changes.Single(c=>c.Target.Field=="invoice_ref").Target.Id);
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        Assert.Equal(2,cmd.AdvanceConfirmed(session,ack).Count);
+        var undo=cmd.CreateInverse(session,ack,Guid.NewGuid());
+        Assert.Null(undo.Intent.Changes.Single(c=>c.Target.Field=="cost_price").Desired.Value);
+        Assert.Equal("",undo.Intent.Changes.Single(c=>c.Target.Field=="invoice_ref").Desired.Value);
+    }
+
+    [Theory]
     [InlineData("Поставщик A","buy")]
     [InlineData("Цех № 1","shop")]
     public void SheetSupplierReceiptPreservesStageAndUndoRestoresNullAndExactSource(string name,string source)

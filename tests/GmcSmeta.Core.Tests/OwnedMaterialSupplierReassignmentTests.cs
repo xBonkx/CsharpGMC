@@ -13,7 +13,7 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.NotNull(root);
         var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.Supplier.cs"));
         Assert.Contains("SqlMaterialSupplierCreateCommand.ReassignByName(", ui);
-        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor) is { } complete && complete.SequenceEqual(ids)", ui);
+        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor, firstGroup) is { } complete && complete.SequenceEqual(ids)", ui);
         Assert.Contains("ScopedMaterialsReassignmentGroup(basis, selection, ids) == groupKey", ui);
     }
     [Fact]

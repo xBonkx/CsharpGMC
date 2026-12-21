@@ -261,6 +261,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 if (proof.Any(pair => !after[pair.Key].Catalog.MatchesNative(pair.Value.After))) return null;
                 RequireExcelReplacementSections(conn,tx,token);
                 _ = ReadExcelReplacementLeafEvidence(conn, tx, token, pin:false);
+                RequireExcelReplacementFamily(conn, tx, token, pin:false);
             }
             if (IsExcelQuantityBatch)
             {

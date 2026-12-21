@@ -140,7 +140,7 @@ public partial class EstimateView
         if ((!groupedPlan && (_summaryMode != "kp" || hit.Kind != "pos")) ||
             (groupedPlan && (selection.Length != 1 ||
                 hit.MemberIds.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)) ||
-            _doc is not { Kind: "kp" or "main", IsStage: false, StageRest: false, IsKpArchived: false } document ||
+            _doc is not { Kind: "kp" or "main" or "dop", IsStage: false, StageRest: false, IsKpArchived: false } document ||
             _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             _summaryFeedObserved is not { IsPartial: false } observed ||
@@ -161,6 +161,14 @@ public partial class EstimateView
         // Otherwise the same exact graph route is also valid for one row.
         const string purchase = "Очистить закупочную цену материала";
         var main = document.Kind == "main";
+        var addendum = document.Kind == "dop";
+        if (addendum)
+        {
+            if (!groupedPlan && selection.Length == 1 &&
+                (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost"))))
+                AddFinancialPlanClear(purchase);
+            return;
+        }
         if (main && _scopedSummaryNumberedPlan is { } numbered && FinancialBasisCurrent(numbered, cursor))
         {
             if (numberedSystem || (!groupedPlan && selection.Length == 1 &&
@@ -316,7 +324,9 @@ public partial class EstimateView
             var basis = numberedBasis ?? _scopedSummaryFinancial;
             if (basis is null || !FinancialBasisCurrent(basis, cursor) ||
                 document.Kind != basis.Original.Identity.Kind ||
-                main && numberedBasis is null && !basis.LegalMainSummaryPriceProven) return;
+                main && numberedBasis is null && !basis.LegalMainSummaryPriceProven ||
+                addendum && !basis.LegalAddendumSummaryPlanProven) return;
+            var original = addendum ? basis.Original with { EstimateCells = true } : basis.Original;
             var groupIds = groupedPlan ? hit.MemberIds.ToArray() : null;
             var groupName = hit.Name;
             var groupUnit = hit.Unit;
@@ -351,7 +361,7 @@ public partial class EstimateView
                     : new(record.Id, record.SystemId, record.Name, record.Unit);
                 if ((groupIds is null ? !MatchesFinancialRow(row, target) : !InGroup(record)) ||
                     row.IsFact || !ids.Add(target.Position) ||
-                    !SqlFinancialGraphCommand.TryGetSummaryMaterialClearEvidence(basis.Original, target,
+                    !SqlFinancialGraphCommand.TryGetSummaryMaterialClearEvidence(original, target,
                         "purchase_price", out var price, out var formula)) return;
                 targets[i] = new(target, record.NativeProcurementId);
                 hasValue |= price.Value is not null || formula.Value is not null;
@@ -373,7 +383,7 @@ public partial class EstimateView
             var item = new MenuItem { Header = $"{caption} ({countLabel})" };
             SqlWritePreparedCommand Prepare()
             {
-                var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(basis.Original, targets, Guid.NewGuid(), session,
+                var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(original, targets, Guid.NewGuid(), session,
                     numberedSystem: numberedSystem ? system : null, numberedMembers: numberedMembers);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }

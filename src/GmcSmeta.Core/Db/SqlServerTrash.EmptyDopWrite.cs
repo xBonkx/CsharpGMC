@@ -10,6 +10,19 @@ public static partial class SqlServerTrash
 {
     internal sealed record EmptyDopFamilyWitness(string MainNative, string AgreementNative, string FolderNative, string ObjectName);
 
+    private static readonly UTF8Encoding EmptyDopStrictText = new(false, true);
+
+    internal static string EmptyDopFolderNativeDigest(SqlEmptyKpCreateCommand.Basis folder, long? expectedChildId)
+    {
+        // Reject malformed UTF-16 before JSON can normalize two distinct native values.
+        _ = EmptyDopStrictText.GetByteCount(folder.Name);
+        if (folder.Form is { } form) _ = EmptyDopStrictText.GetByteCount(form);
+        return SqlActSignatureCommand.Digest(new
+        {
+            folder.Name, folder.Form, Members = folder.Members.Where(m => m.Id != expectedChildId).ToArray()
+        });
+    }
+
     // Reuse the reviewed first-DS range in both directions. The sole MAIN and
     // selected DS are the whole legal card; unrelated documents in the object
     // are not modified and are frozen in the folder witness.
@@ -32,21 +45,18 @@ public static partial class SqlServerTrash
         if (card?.Company.Id != evidence.CompanyId || members.Length != 1 || members[0] != evidence.ParentMainId)
             throw new SqlWriteDependencyException("Корзина доступна только для первого пустого ДС отдельного договора.");
 
-        var folder = SqlEmptyKpCreateCommand.Read(conn, tx, evidence.ObjectId, cursor, forWrite, token);
+        // Restoring this pair preserves the saved document form, not the folder default.
+        var folder = SqlEmptyKpCreateCommand.Read(conn, tx, evidence.ObjectId, cursor, forWrite, token, allowTaggedFolder: true);
         if (expectedChildId is long child &&
                 folder.Members.Count(e => e.Id == child && e.Order == evidence.Order && e.CompanyId == evidence.CompanyId) != 1 ||
             folder.Members.Any(e => e.Id != expectedChildId && e.Order == evidence.Order))
             throw new SqlWriteDependencyException("Исходное место ДС в объекте изменилось или уже занято.");
-        return new(nativeMain, card.Native, SqlActSignatureCommand.Digest(new
-        {
-            folder.Name, folder.Form, Members = folder.Members.Where(m => m.Id != expectedChildId).ToArray()
-        }), folder.Name);
+        return new(nativeMain, card.Native, EmptyDopFolderNativeDigest(folder, expectedChildId), folder.Name);
     }
 
     internal sealed class SqlEmptyDopTrashCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_empty_dop_to_trash";
-        private static readonly UTF8Encoding StrictText = new(false, true);
         internal sealed record Basis(SqlWriteFeedCursor Cursor, EmptyDopEvidence Evidence, EmptyDopFamilyWitness Family,
             string Title, string ObjectName, string Digest);
         private readonly Basis original;
@@ -135,7 +145,7 @@ public static partial class SqlServerTrash
             SqlServerKsExplicitGroups.RequireDocumentCanBeRemoved(conn, tx, evidence.OldId);
             var dump = DumpContracts(conn, tx, [evidence.OldId]);
             foreach (var value in ((List<Dictionary<string, object?>>)dump["contracts"]!).Single().Values.OfType<string>())
-                _ = StrictText.GetByteCount(value); // JSON must not substitute unmatched UTF-16 code units.
+                _ = EmptyDopStrictText.GetByteCount(value); // JSON must not substitute unmatched UTF-16 code units.
             dump.Add(EmptyDopMarker, new
             {
                 protocol = 1, document_id = evidence.OldId, object_id = evidence.ObjectId,

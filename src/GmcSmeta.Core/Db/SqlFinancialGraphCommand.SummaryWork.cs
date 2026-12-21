@@ -17,8 +17,9 @@ internal sealed partial class SqlFinancialGraphCommand
         var ordinaryKp = original.Identity is
             { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null, Schema32Fixture: true };
         var legalMain = column is ("price" or "purchase_price") && SupportsSummaryLegalMainPriceClear(original);
-        var numberedPlan = column == "purchase_price" && SupportsSummaryNumberedMainPlanClear(original);
-        if (original.Graph.OwnerId != original.Identity.ContractId || !(ordinaryKp || legalMain || numberedPlan)) return false;
+        var linkedPlan = column == "purchase_price" &&
+            (SupportsSummaryNumberedMainPlanClear(original) || SupportsSummaryLegalAddendumPlanClear(original));
+        if (original.Graph.OwnerId != original.Identity.ContractId || !(ordinaryKp || legalMain || linkedPlan)) return false;
         bool Exact(string field, object? value) =>
             original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, target.Position, field), out var native) &&
             native.MatchesNative(value);

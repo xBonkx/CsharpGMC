@@ -8,6 +8,7 @@ internal sealed partial class SqlFinancialGraphCommand
 {
     internal sealed record SummaryPlanClearTarget(SummarySaleTarget Row, long? ProcurementId);
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
+    internal bool IsSummaryAddendumPlanClear => IsSummaryPlanClear && original.Identity.Kind == "dop";
     internal bool RequiresSummaryClearFactProof => summaryPlanClear is not null;
 
     private static bool HasSummaryMainPriceIdentity(SqlFinancialGraphOriginal original) =>
@@ -23,6 +24,12 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static bool SupportsSummaryNumberedMainPlanClear(SqlFinancialGraphOriginal original) =>
         original.EstimateCells && original.Identity.AnnexNumber.Length is > 0 and <= 200 &&
         HasSummaryMainPriceIdentity(original);
+
+    internal static bool SupportsSummaryLegalAddendumPlanClear(SqlFinancialGraphOriginal original) =>
+        original.EstimateCells && original.Identity is { Kind: "dop", Locked: false, StageOf: null,
+            BaseContractId: > 0, BaseNumber.Length: > 0, AgreementId: > 0, AgreementVersion.Length: 16,
+            Number.Length: > 0, Schema32Fixture: true } owner && original.Graph.OwnerId == owner.ContractId &&
+        owner.BaseContractId != owner.ContractId;
 
     private static bool ValidSummaryPlanTargets(SqlFinancialGraphOriginal original, IReadOnlyList<SummaryPlanClearTarget> rows) =>
         rows.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
@@ -69,6 +76,8 @@ internal sealed partial class SqlFinancialGraphCommand
         {
             if (numberedMembers is not null || original.IsNumberedMain && targets.Length != 1)
                 throw new SqlWriteDependencyException("Изменился полный состав системы номерного приложения.");
+            if (original.Identity.Kind == "dop" && targets.Length != 1)
+                throw new SqlWriteDependencyException("В ДС доступна очистка закупочной цены только одной обычной позиции.");
             if (SummaryPlanHasChildren(original, targets.Select(target => target.Row.Position).ToHashSet()))
                 throw new SqlWriteDependencyException("Очистка закупочной цены требует обычных строк без комплектующих.");
         }
@@ -83,8 +92,10 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     private static IEnumerable<SqlWriteExpectation> SummaryPlanClearDependencies(IEnumerable<SummaryPlanClearTarget> targets,
-        string idExpectation = "material_plan_procurement_id")
+        string idExpectation = "material_plan_procurement_id", long? unnumberedBase = null)
     {
+        if (unnumberedBase is long baseId)
+            yield return new(new(SqlWriteEntity.Contract, baseId, "annex_number"), SqlWriteValue.From(""));
         foreach (var target in targets)
         {
             yield return new(new(SqlWriteEntity.Position, target.Row.Position, idExpectation),
@@ -137,6 +148,13 @@ internal sealed partial class SqlFinancialGraphCommand
     {
         if (summaryPlanClear is null) return true;
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        if (IsSummaryAddendumPlanClear)
+            try
+            {
+                if (SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, original.Identity.ContractId, token,
+                    ordinaryAddendumBase: true) != original.Identity) return false;
+            }
+            catch (SqlWriteDependencyException) { return false; }
         return ReadSummaryPlanClearFacts(conn, tx, summaryPlanClear, token, snapshot: true);
     }
 

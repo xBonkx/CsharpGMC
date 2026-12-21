@@ -32,15 +32,30 @@ public sealed class ScopedExcelReplaceTests
     }
 
     [Fact]
-    public void ReplacementAdmitsOnlyDistinctOrdinaryLeafRows()
+    public void ReplacementAdmitsOrdinaryRootsButNotNestedForeignOrSelectedComponents()
     {
         var owner=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
         var original=new SqlEstimateIdentityOriginal(Guid.NewGuid().ToString("N"),owner,
             [Row(10),Row(11),Row(12,18),Row(13,17,11)]);
         Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10]));
         Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,12]));
-        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,11]));
+        Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,11]));
+        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,13]));
         Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,10]));
+        foreach(var ineligible in new[]
+        {
+            new[]{Row(13,17,11),Row(14,17,13)},
+            new[]{Row(13,18,11)},
+            new[]{Row(13,17,11) with {StageSource=42}},
+            new[]{Row(13,17,11) with {Outside=true}},
+            new[]{Row(13,17,11),Row(14) with {StageSource=13}},
+        })
+        {
+            var invalid=new SqlEstimateIdentityOriginal(original.Nonce,owner,new[]{Row(11)}.Concat(ineligible));
+            Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(invalid,[11]));
+        }
+        var locked=new SqlEstimateIdentityOriginal(original.Nonce,owner with {Locked=true},original.Rows.Values);
+        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(locked,[11]));
     }
 
     [Fact]
@@ -87,5 +102,25 @@ public sealed class ScopedExcelReplaceTests
         Assert.True(journal>0 && sql.IndexOf("RequireCurrent(conn,tx,after",StringComparison.Ordinal)>journal);
         Assert.Contains("ReadProof(conn,tx,history",sql);
         Assert.Contains("ReadExcelReplacementLeafEvidence",sql);
+    }
+    [Fact]
+    public void SameCountFamilyEvidencePinsOwnershipAndAllLedgerEdgesThroughReadbackAndUndo()
+    {
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
+        var family=sql.Split("private static string ReadExcelReplacementFamily(",2)[1]
+            .Split("private void RequireExcelReplacementFamily(",2)[0];
+        foreach(var edge in new[]{"c.parent_id=p.id","c.stage_src=p.id","dbo.act_lines","dbo.procurement","dbo.movements","dbo.shipment_lines"})
+            Assert.Contains(edge,family);
+        Assert.DoesNotContain("signed=0",family);
+        Assert.Contains("sy.contract_id=@contract",family);
+        Assert.Contains("SqlInteger.ReadInt64(reader,parent)!=child.Parent",family);
+        Assert.Contains("SqlNativeValueWitness.WriteEvidence",family);
+        var journal=sql.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        Assert.True(sql.IndexOf("RequireExcelReplacementFamily(conn,tx,default,pin:true)",StringComparison.Ordinal)<journal);
+        Assert.True(sql.LastIndexOf("RequireExcelReplacementFamily(conn,tx,default,pin:true)",StringComparison.Ordinal)>journal);
+        var undo=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.cs");
+        Assert.Contains("excelReplacementFamily: excelReplacementFamily",undo);
+        var read=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
+        Assert.Contains("RequireExcelReplacementFamily(conn, tx, token, pin:false)",read);
     }
 }

@@ -251,7 +251,7 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("row.IsFact || !ids.Add(target.Position)", fallback);
         Assert.Contains("ProcurementIdentityKnown: true, Fact: false, Kids: false", fallback);
         Assert.Contains("record.NativeProcurementId", fallback);
-        Assert.Contains("CreateSummaryPlanClear(basis.Original, targets", fallback);
+        Assert.Contains("CreateSummaryPlanClear(original, targets", fallback);
         Assert.Contains("ReferenceEquals(basis, _scopedSummaryFinancial)", fallback);
         var core = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlFinancialGraphCommand.cs");
         Assert.Contains("externalGuard:summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan)", core);
@@ -273,7 +273,7 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("record.SystemId == system", fallback);
         Assert.Contains("ProcurementIdentityKnown: true, Fact: false, Kids: false", fallback);
         Assert.Contains("groupIds.AsSpan().SequenceEqual(hit.MemberIds)", fallback);
-        Assert.Contains("CreateSummaryPlanClear(basis.Original, targets", fallback);
+        Assert.Contains("CreateSummaryPlanClear(original, targets", fallback);
         Assert.Contains("ReferenceEquals(basis, _scopedSummaryFinancial)", fallback);
     }
 

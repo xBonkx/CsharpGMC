@@ -191,6 +191,7 @@ public partial class ProcurementPane
             SqlProcurementField.Replacement => ("Импорт замен","пустые поля «Замена»","Заполнить замены"),
             SqlProcurementField.Note when pairedInvoice => ("Импорт примечаний и счетов","пустые примечания и номера счетов","Заполнить реквизиты"),
             SqlProcurementField.Note => ("Импорт примечаний","пустые примечания","Заполнить примечания"),
+            SqlProcurementField.FactCost when pairedInvoice => ("Импорт закупочных цен и счетов","пустые закупочные цены и номера счетов","Заполнить реквизиты"),
             SqlProcurementField.FactCost => ("Импорт закупочных цен","пустые закупочные цены","Заполнить цены"),
             _ => ("Импорт номеров счетов","пустые номера счетов","Заполнить счета")
         };
@@ -275,6 +276,7 @@ public partial class ProcurementPane
                 {
                     SqlProcurementField.DueDate => "срок поставки",
                     SqlProcurementField.Note => "примечание",
+                    SqlProcurementField.FactCost => "закупочная цена",
                     _ => "заказ"
                 };
                 var primary=hasFill ? $"{primaryLabel} \"{Visible(fill!)}\"" : "";

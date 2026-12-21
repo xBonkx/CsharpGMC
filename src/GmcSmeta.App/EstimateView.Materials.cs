@@ -275,7 +275,7 @@ public partial class EstimateView
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false,
-        bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null)
+        bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
@@ -304,7 +304,7 @@ public partial class EstimateView
         if (inline && ScopedMaterialsFinancialPlan(row, field, cursor) is not null) return [row.PositionId];
         if (inline && field is ("price" or "purchase_price") && row.Source?.NativeProcurementId is > 0)
             return ScopedExistingMaterialsPrice(row, field, cursor) is null ? null : [row.PositionId];
-        if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor);
+        if (field == "supplier") return ScopedMaterialsSupplierTargets(row, cursor, supplierGroupCreation);
         if (field == "cost_price") return ScopedMaterialsInvoiceFactTarget(row, cursor);
         if (field == "material_fact_markup")
             return ScopedMaterialFactMarkupTarget(row, cursor) ?? ScopedMaterialPlanMarkupTarget(row) ??
@@ -653,7 +653,8 @@ public partial class EstimateView
 
     // Explicit rows and complete same-groups can share one atomic selection.
     // Each group is checked before the union is formed; hidden members remain included.
-    private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null)
+    private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null,
+        bool supplierGroupCreation = false)
     {
         var idLimit = field switch
         {
@@ -683,7 +684,8 @@ public partial class EstimateView
         foreach (var row in rows)
         {
             if (ScopedMaterialsTargets(row, field, visibleRows: visible,
-                    clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows)) is not { } exact) return null;
+                    clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows),
+                    supplierGroupCreation: supplierGroupCreation && rows.Length == 1) is not { } exact) return null;
             foreach (var id in exact) targets.Add(id);
         }
         return targets.SetEquals(ids) ? rows : null;

@@ -1,4 +1,5 @@
 using System.Data;
+using System.Security.Cryptography;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -11,6 +12,8 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlEstimateIdentityCommand
 {
     private const string ExcelReplaceKind = "excel_replace";
+    private const int MaxExcelReplacementComponents = 128;
+    private sealed record ExcelReplacementFamily(IReadOnlyList<Row> Children, string Digest);
     private static readonly string[] ExcelReplaceFields = ["name","unit","qty","price","purchase_price","formulas","catalog_item_id"];
     internal sealed record ExcelReplacement(SqlServerDatabase.ReplaceUpdate Input, int Order);
 
@@ -26,8 +29,17 @@ internal sealed partial class SqlEstimateIdentityCommand
                 row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} ||
                 SqlEstimateIdentityOriginal.Summary(row) || row.System<=0) return false;
         }
-        return !original.Rows.Values.Any(r=>r.Parent is long parent && chosen.Contains(parent));
+        var children=ExcelReplacementChildren(original,chosen);
+        if(children.Length>MaxExcelReplacementComponents || children.Any(r=>r.Id<=0 || r.System!=original.Rows[r.Parent!.Value].System ||
+            r.StageSource is not null || r.SourceOwner is not null || r.Outside!=false || SqlEstimateIdentityOriginal.Summary(r)))
+            return false;
+        var childIds=children.Select(r=>r.Id).ToHashSet();
+        return !original.Rows.Values.Any(r=>r.Parent is long parent && childIds.Contains(parent) ||
+            r.StageSource is long stage && (chosen.Contains(stage) || childIds.Contains(stage)));
     }
+
+    private static Row[] ExcelReplacementChildren(SqlEstimateIdentityOriginal original,IReadOnlySet<long> chosen) =>
+        original.Rows.Values.Where(r=>r.Parent is long parent && chosen.Contains(parent)).OrderBy(r=>r.Id).ToArray();
 
     // Match the estimate projection: roots by order then ID; each root is
     // followed by its subsections, then the next root. Within one section the
@@ -131,8 +143,13 @@ internal sealed partial class SqlEstimateIdentityCommand
             var keys=ReadExcelReplacementCatalog(conn,tx,retarget.Select(Key).Distinct(StringComparer.Ordinal).ToArray(),ct,pin:false);
             foreach(var row in retarget) after[row.Id]=row with {Catalog=SqlWriteValue.From(keys[Key(row)])};
             if (after.Values.All(row=>row==before[row.Id])) throw new SqlWriteDependencyException("Нет изменений для замены.");
+            var children=ExcelReplacementChildren(original,ids.ToHashSet());
+            if(children.Length!=0 && checkpoint.Cursor.Version!=shown.Version)
+                throw new SqlWriteDependencyException("Изменился исходный снимок комплектующих. Откройте замену заново.");
+            var family=children.Length==0?null:new ExcelReplacementFamily(Array.AsReadOnly(children),
+                ReadExcelReplacementFamily(conn,tx,original.Owner.ContractId,children,ct,pin:false));
             var command=new SqlEstimateIdentityCommand(original,ExcelReplaceKind,ids,before,after,null,Guid.NewGuid(),session,
-                excelReplacementSections:sections);
+                excelReplacementSections:sections,excelReplacementFamily:family);
             command.RequireExcelReplacementSections(conn,tx,ct);
             _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false);
             return SqlWriteExecutor.Prepare(command.Intent,command);
@@ -164,6 +181,66 @@ internal sealed partial class SqlEstimateIdentityCommand
         return result;
     }
 
+    private static string ReadExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,long contract,
+        IReadOnlyList<Row> children,CancellationToken ct,bool pin)
+    {
+        using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
+        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
+        var ids=BindExcelReplacementIds(cmd,children.Select(r=>r.Id).ToArray());
+        var hold=pin?" WITH(ROWLOCK,HOLDLOCK,FORCESEEK)":"";
+        cmd.CommandText=$"""
+            SELECT p.* FROM dbo.positions p{hold} JOIN dbo.systems sy{hold} ON sy.id=p.system_id
+            WHERE sy.contract_id=@contract AND p.id IN ({ids}) AND p.out_of_kp=0 AND p.stage_src IS NULL
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.parent_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.stage_src=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a{hold} WHERE a.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.procurement q{hold} WHERE q.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.movements m{hold} WHERE m.position_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s{hold} WHERE s.position_id=p.id)
+            ORDER BY p.id;
+            """;
+        using var cancel=SqlReadCancellation.Register(cmd,ct);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+        using var hash=SHA256.Create();
+        using var stream=new CryptoStream(Stream.Null,hash,CryptoStreamMode.Write);
+        using var writer=new BinaryWriter(stream);
+        var id=reader.GetOrdinal("id");
+        var system=reader.GetOrdinal("system_id");
+        var parent=reader.GetOrdinal("parent_id");
+        var budget=new SqlFeedProjectionBudget();
+        if(reader.FieldCount is <3 or >128) throw new SqlWriteDependencyException("Не подтверждена структура комплектующих.");
+        writer.Write(reader.FieldCount);
+        for(var i=0;i<reader.FieldCount;i++)
+        {
+            writer.Write(reader.GetName(i));
+            writer.Write(reader.GetDataTypeName(i));
+        }
+        foreach(var child in children)
+        {
+            ct.ThrowIfCancellationRequested();
+            if(!reader.Read() || SqlInteger.ReadInt64(reader,id)!=child.Id ||
+                SqlInteger.ReadInt64(reader,system)!=child.System || reader.IsDBNull(parent) ||
+                SqlInteger.ReadInt64(reader,parent)!=child.Parent)
+                throw new SqlWriteDependencyException("Изменились состав или связи комплектующих; замена отменена.");
+            for(var i=0;i<reader.FieldCount;i++)
+            {
+                if(reader.GetFieldType(i)==typeof(string)) budget.Charge(reader,i);
+                SqlNativeValueWitness.WriteEvidence(writer,reader,i,ct);
+            }
+        }
+        if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Не подтверждён весь состав комплектующих.");
+        writer.Flush();
+        stream.FlushFinalBlock();
+        return Convert.ToHexString(hash.Hash!);
+    }
+
+    private void RequireExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,CancellationToken ct,bool pin)
+    {
+        if(excelReplacementFamily is { } family &&
+            ReadExcelReplacementFamily(conn,tx,original.Owner.ContractId,family.Children,ct,pin)!=family.Digest)
+            throw new SqlWriteDependencyException("Данные комплектующих изменились; замена отменена.");
+    }
+
     private Dictionary<long,(SqlWriteValue Note,SqlWriteValue Source)> ReadExcelReplacementLeafEvidence(
         SqlConnection conn,SqlTransaction tx,CancellationToken ct,bool pin)
     {
@@ -173,8 +250,12 @@ internal sealed partial class SqlEstimateIdentityCommand
             using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
             var ids=BindExcelReplacementIds(cmd,chunk);
             var hold=pin?" WITH(HOLDLOCK)":"";
+            // The matching family is checked separately, including the exact
+            // parent, owner and all native values. Never ignore an extra edge.
+            var knownChildren=excelReplacementFamily is not { } family?"":" AND q.id NOT IN ("+
+                BindExcelReplacementIds(cmd,family.Children.Select(r=>r.Id).ToArray(),prefix:"child")+")";
             cmd.CommandText="SELECT p.id,p.note,p.source_row FROM dbo.positions p WHERE p.id IN ("+ids+") "+
-                "AND NOT EXISTS(SELECT 1 FROM dbo.positions q"+hold+" WHERE q.parent_id=p.id OR q.stage_src=p.id) "+
+                "AND NOT EXISTS(SELECT 1 FROM dbo.positions q"+hold+" WHERE (q.parent_id=p.id"+knownChildren+") OR q.stage_src=p.id) "+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a"+hold+" WHERE a.position_id=p.id) "+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.procurement q"+hold+" WHERE q.position_id=p.id) "+
                 "AND NOT EXISTS(SELECT 1 FROM dbo.movements m"+hold+" WHERE m.position_id=p.id) "+
@@ -195,10 +276,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         return result;
     }
 
-    private static string BindExcelReplacementIds(SqlCommand cmd,long[] ids)
+    private static string BindExcelReplacementIds(SqlCommand cmd,long[] ids,string prefix="i")
     {
-        for(var i=0;i<ids.Length;i++) cmd.Parameters.Add("@i"+i,SqlDbType.BigInt).Value=ids[i];
-        return string.Join(",",Enumerable.Range(0,ids.Length).Select(i=>"@i"+i));
+        for(var i=0;i<ids.Length;i++) cmd.Parameters.Add("@"+prefix+i,SqlDbType.BigInt).Value=ids[i];
+        return string.Join(",",Enumerable.Range(0,ids.Length).Select(i=>"@"+prefix+i));
     }
 
     private SqlWriteReceipt ApplyExcelReplacementAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
@@ -223,6 +304,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         RequireExcelReplacementSections(conn,tx,default);
         RequireCurrent(conn,tx,before,catalogs.ToDictionary(p=>p.Key,p=>p.Value.Before),default);
         var originalLeaves=ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true);
+        RequireExcelReplacementFamily(conn,tx,default,pin:true);
         RequireCatalog();
         var effects=intent.Changes.Where(change=>!change.Expected.Equals(change.Desired)).ToArray();
         foreach(var group in effects.GroupBy(c=>c.Target.Id).GroupBy(row=>string.Join(",",row.Select(c=>c.Target.Field))))
@@ -263,6 +345,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         RequireExcelReplacementSections(conn,tx,default);
         RequireCurrent(conn,tx,after,catalogs.ToDictionary(p=>p.Key,p=>p.Value.After),default);
+        RequireExcelReplacementFamily(conn,tx,default,pin:true);
         var proof=ReadProof(conn,tx,new(intent),default);
         if(!ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true).SequenceEqual(originalLeaves) ||
             catalogs.Any(entry=>proof[entry.Key]!=entry.Value))

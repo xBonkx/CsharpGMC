@@ -13,9 +13,12 @@ internal sealed record SqlFinancialGraphOriginal(string FixtureNonce, SqlSection
 
     internal bool EstimateCells { get; init; }
     internal static SqlSectionIdentity ReadEstimateCellIdentity(SqlConnection conn, SqlTransaction tx, long owner,
-        CancellationToken token = default)
+        CancellationToken token = default, bool ordinaryAddendumBase = false)
     {
-        using var cmd = new SqlCommand(SqlSectionOrderOriginal.EstimateCellIdentitySql, conn, tx);
+        // The narrow Summary ДС route retains the already-guarded unnumbered
+        // MAIN base shape; general estimate cells also admit a numbered base.
+        using var cmd = new SqlCommand(ordinaryAddendumBase
+            ? SqlSectionOrderOriginal.RenameOrderIdentitySql : SqlSectionOrderOriginal.EstimateCellIdentitySql, conn, tx);
         cmd.Parameters.Add("@id", System.Data.SqlDbType.BigInt).Value = owner;
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = (SqlDataReader)SqlReadCancellation.ExecuteReader(cmd, token);
@@ -294,7 +297,8 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             if(refresh) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linkedIds,money,scopedIds:true);
         },externalGuard:summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan) :
                 materialsPlan is null ? null : (conn,tx) => RequireMaterialsPlannedPurchaseFact(conn,tx,materialsPlan),
-            extraDependencies:summaryPlan is not null ? SummaryPlanClearDependencies(summaryPlan) :
+            extraDependencies:summaryPlan is not null ? SummaryPlanClearDependencies(summaryPlan,
+                unnumberedBase:o.Identity.Kind == "dop" ? o.Identity.BaseContractId : null) :
                 materialsPlan is null ? null : MaterialsPlannedPurchaseDependencies(materialsPlan),
             witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan,
             summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear);
@@ -381,14 +385,19 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent){Require(intent);return scope;}
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>Require(intent);
     public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)=>throw new InvalidOperationException("Financial graph requires terminal journal proof.");
+    private SqlSectionIdentity ReadCurrentIdentity(SqlConnection conn, SqlTransaction tx) =>
+        original.EstimateCells
+            ? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, original.Identity.ContractId,
+                ordinaryAddendumBase: IsSummaryAddendumPlanClear)
+            : SqlFinancialGraphOriginal.ReadIdentity(conn, tx, original.Identity.ContractId, numberedMainPrice);
+
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         Require(intent);
         // Acquire the exact root's range before validating its graph original,
         // so no intervening native quantity/role write can become our baseline.
         if (estimateRootQuantity is not null) externalGuard?.Invoke(conn,tx);
-        if((original.EstimateCells ? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,original.Identity.ContractId) :
-            SqlFinancialGraphOriginal.ReadIdentity(conn,tx,original.Identity.ContractId,numberedMainPrice))!=original.Identity ||
+        if(ReadCurrentIdentity(conn,tx)!=original.Identity ||
             !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Финансовый оригинал изменился.");
         group?.RequireCurrent(conn,tx);
@@ -406,8 +415,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         externalGuard?.Invoke(conn,tx);
         group?.RequireCurrent(conn,tx);
         if(money.Count>0) SqlServerStages.VerifyLinkedPriceMoney(conn,tx,original.Identity.ContractId,money);
-        if((original.EstimateCells ? SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn,tx,original.Identity.ContractId) :
-            SqlFinancialGraphOriginal.ReadIdentity(conn,tx,original.Identity.ContractId,numberedMainPrice))!=original.Identity ||
+        if(ReadCurrentIdentity(conn,tx)!=original.Identity ||
             !SqlLinkedFinancialGraph.Same(expected,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Не подтверждён окончательный финансовый граф.");
         return receipt;
