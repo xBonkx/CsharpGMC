@@ -193,13 +193,39 @@ public sealed class SqlKpCopyCommandTests
         Assert.Contains("SqlEmptyKpCreateCommand.RequireSelectedCompany(conn, tx, selectedCompany)",route);
     }
 
+    [Theory]
+    [InlineData("dns")]
+    [InlineData("r4")]
+    public void CopyPreservesTheExactTaggedFolderAndDoesNotUseItsFormAsADocumentDefault(string tag)
+    {
+        SqlWriteValue Proof(SqlKpCopyCommand command) => command.Intent.Expectations
+            .Single(e => e.Target.Field == "kp_copy_destination").Expected;
+        Assert.NotEqual(Proof(Sample()), Proof(Sample(destinationForm: tag)));
+        Assert.NotEqual(Proof(Sample(destinationForm: tag)), Proof(Sample(destinationForm: tag.ToUpperInvariant())));
+
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 5, 1, 12);
+        var folder = new SqlEmptyKpCreateCommand.Basis(9, "Object", tag, [new(77, 1, null)], [], cursor);
+        Assert.True(SqlEmptyKpCreateCommand.MatchesMembership(folder, folder with
+            { Members = [new(77, 1, null), new(78, 2, null)] }, new(78, 2, null)));
+        Assert.False(SqlEmptyKpCreateCommand.MatchesMembership(folder, folder with
+            { Form = tag.ToUpperInvariant(), Members = [new(77, 1, null), new(78, 2, null)] }, new(78, 2, null)));
+
+        var recipe = File.ReadAllText(Path.Combine(CoreSources(), "SqlKpCopyCommand.cs"));
+        Assert.Equal(2, recipe.Split("allowTaggedFolder: true", StringSplitOptions.None).Length - 1);
+        var membership = File.ReadAllText(Path.Combine(CoreSources(), "SqlEmptyKpCreateCommand.cs"));
+        Assert.Contains("bool allowTaggedFolder = false", membership);
+        Assert.Contains("original.Form is not (null or \"\")", membership);
+        var shared = File.ReadAllText(Path.Combine(CoreSources(), "SqlServerWorkspace.cs"));
+        Assert.Contains("insert.Parameters.Add(\"@form\", SqlDbType.NVarChar, 32).Value = src.Form;", shared);
+    }
+
     private static SqlKpCopyCommand Sample(Func<DocRow, DocRow>? shape = null, long? sourceCompany = null,
-        long? selectedCompany = null, IReadOnlyList<SqlServerWorkspace.NativeCompany>? directory = null)
+        long? selectedCompany = null, IReadOnlyList<SqlServerWorkspace.NativeCompany>? directory = null, string? destinationForm = "")
     {
         var nonce = Guid.NewGuid().ToString("N");
         var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 5, 1, 12);
         var source = new SqlKpCopySourceSnapshot.Evidence(nonce, 9, 77, cursor, "source-proof");
-        var destination = new SqlEmptyKpCreateCommand.Basis(9, "Object", "", [new(77, 1, sourceCompany)], directory ?? [], cursor);
+        var destination = new SqlEmptyKpCreateCommand.Basis(9, "Object", destinationForm, [new(77, 1, sourceCompany)], directory ?? [], cursor);
         var doc = new DocRow(77, 9, "kp", "КП", "Источник", "Источник", "", "", true, 0m, 0m, 0m, 0)
             { CompanyId = sourceCompany, LegalIdentity = new(null, false, "", "", null, "") };
         var contract = new SqlServerWorkspace.NewContractData("kp", "8", "19.12.2026", "Вариант", selectedCompany, null);

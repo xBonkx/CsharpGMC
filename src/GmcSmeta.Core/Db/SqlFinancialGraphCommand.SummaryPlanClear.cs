@@ -24,35 +24,54 @@ internal sealed partial class SqlFinancialGraphCommand
         original.EstimateCells && original.Identity.AnnexNumber.Length is > 0 and <= 200 &&
         HasSummaryMainPriceIdentity(original);
 
+    private static bool ValidSummaryPlanTargets(SqlFinancialGraphOriginal original, IReadOnlyList<SummaryPlanClearTarget> rows) =>
+        rows.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
+        rows.Select(target => target.Row.Position).Distinct().Count() == rows.Count &&
+        rows.Where(target => target.ProcurementId.HasValue)
+            .Select(target => target.ProcurementId).Distinct().Count() == rows.Count(target => target.ProcurementId.HasValue) &&
+        rows.All(target => target.Row.Position > 0 && target.Row.System > 0 && target.ProcurementId is not <= 0 &&
+            TryGetSummaryMaterialClearEvidence(original, target.Row, "purchase_price", out _, out _));
+
+    private static bool SummaryPlanHasChildren(SqlFinancialGraphOriginal original, IReadOnlySet<long> ids) =>
+        original.Graph.Cells.Any(cell => cell.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } &&
+            cell.Value.Value is long parent && ids.Contains(parent));
+
     internal static bool MatchesNumberedMainSummaryPlanSystem(SqlFinancialGraphOriginal original, long system,
-        IReadOnlySet<long> ids) =>
-        system > 0 && ids.Count > 0 && SupportsSummaryNumberedMainPlanClear(original) &&
-        original.Graph.Cells.TryGetValue(new(SqlWriteEntity.System, system, "contract_id"), out var owner) &&
-        owner.MatchesNative(original.Identity.ContractId) &&
-        // No filtered or partly supported system. All native rows must be present
-        // and pass the ordinary-row/fact checks, not just the visible subset.
-        ids.SetEquals(original.Graph.Cells.Where(cell =>
+        IReadOnlyList<SummaryPlanClearTarget> members)
+    {
+        if (system <= 0 || !SupportsSummaryNumberedMainPlanClear(original) ||
+            !original.Graph.Cells.TryGetValue(new(SqlWriteEntity.System, system, "contract_id"), out var owner) ||
+            !owner.MatchesNative(original.Identity.ContractId) || !ValidSummaryPlanTargets(original, members))
+            return false;
+        // The entire native system is a guard even if the filter shows only a few rows.
+        var ids = members.Select(member => member.Row.Position).ToHashSet();
+        return !SummaryPlanHasChildren(original, ids) && ids.SetEquals(original.Graph.Cells.Where(cell =>
             cell.Key is { Entity: SqlWriteEntity.Position, Field: "system_id" } && cell.Value.MatchesNative(system))
             .Select(cell => cell.Key.Id));
+    }
 
     internal static SqlFinancialGraphCommand CreateSummaryPlanClear(SqlFinancialGraphOriginal original,
-        IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session, long? numberedSystem = null)
+        IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session, long? numberedSystem = null,
+        IReadOnlyList<SummaryPlanClearTarget>? numberedMembers = null)
     {
-        if (selection.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            selection.Select(target => target.Row.Position).Distinct().Count() != selection.Count ||
-            selection.Where(target => target.ProcurementId.HasValue)
-                .Select(target => target.ProcurementId).Distinct().Count() != selection.Count(target => target.ProcurementId.HasValue) ||
-            selection.Any(target => target.Row.Position <= 0 || target.Row.System <= 0 || target.ProcurementId is <= 0 ||
-                !TryGetSummaryMaterialClearEvidence(original, target.Row, "purchase_price", out _, out _)))
+        if (!ValidSummaryPlanTargets(original, selection))
             throw new SqlWriteDependencyException("Недоступен исходный состав выбранных закупочных цен Сводной.");
         var targets = selection.OrderBy(target => target.Row.Position).ToArray();
-        var ids = targets.Select(target => target.Row.Position).ToHashSet();
-        if (numberedSystem is long system ? !MatchesNumberedMainSummaryPlanSystem(original, system, ids)
-            : original.IsNumberedMain && ids.Count != 1)
-            throw new SqlWriteDependencyException("Изменился полный состав системы номерного приложения.");
-        if (original.Graph.Cells.Any(cell => cell.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } &&
-            cell.Value.Value is long parent && ids.Contains(parent)))
-            throw new SqlWriteDependencyException("Очистка закупочной цены требует обычных строк без комплектующих.");
+        var factProof = targets;
+        if (numberedSystem is long system)
+        {
+            factProof = numberedMembers?.OrderBy(member => member.Row.Position).ToArray() ?? targets;
+            if (!MatchesNumberedMainSummaryPlanSystem(original, system, factProof) ||
+                !targets.ToHashSet().IsSubsetOf(factProof))
+                throw new SqlWriteDependencyException("Изменился полный состав системы номерного приложения.");
+        }
+        else
+        {
+            if (numberedMembers is not null || original.IsNumberedMain && targets.Length != 1)
+                throw new SqlWriteDependencyException("Изменился полный состав системы номерного приложения.");
+            if (SummaryPlanHasChildren(original, targets.Select(target => target.Row.Position).ToHashSet()))
+                throw new SqlWriteDependencyException("Очистка закупочной цены требует обычных строк без комплектующих.");
+        }
 
         // MAIN must prove the same relational identity as the estimate readback.
         // ApplyAndRecord rechecks it before writing and after the journal insert.
@@ -60,7 +79,7 @@ internal sealed partial class SqlFinancialGraphCommand
             original = original with { EstimateCells = true };
         return CreateCellsCore(original, "purchase_price",
             targets.ToDictionary(target => target.Row.Position, _ => string.Empty),
-            operation, session, nullActPriceIsZero: true, summaryPlan: targets);
+            operation, session, nullActPriceIsZero: true, summaryPlan: factProof);
     }
 
     private static IEnumerable<SqlWriteExpectation> SummaryPlanClearDependencies(IEnumerable<SummaryPlanClearTarget> targets,

@@ -40,6 +40,7 @@ public static partial class SqlServerRateTransfer
                     AND (c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL))
                     AND
                 """ + " " + OwnedOrdinaryRateDocumentPredicate(hold: false) + " AND p.id IN (" + string.Join(",", targetParameters) + ");";
+            if (purchase) cmd.CommandText = cmd.CommandText.TrimEnd(';') + " AND " + PlannedPurchaseEligibility + ";";
             var rows = new Dictionary<long, NativeRateRow>();
             using var cancel = SqlReadCancellation.Register(cmd, token);
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -51,7 +52,8 @@ public static partial class SqlServerRateTransfer
                 string? Text(int i) => r.IsDBNull(i) ? null : r.GetString(i);
                 var id = SqlInteger.ReadInt64(r, 0);
                 if (!rows.TryAdd(id, new(contract, id, Number(1), Number(2), Number(3), Number(4), Text(5), Id(6), Id(7),
-                        r.IsDBNull(8) ? null : r.GetDateTime(8), Text(9), SqlInteger.ReadInt64(r, 10), Id(11), Id(12))))
+                        r.IsDBNull(8) ? null : r.GetDateTime(8), Text(9), SqlInteger.ReadInt64(r, 10), Id(11), Id(12),
+                        purchase ? true : null)))
                     return false;
             }
             return MatchesTargetReadbackRows(receipt, rows);

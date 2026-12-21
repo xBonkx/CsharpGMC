@@ -217,7 +217,7 @@ public static partial class SqlServerProcurement
             var originals=ReadSheetWriteOriginals(conn,tx,displayed.ContractId,inputs.Keys,field);
             if(originals.Count!=inputs.Count || originals.Any(o=>o.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch ||
                 (field is SqlProcurementField.DueDate or SqlProcurementField.FactCost or SqlProcurementField.Supplier ? o.Value.Value is not null :
-                    o.Value.Value is not string rawText || (field==SqlProcurementField.Stage || pair is not null
+                    o.Value.Value is not string rawText || (field==SqlProcurementField.Stage || field==SqlProcurementField.OrderRef && pair is not null
                         ? rawText.Length!=0 : !string.IsNullOrWhiteSpace(rawText))) ||
                 ((field is SqlProcurementField.Note or SqlProcurementField.Replacement or SqlProcurementField.FactCost) &&
                     !IsOwnedSheetIndependentRoot(o))))
@@ -412,7 +412,7 @@ public static partial class SqlServerProcurement
     }
 
     private static bool CanPairSheetInvoice(SqlProcurementField field) =>
-        field is SqlProcurementField.OrderRef or SqlProcurementField.DueDate;
+        field is SqlProcurementField.OrderRef or SqlProcurementField.DueDate or SqlProcurementField.Note;
 
     // Two distinct workbook columns; each can fill a different exact set of rows.
     // Reuse both scalar reviewers by projecting away only the other proposed fill;
@@ -430,7 +430,12 @@ public static partial class SqlServerProcurement
         OwnedSheetPlan Without(bool primary)
         {
             var rows=plan.Rows.Select(r=>!primary ? r with { InvoiceRef="" } :
-                field==SqlProcurementField.OrderRef ? r with { OrderRef="" } : r with { DueDate=null }).ToArray();
+                field switch
+                {
+                    SqlProcurementField.OrderRef => r with { OrderRef="" },
+                    SqlProcurementField.Note => r with { Note="" },
+                    _ => r with { DueDate=null }
+                }).ToArray();
             return plan with { Rows=rows,Decisions=PlanSheet(rows,plan.Targets,false) };
         }
         var inputs=RequireOwnedSheetSingleFillInputs(Without(false),field);
@@ -438,6 +443,7 @@ public static partial class SqlServerProcurement
         if(!inputs.Keys.Concat(invoices.Keys).ToHashSet()
                 .SetEquals(plan.Decisions.Where(d=>d.State=="READY").Select(d=>d.PositionId!.Value)) ||
             field==SqlProcurementField.OrderRef && inputs.Keys.Any(id=>targets[id].OrderRef!="") ||
+            field==SqlProcurementField.Note && inputs.Keys.Any(id=>targets[id].DueDate?.Date!=targets[id].DueDate) ||
             invoices.Keys.Any(id=>targets[id].InvoiceRef!="") ||
             plan.Decisions.Any(d=>d.State is not ("READY" or "UNCHANGED")))
             throw new SqlWriteDependencyException("Заполнить реквизиты можно только в точных строках с пустыми значениями.");

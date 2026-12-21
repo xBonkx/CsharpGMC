@@ -857,7 +857,31 @@ public sealed class SqlLinkedFinancialGraphTests
         var groupUndo = group.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, groupReceipt), Guid.NewGuid());
         Assert.True(groupUndo.RequiresSummaryClearFactProof);
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, groupUndo.ExpectedGraph));
-        Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(original, system, first)); // filtered-out native row
+        Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(original, system, first)); // no witness for the hidden row
+        var hidden = second with { ProcurementId = 3002 };
+        SqlFinancialGraphCommand Filtered(SqlFinancialGraphOriginal graph, SqlFinancialGraphCommand.SummaryPlanClearTarget shown,
+            params SqlFinancialGraphCommand.SummaryPlanClearTarget[] all) =>
+            SqlFinancialGraphCommand.CreateSummaryPlanClear(graph, [shown], Guid.NewGuid(), session,
+                numberedSystem: system, numberedMembers: all);
+        var filtered = Filtered(original, first, hidden, first);
+        var filteredIntent = SqlWriteExecutor.Prepare(filtered.Intent, filtered).Intent;
+        Assert.Equal(2, filteredIntent.Changes.Count);
+        Assert.All(filteredIntent.Changes, change => Assert.True(change.Target is { Entity: SqlWriteEntity.Position, Id: 1 }));
+        Assert.All(cells.Where(row => row.Key is { Entity: SqlWriteEntity.Position, Id: 2 }),
+            row => Assert.Equal(row.Value, filtered.ExpectedGraph.Cells[row.Key]));
+        Assert.Contains(filteredIntent.Expectations,
+            e => e.Target == new SqlWriteTarget(SqlWriteEntity.Position, 2, "material_plan_procurement_id") && e.Expected.MatchesNative(3002L));
+        var hiddenFact = new SqlWriteExpectation(new(SqlWriteEntity.Procurement, 3002, "cost_price"), SqlWriteValue.From(null));
+        Assert.Contains(hiddenFact, filteredIntent.Expectations);
+        var filteredReceipt = new SqlWriteReceipt(filtered.Intent, filtered.Intent.Changes
+            .Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var filteredUndo = filtered.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, filteredReceipt), Guid.NewGuid());
+        Assert.Contains(hiddenFact, filteredUndo.Intent.Expectations);
+        Assert.All(filteredUndo.Intent.Changes, change => Assert.Equal(1L, change.Target.Id));
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, filteredUndo.ExpectedGraph));
+        Assert.Throws<SqlWriteDependencyException>(() => Filtered(original, first, first));
+        Assert.Throws<SqlWriteDependencyException>(() => Filtered(original, first with { ProcurementId = null }, first, hidden));
+        Assert.Throws<SqlWriteDependencyException>(() => Filtered(original, first, first, hidden with { ProcurementId = 3001 }));
         Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(original, system + 1, first, second));
         Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(original with { EstimateCells = false }, system, first, second));
         foreach (var inadmissible in new[] { identity with { Locked = true }, identity with { AgreementVersion = null },
@@ -867,6 +891,7 @@ public sealed class SqlLinkedFinancialGraphTests
         var withChild = original with { Graph = new(owner, cells) };
         Assert.Throws<SqlWriteDependencyException>(() => Clear(withChild, first));
         Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(withChild, system, first, second));
+        Assert.Throws<SqlWriteDependencyException>(() => Filtered(withChild, first, first, hidden));
     }
 
     [Theory]

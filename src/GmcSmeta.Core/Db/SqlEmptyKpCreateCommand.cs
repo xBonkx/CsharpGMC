@@ -86,7 +86,7 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
         }, default);
 
     internal static Basis Read(SqlConnection conn, SqlTransaction tx, long id, SqlWriteFeedCursor cursor,
-        bool locked, CancellationToken token)
+        bool locked, CancellationToken token, bool allowTaggedFolder = false)
     {
         // A rev-free membership check must not silently use a table scan to
         // lock a single object. Without a usable object_id seek, fail closed.
@@ -105,8 +105,10 @@ internal sealed class SqlEmptyKpCreateCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Объект не найден или архивирован.");
         var name = reader.GetString(0);
         var form = reader.IsDBNull(1) ? null : reader.GetString(1);
-        if (form is not (null or "") || reader.Read() || !reader.NextResult())
+        if (!allowTaggedFolder && form is not (null or ""))
             throw new SqlWriteDependencyException("Нужен обычный объект без специальной формы.");
+        if (reader.Read() || !reader.NextResult())
+            throw new SqlWriteDependencyException("Не подтверждён полный состав документов объекта.");
         var members = new List<Member>();
         while (reader.Read())
             members.Add(new(SqlInteger.ReadInt64(reader, 0), reader.IsDBNull(1) ? null : SqlInteger.ReadInt64(reader, 1),

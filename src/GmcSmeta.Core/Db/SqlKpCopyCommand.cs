@@ -46,7 +46,9 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
             if (!SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn, tx, ct).Contains(FixtureKind))
                 throw new SqlWriteDependencyException("Копирование ещё не включено для этой тестовой базы.");
             var source = SqlKpCopySourceSnapshot.CaptureWithinSnapshot(conn, tx, nonce, objectId, sourceId, cursor, ct);
-            var destination = SqlEmptyKpCreateCommand.Read(conn, tx, objectId, cursor, locked: false, ct);
+            // CopyContractInTransaction inherits the source document form, not the
+            // folder's default. Still fence the exact folder form with its membership.
+            var destination = SqlEmptyKpCreateCommand.Read(conn, tx, objectId, cursor, locked: false, ct, allowTaggedFolder: true);
             var document = Workspace.ReadDocumentMetadata(conn, (int)sourceId, ct, tx);
             if (!IsStandalone(document, objectId, sourceId) ||
                 !destination.Members.Any(m => m.Id == sourceId && m.CompanyId == document!.CompanyId) ||
@@ -62,7 +64,6 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
             original.Cursor.IsPartial || original.ObjectId is <= 0 or > int.MaxValue ||
             original.SourceId is <= 0 or > int.MaxValue || !IsStandalone(original.SourceDocument, original.ObjectId, original.SourceId) ||
             original.Destination.ObjectId != original.ObjectId || original.Destination.Cursor != original.Cursor ||
-            original.Destination.Form is not (null or "") ||
             original.Destination.Members.Count >= SqlEmptyKpCreateCommand.MaxMembers ||
             !original.Destination.Members.Any(m => m.Id == original.SourceId && m.CompanyId == original.SourceCompanyId) ||
             input.Kind != "kp" || input.BaseContractId.HasValue || input.AgreementId.HasValue ||
@@ -80,7 +81,8 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
             throw Changed();
         nextOrder = checked((basis.Destination.Members.Max(m => m.Order) ?? 0L) + 1);
         if (nextOrder is <= 0 or > int.MaxValue) throw Changed();
-        foreach (var value in new[] { desired.Name, desired.Number, desired.Date, basis.Name, selectedCompany?.Display.Name })
+        foreach (var value in new[] { desired.Name, desired.Number, desired.Date, basis.Name,
+                     basis.Destination.Form, selectedCompany?.Display.Name })
             if (value is not null) _ = StrictUtf8.GetByteCount(value);
         var target = new SqlWriteTarget(SqlWriteEntity.Object, basis.ObjectId, "kp_copy");
         Intent = new(operation, owner, FixtureKind,
@@ -130,7 +132,7 @@ internal sealed partial class SqlKpCopyCommand : ISqlWriteAdapter
     }
 
     private SqlEmptyKpCreateCommand.Basis ReadMembership(SqlConnection conn, SqlTransaction tx) =>
-        SqlEmptyKpCreateCommand.Read(conn, tx, basis.ObjectId, basis.Cursor, locked: true, default);
+        SqlEmptyKpCreateCommand.Read(conn, tx, basis.ObjectId, basis.Cursor, locked: true, default, allowTaggedFolder: true);
 
     public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
         throw new InvalidOperationException("KP copy requires the exact protected post-journal execution.");

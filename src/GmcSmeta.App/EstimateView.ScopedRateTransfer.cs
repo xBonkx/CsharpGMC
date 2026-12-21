@@ -56,8 +56,8 @@ public partial class EstimateView
             var dialog = new RateTransferDialog(doc.Id, doc.ObjectId, snapshot.Title,
                 sources.Values.Select(source => (source.Id, source.ObjectId, source.Title)).ToArray(),
                 new RateTransferDialog.OwnedSession(session, Ready, SourceCurrent,
-                    (source, materials) => SqlServerRateTransfer.CaptureOwnedAsync(sourceConnection, nonce,
-                        source, doc.Id, materials, displayed: cursor, requiredObjectId: doc.ObjectId),
+                    (source, materials, purchase) => SqlServerRateTransfer.CaptureOwnedAsync(sourceConnection, nonce,
+                        source, doc.Id, materials, displayed: cursor, requiredObjectId: doc.ObjectId, purchase: purchase),
                     command => SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                         "Перенос расценок", "rate_transfer", "Проверенное выделение (не повторять автоматически).",
                         ownerBeforeAdmission: () => Owner() && SourceCurrent(command.SourceId)))) { Owner = main };

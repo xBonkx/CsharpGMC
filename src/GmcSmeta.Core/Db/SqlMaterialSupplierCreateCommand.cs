@@ -22,6 +22,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private readonly string? summaryFirstName;
     private readonly long? summaryCatalogId;
     private readonly IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds;
+    private readonly SqlCostGroupOriginal? materialGroup;
     private readonly SqlProcurementFieldOriginal[] rows;
     private readonly SqlMaterialSupplierAbsence[] createTargets;
     private SqlProcurementFieldOriginal? reassignment => rows.FirstOrDefault();
@@ -164,8 +165,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             row.Value.Value is long id && id > 0 && !string.IsNullOrEmpty(row.SupplierName));
 
     internal static SqlMaterialSupplierCreateCommand ReassignByName(string nonce, SqlProcurementFieldOriginal[] selection,
-        string name, Guid operation, Guid session) =>
-        ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: false);
+        string name, Guid operation, Guid session, (string Name, string Unit)? groupKey = null) =>
+        ReassignByNameCore(nonce, selection, name, operation, session, summaryLeaves: false, groupKey: groupKey);
 
     internal static SqlMaterialSupplierCreateCommand ReassignComponentByName(string nonce, SqlProcurementFieldOriginal original,
         string name, Guid operation, Guid session) =>
@@ -184,7 +185,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     private static SqlMaterialSupplierCreateCommand ReassignByNameCore(string nonce, SqlProcurementFieldOriginal[] selection,
-        string name, Guid operation, Guid session, bool summaryLeaves, bool component = false)
+        string name, Guid operation, Guid session, bool summaryLeaves, bool component = false,
+        (string Name, string Unit)? groupKey = null)
     {
         if (component ? selection.Length != 1 || !CanReassignComponent(selection[0]) :
                 !CanReassign(selection, wideMaterials: !summaryLeaves) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
@@ -198,8 +200,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             (string)identity.Unit.Value!, row.DocumentLocked, row.DocumentLockedBy, row.DocumentLockedAt)
             { OrdinaryRootForm = (string)identity.Form.Value! };
         RequireOriginal(nonce, owner, component);
+        var group = groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSuppliers(rows, [displayedGroup]) : null;
+        if (group is not null && rows.Any(target => !group.Matches(target.Identity.SystemId,
+            target.Identity.Name.Value as string, target.Identity.Unit.Value as string, null)))
+            throw new SqlWriteDependencyException("Выбраны строки за пределами отображаемой группы.");
         return new(nonce, owner, null, RequireName(name), operation, session, null, false, rows,
-            summaryLeaves: summaryLeaves);
+            summaryLeaves: summaryLeaves, materialGroup: group);
     }
 
     private static void RequireOriginal(string nonce, SqlMaterialSupplierAbsence original, bool component = false)
@@ -219,7 +225,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         SqlProcurementFieldOriginal[]? targets = null, SqlMaterialSupplierAbsence[]? creation = null,
         bool summaryLeaves = false, string? summaryFirstName = null, long? summaryCatalogId = null,
         bool procurementAssignment = false, SqlServerSuppliers.Identity? procurementSupplier = null,
-        IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds = null)
+        IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds = null, SqlCostGroupOriginal? materialGroup = null)
     {
         FixtureNonce = nonce;
         this.original = original;
@@ -231,6 +237,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         this.summaryFirstName = summaryFirstName;
         this.summaryCatalogId = summaryCatalogId;
         this.summaryBatchCatalogIds = summaryBatchCatalogIds;
+        this.materialGroup = materialGroup;
         rows = targets ?? [];
         createTargets = creation ?? [];
         this.procurementAssignment = procurementAssignment;
@@ -250,6 +257,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             new(new(SqlWriteEntity.Contract, original.ContractId, "object_id"), SqlWriteValue.From(original.ObjectId)),
             new(new(SqlWriteEntity.Contract, original.ContractId, "form"), SqlWriteValue.From(original.OrdinaryRootForm)),
         };
+        if (materialGroup is not null) evidence.Add(materialGroup.Evidence);
         if (original.ParentId is long parent)
             evidence.Add(new(Position("parent_id"), SqlWriteValue.From(parent)));
         if (selected is { } supplier)
@@ -327,7 +335,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             ? DecodeProof(receipt.GeneratedIdentity ?? throw new InvalidDataException("Нет ID поставщика."), new(Intent)).Supplier
             : (SqlServerSuppliers.Identity?)null;
         return new(FixtureNonce, original, selected, requestedName, operation, session, new(Intent), !delete, rows, createTargets,
-            summaryLeaves, summaryFirstName, summaryCatalogId, procurementAssignment, supplier, summaryBatchCatalogIds);
+            summaryLeaves, summaryFirstName, summaryCatalogId, procurementAssignment, supplier, summaryBatchCatalogIds, materialGroup);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -584,6 +592,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         var native = ReadReassignmentNative(conn, tx);
         var from = delete ? AssignedToAll(prior!.Supplier) : old;
         RequireSummaryLeaf(conn, tx, default);
+        materialGroup?.RequireCurrent(conn, tx);
         if (!MatchesReassignment(conn, tx, from))
             throw new SqlWriteDependencyException("Назначение или принадлежность закупки изменились.");
         var supplier = prior?.Supplier ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
@@ -613,6 +622,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             { GeneratedIdentity = EncodeProof(intent, proof) };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
         RequireSummaryLeaf(conn, tx, default);
+        materialGroup?.RequireCurrent(conn, tx);
         RequireDirectory(conn, tx, old, supplier);
         if (!native.SequenceEqual(ReadReassignmentNative(conn, tx)) ||
             !MatchesReassignment(conn, tx, to) || ReadProtectedProof(conn, tx, new(intent), default) != proof)
@@ -752,6 +762,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (reassignment is { } row)
         {
             RequireSummaryLeaf(conn, tx, token);
+            materialGroup?.RequireCurrent(conn, tx);
             var old = rows.Select(OldSupplier).ToArray();
             RequireDirectory(conn, tx, old, proof.Supplier);
             if (proof.Id != row.ProcurementId || !MatchesReassignment(conn, tx, delete ? old : AssignedToAll(proof.Supplier)))

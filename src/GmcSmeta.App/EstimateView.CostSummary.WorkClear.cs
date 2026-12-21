@@ -44,7 +44,7 @@ public partial class EstimateView
         row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
 
     private bool IsScopedSummaryNumberedMainSystemHeading(SummaryRow row) =>
-        _summaryMode == "kp" && ScopedSummaryUnfiltered &&
+        _summaryMode == "kp" &&
         _doc is { Kind: "main", IsStage: false, StageRest: false, IsKpArchived: false } &&
         _estimate is { Locked: false, MoneyFromStages: false } &&
         FinancialBasisCurrent(_scopedSummaryNumberedPlan, _scopedSummaryCursor) &&
@@ -356,13 +356,25 @@ public partial class EstimateView
                 targets[i] = new(target, record.NativeProcurementId);
                 hasValue |= price.Value is not null || formula.Value is not null;
             }
-            if (!hasValue || numberedSystem &&
-                !SqlFinancialGraphCommand.MatchesNumberedMainSummaryPlanSystem(basis.Original, system, ids)) return;
-            var item = new MenuItem { Header = $"{caption} ({targets.Length})" };
+            if (!hasValue) return;
+            SqlFinancialGraphCommand.SummaryPlanClearTarget[]? numberedMembers = null;
+            if (numberedSystem)
+            {
+                var full = data.Rows.Where(InGroup).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
+                if (full.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+                    full.Any(record => record is not { ProcurementIdentityKnown: true, Fact: false, Kids: false })) return;
+                numberedMembers = full.Select(record => new SqlFinancialGraphCommand.SummaryPlanClearTarget(
+                    new(record.Id, record.SystemId, record.Name, record.Unit), record.NativeProcurementId)).ToArray();
+                if (!SqlFinancialGraphCommand.MatchesNumberedMainSummaryPlanSystem(basis.Original, system, numberedMembers) ||
+                    !targets.ToHashSet().IsSubsetOf(numberedMembers)) return;
+            }
+            var countLabel = numberedMembers is { Length: var total } && total != targets.Length
+                ? $"{targets.Length} из {total}" : targets.Length.ToString();
+            var item = new MenuItem { Header = $"{caption} ({countLabel})" };
             SqlWritePreparedCommand Prepare()
             {
                 var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(basis.Original, targets, Guid.NewGuid(), session,
-                    numberedSystem: numberedSystem ? system : null);
+                    numberedSystem: numberedSystem ? system : null, numberedMembers: numberedMembers);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
             item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),

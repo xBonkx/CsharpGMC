@@ -105,9 +105,9 @@ internal static class RateTransferDialogChecks
         var submits = 0;
         var session = Guid.NewGuid();
         var dialog = new RateTransferDialog(99, 10, "Приёмник", [(1, 10, "Источник")],
-            new(session, () => ready, id => ready && id == 1, (id, material) =>
+            new(session, () => ready, id => ready && id == 1, (id, material, purchase) =>
             {
-                Require(id == 1 && material, "Review must capture the selected source and material customer price");
+                Require(id == 1 && material && !purchase, "Review must capture the selected source and material customer price");
                 captures++;
                 return Task.FromResult(reviewed);
             },

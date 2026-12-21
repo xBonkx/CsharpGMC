@@ -13,6 +13,8 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.NotNull(root);
         var ui = File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", "EstimateView.Materials.Supplier.cs"));
         Assert.Contains("SqlMaterialSupplierCreateCommand.ReassignByName(", ui);
+        Assert.Contains("ScopedMaterialsSupplierTargets(group, basis.Cursor) is { } complete && complete.SequenceEqual(ids)", ui);
+        Assert.Contains("ScopedMaterialsReassignmentGroup(basis, selection, ids) == groupKey", ui);
     }
     [Fact]
     public void ReassignmentReusesLegacyUpdateAndConfirmsAssignmentsAfterJournal()
@@ -91,7 +93,7 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         var session = Guid.NewGuid();
         var request = Guid.NewGuid();
         SqlProcurementFieldOriginal Root(long position, long procurement, long? supplier = 7, string? name = "Старый",
-            long system = 8)
+            long system = 8, string materialName = "Клапан")
         {
             // In-memory projection of the native baseline; no provider or live fixture.
             var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
@@ -106,7 +108,7 @@ public sealed class OwnedMaterialSupplierReassignmentTests
             Set("PositionId", position);
             Set("SystemId", system);
             Set("ObjectId", 9L);
-            Set("Name", SqlWriteValue.From("Клапан"));
+            Set("Name", SqlWriteValue.From(materialName));
             Set("Unit", SqlWriteValue.From("шт"));
             Set("CatalogId", SqlWriteValue.From(null));
             Set("Form", SqlWriteValue.From("kp"));
@@ -120,6 +122,22 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         var swapped = Prepare(Root(2, 10), Root(3, 20));
         Assert.Equal(command.Intent.RequestFingerprint, reordered.Intent.RequestFingerprint);
         Assert.NotEqual(command.Intent.RequestFingerprint, swapped.Intent.RequestFingerprint);
+        var group = SqlMaterialSupplierCreateCommand.ReassignByName(nonce, [Root(2, 20), Root(3, 10)],
+            "Новый", request, session, ("Клапан", "шт"));
+        Assert.NotEqual(command.Intent.RequestFingerprint, group.Intent.RequestFingerprint);
+        var groupEvidence = Assert.Single(group.Intent.Expectations, e => e.Target.Field == "display_group");
+        _ = SqlWriteExecutor.Prepare(group.Intent, group);
+        Assert.Contains(group.PrepareScope(group.Intent).Requests,
+            r => r.Key == new SqlWriteScopeKey(SqlWriteEntity.Contract, 1, SqlWriteScopeRole.Membership) && r.Mode == SqlWriteLockMode.Exclusive);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.ReassignByName(
+            nonce, [Root(2, 20), Root(3, 10)], "Новый", request, session, ("Отвод", "шт")));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.ReassignByName(
+            nonce, [Root(2, 20), Root(3, 10), Root(4, 40, materialName: "Отвод")], "Новый", request, session, ("Клапан", "шт")));
+        var groupReceipt = new SqlWriteReceipt(group.Intent, group.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var groupUndo = group.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, groupReceipt), Guid.NewGuid());
+        Assert.Contains(groupEvidence, groupUndo.Intent.Expectations);
+        Assert.All(groupUndo.Intent.Changes, change => Assert.Equal("Старый", change.Desired.Value));
         Assert.Single(command.PrepareScope(command.Intent).Requests.Where(r =>
             r.Key == new SqlWriteScopeKey(SqlWriteEntity.System, 8, SqlWriteScopeRole.Structure)));
         var proof = new SqlMaterialSupplierCreateCommand.CreatedProof(20, default, "", new(22, "Новый"));

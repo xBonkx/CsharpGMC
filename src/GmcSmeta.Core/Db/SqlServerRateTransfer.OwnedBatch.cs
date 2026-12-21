@@ -18,20 +18,24 @@ public static partial class SqlServerRateTransfer
             rows.Columns.Add("price", typeof(double));
             rows.Columns.Add("work_cost", typeof(double));
             rows.Columns.Add("work_sell", typeof(double));
-            var counts = new int[5];
+            rows.Columns.Add("purchase_price", typeof(double));
+            var counts = new int[9];
             foreach (var (position, changes) in positions)
             {
                 var price = changes.GetValueOrDefault("price");
                 var cost = changes.GetValueOrDefault("work_cost");
                 var sell = changes.GetValueOrDefault("work_sell");
-                var mask = (cost is null ? 0 : 1) | (sell is null ? 0 : 2) | (price is null ? 0 : 4);
+                var purchase = changes.GetValueOrDefault("purchase_price");
+                var mask = (cost is null ? 0 : 1) | (sell is null ? 0 : 2) | (price is null ? 0 : 4) |
+                    (purchase is null ? 0 : 8);
                 counts[mask]++;
                 rows.Rows.Add(position, (byte)mask, price?.Desired.Value ?? DBNull.Value,
-                    cost?.Desired.Value ?? DBNull.Value, sell?.Desired.Value ?? DBNull.Value);
+                    cost?.Desired.Value ?? DBNull.Value, sell?.Desired.Value ?? DBNull.Value,
+                    purchase?.Desired.Value ?? DBNull.Value);
             }
             using (var stage = new SqlCommand("""
                 CREATE TABLE #gmc_owned_rate_batch(id bigint PRIMARY KEY,mask tinyint NOT NULL,
-                    price float NULL,work_cost float NULL,work_sell float NULL);
+                    price float NULL,work_cost float NULL,work_sell float NULL,purchase_price float NULL);
                 """, conn, tx))
                 stage.ExecuteNonQuery();
             using (var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.KeepNulls | SqlBulkCopyOptions.CheckConstraints, tx)
@@ -41,7 +45,7 @@ public static partial class SqlServerRateTransfer
                 copy.WriteToServer(rows);
             }
 
-            // At most four fixed, set-based UPDATE shapes in one command and
+            // Fixed set-based UPDATE shapes in one command and
             // one executor transaction. No branch can commit a partial set.
             using var write = new SqlCommand("""
                 IF @cost>0 BEGIN
@@ -68,12 +72,19 @@ public static partial class SqlServerRateTransfer
                     JOIN #gmc_owned_rate_batch v ON v.id=p.id AND v.mask=4 WHERE sy.contract_id=@contract;
                     IF @@ROWCOUNT<>@price THROW 51007,N'Неполный набор клиентских цен',1;
                 END;
+                IF @purchase>0 BEGIN
+                    UPDATE p WITH (ROWLOCK) SET purchase_price=v.purchase_price FROM dbo.positions p
+                    JOIN dbo.systems sy WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON sy.id=p.system_id
+                    JOIN #gmc_owned_rate_batch v ON v.id=p.id AND v.mask=8 WHERE sy.contract_id=@contract;
+                    IF @@ROWCOUNT<>@purchase THROW 51007,N'Неполный набор закупочных цен',1;
+                END;
                 """, conn, tx);
             write.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Data.Target.Id;
             write.Parameters.Add("@cost", SqlDbType.Int).Value = counts[1];
             write.Parameters.Add("@sell", SqlDbType.Int).Value = counts[2];
             write.Parameters.Add("@both", SqlDbType.Int).Value = counts[3];
             write.Parameters.Add("@price", SqlDbType.Int).Value = counts[4];
+            write.Parameters.Add("@purchase", SqlDbType.Int).Value = counts[8];
             write.ExecuteNonQuery();
         }
     }

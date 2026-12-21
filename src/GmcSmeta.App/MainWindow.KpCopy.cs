@@ -192,11 +192,12 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("Исходное КП изменилось. Откройте копирование заново.");
 
             var dialog = new ContractDialog(basis.Name, [(doc.Id, basis.SourceDocument.Title, "kp")],
-                basis.Companies, [new ObjectTag("", "— обычный")], kind: "kp", copyFromId: doc.Id,
+                basis.Companies, [new ObjectTag("", "Как в исходном КП")], kind: "kp", copyFromId: doc.Id,
                 defaultCompany: basis.SourceCompanyId ?? 0L, allowCopy: true, allowExcelImport: false) { Owner = this };
             dialog.Title = dialog.CaptionText.Text = "Создать копию КП (вариант)";
             dialog.KindCombo.IsEnabled = dialog.EmptyRadio.IsEnabled =
                 dialog.CopyRadio.IsEnabled = dialog.SourceCombo.IsEnabled = false;
+            dialog.TagCombo.IsEnabled = false;
             if (dialog.ShowDialog() != true) return;
             if (dialog.ImportExcelRequested ||
                 dialog.Result is not { Kind: "kp", BaseContractId: null, AgreementId: null, AnnexNumber: "" } value ||

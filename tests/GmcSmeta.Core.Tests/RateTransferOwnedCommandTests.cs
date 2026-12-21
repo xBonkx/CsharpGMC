@@ -41,6 +41,64 @@ public sealed class RateTransferOwnedCommandTests
     }
 
     [Fact]
+    public void PlannedPurchaseRateIsOneExactFieldWithOwnUndoAndRefusesAnyProcurementHistory()
+    {
+        var baseline = Example();
+        var source = baseline.Data.Source with { Rows = [Row(11, [5, 6, 40, 100])] };
+        var target = baseline.Data.Target with { Rows = [Row(22, [null, 8, 41, null])] };
+        var donor = baseline.Rows[11] with { ProcurementId = null, Supplier = null, PlannedPurchaseEligible = true };
+        var recipient = baseline.Rows[22] with { ProcurementId = null, PlannedPurchaseEligible = true };
+        var session = Guid.NewGuid();
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a, SqlServerRateTransfer.NativeRateRow b,
+            bool protect = false) => new(baseline.Nonce, baseline.Epoch, new(source, target, protect ? [22] : []), true,
+                [a, b], 101, 101, 19, 23);
+        SqlServerRateTransfer.OwnedCommand PlanPurchase(SqlServerRateTransfer.OwnedOriginal evidence, bool replace = true) =>
+            evidence.PreparePurchaseRates([new(11, 22, [(RateFields.PurchasePrice, 40m)])], replace, Guid.NewGuid(), session);
+        var original = Observe(donor, recipient);
+        var command = PlanPurchase(original);
+        var write = Assert.Single(command.Intent.Changes);
+        Assert.Equal("purchase_price", write.Target.Field);
+        Assert.Equal(41.00000000000001d, write.Expected.Value);
+        Assert.Equal(40d, write.Desired.Value);
+        var applied = Assert.Single(command.RequireResult(original, Observe(donor, recipient with { PurchasePrice = 40d })));
+        var receipt = new SqlWriteReceipt(command.Intent, [applied]);
+        var undo = command.CreateInverse(Guid.NewGuid(), session, new(SqlWriteExecutionState.ConfirmedApplied, receipt));
+        Assert.Equal(write.Expected, Assert.Single(undo.Intent.Changes).Desired);
+        Assert.Throws<SqlWriteDependencyException>(() => PlanPurchase(original, replace: false));
+        Assert.Throws<SqlWriteDependencyException>(() => PlanPurchase(Observe(donor with { PlannedPurchaseEligible = false }, recipient)));
+        Assert.Throws<SqlWriteDependencyException>(() => PlanPurchase(Observe(donor, recipient with { ProcurementId = 122 })));
+        Assert.Throws<SqlWriteDependencyException>(() => PlanPurchase(Observe(donor, recipient, protect: true)));
+        Assert.Throws<SqlWriteDependencyException>(() => PlanPurchase(Observe(donor, recipient with { Formulas = """{"purchase_price":"3+2"}""" })));
+        Assert.Throws<SqlWriteDependencyException>(() => undo.RequireCurrent(Observe(donor,
+            recipient with { PurchasePrice = 40d, PlannedPurchaseEligible = false })));
+    }
+
+    [Fact]
+    public void PlannedPurchasesReviewEveryPairAndUseOneAtomicIntent()
+    {
+        var baseline = Example();
+        var source = baseline.Data.Source with { Rows = [Row(11, [5, 6, 40, 100]), Row(12, [null, null, 0, null]) with { Name = "Труба" }] };
+        var target = baseline.Data.Target with { Rows = [Row(22, [null, 8, 41, null]), Row(23, [null, null, null, null]) with { Name = "Труба" }] };
+        var first = baseline.Rows[11] with { ProcurementId = null, Supplier = null, PlannedPurchaseEligible = true };
+        var recipient = baseline.Rows[22] with { ProcurementId = null, PlannedPurchaseEligible = true };
+        var second = first with { Id = 12, PurchasePrice = 0d };
+        var another = recipient with { Id = 23, PurchasePrice = null };
+        var session = Guid.NewGuid();
+        var requested = Guid.NewGuid();
+        SqlServerRateTransfer.OwnedCommand Prepare(SqlServerRateTransfer.NativeRateRow latest) =>
+            new SqlServerRateTransfer.OwnedOriginal(baseline.Nonce, baseline.Epoch, new(source, target, []), true,
+                [first, second, recipient, latest], 101, 101).PreparePurchaseRates(
+                [new(11, 22, [(RateFields.PurchasePrice, 40m)]), new(12, 23, [(RateFields.PurchasePrice, 0m)])],
+                true, requested, session);
+        var batch = Prepare(another);
+        Assert.Equal(requested, batch.Intent.AtomicGroupId);
+        Assert.Equal(new[]{22L, 23L}, batch.Intent.Changes.Select(c=>c.Target.Id));
+        Assert.All(batch.Intent.Changes, c=>Assert.Equal("purchase_price", c.Target.Field));
+        Assert.Equal(0d, batch.Intent.Changes[1].Desired.Value);
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(another with { PlannedPurchaseEligible = false }));
+    }
+
+    [Fact]
     public void MissingOrMismatchedOptInCannotOpenSqlThroughTheGenericOrTypedWriter()
     {
         var command = Plan(Example(), Guid.NewGuid());

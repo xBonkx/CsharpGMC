@@ -405,21 +405,22 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     private static bool ValidUnchangedCharge(SqlWriteValue value) =>
         value.MatchesNative(0d) || (value.Value is double amount && amount is >0d and <=(double)NumberText.MaxNumber);
 
-    // SyncActWork only writes positional SMR. Transport and manual SMR stay
-    // bit-exact through the displayed, transaction and post-journal checks.
+    // SyncActWork only writes positional SMR. PNR, transport and manual SMR
+    // stay bit-exact through the displayed, transaction and post-journal checks.
     internal static bool CanDeleteSpecialEmpty(SqlActChargeOriginal header) =>
         header.Identity is { SpecialForm:not null, Signed:false, GrossAdjustmentCents:0,
             SectionJson.Length:0, ManualTotalCents:-1, SmrBySystem:false, DiscountOverride:false,
             Discount:0d, ContractDiscount:0d } && header.Field==SqlActChargeField.Pnr &&
         header.ExtraFinancialStorageDigest is null && header.NativeRequisites is {Length:3} &&
-        header.Value.Equals(SqlWriteValue.From(0d)) &&
+        ValidUnchangedCharge(header.Value) &&
         header.UnselectedAmounts is [var transport, var smr] && ValidUnchangedCharge(transport) &&
         (header.Identity.SmrMode=="pos" ||
             SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) && ValidUnchangedCharge(smr));
 
     internal static bool SameSpecialEmptyHeader(SqlActChargeOriginal expected,SqlActChargeOriginal actual) =>
         CanDeleteSpecialEmpty(expected) && CanDeleteSpecialEmpty(actual) && expected.ActId==actual.ActId &&
-        expected.Identity.SameNative(actual.Identity) && expected.UnselectedAmounts.SequenceEqual(actual.UnselectedAmounts) &&
+        expected.Identity.SameNative(actual.Identity) && expected.Value.Equals(actual.Value) &&
+        expected.UnselectedAmounts.SequenceEqual(actual.UnselectedAmounts) &&
         SqlActChargeOriginal.SameRequisites(expected.NativeRequisites!,actual.NativeRequisites);
 
     // Explicit deletion of an already saved empty row, not a zero quantity

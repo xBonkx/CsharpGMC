@@ -10,7 +10,7 @@ public static partial class SqlServerRateTransfer
     // HOLDLOCK keeps the empty matching/protection ranges through COMMIT.
     internal static string HoldRateTables(string sql) =>
         System.Text.RegularExpressions.Regex.Replace(sql,
-            @"\b(?:FROM|JOIN)\s+dbo\.\w+(?:\s+(?:AS\s+)?(?:rootSystem|stageSystem|stageDoc|allocated|src|sy|sp|pr|al|a|c|o|p|km|map|t)(?=\s|$|\)))?",
+            @"\b(?:FROM|JOIN)\s+dbo\.\w+(?:\s+(?:AS\s+)?(?:rootSystem|stageSystem|stageDoc|allocated|src|sy|sp|pr|child|sl|m|al|a|c|o|p|km|map|t)(?=\s|$|\)))?",
             "$0" + RateRangeHint);
 
     // FORCESEEK alone does not establish a native leading range. Require the
@@ -38,9 +38,14 @@ public static partial class SqlServerRateTransfer
         ) ORDER BY w.tbl,w.col;
         """;
 
-    private static void RequireOwnedRateIndexedRanges(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    private static readonly string PurchaseRateIndexedRangesSql = OwnedRateIndexedRangesSql.Replace(
+        "(N'procurement',N'position_id',127,1)", "(N'procurement',N'position_id',127,1)," +
+        "(N'positions',N'parent_id',127,0),(N'movements',N'position_id',127,0),(N'shipment_lines',N'position_id',127,0)",
+        StringComparison.Ordinal);
+
+    private static void RequireOwnedRateIndexedRanges(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool purchase = false)
     {
-        using var cmd = new SqlCommand(OwnedRateIndexedRangesSql, conn, tx) { CommandTimeout = 5 };
+        using var cmd = new SqlCommand(purchase ? PurchaseRateIndexedRangesSql : OwnedRateIndexedRangesSql, conn, tx) { CommandTimeout = 5 };
         using var cancel = SqlReadCancellation.Register(cmd, token);
         var missing = SqlReadCancellation.Scalar(cmd, token);
         if (missing is not null)

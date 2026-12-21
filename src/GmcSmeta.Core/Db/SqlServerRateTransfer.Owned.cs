@@ -50,7 +50,9 @@ public static partial class SqlServerRateTransfer
 
     internal sealed record NativeRateRow(int Owner, long Id, double? WorkCost, double? WorkSell,
         double? PurchasePrice, double? Price, string? Formulas, long? ProcurementId, long? Supplier,
-        DateTime? UpdatedAt, string? UpdatedBy, long System = 0, long? Parent = null, long? StageSource = null)
+        DateTime? UpdatedAt, string? UpdatedBy, long System = 0, long? Parent = null, long? StageSource = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        bool? PlannedPurchaseEligible = null)
     {
         internal object? Value(string field) => field switch
         {
@@ -81,21 +83,30 @@ public static partial class SqlServerRateTransfer
         LegalIdentity: { AgreementId: null, ActiveCard: false, AnnexNumber: "" }
     };
 
+    // These are the same exclusions as a plain planned purchase write. Purchase
+    // mode copies the price only where the old transfer has no supplier to move.
+    private const string PlannedPurchaseEligibility = """
+        pr.id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
+        """;
+
     internal static Task<OwnedOriginal> CaptureOwnedAsync(string connectionString, string nonce,
         int sourceId, int targetId, bool includeMaterials, CancellationToken token = default,
-        SqlWriteFeedCursor? displayed = null, long? requiredObjectId = null)
+        SqlWriteFeedCursor? displayed = null, long? requiredObjectId = null, bool purchase = false)
     {
         RequireDistinctDocuments(sourceId, targetId);
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             var epoch = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed).ProtocolEpoch;
-            RequireOwnedRateIndexedRanges(conn, tx, ct);
-            return ReadOwned(conn, tx, nonce, epoch, sourceId, targetId, includeMaterials, ct, requiredObjectId);
+            RequireOwnedRateIndexedRanges(conn, tx, ct, purchase);
+            return ReadOwned(conn, tx, nonce, epoch, sourceId, targetId, includeMaterials, ct, requiredObjectId, purchase);
         }, token);
     }
 
     private static OwnedOriginal ReadOwned(SqlConnection conn, SqlTransaction tx, string nonce, Guid epoch,
-        int sourceId, int targetId, bool materials, CancellationToken token, long? requiredObjectId = null)
+        int sourceId, int targetId, bool materials, CancellationToken token, long? requiredObjectId = null, bool purchase = false)
     {
         var hold = tx.IsolationLevel != IsolationLevel.Snapshot;
         const string pairSql = """
@@ -130,9 +141,11 @@ public static partial class SqlServerRateTransfer
             requiredObjectId is long expectedObject && (sourceObject != expectedObject || targetObject != expectedObject))
             throw new SqlWriteDependencyException("Для переноса выберите обычные КП и доступное для записи КП-получатель.");
 
-        const string nativeSql = """
+        var purchaseEvidence = purchase ? "CASE WHEN " + PlannedPurchaseEligibility + " THEN 1 ELSE 0 END" : "NULL";
+        var nativeSql = $"""
             SELECT TOP (@limit) sy.contract_id,p.id,p.work_cost,p.work_sell,p.purchase_price,p.price,
-                p.formulas,pr.id,pr.supplier_id,pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src
+                p.formulas,pr.id,pr.supplier_id,pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src,
+                CONVERT(bit,{purchaseEvidence})
             FROM dbo.systems sy JOIN dbo.positions p ON p.system_id=sy.id
             LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
             WHERE sy.contract_id IN (@source,@target) ORDER BY sy.contract_id,p.id
@@ -151,7 +164,8 @@ public static partial class SqlServerRateTransfer
                 long? Id(int i) => r.IsDBNull(i) ? null : SqlInteger.ReadInt64(r, i);
                 string? Text(int i) => r.IsDBNull(i) ? null : r.GetString(i);
                 rows.Add(new(SqlInteger.ReadInt32(r, 0), SqlInteger.ReadInt64(r, 1), Number(2), Number(3), Number(4), Number(5),
-                    Text(6), Id(7), Id(8), r.IsDBNull(9) ? null : r.GetDateTime(9), Text(10), SqlInteger.ReadInt64(r, 11), Id(12), Id(13)));
+                    Text(6), Id(7), Id(8), r.IsDBNull(9) ? null : r.GetDateTime(9), Text(10), SqlInteger.ReadInt64(r, 11), Id(12), Id(13),
+                    r.IsDBNull(14) ? null : SqlFlag.Read(r, 14)));
             }
         }
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)

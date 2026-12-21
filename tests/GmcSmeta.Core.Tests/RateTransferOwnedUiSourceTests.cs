@@ -40,7 +40,7 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("DocumentLocallyCurrent(donor)", shell);
         var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
         Assert.Contains("++_previewGeneration", dialog);
-        var capture = dialog.IndexOf("await owned.Capture(sourceId, materials)", StringComparison.Ordinal);
+        var capture = dialog.IndexOf("await owned.Capture(sourceId, materials, purchase)", StringComparison.Ordinal);
         var stale = dialog.IndexOf("generation != _previewGeneration", capture, StringComparison.Ordinal);
         var source = dialog.IndexOf("original.SourceObject != source.ObjectId", capture, StringComparison.Ordinal);
         var publish = dialog.IndexOf("_ownedOriginal = original", capture, StringComparison.Ordinal);
@@ -93,6 +93,20 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("row.Changes.Select", dialog);
         Assert.Contains("reviewed.PrepareSingleWorkRates(row.Source.Id, target.Id, row.Changes", dialog);
         Assert.Contains("await owned.Submit(command)", dialog);
+    }
+
+    [Fact]
+    public void PurchaseModeCapturesItsOwnProtectedPreviewAndUsesTheOwnedWriterForOneOrMany()
+    {
+        var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
+        Assert.Contains("Закупочные цены без поставщиков", dialog);
+        Assert.Contains("if (purchase != OwnedPurchaseMode)", dialog);
+        Assert.Contains("original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id)", dialog);
+        Assert.Contains("reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes)]", dialog);
+        Assert.Contains("reviewed.PreparePurchaseRates(chosen, overwrite", dialog);
+        var sql = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerRateTransfer.OwnedBatch.cs");
+        Assert.Contains("SET purchase_price=v.purchase_price", sql);
+        Assert.Contains("IF @@ROWCOUNT<>@purchase", sql);
     }
 
     [Fact]

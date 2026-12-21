@@ -189,6 +189,7 @@ public partial class ProcurementPane
             SqlProcurementField.DueDate when pairedInvoice => ("Импорт сроков поставки и счетов","пустые сроки поставки и номера счетов","Заполнить реквизиты"),
             SqlProcurementField.DueDate => ("Импорт сроков поставки","пустые сроки поставки","Заполнить сроки"),
             SqlProcurementField.Replacement => ("Импорт замен","пустые поля «Замена»","Заполнить замены"),
+            SqlProcurementField.Note when pairedInvoice => ("Импорт примечаний и счетов","пустые примечания и номера счетов","Заполнить реквизиты"),
             SqlProcurementField.Note => ("Импорт примечаний","пустые примечания","Заполнить примечания"),
             SqlProcurementField.FactCost => ("Импорт закупочных цен","пустые закупочные цены","Заполнить цены"),
             _ => ("Импорт номеров счетов","пустые номера счетов","Заполнить счета")
@@ -270,7 +271,13 @@ public partial class ProcurementPane
             var hasFill=inputs.TryGetValue(id,out var fill);
             if(pair is { } refs)
             {
-                var primary=hasFill ? $"{(field==SqlProcurementField.DueDate ? "срок поставки" : "заказ")} \"{Visible(fill!)}\"" : "";
+                var primaryLabel=field switch
+                {
+                    SqlProcurementField.DueDate => "срок поставки",
+                    SqlProcurementField.Note => "примечание",
+                    _ => "заказ"
+                };
+                var primary=hasFill ? $"{primaryLabel} \"{Visible(fill!)}\"" : "";
                 var invoice=refs.Invoices.TryGetValue(id,out var number) ? $"счёт \"{Visible(number)}\"" : "";
                 if(primary.Length!=0 || invoice.Length!=0)
                     return prefix+primary+(primary.Length!=0 && invoice.Length!=0 ? ", " : "")+invoice;

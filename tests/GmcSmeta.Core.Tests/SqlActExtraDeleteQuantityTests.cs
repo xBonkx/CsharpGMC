@@ -183,7 +183,7 @@ public sealed class SqlActExtraDeleteQuantityTests
         var scope = new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C","dns",
             "1",date,date,date,smrMode,"main",null,"",null,false,SpecialForm:form);
         SqlActChargeOriginal Header(SqlActChargeOriginal.Scope identity,bool haveDs,double? transport,double? smr,
-            double pnr=0d)
+            double? pnr=0d)
         {
             var h = (SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(access).Single()
                 .Invoke([identity,4L,SqlActChargeField.Pnr,SqlWriteValue.From(pnr),true,
@@ -218,7 +218,16 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Transport=changedTransport}));
         foreach(var amount in new double?[]{null,-0d,-0.001d,1_000_000_000_001d})
             Assert.False(SqlActExtraCommand.CanDeleteSpecialEmpty(Header(scope,true,amount,originalSmr)));
-        Assert.False(SqlActExtraCommand.CanDeleteSpecialEmpty(Header(scope,true,originalTransport,originalSmr,pnr:1d)));
+        var pnr=smrMode=="percent" ? 1_000_000_000_000d : 12.345678d;
+        SqlActChargeOriginal PnrHeader(double? amount)=>Header(scope,true,originalTransport,originalSmr,pnr:amount);
+        var pnrOriginal=original with {Header=PnrHeader(pnr)};
+        var pnrCommand=Delete(pnrOriginal);
+        Assert.True(pnrCommand.IsDeletion);
+        Assert.DoesNotContain(pnrCommand.Intent.Changes,c=>c.Target.Field=="pnr_amount");
+        Assert.True(SqlActExtraCommand.SameSpecialEmptyHeader(pnrOriginal.Header,PnrHeader(pnr)));
+        Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(pnrOriginal.Header,PnrHeader(Math.BitDecrement(pnr))));
+        foreach(var amount in new double?[]{null,-0d,-0.001d,1_000_000_000_001d})
+            Assert.False(SqlActExtraCommand.CanDeleteSpecialEmpty(PnrHeader(amount)));
         if(smrMode!="pos")
         {
             var changedSmr=originalSmr==1_000_000_000_000d ? Math.BitDecrement(originalSmr) : Math.BitIncrement(originalSmr);
