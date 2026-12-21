@@ -12,7 +12,7 @@ namespace GmcSmeta.Core.Db;
 public sealed record CopiedChild(string Name, string Unit, decimal Qty, string Note);
 
 /// <summary>Строка внутреннего буфера сметы (kp_clipboard._row_data): формулы и закупка сохраняются.</summary>
-public sealed record CopiedRow(string Name, string Unit, decimal Qty, decimal Price,
+public record CopiedRow(string Name, string Unit, decimal Qty, decimal Price,
     decimal? PurchasePrice, string Note, string Formulas, IReadOnlyList<CopiedChild>? Children)
 {
     // Internal copy preserves the position's SMR selling price. External TSV
@@ -96,7 +96,7 @@ public static partial class SqlServerDatabase
     /// транзакции до единственной проверки после всех изменений документа.
     /// </summary>
     private static int WriteCopiedRowsAt(SqlConnection conn, SqlTransaction tx,
-        long sectionId, int insertAt, IReadOnlyList<CopiedRow> rows)
+        long sectionId, int insertAt, IReadOnlyList<CopiedRow> rows, bool witnessNewCatalog=false, string? catalogKeySeek=null)
     {
         var total = rows.Sum(r => 1 + (r.Children?.Count ?? 0));
         using (var create = new SqlCommand(
@@ -104,7 +104,9 @@ public static partial class SqlServerDatabase
             "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL, qty FLOAT NOT NULL, price FLOAT NOT NULL, " +
             "purchase_price FLOAT NULL, note NVARCHAR(MAX) NOT NULL, formulas NVARCHAR(MAX) NOT NULL, work_price FLOAT NULL); " +
             "CREATE TABLE #made (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL); " +
-            "CREATE TABLE #made_kids (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL)", conn, tx))
+            "CREATE TABLE #made_kids (idx INT PRIMARY KEY, id BIGINT NOT NULL, catalog_id BIGINT NOT NULL);" +
+            (witnessNewCatalog ? "CREATE TABLE #copy_new_catalog (id BIGINT PRIMARY KEY, [key] NVARCHAR(600) COLLATE DATABASE_DEFAULT NOT NULL, "+
+                "name NVARCHAR(MAX) NOT NULL, unit NVARCHAR(32) NOT NULL);" : ""), conn, tx))
             create.ExecuteNonQuery();
 
         var table = new DataTable();
@@ -124,8 +126,8 @@ public static partial class SqlServerDatabase
         {
             var r = rows[i];
             var topIdx = idxSeq++;
-            table.Rows.Add(topIdx, DBNull.Value, Catalog.Key(r.Name, r.Unit), r.Name, r.Unit, (double)r.Qty,
-                (double)r.Price, r.PurchasePrice is null ? DBNull.Value : (object)(double)r.PurchasePrice.Value,
+            table.Rows.Add(topIdx, DBNull.Value, SqlCatalogCopiedRow.KeyOf(r), r.Name, r.Unit, (double)r.Qty,
+                SqlCatalogCopiedRow.PriceOf(r), (object?)SqlCatalogCopiedRow.PurchaseOf(r) ?? DBNull.Value,
                 r.Note, r.Formulas,
                 r.WorkPrice is null ? DBNull.Value : (object)(double)r.WorkPrice.Value);
             foreach (var child in r.Children ?? Array.Empty<CopiedChild>())
@@ -148,9 +150,10 @@ public static partial class SqlServerDatabase
             "WITH source AS (SELECT [key], MIN(name) AS name, MIN(unit) AS unit " +
             "FROM #copy_rows GROUP BY [key]) " +
             "INSERT INTO dbo.catalog_items ([key],name,unit) " +
+            (witnessNewCatalog ? "OUTPUT INSERTED.id,INSERTED.[key],INSERTED.name,INSERTED.unit INTO #copy_new_catalog " : "") +
             "SELECT src.[key],src.name,src.unit FROM source src " +
-            "WHERE NOT EXISTS (SELECT 1 FROM dbo.catalog_items ci WITH (UPDLOCK,HOLDLOCK) " +
-            "WHERE ci.[key]=src.[key])", conn, tx))
+            "WHERE NOT EXISTS (SELECT 1 FROM dbo.catalog_items ci " +
+            (catalogKeySeek ?? "WITH (UPDLOCK,HOLDLOCK) ") + "WHERE ci.[key]=src.[key])", conn, tx))
             catalog.ExecuteNonQuery();
 
         // Верхние строки: parent_id NULL, formulas из копии; id фиксируем для комплектующих.
@@ -189,7 +192,7 @@ public static partial class SqlServerDatabase
     }
 
     private static IReadOnlyList<long> ReadCopiedRowsAtBoundary(SqlConnection conn, SqlTransaction tx,
-        long contractId, long sectionId, int insertAt, int total)
+        long contractId, long sectionId, int insertAt, int total, long[]? catalogIds=null)
     {
         // OUTPUT is pre-trigger. Read once after the last write (including the
         // revision trigger), before the caller can return IDs or commit.
@@ -198,7 +201,7 @@ public static partial class SqlServerDatabase
                 SELECT idx,id,catalog_id FROM #made
                 UNION ALL SELECT idx-@at,id,catalog_id FROM #made_kids
             )
-            SELECT m.idx,m.id
+            SELECT m.idx,m.id{{(catalogIds is null ? "" : ",m.catalog_id")}}
             FROM made m
             JOIN #copy_rows expected ON expected.idx=m.idx
             JOIN dbo.positions p ON p.id=m.id AND p.system_id=@section AND p.[order]=@at+m.idx
@@ -234,7 +237,7 @@ public static partial class SqlServerDatabase
                 WHERE child.parent_id=p.id AND ownChild.id IS NULL)
             ORDER BY m.idx;
             DROP TABLE #copy_rows; DROP TABLE #made; DROP TABLE #made_kids;
-            """, insertAt, total, sectionId, contractId);
+            """, insertAt, total, sectionId, contractId, catalogIds);
     }
 
     // The scoped caller has already fenced the native section, exact order
@@ -249,10 +252,10 @@ public static partial class SqlServerDatabase
     }
 
     internal static IReadOnlyList<long> InsertCopiedRootsInScopedTransaction(SqlConnection conn, SqlTransaction tx,
-        long contractId, long systemId, int insertAt, IReadOnlyList<CopiedRow> rows)
+        long contractId, long systemId, int insertAt, IReadOnlyList<CopiedRow> rows, long[]? catalogIds=null, bool witnessNewCatalog=false, string? catalogKeySeek=null)
     {
-        var total=WriteCopiedRowsAt(conn,tx,systemId,insertAt,rows);
-        return ReadCopiedRowsAtBoundary(conn,tx,contractId,systemId,insertAt,total);
+        var total=WriteCopiedRowsAt(conn,tx,systemId,insertAt,rows,witnessNewCatalog,catalogKeySeek);
+        return ReadCopiedRowsAtBoundary(conn,tx,contractId,systemId,insertAt,total,catalogIds);
     }
 
     // Copy and TSV both explicitly insert these values. NULL and empty
@@ -270,20 +273,21 @@ public static partial class SqlServerDatabase
     // Never infer identity from names, identity allocation order or a later SQL
     // reload. Validate OUTPUT ordinals while the same transaction is still held.
     private static IReadOnlyList<long> ReadBatchInsertedIds(SqlConnection conn, SqlTransaction tx,
-        string sql, int insertAt, int expectedCount, long sectionId, long contractId)
+        string sql, int insertAt, int expectedCount, long sectionId, long contractId, long[]? catalogIds=null)
     {
         using var cmd = new SqlCommand(sql, conn, tx);
         cmd.Parameters.Add("@at", SqlDbType.Int).Value = insertAt;
         cmd.Parameters.Add("@section", SqlDbType.BigInt).Value = sectionId;
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         using var reader = cmd.ExecuteReader();
-        return DecodeBatchInsertedIds(reader, expectedCount);
+        return DecodeBatchInsertedIds(reader, expectedCount, catalogIds);
     }
 
-    internal static IReadOnlyList<long> DecodeBatchInsertedIds(DbDataReader reader, int expectedCount)
+    internal static IReadOnlyList<long> DecodeBatchInsertedIds(DbDataReader reader, int expectedCount, long[]? catalogIds=null)
     {
-        if (reader.FieldCount != 2 || reader.GetName(0) != "idx" || reader.GetName(1) != "id" ||
-            reader.GetFieldType(0) != typeof(int) || reader.GetFieldType(1) != typeof(long))
+        if (reader.FieldCount != (catalogIds is null ? 2 : 3) || reader.GetName(0) != "idx" || reader.GetName(1) != "id" ||
+            reader.GetFieldType(0) != typeof(int) || reader.GetFieldType(1) != typeof(long) ||
+            catalogIds is not null && (catalogIds.Length != expectedCount || reader.GetName(2) != "catalog_id" || reader.GetFieldType(2) != typeof(long)))
             throw new DBConcurrencyException("Не подтверждён формат карты вставленных строк.");
         var ids = new List<long>(expectedCount);
         var unique = new HashSet<long>(expectedCount);
@@ -295,6 +299,8 @@ public static partial class SqlServerDatabase
             var id = reader.GetInt64(1);
             if (ordinal != ids.Count || ordinal >= expectedCount || id <= 0 || !unique.Add(id))
                 throw new DBConcurrencyException("Не удалось сопоставить ID вставленных строк. Транзакция отменена.");
+            if (catalogIds is not null && (reader.IsDBNull(2) || (catalogIds[ordinal]=reader.GetInt64(2))<=0))
+                throw new DBConcurrencyException("Карта вставленных строк не подтверждает запись справочника.");
             ids.Add(id);
         }
         // Drain the provider before accepting the map. A late server fault or

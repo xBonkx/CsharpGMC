@@ -54,41 +54,62 @@ public partial class EstimateView
 
         try
         {
-            var canPick=section is not null && SameInsertOwner();
-            var catalog=new CatalogWindow(connection,nonce,canPick ? SameInsertOwner : Current,displayed,
-                () => (canPick ? SameInsertOwner() : Current()) ? _scopedCursor : null,
-                readOnlyHint:canPick ? "Выберите одну позицию и количество. Цены будут проверены перед вставкой." :
-                    "Только просмотр. Для вставки выберите обычную строку или раздел с защищённым сохранением.",
-                pickOneForEstimate:canPick)
+            if(section is null || !SameInsertOwner())
             {
-                Owner=shell,
-                Title=canPick ? "Добавить из справочника" : "Из справочника — просмотр"
-            };
-            if (catalog.ShowDialog()!=true || catalog.EstimatePick is not { } choice || section is null ||
-                !SameInsertOwner() || !CanStartScopedPositionInsert(anchor)) return;
+                new CatalogWindow(connection,nonce,Current,displayed,() => Current() ? _scopedCursor : null,
+                    readOnlyHint:"Только просмотр. Для вставки выберите обычную строку или раздел с защищённым сохранением.")
+                    {Owner=shell,Title="Из справочника — просмотр"}.ShowDialog();
+                return;
+            }
+            var observed=displayed;
+            async Task<IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry>> ReadPage(string search,int skip,int take,
+                CancellationToken token)
+            {
+                if(!SameInsertOwner() || _scopedCursor is not { } live)
+                    throw new SqlWriteDependencyException("Изменился исходный раздел.");
+                var floor=SqlFeedSnapshot.RequireRecoveryBasis(observed,live)!;
+                var page=await SqlServerWorkspaceNavigation.CatalogOwnedPageAsync(connection,nonce,search,skip,take,floor,token,includeEstimateOffer:true);
+                if(!SameInsertOwner() || _scopedCursor is not { } current || page.Cursor.IsPartial ||
+                    !page.Cursor.IsCompletedContinuationOf(SqlFeedSnapshot.RequireRecoveryBasis(observed,current)!))
+                    throw new SqlWriteDependencyException("Снимок справочника изменился.");
+                observed=page.Cursor;
+                return page.Rows;
+            }
+            var caption=_rows.FirstOrDefault(r=>r.IsSystem && r.Source.SystemId==section.SystemId)?.Name??section.Name;
+            var picker=new CatalogPickerWindow(connection,caption,ReadPage,SameInsertOwner) {Owner=shell};
+            if(picker.ShowDialog()!=true || picker.PickedScoped.Count==0 || !BeforeAdmission() ||
+                !CanStartScopedPositionInsert(anchor)) return;
 
-            // This is the exact ID returned by the scoped page, not a match
-            // by visible text. Show native values before the deliberate write.
-            var pick=await SqlRootPositionInsertCommand.CaptureCatalogPickAsync(connection,nonce,section,choice.Item.Id,choice.Cursor);
-            if (!SameInsertOwner() || !CanStartScopedPositionInsert(anchor)) return;
-            if (!choice.Item.MatchesEstimateOffer(pick))
-                throw new SqlWriteDependencyException("Позиция или цены изменились. Откройте справочник снова.");
+            var choices=picker.PickedScoped.ToArray();
+            var picks=await SqlRootPositionInsertCommand.CaptureCatalogBatchPicksAsync(connection,nonce,section,
+                choices.Select(c=>c.Entry.Id).ToArray(),observed);
+            if(!BeforeAdmission() || !CanStartScopedPositionInsert(anchor)) return;
+            if(picks.Length!=choices.Length || picks.Where((pick,i)=>!choices[i].Entry.MatchesEstimateOffer(pick)).Any())
+                throw new SqlWriteDependencyException("Одна из позиций или её цена изменилась. Весь пакет отменён; выберите позиции заново.");
 
             var prepared=await Task.Run(() =>
             {
-                var command=SqlRootPositionInsertCommand.CreateOwnedCatalogRoot(nonce,section,pick,choice.Quantity,
-                    Guid.NewGuid(),session,after);
+                var operation=Guid.NewGuid();
+                var command=picks.Length==1
+                    ? SqlRootPositionInsertCommand.CreateOwnedCatalogRoot(nonce,section,picks[0],choices[0].Qty,operation,session,after)
+                    : SqlRootPositionInsertCommand.CreateOwnedCatalogBatch(nonce,section,
+                        picks.Select((pick,i)=>(pick,choices[i].Qty)).ToArray(),operation,session,after);
                 return SqlWriteExecutor.Prepare(command.Intent,command);
             });
-            if (!SameInsertOwner() || !CanStartScopedPositionInsert(anchor)) return;
-            var price=Money.Format(Convert.ToDecimal(pick.Price.Value));
-            var purchase=pick.PurchasePrice.Value is null ? "не указана" : Money.Format(Convert.ToDecimal(pick.PurchasePrice.Value));
-            if (MessageBox.Show(shell,$"Добавить «{pick.Name}», {choice.Quantity:G} {pick.Unit}?\nЦена: {price}. Закупка: {purchase}.",
+            if(!BeforeAdmission() || !CanStartScopedPositionInsert(anchor)) return;
+            var preview=string.Join("\n",picks.Take(8).Select((pick,i)=>
+            {
+                var price=Money.Format(Convert.ToDecimal(pick.Price.Value));
+                var purchase=pick.PurchasePrice.Value is null ? "не указана" : Money.Format(Convert.ToDecimal(pick.PurchasePrice.Value));
+                return $"{pick.Name}: {choices[i].Qty:G} {pick.Unit}. Цена: {price}; закупка: {purchase}.";
+            }));
+            if(picks.Length>8) preview+=$"\nЕщё позиций: {picks.Length-8}.";
+            if(MessageBox.Show(shell,$"Добавить позиций: {picks.Length}\nРаздел: {caption}\n\n{preview}",
                 "Из справочника",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
                 return;
-            if (!SameInsertOwner() || !CanStartScopedPositionInsert(anchor)) return;
-            await SubmitScopedEstimateAsync(prepared,"Добавление из справочника","root_position_creation",pick.Name,
-                ownerBeforeAdmission:BeforeAdmission);
+            if(!BeforeAdmission() || !CanStartScopedPositionInsert(anchor)) return;
+            await SubmitScopedEstimateAsync(prepared,"Добавление из справочника","root_position_creation",
+                picks.Length==1?picks[0].Name:$"Позиций: {picks.Length}",ownerBeforeAdmission:BeforeAdmission);
         }
         catch (Exception ex) { if (Current()) SetStatus(ex.Message,true); }
     }

@@ -153,6 +153,11 @@ internal sealed class SqlKpCopyReceiptMap
         ReferenceEquals(tx.Connection,conn) && tx.IsolationLevel==IsolationLevel.Serializable &&
         forward.Kind==SqlKpCopyCommand.FixtureKind ? ReadPayload(conn,tx,forward,default) : throw Invalid();
 
+    internal static byte[] ReadSystemUndo(SqlConnection conn, SqlTransaction tx, SqlWriteIntent forward) =>
+        ReferenceEquals(tx.Connection, conn) &&
+        tx.IsolationLevel == IsolationLevel.ReadCommitted && forward.Kind == SqlSystemCopyCommand.FixtureKind
+            ? ReadPayload(conn, tx, forward, default) : throw Invalid();
+
     private static byte[] ReadPayload(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent, CancellationToken token)
     {
         if (!SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token)) throw Invalid();
@@ -174,7 +179,7 @@ internal sealed class SqlKpCopyReceiptMap
 
     private static Guid RequireIdentity(SqlWriteIntent intent, string nonce, out Guid owner)
     {
-        if (intent.Kind != SqlKpCopyCommand.FixtureKind || intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty ||
+        if (intent.Kind is not (SqlKpCopyCommand.FixtureKind or SqlSystemCopyCommand.FixtureKind) || intent.ProtocolEpoch is not Guid epoch || epoch == Guid.Empty ||
             !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !Guid.TryParseExact(nonce, "N", out owner))
             throw Invalid();
         return epoch;

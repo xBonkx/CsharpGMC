@@ -140,6 +140,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(kpApplication.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlEmptyDopCreateCommand emptyDop)
                 return (SqlWriteJournalResult.Recorded(emptyDop.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlSystemCopyCommand systemCopy)
+                return (SqlWriteJournalResult.Recorded(systemCopy.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlKpCopyCommand kpCopy)
                 return (SqlWriteJournalResult.Recorded(kpCopy.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlEmptyKpCreateCommand emptyKp)

@@ -9,6 +9,11 @@ public partial class EstimateView
 {
     private async void CopySection_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await CopyScopedSystemAsync();
+            return;
+        }
         if (_estimate is not { Locked: false } snapshot ||
             Window.GetWindow(this) is not MainWindow main || _doc.StageRest) return;
         var displayedRevision = _serverRevision;

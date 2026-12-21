@@ -305,6 +305,49 @@ public sealed class KsLegalRequisitesTests
         Assert.Empty(agreement.Contractor.SignerName);
     }
 
+    [Fact]
+    public void ExportCanOfferSignerOnlyForTheExactSingleUnsignedDocumentAndCurrentGeneration()
+    {
+        var seed = Fixture();
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 0, 3);
+        var act = seed.Report.Acts[0] with { ContractId = 1 };
+        var scope = seed.Scope with
+        {
+            SelectedDocumentId = 1, LegalAgreementId = 101, Documents = [seed.Scope.Documents[0]], Acts = [act]
+        };
+        var own = seed with
+        {
+            Scope = scope, Report = KsGroupReport.CalculateSingle(scope, act.Id),
+            ReadCursor = cursor, ReadKinds = new HashSet<string> { SqlKsCustomerSignerCommand.FixtureKind },
+            LegalAgreements = PrintAgreements(seed)
+        };
+        long? Target(SqlServerKsPrintData.Package package) =>
+            KsExportRequisitesAudit.OwnedSignerFillObject([package], 1, 101, cursor);
+        Assert.Equal(10, Target(own));
+        Assert.Null(Target(own with { ReadCursor = new(Guid.NewGuid(), 12, 0, 3) }));
+        Assert.Null(Target(own with { ReadKinds = new HashSet<string>() }));
+        Assert.Null(Target(own with { Scope = scope with { LegalAgreementId = 102 } }));
+        Assert.Null(Target(own with { Scope = scope with { Documents = seed.Scope.Documents } }));
+        Assert.Null(Target(own with { Scope = scope with { Acts = [act with { Signed = true }] } }));
+        Assert.Null(Target(own with { Report = own.Report with { Acts = [act with { ContractId = 2 }] } }));
+        Assert.Null(Target(own with { Requisites = own.Requisites with { CustomerName = "ФИО",
+            CustomerPosition = "Должность", CustomerOrganization = "Организация" } }));
+    }
+
+    [Fact]
+    public void ExportFillNeedsAnActuallyWritableMissingFieldAndDoesNotUseStaleText()
+    {
+        var shown = Fixture().Requisites with { CustomerName = "Иванов" };
+        var basis = new SqlKsCustomerSignerCommand.Basis(Guid.NewGuid(), 1, shown.ObjectId, 101, "Д-42", "",
+            "0000000000000001", "Иванов");
+        Assert.False(KsExportRequisitesAudit.CanFillOwnedSigner(null, shown, shown));
+        Assert.False(KsExportRequisitesAudit.CanFillOwnedSigner(basis, shown, shown));
+        var exact = basis with { Position = new("", 255) };
+        Assert.True(KsExportRequisitesAudit.CanFillOwnedSigner(exact, shown, shown));
+        Assert.False(KsExportRequisitesAudit.CanFillOwnedSigner(exact, shown, shown with { CustomerPosition = "Директор" }));
+        Assert.False(KsExportRequisitesAudit.CanFillOwnedSigner(exact with { ObjectId = 11 }, shown, shown));
+    }
+
     private static Dictionary<long, KsLegalRequisites.Agreement> PrintAgreements(SqlServerKsPrintData.Package p) =>
         new()
         {

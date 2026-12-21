@@ -1,0 +1,323 @@
+using System.Data;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+using Entry = GmcSmeta.Core.Db.SqlSectionOrderOriginal.Entry;
+
+namespace GmcSmeta.Core.Db;
+
+// One ordinary root system inside its own standalone KP. The previous
+// physical copy remains shared; this owns original, journal and exact inverse.
+internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind = "fixture32_system_copy";
+    internal const string CopyField = "system_copy_operation";
+    internal string FixtureNonce { get; }
+    internal SqlWriteIntent Intent { get; }
+    public string Kind => FixtureKind;
+    private readonly Basis original;
+    private readonly string name;
+    private readonly Inverse? inverse;
+
+    internal sealed record Basis(SqlSectionIdentity Owner, long Source, IReadOnlyList<Entry> Order,
+        IReadOnlyList<long> Positions, string NativeDigest);
+    private sealed record Inverse(SqlWriteIntent Forward, SqlKpCopyReceiptMap Map, byte[] Payload);
+    internal bool IsUndo => inverse is not null;
+
+    internal static bool Supports(SqlSectionIdentity owner) => SqlSectionCreateCommand.Supports(owner);
+
+    private static Entry[] DisplayedOrder(EstimateDocument snapshot)
+    {
+        if (snapshot.NativeSectionOrders is not { } native || snapshot.NativeSectionSources is not { } sources ||
+            native.Count != sources.Count)
+            throw Changed();
+        var result = snapshot.Rows.Where(r => r.IsSystem).Select(r =>
+            native.TryGetValue(r.SystemId, out var order) && order is int rank &&
+            sources.TryGetValue(r.SystemId, out var stage) ? new Entry(r.SystemId, r.ParentSystemId, rank, stage) : throw Changed())
+            .OrderBy(x => x.Order).ThenBy(x => x.Id).ToArray();
+        if (result.Length != native.Count) throw Changed();
+        return result;
+    }
+
+    internal static bool SupportsPlainSystem(EstimateDocument snapshot, long source)
+    {
+        if (snapshot.Locked || snapshot.MoneyFromStages ||
+            snapshot.NativeSectionOrders is not { Count: > 0 and < SqlKpCopySourceSnapshot.MaxSystems } ||
+            snapshot.NativePositionOrders is null) return false;
+        return snapshot.Rows.Any(r => r.IsSystem && r.SystemId == source && r.ParentSystemId is null) &&
+            !snapshot.Rows.Any(r => r.IsSystem ? r.ParentSystemId == source :
+                r.SystemId == source && (r.ParentPositionId is not null || r.OutOfKp || r.IsAreaSummary));
+    }
+
+    internal static Task<Basis> CaptureAsync(string connection, string nonce, SqlSectionIdentity owner,
+        EstimateDocument snapshot, long source, SqlWriteFeedCursor displayed, CancellationToken token = default) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
+            // Capture native fields against the already visible document; a
+            // later database snapshot must not silently become the original.
+            if (!cursor.IsCompletedContinuationOf(displayed) || cursor.Version != displayed.Version ||
+                cursor.ProtocolEpoch != owner.ProtocolEpoch || !Supports(owner) || !SupportsPlainSystem(snapshot, source) ||
+                SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, owner.ContractId, ct) != owner ||
+                !SqlKpCopyUndoSql.IsSystemSchemaEligible(conn, tx, ct)) throw Changed();
+            var order = DisplayedOrder(snapshot);
+            var positions = snapshot.NativePositionOrders!.Where(p => p.Value.SystemId == source).OrderBy(p => p.Key).ToArray();
+            if (positions.Length > SqlKpCopySourceSnapshot.MaxPositions ||
+                positions.Any(p => p.Value.ParentId is not null || p.Value.StageSource is not null || p.Value.Outside == true) ||
+                !positions.Select(p => p.Key).SequenceEqual(snapshot.Rows.Where(r => !r.IsSystem && r.SystemId == source)
+                    .Select(r => r.Id).Order())) throw Changed();
+            var ids = positions.Select(p => (long)p.Key).ToArray();
+            RequireOriginalOrder(order, source);
+            RequireOrder(conn, tx, owner.ContractId, order, ct);
+            return new Basis(owner, source, Array.AsReadOnly(order), Array.AsReadOnly(ids),
+                ReadNative(conn, tx, owner, source, ids, ct));
+        }, token);
+
+    internal static SqlSystemCopyCommand Create(string nonce, Basis basis, string name, Guid operation, Guid session) =>
+        new(nonce, basis, name.Trim(), operation, session, null);
+
+    private SqlSystemCopyCommand(string nonce, Basis basis, string name, Guid operation, Guid session, Inverse? inverse)
+    {
+        if (!Supports(basis.Owner) || !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
+            name.Length is < 1 or > 255) throw Changed();
+        RequireOriginalOrder(basis.Order, basis.Source);
+        FixtureNonce = nonce;
+        original = basis;
+        this.name = name;
+        this.inverse = inverse;
+        var target = new SqlWriteTarget(SqlWriteEntity.Contract, basis.Owner.ContractId, CopyField);
+        var value = SqlWriteValue.From((inverse?.Forward.OperationId ?? operation).ToString("N"));
+        var empty = SqlWriteValue.From(null);
+        var dependencies = basis.Owner.Dependencies().Concat(new[]
+        {
+            new SqlWriteExpectation(new(SqlWriteEntity.System, basis.Source, "copy_source_native"), SqlWriteValue.From(basis.NativeDigest)),
+            new SqlWriteExpectation(new(SqlWriteEntity.System, basis.Source, "copy_name"), SqlWriteValue.From(name)),
+            new SqlWriteExpectation(new(SqlWriteEntity.Contract, basis.Owner.ContractId, "copy_source_operation"),
+                SqlWriteValue.From(inverse?.Forward.RequestFingerprint)),
+            new SqlWriteExpectation(new(SqlWriteEntity.Contract, basis.Owner.ContractId, "copy_destination_native"),
+                SqlWriteValue.From(inverse?.Map.DestinationDigest))
+        }).Concat(basis.Order.Select(entry => new SqlWriteExpectation(
+            new(SqlWriteEntity.System, entry.Id, "copy_original_order"), SqlWriteValue.From(entry.Order))));
+        Intent = new(operation, session, Kind,
+            [new(target, inverse is null ? empty : value, inverse is null ? value : empty)],
+            dependencies, atomicGroupId: operation, protocolEpoch: basis.Owner.ProtocolEpoch);
+    }
+
+    internal bool OwnsCopy(long sourceContract, long sourceSystem, long targetContract, string requestedName) =>
+        inverse is null && original.Owner.ContractId == sourceContract && sourceContract == targetContract &&
+        original.Source == sourceSystem && name == requestedName;
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+    {
+        Exact(intent);
+        return new(original.Owner.IdentityScopes().Append(new(
+            new(SqlWriteEntity.Contract, original.Owner.ContractId, SqlWriteScopeRole.Aggregate), SqlWriteLockMode.Exclusive)));
+    }
+
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) => Exact(intent);
+    public SqlWriteReceipt Apply(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent) =>
+        throw new InvalidOperationException("System copy requires atomic journal and terminal proof.");
+
+    private void Exact(SqlWriteIntent intent)
+    {
+        if (!ReferenceEquals(Intent, intent)) throw Changed();
+    }
+
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        Exact(intent);
+        var owner = original.Owner;
+        var contract = owner.ContractId;
+        if (tx.IsolationLevel != IsolationLevel.ReadCommitted ||
+            SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contract) != owner ||
+            !SqlKpCopyUndoSql.IsSystemSchemaEligible(conn, tx, default)) throw Changed();
+        var change = intent.Changes.Single();
+        var receipt = new SqlWriteReceipt(intent, [new(change.Target, change.Expected, change.Desired)]);
+        if (inverse is { } undo)
+        {
+            var expected = CopiedOrder(original.Order, original.Source, undo.Map.TargetId);
+            RequireOrder(conn, tx, contract, expected, default);
+            var ids = DestinationPositions(undo.Map);
+            if (!undo.Payload.AsSpan().SequenceEqual(SqlKpCopyReceiptMap.ReadSystemUndo(conn, tx, undo.Forward)) ||
+                !StringComparer.Ordinal.Equals(undo.Map.DestinationDigest, ReadNative(conn, tx, owner, undo.Map.TargetId, ids, default)))
+                throw Changed();
+            SqlKpCopyUndoSql.RequireSystemEdgesUnoccupied(conn, tx, undo.Map, removed: false);
+            var rank = expected.Single(s => s.Id == undo.Map.TargetId).Order;
+            SqlKpCopyUndoSql.RemoveOnlySystemCopy(conn, tx, undo.Map, contract, rank, expected.Length - rank - 1);
+            var audit = SqlServerWorkspace.LogOwnSystemCopyUndo(conn, tx, owner, undo.Map.TargetId, intent.OperationId, undo.Forward.OperationId);
+            SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+            if (!SqlKpCopyUndoSql.IsSystemSchemaEligible(conn, tx, default)) throw Changed();
+            SqlKpCopyUndoSql.RequireSystemEdgesUnoccupied(conn, tx, undo.Map, removed: true);
+            RequireOrder(conn, tx, contract, original.Order, default);
+            using var auditRead = new SqlCommand("""
+                SELECT id,[user],entity,entity_id,action,details,contract_id,object_id
+                FROM dbo.change_log WHERE id=@id AND ts=@ts;
+                """, conn, tx);
+            auditRead.Parameters.Add("@id", SqlDbType.BigInt).Value = audit.AuditId;
+            auditRead.Parameters.Add("@ts", SqlDbType.DateTime2).Value = audit.Timestamp;
+            using var reader = auditRead.ExecuteReader();
+            SqlServerWorkspace.RequireExactWorkspaceAudit(reader, audit);
+        }
+        else
+        {
+            RequireOrder(conn, tx, contract, original.Order, default);
+            if (ReadNative(conn, tx, owner, original.Source, original.Positions, default) != original.NativeDigest) throw Changed();
+            var graph = SqlServerSystemCopy.CopyGraphInTransaction(conn, tx, contract, original.Source, contract, name, out var refusal, this)
+                ?? throw new SqlWriteDependencyException(refusal ?? "Не удалось скопировать систему.");
+            var map = SqlKpCopyReceiptMap.Capture(conn, tx, original.Source, graph.RootId);
+            if (map.Sections.Count != 1 || map.Sections[0] != new SqlKpCopyReceiptMap.Edge(original.Source, graph.RootId) ||
+                !map.Positions.Select(p => p.Source).SequenceEqual(original.Positions) ||
+                map.Positions.Any(p => p.Target > int.MaxValue)) throw Changed();
+            var ids = DestinationPositions(map);
+            var digest = ReadNative(conn, tx, owner, graph.RootId, ids, default);
+            var terminal = new SqlWriteReceipt(intent, receipt.Changes)
+                { GeneratedIdentity = map.WithDestinationProof(digest).Encode(intent, FixtureNonce) };
+            SqlWriteReceiptStore.Record(conn, tx, intent, terminal);
+            SqlPositionCopy.VerifySectionMap(conn, tx, contract, contract, owner.ObjectId, ids.Length);
+            SqlKpCopyUndoSql.RequireSystemEdgesUnoccupied(conn, tx, map, removed: false);
+            if (ReadNative(conn, tx, owner, graph.RootId, ids, default) != digest) throw Changed();
+            receipt = terminal;
+        }
+        if (SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contract) != owner) throw Changed();
+        return receipt;
+    }
+
+    internal SqlSystemCopyCommand CreateHistory(SqlConnection conn, SqlTransaction tx, Guid session,
+        SqlWriteExecutionResult result, Guid operation, CancellationToken token)
+    {
+        _ = SqlWriteReceipt.RequireConfirmed(session, Intent, result);
+        if (inverse is not null)
+        {
+            RequireOrder(conn, tx, original.Owner.ContractId, original.Order, token);
+            RequireRemoved(conn, tx, inverse.Map, token);
+            return Create(FixtureNonce, original, name, operation, session);
+        }
+        var payload = SqlKpCopyReceiptMap.ReadStored(conn, tx, Intent, token);
+        var map = ReadMap(payload, Intent);
+        return new(FixtureNonce, original, name, operation, session, new(Intent, map, payload));
+    }
+
+    // Negative or contradictory terminal evidence cannot produce a visible
+    // success or hand an unverified generated identity to the local history.
+    internal long ReadConfirmed(SqlConnection conn, SqlTransaction tx, int contract, Guid epoch, SqlWriteReceipt receipt,
+        CancellationToken token)
+    {
+        if (contract != original.Owner.ContractId || epoch != Intent.ProtocolEpoch ||
+            receipt.OperationId != Intent.OperationId || receipt.ClientSessionId != Intent.ClientSessionId ||
+            receipt.RequestFingerprint != Intent.RequestFingerprint ||
+            SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contract, token) != original.Owner) throw Changed();
+        if (inverse is { } undo)
+        {
+            RequireOrder(conn, tx, contract, original.Order, token);
+            RequireRemoved(conn, tx, undo.Map, token);
+            return 0;
+        }
+        var map = ReadMap(SqlKpCopyReceiptMap.ReadStored(conn, tx, Intent, token), Intent);
+        RequireOrder(conn, tx, contract, CopiedOrder(original.Order, original.Source, map.TargetId), token);
+        if (ReadNative(conn, tx, original.Owner, map.TargetId, DestinationPositions(map), token) != map.DestinationDigest)
+            throw Changed();
+        return map.TargetId;
+    }
+
+    private SqlKpCopyReceiptMap ReadMap(byte[] payload, SqlWriteIntent intent)
+    {
+        var map = SqlKpCopyReceiptMap.Decode(payload, intent, FixtureNonce, original.Source);
+        if (map.DestinationDigest is null || map.Sections.Count != 1 ||
+            map.Sections[0] != new SqlKpCopyReceiptMap.Edge(original.Source, map.TargetId) ||
+            !map.Positions.Select(p => p.Source).SequenceEqual(original.Positions)) throw Changed();
+        return map;
+    }
+
+    private static long[] DestinationPositions(SqlKpCopyReceiptMap map) => map.Positions.Select(p => p.Target).Order().ToArray();
+
+    internal static Entry[] CopiedOrder(IReadOnlyList<Entry> basis, long source, long copy)
+    {
+        var byId = basis.ToDictionary(e => e.Id);
+        return SystemCopySource.InsertCopyOrder(basis.Select(e => new SystemCopySource.Section(e.Id, e.ParentId)).ToArray(),
+                source, copy, [], subsection: false)
+            .Select((id, rank) => id == copy ? new Entry(id, null, rank) : byId[id] with { Order = rank }).ToArray();
+    }
+
+    internal static void RequireOriginalOrder(IReadOnlyList<Entry> basis, long source)
+    {
+        if (basis.Count is < 1 or >= SqlKpCopySourceSnapshot.MaxSystems ||
+            basis.Any(e => e.Id <= 0 || e.StageSource is not null || e.Outside is not null) ||
+            !basis.Select(e => e.Order).SequenceEqual(Enumerable.Range(0, basis.Count)) ||
+            !basis.Any(e => e.Id == source && e.ParentId is null) || basis.Any(e => e.ParentId == source) ||
+            !CopiedOrder(basis, source, long.MaxValue).Where(e => e.Id != long.MaxValue).Select(e => e.Id)
+                .SequenceEqual(basis.Select(e => e.Id))) throw Changed();
+    }
+
+    private static void RequireOrder(SqlConnection conn, SqlTransaction tx, long contract, IReadOnlyList<Entry> expected,
+        CancellationToken token)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT TOP(@limit) id,parent_id,[order],stage_sys_src FROM dbo.systems
+            """ + (tx.IsolationLevel == IsolationLevel.Snapshot ? " WITH (FORCESEEK)" : " WITH (ROWLOCK,HOLDLOCK,FORCESEEK)") +
+            " WHERE contract_id=@doc ORDER BY [order],id;", conn, tx);
+        cmd.Parameters.Add("@doc", SqlDbType.BigInt).Value = contract;
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = expected.Count + 1;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        foreach (var e in expected)
+            if (!r.Read() || SqlInteger.ReadInt64(r, 0) != e.Id || SqlInteger.ReadInt32(r, 2) != e.Order ||
+                (r.IsDBNull(1) ? (long?)null : SqlInteger.ReadInt64(r, 1)) != e.ParentId || !r.IsDBNull(3)) throw Changed();
+        if (r.Read() || r.NextResult()) throw Changed();
+    }
+
+    private static string ReadNative(SqlConnection conn, SqlTransaction tx, SqlSectionIdentity owner,
+        long system, IReadOnlyList<long> positions, CancellationToken token)
+    {
+        var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? " WITH (FORCESEEK) " : " WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ";
+        using var cmd = new SqlCommand("""
+            SELECT c.id AS witness_id,c.object_id FROM dbo.contracts c
+            """ + hint + """
+            WHERE c.id=@doc AND c.object_id=@owner;
+            SELECT sy.id AS witness_id,sy.* FROM dbo.systems sy
+            """ + hint + """
+            WHERE sy.id=@system AND sy.contract_id=@doc AND sy.parent_id IS NULL;
+            SELECT TOP(@limit) p.id AS witness_id,p.* FROM dbo.positions p
+            """ + hint + """
+            WHERE p.system_id=@system AND p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0
+                AND (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR ISJSON(p.extra_json)=1)
+                AND NOT EXISTS(SELECT 1 FROM OPENJSON(CASE WHEN ISJSON(p.extra_json)=1 THEN p.extra_json ELSE N'{}' END) j
+                    WHERE LOWER(j.[key]) IN(N'm2',N'm2_sys',N'm2_order'))
+            ORDER BY p.id;
+            SELECT COUNT_BIG(*) FROM dbo.positions p
+            """ + hint + """
+            WHERE p.system_id=@system;
+            """, conn, tx);
+        cmd.Parameters.Add("@doc", SqlDbType.BigInt).Value = owner.ContractId;
+        cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = owner.ObjectId;
+        cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = positions.Count + 1;
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token, CommandBehavior.SequentialAccess);
+        return SqlKpCopyDestinationProof.ReadNativeGraph(reader, owner.ContractId, [system], positions.ToArray(), token,
+            verifyPhysicalCount: true);
+    }
+
+    private static void RequireRemoved(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map, CancellationToken token)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT CONVERT(bit,CASE WHEN NOT EXISTS(SELECT 1 FROM dbo.systems WHERE id=@system)
+               AND NOT EXISTS(SELECT 1 FROM OPENJSON(@positions) WITH(id bigint '$') x
+                    JOIN dbo.positions p WITH(FORCESEEK) ON p.id=x.id) THEN 1 ELSE 0 END);
+            """, conn, tx);
+        cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = map.TargetId;
+        cmd.Parameters.Add("@positions", SqlDbType.NVarChar, -1).Value =
+            System.Text.Json.JsonSerializer.Serialize(DestinationPositions(map));
+        using var cancel = SqlReadCancellation.Register(cmd, token);
+        if (!SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token))) throw Changed();
+    }
+
+    internal static SqlWriteDependencyException Changed() =>
+        new("Не подтверждена обычная система, её точная копия или отсутствие чужих связей. Ничего не изменено.");
+}
+
+public static partial class SqlServerWorkspace
+{
+    internal static WorkspaceAuditEvidence LogOwnSystemCopyUndo(SqlConnection conn, SqlTransaction tx,
+        SqlSectionIdentity owner, long id, Guid operation, Guid forward) =>
+        Log(conn, tx, "system", id, "undo_system_copy", operation.ToString("N") + ":" + forward.ToString("N"),
+            owner.ContractId, owner.ObjectId, captureExact: true) ?? throw SqlSystemCopyCommand.Changed();
+}

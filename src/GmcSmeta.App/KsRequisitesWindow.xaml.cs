@@ -144,6 +144,20 @@ public partial class KsRequisitesWindow : Window
             box.IsReadOnly = true;
     }
 
+    // The export warning has already read and admitted these fields in an
+    // owned Snapshot. The normal save path still proves the cursor and rereads.
+    internal void PublishPreparedOwned(SqlServerKsRequisites.Values values, SqlWriteFeedCursor cursor,
+        SqlKsSitePartCommand.Basis? editable, SqlKsCustomerSignerCommand.Basis? signerEditable,
+        SqlKsCustomerSignerCommand.ReadOnlyReason signerStatus)
+    {
+        if (_owned is not { } owned || values.ObjectId != owned.Print.ObjectId ||
+            !cursor.IsCompletedContinuationOf(owned.Print.Cursor) ||
+            !cursor.IsCompletedContinuationOf(owned.CurrentFloor()))
+            throw new SqlWriteDependencyException("Изменился исходный документ для реквизитов КС.");
+        Loaded -= OnLoaded;
+        PublishOwned(values, cursor, editable, signerEditable, signerStatus);
+    }
+
     private void PublishOwned(SqlServerKsRequisites.Values values, SqlWriteFeedCursor cursor,
         SqlKsSitePartCommand.Basis? editable, SqlKsCustomerSignerCommand.Basis? signerEditable,
         SqlKsCustomerSignerCommand.ReadOnlyReason signerStatus)

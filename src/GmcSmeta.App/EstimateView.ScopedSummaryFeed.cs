@@ -298,7 +298,8 @@ public partial class EstimateView
     private bool IsVisibleSummaryPriceHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "summary" &&
         (command.Adapter is SqlFinancialGraphCommand { MaterialsPlannedPurchasePositionId: not null } or
-            SqlFinancialGraphCommand { IsSummaryPlanClear: true } ||
+            SqlFinancialGraphCommand { IsSummaryPlanClear: true } or
+            SqlFinancialGraphCommand { IsSummaryWorkClear: true } ||
          command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&
@@ -331,9 +332,11 @@ public partial class EstimateView
         var financial = _scopedSummaryFinancial;
         bool PlanCurrent()
         {
-            if (previous.Command.Adapter is SqlFinancialGraphCommand { IsSummaryPlanClear: true } group)
+            if (previous.Command.Adapter is SqlFinancialGraphCommand { RequiresSummaryClearFactProof: true } group)
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
                     data is not null && group.MatchesSummaryPlanClearProjection(data);
+            if (previous.Command.Adapter is SqlFinancialGraphCommand { IsSummaryWorkClear: true })
+                return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed);
             return previous.Command.Adapter is not SqlFinancialGraphCommand
                     { MaterialsPlannedPurchasePositionId: long position } plan ||
                 ReferenceEquals(plans, _scopedSummaryPlans) && ReferenceEquals(financial, _scopedSummaryFinancial) &&

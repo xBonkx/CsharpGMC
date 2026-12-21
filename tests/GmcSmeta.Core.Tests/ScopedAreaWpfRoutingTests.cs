@@ -16,7 +16,7 @@ public sealed class ScopedAreaWpfRoutingTests
     public void NormalAreaButtonsSplitAtTheGrantedScopedRoute()
     {
         var buttons = ReadApp("EstimateView.AreaCollapse.cs");
-        Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaBySystemAsync();", buttons);
+        Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync();", buttons);
         Assert.Contains("if (_scopedReadNonce is not null) _ = ExpandOwnScopedAreaAsync();", buttons);
         Assert.Contains("else TransformArea(whole: false)", buttons);
         Assert.Contains("else ExpandArea(null)", buttons);
@@ -24,19 +24,31 @@ public sealed class ScopedAreaWpfRoutingTests
     }
 
     [Fact]
-    public void RectangularBySystemRoutesThroughItsOwnSnapshotVariantAndKeepsWholeCommandsOut()
+    public void RectangularBySystemRoutesThroughItsOwnSnapshotVariant()
     {
         var buttons = ReadApp("EstimateView.AreaCollapse.cs");
         var menu = ReadApp("EstimateView.DocumentActions.cs");
         var route = ReadApp("EstimateView.ScopedArea.cs");
-        Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaBySystemAsync(rectangularOnly: true);", buttons);
+        Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(rectangularOnly: true);", buttons);
         Assert.Contains("else TransformArea(whole: false, rectangularOnly: true);", buttons);
-        Assert.Contains("Current() && CanStartScopedAreaBySystem(snapshot, rectangularOnly: true)", menu);
-        Assert.Contains("(rectangularOnly ? basis.RectangularVariant : basis) is not { } selected", route);
+        Assert.Contains("Current() && CanStartScopedArea(snapshot, rectangularOnly: true)", menu);
+        Assert.Contains("(rectangularOnly ? basis.RectangularVariant : basis)) is not { } selected", route);
         Assert.Contains("!ScopedAreaOwnerCurrent(publication, snapshot)", route);
-        Assert.Contains("!CanStartScopedAreaBySystem(snapshot, rectangularOnly)", route);
-        Assert.Contains("CollapseAreaWhole_Click, \"Layers\", () => Write(false)", menu);
-        Assert.Contains("CollapseAreaRectWhole_Click, \"Layers\", () => Write(false)", menu);
+        Assert.Contains("!CanStartScopedArea(snapshot, rectangularOnly, whole)", route);
+    }
+
+    [Fact]
+    public void WholeAreaUsesTheExactPublishedSectionAndNeverFallsThroughToLegacyWriter()
+    {
+        var buttons = ReadApp("EstimateView.AreaCollapse.cs");
+        var menu = ReadApp("EstimateView.DocumentActions.cs");
+        var route = ReadApp("EstimateView.ScopedArea.cs");
+        Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(whole: true);", buttons);
+        Assert.Contains("if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(rectangularOnly: true, whole: true);", buttons);
+        Assert.Contains("else TransformArea(whole: true, rectangularOnly: true);", buttons);
+        Assert.Contains("CanStartScopedArea(snapshot, rectangularOnly: true, whole: true)", menu);
+        Assert.Contains("basis.WholeRectangularVariant", route);
+        Assert.Contains("basis.WholeVariant", route);
     }
 
     [Fact]
@@ -46,7 +58,7 @@ public sealed class ScopedAreaWpfRoutingTests
         var menu = ReadApp("EstimateView.DocumentActions.cs");
         Assert.Contains("ScopeRefusal: { } reason", route);
         Assert.Contains("&& ScopedAreaOwnerCurrent(area, snapshot)", route);
-        Assert.Contains("Current() && CanStartScopedAreaBySystem(snapshot)", menu);
+        Assert.Contains("Current() && CanStartScopedArea(snapshot)", menu);
         Assert.Contains("Current() && CanExpandOwnScopedArea(snapshot)", menu);
         Assert.Contains("ScopedAreaUnavailableReason(snapshot, undo: false)", menu);
         Assert.Contains("ScopedAreaUnavailableReason(snapshot, undo: true)", menu);
@@ -88,7 +100,7 @@ public sealed class ScopedAreaWpfRoutingTests
     public void Preparing_collapse_and_own_inverse_stays_off_dispatcher_and_rechecks_original_owner_before_fifo()
     {
         var route = ReadApp("EstimateView.ScopedArea.cs");
-        var collapse = route[route.IndexOf("private async Task CollapseScopedAreaBySystemAsync", StringComparison.Ordinal)..
+        var collapse = route[route.IndexOf("private async Task CollapseScopedAreaAsync", StringComparison.Ordinal)..
             route.IndexOf("private async Task ExpandOwnScopedAreaAsync", StringComparison.Ordinal)];
         var inverse = route[route.IndexOf("private async Task<bool> TryRunScopedAreaHistoryAsync", StringComparison.Ordinal)..];
         AssertDispatch(collapse, "SqlAreaBySystemCommand.Prepare", "session != _scopedSession || !owner()");

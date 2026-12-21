@@ -52,16 +52,20 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     private IEnumerable<SqlWriteExpectation> CatalogDependencies()
     {
-        if (catalog is not { Pick: var p, Quantity: var qty }) yield break;
-        SqlWriteExpectation Source(string field, object? value) =>
-            new(new(SqlWriteEntity.CatalogItem, p.CatalogId, field), SqlWriteValue.From(value));
-        yield return Source("catalog_insert_key", p.Key);
-        yield return Source("catalog_insert_name", p.Name);
-        yield return Source("catalog_insert_unit", p.Unit);
-        yield return Source("catalog_insert_donor", p.DonorId);
-        yield return Source("catalog_insert_price", p.Price.Value);
-        yield return Source("catalog_insert_purchase_price", p.PurchasePrice.Value);
-        yield return Source("catalog_insert_quantity", qty);
+        IEnumerable<SqlCatalogRootInsert> items=catalog is { } single ? [single] :
+            (batch??[]).Select(c=>c.Row).OfType<SqlCatalogCopiedRow>().Select(c=>new SqlCatalogRootInsert(c.Source,(double)c.Quantity));
+        foreach(var (p,qty) in items)
+        {
+            SqlWriteExpectation Source(string field, object? value) =>
+                new(new(SqlWriteEntity.CatalogItem, p.CatalogId, field), SqlWriteValue.From(value));
+            yield return Source("catalog_insert_key", p.Key);
+            yield return Source("catalog_insert_name", p.Name);
+            yield return Source("catalog_insert_unit", p.Unit);
+            yield return Source("catalog_insert_donor", p.DonorId);
+            yield return Source("catalog_insert_price", p.Price.Value);
+            yield return Source("catalog_insert_purchase_price", p.PurchasePrice.Value);
+            yield return Source("catalog_insert_quantity", qty);
+        }
     }
 
     private IEnumerable<SqlWriteScopeRequest> CatalogScopes() =>
@@ -78,7 +82,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     }
 
     private static SqlCatalogRootPick ReadCatalogPick(SqlConnection conn, SqlTransaction tx, SqlSectionIdentity owner,
-        long id, long? exclude, CancellationToken token = default)
+        long id, long? exclude, CancellationToken token = default,string? quotedIndex = null)
     {
         if (id <= 0 || !ReferenceEquals(tx.Connection, conn) ||
             tx.IsolationLevel is not (IsolationLevel.Snapshot or IsolationLevel.ReadCommitted))
@@ -101,16 +105,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             if (r.Read() || r.NextResult()) throw new SqlWriteDependencyException("Неоднозначная запись справочника.");
         }
 
-        // Reuse the reviewed leading native BIGINT catalog range, but no
-        // unrelated systems/acts/procurement index is required on this read.
-        string? index = null;
-        using (var proof = new SqlCommand(SqlCatalogFillWorkRanges.IndexProofSql,conn,tx))
-        using (var cancellation = SqlReadCancellation.Register(proof,token))
-        using (var r = SqlReadCancellation.ExecuteReader(proof,token))
-            while (r.Read()) if (r.GetInt32(0)==3) index=r.GetString(1);
-        if (index is not { Length: >0 and <=128 })
-            throw new SqlWriteDependencyException("У истории цен нет подходящего индекса. Ничего не добавлено.");
-        var range = index.Replace("]","]]",StringComparison.Ordinal);
+        var range=quotedIndex??ReadCatalogDonorIndex(conn,tx,token);
         using var donors = new SqlCommand($"""
             SELECT TOP(@take) p.id,p.price,p.purchase_price FROM dbo.positions AS p
                 WITH ({(hold ? "HOLDLOCK,ROWLOCK," : "")}FORCESEEK ([{range}] (catalog_item_id)))
@@ -142,6 +137,20 @@ internal sealed partial class SqlRootPositionInsertCommand
         var pick=new SqlCatalogRootPick(owner,id,key,name,unit,donor,sale,purchase);
         if (!ValidCatalogPick(pick)) throw new SqlWriteDependencyException("Исходные значения справочника непригодны для вставки.");
         return pick;
+    }
+
+    private static string ReadCatalogDonorIndex(SqlConnection conn,SqlTransaction tx,CancellationToken token)
+    {
+        // Reuse the reviewed leading native BIGINT catalog range, but no
+        // unrelated systems/acts/procurement index is required on this read.
+        string? index = null;
+        using (var proof = new SqlCommand(SqlCatalogFillWorkRanges.IndexProofSql,conn,tx))
+        using (var cancellation = SqlReadCancellation.Register(proof,token))
+        using (var r = SqlReadCancellation.ExecuteReader(proof,token))
+            while (r.Read()) if (r.GetInt32(0)==3) index=r.GetString(1);
+        if (index is not { Length: >0 and <=128 })
+            throw new SqlWriteDependencyException("У истории цен нет подходящего индекса. Ничего не добавлено.");
+        return index.Replace("]","]]",StringComparison.Ordinal);
     }
 
     internal static readonly string CatalogPositionMatchesSql = BlankPositionMatchesSql

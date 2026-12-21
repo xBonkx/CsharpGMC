@@ -39,18 +39,25 @@ internal static class SqlKpCopyDestinationProof
         }
     }
 
-    internal static string ReadDigest(DbDataReader reader,SqlKpCopyReceiptMap map,CancellationToken token)
+    internal static string ReadDigest(DbDataReader reader,SqlKpCopyReceiptMap map,CancellationToken token) =>
+        ReadNativeGraph(reader, map.TargetId, map.Sections.Select(x=>x.Target).Order().ToArray(),
+            map.Positions.Select(x=>x.Target).Order().ToArray(), token);
+
+    internal static string ReadNativeGraph(DbDataReader reader, long contractId, long[] systems, long[] positions,
+        CancellationToken token, bool verifyPhysicalCount = false)
     {
         using var sha=SHA256.Create();
         using var stream=new CryptoStream(Stream.Null,sha,CryptoStreamMode.Write);
         using var writer=new BinaryWriter(stream);
         writer.Write(1); // destination witness version
         long remaining=SqlKpCopySourceSnapshot.MaxNativeTextBytes;
-        ReadTable([map.TargetId]);
+        ReadTable([contractId]);
         if(!reader.NextResult()) throw Changed();
-        ReadTable(map.Sections.Select(x=>x.Target).Order().ToArray(),"stage_sys_src");
+        ReadTable(systems,"stage_sys_src");
         if(!reader.NextResult()) throw Changed();
-        ReadTable(map.Positions.Select(x=>x.Target).Order().ToArray(),"stage_src");
+        ReadTable(positions,"stage_src");
+        if (verifyPhysicalCount && (!reader.NextResult() || reader.FieldCount != 1 || !reader.Read() ||
+            SqlInteger.ReadInt64(reader, 0) != positions.Length || reader.Read())) throw Changed();
         if(reader.NextResult()) throw Changed();
         writer.Flush();
         stream.FlushFinalBlock();

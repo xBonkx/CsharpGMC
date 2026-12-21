@@ -232,7 +232,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private long ReadCreatedId(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,CancellationToken token=default,
         bool lockForRemoval=false,bool requireProtected=false,byte[]? emitted=null)
     {
-        if(batch is not null) return ReadBatchCreated(conn,tx,source,emitted,lockForRemoval,token)[0];
+        if(batch is not null) return ReadBatchCreated(conn,tx,source,emitted,lockForRemoval,token).Ids[0];
         var readProtected=requireProtected || emitted is not null;
         // The inverse must pin the verified physical row until DELETE; an
         // uncommitted item edit isn't covered just by the section's address.
@@ -284,7 +284,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal long VerifyProtectedCreatedId(SqlWriteGeneratedIds.RequestIdentity source,byte[]? payload,byte[]? emitted,long id)
     {
         if(id is <=0 or >int.MaxValue || payload is null || emitted is not null && !emitted.AsSpan().SequenceEqual(payload) ||
-            SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,batch?.Length??1)[0]!=id)
+            (batch is null ? SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1) : DecodeClipboardBatchIdentity(payload,source).Ids)[0]!=id)
             throw new InvalidDataException("Root creation marker differs from its protected operation ID.");
         return id;
     }
@@ -352,7 +352,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal long ReadRemovedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
     {
         if(reverse is not { Delete:true } removal) throw new InvalidOperationException("Not a root removal receipt.");
-        var id=batch is not null ? ReadBatchRemoved(conn,tx,new(Intent),token)[0] : ReadRemovedId(conn,tx,Intent.OperationId,token);
+        var id=batch is not null ? ReadBatchRemoved(conn,tx,new(Intent),token).Ids[0] : ReadRemovedId(conn,tx,Intent.OperationId,token);
         // Recovery must prove the same physical ID as the immutable removal
         // intent, not just an absent row named by a surviving audit marker.
         if(id!=removal.PositionId)

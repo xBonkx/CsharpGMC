@@ -11,6 +11,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     internal SqlWriteIntent Intent { get; }
     public string Kind => FixtureKind;
     internal bool RectangularOnly => original.RectangularOnly;
+    internal bool WholeContract => original.ExistingWholeSystemId.HasValue;
     private readonly Original original;
     private readonly CellWriteBaseline before;
     private readonly Inverse? inverse;
@@ -39,7 +40,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         // Named group keys may repeat across systems; include the ordered group
         // ordinal and its original home in the selected-group receipt.
         var marker = onlyGroup is int group
-            ? FormattableString.Invariant($"{group}/{original.Groups[group].OriginalSystemId}/{original.Groups[group].Key}")
+            ? FormattableString.Invariant($"{group}/{original.ExistingWholeSystemId ?? original.Groups[group].OriginalSystemId}/{original.Groups[group].Key}")
             : original.Mode;
         var empty = onlyGroup.HasValue ? null : "";
         Intent = new SqlWriteIntent(operation, owner, FixtureKind,
@@ -152,9 +153,10 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         {
             var ids = new List<long>();
             var result = SqlServerDatabase.CollapseAreaInTransaction(conn, tx, original.Identity.ContractId,
-                wholeContract: false, "", original.Identity.ObjectId, original.Title,
+                wholeContract: WholeContract, "", original.Identity.ObjectId, original.Title,
                 rectangularOnly: original.RectangularOnly, onCreatedSummary: ids.Add,
-                onlySourceIds: onlyGroup is int only ? original.Groups[only].Rows.Select(row => row.Id).ToHashSet() : null);
+                onlySourceIds: onlyGroup is int only ? original.Groups[only].Rows.Select(row => row.Id).ToHashSet() : null,
+                existingWholeSystemId: original.ExistingWholeSystemId);
             var groupCount = onlyGroup.HasValue ? 1 : original.Groups.Count;
             var rowCount = onlyGroup is int group ? original.Groups[group].Rows.Count : original.Groups.Sum(item => item.Rows.Count);
             var shouldSetMode = onlyGroup is null || previouslyExpanded.Length + 1 == original.Groups.Count;

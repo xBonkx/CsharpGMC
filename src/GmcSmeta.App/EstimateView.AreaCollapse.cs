@@ -18,21 +18,27 @@ public partial class EstimateView
 
     private void CollapseAreaSystem_Click(object sender, RoutedEventArgs e)
     {
-        if (_scopedReadNonce is not null) _ = CollapseScopedAreaBySystemAsync();
+        if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync();
         else TransformArea(whole: false);
     }
 
-    private void CollapseAreaWhole_Click(object sender, RoutedEventArgs e) =>
-        TransformArea(whole: true);
+    private void CollapseAreaWhole_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(whole: true);
+        else TransformArea(whole: true);
+    }
 
     private void CollapseAreaRectSystem_Click(object sender, RoutedEventArgs e)
     {
-        if (_scopedReadNonce is not null) _ = CollapseScopedAreaBySystemAsync(rectangularOnly: true);
+        if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(rectangularOnly: true);
         else TransformArea(whole: false, rectangularOnly: true);
     }
 
-    private void CollapseAreaRectWhole_Click(object sender, RoutedEventArgs e) =>
-        TransformArea(whole: true, rectangularOnly: true);
+    private void CollapseAreaRectWhole_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scopedReadNonce is not null) _ = CollapseScopedAreaAsync(rectangularOnly: true, whole: true);
+        else TransformArea(whole: true, rectangularOnly: true);
+    }
 
     private void ExpandAreaAll_Click(object sender, RoutedEventArgs e)
     {

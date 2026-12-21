@@ -69,16 +69,18 @@ public partial class EstimateView
                 return;
             }
             if (!Current()) return;
+            var catalog = await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(connection, nonce, copies, cursor, allowMissing: true);
+            if (!Current()) return;
             var destination = anchor.IsSystem ? "в конец раздела" : $"после строки «{anchorRow.Name}»";
-            if (!ConfirmExcelPaste(table, section.Name, $"Из буфера обмена, {destination}")) return;
+            var preview = $"Из буфера обмена, {destination}";
+            if (catalog.Contains(0)) preview += ". Новые наименования будут добавлены в справочник.";
+            if (!ConfirmExcelPaste(table, section.Name, preview)) return;
             if (!Current())
             {
                 SetStatus("КП или буфер изменились после предпросмотра. Вставка отменена.", true);
                 return;
             }
 
-            var catalog = await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(connection, nonce, copies, cursor);
-            if (!Current()) return;
             var prepared = await Task.Run(() =>
             {
                 var command = SqlRootPositionInsertCommand.CreateOwnedExcelClipboardTable(nonce, section, copies,

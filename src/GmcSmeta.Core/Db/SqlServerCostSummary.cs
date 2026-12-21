@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
@@ -380,6 +381,37 @@ public static partial class SqlServerCostSummary
             $"Себестоимость: {field} = {input}";
         log.ExecuteNonQuery();
         return true;
+    }
+
+    // Keep the legacy Summary work scalar and per-row business audit, but do
+    // both as a single set-based write regardless of the procurement composition.
+    internal static void ClearSummaryWorkCore(SqlConnection conn, SqlTransaction tx, long contractId,
+        IReadOnlyList<long> changed, string field)
+    {
+        if (field is not ("work_cost" or "work_sell")) throw new ArgumentOutOfRangeException(nameof(field));
+        using var command = new SqlCommand($"""
+            DECLARE @selected TABLE(id bigint PRIMARY KEY);
+            INSERT @selected SELECT ids.n.value('@id','bigint') FROM @positions.nodes('/p/i') AS ids(n);
+            DECLARE @applied TABLE(id bigint PRIMARY KEY);
+            UPDATE p SET [{field}]=NULL OUTPUT INSERTED.id INTO @applied
+              FROM dbo.positions p JOIN @selected selected ON selected.id=p.id
+              JOIN dbo.systems sy ON sy.id=p.system_id
+              WHERE sy.contract_id=@contract AND p.parent_id IS NULL AND p.stage_src IS NULL
+                AND p.out_of_kp=0 AND p.[{field}] IS NOT NULL;
+            IF (SELECT COUNT(*) FROM @applied)=(SELECT COUNT(*) FROM @selected)
+                INSERT dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id)
+                SELECT @ts,@operator,N'position',id,N'update',@details,@contract,NULL FROM @applied;
+            SELECT COUNT(*) FROM @applied;
+            """, conn, tx);
+        command.Parameters.Add("@positions", SqlDbType.Xml).Value = new XElement("p",
+            changed.Select(id => new XElement("i", new XAttribute("id", id))))
+            .ToString(SaveOptions.DisableFormatting);
+        command.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
+        command.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
+        command.Parameters.Add("@operator", SqlDbType.NVarChar, 64).Value = Environment.UserName;
+        command.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"Себестоимость: {field} = ";
+        if (SqlInteger.RequireInt32(command.ExecuteScalar()) != changed.Count)
+            throw new SqlWriteDependencyException("Изменился состав или значение выбранных цен СМР.");
     }
 
     internal static bool SummaryDocumentWritable(SqlConnection conn, SqlTransaction tx, int contractId, string field)

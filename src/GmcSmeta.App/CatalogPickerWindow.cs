@@ -20,8 +20,9 @@ public sealed class CatalogPickRow : INotifyPropertyChanged
     public string Unit { get; init; } = "";
     public decimal Price { get; init; }
     public decimal PurchasePrice { get; init; }
+    internal SqlServerWorkspaceNavigation.CatalogEntry? ScopedOffer {get;init;}
     public string PriceText => Price.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
-    public string PurchaseText => PurchasePrice.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
+    public string PurchaseText => ScopedOffer?.PurchaseText ?? PurchasePrice.ToString("N2", CultureInfo.GetCultureInfo("ru-RU"));
 
     public bool Selected { get => _selected; set { _selected = value; Changed(); } }
     public string Qty { get => _qty; set { _qty = value; Changed(); } }
@@ -58,12 +59,27 @@ public sealed class CatalogPickerWindow : Window
     private bool _pageReady;
     private readonly string _expectedRevision;
 
+    private readonly Func<string,int,int,CancellationToken,Task<IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry>>>? _readScoped;
+    private readonly Func<bool>? _scopedOwner;
+    private bool OwnerCurrent() => _scopedOwner?.Invoke()!=false;
+
     public IReadOnlyList<CatalogPick> Picked { get; private set; } = Array.Empty<CatalogPick>();
+    internal IReadOnlyList<(SqlServerWorkspaceNavigation.CatalogEntry Entry,decimal Qty)> PickedScoped {get;private set;}=[];
 
     public CatalogPickerWindow(string connectionString, string targetName, string expectedRevision)
+        : this(connectionString,targetName,expectedRevision,null,null) {}
+
+    internal CatalogPickerWindow(string connectionString,string targetName,
+        Func<string,int,int,CancellationToken,Task<IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry>>> readScoped,Func<bool> scopedOwner)
+        : this(connectionString,targetName,"",readScoped,scopedOwner) {}
+
+    private CatalogPickerWindow(string connectionString,string targetName,string expectedRevision,
+        Func<string,int,int,CancellationToken,Task<IReadOnlyList<SqlServerWorkspaceNavigation.CatalogEntry>>>? readScoped,Func<bool>? scopedOwner)
     {
-        if (string.IsNullOrWhiteSpace(expectedRevision))
+        if (readScoped is null && string.IsNullOrWhiteSpace(expectedRevision))
             throw new ArgumentException("Не задана ревизия сметы.", nameof(expectedRevision));
+        _readScoped=readScoped;
+        _scopedOwner=scopedOwner;
         _connectionString = connectionString;
         _expectedRevision = expectedRevision;
         Title = "Справочник номенклатуры"; Width = 980; Height = 680;
@@ -217,11 +233,13 @@ public sealed class CatalogPickerWindow : Window
             var search = _filter.Text;
             var skip = _page * PageSize;
             // 201st row is a cheap look-ahead; no expensive COUNT over the catalog.
-            var snapshot = await Task.Run(() => SqlServerWorkspaceNavigation.CatalogSnapshot(
-                _connectionString, search, skip, PageSize + 1, _expectedRevision,
-                includeUsageCount: false, token: token), token);
+            var rows=_readScoped is { } read
+                ? await read(search,skip,PageSize+1,token)
+                : (await Task.Run(() => SqlServerWorkspaceNavigation.CatalogSnapshot(
+                    _connectionString, search, skip, PageSize + 1, _expectedRevision,
+                    includeUsageCount: false, token: token), token)).Rows;
             if (_closed || !request.IsCurrent) return;
-            var rows = snapshot.Rows;
+            if (!OwnerCurrent()) return;
             var page = new List<CatalogPickRow>(Math.Min(rows.Count, PageSize));
             foreach (var entry in rows.Take(PageSize))
             {
@@ -229,6 +247,7 @@ public sealed class CatalogPickerWindow : Window
                 {
                     Id = entry.Id, Name = entry.Name, Unit = entry.Unit,
                     Price = entry.Price, PurchasePrice = entry.PurchasePrice,
+                    ScopedOffer = _readScoped is null ? null : entry,
                 };
                 // Reused selections can return from other pages; avoid duplicate subscriptions.
                 row.PropertyChanged -= SelectedRowChanged;
@@ -291,7 +310,7 @@ public sealed class CatalogPickerWindow : Window
 
     private void Accept()
     {
-        if (_closed || !_pageReady || !CommitPageEdit()) return;
+        if (_closed || !_pageReady || !OwnerCurrent() || !CommitPageEdit() || !OwnerCurrent()) return;
         SavePageState();
         if (_chosen.Count == 0)
         {
@@ -300,6 +319,7 @@ public sealed class CatalogPickerWindow : Window
             return;
         }
         var picked = new List<CatalogPick>();
+        var scoped=new List<(SqlServerWorkspaceNavigation.CatalogEntry Entry,decimal Qty)>();
         foreach (var row in _chosen.Values)
         {
             if (!TryQty(row.Qty, out var qty) || qty <= 0)
@@ -308,9 +328,21 @@ public sealed class CatalogPickerWindow : Window
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
+            if(_readScoped is not null)
+            {
+                if(row.ScopedOffer is not {EstimateOffer:not null} offer)
+                {
+                    MessageBox.Show(this,$"Цена позиции «{row.Name}» не подтверждена. Снимите отметку или обновите выбор.",Title,
+                        MessageBoxButton.OK,MessageBoxImage.Information);
+                    return;
+                }
+                scoped.Add((offer,qty));
+            }
             picked.Add(new CatalogPick(row.Id, row.Name, row.Unit, qty, row.Price, row.PurchasePrice));
         }
+        if(!OwnerCurrent()) return;
         Picked = picked;
+        PickedScoped=Array.AsReadOnly(scoped.ToArray());
         DialogResult = true;
     }
 

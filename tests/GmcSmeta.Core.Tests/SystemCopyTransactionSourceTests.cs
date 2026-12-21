@@ -83,7 +83,8 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.True(dispatch >= 0 && dispatch < receipt && receipt < verify && verify < commit && commit < publish);
         var kernel = writer.Split("internal static CopiedGraph? CopyGraphInTransaction(")[1]
             .Split("private static List<SystemCopySource.Section>")[0];
-        Assert.Contains("tx.IsolationLevel != IsolationLevel.Serializable", kernel);
+        Assert.Contains("tx.IsolationLevel == IsolationLevel.Serializable && scoped is null", kernel);
+        Assert.Contains("tx.IsolationLevel == IsolationLevel.ReadCommitted && scoped?.OwnsCopy", kernel);
         Assert.Contains("ReferenceEquals(tx.Connection, conn)", kernel);
         Assert.DoesNotContain("BumpPositionRevision", kernel);
         Assert.DoesNotContain("Commit()", kernel);

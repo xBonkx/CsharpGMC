@@ -391,4 +391,84 @@ public sealed class SqlAreaBySystemTests
             { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WholeAreaUsesOneExistingSectionAcrossSystemsAndRestoresExactNativeHomes(
+        bool rectangular, bool emptyDestination)
+    {
+        var seed = Basis();
+        var tables = seed.Image.Snapshot.TableNames.ToDictionary(key => key, key => seed.Image.Snapshot.Rows(key).ToList());
+        tables["systems"].Add(WholeSection());
+        tables["positions"].Add(Row(20, 11, 6, "Воздуховод Ø160 b=0.5", 1d));
+        if (!emptyDestination)
+            tables["positions"].Add(Row(21, 12, 8, "Решётка", 1d));
+        var original = new SqlAreaBySystemCommand.Original(seed.Identity, new(new UndoSnapshot(1, tables), seed.Image.Context));
+        var basis = Assert.IsType<SqlAreaBySystemCommand.Original>(rectangular ? original.WholeRectangularVariant : original.WholeVariant);
+        Assert.Equal(12L, basis.ExistingWholeSystemId);
+        Assert.Equal(rectangular ? "all_rect" : "all", basis.Mode);
+        var group = Assert.Single(basis.Groups);
+        Assert.Null(group.OriginalSystemId);
+        Assert.Equal(rectangular ? [17L, 18L] : new[] { 17L, 18L, 20L }, group.Rows.Select(row => row.Id));
+        var projected = basis.ProjectCollapsed([30]);
+        var rows = projected.Snapshot.Rows("positions").ToDictionary(row => SqlInteger.RequireInt64(row["id"]));
+        Assert.Equal(emptyDestination ? 0 : 9, rows[30]["order"]);
+        Assert.Equal(12L, rows[30]["system_id"]);
+        if (rectangular) Assert.Equal(3d, rows[30]["qty"]);
+        foreach (var source in group.Rows)
+        {
+            Assert.Equal(12L, rows[source.Id]["system_id"]);
+            Assert.Equal(30L, rows[source.Id]["parent_id"]);
+            Assert.Equal((source.SystemId, source.Order),
+                AreaCollapsePlan.OriginalLocation((string)rows[source.Id]["extra_json"]!));
+        }
+        Assert.Equal(rectangular ? 11L : 12L, rows[20]["system_id"]);
+        Assert.Same(tables["systems"][2], projected.Snapshot.Rows("systems").Single(row => Equals(row["id"], 12L)));
+
+        var owner = Guid.NewGuid();
+        var collapse = SqlAreaBySystemCommand.Prepare(Nonce, basis, Guid.NewGuid(), owner);
+        Assert.True(collapse.WholeContract);
+        var collapseAck = Ack(collapse, [30]);
+        Assert.True(collapse.MatchesReadback(new(seed.Identity, projected), collapseAck));
+        var undo = collapse.PrepareOwnExpand(collapseAck, Guid.NewGuid(), owner);
+        Assert.True(undo.MatchesReadback(new(seed.Identity, original.Image), Ack(undo)));
+        Assert.False(undo.MatchesReadback(new(seed.Identity, projected), Ack(undo)));
+        var redo = undo.PrepareOwnRedo(Ack(undo), Guid.NewGuid(), owner);
+        Assert.True(redo.MatchesReadback(new(seed.Identity, basis.ProjectCollapsed([31])), Ack(redo, [31])));
+
+        static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, long[]? generated = null) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
+                command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
+            { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("nested")]
+    [InlineData("foreign")]
+    [InlineData("stage")]
+    [InlineData("duplicate")]
+    public void WholeAreaRequiresExactlyOneNativeIndependentRootSection(string problem)
+    {
+        var seed = Basis();
+        var tables = seed.Image.Snapshot.TableNames.ToDictionary(key => key, key => seed.Image.Snapshot.Rows(key).ToList());
+        var section = WholeSection();
+        if (problem == "nested") section["parent_id"] = 10L;
+        if (problem == "foreign") section["contract_id"] = 9L;
+        if (problem == "stage") section["stage_sys_src"] = 10L;
+        if (problem != "missing") tables["systems"].Add(section);
+        if (problem == "duplicate") tables["systems"].Add(WholeSection(13));
+        var original = new SqlAreaBySystemCommand.Original(seed.Identity, new(new UndoSnapshot(1, tables), seed.Image.Context));
+        Assert.NotEmpty(original.Groups);
+        Assert.Null(original.WholeVariant);
+        Assert.Null(original.WholeRectangularVariant);
+    }
+
+    private static Dictionary<string, object?> WholeSection(long id = 12) => new()
+    {
+        ["id"] = id, ["name"] = Area.AllSystems, ["contract_id"] = 1L, ["parent_id"] = null, ["stage_sys_src"] = null,
+    };
+
 }

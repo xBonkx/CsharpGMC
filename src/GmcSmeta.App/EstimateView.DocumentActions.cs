@@ -163,13 +163,17 @@ public partial class EstimateView
             disabledReason: SpecificationUpdateUnavailableReason);
         Add("Отчёты по прежним изм. спецификации…", SpecHistory_Click, "History", Current);
         Add("Свернуть воздуховоды и изоляцию в м² — по системам", CollapseAreaSystem_Click, "Layers",
-            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedAreaBySystem(snapshot), kp,
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedArea(snapshot), kp,
             disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false));
-        Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers", () => Write(false), kp);
+        Add("Свернуть в м² — одной группой на всё КП", CollapseAreaWhole_Click, "Layers",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedArea(snapshot, whole: true), kp,
+            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false, whole: true));
         Add("Свернуть только прямоугольные в м² — по системам", CollapseAreaRectSystem_Click, "Layers",
-            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedAreaBySystem(snapshot, rectangularOnly: true), kp,
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedArea(snapshot, rectangularOnly: true), kp,
             disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false, rectangularOnly: true));
-        Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers", () => Write(false), kp);
+        Add("Свернуть только прямоугольные в м² — на всё КП", CollapseAreaRectWhole_Click, "Layers",
+            () => _scopedReadNonce is null ? Write(false) : Current() && CanStartScopedArea(snapshot, rectangularOnly: true, whole: true), kp,
+            disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: false, rectangularOnly: true, whole: true));
         Add("Развернуть м² обратно в строки", ExpandAreaAll_Click, "Undo",
             () => _scopedReadNonce is null ? Write(false) : Current() && CanExpandOwnScopedArea(snapshot), kp,
             disabledReason: _scopedReadNonce is null ? null : () => ScopedAreaUnavailableReason(snapshot, undo: true));

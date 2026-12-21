@@ -36,7 +36,7 @@ public sealed class SqlCopiedPositionMapTests
             Assert.Contains($"DATALENGTH(expected.{column}),CONVERT(varbinary(max),expected.{column})",boundary);
             Assert.Contains($"DATALENGTH(p.{column}),CONVERT(varbinary(max),p.{column})",boundary);
         }
-        Assert.Contains("return DecodeBatchInsertedIds(reader, expectedCount)",copy);
+        Assert.Contains("return DecodeBatchInsertedIds(reader, expectedCount, catalogIds)",copy);
         Assert.Contains("reader.NextResult()",copy);
         Assert.Contains("CREATE TABLE #made (idx INT PRIMARY KEY, id BIGINT NOT NULL",copy);
         Assert.Contains("CREATE TABLE #made_kids (idx INT PRIMARY KEY, id BIGINT NOT NULL",copy);

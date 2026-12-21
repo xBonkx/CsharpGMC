@@ -7,7 +7,8 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlFinancialGraphCommand
 {
     internal sealed record SummaryPlanClearTarget(SummarySaleTarget Row, long? ProcurementId);
-    internal bool IsSummaryPlanClear => summaryPlanClear is not null;
+    internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
+    internal bool RequiresSummaryClearFactProof => summaryPlanClear is not null;
 
     internal static SqlFinancialGraphCommand CreateSummaryPlanClear(SqlFinancialGraphOriginal original,
         IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session)
@@ -23,11 +24,12 @@ internal sealed partial class SqlFinancialGraphCommand
             operation, session, nullActPriceIsZero: true, summaryPlan: targets);
     }
 
-    private static IEnumerable<SqlWriteExpectation> SummaryPlanClearDependencies(IEnumerable<SummaryPlanClearTarget> targets)
+    private static IEnumerable<SqlWriteExpectation> SummaryPlanClearDependencies(IEnumerable<SummaryPlanClearTarget> targets,
+        string idExpectation = "material_plan_procurement_id")
     {
         foreach (var target in targets)
         {
-            yield return new(new(SqlWriteEntity.Position, target.Row.Position, "material_plan_procurement_id"),
+            yield return new(new(SqlWriteEntity.Position, target.Row.Position, idExpectation),
                 SqlWriteValue.From(target.ProcurementId));
             if (target.ProcurementId is long procurement)
                 yield return new(new(SqlWriteEntity.Procurement, procurement, "cost_price"), SqlWriteValue.From(null));
@@ -83,8 +85,8 @@ internal sealed partial class SqlFinancialGraphCommand
     internal bool MatchesSummaryPlanClearProjection(CostSummaryData data)
     {
         if (summaryPlanClear is null) return false;
-        var rows = data.Rows.ToDictionary(row => row.Id);
-        return summaryPlanClear.All(target => rows.TryGetValue(target.Row.Position, out var row) &&
-            row.ProcurementIdentityKnown && !row.Fact && row.NativeProcurementId == target.ProcurementId);
+        var rows = data.Rows.ToLookup(row => row.Id);
+        return summaryPlanClear.All(target => rows[target.Row.Position].Take(2).ToArray() is
+            [{ ProcurementIdentityKnown: true, Fact: false } row] && row.NativeProcurementId == target.ProcurementId);
     }
 }

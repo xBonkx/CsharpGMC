@@ -112,9 +112,12 @@ public static class SqlServerSystemCopy
         IReadOnlyDictionary<long, long> Sections, IReadOnlyDictionary<long, long> Positions);
 
     internal static CopiedGraph? CopyGraphInTransaction(SqlConnection conn, SqlTransaction tx,
-        long sourceContractId, long sourceSystemId, long targetContractId, string newName, out string? refusal)
+        long sourceContractId, long sourceSystemId, long targetContractId, string newName, out string? refusal,
+        SqlSystemCopyCommand? scoped = null)
     {
-        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Serializable ||
+        if (!ReferenceEquals(tx.Connection, conn) ||
+            !(tx.IsolationLevel == IsolationLevel.Serializable && scoped is null ||
+              tx.IsolationLevel == IsolationLevel.ReadCommitted && scoped?.OwnsCopy(sourceContractId, sourceSystemId, targetContractId, newName) == true) ||
             sourceContractId <= 0 || targetContractId <= 0 || sourceSystemId <= 0 ||
             newName is null || newName.Length is < 1 or > 255 || newName.Trim().Length != newName.Length)
             throw new ArgumentException("Для копирования нужна действующая транзакция и точный источник.");
@@ -211,7 +214,7 @@ public static class SqlServerSystemCopy
     {
         using var cmd = new SqlCommand(
             "SELECT sy.id, sy.parent_id, sy.[order], sy.name, sy.smr_amount, c.name " +
-            "FROM dbo.systems sy JOIN dbo.contracts c ON c.id=sy.contract_id " +
+            "FROM dbo.systems sy WITH (HOLDLOCK) JOIN dbo.contracts c WITH (HOLDLOCK) ON c.id=sy.contract_id " +
             "WHERE sy.id=@id AND sy.contract_id=@cid", conn, tx);
         cmd.Parameters.AddWithValue("@id", systemId);
         cmd.Parameters.AddWithValue("@cid", contractId);
@@ -234,7 +237,7 @@ public static class SqlServerSystemCopy
     {
         var list = new List<(long, int, string, decimal?, string)>();
         using var cmd = new SqlCommand(
-            "SELECT id,[order],name,smr_amount FROM dbo.systems WHERE parent_id=@id AND contract_id=@contract ORDER BY [order],id", conn, tx);
+            "SELECT id,[order],name,smr_amount FROM dbo.systems WITH (HOLDLOCK) WHERE parent_id=@id AND contract_id=@contract ORDER BY [order],id", conn, tx);
         cmd.Parameters.AddWithValue("@id", systemId);
         cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contractId;
         using var r = cmd.ExecuteReader();

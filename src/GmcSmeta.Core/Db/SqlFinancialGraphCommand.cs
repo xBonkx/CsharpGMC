@@ -69,6 +69,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly bool numberedMainPrice;
     private readonly SqlMaterialMarkupOriginal? materialsPlannedPurchase;
     private readonly SummaryPlanClearTarget[]? summaryPlanClear;
+    internal bool IsSummaryWorkClear { get; }
     internal IEnumerable<long> PositionIds=>Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct();
     internal SqlLinkedFinancialGraph.Snapshot ExpectedGraph=>expected;
     internal SqlFinancialGraphOriginal Original=>original;
@@ -79,10 +80,11 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         IEnumerable<SqlWriteExpectation>? extraDependencies=null,IReadOnlyList<SqlWriteChange>? witnesses=null,
         long? estimateRootQuantity=null,IReadOnlyCollection<long>? summaryMarkupActWrites=null,bool numberedMainPrice=false,
         SqlMaterialMarkupOriginal? materialsPlannedPurchase=null,bool directCompanyQuantity=false,
-        SummaryPlanClearTarget[]? summaryPlanClear=null)
+        SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false)
     {
         this.materialsPlannedPurchase=materialsPlannedPurchase;
         this.summaryPlanClear=summaryPlanClear;
+        IsSummaryWorkClear=summaryWorkClear;
         if (original.IsNumberedMain && !numberedMainPrice && !original.EstimateCells)
             throw new SqlWriteDependencyException("Для приложения с номером доступна только цена одной строки.");
         this.numberedMainPrice=numberedMainPrice;
@@ -417,7 +419,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             witnesses:Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)).ToArray(),
             estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
-            summaryPlanClear:summaryPlanClear);
+            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear);
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
     {

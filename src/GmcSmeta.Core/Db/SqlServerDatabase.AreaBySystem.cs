@@ -39,9 +39,9 @@ public static partial class SqlServerDatabase
             }
             DeleteAreaSummary(conn, tx, summary, requireOwnedUnreferenced: true);
         }
-        // The children never left their own sections or changed [order].
-        // No renumber or synthetic section cleanup is part of this inverse.
-        // An untouched sibling still needs the original sys/sys_rect mode.
+        // Restore the exact native home and order; never renumber or erase a
+        // section which already existed before the current collapse.
+        // An untouched sibling still needs the original m² mode.
         if (clearMode && !SetAreaMode(conn, tx, original.Identity.ContractId, ""))
             throw new DBConcurrencyException("Режим м² изменился во время собственной отмены.");
         AreaLog(conn, tx, original.Identity.ContractId, original.Identity.ObjectId,

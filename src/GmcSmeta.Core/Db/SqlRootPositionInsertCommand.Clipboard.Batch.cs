@@ -128,17 +128,20 @@ internal sealed partial class SqlRootPositionInsertCommand
     private long? ExpectedClipboardParent(IReadOnlyList<long> ids,int ordinal) =>
         batch?[ordinal].ParentOrdinal is int parent ? ids[parent] : parentPositionId;
 
-    internal static Task<long[]> CaptureClipboardBatchCatalogAsync(string cs,string nonce,IReadOnlyList<CopiedRow> rows,SqlWriteFeedCursor shown) =>
+    internal static Task<long[]> CaptureClipboardBatchCatalogAsync(string cs,string nonce,IReadOnlyList<CopiedRow> rows,SqlWriteFeedCursor shown,bool allowMissing=false) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || !checkpoint.EnabledKinds.Contains(FixtureKind))
                 throw new SqlWriteDependencyException("Допуск вставки или снимок КП изменился.");
-            return ReadBatchCatalog(conn,tx,rows,false,ct);
+            var result=ReadBatchCatalog(conn,tx,rows,false,ct,allowMissing);
+            if(result.Contains(0)) _=ExcelCatalogKeySeek(conn,tx);
+            return result;
         },CancellationToken.None);
 
-    private static long[] ReadBatchCatalog(SqlConnection conn,SqlTransaction tx,IReadOnlyList<CopiedRow> rows,bool pin,CancellationToken ct)
+    private static long[] ReadBatchCatalog(SqlConnection conn,SqlTransaction tx,IReadOnlyList<CopiedRow> rows,bool pin,CancellationToken ct,bool allowMissing=false,string? pinnedKeySeek=null)
     {
+        var hint=pin ? allowMissing ? pinnedKeySeek??ExcelCatalogKeySeek(conn,tx) : "WITH(UPDLOCK,HOLDLOCK) " : "";
         var ids=new long[rows.Count];
         for(var offset=0;offset<ids.Length;offset+=ParameterChunk)
         {
@@ -148,16 +151,21 @@ internal sealed partial class SqlRootPositionInsertCommand
             for(var i=0;i<count;i++)
             {
                 var row=rows[offset+i]; var n=i.ToString(CultureInfo.InvariantCulture);
-                cmd.Parameters.Add("@k"+n,SqlDbType.NVarChar,600).Value=Catalog.Key(row.Name,row.Unit);
+                cmd.Parameters.Add("@k"+n,SqlDbType.NVarChar,600).Value=SqlCatalogCopiedRow.KeyOf(row);
                 tuples[i]="("+n+",@k"+n+")";
             }
-            cmd.CommandText="SELECT e.i, c.id FROM (VALUES "+string.Join(",",tuples)+") e(i,k) JOIN dbo.catalog_items c "+
-                (pin?"WITH(UPDLOCK,HOLDLOCK) ":"")+"ON c.[key]=e.k ORDER BY e.i";
+            cmd.CommandText="SELECT e.i, c.id FROM (VALUES "+string.Join(",",tuples)+") e(i,k) "+
+                (allowMissing?"LEFT JOIN ":"JOIN ")+"dbo.catalog_items c "+hint+"ON c.[key]=e.k ORDER BY e.i";
             using var cancel=SqlReadCancellation.Register(cmd,ct);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
             for(var i=0;i<count;i++)
-                if(!reader.Read() || SqlInteger.ReadInt32(reader,0)!=i || (ids[offset+i]=SqlInteger.ReadInt64(reader,1))<=0)
+            {
+                if(!reader.Read() || SqlInteger.ReadInt32(reader,0)!=i)
                     throw new SqlWriteDependencyException("Позиции в справочнике отсутствуют или неоднозначны. Ничего не вставлено.");
+                if(reader.IsDBNull(1) && allowMissing) continue;
+                if((ids[offset+i]=SqlInteger.ReadInt64(reader,1))<=0)
+                    throw new SqlWriteDependencyException("Неверная запись справочника. Ничего не вставлено.");
+            }
             if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная номенклатура.");
         }
         return ids;
@@ -166,33 +174,54 @@ internal sealed partial class SqlRootPositionInsertCommand
     private SqlWriteReceipt ApplyClipboardBatch(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         long[] ids;
+        long[]? catalog;
         var removing=reverse is {Delete:true};
+        var createsCatalog=AddsExcelCatalogKeys && reverse is null;
         if(removing)
         {
-            ids=ReadBatchCreated(conn,tx,reverse!.ConfirmedIdentity,null,true,default);
+            (ids,catalog)=ReadBatchCreated(conn,tx,reverse!.ConfirmedIdentity,null,true,default);
             if(ids[0]!=reverse.PositionId) throw new SqlWriteDependencyException("Изменился исходный пакет отмены.");
             ChangeBatchRows(conn,tx,intent,ids,remove:true);
             ApplyExactOrders(conn,tx,intent);
         }
         else
         {
-            if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,false),original) ||
-                reverse is { } redo && ReadBatchRemoved(conn,tx,redo.ConfirmedIdentity,default)[0]!=redo.PositionId)
-                throw new SqlWriteDependencyException("Порядок раздела или исходный пакет повтора изменился.");
+            if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,false),original))
+                throw new SqlWriteDependencyException("Порядок раздела изменился.");
+            var expectedCatalog=batch!.Select(c=>c.CatalogId).ToArray();
+            if(reverse is { } redo)
+            {
+                var old=ReadBatchRemoved(conn,tx,redo.ConfirmedIdentity,default);
+                if(old.Ids[0]!=redo.PositionId)
+                    throw new SqlWriteDependencyException("Исходный пакет повтора изменился.");
+                // Legacy Ctrl+Z removes positions, not shared catalog entries.
+                // Reuse only the exact retained registrations on redo.
+                if(old.Catalog is not null) expectedCatalog=old.Catalog;
+            }
             RequireClipboardSourceFamilies(conn,tx);
+            RequireCatalogBatchPicks(conn,tx,null);
             var rows=batch!.Select(c=>c.Row).ToArray();
-            if(!ReadBatchCatalog(conn,tx,rows,true,default).SequenceEqual(batch!.Select(c=>c.CatalogId)))
+            var seek=AddsExcelCatalogKeys?ExcelCatalogKeySeek(conn,tx):null;
+            if(!ReadBatchCatalog(conn,tx,rows,true,default,AddsExcelCatalogKeys,pinnedKeySeek:seek).SequenceEqual(expectedCatalog))
                 throw new SqlWriteDependencyException("Связь со справочником изменилась. Вставка отменена.");
             ApplyExactOrders(conn,tx,intent);
+            catalog=AddsExcelCatalogKeys?new long[rows.Length]:null;
             ids=SqlServerDatabase.InsertCopiedRootsInScopedTransaction(conn,tx,original.Identity.ContractId,original.SystemId,
-                insertionOrder,batch!.Where(r=>r.ParentOrdinal is null).Select(r=>r.Row).ToArray()).ToArray();
+                insertionOrder,batch!.Where(r=>r.ParentOrdinal is null).Select(r=>r.Row).ToArray(),catalog,createsCatalog,seek).ToArray();
+            if(catalog is not null && !createsCatalog && !catalog.SequenceEqual(expectedCatalog))
+                throw new SqlWriteDependencyException("Идентификаторы справочника изменились при повторе.");
             ChangeBatchRows(conn,tx,intent,ids,remove:false);
         }
-        var receipt=ExactReceipt(intent,SqlWriteGeneratedIds.Encode(intent,FixtureNonce,ids));
+        var receipt=ExactReceipt(intent,EncodeClipboardBatchIdentity(intent,ids,catalog));
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         var identity=new SqlWriteGeneratedIds.RequestIdentity(intent);
-        var actual=removing?ReadBatchRemoved(conn,tx,identity,default):ReadBatchCreated(conn,tx,identity,receipt.GeneratedIdentity,false,default);
-        if(!actual.SequenceEqual(ids)) throw new InvalidDataException("Состав записанного пакета изменился.");
+        var actual=removing?ReadBatchRemoved(conn,tx,identity,default):
+            ReadBatchCreated(conn,tx,identity,receipt.GeneratedIdentity,false,default);
+        if(!actual.Ids.SequenceEqual(ids) || catalog is not null &&
+            (actual.Catalog is null || !actual.Catalog.SequenceEqual(catalog)))
+            throw new InvalidDataException("Состав записанного пакета изменился.");
+        if(createsCatalog) VerifyNewExcelCatalogRows(conn,tx,catalog!);
+        if(!removing) RequireCatalogBatchPicks(conn,tx,ids);
         return receipt;
     }
 
@@ -209,15 +238,14 @@ internal sealed partial class SqlRootPositionInsertCommand
         // and non-tree dependents remain independent refusals for every row.
         .Replace("linked.parent_id=p.id OR linked.stage_src=p.id","linked.stage_src=p.id",StringComparison.Ordinal);
 
-    private long[] ReadBatchIds(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,byte[]? emitted,CancellationToken ct)
+    private (long[] Ids,long[]? Catalog) ReadClipboardBatchIdentity(SqlConnection conn,SqlTransaction tx,
+        SqlWriteGeneratedIds.RequestIdentity source,byte[]? emitted,CancellationToken ct)
     {
-        var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,SqlWriteGeneratedIds.PayloadBytes(batch!.Length),ct)
+        var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,ClipboardBatchPayloadBytes,ct)
             ?? throw new InvalidDataException("Нет защищённой квитанции пакета.");
         if(emitted is not null && !payload.AsSpan().SequenceEqual(emitted))
             throw new InvalidDataException("Квитанции пакета не совпадают.");
-        var ids=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,batch.Length);
-        if(ids.Any(id=>id>int.MaxValue)) throw new InvalidDataException("Некорректный ID позиции.");
-        return ids;
+        return DecodeClipboardBatchIdentity(payload,source);
     }
 
     private SqlCommand BatchCommand(SqlConnection conn,SqlTransaction tx,Guid op)
@@ -246,9 +274,11 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Лишняя запись журнала пакета.");
     }
 
-    private long[] ReadBatchCreated(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,byte[]? emitted,bool pin,CancellationToken ct)
+    private (long[] Ids,long[]? Catalog) ReadBatchCreated(SqlConnection conn,SqlTransaction tx,
+        SqlWriteGeneratedIds.RequestIdentity source,byte[]? emitted,bool pin,CancellationToken ct)
     {
-        var ids=ReadBatchIds(conn,tx,source,emitted,ct);
+        var (ids,catalog)=ReadClipboardBatchIdentity(conn,tx,source,emitted,ct);
+        RequireRetainedExcelCatalog(conn,tx,catalog,pin,ct);
         RequireBatchMarkers(conn,tx,source.OperationId,false,ids,ct);
         var family=IsClipboardFamily;
         var fields=family?FamilyCopyFields:CopyFields;
@@ -263,7 +293,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 int i=offset+j; var suffix=j.ToString(CultureInfo.InvariantCulture);
                 using var row=new SqlCommand();
                 row.Parameters.Add("@order",SqlDbType.Int).Value=insertionOrder+i;
-                BindClipboardRoot(row,batch![i]);
+                BindClipboardRoot(row,catalog is null?batch![i]:batch![i] with { CatalogId=catalog[i] });
                 if(family)
                     row.Parameters.Add("@expectedParent",SqlDbType.BigInt).Value=(object?)ExpectedClipboardParent(ids,i)??DBNull.Value;
                 cmd.Parameters.Add("@id"+suffix,SqlDbType.BigInt).Value=ids[i];
@@ -283,7 +313,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))!=size) throw new SqlWriteDependencyException("Скопированные строки были изменены.");
         }
         RequireInsertedTree(conn,tx,ids,ct);
-        return ids;
+        return (ids,catalog);
     }
 
     private const string NoReferences="""
@@ -347,9 +377,11 @@ internal sealed partial class SqlRootPositionInsertCommand
             remove?"delete":"create",ids.Select(id=>(id,marker)));
     }
 
-    private long[] ReadBatchRemoved(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,CancellationToken ct)
+    private (long[] Ids,long[]? Catalog) ReadBatchRemoved(SqlConnection conn,SqlTransaction tx,
+        SqlWriteGeneratedIds.RequestIdentity source,CancellationToken ct)
     {
-        var ids=ReadBatchIds(conn,tx,source,null,ct);
+        var (ids,catalog)=ReadClipboardBatchIdentity(conn,tx,source,null,ct);
+        RequireRetainedExcelCatalog(conn,tx,catalog,false,ct);
         if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,false,ct),original))
             throw new SqlWriteDependencyException("После отмены изменился состав раздела.");
         RequireBatchMarkers(conn,tx,source.OperationId,true,ids,ct);
@@ -362,6 +394,6 @@ internal sealed partial class SqlRootPositionInsertCommand
             using var cancel=SqlReadCancellation.Register(cmd,ct);
             if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))!=group.Length) throw new SqlWriteDependencyException("Не подтверждена отмена пакета.");
         }
-        return ids;
+        return (ids,catalog);
     }
 }

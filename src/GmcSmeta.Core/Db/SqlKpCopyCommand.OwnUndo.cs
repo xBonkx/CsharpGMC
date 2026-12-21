@@ -101,7 +101,7 @@ public static partial class SqlServerWorkspace
     internal static string OwnKpArchiveKey(long id)=>KpArchiveKey(id);
 }
 
-internal static class SqlKpCopyUndoSql
+internal static partial class SqlKpCopyUndoSql
 {
     internal enum Side { Contract,System,Position }
     internal sealed record Edge(string Table,string Column,Side Target,bool AllowOwnChildren=false);
@@ -131,11 +131,19 @@ internal static class SqlKpCopyUndoSql
         N'gmc_write_runtime',N'gmc_write_runtime_principals'
         """;
 
-    internal static string SchemaSql()
+    internal static string SchemaSql(bool systemOnly=false)
     {
-        var indexKeys=Incoming.Concat(Owners).Select(x=>x.Table+"|"+x.Column)
-            .Concat(["objects|id","contracts|id","systems|id","positions|id","meta|key"]);
-        var fks=Incoming.Concat(Owners).Select(x=>"(N'"+x.Table+"',N'"+x.Column+"',N'"+Table(x.Target)+"')");
+        var reviewed=Incoming.Concat(Owners).Where(edge=>!systemOnly || edge.Target!=Side.Contract ||
+            edge.Table=="systems" && edge.Column=="contract_id").ToArray();
+        var indexKeys=reviewed.Select(x=>x.Table+"|"+x.Column)
+            .Concat(["objects|id","contracts|id","systems|id","positions|id"]);
+        if (!systemOnly) indexKeys=indexKeys.Append("meta|key");
+        var fks=reviewed.Select(x=>"(N'"+x.Table+"',N'"+x.Column+"',N'"+Table(x.Target)+"')");
+        var roots=systemOnly ? "OBJECT_ID(N'dbo.systems'),OBJECT_ID(N'dbo.positions')" :
+            "OBJECT_ID(N'dbo.contracts'),OBJECT_ID(N'dbo.systems'),OBJECT_ID(N'dbo.positions')";
+        // A system-only undo proves no incoming edge, including another
+        // physical child from the same table, before deleting a position.
+        var deleteRule=systemOnly ? "fk.delete_referential_action NOT IN (0,1)" : "fk.delete_referential_action<>0";
         return """
             SELECT CONVERT(bit,CASE WHEN (
             """ + SqlWriteProtocolAdmission.MetadataVisiblePredicate + """
@@ -160,9 +168,11 @@ internal static class SqlKpCopyUndoSql
                          OR i.is_unique=1 AND NOT EXISTS(SELECT 1 FROM sys.index_columns other
                              WHERE other.object_id=i.object_id AND other.index_id=i.index_id AND other.key_ordinal>1))))
             AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys fk
-                WHERE fk.referenced_object_id IN(OBJECT_ID(N'dbo.contracts'),OBJECT_ID(N'dbo.systems'),OBJECT_ID(N'dbo.positions'))
-                AND (fk.is_disabled=1 OR fk.is_not_trusted=1 OR fk.is_not_for_replication=1
-                    OR fk.delete_referential_action<>0
+                WHERE fk.referenced_object_id IN(
+            """ + roots + """
+                ) AND (fk.is_disabled=1 OR fk.is_not_trusted=1 OR fk.is_not_for_replication=1
+                    OR
+            """ + " " + deleteRule + " " + """
                     OR (SELECT COUNT(*) FROM sys.foreign_key_columns n WHERE n.constraint_object_id=fk.object_id)<>1
                     OR NOT EXISTS(SELECT 1 FROM sys.foreign_key_columns n
                         JOIN sys.tables t ON t.object_id=n.parent_object_id AND t.schema_id=SCHEMA_ID(N'dbo')

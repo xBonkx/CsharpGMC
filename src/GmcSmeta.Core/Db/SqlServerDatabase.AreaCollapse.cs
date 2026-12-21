@@ -69,7 +69,7 @@ public static partial class SqlServerDatabase
         long contractId, bool wholeContract, string revision, long objectId, string title,
         bool rectangularOnly = false, SqlExcelAreaWitness? excelWitness = null,
         CancellationToken cancellationToken = default, Action<long>? onCreatedSummary = null,
-        IReadOnlySet<long>? onlySourceIds = null)
+        IReadOnlySet<long>? onlySourceIds = null, long? existingWholeSystemId = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var rows = ReadCollapsePositions(conn, tx, contractId, excelWitness is not null, out var orders);
@@ -93,7 +93,11 @@ public static partial class SqlServerDatabase
             return new AreaTransformResult(true, 0, 0, plan.Excluded, plan.NoArea, null, revision)
                 { ModeChanged = modeChanged };
 
-        var target = wholeContract ? FindOrCreateAreaSystem(conn, tx, contractId, excelWitness, orders) : 0;
+        // The scoped caller supplied the already verified destination from this
+        // transaction's exact preimage. Never create systems through that path.
+        var target = wholeContract
+            ? existingWholeSystemId ?? FindOrCreateAreaSystem(conn, tx, contractId, excelWitness, orders)
+            : 0;
         var rowsById = rows.ToDictionary(row => row.Id);
         var groupsChanged = 0;
         var rowsChanged = 0;

@@ -93,8 +93,46 @@ public partial class EstimateView
         }
         else if (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost")))
             AddFinancialPlanClear(purchase);
-        Add("work_cost", "Очистить закуп СМР", "Очистить закупочную цену СМР");
-        Add("work_sell", "Очистить розницу СМР", "Очистить розничную цену СМР");
+        AddWorkClear("work_cost", "Очистить закуп СМР", "Очистить закупочную цену СМР");
+        AddWorkClear("work_sell", "Очистить розницу СМР", "Очистить розничную цену СМР");
+
+        void AddWorkClear(string field, string caption, string prompt)
+        {
+            if (Add(field, caption, prompt) || selection.Length is < 2 or > WorkPriceBatchPolicy.MaxBatchRows ||
+                _scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor)) return;
+
+            var displayed = data.Rows.ToLookup(row => row.Id);
+            var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[selection.Length];
+            var ids = new HashSet<long>();
+            var hasValue = false;
+            var cost = field == "work_cost";
+            for (var i = 0; i < selection.Length; i++)
+            {
+                var row = selection[i];
+                var target = new SqlFinancialGraphCommand.SummarySaleTarget(row.PositionId, row.SystemId, row.Name, row.Unit);
+                var visible = displayed[target.Position].Take(2).ToArray();
+                if (!MatchesFinancialRow(row, target) || !ids.Add(target.Position) ||
+                    visible is not [{ Kids: false } record] ||
+                    cost && (row.IsFact || !record.ProcurementIdentityKnown || record.Fact) ||
+                    !SqlFinancialGraphCommand.TryGetSummaryWorkClearEvidence(basis.Original, target, field, out var native))
+                    return; // discard the entire selection, never skip an ineligible row
+                targets[i] = new(target, cost ? record.NativeProcurementId : null);
+                hasValue |= native.Value is not null;
+            }
+            if (!hasValue) return;
+
+            var item = new MenuItem { Header = $"{caption} ({targets.Length})" };
+            SqlWritePreparedCommand Prepare()
+            {
+                var command = SqlFinancialGraphCommand.CreateSummaryWorkClear(basis.Original, targets, field, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+            item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),
+                field, caption, prompt, Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
+                    FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
+                    !selection.Where((row, i) => cost && row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any());
+            menu.Items.Add(item);
+        }
 
         bool Add(string field, string caption, string prompt)
         {

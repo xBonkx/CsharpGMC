@@ -47,7 +47,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         using var cmd=new SqlCommand("SELECT TOP(2) id FROM dbo.catalog_items " +
             (lockKey ? "WITH (UPDLOCK,HOLDLOCK) " : "") + "WHERE [key]=@copyKey ORDER BY id",conn,tx);
-        cmd.Parameters.Add("@copyKey",SqlDbType.NVarChar,600).Value=Catalog.Key(row.Name,row.Unit);
+        cmd.Parameters.Add("@copyKey",SqlDbType.NVarChar,600).Value=SqlCatalogCopiedRow.KeyOf(row);
         using var cancellation=SqlReadCancellation.Register(cmd,token);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,token);
         if (!reader.Read()) throw new SqlWriteDependencyException("Для этой строки нет существующей позиции в справочнике. Вставка отменена.");
@@ -70,7 +70,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     }
 
     private IEnumerable<ClipboardRoot> Copies => batch ?? (clipboard is null ? [] : [clipboard]);
-    private IEnumerable<SqlWriteScopeRequest> ClipboardScopes() => Copies.Select(c=>c.CatalogId).Distinct().SelectMany(id=>
+    private IEnumerable<SqlWriteScopeRequest> ClipboardScopes() => Copies.Select(c=>c.CatalogId).Where(id=>id>0).Distinct().SelectMany(id=>
         new SqlWriteScopeRequest[] { new(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
             new(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared) });
 
@@ -81,7 +81,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             var suffix=batch is null ? "" : "_" + (ordinal++).ToString(System.Globalization.CultureInfo.InvariantCulture);
             SqlWriteExpectation Value(string field,object? value) =>
-                new(new(SqlWriteEntity.CatalogItem,id,field+suffix),SqlWriteValue.From(value));
+                new(new(id==0?SqlWriteEntity.System:SqlWriteEntity.CatalogItem,id==0?original.SystemId:id,field+suffix),SqlWriteValue.From(value));
             if(parentOrdinal is int parent) yield return Value("clipboard_parent_ordinal",parent);
             yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
             yield return Value("clipboard_name",row.Name);
@@ -121,10 +121,10 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         var row=source.Row;
         cmd.Parameters.Add("@copyCatalog",SqlDbType.BigInt).Value=source.CatalogId;
-        cmd.Parameters.Add("@copyKey",SqlDbType.NVarChar,600).Value=Catalog.Key(row.Name,row.Unit);
+        cmd.Parameters.Add("@copyKey",SqlDbType.NVarChar,600).Value=SqlCatalogCopiedRow.KeyOf(row);
         cmd.Parameters.Add("@copyQty",SqlDbType.Float).Value=(double)row.Qty;
-        cmd.Parameters.Add("@copyPrice",SqlDbType.Float).Value=(double)row.Price;
-        cmd.Parameters.Add("@copyPurchase",SqlDbType.Float).Value=(object?)(double?)row.PurchasePrice??DBNull.Value;
+        cmd.Parameters.Add("@copyPrice",SqlDbType.Float).Value=SqlCatalogCopiedRow.PriceOf(row);
+        cmd.Parameters.Add("@copyPurchase",SqlDbType.Float).Value=(object?)SqlCatalogCopiedRow.PurchaseOf(row)??DBNull.Value;
         cmd.Parameters.Add("@copyWork",SqlDbType.Float).Value=(object?)(double?)row.WorkPrice??DBNull.Value;
         cmd.Parameters.Add("@copyName",SqlDbType.NVarChar,-1).Value=row.Name;
         cmd.Parameters.Add("@copyUnit",SqlDbType.NVarChar,32).Value=row.Unit;

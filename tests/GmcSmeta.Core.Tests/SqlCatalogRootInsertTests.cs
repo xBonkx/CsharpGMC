@@ -14,20 +14,62 @@ public sealed class SqlCatalogRootInsertTests
     }
 
     [Fact]
-    public void ExistingPickerChecksTheExactDisplayedOfferBeforePreparingItsOneWrite()
+    public void PickerChecksEveryExactDisplayedOfferBeforeOneConfirmedWrite()
     {
         var navigation = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerWorkspaceNavigation.cs");
         Assert.Contains("latest.price,latest.purchase_price,", navigation);
         Assert.Contains(",latest.id ", navigation);
-        var window = AppResourceSource.ReadSource("WorkspaceQueryWindows.cs");
-        Assert.Contains("includeEstimateOffer: _pickOneForEstimate", window);
-        Assert.Contains("entry.EstimateOffer is null", window);
+        var window = AppResourceSource.ReadSource("CatalogPickerWindow.cs");
+        Assert.Contains("row.ScopedOffer is not {EstimateOffer:not null}", window);
+        Assert.Contains("PickedScoped=Array.AsReadOnly(scoped.ToArray());", window);
         var route = AppResourceSource.ReadSource("EstimateView.ScopedCatalogInsert.cs");
-        var compare = route.IndexOf("choice.Item.MatchesEstimateOffer(pick)", StringComparison.Ordinal);
-        var capture = route.IndexOf("await SqlRootPositionInsertCommand.CaptureCatalogPickAsync(", StringComparison.Ordinal);
+        var compare = route.IndexOf("!choices[i].Entry.MatchesEstimateOffer(pick)", StringComparison.Ordinal);
+        var capture = route.IndexOf("await SqlRootPositionInsertCommand.CaptureCatalogBatchPicksAsync(", StringComparison.Ordinal);
         Assert.True(capture >= 0 && compare > capture);
         Assert.True(compare < route.IndexOf("await Task.Run(", StringComparison.Ordinal));
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission", route);
+        Assert.Contains("includeEstimateOffer:true",route);
+        Assert.Contains("CreateOwnedCatalogBatch(nonce,section",route);
+        var writer=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
+        var before=writer.IndexOf("RequireCatalogBatchPicks(conn,tx,null)",StringComparison.Ordinal);
+        var write=writer.IndexOf("ids=SqlServerDatabase.InsertCopiedRootsInScopedTransaction",StringComparison.Ordinal);
+        var journal=writer.IndexOf("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",StringComparison.Ordinal);
+        var after=writer.IndexOf("if(!removing) RequireCatalogBatchPicks(conn,tx,ids);",StringComparison.Ordinal);
+        Assert.True(before>=0 && before<write && write<journal && journal<after);
+    }
+
+    [Fact]
+    public void CatalogBatchKeepsNativePriceAndNullPutIntoOneProtectedHistoryInAnExistingEmptySection()
+    {
+        var (section,first)=Sample(null);
+        var second=first with {CatalogId=92,Name="Other",Key="existing-key",DonorId=13,PurchasePrice=SqlWriteValue.From(0d)};
+        var nonce=Guid.NewGuid().ToString("N"); var session=Guid.NewGuid();
+        var copy=new SqlCatalogCopiedRow(first,2.25m);
+        Assert.Equal(Math.BitIncrement(8d),SqlCatalogCopiedRow.PriceOf(copy));
+        Assert.NotEqual((double)(decimal)Math.BitIncrement(8d),SqlCatalogCopiedRow.PriceOf(copy));
+        Assert.Null(SqlCatalogCopiedRow.PurchaseOf(copy));
+        Assert.Equal(0d,SqlCatalogCopiedRow.PurchaseOf(new SqlCatalogCopiedRow(second,1m)));
+        Assert.Equal(second.Key,SqlCatalogCopiedRow.KeyOf(new SqlCatalogCopiedRow(second,1m)));
+        var command=SqlRootPositionInsertCommand.CreateOwnedCatalogBatch(nonce,section,[(first,2.25m),(second,3m)],
+            Guid.NewGuid(),session,null);
+        Assert.True(command.IsClipboardInsert);
+        Assert.Single(command.Intent.Changes);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Id==91 && e.Target.Field=="catalog_insert_price" &&
+            e.Expected.MatchesNative(Math.BitIncrement(8d)));
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Id==92 && e.Target.Field=="catalog_insert_donor" && e.Expected.MatchesNative(13L));
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.CatalogItem,92,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
+            SqlWriteExecutor.Prepare(command.Intent,command).DomainScope.Requests);
+        SqlWriteExecutionResult Confirm(SqlRootPositionInsertCommand c,byte[]? ids)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))) { GeneratedIdentity=ids });
+        var receipt=Confirm(command,SqlWriteGeneratedIds.Encode(command.Intent,nonce,[87,98]));
+        Assert.Throws<InvalidDataException>(()=>command.CreateUndo(session,receipt,Guid.NewGuid(),98));
+        var undo=command.CreateUndo(session,receipt,Guid.NewGuid(),87);
+        Assert.True(undo.RemovesRoot);
+        Assert.False(undo.CreateRedo(session,Confirm(undo,null),Guid.NewGuid()).RemovesRoot);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedCatalogBatch(
+            nonce,section,[(first,2m),(first,3m)],Guid.NewGuid(),session,null));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedCatalogBatch(
+            nonce,section,[(first,2m),(second,3m)],Guid.NewGuid(),session,100L));
     }
 
     [Fact]

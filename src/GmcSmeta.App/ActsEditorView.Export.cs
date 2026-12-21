@@ -263,9 +263,17 @@ public partial class ActsEditorView
                     IReadOnlyList<SqlServerKsPrintData.Package> many => many,
                     _ => throw new InvalidOperationException("Не найден снимок реквизитов КС.")
                 };
+                bool CurrentWarning() => IsSameView() && !token.IsCancellationRequested && IsCurrentReadCommand(target);
+                SqlWriteFeedCursor? CurrentFillFloor() => CurrentWarning() && _scopedEditable &&
+                    _ownedLinkedAct is null && _details is { Signed: false, ContractLocked: false } &&
+                    expectedAgreementId == _scopedActAgreementId ? _scopedActFeedCursor : null;
+                var openOwnedFill = target.ScopedNonce is { } editNonce && expectedAgreementId is long legalId
+                    ? await KsExportRequisitesDialog.PrepareOwnedFillAsync(this, target.ConnectionString, editNonce,
+                        target.ContractId, legalId, packages, CurrentFillFloor, token)
+                    : null;
+                RequireExportContext();
                 if (!KsExportRequisitesDialog.Confirm(this, target.ConnectionString, packages,
-                    () => IsSameView() && !token.IsCancellationRequested && IsCurrentReadCommand(target),
-                    allowFill:target.ScopedNonce is null))
+                    CurrentWarning, allowFill:target.ScopedNonce is null, openOwnedFill: openOwnedFill))
                 {
                     if (IsSameView()) SetStatus("Экспорт отменён. После заполнения реквизитов повторите выгрузку.");
                     return;

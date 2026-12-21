@@ -889,7 +889,7 @@ public partial class EstimateView : UserControl
         Add("Подраздел в систему («отм. +0,000», «1 этаж»)", AddSubsection_Click,
             row?.IsVirtual != true, "Ctrl+Alt+Insert", "Indent", scopedGuard: CanStartScopedSubsectionCreate);
         Add("Копию системы («П2 как П1»)…", CopySection_Click,
-            CopySourceSystem(row) is not null, glyph: "Copy");
+            CopySourceSystem(row) is not null, glyph: "Copy", scopedGuard: () => CanStartScopedSystemCopy(row));
         Group("Готовые позиции");
         Add(_scopedReadNonce is null || HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
             AddFromCatalog_Click,

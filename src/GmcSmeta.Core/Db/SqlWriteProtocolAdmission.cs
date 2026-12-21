@@ -232,7 +232,7 @@ internal static class SqlWriteProtocolAdmission
     private const string StandardRateTransferKind = SqlServerRateTransfer.OwnedCommand.FixtureKind;
 
     internal static bool IsStandardGeneratedIdentityKind(string kind) =>
-        kind is SqlKpCopyCommand.FixtureKind or SqlAreaBySystemCommand.FixtureKind or
+        kind is SqlKpCopyCommand.FixtureKind or SqlSystemCopyCommand.FixtureKind or SqlAreaBySystemCommand.FixtureKind or
             SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind or SqlServerProcurement.OwnedFirstReceipt.FixtureKind or
             SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind or SqlServerTrash.SqlEmptyDopTrashCommand.FixtureKind or
             SqlServerTrash.SqlEmptyDopTrashRestoreCommand.FixtureKind;
@@ -241,7 +241,7 @@ internal static class SqlWriteProtocolAdmission
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
         string.Equals(kind, StandardRateTransferKind, StringComparison.Ordinal);
     // Ordinary administrative deployment uses this same closed adapter registry.
-    internal static string[] RuntimeInstallKinds => Fixture32.Keys.Order(StringComparer.Ordinal).ToArray();
+    internal static string[] RuntimeInstallKinds => Fixture32.Keys.Append(SqlSystemCopyCommand.FixtureKind).Order(StringComparer.Ordinal).ToArray();
 
     // Row equality alone accepts converted protocol values or a nullable /
     // computed policy column. Prove the physical registry shape first.
@@ -315,6 +315,7 @@ internal static class SqlWriteProtocolAdmission
             var unit = BindExtension("@manifestMaterialUnitKind", SqlMaterialComponentUnitCommand.FixtureKind);
             var standardRateTransfer = BindExtension("@manifestStandardRateTransferKind", StandardRateTransferKind);
             var kpCopy = BindExtension("@manifestKpCopyKind", SqlKpCopyCommand.FixtureKind);
+            var systemCopy = BindExtension("@manifestSystemCopyKind", SqlSystemCopyCommand.FixtureKind);
             var areaBySystem = BindExtension("@manifestAreaBySystemKind", SqlAreaBySystemCommand.FixtureKind);
             var emptyKpTrash = BindExtension("@manifestEmptyKpTrashKind", SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind);
             var firstReceipt = BindExtension("@manifestFirstReceiptKind", SqlServerProcurement.OwnedFirstReceipt.FixtureKind);
@@ -325,6 +326,7 @@ internal static class SqlWriteProtocolAdmission
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + kpCopy + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + systemCopy + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + areaBySystem + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + emptyKpTrash + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + firstReceipt + " THEN 1 ELSE 0 END" +
@@ -347,6 +349,7 @@ internal static class SqlWriteProtocolAdmission
             nonce = kind switch
             {
                 SqlKpCopyCommand.FixtureKind => (adapter as SqlKpCopyCommand)?.FixtureNonce,
+                SqlSystemCopyCommand.FixtureKind => (adapter as SqlSystemCopyCommand)?.FixtureNonce,
                 SqlAreaBySystemCommand.FixtureKind => (adapter as SqlAreaBySystemCommand)?.FixtureNonce,
                 SqlServerWorkspace.SqlEmptyKpTrashCommand.FixtureKind =>
                     (adapter as SqlServerWorkspace.SqlEmptyKpTrashCommand)?.FixtureNonce,

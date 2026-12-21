@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Domain;
+
 namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
@@ -32,6 +34,52 @@ internal sealed partial class SqlFinancialGraphCommand
             throw new SqlWriteDependencyException("Недоступен исходный состав выбранных цен Сводной.");
         return CreateCells(original, "price", selection.ToDictionary(target => target.Position, _ => string.Empty),
             operation, session);
+    }
+
+    internal static bool TryGetSummaryWorkClearEvidence(SqlFinancialGraphOriginal original, SummarySaleTarget target,
+        string field, out SqlWriteValue value)
+    {
+        value = SqlWriteValue.From(null);
+        return target.Position > 0 && target.System > 0 && SupportsSummaryWork(original, target.Position, field) &&
+            original.Graph.Cells[new(SqlWriteEntity.Position, target.Position, "system_id")].MatchesNative(target.System) &&
+            original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, target.Position, "name"), out var name) &&
+            name.MatchesNative(target.Name) &&
+            original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, target.Position, "unit"), out var unit) &&
+            unit.MatchesNative(target.Unit) &&
+            original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, target.Position, field), out value!);
+    }
+
+    internal static SqlFinancialGraphCommand CreateSummaryWorkClear(SqlFinancialGraphOriginal original,
+        IReadOnlyList<SummaryPlanClearTarget> selection, string field, Guid operation, Guid session)
+    {
+        if (field is not ("work_cost" or "work_sell") || selection.Count is < 2 or > WorkPriceBatchPolicy.MaxBatchRows ||
+            selection.Select(target => target.Row.Position).Distinct().Count() != selection.Count ||
+            selection.Where(target => target.ProcurementId.HasValue)
+                .Select(target => target.ProcurementId).Distinct().Count() != selection.Count(target => target.ProcurementId.HasValue))
+            throw new SqlWriteDependencyException("Недоступен исходный состав выбранных цен СМР.");
+
+        var parents = original.Graph.Cells.Where(cell => cell.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } &&
+            cell.Value.Value is long).Select(cell => (long)cell.Value.Value!).ToHashSet();
+        var ordered = selection.OrderBy(target => target.Row.Position).ToArray();
+        var witnesses = new List<SqlWriteChange>(ordered.Length);
+        foreach (var target in ordered)
+        {
+            if (target.ProcurementId is <= 0 || parents.Contains(target.Row.Position) ||
+                !TryGetSummaryWorkClearEvidence(original, target.Row, field, out var value))
+                throw new SqlWriteDependencyException("Недоступна исходная цена СМР одной из выбранных позиций.");
+            witnesses.Add(new(new(SqlWriteEntity.Position, target.Row.Position, field), value, SqlWriteValue.From(null)));
+        }
+
+        // Work prices are direct scalars, unlike the formulas and stage effects of material sale prices.
+        var changed = witnesses.Where(change => !change.Expected.Equals(change.Desired)).Select(change => change.Target.Id).ToArray();
+        if (changed.Length == 0) throw new SqlWriteDependencyException("Выбранные цены СМР уже пусты.");
+        var expected = SqlLinkedFinancialGraph.Project(original.Graph, witnesses, false, false, []);
+        var noFact = field == "work_cost" ? ordered : null;
+        return new(original, expected, operation, session, (conn, tx, _) =>
+            SqlServerCostSummary.ClearSummaryWorkCore(conn, tx, original.Identity.ContractId, changed, field),
+            externalGuard: noFact is not null ? (conn, tx) => RequireSummaryPlanClearFacts(conn, tx, noFact) : null,
+            extraDependencies: noFact is not null ? SummaryPlanClearDependencies(noFact, "summary_work_procurement_id") : null,
+            witnesses: witnesses, summaryPlanClear: noFact, summaryWorkClear: true);
     }
 
     internal static bool SupportsSummaryWork(SqlFinancialGraphOriginal original, long position, string field)

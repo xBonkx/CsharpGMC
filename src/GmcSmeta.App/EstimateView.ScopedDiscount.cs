@@ -97,7 +97,7 @@ public partial class EstimateView
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
-        ScopedAreaPublication? Area = null);
+        ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -305,6 +305,19 @@ public partial class EstimateView
                 catch (Exception ex) when (ex is SqlWriteDependencyException or System.Data.DBConcurrencyException or System.IO.InvalidDataException)
                 { /* a confirmed write no longer owns the visible result */ }
             }
+            Guid? systemCopyReadback = null;
+            if (pendingReadback is { Command.Adapter: SqlSystemCopyCommand copy } confirmedCopy &&
+                copy.FixtureNonce == nonce && copy.Intent.ProtocolEpoch == cursor.ProtocolEpoch)
+            {
+                try
+                {
+                    var id = copy.ReadConfirmed(conn, tx, _contractId, cursor.ProtocolEpoch, confirmedCopy.Receipt, ct);
+                    if (id == 0 || document.Rows.Any(r => r.IsSystem && r.SystemId == id))
+                        systemCopyReadback = confirmedCopy.Receipt.OperationId;
+                }
+                catch (Exception ex) when (ex is SqlWriteDependencyException or System.Data.DBConcurrencyException or System.IO.InvalidDataException)
+                { /* a confirmed copy no longer owns the visible result */ }
+            }
             Guid? materialNoteReadback = null;
             if (pendingReadback is { Command.Adapter: SqlSchema32NoteCommand { IsMaterialNote: true } materialNote } confirmedNote &&
                 materialNote.Nonce == nonce && materialNote.Intent.ProtocolEpoch == cursor.ProtocolEpoch && cells is not null)
@@ -336,6 +349,7 @@ public partial class EstimateView
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
+                SystemCopyReadbackOperation: systemCopyReadback,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
                     pendingReadback, areaUndo, areaRedo, ct));
@@ -614,6 +628,7 @@ public partial class EstimateView
                 return;
             }
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
+            if (await TryRunScopedSystemCopyHistoryAsync(undo, previous)) return;
             if (await TryRunScopedAreaHistoryAsync(undo, previous)) return;
             if (await TryRunScopedRateTransferHistoryAsync(undo, previous)) return;
             if (await TryRunScopedExcelQuantityHistoryAsync(undo, previous)) return;
@@ -788,7 +803,7 @@ public partial class EstimateView
         // reconciliation. Test the inverse factory in BOTH directions before
         // moving a step to another stack; an acknowledged write is still saved.
         if (!(prepared.Adapter is SqlEstimateIdentityCommand or SqlSchema32NoteCommand or SqlPurchasePriceKeyCommand or SqlFinancialGraphCommand or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlMaterialComponentUnitCommand or SqlTotalsArticleCommand or SqlSmrModeCommand or SqlSystemSmrTransferCommand or
-                ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlAreaBySystemCommand or SqlStageRenameCommand ||
+                ContractHeaderCommand or SqlSectionRenameCommand or SqlSectionOrderCommand or SqlPositionOrderCommand or SqlPositionIndentCommand or SqlPositionTransferCommand or SqlRootPositionInsertCommand or SqlAreaBySystemCommand or SqlSystemCopyCommand or SqlStageRenameCommand ||
                 prepared.Adapter is SqlContractDiscountCommand { IsStandaloneKp: true } ||
                 CanReverseScopedStage(prepared, confirmed)))
         {
@@ -1215,7 +1230,9 @@ public partial class EstimateView
             return RejectScopedHistoryReadback("Не подтверждено поколение данных после записи поставщика.");
         }
         if (scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == pending.Command.Intent.ProtocolEpoch &&
-            (pending.Command.Adapter is SqlServerRateTransfer.OwnedCommand
+            (pending.Command.Adapter is SqlSystemCopyCommand
+                ? loaded.SystemCopyReadbackOperation == pending.Receipt.OperationId
+                : pending.Command.Adapter is SqlServerRateTransfer.OwnedCommand
                 ? loaded.RateTransferReadbackOperation == pending.Receipt.OperationId
                 : pending.Command.Adapter is SqlContractDiscountCommand discountCommand
                 ? loaded.DiscountOriginal is { } discount && discount.ContractId == _contractId &&

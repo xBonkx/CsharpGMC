@@ -186,7 +186,7 @@ public partial class EstimateView
             if (document?.Locked == true)
                 return "Смета подписана и заблокирована.";
             if (_scopedReadNonce is not null)
-                return "В S-01 копирование системы пока недоступно.";
+                return "Копирование доступно в обычном КП для корневой системы без подразделов, комплектующих и м². Нужен свежий снимок.";
             if (!canWrite)
                 return "Дождитесь сохранения или обновления сметы.";
             return "Выберите одну систему или её позицию.";
@@ -352,7 +352,9 @@ public partial class EstimateView
         if (realSelected)
         {
             var copySystem = Add("Копировать систему…", () => CopySection_Click(this, new RoutedEventArgs()),
-                canWrite && ordinaryAnchor && CopySourceSystem(selected) is not null, glyph: "Copy");
+                _scopedReadNonce is not null ? CanStartScopedSystemCopy(selected) :
+                    canWrite && ordinaryAnchor && CopySourceSystem(selected) is not null, glyph: "Copy",
+                writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedSystemCopy(selected));
             ExplainDisabled(copySystem, CopySystemDisabledReason);
             if (selected is { IsSystem: true, IsVirtual: false })
             {

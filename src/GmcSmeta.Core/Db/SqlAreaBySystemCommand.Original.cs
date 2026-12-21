@@ -16,8 +16,11 @@ internal sealed partial class SqlAreaBySystemCommand
         internal string Title => (string)Image.Snapshot.Rows("contract").Single()["name"]!;
         internal IReadOnlyList<AreaCollapsePlan.Group> Groups { get; }
         internal bool RectangularOnly { get; }
-        internal string Mode => Area.CollapseMode(whole: false, rectangularOnly: RectangularOnly);
+        internal long? ExistingWholeSystemId { get; }
+        internal string Mode => Area.CollapseMode(whole: ExistingWholeSystemId.HasValue, rectangularOnly: RectangularOnly);
         internal Original? RectangularVariant { get; }
+        internal Original? WholeVariant { get; }
+        internal Original? WholeRectangularVariant { get; }
 
         internal static Original Capture(SqlConnection conn, SqlTransaction tx, long contractId, CancellationToken token)
         {
@@ -67,15 +70,38 @@ internal sealed partial class SqlAreaBySystemCommand
 
             var rectangular = FilterRectangularGroups(Groups, byId);
             if (rectangular.Count != 0)
-                RectangularVariant = new(Identity, Image, rectangular);
+                RectangularVariant = new(Identity, Image, rectangular, rectangularOnly: true);
+
+            // Never infer ownership from a display title alone. Accept exactly one
+            // native, root section already belonging to this KP. Undo must leave it.
+            var targets = systems.Values.Where(row => Equals(row["name"], Area.AllSystems)).Take(2).ToArray();
+            if (targets is not [var target] ||
+                !target.TryGetValue("contract_id", out var owner) || owner is null ||
+                SqlInteger.RequireInt64(owner) != Identity.ContractId ||
+                !target.TryGetValue("parent_id", out var parent) || parent is not null ||
+                !target.TryGetValue("stage_sys_src", out var stage) || stage is not null ||
+                SqlInteger.RequireInt64(target["id"]) is not (> 0 and <= int.MaxValue)) return;
+
+            var destination = SqlInteger.RequireInt64(target["id"]);
+            WholeVariant = Whole(false);
+            WholeRectangularVariant = Whole(true);
+
+            Original? Whole(bool rectangularOnly)
+            {
+                var groups = AreaCollapsePlan.Build(roots, whole: true, rectangularOnly).Groups;
+                return groups.Count == 0 ? null :
+                    new(Identity, Image, Array.AsReadOnly(groups.ToArray()), rectangularOnly, destination);
+            }
         }
 
-        private Original(SqlSectionIdentity identity, CellWriteBaseline image, IReadOnlyList<AreaCollapsePlan.Group> groups)
+        private Original(SqlSectionIdentity identity, CellWriteBaseline image, IReadOnlyList<AreaCollapsePlan.Group> groups,
+            bool rectangularOnly, long? existingWholeSystemId = null)
         {
             Identity = identity;
             Image = image;
             Groups = groups;
-            RectangularOnly = true;
+            RectangularOnly = rectangularOnly;
+            ExistingWholeSystemId = existingWholeSystemId;
         }
 
         // Rectangular-by-system only removes original candidates with the
@@ -111,11 +137,12 @@ internal sealed partial class SqlAreaBySystemCommand
             var rows = Image.Snapshot.Rows("positions").ToDictionary(row => SqlInteger.RequireInt64(row["id"]));
             var next = rows.Values.GroupBy(r => SqlInteger.RequireInt64(r["system_id"]))
                 .ToDictionary(g => g.Key, g => checked(g.Max(r => (int)r["order"]!) + 1));
+            if (ExistingWholeSystemId is long existing) next.TryAdd(existing, 0);
             for (var index = 0; index < summaries.Count; index++)
             {
                 var id = summaries[index];
                 var group = Groups[index];
-                var system = group.OriginalSystemId!.Value;
+                var system = ExistingWholeSystemId ?? group.OriginalSystemId!.Value;
                 var values = AreaCollapsePlan.SumSourceRows(group.Rows.Select(child => rows[child.Id]).Select(row =>
                     new AreaCollapsePlan.SummaryComponent((string)row["name"]!, (string)row["unit"]!,
                         Decimal(row["qty"]), Decimal(row["price"]), NullableDecimal(row["purchase_price"]),
@@ -130,12 +157,14 @@ internal sealed partial class SqlAreaBySystemCommand
                     throw new InvalidDataException("ID сводной строки совпал с исходной позицией.");
                 foreach (var child in group.Rows)
                 {
-                    if (child.SystemId != system) throw new InvalidDataException("Свёртка затрагивает чужую систему.");
+                    if (ExistingWholeSystemId is null && child.SystemId != system)
+                        throw new InvalidDataException("Свёртка затрагивает чужую систему.");
                     var native = rows[child.Id];
                     rows[child.Id] = new(native, StringComparer.Ordinal)
                     {
+                        ["system_id"] = system,
                         ["parent_id"] = id,
-                        ["extra_json"] = AreaCollapsePlan.CollapsedMetadata((string?)native["extra_json"], system, child.Order),
+                        ["extra_json"] = AreaCollapsePlan.CollapsedMetadata((string?)native["extra_json"], child.SystemId, child.Order),
                     };
                 }
             }

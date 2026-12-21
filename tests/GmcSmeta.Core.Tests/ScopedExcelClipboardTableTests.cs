@@ -88,6 +88,64 @@ public sealed class ScopedExcelClipboardTableTests
     }
 
     [Fact]
+    public void NewCatalogIdentityIsProtectedSeparatelyFromEveryPositionAndRetainedForRedo()
+    {
+        var row = new CopiedRow("Новая труба", "м", 1, 21, null, "", "", null);
+        var existing = row with { Name = "Известная", Price = 17, PurchasePrice = 0 };
+        var identity = new SqlSectionIdentity(41, 8, Guid.NewGuid(), "", "kp", null,
+            null, null, "", null, null, null, false, true);
+        var zero = SqlWriteValue.From(0);
+        var section = new SqlRootPositionInsertCommand.Original(identity, 17, "Раздел", "КП", zero, zero, zero,
+            Members: [], RequiresProtectedIdentity: true);
+        var nonce = Guid.NewGuid().ToString("N");
+        var owner = Guid.NewGuid();
+        var command = SqlRootPositionInsertCommand.CreateOwnedExcelClipboardTable(nonce, section, [row, existing, row],
+            [0, 81, 0], null, Guid.NewGuid(), owner);
+        Assert.Contains(command.Intent.Expectations, x => x.Target.Entity == SqlWriteEntity.System &&
+            x.Target.Field == "clipboard_key_0");
+        var positions = new long[] { 70, 81, 72 };
+        var catalog = new long[] { 70, 81, 70 };
+        var request = new SqlWriteGeneratedIds.RequestIdentity(command.Intent);
+        var bytes = command.EncodeClipboardBatchIdentity(command.Intent, positions, catalog);
+        var decoded = command.DecodeClipboardBatchIdentity(bytes, request);
+        Assert.Equal(positions, decoded.Ids);
+        Assert.Equal(catalog, decoded.Catalog);
+        Assert.Throws<SqlWriteDependencyException>(() => command.EncodeClipboardBatchIdentity(command.Intent, positions, [70, 82, 70]));
+        Assert.Throws<SqlWriteDependencyException>(() => command.EncodeClipboardBatchIdentity(command.Intent, positions, [81, 81, 81]));
+        Assert.Throws<SqlWriteDependencyException>(() => command.EncodeClipboardBatchIdentity(command.Intent, positions, [70, 81, 73]));
+        Assert.Throws<InvalidDataException>(() => command.DecodeClipboardBatchIdentity(
+            SqlWriteGeneratedIds.Encode(command.Intent, nonce, positions), request));
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(x =>
+            new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))) { GeneratedIdentity = bytes };
+        var undo = command.CreateUndo(owner, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid(), 70);
+        Assert.True(undo.RemovesRoot);
+        Assert.All(undo.Intent.Changes, change => Assert.NotEqual(SqlWriteEntity.CatalogItem, change.Target.Entity));
+        var sql = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
+        Assert.Contains("ReadBatchRemoved(conn,tx,redo.ConfirmedIdentity", sql);
+        Assert.True(sql.IndexOf("VerifyNewExcelCatalogRows(conn,tx", StringComparison.Ordinal) >
+            sql.IndexOf("SqlWriteReceiptStore.Record(conn,tx", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NativeCopyMapRequiresTheCatalogIdInEachSqlOutputOrdinal()
+    {
+        using var map = new System.Data.DataTable();
+        map.Columns.Add("idx", typeof(int));
+        map.Columns.Add("id", typeof(long));
+        map.Columns.Add("catalog_id", typeof(long));
+        map.Rows.Add(0, 100L, 100L);
+        map.Rows.Add(1, 200L, 100L);
+        var catalog = new long[2];
+        using (var reader = map.CreateDataReader())
+            Assert.Equal(new long[] { 100, 200 }, SqlServerDatabase.DecodeBatchInsertedIds(reader, 2, catalog));
+        Assert.Equal(new long[] { 100, 100 }, catalog);
+        map.Rows[1]["catalog_id"] = DBNull.Value;
+        using var invalid = map.CreateDataReader();
+        Assert.Throws<System.Data.DBConcurrencyException>(() =>
+            SqlServerDatabase.DecodeBatchInsertedIds(invalid, 2, catalog));
+    }
+
+    [Fact]
     public void ScopedExternalTableDoesNotEnterLegacyPasteOrNumericWrite()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);
