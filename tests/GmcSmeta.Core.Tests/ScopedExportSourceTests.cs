@@ -23,6 +23,8 @@ public sealed class ScopedExportSourceTests
         Assert.Contains("validatedCursor = await SqlKpExportProjection.VerifyAsync", source);
         Assert.Contains("SqlServerCostSummary.Summary(conn, contract, out var totals, out _, inner,", source);
         Assert.Contains("SqlKpExportProjection.SameSummary(data, fresh)", source);
+        Assert.Contains("data?.Rows.FirstOrDefault()?.ProcurementIdentityKnown == true", source);
+        Assert.Contains("rehearsalSchema: 32, includeProcurementIdentity: includeProcurementIdentity", source);
         Assert.Contains("validatedCursor.IsCompletedContinuationOf(_summaryFeedObserved)", source);
         Assert.Contains("validatedCursor.IsCompletedContinuationOf(_scopedCursor)", source);
     }

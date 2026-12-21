@@ -1,5 +1,6 @@
 using System.Data;
 using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
@@ -21,6 +22,18 @@ public static partial class SqlServerSummaryExcel
             throw new DBConcurrencyException("Данные изменились во время чтения сводной.");
         token.ThrowIfCancellationRequested();
         return SummaryRoundTripPlan.CombineExportInputs(raw, financial);
+    }
+
+    internal static (SummaryRoundTripPlan.Snapshot Export, CostSummaryData Financial) CaptureForCalculation(
+        SqlConnection conn, SqlTransaction tx, int contractId, bool includeProcurementIdentity, CancellationToken token)
+    {
+        SqlFeedSnapshot.RequireSnapshot(conn, tx);
+        var raw = ReadWriteInputs(conn, tx, contractId, "", token);
+        var financial = SqlServerCostSummary.Summary(conn, contractId, out var totals, out _, token,
+            transaction: tx, rehearsalSchema: 32, includeProcurementIdentity: includeProcurementIdentity);
+        if (totals is null || totals.Id != contractId || raw.Document.Identity.ContractId != contractId)
+            throw new SqlWriteDependencyException("Документ сводной больше недоступен.");
+        return (SummaryRoundTripPlan.CombineExportInputs(raw, financial), financial);
     }
 
     public static SummaryRoundTripPlan.Preview Preview(string connectionString, int contractId,

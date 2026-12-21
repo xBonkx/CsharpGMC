@@ -67,6 +67,24 @@ internal static class SummaryRoundTripExportChecks
                 rawSheet.Cell("Z6").GetDouble() == 30d, "Raw transport or original amount lost.");
             Require(SummaryRoundTripWorkbook.Read(rawBook).Edits.Count == 0, "Precise untouched workbook contains edits.");
         }
+        using (var calculation = SummaryRoundTripExport.Create(snapshot, calculationOnly: true))
+        {
+            using var calculationBytes = new System.IO.MemoryStream();
+            calculation.SaveAs(calculationBytes);
+            calculationBytes.Position = 0;
+            using var actual = new XLWorkbook(calculationBytes);
+            var sheet = actual.Worksheet(SummaryRoundTrip.Sheet);
+            Require(!actual.Worksheets.TryGetWorksheet(SummaryRoundTrip.Meta, out _) && sheet.Cell("U5").IsEmpty(),
+                "Calculation download contains hidden import identity.");
+            Require(sheet.Cell("J5").FormulaA1 == ws.Cell("J5").FormulaA1 &&
+                sheet.Cell("AB5").GetDouble() == 13.01, "Calculation lost formulas or exact totals.");
+            try
+            {
+                _ = SummaryRoundTripWorkbook.Read(actual);
+                throw new Exception("Calculation-only download must not be importable.");
+            }
+            catch (System.IO.InvalidDataException) { }
+        }
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         try

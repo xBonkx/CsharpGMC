@@ -548,7 +548,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
     }
 
-    private bool OpenGroupKs3(string key, string? export = null, long? sourceDocumentId = null, long? memberActId = null)
+    private bool OpenGroupKs3(string key, string? export = null, long? sourceDocumentId = null, long? memberActId = null,
+        IReadOnlyList<SqlServerActs.ActInfo>? requiredSignedHistory = null)
     {
         if (!CanUseTree || _scope is not { } scope || string.IsNullOrWhiteSpace(key) ||
             !_groups.Any(g => g.Key == key) || ReportRequested is not { } open) return false;
@@ -569,12 +570,12 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 }
                 report=KsGroupReportWindow.CreateOwnedSchema32(_connectionString,nonce,cursor,
                     sourceDocumentId??_contractId,key,member:member,liveCursor:CurrentReportFloor,
-                    expectedAgreementId:scope.LegalAgreementId);
+                    expectedAgreementId:scope.LegalAgreementId, requiredSignedHistory:requiredSignedHistory);
                 // Only a saved card opened by this tree delegates actions back to the tree.
                 // Recheck the accepted package, launch floor and membership on menu activation too.
                 SqlServerKsPrintData.Package? checkedPackage = null;
                 bool sameGroup = false;
-                report.TryOwnedGroupActions = (package, anchor) =>
+                if (requiredSignedHistory is null) report.TryOwnedGroupActions = (package, anchor) =>
                 {
                     var group = _groups.SingleOrDefault(g => g.Key == key);
                     if (group is null || !ReferenceEquals(scope, _scope)) return false;
@@ -595,6 +596,13 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                     if (anchor is not null) ShowGroupActionsMenu(group!, anchor, false, Current);
                     return true;
                 };
+                report.OpenOwnedPreviousGroup = (package, previous) => CanUseTree && ReferenceEquals(scope, _scope) &&
+                    scope.LegalAgreementId is > 0 && package.Report.Key == _selectedGroupKey &&
+                    ReferenceEquals(cursor, _scopedCursor) && CoversOwnedLaunch(package.ReadCursor) &&
+                    package.ReadCursor?.IsCompletedContinuationOf(_scopedOverviewFeedCursor ?? cursor) == true &&
+                    SqlServerKsContractScope.MatchesGroupWrite(scope, package.Scope) &&
+                    _groups.SingleOrDefault(g => g.Signed && g.Key == previous.Key) is { } history &&
+                    OpenGroupKs3(history.Key, sourceDocumentId:report.SourceDocumentId, requiredSignedHistory:history.Acts);
                 report.OpenOwnedReadOnlyAct = (requested, lines, printCursor) => TryOpenOwnedAct(requested, cursor, key, lines, printCursor);
             }
             else

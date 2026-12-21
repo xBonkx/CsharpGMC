@@ -40,6 +40,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     }
 
     internal Func<SqlServerActs.ActInfo, IReadOnlyList<SqlServerKsPrintData.Line>, SqlWriteFeedCursor, bool>? OpenOwnedReadOnlyAct { get; set; }
+    internal Func<SqlServerKsPrintData.Package, KsPreviousGroup, bool>? OpenOwnedPreviousGroup { get; set; }
     private string DraftPrefix => _selectedActIds is null ? "" : "Черновик · ";
     private SqlServerKsPrintData.Package? _package;
     private bool _exportInProgress;
@@ -67,7 +68,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
 
     internal static KsGroupReportWindow CreateOwnedSchema32(string cs,string nonce,SqlWriteFeedCursor cursor,
         long contractId,string key,IReadOnlyList<long>? selectedActIds=null,SqlServerActs.ActInfo? member=null,
-        Func<SqlWriteFeedCursor?>? liveCursor=null, long? expectedAgreementId=null)
+        Func<SqlWriteFeedCursor?>? liveCursor=null, long? expectedAgreementId=null,
+        IReadOnlyList<SqlServerActs.ActInfo>? requiredSignedHistory=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         ArgumentNullException.ThrowIfNull(cursor);
@@ -92,6 +94,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 : await SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,floor,contractId,key,selected,token);
             if (expectedAgreementId is long agreement && package.Scope.LegalAgreementId != agreement)
                 throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
+            if (requiredSignedHistory is not null &&
+                (!package.Report.Acts.SequenceEqual(requiredSignedHistory) || package.Report.Acts.Any(a => !a.Signed)))
+                throw new SqlWriteDependencyException("Изменился состав подписанной КС-3. Обновите список актов.");
             return package;
         },nonce,ReadFloor,expectedAgreementId);
     }
@@ -459,6 +464,18 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         }
         if (!IsScopedReadOnly && !_closed && !_exportInProgress && IsSavedGroup && _package is not null)
             GroupActionsRequested?.Invoke(this, GroupActionsButton);
+    }
+
+    private void PreviousGrid_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (_closed || _exportInProgress || !IsSavedGroup || !IsEmbeddedInstalled || !IsLoaded || !IsVisible ||
+            _package is not { } package || OpenOwnedPreviousGroup is not { } open ||
+            e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject source ||
+            ItemsControl.ContainerFromElement(PreviousGrid, source) is not DataGridRow { Item: KsPreviousGroup previous } ||
+            !package.Report.Previous.Any(row => ReferenceEquals(row, previous))) return;
+        e.Handled = true;
+        if (!open(package, previous) && !_closed)
+            StatusText.Text = "Не удалось открыть предыдущую подписанную КС-3. Обновите список.";
     }
 
     private void History_Changed(object sender, RoutedEventArgs e)

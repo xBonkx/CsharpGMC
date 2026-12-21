@@ -20,9 +20,14 @@ internal static class SqlRuntimeObjectCreateUpgrade
 
     internal static bool EnableSystemCopy(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
-        EnableKind(conn, tx, target, deployment, epoch, SqlSystemCopyCommand.FixtureKind,
-            (c, t) => HasExactGeneratedIdentitySlot(c, t) &&
-                SqlKpCopyUndoSql.IsSystemSchemaEligible(c, t, default));
+        EnableKind(conn, tx, target, deployment, epoch, SqlSystemCopyCommand.FixtureKind, ReviewedSystemShape);
+
+    internal static bool EnablePositionToSection(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlPositionToSectionCommand.FixtureKind, ReviewedSystemShape);
+
+    private static bool ReviewedSystemShape(SqlConnection c, SqlTransaction t) =>
+        HasExactGeneratedIdentitySlot(c, t) && SqlKpCopyUndoSql.IsSystemSchemaEligible(c, t, default);
 
     internal static bool EnableFirstReceipt(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>

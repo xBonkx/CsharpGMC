@@ -86,6 +86,35 @@ public sealed class SummaryRoundTripIntegrationSourceTests
     }
 
     [Fact]
+    public void OwnedCalculationExportReusesCompleteReadersAndNeverOffersImport()
+    {
+        var menu = Source("GmcSmeta.App/EstimateView.SummaryRoundTrip.cs");
+        Assert.Contains("ExportSummaryExcelAsync(calculation: true)", menu);
+        Assert.Contains("import: null, report:", menu);
+        Assert.Contains("ReferenceEquals(cursor, _scopedSummaryCursor)", menu);
+        var writer = Source("GmcSmeta.App/EstimateView.SummaryExcel.cs");
+        Assert.Contains("CaptureOwnedProjectionCheckpoint(conn, tx, inner, displayed: observed)", writer);
+        Assert.Contains("SqlKpExportProjection.SameSummary(data, capture.Financial)", writer);
+        Assert.Contains("connection, nonce, calculationCursor, kinds,", writer);
+        Assert.Contains("fresh.Document == source.Document && SqlKpExportProjection.SameSummary(source.Summary, fresh.Summary)", writer);
+        Assert.Contains("SummaryRoundTripExport.Create", writer);
+        Assert.Contains("calculationOnly: true", writer);
+        Assert.Contains("requireFresh: nonce is null ? null : RequireFresh", writer);
+        Assert.DoesNotContain("SqlServerSummaryExcel.Apply", writer);
+
+        var sql = Source("GmcSmeta.Core/Db/SqlServerSummaryExcel.cs");
+        var read = sql[sql.IndexOf("CaptureForCalculation", StringComparison.Ordinal)..
+            sql.IndexOf("public static SummaryRoundTripPlan.Preview", StringComparison.Ordinal)];
+        Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)", read);
+        Assert.Contains("ReadWriteInputs(conn, tx, contractId", read);
+        Assert.Contains("transaction: tx, rehearsalSchema: 32", read);
+        Assert.Contains("SummaryRoundTripPlan.CombineExportInputs(raw, financial)", read);
+        Assert.DoesNotContain("Revision(", read);
+        Assert.Contains("tx.IsolationLevel == IsolationLevel.Snapshot", Source("GmcSmeta.Core/Db/SqlServerSummaryExcel.Apply.cs"));
+        Assert.Contains("Загрузки обратно в S‑01 нет.", Source("GmcSmeta.App/SummaryRoundTripExport.cs"));
+    }
+
+    [Fact]
     public void MenuKeepsReportAndShowsFullPreviewWithSafeCancel()
     {
         var ui = Source("GmcSmeta.App/SummaryRoundTripUi.cs");

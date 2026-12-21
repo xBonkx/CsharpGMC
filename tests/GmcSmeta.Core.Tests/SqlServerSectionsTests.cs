@@ -24,6 +24,26 @@ public sealed class SqlServerSectionsTests
     }
 
     [Fact]
+    public void SharedSectionOriginalCheckKeepsExactOwnerTitleNativeFieldsAndRowOrder()
+    {
+        var owner = new SqlSectionIdentity(18, 12, Guid.NewGuid(), "", "kp", null,
+            null, null, "", null, "18", null, false, true);
+        var native = new SqlServerDatabase.SectionNativeFields("П1", null, null, "", null);
+        var row = new SqlServerDatabase.SectionEntry(5, null, 0, "П1") { Native = native };
+        var peer = row with { Id = 7, Order = 1 };
+        var before = new SqlSectionCreateCommand.Original(owner, new("kp", null, "", "КП"), [row, peer]);
+        bool Same(SqlSectionCreateCommand.Original other) => SqlSectionCreateCommand.SameSections(before, other);
+
+        Assert.True(Same(before with { Sections = [row, peer] }));
+        Assert.False(Same(before with { Identity = owner with { ObjectId = 99 } }));
+        Assert.False(Same(before with { Title = before.Title with { Name = "КП " } }));
+        Assert.False(Same(before with { Sections = [peer, row] }));
+        Assert.False(Same(before with { Sections = [row, peer with { ParentId = row.Id }] }));
+        Assert.False(Same(before with { Sections = [row with { Native = native with { Heading = "" } }, peer] }));
+        Assert.False(Same(before with { Sections = [row with { Native = native with { SmrBits = 0 } }, peer] }));
+    }
+
+    [Fact]
     public void ScopedSystemCreationFreezesNativeTreeAndNamesOnlyItsOrderChanges()
     {
         var owner = new SqlSectionIdentity(18, 12, Guid.NewGuid(), "", "kp", null,

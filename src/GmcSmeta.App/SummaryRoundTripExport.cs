@@ -25,7 +25,7 @@ internal static class SummaryRoundTripExport
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    internal static XLWorkbook Create(Snapshot snapshot, CancellationToken token = default)
+    internal static XLWorkbook Create(Snapshot snapshot, CancellationToken token = default, bool calculationOnly = false)
     {
         token.ThrowIfCancellationRequested();
         var summary = snapshot.Summary;
@@ -47,23 +47,29 @@ internal static class SummaryRoundTripExport
         try
         {
             var ws = book.Worksheets.Add(SummaryRoundTrip.Sheet);
-            var meta = book.Worksheets.Add(SummaryRoundTrip.Meta);
-            Text(meta.Cell(1, 1), SummaryRoundTrip.CompactFormat);
-            Text(meta.Cell(1, 2), JsonSerializer.Serialize(new object[]
-                { snapshot.Identity.ContractId, snapshot.Identity.ObjectId, snapshot.Identity.CreatedAt }, JsonOptions));
-            Text(meta.Cell(2, 1), "transport");
-            Text(meta.Cell(2, 3), JsonSerializer.Serialize(new
+            IXLWorksheet? meta = null;
+            if (!calculationOnly)
             {
-                transport_cost = snapshot.TransportCost, transport_amount = snapshot.TransportAmount
-            }, JsonOptions));
-            meta.Visibility = XLWorksheetVisibility.VeryHidden;
+                meta = book.Worksheets.Add(SummaryRoundTrip.Meta);
+                Text(meta.Cell(1, 1), SummaryRoundTrip.CompactFormat);
+                Text(meta.Cell(1, 2), JsonSerializer.Serialize(new object[]
+                    { snapshot.Identity.ContractId, snapshot.Identity.ObjectId, snapshot.Identity.CreatedAt }, JsonOptions));
+                Text(meta.Cell(2, 1), "transport");
+                Text(meta.Cell(2, 3), JsonSerializer.Serialize(new
+                {
+                    transport_cost = snapshot.TransportCost, transport_amount = snapshot.TransportAmount
+                }, JsonOptions));
+                meta.Visibility = XLWorksheetVisibility.VeryHidden;
+            }
 
             ws.Range(1, 1, 1, 20).Merge();
             Text(ws.Cell(1, 1), snapshot.Title);
             ws.Cell(1, 1).Style.Font.Bold = true;
             ws.Cell(1, 1).Style.Font.FontSize = 14;
             ws.Range(2, 1, 2, 5).Merge();
-            Text(ws.Cell(2, 1), "Серые ячейки — ввод. Импорт в исходную смету.");
+            Text(ws.Cell(2, 1), calculationOnly
+                ? "Серые ячейки — правка в Excel. Загрузки обратно в S‑01 нет."
+                : "Серые ячейки — ввод. Импорт в исходную смету.");
             foreach (var (first, last, caption) in new[] { (6, 11, "Материалы"), (12, 17, "СМР"), (18, 20, "Итого") })
             {
                 var band = ws.Range(2, first, 2, last);
@@ -179,7 +185,7 @@ internal static class SummaryRoundTripExport
             Number(ws.Cell(row, 15), summary.SmrContract);
             token.ThrowIfCancellationRequested();
             // The input contract must accept our own output with no inferred edits.
-            if (SummaryRoundTripWorkbook.Read(book).Edits.Count != 0)
+            if (meta is not null && SummaryRoundTripWorkbook.Read(book).Edits.Count != 0)
                 throw new InvalidDataException("Исходные значения не представимы в редактируемом XLSX.");
             token.ThrowIfCancellationRequested();
             return book;
@@ -194,23 +200,26 @@ internal static class SummaryRoundTripExport
     private static readonly (int Column, string Letter)[] SumColumns =
         [(9, "I"), (10, "J"), (14, "N"), (15, "O")];
 
-    private static void Position(IXLWorksheet ws, IXLWorksheet meta, int row, int metaRow,
+    private static void Position(IXLWorksheet ws, IXLWorksheet? meta, int row, int metaRow,
         string system, CostSummaryRow item)
     {
         var name = item.Name.Trim();
         var unit = item.Unit.Trim();
         var supplier = item.Supplier.Trim();
-        Text(meta.Cell(metaRow, 3), JsonSerializer.Serialize(new
+        if (meta is not null)
         {
-            name, unit, qty = item.Qty, supplier, purchase_price = item.Plan,
-            price = item.UPrice, work_cost = item.UWcost, work_sell = item.UWsell
-        }, JsonOptions));
-        meta.Cell(metaRow, 1).Value = (double)item.Id;
-        meta.Cell(metaRow, 2).Value = (double)item.SystemId;
-        // Reject unsafe IDs before conversion to double, not after possible rounding.
-        if (item.Id <= 0 || item.Id > 999_999_999_999_999L ||
-            item.SystemId <= 0 || item.SystemId > 999_999_999_999_999L)
-            throw new InvalidDataException("ID позиции не представим в Excel.");
+            // Reject unsafe IDs before conversion to double, not after possible rounding.
+            if (item.Id <= 0 || item.Id > 999_999_999_999_999L ||
+                item.SystemId <= 0 || item.SystemId > 999_999_999_999_999L)
+                throw new InvalidDataException("ID позиции не представим в Excel.");
+            Text(meta.Cell(metaRow, 3), JsonSerializer.Serialize(new
+            {
+                name, unit, qty = item.Qty, supplier, purchase_price = item.Plan,
+                price = item.UPrice, work_cost = item.UWcost, work_sell = item.UWsell
+            }, JsonOptions));
+            meta.Cell(metaRow, 1).Value = (double)item.Id;
+            meta.Cell(metaRow, 2).Value = (double)item.SystemId;
+        }
         Text(ws.Cell(row, 1), system);
         Text(ws.Cell(row, 2), name, true);
         Text(ws.Cell(row, 3), unit, true);
@@ -221,7 +230,7 @@ internal static class SummaryRoundTripExport
         Number(ws.Cell(row, 8), item.UPrice, true);
         Number(ws.Cell(row, 12), item.UWcost, true);
         Number(ws.Cell(row, 13), item.UWsell, true);
-        ws.Cell(row, 21).Value = (double)item.Id;
+        if (meta is not null) ws.Cell(row, 21).Value = (double)item.Id;
         // U-Z are Python v1; AA-AF hold exact untouched C# financial inputs and totals.
         Number(ws.Cell(row, 22), item.MCost - item.Qty * (item.UCost ?? 0m));
         Number(ws.Cell(row, 23), 0m);

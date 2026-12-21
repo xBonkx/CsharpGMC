@@ -190,11 +190,16 @@ public partial class EstimateView
             SqlWriteReceipt.IsConfirmed(_scopedSession, step.Command.Intent, step.Result);
     }
 
-    private bool CanExpandOwnScopedArea(EstimateDocument snapshot)
+    private bool CanExpandOwnScopedArea(EstimateDocument snapshot, long? summaryId = null)
     {
         if (!ReferenceEquals(snapshot, _estimate) || !ScopedHistoryReady(undo: true) ||
             _scopedUndo[^1] is not { Command.Adapter: SqlAreaBySystemCommand command } previous) return false;
-        try { return command.HasOwnUnexpandedGroups(previous.Result, _scopedSession); }
+        try
+        {
+            return summaryId is long selected
+                ? command.HasOwnSummary(previous.Result, _scopedSession, selected)
+                : command.HasOwnUnexpandedGroups(previous.Result, _scopedSession);
+        }
         catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return false; }
     }
 
@@ -234,19 +239,10 @@ public partial class EstimateView
         catch (Exception ex) { if (owner()) SetStatus(ex.Message, true); }
     }
 
-    private bool CanExpandOwnScopedAreaRow(EstimateDocument snapshot, long summaryId)
-    {
-        if (!ReferenceEquals(snapshot, _estimate) || !ScopedHistoryReady(undo: true) ||
-            _scopedUndo[^1] is not { Command.Adapter: SqlAreaBySystemCommand command } previous) return false;
-        try { return command.HasOwnSummary(previous.Result, _scopedSession, summaryId); }
-        catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return false; }
-    }
-
     private async Task ExpandOwnScopedAreaAsync(long? summaryId = null, Func<bool>? selectionCurrent = null)
     {
         if (_estimate is not { } snapshot || _scopedPublishedArea is not { } area ||
-            !(summaryId is long selected ? CanExpandOwnScopedAreaRow(snapshot, selected) :
-                CanExpandOwnScopedArea(snapshot))) return;
+            !CanExpandOwnScopedArea(snapshot, summaryId)) return;
         var previous = _scopedUndo[^1];
         var owner = CaptureScopedAreaOwner(area, snapshot);
         bool Handoff() => owner() && selectionCurrent?.Invoke() != false && OwnAreaHistoryStepCurrent(true, previous);

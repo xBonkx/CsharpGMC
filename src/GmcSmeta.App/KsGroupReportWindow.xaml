@@ -209,6 +209,7 @@
                 <Border Background="White" BorderBrush="#E4E8EF"
                         BorderThickness="1" CornerRadius="6" Padding="4">
                     <DataGrid local:TableColumnMenu.Key="ks-group-previous" local:TableColumnMenu.Protect="Номер группы" CellStyle="{StaticResource CompactCostCell}" x:Name="PreviousGrid" IsReadOnly="True" AutoGenerateColumns="False"
+                              MouseDoubleClick="PreviousGrid_DoubleClick"
                               CanUserAddRows="False" CanUserDeleteRows="False" RowHeaderWidth="0"
                               ColumnHeaderStyle="{StaticResource KsQuantityHeader}" MinRowHeight="27"
                               EnableRowVirtualization="True" EnableColumnVirtualization="True"

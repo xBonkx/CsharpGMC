@@ -24,6 +24,9 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         { Schema32Fixture: true, Locked: false, Kind: "kp", StageOf: null, AgreementId: null,
           BaseContractId: null, Form: "", AnnexNumber: "" };
 
+    internal static bool SameSections(Original current,Original expected) =>
+        current.Identity==expected.Identity && current.Title==expected.Title && current.Sections.SequenceEqual(expected.Sections);
+
     internal SqlSectionCreateCommand(string nonce, Original baseline, Guid operation, Guid session,
         string name, long? anchor, bool subsection = false)
     {
@@ -171,8 +174,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
         RequireIntent(intent);
         var contract = original.Identity.ContractId;
         var live = Read(conn, tx, contract, default);
-        if (live.Identity != original.Identity || live.Title != original.Title ||
-            !live.Sections.SequenceEqual(original.Sections))
+        if (!SameSections(live, original))
             throw new SqlWriteDependencyException("Состав систем или документ изменился. Обновите смету.");
         var inserted = SqlServerDatabase.InsertSectionInTransaction(conn, tx, contract, name, plan);
         if (inserted.Id > int.MaxValue) throw new SqlWriteDependencyException("ID системы вне диапазона сметы.");

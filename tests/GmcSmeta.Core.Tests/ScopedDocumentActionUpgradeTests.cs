@@ -46,4 +46,20 @@ public sealed class ScopedDocumentActionUpgradeTests
         Assert.DoesNotContain("prepareMissing", method);
         Assert.DoesNotContain("GRANT ", method, StringComparison.OrdinalIgnoreCase);
     }
+    [Fact]
+    public void PositionPromotionOptInReusesTheGuardedSystemShapeAndCanOnlyRegisterItsOwnKind()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var program = File.ReadAllText(Path.Combine(root!.FullName, "tools/runtime-setup/GmcSmeta.RuntimeSetup/Program.cs"));
+        Assert.Contains("or \"--enable-position-to-section\", _, _, _]", program);
+        var route = program.IndexOf("\"--enable-position-to-section\" => SqlRuntimeObjectCreateUpgrade.EnablePositionToSection", StringComparison.Ordinal);
+        var backup = program.IndexOf("var backupPath = Backup(conn, target", StringComparison.Ordinal);
+        var commit = program.IndexOf("tx.Commit();", backup, StringComparison.Ordinal);
+        Assert.True(backup >= 0 && route > backup && commit > route);
+        var upgrade = File.ReadAllText(Path.Combine(root.FullName, "src/GmcSmeta.Core/Db/SqlRuntimeObjectCreateUpgrade.cs"));
+        Assert.Contains("EnableKind(conn, tx, target, deployment, epoch, SqlPositionToSectionCommand.FixtureKind, ReviewedSystemShape)", upgrade);
+        Assert.Contains("EnableKind(conn, tx, target, deployment, epoch, SqlSystemCopyCommand.FixtureKind, ReviewedSystemShape)", upgrade);
+    }
+
 }

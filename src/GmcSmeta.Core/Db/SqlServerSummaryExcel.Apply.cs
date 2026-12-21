@@ -198,7 +198,7 @@ public static partial class SqlServerSummaryExcel
         int contractId, string revision, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var hint = tx is null ? "" : "WITH(UPDLOCK,HOLDLOCK)";
+        var hint = tx is null || tx.IsolationLevel == IsolationLevel.Snapshot ? "" : "WITH(UPDLOCK,HOLDLOCK)";
         SummaryRoundTripPlan.Document document;
         using (var command = new SqlCommand($"""
             SELECT c.id,c.object_id,c.created_at,o.name,c.name,c.locked,o.archived,c.stage_of,c.stage_rest,

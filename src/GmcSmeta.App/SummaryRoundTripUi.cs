@@ -23,7 +23,7 @@ internal static class SummaryRoundTripUi
         return SqlSchemaCompatibility.IsWritablePilot(builder.InitialCatalog, builder.DataSource);
     }
 
-    internal static void OpenMenu(Button button, bool canImport, Action export, Action import, Action report)
+    internal static void OpenMenu(Button button, bool canImport, Action export, Action? import, Action report)
     {
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
         void Add(string text, Action action, bool enabled = true)
@@ -34,8 +34,8 @@ internal static class SummaryRoundTripUi
         }
         // Python cost_summary_view.py uses the download icon on the parent,
         // with plain text menu actions. Keep the existing C# report separately.
-        Add("Выгрузить сводную…", export);
-        Add("Загрузить изменения…", import, canImport);
+        Add(import is null ? "Выгрузить расчётную сводную (без обратной загрузки)…" : "Выгрузить сводную…", export);
+        if (import is not null) Add("Загрузить изменения…", import, canImport);
         menu.Items.Add(new Separator());
         Add("Выгрузить текущий вид (отчёт)…", report);
         button.ContextMenu = menu;

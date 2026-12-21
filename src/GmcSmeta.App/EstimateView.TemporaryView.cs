@@ -373,7 +373,7 @@ public partial class EstimateView
         }
         if (selected is { IsAreaSummary: true, IsVirtual: false })
         {
-            bool AreaRowReady() => document is not null && singleReal && CanExpandOwnScopedAreaRow(document, selected.Id);
+            bool AreaRowReady() => document is not null && singleReal && CanExpandOwnScopedArea(document, selected.Id);
             Add("Развернуть эту строку м² обратно", () =>
             {
                 if (_scopedReadNonce is not null) _ = ExpandOwnScopedAreaAsync(selected.Id, SelectionCurrent);

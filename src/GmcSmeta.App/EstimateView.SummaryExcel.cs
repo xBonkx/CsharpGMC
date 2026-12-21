@@ -6,6 +6,7 @@ using System.Windows;
 using ClosedXML.Excel;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -13,7 +14,9 @@ public partial class EstimateView
 {
     private CancellationTokenSource? _summaryExcelCancellation;
 
-    internal async void SummaryExcel_Click(object sender, RoutedEventArgs e)
+    internal async void SummaryExcel_Click(object sender, RoutedEventArgs e) => await ExportSummaryExcelAsync(calculation: false);
+
+    private async Task ExportSummaryExcelAsync(bool calculation)
     {
         if (_summaryExcelCancellation is not null) return;
         if (!SummarySnapshotReady || _summaryCellWorkerActive ||
@@ -32,6 +35,8 @@ public partial class EstimateView
         var observed = _summaryFeedObserved;
         var kinds = _summaryFeedKinds;
         var data = _costSummaryData;
+        var includeProcurementIdentity = data?.Rows.FirstOrDefault()?.ProcurementIdentityKnown == true;
+        if (calculation && nonce is null) return;
         var amounts = _summaryPublishedAmounts;
         var visit = _summaryFeedVisit;
         var load = _summaryLoadVersion;
@@ -63,24 +68,34 @@ public partial class EstimateView
         }
         // Capture the displayed report before the modal save dialog. A later
         // refresh cannot mix rows, totals or title from a different view.
-        var snapshot = rows.Select(row => row with { MemberIds = row.MemberIds.ToArray() }).ToArray();
-        var title = "Сводная — " + (_estimate?.Title ?? _contractId.ToString());
+        SummaryRow[] snapshot = calculation ? [] : rows.Select(row => row with { MemberIds = row.MemberIds.ToArray() }).ToArray();
+        var title = (calculation ? "Сводная для расчётов — " : "Сводная — ") + (_estimate?.Title ?? _contractId.ToString());
         using var cancellation = new CancellationTokenSource();
         _summaryExcelCancellation = cancellation;
         var token = cancellation.Token;
         // The retained observation has already proved the displayed basis
         // unchanged. Probe from that exact observation, not a newer owner.
         SqlWriteFeedCursor? validatedCursor = null;
+        SqlWriteFeedCursor? calculationCursor = null;
+        SummaryRoundTripPlan.Snapshot? bookSource = null;
         async Task RequireFresh(CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
             if (nonce is null || observed is not { IsPartial: false } || kinds is null || data is null)
                 throw new SqlWriteDependencyException("Нет полного снимка экспорта сводной.");
+            if (bookSource is { } source)
+            {
+                validatedCursor = await SqlKpExportProjection.VerifyAsync(connection, nonce, calculationCursor, kinds,
+                    (conn, tx, inner) => SqlServerSummaryExcel.CaptureForCalculation(
+                        conn, tx, contract, includeProcurementIdentity, inner).Export,
+                    fresh => fresh.Document == source.Document && SqlKpExportProjection.SameSummary(source.Summary, fresh.Summary), ct);
+                return;
+            }
             validatedCursor = await SqlKpExportProjection.VerifyAsync(connection, nonce, observed, kinds,
                 (conn, tx, inner) =>
                 {
                     var fresh = SqlServerCostSummary.Summary(conn, contract, out var totals, out _, inner,
-                        transaction: tx, rehearsalSchema: 32);
+                        transaction: tx, rehearsalSchema: 32, includeProcurementIdentity: includeProcurementIdentity);
                     if (totals is null || totals.Id != contract)
                         throw new SqlWriteDependencyException("Документ сводной больше недоступен.");
                     return fresh;
@@ -94,11 +109,32 @@ public partial class EstimateView
         if (SummaryExcelButton is { } button) button.IsEnabled = false;
         try
         {
+            if (calculation && nonce is not null && observed is not null && kinds is not null && data is not null)
+            {
+                var captured = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, inner) =>
+                {
+                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, inner, displayed: observed);
+                    if (checkpoint.HistoryLost || !checkpoint.Cursor.IsCompletedContinuationOf(observed) ||
+                        !checkpoint.EnabledKinds.SetEquals(kinds))
+                        throw new SqlWriteDependencyException("Обновите сводную перед выгрузкой.");
+                    var capture = SqlServerSummaryExcel.CaptureForCalculation(conn, tx, contract, includeProcurementIdentity, inner);
+                    if (capture.Export.Document.Identity.ObjectId != displayedDocument.ObjectId ||
+                        !SqlKpExportProjection.SameSummary(data, capture.Financial))
+                        throw new SqlWriteDependencyException("Данные сводной изменились. Обновите её перед выгрузкой.");
+                    return (capture.Export, checkpoint.Cursor);
+                }, token);
+                (bookSource, calculationCursor) = captured;
+            }
+            if (calculation && bookSource is null) return;
             await ContractDocumentSave.XlsxAsync(Window.GetWindow(this), title,
-                () => SummaryDisplayedExcel.Create(snapshot, token), token,
+                () => bookSource is not { } source ? SummaryDisplayedExcel.Create(snapshot, token) :
+                    SummaryRoundTripExport.Create(new(source.Document.Identity, source.Document.Title,
+                        source.Summary, source.Document.TransportCost, source.Document.TransportAmount), token, calculationOnly: true), token,
                 isCurrent: nonce is null ? null : CurrentExport,
                 requireFresh: nonce is null ? null : RequireFresh);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { if (CurrentOwnedBasis()) SetStatus($"Excel: {ex.Message}", true); }
         finally
         {
             _summaryExcelCancellation = null;

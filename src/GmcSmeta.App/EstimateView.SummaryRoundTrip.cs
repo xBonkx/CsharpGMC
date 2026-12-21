@@ -20,11 +20,19 @@ public partial class EstimateView
     internal void SummaryExcelMenu_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || _summaryExcelCancellation is not null || !SummarySnapshotReady || _summaryCellWorkerActive) return;
-        // The displayed report is read-only and already captured from the owned
-        // snapshot. Editable round-trip Excel still requires its own migration.
+        // Both downloads reuse their existing exporters. Never expose the
+        // legacy import in an owned session, even though Excel is editable locally.
         if (_scopedReadNonce is not null)
         {
-            SummaryExcel_Click(sender, e);
+            var nonce = _scopedReadNonce;
+            var visit = _summaryFeedVisit;
+            var cursor = _scopedSummaryCursor;
+            var document = _doc;
+            bool Current() => nonce == _scopedReadNonce && visit == _summaryFeedVisit &&
+                ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(document, _doc);
+            SummaryRoundTripUi.OpenMenu(button, false,
+                () => { if (Current()) _ = ExportSummaryExcelAsync(calculation: true); },
+                import: null, report: () => { if (Current()) SummaryExcel_Click(sender, e); });
             return;
         }
         var target = new SummaryRoundTripUi.Target(_sqlConnectionString, _contractId, _summaryRevision);

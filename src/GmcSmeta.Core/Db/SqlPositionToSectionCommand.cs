@@ -120,7 +120,7 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
             RequireSchema(conn,tx,ct);
             var layout=SqlSectionCreateCommand.Read(conn,tx,sections.Identity.ContractId,ct,sections.Identity);
             var positions=ReadRows(conn,tx,sections.Identity.ContractId,ct);
-            if(!SameSections(layout,sections) || document.NativePositionOrders is not { } native || native.Count!=positions.Length ||
+            if(!SqlSectionCreateCommand.SameSections(layout,sections) || document.NativePositionOrders is not { } native || native.Count!=positions.Length ||
                 !positions.All(p=>p.Id<=int.MaxValue && native.TryGetValue((int)p.Id,out var displayed) &&
                     displayed.SystemId==p.SystemId && displayed.ParentId==p.ParentId && displayed.Order==p.Order &&
                     displayed.StageSource==p.StageSource && displayed.Outside==p.Outside))
@@ -137,9 +137,6 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
             return new SqlPositionToSectionCommand(nonce,sections,positions,picks,operation,owner);
         },CancellationToken.None);
     }
-
-    private static bool SameSections(SqlSectionCreateCommand.Original current,SqlSectionCreateCommand.Original expected) =>
-        current.Identity==expected.Identity && current.Title==expected.Title && current.Sections.SequenceEqual(expected.Sections);
 
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
