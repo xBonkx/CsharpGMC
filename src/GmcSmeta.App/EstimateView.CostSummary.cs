@@ -1912,7 +1912,7 @@ public partial class EstimateView
         var supplierMarkup = CreateScopedSummarySupplierMarkupMenuItem(selection, hit, MenuOwnerCurrent);
         if (ids.Count == 0 && supplierIds.Length == 0 && supplierBatch is null && supplierMarkup is null &&
             !IsScopedSummarySupplierHeading(hit) && !IsScopedSummarySystemHeading(hit) &&
-            !IsScopedSummaryLegalMainSystemHeading(hit) && !IsScopedSummaryNumberedMainSystemHeading(hit))
+            !IsScopedSummaryLegalMainSystemHeading(hit) && !IsScopedSummaryLinkedPlanSystemHeading(hit))
         {
             e.Handled = true;
             return;

@@ -250,11 +250,21 @@ public sealed class SqlActExtraDeleteQuantityTests
         var changedRate=Math.BitDecrement(rate);
         Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(discountHeader,
             MatchingHeader(inherited with {Discount=changedRate,ContractDiscount=changedRate})));
+        var ownRate=inherited with {DiscountOverride=true,ContractDiscount=23d};
+        var ownRateHeader=MatchingHeader(ownRate);
+        var ownRateCommand=Delete(original with {Header=ownRateHeader});
+        Assert.True(ownRateCommand.IsDeletion);
+        Assert.DoesNotContain(ownRateCommand.Intent.Changes,c=>c.Target.Field is "discount_percent" or "discount_override");
+        Assert.Contains(ownRateCommand.Intent.Expectations,e=>e.Target.Entity==SqlWriteEntity.Act &&
+            e.Target.Field=="discount_override" && e.Expected.MatchesNative(true));
+        Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(ownRateHeader,MatchingHeader(ownRate with {Discount=changedRate})));
+        Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(ownRateHeader,MatchingHeader(ownRate with {ContractDiscount=23.001d})));
+        Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(discountHeader,MatchingHeader(inherited with {DiscountOverride=true})));
+        Assert.True(SqlActExtraCommand.CanDeleteSpecialEmpty(MatchingHeader(ownRate with {Discount=0d})));
         foreach(var unsupported in new[]{
-            inherited with {Discount=changedRate}, inherited with {DiscountOverride=true},
-            inherited with {ManualTotalCents=1,DiscountOverride=true},
-            inherited with {Discount=100.001d,ContractDiscount=100.001d},
-            inherited with {Discount=-0.001d,ContractDiscount=-0.001d}})
+            inherited with {Discount=changedRate}, ownRate with {ManualTotalCents=1},
+            ownRate with {Discount=100.001d}, ownRate with {ContractDiscount=100.001d},
+            ownRate with {Discount=-0.001d}, ownRate with {ContractDiscount=-0.001d}})
             Assert.False(SqlActExtraCommand.CanDeleteSpecialEmpty(MatchingHeader(unsupported)));
         Assert.True(SqlActExtraCommand.CanDeleteSpecialEmpty(MatchingHeader(scope with {Discount=-0d})));
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=MatchingHeader(haveDs:false)}));

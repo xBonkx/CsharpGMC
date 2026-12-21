@@ -409,10 +409,10 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     // stay bit-exact through the displayed, transaction and post-journal checks.
     internal static bool CanDeleteSpecialEmpty(SqlActChargeOriginal header) =>
         header.Identity is { SpecialForm:not null, Signed:false, GrossAdjustmentCents:0,
-            SectionJson.Length:0, ManualTotalCents:-1, SmrBySystem:false, DiscountOverride:false,
-            Discount:>=0d and <=100d } &&
-        // The act keeps its saved inherited rate; deletion never refreshes it.
-        (header.Identity is { Discount:0d, ContractDiscount:0d } ||
+            SectionJson.Length:0, ManualTotalCents:-1, SmrBySystem:false,
+            Discount:>=0d and <=100d, ContractDiscount:>=0d and <=100d } &&
+        // Keep the act's saved rate, whether explicit or inherited.
+        (header.Identity.DiscountOverride || header.Identity is { Discount:0d, ContractDiscount:0d } ||
             SameFloat(header.Identity.Discount,header.Identity.ContractDiscount)) &&
         header.Field==SqlActChargeField.Pnr && header.ExtraFinancialStorageDigest is null &&
         header.NativeRequisites is {Length:3} &&

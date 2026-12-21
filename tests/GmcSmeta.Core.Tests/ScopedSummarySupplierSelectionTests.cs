@@ -101,6 +101,41 @@ public sealed class ScopedSummarySupplierSelectionTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MixedMaterialsDisplayedGroupBindsBothKindsAndKeepsGeneratedUndoIdentity(bool known)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var existing = new[] { Original(epoch, 2, 13, "buy") };
+        var missing = new SqlMaterialSupplierAbsence(1, 41, epoch, 22, 9, null, "Труба 2", "м",
+            false, null, null) { OrdinaryRootForm = "kp" };
+        var selected = known ? new SqlSupplierChoice(55, "Новый", epoch) : null;
+        var key = (missing.Name, missing.Unit);
+        SqlMaterialSupplierCreateCommand Prepare(SqlMaterialSupplierAbsence absent, (string Name, string Unit)? group) =>
+            SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing, [(absent, 44L)], selected,
+                "Новый", operation, session, wideMaterials: true, groupKey: group);
+        var command = Prepare(missing, key);
+        _ = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.NotEqual(Prepare(missing, null).Intent.RequestFingerprint, command.Intent.RequestFingerprint);
+        var groupEvidence = Assert.Single(command.Intent.Expectations, x => x.Target.Field == "display_group");
+        Assert.Contains("\"Ids\":[2,41]", Assert.IsType<string>(groupEvidence.Expected.Value));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(missing with { Name = "Отвод" }, key));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(missing with { ContractId = 50 }, key));
+        var proof = new SqlMaterialSupplierCreateCommand.CreatedProof(101, new DateTime(123456), "operator", new(55, "Новый"));
+        var payload = command.EncodeBatchProof([proof]);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(x =>
+            new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))) { GeneratedIdentity = payload };
+        var inverse = command.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Contains(groupEvidence, inverse.Intent.Expectations);
+        Assert.Equal(proof, Assert.Single(inverse.DecodeBatchProof(payload, new(command.Intent))));
+        Assert.Equal("Прежний", inverse.Intent.Changes.Single(c => c.Target.Id == 2).Desired.Value);
+        Assert.Null(inverse.Intent.Changes.Single(c => c.Target.Id == 41).Desired.Value);
+    }
+
+    [Theory]
     [InlineData(0, 248)]
     [InlineData(32, 192)]
     [InlineData(1, 200)]

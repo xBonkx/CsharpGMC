@@ -412,7 +412,8 @@ public static partial class SqlServerProcurement
     }
 
     private static bool CanPairSheetInvoice(SqlProcurementField field) =>
-        field is SqlProcurementField.OrderRef or SqlProcurementField.DueDate or SqlProcurementField.Note or SqlProcurementField.FactCost;
+        field is SqlProcurementField.OrderRef or SqlProcurementField.DueDate or SqlProcurementField.Note or
+            SqlProcurementField.FactCost or SqlProcurementField.Replacement;
 
     // Two distinct workbook columns; each can fill a different exact set of rows.
     // Reuse both scalar reviewers by projecting away only the other proposed fill;
@@ -435,6 +436,7 @@ public static partial class SqlServerProcurement
                     SqlProcurementField.OrderRef => r with { OrderRef="" },
                     SqlProcurementField.Note => r with { Note="" },
                     SqlProcurementField.FactCost => r with { CostPrice=null },
+                    SqlProcurementField.Replacement => r with { Replacement="" },
                     _ => r with { DueDate=null }
                 }).ToArray();
             return plan with { Rows=rows,Decisions=PlanSheet(rows,plan.Targets,false) };

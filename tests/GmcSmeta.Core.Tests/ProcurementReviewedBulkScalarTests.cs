@@ -126,24 +126,35 @@ public sealed class ProcurementReviewedBulkScalarTests
     [InlineData("disjoint")]
     [InlineData("another-field")]
     [InlineData("linked")]
-    [InlineData("manual-note")]
-    public void PairedSheetNoteAndInvoiceKeepExactReferencesAndOwnUndo(string scenario)
+    [InlineData("manual-value")]
+    [InlineData("replacement-same-rows")]
+    [InlineData("replacement-disjoint")]
+    [InlineData("replacement-another-field")]
+    [InlineData("replacement-linked")]
+    [InlineData("replacement-manual-value")]
+    public void PairedSheetTextAndInvoiceKeepExactReferencesAndOwnUndo(string scenario)
     {
         const string nonce="abcdef0123456789abcdef0123456789";
-        const string note="Новая строка\r\nК заявке";
+        var replacement=scenario.StartsWith("replacement-",StringComparison.Ordinal);
+        if(replacement) scenario=scenario["replacement-".Length..];
+        var field=replacement ? SqlProcurementField.Replacement : SqlProcurementField.Note;
+        var column=SqlProcurementFieldPolicy.Column(field);
+        const string value="Новая строка\r\nК заявке";
         var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var op=Guid.NewGuid(); var group=Guid.NewGuid();
-        var noteFirst=scenario=="disjoint" ? " \t " : scenario=="manual-note" ? "Ручная запись" : "";
+        var beforeText=scenario=="disjoint" ? " \t " : scenario=="manual-value" ? "Ручная запись" : "";
         var rows=new[]{
             new SqlServerProcurement.SheetRow(1,"С","А","шт",1,"","","",scenario=="disjoint" ? "" : "INV-1",
-                null,null,scenario=="another-field" ? "Новая замена" : "",note),
+                null,null,replacement ? value : scenario=="another-field" ? "Новая замена" : "",
+                replacement ? scenario=="another-field" ? "Новое примечание" : "" : value),
             new SqlServerProcurement.SheetRow(2,"С","Б","шт",1,"","","",scenario=="disjoint" ? "INV-2" : "",
                 null,null,"","")
         };
         var targets=new[]{
             new SqlServerProcurement.SheetCandidate(1,"С","А","шт",1,scenario=="linked",null,"","ordered",
-                "Ручной заказ",scenario=="disjoint" ? "Ручной счёт" : "",null,null,"",noteFirst) { NativeSource="buy" },
+                "Ручной заказ",scenario=="disjoint" ? "Ручной счёт" : "",null,null,
+                replacement ? beforeText : "",replacement ? "" : beforeText) { NativeSource="buy" },
             new SqlServerProcurement.SheetCandidate(2,"С","Б","шт",1,false,null,"","ordered",
-                "","",null,null,"","Другое ручное примечание") { NativeSource="buy" }
+                "","",null,null,"Другая ручная замена","Другое ручное примечание") { NativeSource="buy" }
         };
         var plan=new SqlServerProcurement.OwnedSheetPlan(17,null!,rows,SqlServerProcurement.PlanSheet(rows,targets,false),
             targets,[],new string('A',64));
@@ -157,28 +168,28 @@ public sealed class ProcurementReviewedBulkScalarTests
             });
             return;
         }
-        Assert.Equal(SqlProcurementField.Note,SqlServerProcurement.ClassifyOwnedSheetFill(plan));
-        var (notes,invoices)=SqlServerProcurement.ReviewPairedInvoice(plan,SqlProcurementField.Note)!.Value;
-        Assert.Equal(note,notes[1]);
+        Assert.Equal(field,SqlServerProcurement.ClassifyOwnedSheetFill(plan));
+        var (text,invoices)=SqlServerProcurement.ReviewPairedInvoice(plan,field)!.Value;
+        Assert.Equal(value,Assert.Single(text).Value);
         var invoiceId=scenario=="disjoint" ? 2L : 1L;
         Assert.Equal("INV-"+invoiceId,invoices[invoiceId]);
-        SqlProcurementFieldCommand Part(SqlProcurementField field,IReadOnlyDictionary<long,string> inputs,string before)
+        SqlProcurementFieldCommand Part(SqlProcurementField targetField,IReadOnlyDictionary<long,string> inputs,string before)
         {
             var id=Assert.Single(inputs).Key;
             var original=new SqlProcurementFieldOriginal(Original(epoch,id,SqlProcurementField.DueDate).Identity,
-                10000+id,field,SqlWriteValue.From(before),null);
+                10000+id,targetField,SqlWriteValue.From(before),null);
             return SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,[original],op,session,inputs,default,group);
         }
-        var cmd=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,Part(SqlProcurementField.Note,notes,noteFirst),
-            notes,Part(SqlProcurementField.InvoiceRef,invoices,""));
+        var cmd=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,Part(field,text,beforeText),
+            text,Part(SqlProcurementField.InvoiceRef,invoices,""));
         Assert.Equal(2,cmd.Intent.Changes.Count);
-        Assert.Equal(note,cmd.Intent.Changes.Single(c=>c.Target.Field=="note").Desired.Value);
+        Assert.Equal(value,cmd.Intent.Changes.Single(c=>c.Target.Field==column).Desired.Value);
         Assert.Equal(10000+invoiceId,cmd.Intent.Changes.Single(c=>c.Target.Field=="invoice_ref").Target.Id);
         var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
         Assert.Equal(2,cmd.AdvanceConfirmed(session,ack).Count);
         var undo=cmd.CreateInverse(session,ack,Guid.NewGuid());
-        Assert.Equal(noteFirst,undo.Intent.Changes.Single(c=>c.Target.Field=="note").Desired.Value);
+        Assert.Equal(beforeText,undo.Intent.Changes.Single(c=>c.Target.Field==column).Desired.Value);
         Assert.Equal("",undo.Intent.Changes.Single(c=>c.Target.Field=="invoice_ref").Desired.Value);
     }
 

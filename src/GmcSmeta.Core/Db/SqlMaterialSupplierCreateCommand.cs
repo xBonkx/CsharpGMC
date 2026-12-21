@@ -101,7 +101,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 row.OrdinaryRootForm != first.OrdinaryRootForm || row.Locked))
             throw new SqlWriteDependencyException("Не подтверждён общий владелец, снимок или поставщик.");
         foreach (var target in targets) RequireOriginal(nonce, target);
-        var group = groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierAbsences(targets, displayedGroup) : null;
+        var group = groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierRoots(targets, displayedGroup) : null;
         return new(nonce, first, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name), name,
             operation, session, null, false, creation: targets, summaryLeaves: summaryName is not null,
             summaryFirstName: summaryName, summaryCatalogId: summaryCatalogs?.GetValueOrDefault(first.PositionId),

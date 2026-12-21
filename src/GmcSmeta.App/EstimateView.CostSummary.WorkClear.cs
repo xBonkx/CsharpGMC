@@ -43,12 +43,15 @@ public partial class EstimateView
         ScopedSummaryLegalMainPrice && _summaryMode == "kp" &&
         row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
 
-    private bool IsScopedSummaryNumberedMainSystemHeading(SummaryRow row) =>
+    private bool IsScopedSummaryLinkedPlanSystemHeading(SummaryRow row) =>
         _summaryMode == "kp" &&
-        _doc is { Kind: "main", IsStage: false, StageRest: false, IsKpArchived: false } &&
+        _doc is { IsStage: false, StageRest: false, IsKpArchived: false } &&
         _estimate is { Locked: false, MoneyFromStages: false } &&
-        FinancialBasisCurrent(_scopedSummaryNumberedPlan, _scopedSummaryCursor) &&
-        row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
+        row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null } &&
+        (_doc.Kind == "main" && FinancialBasisCurrent(_scopedSummaryNumberedPlan, _scopedSummaryCursor) ||
+         _doc.Kind == "dop" && ScopedSummaryUnfiltered &&
+            _scopedSummaryFinancial is { LegalAddendumSummaryPlanProven: true } addendum &&
+            FinancialBasisCurrent(addendum, _scopedSummaryCursor));
 
     private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
@@ -135,8 +138,8 @@ public partial class EstimateView
         var legalMainSystem = IsScopedSummaryLegalMainSystemHeading(hit);
         var kpSystem = IsScopedSummarySystemHeading(hit);
         var sameGroup = IsScopedSummarySamePriceGroup(hit, allowMain: true);
-        var numberedSystem = IsScopedSummaryNumberedMainSystemHeading(hit);
-        var groupedPlan = legalMainSystem || kpSystem || sameGroup || numberedSystem;
+        var linkedSystem = IsScopedSummaryLinkedPlanSystemHeading(hit);
+        var groupedPlan = legalMainSystem || kpSystem || sameGroup || linkedSystem;
         if ((!groupedPlan && (_summaryMode != "kp" || hit.Kind != "pos")) ||
             (groupedPlan && (selection.Length != 1 ||
                 hit.MemberIds.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)) ||
@@ -162,16 +165,10 @@ public partial class EstimateView
         const string purchase = "Очистить закупочную цену материала";
         var main = document.Kind == "main";
         var addendum = document.Kind == "dop";
-        if (addendum)
+        var numbered = main && FinancialBasisCurrent(_scopedSummaryNumberedPlan, cursor) ? _scopedSummaryNumberedPlan : null;
+        if (addendum || numbered is not null)
         {
-            if (!groupedPlan && selection.Length == 1 &&
-                (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost"))))
-                AddFinancialPlanClear(purchase);
-            return;
-        }
-        if (main && _scopedSummaryNumberedPlan is { } numbered && FinancialBasisCurrent(numbered, cursor))
-        {
-            if (numberedSystem || (!groupedPlan && selection.Length == 1 &&
+            if (linkedSystem || (!groupedPlan && selection.Length == 1 &&
                 (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost")))))
                 AddFinancialPlanClear(purchase, numbered);
             return;
@@ -367,24 +364,25 @@ public partial class EstimateView
                 hasValue |= price.Value is not null || formula.Value is not null;
             }
             if (!hasValue) return;
-            SqlFinancialGraphCommand.SummaryPlanClearTarget[]? numberedMembers = null;
-            if (numberedSystem)
+            SqlFinancialGraphCommand.SummaryPlanClearTarget[]? linkedMembers = null;
+            if (linkedSystem)
             {
                 var full = data.Rows.Where(InGroup).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
                 if (full.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
                     full.Any(record => record is not { ProcurementIdentityKnown: true, Fact: false, Kids: false })) return;
-                numberedMembers = full.Select(record => new SqlFinancialGraphCommand.SummaryPlanClearTarget(
+                linkedMembers = full.Select(record => new SqlFinancialGraphCommand.SummaryPlanClearTarget(
                     new(record.Id, record.SystemId, record.Name, record.Unit), record.NativeProcurementId)).ToArray();
-                if (!SqlFinancialGraphCommand.MatchesNumberedMainSummaryPlanSystem(basis.Original, system, numberedMembers) ||
-                    !targets.ToHashSet().IsSubsetOf(numberedMembers)) return;
+                if (!SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original, system, linkedMembers) ||
+                    addendum && targets.Length != linkedMembers.Length ||
+                    !targets.ToHashSet().IsSubsetOf(linkedMembers)) return;
             }
-            var countLabel = numberedMembers is { Length: var total } && total != targets.Length
+            var countLabel = linkedMembers is { Length: var total } && total != targets.Length
                 ? $"{targets.Length} из {total}" : targets.Length.ToString();
             var item = new MenuItem { Header = $"{caption} ({countLabel})" };
             SqlWritePreparedCommand Prepare()
             {
                 var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(original, targets, Guid.NewGuid(), session,
-                    numberedSystem: numberedSystem ? system : null, numberedMembers: numberedMembers);
+                    linkedSystem: linkedSystem ? system : null, linkedMembers: linkedMembers);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
             item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),
@@ -394,7 +392,7 @@ public partial class EstimateView
                     FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
                     (groupIds is null
                         ? !selection.Where((row, i) => row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any()
-                        : (numberedSystem ? IsScopedSummaryNumberedMainSystemHeading(hit) :
+                        : (linkedSystem ? IsScopedSummaryLinkedPlanSystemHeading(hit) :
                             sameGroup ? IsScopedSummarySamePriceGroup(hit, allowMain: true) :
                             main ? IsScopedSummaryLegalMainSystemHeading(hit) : IsScopedSummarySystemHeading(hit)) &&
                             hit.SystemId == system && hit.Name == groupName && hit.Unit == groupUnit &&

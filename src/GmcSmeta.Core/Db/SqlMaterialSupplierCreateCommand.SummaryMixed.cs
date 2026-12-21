@@ -8,10 +8,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
 
     internal static SqlMaterialSupplierCreateCommand AssignSummaryMixed(string nonce,
         SqlProcurementFieldOriginal[] current, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] absent,
-        SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session, bool wideMaterials = false)
+        SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session, bool wideMaterials = false, (string Name, string Unit)? groupKey = null)
     {
         proposedName = RequireName(proposedName);
-        if (current.Length < 1 || !FitsCreationScope(current.Length, absent.Length) ||
+        if (current.Length < 1 || groupKey.HasValue && !wideMaterials || !FitsCreationScope(current.Length, absent.Length) ||
             !CanReassign(current, wideMaterials) || current.Any(row => row.Identity.ParentId is not null ||
                 row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string) ||
             current.Select(row => row.PositionId).Concat(absent.Select(row => row.Original.PositionId)).Distinct().Count()
@@ -33,15 +33,17 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
             throw new SqlWriteDependencyException("Поставщик или владелец закупок изменились.");
         var missing = absent.Select(row => row.Original).OrderBy(row => row.PositionId).ToArray();
         foreach (var target in missing) RequireOriginal(nonce, target);
+        var group = groupKey is { } displayedGroup ? SqlCostGroupOriginal.FromOwnedMaterialSupplierRoots(missing, displayedGroup, existing) : null;
 
         return new(nonce, owner, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name),
             choice is null ? proposedName : null, operation, session, null, false,
             targets: existing, creation: missing, summaryLeaves: true, summaryFirstName: proposedName,
-            summaryBatchCatalogIds: absent.ToDictionary(row => row.Original.PositionId, row => row.CatalogId));
+            summaryBatchCatalogIds: absent.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), materialGroup: group);
     }
 
     private SqlWriteReceipt ApplySummaryMixed(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
+        materialGroup?.RequireCurrent(conn, tx);
         var prior = previous is { } history ? ReadBatchProof(conn, tx, history, default) : null;
         var known = prior?[0].Supplier ?? selected;
         var old = rows.Select(OldSupplier).ToArray();
@@ -75,6 +77,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
 
     private bool MatchesSummaryMixedResult(SqlConnection conn, SqlTransaction tx, CreatedProof[] proofs, CancellationToken token)
     {
+        materialGroup?.RequireCurrent(conn, tx);
         RequireSummaryLeaf(conn, tx, token);
         var supplier = proofs[0].Supplier;
         var old = rows.Select(OldSupplier).ToArray();

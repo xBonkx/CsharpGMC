@@ -9,9 +9,24 @@ internal sealed class ScopedExcelQuantityBatchEvidence
 {
     internal const int MaxSelected = 32;
 
-    // Omitted positions and exact matches that differ only in ignored
-    // prices/notes remain read-only. Real conflicts still block the write.
+    // A genuinely new root in an existing section has no target to mutate.
+    // SafeForBulk rules out possible renames; do not make an added row writable.
+    internal static bool IsReferenceOnlyNewRoot(ExcelExistingDifference difference) => difference is
+        { Kind: ExcelExistingChangeKind.Added, Existing: null, SafeToApply: true, SafeForBulk: true,
+            CanConfirmLegacySource: false, Action: ExcelExistingAction.Skip,
+            Source: { Ordinal: > 0, StableId: null, ParentOrdinal: null, ParentName: "" } };
+
+    internal static ExcelExistingDifference ForScopedPreview(ExcelExistingDifference difference) =>
+        IsReferenceOnlyNewRoot(difference) ? new()
+        {
+            Kind = difference.Kind, Source = difference.Source, Existing = null,
+            Explanation = "Новая строка из Excel, только для сравнения. В КП не добавится."
+        } : difference;
+
+    // Omitted and independently unmatched rows remain read-only. Real
+    // conflicts still block the write; only exact quantity changes may be selected.
     internal static bool SupportsDifference(ExcelExistingDifference difference) =>
+        IsReferenceOnlyNewRoot(difference) ||
         difference.Kind is ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged ||
         difference is { Existing: not null, SafeToApply: false, SafeForBulk: false,
             CanConfirmLegacySource: false, Action: ExcelExistingAction.Skip } &&
@@ -69,7 +84,7 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         {
             token.ThrowIfCancellationRequested();
             if (!SupportsDifference(difference))
-                throw new SqlWriteDependencyException("Запись недоступна: в Excel есть новые или спорные строки.");
+                throw new SqlWriteDependencyException("Запись недоступна: в Excel есть спорные или связанные строки.");
             if (difference.Source is not { } source || !selected.Remove(source.Ordinal)) continue;
             if (difference is not { Kind: ExcelExistingChangeKind.Changed, SafeToApply: true, SafeForBulk: true,
                     CanConfirmLegacySource: false, Existing: { IsImported: true, HasChildren: false,

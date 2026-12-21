@@ -61,6 +61,7 @@ public static partial class SqlServerExcelExistingUpdate
                 {
                     { ReferenceOnlyPriceNoteDifference: true } => "Цены и примечания останутся из КП",
                     { Kind: ExcelExistingChangeKind.DeletedInSource } => "Нет в Excel, останутся в КП",
+                    _ when ScopedExcelQuantityBatchEvidence.IsReferenceOnlyNewRoot(row) => "Новые строки Excel, не добавятся в КП",
                     _ => row.Kind.ToString()
                 }).Select(g => $"{g.Key}: {g.Count()}"));
             var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan,
@@ -71,7 +72,8 @@ public static partial class SqlServerExcelExistingUpdate
                 foreach (var difference in plan.Differences)
                     difference.ScopedApplyAllowed = difference.Source is { } sourceRow && eligible.Contains(sourceRow.Ordinal);
             }
-            return new ScopedSpecificationPreview(plan.Differences, summary, cursor, apply, reason);
+            var published = plan.Differences.Select(ScopedExcelQuantityBatchEvidence.ForScopedPreview).ToArray();
+            return new ScopedSpecificationPreview(published, summary, cursor, apply, reason);
         }, token);
     }
 
@@ -80,7 +82,7 @@ public static partial class SqlServerExcelExistingUpdate
         ExcelExistingUpdatePlan plan, int preservedCount, CancellationToken token)
     {
         if (!plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
-            return (null, "Запись недоступна: в Excel есть новые или спорные строки. Подготовьте блок с точными соответствиями.");
+            return (null, "Запись недоступна: в Excel есть спорные или связанные строки. Подготовьте блок с точными соответствиями.");
         var candidates = plan.Differences.Where(row => row is { Kind: ExcelExistingChangeKind.Changed, SafeForBulk: true, CanConfirmLegacySource: false, Source: not null })
             .Select(row => row.Source!.Ordinal).Take(ScopedExcelQuantityBatchEvidence.MaxSelected + 1).ToArray();
         if (candidates.Length == 0)

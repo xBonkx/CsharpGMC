@@ -3,6 +3,29 @@ namespace GmcSmeta.Core.Tests;
 public sealed class EstimateDocumentActionsSourceTests
 {
     [Fact]
+    public void OrdinaryStageDeleteUsesOnlyTheExistingConfirmedTrashAndRestoreRoute()
+    {
+        var menu = Source("EstimateView.InlineStages.cs");
+        Assert.Contains("? CanDeleteScopedInlineStage(snapshot, stage) : Writable()", menu);
+        Assert.Contains("await InvokeScopedStageActionAsync(stage, action, snapshot)", menu);
+        var stages = Source("EstimateView.ScopedStages.cs");
+        var gate = stages.Split("private bool ScopedStageDeletionContextCurrent", 2)[1]
+            .Split("private Func<bool> CaptureScopedStageOwner", 2)[0];
+        Assert.Contains("SqlStageDeleteCommand.FixtureKind", gate);
+        Assert.Contains("SqlStageRestoreCommand.FixtureKind", gate);
+        Assert.Contains("!stage.Rest && !stage.Locked", gate);
+        var remove = stages.Split("else if (action == \"delete\")", 2)[1]
+            .Split("else if (action is ", 2)[0];
+        var capture = remove.IndexOf("CaptureOwnedSchema32Async", StringComparison.Ordinal);
+        var confirm = remove.IndexOf("ConfirmStageCommand", StringComparison.Ordinal);
+        var submit = remove.IndexOf("ownerBeforeAdmission", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && capture < confirm && confirm < submit);
+        Assert.Contains("CaptureScopedStageOwner(null, nonce, forOwnSubmission: true)", remove);
+        Assert.Contains("ScopedStageReady(stages, forDeletion: true)", stages);
+        Assert.Contains("!MatchesScopedStageMembers(stages, original.Group)", stages);
+    }
+
+    [Fact]
     public void OrdinaryInlineStageUsesTheExistingCreationWriterOnlyAfterAdmission()
     {
         Assert.Contains(GmcSmeta.Core.Db.SqlStageCreationCommand.FixtureKind,
@@ -26,7 +49,7 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("creation.ReadCreatedId(conn, tx, fullId, pending.Intent.OperationId, token)", stages);
 
         var submit = Source("EstimateView.ScopedDiscount.cs");
-        Assert.Contains("prepared.Adapter is (SqlPositionOrderCommand or SqlStageCreationCommand) && ownerBeforeAdmission is not null", submit);
+        Assert.Contains("prepared.Adapter is (SqlPositionOrderCommand or SqlStageCreationCommand or SqlStageDeleteCommand) && ownerBeforeAdmission is not null", submit);
         Assert.Contains("displayAccepted = () => { RequireStageReadback(); begin?.Invoke(); };", submit);
         Assert.True(submit.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);", StringComparison.Ordinal) <
             submit.IndexOf("try { displayAccepted?.Invoke(); }", StringComparison.Ordinal));

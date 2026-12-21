@@ -67,12 +67,13 @@ public partial class EstimateView
         return snapshot;
     }
 
-    private bool ScopedStageReady(InlineStagesSnapshot snapshot, bool forCreation = false) =>
+    private bool ScopedStageReady(InlineStagesSnapshot snapshot, bool forCreation = false, bool forDeletion = false) =>
         _estimate is { } estimate && ScopedEstimateReady(estimate) && _inlineStagesOn &&
         _visibleEstimateMode == "estimate" && !_inlineStagesLoading && !_inlineStageCommandBusy &&
         ReferenceEquals(snapshot, _inlineStagesData) && snapshot.ScopedCursor is { } cursor &&
         cursor.IsCompletedContinuationOf(_scopedCursor) && snapshot.Revision == _serverRevision &&
-        (forCreation ? ScopedStageCreationContextCurrent(snapshot) : InlineStageParentEditable(snapshot));
+        (forCreation ? ScopedStageCreationContextCurrent(snapshot) :
+         forDeletion ? ScopedStageDeletionContextCurrent(snapshot) : InlineStageParentEditable(snapshot));
 
     private bool ScopedStageCreationContextCurrent(InlineStagesSnapshot snapshot) =>
         snapshot.FullMutationProblem is null && !_stageReadbackRequired &&
@@ -84,6 +85,20 @@ public partial class EstimateView
 
     private bool CanCreateScopedInlineStage(InlineStagesSnapshot snapshot) =>
         !HasUnsettledCacheWrites && ScopedStageReady(snapshot, forCreation: true);
+
+    private bool ScopedStageDeletionContextCurrent(InlineStagesSnapshot snapshot) =>
+        snapshot.FullMutationProblem is null && !_stageReadbackRequired &&
+        _doc is { Kind: "kp", StageOf: null, StageRest: false, Locked: false, IsKpArchived: false,
+            BaseContractId: null } && _estimate is { Locked: false } &&
+        _scopedFeedKinds?.Contains(SqlStageRestoreCommand.FixtureKind) == true && _stageEditSession is null &&
+        !HasActiveEstimateEdit() && !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm: true);
+
+    private bool CanDeleteScopedInlineStage(InlineStagesSnapshot snapshot, SqlServerStages.StageInfo stage) =>
+        stage.Id is > 0 and <= int.MaxValue && !stage.Rest && !stage.Locked && stage.StageSum is null &&
+        _scopedFeedKinds?.Contains(SqlStageDeleteCommand.FixtureKind) == true &&
+        snapshot.Stages.Any(item => ReferenceEquals(stage, item)) && !HasUnsettledCacheWrites &&
+        ScopedStageReady(snapshot, forDeletion: true) && Window.GetWindow(this) is MainWindow main &&
+        main.IsCurrentEstimatePage(_contractId, _objectId, this);
 
     private Func<bool> CaptureScopedStageOwner(InlineStagesSnapshot? snapshot, string nonce, bool forOwnSubmission = false)
     {
@@ -189,7 +204,8 @@ public partial class EstimateView
             if (original.Group.Epoch != _scopedCursor?.ProtocolEpoch ||
                 (original.Snapshot.FullId == _contractId &&
                     (original.Snapshot.ObjectId != _objectId ||
-                    (_inlineStagesOn && (_inlineStagesData is not { } stages || !ScopedStageReady(stages) ||
+                    (_inlineStagesOn && (_inlineStagesData is not { } stages ||
+                        !(ScopedStageReady(stages) || ScopedStageReady(stages, forDeletion: true)) ||
                         !MatchesScopedStageMembers(stages, original.Group))))))
                 throw new SqlWriteDependencyException("Контекст КП или распределение изменились. Повторите выбор после обновления.");
             var command = SqlStageRestoreCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
@@ -393,11 +409,13 @@ public partial class EstimateView
 
     private async Task InvokeScopedStageActionAsync(SqlServerStages.StageInfo stage, string action, InlineStagesSnapshot snapshot)
     {
-        if (_scopedReadNonce is not { } nonce || !CanRunInlineStageCommand(snapshot)) return;
-        var owner = CaptureScopedStageOwner(snapshot, nonce);
+        var deletion = action == "delete";
+        if (_scopedReadNonce is not { } nonce ||
+            !(deletion ? CanDeleteScopedInlineStage(snapshot, stage) : CanRunInlineStageCommand(snapshot))) return;
+        var owner = CaptureScopedStageOwner(deletion ? null : snapshot, nonce);
         var session = _scopedSession;
-        bool Current() => owner() && (ReferenceEquals(stage, snapshot.Rest) ||
-            snapshot.Stages.Any(item => ReferenceEquals(stage, item)));
+        bool Current() => owner() && (deletion ? CanDeleteScopedInlineStage(snapshot, stage) :
+            ReferenceEquals(stage, snapshot.Rest) || snapshot.Stages.Any(item => ReferenceEquals(stage, item)));
         if (!Current()) return;
         try
         {
@@ -461,8 +479,13 @@ public partial class EstimateView
                     "Распределение количеств и денег полного КП будет пересчитано.")) return;
                 if (!Current()) return;
                 var command = SqlStageDeleteCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
-                await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Удаление этапа", "stage_exists", stage.Name, current: Current);
+                var admissionOwner = CaptureScopedStageOwner(null, nonce, forOwnSubmission: true);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Удаление этапа", "stage_exists", stage.Name, ownerBeforeAdmission: () =>
+                        admissionOwner() && ReferenceEquals(snapshot, _inlineStagesData) && _inlineStagesOn &&
+                        Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this) &&
+                        _scopedFeedKinds?.Contains(SqlStageDeleteCommand.FixtureKind) == true &&
+                        ScopedStageDeletionContextCurrent(snapshot));
             }
             else if (action is "put" or "clear")
             {

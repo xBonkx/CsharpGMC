@@ -202,7 +202,43 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
-    public void NewOrUnconfirmedWorkbookSourceStillRefusesTheBatch()
+    public void NewOrdinaryWorkbookRowIsShownButCannotBeInsertedWithExactQuantityUpdate()
+    {
+        var old = Existing();
+        var newSource = Incoming(old, 2, "Отвод") with { StableId = null, Number = "2" };
+        var input = Incoming(old);
+        var plan = Plan([old], [input, newSource]);
+        var addition = Assert.Single(plan.Differences, row => row.Kind == ExcelExistingChangeKind.Added);
+        Assert.True(addition.SafeForBulk);
+        var published = ScopedExcelQuantityBatchEvidence.ForScopedPreview(addition);
+        Assert.Equal(addition.Source, published.Source);
+        Assert.False(published.ScopedApplyAllowed);
+        published.Apply = true;
+        Assert.False(published.Apply);
+        Assert.Contains("В КП не добавится", published.Explanation);
+        var staged = Prepare(plan, [Raw(old)], [1]);
+        Assert.Equal(old.Id, Assert.Single(staged.Edits).Existing.Id);
+        Assert.All(SqlEstimateIdentityCommand.CreateExcelQuantityBatch(staged, Guid.NewGuid(), Guid.NewGuid()).Intent.Changes,
+            change => Assert.Equal(old.Id, change.Target.Id));
+        Assert.Throws<SqlWriteDependencyException>(() => ApplyBoth(plan));
+        addition.Apply = true;
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, [Raw(old)], [1]));
+
+        foreach (var unproved in new[]
+        {
+            newSource with { StableId = 987 }, newSource with { SectionPath = "Новый раздел" },
+            newSource with { ParentOrdinal = 1, ParentName = input.Name },
+        })
+            Assert.Throws<SqlWriteDependencyException>(() => Prepare(Plan([old], [input, unproved]), [Raw(old)], [1]));
+        var possiblyRenamed = Existing(2, "Отвод с изменённой маркировкой") with { Number = "3" };
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(Plan([old, possiblyRenamed], [input, newSource]), [Raw(old), Raw(possiblyRenamed)], [1]));
+
+        void ApplyBoth(ExcelExistingUpdatePlan plan) => Prepare(plan, [Raw(old)], [1, 2]);
+    }
+
+    [Fact]
+    public void SimilarNewOrUnconfirmedWorkbookSourceStillRefusesTheBatch()
     {
         var old = Existing();
         var second = Existing(2, "Хомут");

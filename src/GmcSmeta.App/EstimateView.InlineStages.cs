@@ -505,11 +505,15 @@ public partial class EstimateView
         menu.Items.Add(open);
         void Add(string label, string glyph, string action, bool danger = false)
         {
-            var item = ContextMenuIcons.Create(label, glyph, Writable(), danger: danger);
+            bool Allowed() => action == "delete" && _scopedReadNonce is not null
+                ? CanDeleteScopedInlineStage(snapshot, stage) : Writable();
+            var item = ContextMenuIcons.Create(label, glyph, Allowed(), danger: danger);
             item.Click += async (_, _) =>
             {
-                if (!Writable()) return;
-                await InvokeInlineStageActionAsync(stage.Id, action, snapshot);
+                if (!Allowed()) return;
+                if (action == "delete" && _scopedReadNonce is not null)
+                    await InvokeScopedStageActionAsync(stage, action, snapshot);
+                else await InvokeInlineStageActionAsync(stage.Id, action, snapshot);
             };
             menu.Items.Add(item);
         }

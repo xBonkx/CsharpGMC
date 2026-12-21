@@ -567,19 +567,26 @@ public sealed class SqlCostGroupOriginal
         return result;
     }
 
-    internal static SqlCostGroupOriginal FromOwnedMaterialSupplierAbsences(
-        IReadOnlyList<SqlMaterialSupplierAbsence> rows, (string Name, string Unit) displayedGroup)
+    internal static SqlCostGroupOriginal FromOwnedMaterialSupplierRoots(
+        IReadOnlyList<SqlMaterialSupplierAbsence> rows, (string Name, string Unit) displayedGroup,
+        IReadOnlyList<SqlProcurementFieldOriginal>? existing = null)
     {
-        if (rows.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions)
-            throw new SqlWriteDependencyException("Недоступен полный состав группы без закупок.");
+        existing ??= [];
+        if (rows.Count == 0 || (long)rows.Count + existing.Count is < 2 or > SqlProcurementFieldCommand.MaxPositions)
+            throw new SqlWriteDependencyException("Недоступен полный состав группы закупок.");
         var first = rows[0];
         var result = new SqlCostGroupOriginal(first.ContractId, SqlCostGroupMode.Same, null,
-            displayedGroup.Name, displayedGroup.Unit, null, rows.Select(row => row.PositionId), ownedMaterials: true)
+            displayedGroup.Name, displayedGroup.Unit, null,
+            rows.Select(row => row.PositionId).Concat(existing.Select(row => row.PositionId)), ownedMaterials: true)
         { ProtocolEpoch = first.ProtocolEpoch };
         if (result.ProtocolEpoch == Guid.Empty || rows.Any(row => row.ContractId != first.ContractId || row.ObjectId != first.ObjectId ||
             row.ProtocolEpoch != first.ProtocolEpoch || row.Locked || row.ParentId is not null ||
-            !result.Matches(row.SystemId, row.Name, row.Unit, null)))
-            throw new SqlWriteDependencyException("Изменился исходный состав группы без закупок.");
+            !result.Matches(row.SystemId, row.Name, row.Unit, null)) ||
+            existing.Any(row => row.Field != SqlProcurementField.Supplier || row.ContractId != first.ContractId ||
+                row.Identity.ObjectId != first.ObjectId || row.ProtocolEpoch != first.ProtocolEpoch || row.DocumentLocked ||
+                row.NativeParentId is not null || row.LegalOwner is not null || row.LegalOutOfKp == true ||
+                !result.Matches(row.Identity.SystemId, row.Identity.Name.Value as string, row.Identity.Unit.Value as string, null)))
+            throw new SqlWriteDependencyException("Изменился исходный состав группы закупок.");
         return result;
     }
 

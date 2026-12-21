@@ -166,10 +166,11 @@ public partial class EstimateView
         var dependent = _materialsMode is "sup" or "sup_same";
         if (_materialsMode != "same" && !dependent ||
             row.MemberIds.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions) return null;
-        var completeAbsence = firstGroup && _materialsMode == "same" && row.MemberIds.Length <= SqlProcurementFieldCommand.MaxPositions &&
-            basis is { Locked: false, CanCreateSupplierRow: true, Directory: not null } &&
-            row.MemberIds.All(id => AbsentEligible(id) && basis.Absent[id].OrdinaryRootForm is not null && _materialsById[id].ParentId is null);
-        if (!completeAbsence && !row.MemberIds.All(id => Eligible(id) && _materialsById[id].ParentId is null)) return null;
+        var completeWithAbsence = firstGroup && _materialsMode == "same" && row.MemberIds.Length <= SqlProcurementFieldCommand.MaxPositions &&
+            basis is { Locked: false, CanCreateSupplierRow: true, Directory: not null } && row.MemberIds.Any(basis.Absent.ContainsKey) &&
+            row.MemberIds.All(id => (Eligible(id) || AbsentEligible(id) && basis.Absent[id].OrdinaryRootForm is not null) &&
+                _materialsById[id].ParentId is null);
+        if (!completeWithAbsence && !row.MemberIds.All(id => Eligible(id) && _materialsById[id].ParentId is null)) return null;
         var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
         var ids = row.MemberIds.Order().ToArray();
         if (!_materialsTop.Where(p => MaterialsMerge.IdentityKey(p.Name, p.Unit) == key &&
@@ -341,6 +342,10 @@ public partial class EstimateView
     private MaterialsRow[]? ScopedMaterialsSupplierActionSelection(long[] ids)
     {
         if (ScopedMaterialsSelection("supplier", ids, supplierGroupCreation: true) is not { } rows) return null;
+        if (rows is [{ IsGroup: true }] && _materialsMode == "same" && _scopedMaterialsSupplier is { } groupBasis &&
+            ids.Any(groupBasis.Originals.ContainsKey) && ids.Any(groupBasis.Absent.ContainsKey) &&
+            (ScopedMaterialsReassignmentGroup(groupBasis, rows, ids, firstGroup: true) is not { } groupKey ||
+                CaptureMixedMaterialsSupplier(groupBasis, ids, rows, groupKey) is null)) return null;
         // Locked documents keep the legacy mixed clear. In the ordinary
         // unsigned supplier-group screen, one complete root supplier group can
         // be cleared together with independent components. The existing root
@@ -443,12 +448,13 @@ public partial class EstimateView
 
     private (SqlProcurementFieldOriginal[] Existing, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] Missing,
         ScopedMaterialsMarkupBasis Markup)? CaptureMixedMaterialsSupplier(ScopedMaterialsSupplierBasis basis,
-            long[] ids, MaterialsRow[] selection)
+            long[] ids, MaterialsRow[] selection, (string Name, string Unit)? groupKey)
     {
-        if (_materialsMode != "kp" || basis is not { Locked: false, CanCreateSupplierRow: true, Directory: not null } ||
+        if ((!groupKey.HasValue && (_materialsMode != "kp" || selection.Length != ids.Length)) ||
+            basis is not { Locked: false, CanCreateSupplierRow: true, Directory: not null } ||
             _doc is not { Kind: "kp", IsStage: false, StageRest: false } ||
             _estimate is not { Locked: false, MoneyFromStages: false } ||
-            ids.Length < 2 || !SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) || selection.Length != ids.Length ||
+            ids.Length < 2 || !SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) ||
             !ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey) ||
             _scopedMaterialsMarkup is not { } markup || !ReferenceEquals(markup.Cursor, basis.Cursor))
             return null;
@@ -456,11 +462,14 @@ public partial class EstimateView
         var existing = new List<SqlProcurementFieldOriginal>();
         var missing = new List<(SqlMaterialSupplierAbsence Original, long? CatalogId)>();
         var remaining = ids.ToHashSet();
-        foreach (var row in selection)
+        if (groupKey.HasValue && _materialsById.Values.Any(p => p.ParentId is long parent && remaining.Contains(parent)))
+            return null;
+        var sources = groupKey.HasValue ? ids.Select(id => _materialsById.GetValueOrDefault(id)) : selection.Select(row =>
+            row is { IsGroup: false, IsSub: false, IsSystemHeader: false, HasChildren: false, Source: { } source } &&
+            row.PositionId == source.Id ? source : null);
+        foreach (var source in sources)
         {
-            if (row is not { IsGroup: false, IsSub: false, IsSystemHeader: false, HasChildren: false,
-                    Source: { ParentId: null, IsAreaSummary: false, Work: false } source } ||
-                row.PositionId != source.Id || !remaining.Remove(source.Id)) return null;
+            if (source is not { ParentId: null, IsAreaSummary: false, Work: false } || !remaining.Remove(source.Id)) return null;
             if (basis.Originals.TryGetValue(source.Id, out var original))
                 existing.Add(original);
             else if (basis.Absent.TryGetValue(source.Id, out var absent) &&
@@ -494,10 +503,10 @@ public partial class EstimateView
         // never the root batch or an aggregate's selection.
         var first = selection is [{ IsGroup: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
-        var mixed = CaptureMixedMaterialsSupplier(basis, ids, selection);
-        // First assignment can also use one complete same-name root group.
-        // Mixed merged rows and components are not part of this route.
         var groupKey = ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true);
+        var mixed = CaptureMixedMaterialsSupplier(basis, ids, selection, groupKey);
+        // First assignment can also use one complete same-name root group.
+        // Components are not part of the grouped route.
         var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&
             ids.Length > 1 && SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) &&
             (groupKey.HasValue || selection.All(row => !row.IsGroup && !row.IsSub)) &&
@@ -561,9 +570,10 @@ public partial class EstimateView
                     _materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor) &&
                     ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) &&
                     ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup) &&
+                    (!groupKey.HasValue || ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey) &&
                     GridSelectionScope.Rows(MaterialsGrid).SequenceEqual(selection, ReferenceEqualityComparer.Instance);
                 var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
-                    assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true);
+                    assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true, groupKey: groupKey);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                     "Поставщик материалов", "supplier", name, recoveryPositions: ids, ownerBeforeAdmission: OwnerCurrent);
                 return;

@@ -43,10 +43,11 @@ internal sealed partial class SqlFinancialGraphCommand
         original.Graph.Cells.Any(cell => cell.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } &&
             cell.Value.Value is long parent && ids.Contains(parent));
 
-    internal static bool MatchesNumberedMainSummaryPlanSystem(SqlFinancialGraphOriginal original, long system,
+    internal static bool MatchesLinkedSummaryPlanSystem(SqlFinancialGraphOriginal original, long system,
         IReadOnlyList<SummaryPlanClearTarget> members)
     {
-        if (system <= 0 || !SupportsSummaryNumberedMainPlanClear(original) ||
+        if (system <= 0 ||
+            !(SupportsSummaryNumberedMainPlanClear(original) || SupportsSummaryLegalAddendumPlanClear(original)) ||
             !original.Graph.Cells.TryGetValue(new(SqlWriteEntity.System, system, "contract_id"), out var owner) ||
             !owner.MatchesNative(original.Identity.ContractId) || !ValidSummaryPlanTargets(original, members))
             return false;
@@ -58,26 +59,27 @@ internal sealed partial class SqlFinancialGraphCommand
     }
 
     internal static SqlFinancialGraphCommand CreateSummaryPlanClear(SqlFinancialGraphOriginal original,
-        IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session, long? numberedSystem = null,
-        IReadOnlyList<SummaryPlanClearTarget>? numberedMembers = null)
+        IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session, long? linkedSystem = null,
+        IReadOnlyList<SummaryPlanClearTarget>? linkedMembers = null)
     {
         if (!ValidSummaryPlanTargets(original, selection))
             throw new SqlWriteDependencyException("Недоступен исходный состав выбранных закупочных цен Сводной.");
         var targets = selection.OrderBy(target => target.Row.Position).ToArray();
         var factProof = targets;
-        if (numberedSystem is long system)
+        if (linkedSystem is long system)
         {
-            factProof = numberedMembers?.OrderBy(member => member.Row.Position).ToArray() ?? targets;
-            if (!MatchesNumberedMainSummaryPlanSystem(original, system, factProof) ||
+            factProof = linkedMembers?.OrderBy(member => member.Row.Position).ToArray() ?? targets;
+            if (!MatchesLinkedSummaryPlanSystem(original, system, factProof) ||
+                original.Identity.Kind == "dop" && targets.Length != factProof.Length ||
                 !targets.ToHashSet().IsSubsetOf(factProof))
-                throw new SqlWriteDependencyException("Изменился полный состав системы номерного приложения.");
+                throw new SqlWriteDependencyException("Не подтверждён полный состав системы приложения или ДС.");
         }
         else
         {
-            if (numberedMembers is not null || original.IsNumberedMain && targets.Length != 1)
+            if (linkedMembers is not null || original.IsNumberedMain && targets.Length != 1)
                 throw new SqlWriteDependencyException("Изменился полный состав системы номерного приложения.");
             if (original.Identity.Kind == "dop" && targets.Length != 1)
-                throw new SqlWriteDependencyException("В ДС доступна очистка закупочной цены только одной обычной позиции.");
+                throw new SqlWriteDependencyException("Для очистки закупочной цены в ДС выберите одну обычную позицию или полную систему.");
             if (SummaryPlanHasChildren(original, targets.Select(target => target.Row.Position).ToHashSet()))
                 throw new SqlWriteDependencyException("Очистка закупочной цены требует обычных строк без комплектующих.");
         }
