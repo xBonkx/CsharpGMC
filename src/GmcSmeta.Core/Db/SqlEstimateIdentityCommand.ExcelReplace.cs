@@ -19,16 +19,50 @@ internal sealed partial class SqlEstimateIdentityCommand
         if (ids.Count is < 1 or > PastedPositions.MaxRows || ids.Distinct().Count()!=ids.Count ||
             original.Owner is not { Kind:"kp",Locked:false,StageOf:null,AgreementId:null,BaseContractId:null,Form:"" })
             return false;
-        long system=0;
         var chosen=ids.ToHashSet();
         foreach(var id in ids)
         {
             if (!original.Rows.TryGetValue(id,out var row) ||
                 row is not {Parent:null,StageSource:null,SourceOwner:null,Outside:false} ||
-                SqlEstimateIdentityOriginal.Summary(row) || system>0 && system!=row.System) return false;
-            system=row.System;
+                SqlEstimateIdentityOriginal.Summary(row) || row.System<=0) return false;
         }
-        return system>0 && !original.Rows.Values.Any(r=>r.Parent is long parent && chosen.Contains(parent));
+        return !original.Rows.Values.Any(r=>r.Parent is long parent && chosen.Contains(parent));
+    }
+
+    // Match the estimate projection: roots by order then ID; each root is
+    // followed by its subsections, then the next root. Within one section the
+    // ordinary rows keep their native order; click order never chooses a pair.
+    internal static void RequireExcelReplacementOrder(SqlEstimateIdentityOriginal original,
+        IReadOnlyList<ExcelReplacement> replacements, SqlSectionOrderOriginal? sections)
+    {
+        var input=replacements.Select(r=>(Id:r.Input.PositionId,System:original.Rows[r.Input.PositionId].System,r.Order)).ToArray();
+        var systems=input.Select(row=>row.System).ToHashSet();
+        var rank=new Dictionary<long,int>();
+        if(systems.Count>1)
+        {
+            if(sections is null || sections.Identity!=original.Owner)
+                throw new SqlWriteDependencyException("Изменился исходный порядок разделов сметы.");
+            var children=sections.Entries.ToLookup(entry=>entry.ParentId);
+            var byId=sections.Entries.ToDictionary(entry=>entry.Id);
+            if(systems.Any(system=>!byId.TryGetValue(system,out var entry) || entry.StageSource is not null ||
+                entry.ParentId is long parent && byId[parent].StageSource is not null))
+                throw new SqlWriteDependencyException("Не подтверждён состав выбранных разделов сметы.");
+            foreach(var root in children[null].OrderBy(entry=>entry.Order).ThenBy(entry=>entry.Id))
+            {
+                rank.Add(root.Id,rank.Count);
+                foreach(var child in children[root.Id].OrderBy(entry=>entry.Order).ThenBy(entry=>entry.Id))
+                    rank.Add(child.Id,rank.Count);
+            }
+        }
+        if(!input.SequenceEqual(input.OrderBy(row=>rank.GetValueOrDefault(row.System)).ThenBy(row=>row.Order).ThenBy(row=>row.Id)))
+            throw new SqlWriteDependencyException("Пары Excel не соответствуют отображённому порядку выбранных строк.");
+    }
+
+    private void RequireExcelReplacementSections(SqlConnection conn,SqlTransaction tx,CancellationToken ct)
+    {
+        if(excelReplacementSections is { } shown &&
+            !shown.SameScope(SqlSectionOrderOriginal.Read(conn,tx,original.Owner.ContractId,ct)))
+            throw new SqlWriteDependencyException("Порядок разделов изменился. Замена не подтверждена.");
     }
 
     private static string Key(Row row) => Catalog.Key(row.Name.Value as string ?? "", row.Unit.Value as string ?? "");
@@ -70,7 +104,7 @@ internal sealed partial class SqlEstimateIdentityCommand
 
     internal static Task<SqlWritePreparedCommand> PrepareExcelReplacementAsync(string connection,
         SqlEstimateIdentityOriginal original, SqlFinancialGraphOriginal financial, IReadOnlyList<ExcelReplacement> replacements,
-        SqlWriteFeedCursor shown, Guid session) =>
+        SqlWriteFeedCursor shown, Guid session, SqlSectionOrderOriginal? sections = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection,original.Nonce,(conn,tx,ct)=>
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
@@ -80,6 +114,7 @@ internal sealed partial class SqlEstimateIdentityCommand
                 original.Owner!=financial.Identity || original.Owner.ProtocolEpoch!=shown.ProtocolEpoch ||
                 !SupportsExcelReplacement(original,ids))
                 throw new SqlWriteDependencyException("Не подтверждён исходный состав выбранных строк сметы.");
+            RequireExcelReplacementOrder(original,replacements,sections);
             SqlWriteValue Native(long id,string field) => financial.Graph.Cells.TryGetValue(Target(id,field),out var value)
                 ?value:throw new SqlWriteDependencyException("Нет исходных финансовых значений выбранных строк.");
             var before=new Dictionary<long,Row>(); var after=new Dictionary<long,Row>();
@@ -96,7 +131,9 @@ internal sealed partial class SqlEstimateIdentityCommand
             var keys=ReadExcelReplacementCatalog(conn,tx,retarget.Select(Key).Distinct(StringComparer.Ordinal).ToArray(),ct,pin:false);
             foreach(var row in retarget) after[row.Id]=row with {Catalog=SqlWriteValue.From(keys[Key(row)])};
             if (after.Values.All(row=>row==before[row.Id])) throw new SqlWriteDependencyException("Нет изменений для замены.");
-            var command=new SqlEstimateIdentityCommand(original,ExcelReplaceKind,ids,before,after,null,Guid.NewGuid(),session);
+            var command=new SqlEstimateIdentityCommand(original,ExcelReplaceKind,ids,before,after,null,Guid.NewGuid(),session,
+                excelReplacementSections:sections);
+            command.RequireExcelReplacementSections(conn,tx,ct);
             _=command.ReadExcelReplacementLeafEvidence(conn,tx,ct,pin:false);
             return SqlWriteExecutor.Prepare(command.Intent,command);
         },CancellationToken.None);
@@ -183,6 +220,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(known.Any(row=>CatalogId(row)!=keys[Key(row)]))
                 throw new SqlWriteDependencyException("Привязка справочника изменилась. Замена отменена.");
         }
+        RequireExcelReplacementSections(conn,tx,default);
         RequireCurrent(conn,tx,before,catalogs.ToDictionary(p=>p.Key,p=>p.Value.Before),default);
         var originalLeaves=ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true);
         RequireCatalog();
@@ -223,6 +261,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
             {GeneratedIdentity=EncodeProof(catalogs)};
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        RequireExcelReplacementSections(conn,tx,default);
         RequireCurrent(conn,tx,after,catalogs.ToDictionary(p=>p.Key,p=>p.Value.After),default);
         var proof=ReadProof(conn,tx,new(intent),default);
         if(!ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true).SequenceEqual(originalLeaves) ||

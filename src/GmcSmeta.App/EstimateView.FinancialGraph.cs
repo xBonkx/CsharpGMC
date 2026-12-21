@@ -8,7 +8,7 @@ public partial class EstimateView
 {
     private sealed record ScopedFinancialBasis(SqlWriteFeedCursor Cursor, SqlFinancialGraphOriginal Original)
     {
-        internal bool LegalMainSummaryPlanProven { get; init; }
+        internal bool LegalMainSummaryPriceProven { get; init; }
     }
     private ScopedFinancialBasis? _scopedEstimateFinancial;
     private ScopedFinancialBasis? _scopedSummaryFinancial;

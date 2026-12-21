@@ -18,11 +18,16 @@ public static partial class SqlServerDatabase
         if(update.ExecuteNonQuery()!=count) throw new DBConcurrencyException("Часть позиций исчезла при записи. Вся вставка отменена.");
     }
 
-    internal static void WriteNumericActRows(SqlConnection conn,SqlTransaction tx,string table,string field,long contract,bool nullAsZero,bool filterOwner)
+    internal static void WriteNumericActRows(SqlConnection conn,SqlTransaction tx,string table,string field,long contract,bool nullAsZero,bool filterOwner,bool changedOnly=false)
     {
         RequireNumericRowsTable(table,field);
         if(field is not ("price" or "work_price")) return;
-        using var update=new SqlCommand($"UPDATE al SET [{field}]="+(nullAsZero?"ISNULL(s.val,0)":"s.val")+$" FROM dbo.act_lines AS al JOIN {table} AS s ON s.id=al.position_id JOIN dbo.acts AS a ON a.id=al.act_id WHERE a.signed=0"+(filterOwner?" AND a.contract_id=@contract":""),conn,tx) {CommandTimeout=120};
+        var value = nullAsZero ? "ISNULL(s.val,0)" : "s.val";
+        var changed = changedOnly
+            ? $" AND (al.[{field}]<>{value} OR (al.[{field}] IS NULL AND {value} IS NOT NULL) OR (al.[{field}] IS NOT NULL AND {value} IS NULL))"
+            : "";
+        using var update=new SqlCommand($"UPDATE al SET [{field}]={value} FROM dbo.act_lines AS al JOIN {table} AS s ON s.id=al.position_id JOIN dbo.acts AS a ON a.id=al.act_id WHERE a.signed=0"+
+            (filterOwner?" AND a.contract_id=@contract":"")+changed,conn,tx) {CommandTimeout=120};
         update.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;update.ExecuteNonQuery();
     }
 

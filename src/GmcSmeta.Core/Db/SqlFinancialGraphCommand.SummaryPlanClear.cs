@@ -10,7 +10,7 @@ internal sealed partial class SqlFinancialGraphCommand
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
     internal bool RequiresSummaryClearFactProof => summaryPlanClear is not null;
 
-    internal static bool SupportsSummaryLegalMainPlanClear(SqlFinancialGraphOriginal original) =>
+    internal static bool SupportsSummaryLegalMainPriceClear(SqlFinancialGraphOriginal original) =>
         original.Identity is { Kind: "main", Locked: false, StageOf: null, BaseContractId: null,
             AnnexNumber.Length: 0, AgreementId: > 0, AgreementVersion.Length: 16,
             Number.Length: > 0, Schema32Fixture: true } owner && original.Graph.OwnerId == owner.ContractId;
@@ -33,7 +33,7 @@ internal sealed partial class SqlFinancialGraphCommand
 
         // MAIN must prove the same relational identity as the estimate readback.
         // ApplyAndRecord rechecks it before writing and after the journal insert.
-        if (SupportsSummaryLegalMainPlanClear(original))
+        if (SupportsSummaryLegalMainPriceClear(original))
             original = original with { EstimateCells = true };
         return CreateCellsCore(original, "purchase_price",
             targets.ToDictionary(target => target.Row.Position, _ => string.Empty),

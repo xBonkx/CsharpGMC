@@ -17,7 +17,7 @@ internal sealed partial class SqlFinancialGraphCommand
         var ordinaryKp = original.Identity is
             { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null, Schema32Fixture: true };
         if (original.Graph.OwnerId != original.Identity.ContractId ||
-            !ordinaryKp && (column != "purchase_price" || !SupportsSummaryLegalMainPlanClear(original))) return false;
+            !ordinaryKp && (column is not ("price" or "purchase_price") || !SupportsSummaryLegalMainPriceClear(original))) return false;
         bool Exact(string field, object? value) =>
             original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, target.Position, field), out var native) &&
             native.MatchesNative(value);
@@ -29,12 +29,20 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static SqlFinancialGraphCommand CreateSummarySaleClear(SqlFinancialGraphOriginal original,
         IReadOnlyList<SummarySaleTarget> selection, Guid operation, Guid session)
     {
-        if (selection.Count is < 2 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            selection.Select(target => target.Position).Distinct().Count() != selection.Count ||
-            selection.Any(target => !TryGetSummarySaleClearEvidence(original, target, out _, out _)))
+        var legalMain = SupportsSummaryLegalMainPriceClear(original);
+        if (selection.Count < (legalMain ? 1 : 2) || selection.Count > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            selection.Any(target => target.Position <= 0 || target.System <= 0 ||
+                !TryGetSummarySaleClearEvidence(original, target, out _, out _)))
             throw new SqlWriteDependencyException("Недоступен исходный состав выбранных цен Сводной.");
-        return CreateCells(original, "price", selection.ToDictionary(target => target.Position, _ => string.Empty),
-            operation, session);
+        var ids = selection.Select(target => target.Position).ToHashSet();
+        if (ids.Count != selection.Count || legalMain && original.Graph.Cells.Any(cell =>
+            cell.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } &&
+            cell.Value.Value is long parent && ids.Contains(parent)))
+            throw new SqlWriteDependencyException("Очистка цены требует точного выбора обычных строк без комплектующих.");
+
+        if (legalMain) original = original with { EstimateCells = true };
+        return CreateCellsCore(original, "price", selection.ToDictionary(target => target.Position, _ => string.Empty),
+            operation, session, nullActPriceIsZero: true, summaryMainSaleClear: legalMain);
     }
 
     internal static bool TryGetSummaryWorkClearEvidence(SqlFinancialGraphOriginal original, SummarySaleTarget target,

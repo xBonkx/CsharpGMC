@@ -70,6 +70,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
     private readonly SqlMaterialMarkupOriginal? materialsPlannedPurchase;
     private readonly SummaryPlanClearTarget[]? summaryPlanClear;
     internal bool IsSummaryWorkClear { get; }
+    internal bool IsSummaryMainSaleClear { get; }
     internal IEnumerable<long> PositionIds=>Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.Position).Select(c=>c.Target.Id).Distinct();
     internal SqlLinkedFinancialGraph.Snapshot ExpectedGraph=>expected;
     internal SqlFinancialGraphOriginal Original=>original;
@@ -80,11 +81,12 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         IEnumerable<SqlWriteExpectation>? extraDependencies=null,IReadOnlyList<SqlWriteChange>? witnesses=null,
         long? estimateRootQuantity=null,IReadOnlyCollection<long>? summaryMarkupActWrites=null,bool numberedMainPrice=false,
         SqlMaterialMarkupOriginal? materialsPlannedPurchase=null,bool directCompanyQuantity=false,
-        SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false)
+        SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false,bool summaryMainSaleClear=false)
     {
         this.materialsPlannedPurchase=materialsPlannedPurchase;
         this.summaryPlanClear=summaryPlanClear;
         IsSummaryWorkClear=summaryWorkClear;
+        IsSummaryMainSaleClear=summaryMainSaleClear;
         if (original.IsNumberedMain && !numberedMainPrice && !original.EstimateCells)
             throw new SqlWriteDependencyException("Для приложения с номером доступна только цена одной строки.");
         this.numberedMainPrice=numberedMainPrice;
@@ -259,7 +261,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
 
     private static SqlFinancialGraphCommand CreateCellsCore(SqlFinancialGraphOriginal o,string field,
         IReadOnlyDictionary<long,string> inputs,Guid operation,Guid session,bool nullActPriceIsZero,
-        SqlMaterialMarkupOriginal? materialsPlan=null, SummaryPlanClearTarget[]? summaryPlan=null)
+        SqlMaterialMarkupOriginal? materialsPlan=null, SummaryPlanClearTarget[]? summaryPlan=null, bool summaryMainSaleClear=false)
     {
         if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
         if(o.Identity.Locked && field!="purchase_price") throw new SqlWriteDependencyException("Документ подписан.");
@@ -275,7 +277,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             witnesses.Add(new(target,old,next.Price));witnesses.Add(new(ft,raw,next.Formulas));
             if(old.Equals(next.Price)&&raw.Equals(next.Formulas)) continue;
             direct.Add(new(target,old,next.Price));direct.Add(new(ft,raw,next.Formulas));changed.Add(pair.Key,pair.Value);
-            if(field=="price" && (old.Value is null?(decimal?)null:Convert.ToDecimal(old.Value,CultureInfo.InvariantCulture)) !=
+            if(field=="price" && !summaryMainSaleClear && (old.Value is null?(decimal?)null:Convert.ToDecimal(old.Value,CultureInfo.InvariantCulture)) !=
                 (next.Price.Value is null?(decimal?)null:Convert.ToDecimal(next.Price.Value,CultureInfo.InvariantCulture))) refresh=true;
         }
         var linkedIds=direct.Where(c=>c.Target.Field=="price" &&
@@ -285,17 +287,17 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         var expected=SqlLinkedFinancialGraph.Project(o.Graph,direct,nullActPriceIsZero,refresh,refresh?SqlLinkedFinancialGraph.PlanMoney(projected):[],linkedIds);
         return new(o,expected,operation,session,(conn,tx,money)=>
         {
-            SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,o.Identity.ContractId,o.Identity.ObjectId,field,direct,o.Graph,expected,nullActPriceIsZero);
-            var linked=direct.Where(c=>c.Target.Field=="price" &&
-                (c.Expected.Value is null?(decimal?)null:Convert.ToDecimal(c.Expected.Value,CultureInfo.InvariantCulture)) !=
-                (c.Desired.Value is null?(decimal?)null:Convert.ToDecimal(c.Desired.Value,CultureInfo.InvariantCulture))).Select(c=>c.Target.Id).ToArray();
-            if(linked.Length>0) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linked,money,scopedIds:true);
+            SqlServerDatabase.ApplyFinancialCellsCore(conn,tx,o.Identity.ContractId,o.Identity.ObjectId,field,direct,o.Graph,expected,
+                nullActPriceIsZero, summaryMainSaleClear:summaryMainSaleClear);
+            // The stage refresh is defined for full KP only; MAIN updates
+            // selected positions and their own unsigned act lines.
+            if(refresh) SqlServerStages.RefreshLinkedPrices(conn,tx,o.Identity.ContractId,linkedIds,money,scopedIds:true);
         },externalGuard:summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan) :
                 materialsPlan is null ? null : (conn,tx) => RequireMaterialsPlannedPurchaseFact(conn,tx,materialsPlan),
             extraDependencies:summaryPlan is not null ? SummaryPlanClearDependencies(summaryPlan) :
                 materialsPlan is null ? null : MaterialsPlannedPurchaseDependencies(materialsPlan),
             witnesses:witnesses,numberedMainPrice:o.IsNumberedMain,materialsPlannedPurchase:materialsPlan,
-            summaryPlanClear:summaryPlan);
+            summaryPlanClear:summaryPlan,summaryMainSaleClear:summaryMainSaleClear);
     }
 
     internal static SqlFinancialGraphCommand CreatePriceLike(SqlFinancialGraphOriginal o,PriceLikeBatchPlan.Plan plan,string field,
@@ -419,7 +421,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             witnesses:Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)).ToArray(),
             estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
-            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear);
+            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear);
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
     {

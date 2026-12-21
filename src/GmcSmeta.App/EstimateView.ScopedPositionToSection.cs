@@ -7,18 +7,25 @@ public partial class EstimateView
 {
     private bool CanStartScopedPositionToSection(IReadOnlyList<EditableEstimateRow> selection)
     {
-        if(selection.Count!=1 || _estimate is not { } current || current.MoneyFromStages ||
+        if(selection.Count==0 || _estimate is not { } current || current.MoneyFromStages ||
             _scopedSystemCreateOriginal is not { } original || original.Identity!=_scopedStructureIdentity ||
             _scopedFeedKinds?.Contains(SqlPositionToSectionCommand.FixtureKind)!=true ||
             !ScopedStructureContextReady(current) || !ScopedOrderViewReady || HasNestedCacheActivity)
             return false;
-        var row=selection[0];
-        return row is {IsVirtual:false,IsSystem:false,IsSub:false,IsAreaSummary:false,IsGroup:false,IsTypeHeader:false} &&
-            row.Source.ParentPositionId is null && !row.Source.OutOfKp && !string.IsNullOrWhiteSpace(row.Name) && row.Name.Length<=255 &&
-            ReferenceEquals(EstimateGrid.SelectedItem,row) && ReferenceEquals(EstimateGrid.CurrentItem,row) && CommandSelectionCurrent(selection) &&
-            SqlPositionToSectionCommand.LegacySectionAnchor(original.Sections,row.Source.SystemId) is not null &&
-            current.NativePositionOrders is { } orders && orders.Count==current.Positions &&
-            !orders.Values.Any(r=>r.ParentId==row.Id || r.StageSource==row.Id);
+        var sourceSystem=selection[0].Source.SystemId;
+        if(selection.Count>SqlPositionToSectionCommand.MaxSelection(original) ||
+            SqlPositionToSectionCommand.LegacySectionAnchor(original.Sections,sourceSystem) is null ||
+            !CommandSelectionCurrent(selection) ||
+            !selection.Any(r=>ReferenceEquals(EstimateGrid.SelectedItem,r)) ||
+            !selection.Any(r=>ReferenceEquals(EstimateGrid.CurrentItem,r)) ||
+            current.NativePositionOrders is not { } orders || orders.Count!=current.Positions ||
+            selection.Any(row=>row is not {IsVirtual:false,IsSystem:false,IsSub:false,IsAreaSummary:false,IsGroup:false,IsTypeHeader:false}
+                || row.Source.SystemId!=sourceSystem || row.Source.ParentPositionId is not null || row.Source.OutOfKp
+                || string.IsNullOrWhiteSpace(row.Name) || row.Name.Length>255))
+            return false;
+        var ids=selection.Select(row=>(long)row.Id).ToHashSet();
+        return ids.Count==selection.Count && !orders.Values.Any(r=>r.ParentId is { } parent && ids.Contains(parent)
+            || r.StageSource is { } stage && ids.Contains(stage));
     }
 
     private async Task PromoteScopedPositionAsync()
@@ -27,7 +34,9 @@ public partial class EstimateView
         if(!CanStartScopedPositionToSection(selection) || _estimate is not { } document ||
             _scopedSystemCreateOriginal is not { } original || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not {IsPartial:false} shown) return;
-        var row=selection[0]; var source=row.Source; var visit=_scopedEstimateVisit; var owner=_scopedSession;
+        var sources=selection.Select(row=>row.Source).ToArray();
+        var selected=selection.Select((row,i)=>(Id:(long)row.Id,Name:sources[i].Name)).ToArray();
+        var visit=_scopedEstimateVisit; var owner=_scopedSession;
         var connection=_sqlConnectionString; var window=Window.GetWindow(this);
         bool BeforeAdmission() => !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
             ReferenceEquals(window,Window.GetWindow(this)) && ReferenceEquals(document,_estimate) &&
@@ -37,18 +46,20 @@ public partial class EstimateView
             !_serverConflict && _serverRevision==_publishedEstimateRevision && ScopedOrderViewReady &&
             EstimateWriteStateCurrent() && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlPositionToSectionCommand.FixtureKind)==true &&
-            ReferenceEquals(row.Source,source) && ReferenceEquals(EstimateGrid.SelectedItem,row) &&
-            ReferenceEquals(EstimateGrid.CurrentItem,row) && CommandSelectionCurrent(selection);
+            !selection.Where((row,i)=>!ReferenceEquals(row.Source,sources[i])).Any() &&
+            CanStartScopedPositionToSection(selection);
         if(!GridEditInteraction.TryCommitEditor(EstimateGrid) || !BeforeAdmission()) return;
-        if(MessageBox.Show(window,$"Создать раздел «{row.Name}» и перенести в него выбранную позицию?",
-            "Превратить в раздел",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes ||
+        var label=selected.Length==1 ? "Превратить в раздел" : "Превратить в разделы";
+        var question=selected.Length==1 ? $"Создать раздел «{selected[0].Name}» и перенести в него выбранную позицию?" :
+            $"Создать отдельный раздел для каждой выбранной позиции ({selected.Length})?";
+        if(MessageBox.Show(window,question,label,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes ||
             !BeforeAdmission()) return;
         try
         {
-            var command=await SqlPositionToSectionCommand.CaptureAsync(connection,nonce,shown,original,document,row.Id,source.Name,owner,Guid.NewGuid());
+            var command=await SqlPositionToSectionCommand.CaptureAsync(connection,nonce,shown,original,document,selected,owner,Guid.NewGuid());
             if(!BeforeAdmission()) return;
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
-                "Превратить в раздел",SqlPositionToSectionCommand.Field,row.Name,ownerBeforeAdmission:BeforeAdmission);
+                label,SqlPositionToSectionCommand.Field,selected.Length==1 ? selected[0].Name : $"Позиций: {selected.Length}",ownerBeforeAdmission:BeforeAdmission);
         }
         catch(Exception ex) { if(BeforeAdmission()) SetStatus(ex.Message,true); }
     }
@@ -70,10 +81,10 @@ public partial class EstimateView
             !HasActiveEstimateEdit() && !HasNestedCacheActivity && stack.Count>0 &&
             _scopedFeedKinds?.Contains(SqlPositionToSectionCommand.FixtureKind)==true &&
             ReferenceEquals(stack[^1].Command,previous.Command) && ReferenceEquals(stack[^1].Result,previous.Result);
-        var id=await promote.ResolveAsync(connection,owner,previous.Result,shown);
+        var ids=await promote.ResolveAsync(connection,owner,previous.Result,shown);
         if(!SameHistory() || !ScopedHistoryReady(undo))
             throw new SqlWriteDependencyException("Изменилась смета или история преобразования.");
-        var command=promote.CreateInverse(owner,previous.Result,Guid.NewGuid(),id);
+        var command=promote.CreateInverse(owner,previous.Result,Guid.NewGuid(),ids);
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
             undo?"Отмена преобразования в раздел":"Повтор преобразования в раздел",SqlPositionToSectionCommand.Field,"",
             undo?-1:1,ownerBeforeAdmission:SameHistory);

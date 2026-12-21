@@ -1,4 +1,5 @@
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -31,15 +32,47 @@ public sealed class ScopedExcelReplaceTests
     }
 
     [Fact]
-    public void ReplacementAdmitsOnlyExactOrdinaryLeafSelectionOfOneSection()
+    public void ReplacementAdmitsOnlyDistinctOrdinaryLeafRows()
     {
         var owner=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
         var original=new SqlEstimateIdentityOriginal(Guid.NewGuid().ToString("N"),owner,
             [Row(10),Row(11),Row(12,18),Row(13,17,11)]);
         Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10]));
-        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,12]));
+        Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,12]));
         Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,11]));
         Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,10]));
+    }
+
+    [Fact]
+    public void CrossSectionReplacementRequiresExactScreenOrderWithSubsectionsGroupedUnderTheirParent()
+    {
+        var owner=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var original=new SqlEstimateIdentityOriginal(Guid.NewGuid().ToString("N"),owner,
+            [Row(10),Row(12,18),Row(14,19)]);
+        EstimateRow Header(int id,int? parent=null) => new(RowKind.System,0,0,0,false,"","Раздел","",
+            0,0,0,null,false,"") {SystemId=id,ParentSystemId=parent};
+        var estimate=new EstimateDocument(41,"","","","","",22,false,false,"",3,0,
+            [Header(18),Header(17),Header(19,17)],[],new(41,"kp","",22,0,0,0,0,0,0))
+        {
+            NativeSectionOrders=new Dictionary<int,int?>{{17,9},{18,8},{19,1}},
+            NativeSectionSources=new Dictionary<int,long?>{{17,null},{18,null},{19,null}}
+        };
+        var sections=SqlSectionOrderOriginal.FromDisplayed(owner,estimate);
+        SqlEstimateIdentityCommand.ExcelReplacement At(int id) => new(new(id,"Новая",null,null,null,null),3);
+        Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[12,10,14]));
+        SqlEstimateIdentityCommand.RequireExcelReplacementOrder(original,[At(12),At(10),At(14)],sections);
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlEstimateIdentityCommand.RequireExcelReplacementOrder(original,[At(10),At(12),At(14)],sections));
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlEstimateIdentityCommand.RequireExcelReplacementOrder(original,[At(12),At(10),At(14)],null));
+        var reparented=estimate with
+        {
+            Rows=[Header(18),Header(19,18),Header(17)]
+        };
+        var other=SqlSectionOrderOriginal.FromDisplayed(owner,reparented);
+        Assert.False(other.SameScope(sections));
+        Assert.Throws<SqlWriteDependencyException>(()=>
+            SqlEstimateIdentityCommand.RequireExcelReplacementOrder(original,[At(12),At(10),At(14)],other));
     }
 
     [Fact]

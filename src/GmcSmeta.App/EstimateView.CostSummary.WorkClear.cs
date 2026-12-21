@@ -88,9 +88,12 @@ public partial class EstimateView
         const string purchase = "Очистить закупочную цену материала";
         if (document.Kind == "main")
         {
-            // MAIN opts into this one menu only, never KP sale or work clearing.
-            if (_scopedSummaryFinancial?.LegalMainSummaryPlanProven == true)
+            // MAIN reuses the legal financial snapshot only for these two prices.
+            if (_scopedSummaryFinancial?.LegalMainSummaryPriceProven == true)
+            {
                 AddFinancialPlanClear(purchase);
+                AddFinancialSaleClear("Очистить цену материала для клиента");
+            }
             return;
         }
         if (selection.Length > 1)
@@ -217,7 +220,7 @@ public partial class EstimateView
         {
             if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
                 document.Kind != basis.Original.Identity.Kind ||
-                document.Kind == "main" && !basis.LegalMainSummaryPlanProven) return;
+                document.Kind == "main" && !basis.LegalMainSummaryPriceProven) return;
             var displayed = data.Rows.ToLookup(row => row.Id);
             var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[selection.Length];
             var ids = new HashSet<long>();
@@ -252,6 +255,8 @@ public partial class EstimateView
         void AddFinancialSaleClear(string caption)
         {
             if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
+                document.Kind != basis.Original.Identity.Kind ||
+                document.Kind == "main" && !basis.LegalMainSummaryPriceProven ||
                 _summaryFeedKinds?.Contains(SqlFinancialGraphCommand.FixtureKind) != true) return;
             var targets = new SqlFinancialGraphCommand.SummarySaleTarget[selection.Length];
             var ids = new HashSet<long>();

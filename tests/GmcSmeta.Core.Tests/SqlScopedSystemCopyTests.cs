@@ -41,11 +41,50 @@ public sealed class SqlScopedSystemCopyTests
     }
 
     [Fact]
+    public void DirectComponentsKeepTheirOwnMappedParentsAndNativeSiblingOrder()
+    {
+        SqlSystemCopyCommand.Position[] before =
+            [new(10, null, 0), new(11, 10, 4), new(12, 10, 4), new(15, null, 1), new(20, 15, 2)];
+        Assert.True(SqlSystemCopyCommand.IsDirectPositionGraph(before));
+        var receipt = new SqlKpCopyReceiptMap(1, 100, [new(1, 100)],
+            [new(10, 101), new(11, 103), new(12, 104), new(15, 102), new(20, 105)]);
+        Assert.Equal(new SqlSystemCopyCommand.Position[]
+            { new(101, null, 0), new(102, null, 1), new(103, 101, 4), new(104, 101, 4), new(105, 102, 2) },
+            SqlSystemCopyCommand.RemapPositions(before, receipt));
+        Assert.False(SqlSystemCopyCommand.IsDirectPositionGraph([before[0], before[1], before[2] with { ParentId = 11 }]));
+        Assert.False(SqlSystemCopyCommand.IsDirectPositionGraph([before[0], before[1] with { ParentId = 999 }]));
+        Assert.False(SqlSystemCopyCommand.IsDirectPositionGraph([before[0], before[0]]));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RemapPositions(before,
+            new(1, 100, receipt.Sections, [new(10, 101), new(11, 104), new(12, 103), new(15, 102), new(20, 105)])));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RemapPositions(before,
+            new(1, 100, receipt.Sections, receipt.Positions.Take(4).ToArray())));
+    }
+
+    [Fact]
+    public void OnlyExactOwnedDirectEdgesAreAllowedBeforeDeletingAndTheEdgeRangeIsCheckedAgain()
+    {
+        var before = SqlKpCopyUndoSql.SystemDependencySql(removed: false);
+        var after = SqlKpCopyUndoSql.SystemDependencySql(removed: true);
+        Assert.Contains("own.id=d.id AND own.parent_id=m.id AND d.system_id=@target", before);
+        Assert.DoesNotContain("own.id=d.id AND own.parent_id=m.id", after);
+        Assert.Contains("JOIN @positions m ON d.[parent_id]=m.id", before);
+        Assert.Contains("JOIN @positions m ON d.[parent_id]=m.id", after);
+        var removal = SqlKpCopyUndoSql.SystemRemovalSql;
+        var children = removal.IndexOf("m.parent_id IS NOT NULL", StringComparison.Ordinal);
+        var cascadeProbe = removal.IndexOf("ON d.parent_id=m.id", StringComparison.Ordinal);
+        var roots = removal.IndexOf("p.parent_id IS NULL AND m.parent_id IS NULL", StringComparison.Ordinal);
+        Assert.True(children >= 0 && children < cascadeProbe && cascadeProbe < roots);
+        Assert.Contains("@rootCount", removal);
+        Assert.Contains("@childCount", removal);
+        Assert.Contains("ROWLOCK,HOLDLOCK,FORCESEEK", removal);
+    }
+
+    [Fact]
     public void SystemCopyReceiptKeepsSystemAndPositionIdsDistinctAndIsBoundToOwnOperation()
     {
         const string nonce = "11111111111111111111111111111111";
         var basis = new SqlSystemCopyCommand.Basis(new(44, 21, Guid.NewGuid(), "", "kp",
-            null, null, null, "", null, null, null, false, true), 1, [new Entry(1, null, 0)], [1L], "digest");
+            null, null, null, "", null, null, null, false, true), 1, [new Entry(1, null, 0)], [new(1, null, 0)], "digest");
         var session = Guid.NewGuid();
         var copy = SqlSystemCopyCommand.Create(nonce, basis, "Копия", Guid.NewGuid(), session);
         var map = new SqlKpCopyReceiptMap(1, 10, [new(1, 10)], [new(1, 10)], new('A', 64));

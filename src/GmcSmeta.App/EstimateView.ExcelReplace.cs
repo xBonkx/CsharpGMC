@@ -40,7 +40,7 @@ public partial class EstimateView
         bool Current() => BeforeAdmission() && ScopedEstimateReady(snapshot);
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !Current() || !CanStartScopedExcelReplacement(selected))
         {
-            SetStatus("Выберите отдельные обычные строки одного раздела в загруженной смете.",true);
+            SetStatus("Выберите отдельные обычные строки в загруженной смете.",true);
             return;
         }
         if(!TryReadRowsClipboard(menu,"замену",out var clipboard)) return;
@@ -62,9 +62,16 @@ public partial class EstimateView
             }
             var selection=selected.ToHashSet(ReferenceEqualityComparer.Instance);
             var ordered=_rows.Where(selection.Contains).ToArray();
-            if(ordered.Length!=table.Count || ordered.Any(row=>!orders.TryGetValue(row.Id,out var native) ||
+            var ids=selected.Select(row=>row.Id).ToHashSet();
+            // The pairs follow the estimate from top to bottom, as in the
+            // old editor, even if rows were clicked in a different order.
+            var shownIds=snapshot.PositionsInOrder.Where(row=>ids.Contains(row.Id)).Select(row=>row.Id);
+            if(ordered.Length!=table.Count || !ordered.Select(row=>row.Id).SequenceEqual(shownIds) ||
+                ordered.Any(row=>!orders.TryGetValue(row.Id,out var native) ||
                 native.Order is null || native.SystemId!=row.Source.SystemId))
                 throw new SqlWriteDependencyException("Изменился порядок выбранных строк.");
+            var sections=ordered.Any(row=>row.Source.SystemId!=ordered[0].Source.SystemId)
+                ? SqlSectionOrderOriginal.FromDisplayed(original.Owner,snapshot) : null;
             var dialog=new ReplaceDialog(ordered.Select(row=>new ReplaceDialog.ReplaceRowData(row.Source.Name,row.Source.Unit,
                     row.Source.Qty,row.Source.Price,row.Source.PurchasePrice,row.Source.Price!=0m)).ToArray(),
                 table.Select(row=>new ReplaceDialog.ReplaceRowData(row.Name,row.Unit,row.Qty,row.Price,row.PurchasePrice,
@@ -74,7 +81,7 @@ public partial class EstimateView
             var updates=choices.Select((row,i)=>new SqlEstimateIdentityCommand.ExcelReplacement(
                 new(ordered[i].Id,row.Name,row.Unit,row.Qty,row.Price,row.PurchasePrice),orders[ordered[i].Id].Order!.Value)).ToArray();
             var command=await SqlEstimateIdentityCommand.PrepareExcelReplacementAsync(connection,original,financial.Original,
-                updates,cursor,owner);
+                updates,cursor,owner,sections);
             if(!Current()) return;
             await SubmitScopedEstimateAsync(command,$"Замена строк из Excel: {updates.Length}","excel_replace",
                 "Замена из буфера обмена",ownerBeforeAdmission:BeforeAdmission);

@@ -9,7 +9,7 @@ public static partial class SqlServerDatabase
     // Same prepared numeric row DML as numeric paste, in the scoped caller's
     // transaction. No per-position provider command and no revision/COMMIT.
     internal static void ApplyFinancialCellsCore(SqlConnection conn,SqlTransaction tx,long contract,long objectId,string field,
-        IReadOnlyList<SqlWriteChange> direct,SqlLinkedFinancialGraph.Snapshot before,SqlLinkedFinancialGraph.Snapshot after,bool nullActPriceIsZero=true,bool materialMarkup=false)
+        IReadOnlyList<SqlWriteChange> direct,SqlLinkedFinancialGraph.Snapshot before,SqlLinkedFinancialGraph.Snapshot after,bool nullActPriceIsZero=true,bool materialMarkup=false,bool summaryMainSaleClear=false)
     {
         if(field is not ("price" or "purchase_price" or "work_price")) throw new ArgumentOutOfRangeException(nameof(field));
         using var rows=new DataTable();
@@ -33,7 +33,8 @@ public static partial class SqlServerDatabase
                 bulk.WriteToServer(rows);
             }
             WriteNumericRows(conn,tx,"#financial_cells",field,rows.Rows.Count);
-            WriteNumericActRows(conn,tx,"#financial_cells",field,contract,nullActPriceIsZero,filterOwner:materialMarkup);
+            WriteNumericActRows(conn,tx,"#financial_cells",field,contract,nullActPriceIsZero,
+                filterOwner:materialMarkup || summaryMainSaleClear, changedOnly:summaryMainSaleClear);
             if(field=="work_price") SyncNumericActRows(conn,tx,"#financial_cells",contract);
             var title=before.Cells.TryGetValue(new(SqlWriteEntity.Contract,contract,"name"),out var name)?name.Value as string??"":"";
             WriteNumericRowsAudit(conn,tx,"#financial_cells",field,contract,objectId,title,rows.Rows.Count,materialMarkup);

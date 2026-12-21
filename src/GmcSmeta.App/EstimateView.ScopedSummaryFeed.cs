@@ -110,13 +110,13 @@ public partial class EstimateView
             transfer is not null && transfer.ProtocolEpoch != cursor.ProtocolEpoch)
             throw new SqlWriteDependencyException("Summary financial originals belong to another protocol epoch.");
         var financial = ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token);
-        // Keep all earlier Summary permissions unchanged. Only the new plan-clear
-        // menu needs the stronger MAIN identity shared by the estimate readback.
-        if (financial is { } candidate && SqlFinancialGraphCommand.SupportsSummaryLegalMainPlanClear(candidate.Original))
+        // Keep all earlier Summary permissions unchanged. Only these clear-price
+        // menus require the stronger MAIN identity shared by the estimate readback.
+        if (financial is { } candidate && SqlFinancialGraphCommand.SupportsSummaryLegalMainPriceClear(candidate.Original))
             try
             {
                 if (SqlFinancialGraphOriginal.ReadEstimateCellIdentity(conn, tx, contract, token) == candidate.Original.Identity)
-                    financial = candidate with { LegalMainSummaryPlanProven = true };
+                    financial = candidate with { LegalMainSummaryPriceProven = true };
             }
             catch (SqlWriteDependencyException) { /* legal MAIN without the full proof remains unavailable */ }
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
@@ -308,7 +308,8 @@ public partial class EstimateView
         _visibleEstimateMode == "summary" &&
         (command.Adapter is SqlFinancialGraphCommand { MaterialsPlannedPurchasePositionId: not null } or
             SqlFinancialGraphCommand { IsSummaryPlanClear: true } or
-            SqlFinancialGraphCommand { IsSummaryWorkClear: true } ||
+            SqlFinancialGraphCommand { IsSummaryWorkClear: true } or
+            SqlFinancialGraphCommand { IsSummaryMainSaleClear: true } ||
          command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&
@@ -343,8 +344,11 @@ public partial class EstimateView
         {
             if (previous.Command.Adapter is SqlFinancialGraphCommand { RequiresSummaryClearFactProof: true } group)
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
-                    (group.Original.Identity.Kind != "main" || financial?.LegalMainSummaryPlanProven == true) &&
+                    (group.Original.Identity.Kind != "main" || financial?.LegalMainSummaryPriceProven == true) &&
                     data is not null && group.MatchesSummaryPlanClearProjection(data);
+            if (previous.Command.Adapter is SqlFinancialGraphCommand { IsSummaryMainSaleClear: true } sale)
+                return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
+                    financial is { LegalMainSummaryPriceProven: true } && sale.Original.Identity == financial.Original.Identity;
             if (previous.Command.Adapter is SqlFinancialGraphCommand { IsSummaryWorkClear: true })
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed);
             return previous.Command.Adapter is not SqlFinancialGraphCommand

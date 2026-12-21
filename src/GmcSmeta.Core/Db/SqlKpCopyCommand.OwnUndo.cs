@@ -141,8 +141,8 @@ internal static partial class SqlKpCopyUndoSql
         var fks=reviewed.Select(x=>"(N'"+x.Table+"',N'"+x.Column+"',N'"+Table(x.Target)+"')");
         var roots=systemOnly ? "OBJECT_ID(N'dbo.systems'),OBJECT_ID(N'dbo.positions')" :
             "OBJECT_ID(N'dbo.contracts'),OBJECT_ID(N'dbo.systems'),OBJECT_ID(N'dbo.positions')";
-        // A system-only undo proves no incoming edge, including another
-        // physical child from the same table, before deleting a position.
+        // System-copy undo explicitly deletes its own children first and checks
+        // there is no remaining incoming edge before deleting their parents.
         var deleteRule=systemOnly ? "fk.delete_referential_action NOT IN (0,1)" : "fk.delete_referential_action<>0";
         return """
             SELECT CONVERT(bit,CASE WHEN (

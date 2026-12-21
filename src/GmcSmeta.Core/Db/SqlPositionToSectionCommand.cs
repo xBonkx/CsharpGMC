@@ -1,4 +1,5 @@
 using System.Data;
+using System.Xml.Linq;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 using Entry=GmcSmeta.Core.Db.SqlServerDatabase.SectionEntry;
@@ -6,58 +7,76 @@ using Row=GmcSmeta.Core.Db.SqlPositionTransferOriginal.Row;
 
 namespace GmcSmeta.Core.Db;
 
-// One ordinary position becomes the only position of a new root section.
-// No new position ID and no intermediate published empty section.
+// Each explicitly selected ordinary position becomes the only position of its own new root section.
+// No new position IDs and no intermediate published empty sections.
 internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind="fixture32_position_to_section";
     internal const string Field="position_to_section";
     internal string FixtureNonce {get;}
     internal SqlWriteIntent Intent {get;}
-    internal bool IsUndo => undoSection.HasValue;
+    internal bool IsUndo => undoSections is not null;
     public string Kind=>FixtureKind;
+    internal sealed record Pick(Row Position,SqlWriteValue[] Image)
+    {
+        internal string? Name=>Image.FirstOrDefault()?.Value as string;
+    }
     private readonly SqlSectionCreateCommand.Original sections;
     private readonly Row[] positions;
-    private readonly Row row;
-    private readonly SqlWriteValue[] values;
-    private readonly string name;
-    private readonly long? undoSection;
+    private readonly Pick[] picks;
+    private readonly Dictionary<long,int> ordinals;
+    private readonly long[]? undoSections;
     private readonly SqlWriteGeneratedIds.RequestIdentity? sourceReceipt;
-    private readonly SqlServerDatabase.SectionInsertionPlan plan;
+    private readonly int rank;
+    private readonly long maxOldSectionId;
+    private long SourceSystem=>picks[0].Position.SystemId;
 
-    // Legacy creates at source rank+1 and renumbers by (rank,id).
-    // For ordinary dense root sections the new identity follows the old
-    // successor at that rank; reject an identity that doesn't confirm it.
+    // The full inverse needs two position locks plus one generated-system
+    // lock per pick, and the original source + contract aggregate fences.
+    internal static int MaxSelection(SqlSectionCreateCommand.Original original) =>
+        Math.Min(SqlSectionOrderOriginal.MaxSections-original.Sections.Count,
+            (SqlWriteScopeLocks.MaxDomainRequests-original.Identity.IdentityScopes().Count()-2)/3);
+
+    // Every legacy INSERT uses source.Order+1 before renumbering by (rank,id).
+    // New identities follow the old successor (if any), in selection order.
     internal static long? LegacySectionAnchor(IReadOnlyList<Entry> layout,long source)
     {
-        if(layout.Count>=SqlSectionOrderOriginal.MaxSections || !layout.Any(e=>e.Id==source) ||
+        if(layout.Count>=SqlSectionOrderOriginal.MaxSections ||
             layout.Where((e,i)=>e.ParentId is not null || e.Order!=i).Any()) return null;
-        var index=layout.Select((e,i)=>(e,i)).Single(x=>x.e.Id==source).i;
-        return layout[Math.Min(index+1,layout.Count-1)].Id;
+        for(var i=0;i<layout.Count;i++)
+            if(layout[i].Id==source) return layout[Math.Min(i+1,layout.Count-1)].Id;
+        return null;
     }
 
-    internal SqlPositionToSectionCommand(string nonce,SqlSectionCreateCommand.Original sections,Row[] positions,Row row,
-        SqlWriteValue[] values,Guid operation,Guid session,long? undoSection=null,SqlWriteGeneratedIds.RequestIdentity? sourceReceipt=null)
+    internal SqlPositionToSectionCommand(string nonce,SqlSectionCreateCommand.Original sections,Row[] positions,
+        IReadOnlyList<Pick> selected,Guid operation,Guid session,IReadOnlyList<long>? undoSections=null,
+        SqlWriteGeneratedIds.RequestIdentity? sourceReceipt=null)
     {
         if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !SqlSectionCreateCommand.Supports(sections.Identity) ||
-            positions.Count(p=>p.Id==row.Id)!=1 || row.ParentId is not null || row.StageSource is not null || row.Outside!=false ||
-            positions.Any(p=>p.ParentId==row.Id || p.StageSource==row.Id) || values.Length==0)
-            throw new SqlWriteDependencyException("Требуется исходная обычная позиция без комплектующих.");
+            selected.Count<1 || selected.Count>MaxSelection(sections) || (undoSections is null)!=(sourceReceipt is null))
+            throw new SqlWriteDependencyException("Требуется полное допустимое выделение обычных позиций одного раздела.");
         FixtureNonce=nonce; this.sections=sections with {Sections=Array.AsReadOnly(sections.Sections.ToArray())};
-        this.positions=positions.ToArray(); this.row=row; this.values=values.ToArray();
-        this.undoSection=undoSection; this.sourceReceipt=sourceReceipt;
-        name=values[0].Value as string??"";
-        if(name.Length is <1 or >255 || string.IsNullOrWhiteSpace(name) ||
-            LegacySectionAnchor(sections.Sections,row.SystemId) is not long anchor ||
-            !SqlServerDatabase.TryPlanSectionInsertion(sections.Sections,false,anchor,out var insertion,out _))
-            throw new SqlWriteDependencyException("Выберите обычную позицию с названием в корневом разделе.");
-        plan=insertion;
-        var rank=plan.InsertionIndex;
-        var created=new SqlWriteChange(new(SqlWriteEntity.Position,row.Id,Field),
+        this.positions=positions.ToArray(); picks=selected.Select(c=>c with {Image=c.Image.ToArray()}).ToArray();
+        this.undoSections=undoSections?.ToArray(); this.sourceReceipt=sourceReceipt;
+        var ids=picks.Select(c=>c.Position.Id).ToHashSet();
+        var rowsById=positions.ToDictionary(p=>p.Id);
+        if(ids.Count!=picks.Length || picks.Any(p=>p.Position.Id<=0 || p.Position.SystemId!=SourceSystem ||
+            p.Position.ParentId is not null || p.Position.StageSource is not null || p.Position.Outside!=false ||
+            p.Name is not {Length: <=255} || string.IsNullOrWhiteSpace(p.Name) ||
+            !rowsById.TryGetValue(p.Position.Id,out var row) || row!=p.Position) ||
+            positions.Any(p=>p.ParentId is long parent && ids.Contains(parent) || p.StageSource is long stage && ids.Contains(stage)) ||
+            LegacySectionAnchor(sections.Sections,SourceSystem) is not long anchor ||
+            !SqlServerDatabase.TryPlanSectionInsertion(sections.Sections,false,anchor,out var plan,out _))
+            throw new SqlWriteDependencyException("Выберите обычные позиции с названиями из одного корневого раздела без комплектующих.");
+        rank=plan.InsertionIndex;
+        maxOldSectionId=sections.Sections.Max(e=>e.Id);
+        if(this.undoSections is { } own) RequireGeneratedIds(own);
+        ordinals=picks.Select((pick,index)=>(pick.Position.Id,index)).ToDictionary(x=>x.Id,x=>x.index);
+        var created=picks.Select(p=>new SqlWriteChange(new(SqlWriteEntity.Position,p.Position.Id,Field),
             SqlWriteValue.From(IsUndo?sourceReceipt!.Value.OperationId.ToString("N"):null),
-            SqlWriteValue.From(IsUndo?null:operation.ToString("N")));
+            SqlWriteValue.From(IsUndo?null:operation.ToString("N"))));
         var ranks=sections.Sections.Where(e=>e.Order>=rank).Select(e=>new SqlWriteChange(new(SqlWriteEntity.System,e.Id,"order"),
-            SqlWriteValue.From(IsUndo?e.Order+1:e.Order),SqlWriteValue.From(IsUndo?e.Order:e.Order+1)));
+            SqlWriteValue.From(IsUndo?e.Order+picks.Length:e.Order),SqlWriteValue.From(IsUndo?e.Order:e.Order+picks.Length)));
         var witness=positions.SelectMany(p=>new SqlWriteExpectation[]{
             new(new(SqlWriteEntity.Position,p.Id,"promotion_system"),SqlWriteValue.From(p.SystemId)),
             new(new(SqlWriteEntity.Position,p.Id,"promotion_parent"),SqlWriteValue.From(p.ParentId)),
@@ -70,18 +89,29 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
             new(new(SqlWriteEntity.System,e.Id,"promotion_smr_bits"),SqlWriteValue.From(e.Native?.SmrBits)),
             new(new(SqlWriteEntity.System,e.Id,"promotion_heading"),SqlWriteValue.From(e.Native?.Heading)),
             new(new(SqlWriteEntity.System,e.Id,"promotion_source_number"),SqlWriteValue.From(e.Native?.SourceNumber))});
-        var cells=values.Select((value,i)=>new SqlWriteExpectation(new(SqlWriteEntity.Position,row.Id,"promotion_value_"+i),value));
-        var inverse=sourceReceipt is { } source ? new SqlWriteExpectation[]{
-            new(new(SqlWriteEntity.Position,row.Id,"promotion_parent_receipt"),SqlWriteValue.From(source.RequestFingerprint)),
-            new(new(SqlWriteEntity.Position,row.Id,"promotion_created_id"),SqlWriteValue.From(undoSection))} : [];
-        Intent=new(operation,session,Kind,new[]{created}.Concat(ranks),
-            sections.Identity.Dependencies().Concat(witness).Concat(cells).Concat(sectionsExpected).Concat(inverse),
+        var cells=picks.SelectMany(p=>p.Image.Select((value,i)=>new SqlWriteExpectation(
+            new(SqlWriteEntity.Position,p.Position.Id,"promotion_value_"+i),value)));
+        // Intent sorts targets by ID; bind each selection ordinal separately,
+        // so receipt ID[i] can never authorize a different position's inverse.
+        var order=picks.Select((p,i)=>new SqlWriteExpectation(
+            new(SqlWriteEntity.Position,p.Position.Id,"promotion_ordinal"),SqlWriteValue.From(i)));
+        var inverse=this.undoSections is { } ownIds ? picks.SelectMany((p,i)=>new SqlWriteExpectation[]{
+            new(new(SqlWriteEntity.Position,p.Position.Id,"promotion_parent_receipt"),SqlWriteValue.From(sourceReceipt!.Value.RequestFingerprint)),
+            new(new(SqlWriteEntity.Position,p.Position.Id,"promotion_created_id"),SqlWriteValue.From(ownIds[i]))}) : [];
+        Intent=new(operation,session,Kind,created.Concat(ranks),
+            sections.Identity.Dependencies().Concat(witness).Concat(cells).Concat(order).Concat(sectionsExpected).Concat(inverse),
             protocolEpoch:sections.Identity.ProtocolEpoch);
     }
 
     internal static Task<SqlPositionToSectionCommand> CaptureAsync(string cs,string nonce,SqlWriteFeedCursor shown,
-        SqlSectionCreateCommand.Original sections,EstimateDocument document,int position,string name,Guid owner,Guid operation) =>
-        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        SqlSectionCreateCommand.Original sections,EstimateDocument document,IReadOnlyList<(long Id,string Name)> selected,
+        Guid owner,Guid operation)
+    {
+        if(selected.Count<1 || selected.Count>MaxSelection(sections) ||
+            selected.Select(p=>p.Id).Distinct().Count()!=selected.Count)
+            throw new SqlWriteDependencyException("Неверное или слишком большое выделение.");
+        var requested=selected.ToArray();
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
             if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || !checkpoint.EnabledKinds.Contains(FixtureKind) ||
@@ -95,12 +125,18 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
                     displayed.SystemId==p.SystemId && displayed.ParentId==p.ParentId && displayed.Order==p.Order &&
                     displayed.StageSource==p.StageSource && displayed.Outside==p.Outside))
                 throw new SqlWriteDependencyException("Изменились состав или порядок сметы.");
-            var row=positions.SingleOrDefault(p=>p.Id==position && p.ParentId is null && p.Outside==false && p.StageSource is null);
-            if(row is null) throw new SqlWriteDependencyException("Выбрана не обычная позиция КП.");
-            var values=ReadImage(conn,tx,position,row.SystemId,ct);
-            if(values[0].Value as string!=name) throw new SqlWriteDependencyException("Изменилось название позиции.");
-            return new SqlPositionToSectionCommand(nonce,sections,positions,row,values,operation,owner);
+            var rowsById=positions.ToDictionary(p=>p.Id);
+            var rows=requested.Select(p=>rowsById.GetValueOrDefault(p.Id) ??
+                throw new SqlWriteDependencyException("Выбранная позиция больше не в смете.")).ToArray();
+            if(rows.Any(p=>p.SystemId!=rows[0].SystemId || p.ParentId is not null || p.Outside!=false || p.StageSource is not null))
+                throw new SqlWriteDependencyException("Выберите обычные позиции одного раздела КП.");
+            var images=ReadImages(conn,tx,rows.Select(p=>(p.Id,p.SystemId)),ct);
+            var picks=rows.Select((row,i)=>new Pick(row,images[i])).ToArray();
+            if(picks.Where((p,i)=>p.Name!=requested[i].Name).Any())
+                throw new SqlWriteDependencyException("Изменилось название выбранной позиции.");
+            return new SqlPositionToSectionCommand(nonce,sections,positions,picks,operation,owner);
         },CancellationToken.None);
+    }
 
     private static bool SameSections(SqlSectionCreateCommand.Original current,SqlSectionCreateCommand.Original expected) =>
         current.Identity==expected.Identity && current.Title==expected.Title && current.Sections.SequenceEqual(expected.Sections);
@@ -111,10 +147,12 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         var root=sections.Identity.ContractId;
         return new(sections.Identity.IdentityScopes().Concat([
             new(new(SqlWriteEntity.Contract,root,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
-            new(new(SqlWriteEntity.System,row.SystemId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
-            new(new(SqlWriteEntity.Position,row.Id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive),
-            new(new(SqlWriteEntity.Position,row.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
-        ]).Concat(undoSection is long id ? [new(new(SqlWriteEntity.System,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive)] : []));
+            new(new(SqlWriteEntity.System,SourceSystem,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive)
+        ]).Concat(picks.SelectMany(p=>new SqlWriteScopeRequest[]{
+            new(new(SqlWriteEntity.Position,p.Position.Id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.Position,p.Position.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
+        })).Concat((undoSections??[]).Select(id=>new SqlWriteScopeRequest(
+            new(SqlWriteEntity.System,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive))));
     }
     public void Validate(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
@@ -127,36 +165,37 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
     {
         Validate(conn,tx,intent);
         RequireSchema(conn,tx,default);
-        long id;
-        if(undoSection is long own)
+        long[] ids;
+        if(undoSections is { } own)
         {
-            if(ReadProtected(conn,tx,sourceReceipt!.Value,default)!=own)
-                throw new SqlWriteDependencyException("Не подтверждён свой созданный раздел.");
+            if(!ReadProtected(conn,tx,sourceReceipt!.Value,default).SequenceEqual(own))
+                throw new SqlWriteDependencyException("Не подтверждён весь пакет своих разделов.");
             RequireState(conn,tx,own,default);
-            id=own;
-            Move(conn,tx,own,row.SystemId);
-            DeleteEmpty(conn,tx,own);
-            var ranks=intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.System).ToArray();
-            if(ranks.Length>0) SqlScopedOrderWrite.Apply(conn,tx,new(intent.OperationId,intent.ClientSessionId,
-                intent.Kind,ranks,protocolEpoch:intent.ProtocolEpoch),SqlWriteEntity.System,sections.Identity.ContractId,
-                sections.Identity.ContractId,sections.Identity.ObjectId);
+            RestoreBatch(conn,tx,own);
+            ApplyRanks(conn,tx,intent);
+            ids=own;
         }
         else
         {
             RequireState(conn,tx,null,default);
-            var created=SqlServerDatabase.InsertSectionInTransaction(conn,tx,sections.Identity.ContractId,name,plan);
-            id=created.Id;
-            if(id is <=0 or >int.MaxValue || sections.Sections.Any(e=>e.Id>=id))
-                throw new SqlWriteDependencyException("Порядок нового раздела не подтверждён.");
-            Move(conn,tx,row.SystemId,id);
+            ApplyRanks(conn,tx,intent);
+            ids=CreateAndMoveBatch(conn,tx);
         }
-        WriteAudit(conn,tx,id);
+        WriteAudit(conn,tx,ids);
         var receipt=new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
-            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(intent,FixtureNonce,[id])};
+            {GeneratedIdentity=SqlWriteGeneratedIds.Encode(intent,FixtureNonce,ids)};
         SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
-        if(RequireTerminal(conn,tx,receipt.GeneratedIdentity,default)!=id)
+        if(!RequireTerminal(conn,tx,receipt.GeneratedIdentity,default).SequenceEqual(ids))
             throw new SqlWriteDependencyException("Неверная квитанция преобразования.");
         return receipt;
+    }
+
+    private void ApplyRanks(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        var ranks=intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.System).ToArray();
+        if(ranks.Length>0) SqlScopedOrderWrite.Apply(conn,tx,new(intent.OperationId,intent.ClientSessionId,
+            intent.Kind,ranks,protocolEpoch:intent.ProtocolEpoch),SqlWriteEntity.System,sections.Identity.ContractId,
+            sections.Identity.ContractId,sections.Identity.ObjectId);
     }
 
     private static void RequireSchema(SqlConnection conn,SqlTransaction tx,CancellationToken token)
@@ -192,136 +231,208 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         return rows.ToArray();
     }
 
-    private static SqlWriteValue[] ReadImage(SqlConnection conn,SqlTransaction tx,long position,long system,CancellationToken token)
+    // XML carries only typed numeric IDs/order, not strings or executable SQL.
+    private const string TargetsSql="""
+        SELECT n.value('@i','int') ord,n.value('@p','bigint') position_id,n.value('@s','bigint') system_id
+        FROM @targets.nodes('/rows/r') x(n)
+        """;
+    private static void BindTargets(SqlCommand cmd,IEnumerable<(long Position,long System)> targets)
     {
+        cmd.Parameters.Add("@targets",SqlDbType.Xml).Value=new XElement("rows",targets.Select((p,i)=>
+            new XElement("r",new XAttribute("i",i),new XAttribute("p",p.Position),new XAttribute("s",p.System))))
+            .ToString(SaveOptions.DisableFormatting);
+    }
+    private IEnumerable<(long Position,long System)> Targets(long[]? ids) =>
+        picks.Select((p,i)=>(p.Position.Id,ids?[i]??SourceSystem));
+
+    private static SqlWriteValue[][] ReadImages(SqlConnection conn,SqlTransaction tx,
+        IEnumerable<(long Position,long System)> targets,CancellationToken token)
+    {
+        var requested=targets.ToArray();
         var hint=tx.IsolationLevel==IsolationLevel.Snapshot?"":"WITH (UPDLOCK,HOLDLOCK)";
         using var cmd=new SqlCommand($"""
-            SELECT p.name,p.unit,p.num,p.basis,p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,
+            SELECT k.ord,p.name,p.unit,p.num,p.basis,p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,
               p.note,p.formulas,p.extra_json,p.area_manual,p.cost_note,p.cost_color,p.catalog_item_id,p.source_row
-            FROM dbo.positions p {hint}
-            WHERE p.id=@position AND p.system_id=@system AND p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
+            FROM ({TargetsSql}) k JOIN dbo.positions p {hint} ON p.id=k.position_id AND p.system_id=k.system_id
+            WHERE p.parent_id IS NULL AND p.stage_src IS NULL AND p.out_of_kp=0
               AND NOT EXISTS(SELECT 1 FROM dbo.positions child {hint} WHERE child.parent_id=p.id OR child.stage_src=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a {hint} WHERE a.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.procurement q {hint} WHERE q.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.movements m {hint} WHERE m.position_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s {hint} WHERE s.position_id=p.id);
+              AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s {hint} WHERE s.position_id=p.id)
+            ORDER BY k.ord;
             """,conn,tx);
-        cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=position;
-        cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=system;
+        BindTargets(cmd,requested);
         using var cancel=SqlReadCancellation.Register(cmd,token);
         using var r=SqlReadCancellation.ExecuteReader(cmd,token);
-        if(!r.Read()) throw new SqlWriteDependencyException("Позиция имеет комплектующие или связанные записи либо уже изменена.");
-        var result=Enumerable.Range(0,r.FieldCount).Select(i=>SqlWriteValue.From(r.IsDBNull(i)?null:r.GetValue(i))).ToArray();
-        if(r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначная исходная позиция.");
+        var result=new SqlWriteValue[requested.Length][];
+        for(var i=0;i<result.Length;i++)
+        {
+            if(!r.Read() || SqlInteger.ReadInt32(r,0)!=i)
+                throw new SqlWriteDependencyException("Одна из позиций имеет комплектующие или связанные записи либо уже изменена.");
+            result[i]=Enumerable.Range(1,r.FieldCount-1).Select(c=>SqlWriteValue.From(r.IsDBNull(c)?null:r.GetValue(c))).ToArray();
+        }
+        if(r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначный состав исходных позиций.");
         return result;
     }
 
-    private void RequireState(SqlConnection conn,SqlTransaction tx,long? created,CancellationToken token)
+    internal IReadOnlyList<Entry> ExpectedSections(long[]? ids)
+    {
+        if(ids is null) return sections.Sections;
+        RequireGeneratedIds(ids);
+        var expected=sections.Sections.Select(e=>e.Order>=rank?e with {Order=e.Order+picks.Length}:e).ToList();
+        expected.InsertRange(rank,picks.Select((p,i)=>new Entry(ids[i],null,rank+i,p.Name!)
+            {Native=new SqlServerDatabase.SectionNativeFields(p.Name!,null,"","",null)}));
+        return expected;
+    }
+
+    private void RequireState(SqlConnection conn,SqlTransaction tx,long[]? created,CancellationToken token)
     {
         var identity=sections.Identity;
         var reading=tx.IsolationLevel==IsolationLevel.Snapshot?SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,identity.ContractId,token):null;
         var actual=SqlSectionCreateCommand.Read(conn,tx,identity.ContractId,token,reading);
-        var expected=sections.Sections.Select(e=>created.HasValue && e.Order>=plan.InsertionIndex?e with {Order=e.Order+1}:e).ToList();
-        if(created is long id)
-            expected.Insert(plan.InsertionIndex,new Entry(id,null,plan.InsertionIndex,name)
-                {Native=new SqlServerDatabase.SectionNativeFields(name,null,"","",null)});
         var rows=ReadRows(conn,tx,identity.ContractId,token);
-        if(actual.Identity!=identity || actual.Title!=sections.Title || !actual.Sections.SequenceEqual(expected) ||
-            !rows.SequenceEqual(positions.Select(p=>p.Id==row.Id && created.HasValue?p with {SystemId=created.Value}:p)) ||
-            !ReadImage(conn,tx,row.Id,created??row.SystemId,token).SequenceEqual(values))
-            throw new SqlWriteDependencyException("Не подтверждены точный раздел и исходная позиция.");
-        if(created is long owned) RequireNoLinkedSection(conn,tx,owned,token);
+        if(actual.Identity!=identity || actual.Title!=sections.Title || !actual.Sections.SequenceEqual(ExpectedSections(created)) ||
+            !rows.SequenceEqual(positions.Select(p=>created is not null && ordinals.TryGetValue(p.Id,out var i)
+                ?p with {SystemId=created[i]}:p)) ||
+            ReadImages(conn,tx,Targets(created),token).Where((image,i)=>!image.SequenceEqual(picks[i].Image)).Any())
+            throw new SqlWriteDependencyException("Не подтверждены точные исходные позиции и разделы.");
+        if(created is not null) RequireNoLinkedSection(conn,tx,created,token);
     }
 
-    private void Move(SqlConnection conn,SqlTransaction tx,long from,long to)
-    {
-        using var cmd=new SqlCommand("""
-            UPDATE p SET system_id=@to FROM dbo.positions p
-            JOIN dbo.systems dst ON dst.id=@to AND dst.contract_id=@contract
-            WHERE p.id=@position AND p.system_id=@from AND p.parent_id IS NULL;
-            """,conn,tx);
-        cmd.Parameters.Add("@from",SqlDbType.BigInt).Value=from;
-        cmd.Parameters.Add("@to",SqlDbType.BigInt).Value=to;
-        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=sections.Identity.ContractId;
-        cmd.Parameters.Add("@position",SqlDbType.BigInt).Value=row.Id;
-        if(SqlDmlCount.Execute(cmd)!=1) throw new SqlWriteDependencyException("Позиция не перемещена в точный раздел.");
-    }
-
-    private void RequireNoLinkedSection(SqlConnection conn,SqlTransaction tx,long id,CancellationToken token)
-    {
-        using var cmd=new SqlCommand("SELECT TOP(1) id FROM dbo.systems WHERE parent_id=@id OR stage_sys_src=@id;",conn,tx);
-        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
-        using var cancel=SqlReadCancellation.Register(cmd,token);
-        if(SqlReadCancellation.Scalar(cmd,token) is not null)
-            throw new SqlWriteDependencyException("Созданный раздел получил связанные разделы.");
-    }
-
-    private void DeleteEmpty(SqlConnection conn,SqlTransaction tx,long id)
-    {
-        using var cmd=new SqlCommand("""
-            DELETE sy FROM dbo.systems sy WHERE sy.id=@id AND sy.contract_id=@contract AND sy.parent_id IS NULL
-              AND NOT EXISTS(SELECT 1 FROM dbo.systems x WITH (UPDLOCK,HOLDLOCK) WHERE x.parent_id=sy.id OR x.stage_sys_src=sy.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) WHERE p.system_id=sy.id);
-            """,conn,tx);
-        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
-        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=sections.Identity.ContractId;
-        if(SqlDmlCount.Execute(cmd)!=1) throw new SqlWriteDependencyException("Свой раздел больше не пуст.");
-    }
-
-    private SqlCommand AuditCommand(SqlConnection conn,SqlTransaction tx,long system)
+    private SqlCommand TargetCommand(SqlConnection conn,SqlTransaction tx,long[]? ids)
     {
         var cmd=new SqlCommand {Connection=conn,Transaction=tx};
-        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=system;
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=sections.Identity.ContractId;
+        cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=SourceSystem;
+        cmd.Parameters.Add("@count",SqlDbType.Int).Value=picks.Length;
+        BindTargets(cmd,Targets(ids));
+        return cmd;
+    }
+
+    private long[] CreateAndMoveBatch(SqlConnection conn,SqlTransaction tx)
+    {
+        using var cmd=TargetCommand(conn,tx,null);
+        cmd.Parameters.Add("@rank",SqlDbType.Int).Value=rank;
+        cmd.CommandText="SET NOCOUNT ON; DECLARE @selected TABLE(ord int PRIMARY KEY, position_id bigint UNIQUE, system_id bigint); "+
+            "INSERT @selected "+TargetsSql+"; "+"""
+            IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position promotion input',1;
+            DECLARE @made TABLE(ord int PRIMARY KEY,section_id bigint UNIQUE);
+            DECLARE @ordinal int=0;
+            WHILE @ordinal<@count
+            BEGIN
+                INSERT dbo.systems(contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src)
+                OUTPUT @ordinal,inserted.id INTO @made
+                SELECT @contract,p.name,@rank+@ordinal,NULL,NULL,N'',N'',NULL
+                FROM @selected v JOIN dbo.positions p ON p.id=v.position_id AND p.system_id=@source
+                WHERE v.ord=@ordinal AND p.parent_id IS NULL;
+                IF @@ROWCOUNT<>1 THROW 51007,'Incomplete section creation',1;
+                SET @ordinal=@ordinal+1;
+            END;
+            UPDATE p SET system_id=m.section_id FROM dbo.positions p
+              JOIN @selected v ON v.position_id=p.id JOIN @made m ON m.ord=v.ord
+            WHERE p.system_id=@source AND p.parent_id IS NULL;
+            IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position promotion',1;
+            SELECT ord,section_id FROM @made ORDER BY ord;
+            """;
+        using var r=cmd.ExecuteReader();
+        var ids=new long[picks.Length];
+        for(var i=0;i<ids.Length;i++)
+        {
+            if(!r.Read() || SqlInteger.ReadInt32(r,0)!=i)
+                throw new SqlWriteDependencyException("Не подтверждён порядок всех новых разделов.");
+            ids[i]=SqlInteger.ReadInt64(r,1);
+        }
+        if(r.Read() || r.NextResult()) throw new InvalidDataException("Неоднозначный пакет новых разделов.");
+        RequireGeneratedIds(ids);
+        return ids;
+    }
+
+    private void RestoreBatch(SqlConnection conn,SqlTransaction tx,long[] ids)
+    {
+        using var cmd=TargetCommand(conn,tx,ids);
+        cmd.CommandText="SET NOCOUNT ON; DECLARE @selected TABLE(ord int PRIMARY KEY, position_id bigint UNIQUE, system_id bigint UNIQUE); "+
+            "INSERT @selected "+TargetsSql+"; "+"""
+            IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position promotion inverse',1;
+            UPDATE p SET system_id=@source FROM dbo.positions p
+              JOIN @selected v ON v.position_id=p.id AND p.system_id=v.system_id
+            WHERE p.parent_id IS NULL;
+            IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position restore',1;
+            DELETE sy FROM dbo.systems sy JOIN @selected v ON v.system_id=sy.id
+            WHERE sy.contract_id=@contract AND sy.parent_id IS NULL
+              AND NOT EXISTS(SELECT 1 FROM dbo.systems x WITH (UPDLOCK,HOLDLOCK) WHERE x.parent_id=sy.id OR x.stage_sys_src=sy.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions p WITH (UPDLOCK,HOLDLOCK) WHERE p.system_id=sy.id)
+            """;
+        if(SqlDmlCount.Execute(cmd)!=ids.Length) throw new SqlWriteDependencyException("Не все свои разделы остались пустыми.");
+    }
+
+    private void RequireNoLinkedSection(SqlConnection conn,SqlTransaction tx,long[] ids,CancellationToken token,bool removed=false)
+    {
+        using var cmd=TargetCommand(conn,tx,ids);
+        cmd.CommandText="SELECT TOP(1) sy.id FROM dbo.systems sy JOIN ("+TargetsSql+
+            ") v ON sy.parent_id=v.system_id OR sy.stage_sys_src=v.system_id"+(removed?" OR sy.id=v.system_id;":";");
+        using var cancel=SqlReadCancellation.Register(cmd,token);
+        if(SqlReadCancellation.Scalar(cmd,token) is not null)
+            throw new SqlWriteDependencyException("Один из своих разделов сохранился после отмены или получил связанные разделы.");
+    }
+
+    private SqlCommand AuditCommand(SqlConnection conn,SqlTransaction tx,long[] ids)
+    {
+        var cmd=TargetCommand(conn,tx,ids);
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=sections.Identity.ObjectId;
         cmd.Parameters.Add("@detail",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(Intent.OperationId);
         cmd.Parameters.Add("@action",SqlDbType.NVarChar,16).Value=IsUndo?"delete":"create";
         return cmd;
     }
 
-    private void WriteAudit(SqlConnection conn,SqlTransaction tx,long system)
+    private void WriteAudit(SqlConnection conn,SqlTransaction tx,long[] ids)
     {
-        using var cmd=AuditCommand(conn,tx,system);
+        using var cmd=AuditCommand(conn,tx,ids);
         cmd.Parameters.Add("@time",SqlDbType.DateTime2).Value=DateTime.Now;
         cmd.Parameters.Add("@user",SqlDbType.NVarChar,64).Value=Environment.UserName;
-        cmd.CommandText="INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) VALUES(@time,@user,N'system',@id,@action,@detail,@contract,@object);";
-        if(SqlDmlCount.Execute(cmd)!=1) throw new SqlWriteDependencyException("Аудит преобразования не записан.");
+        cmd.CommandText="INSERT dbo.change_log(ts,[user],entity,entity_id,action,details,contract_id,object_id) "+
+            "SELECT @time,@user,N'system',v.system_id,@action,@detail,@contract,@object FROM ("+TargetsSql+") v";
+        if(SqlDmlCount.Execute(cmd)!=ids.Length) throw new SqlWriteDependencyException("Аудит всего преобразования не записан.");
     }
 
-    private long ReadProtected(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity request,CancellationToken token,byte[]? emitted=null)
+    private void RequireGeneratedIds(IReadOnlyList<long> ids)
     {
-        var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,SqlWriteGeneratedIds.PayloadBytes(1),token);
-        if(payload is null || emitted is not null && !payload.AsSpan().SequenceEqual(emitted))
-            throw new SqlWriteDependencyException("Нет защищённого ID своего раздела.");
-        var id=SqlWriteGeneratedIds.Decode(payload,request,FixtureNonce,1)[0];
-        if(id<=0 || id>int.MaxValue || sections.Sections.Any(e=>e.Id==id))
-            throw new SqlWriteDependencyException("Квитанция не содержит нового ID раздела.");
-        return id;
+        if(ids.Count!=picks.Length) throw new SqlWriteDependencyException("Неполный пакет ID разделов.");
+        var last=maxOldSectionId;
+        foreach(var id in ids)
+        {
+            if(id<=last || id>int.MaxValue) throw new SqlWriteDependencyException("Не подтверждён порядок новых разделов.");
+            last=id;
+        }
     }
 
-    private long RequireTerminal(SqlConnection conn,SqlTransaction tx,byte[]? emitted,CancellationToken token)
+    private long[] ReadProtected(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity request,CancellationToken token,byte[]? emitted=null)
+    {
+        var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,request,SqlWriteGeneratedIds.PayloadBytes(picks.Length),token);
+        if(payload is null || emitted is not null && !payload.AsSpan().SequenceEqual(emitted))
+            throw new SqlWriteDependencyException("Нет полного защищённого пакета ID своих разделов.");
+        var ids=SqlWriteGeneratedIds.Decode(payload,request,FixtureNonce,picks.Length);
+        RequireGeneratedIds(ids);
+        return ids;
+    }
+
+    private long[] RequireTerminal(SqlConnection conn,SqlTransaction tx,byte[]? emitted,CancellationToken token)
     {
         RequireSchema(conn,tx,token);
-        var id=ReadProtected(conn,tx,new(Intent),token,emitted);
-        if(undoSection is long own && own!=id) throw new SqlWriteDependencyException("Подтверждена чужая отмена.");
-        using var cmd=AuditCommand(conn,tx,id);
-        cmd.CommandText="""
-            SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id=@contract AND object_id=@object
-              AND entity=N'system' AND entity_id=@id AND action=@action
-              AND DATALENGTH(details)=DATALENGTH(@detail) AND CONVERT(varbinary(max),details)=CONVERT(varbinary(max),@detail);
+        var ids=ReadProtected(conn,tx,new(Intent),token,emitted);
+        if(undoSections is { } own && !own.SequenceEqual(ids)) throw new SqlWriteDependencyException("Подтверждена чужая отмена.");
+        using var cmd=AuditCommand(conn,tx,ids);
+        cmd.CommandText="SELECT TOP(1) v.system_id FROM ("+TargetsSql+") v LEFT JOIN dbo.change_log l ON "+"""
+            l.contract_id=@contract AND l.object_id=@object AND l.entity=N'system' AND l.entity_id=v.system_id AND l.action=@action
+            AND DATALENGTH(l.details)=DATALENGTH(@detail) AND CONVERT(varbinary(max),l.details)=CONVERT(varbinary(max),@detail)
+            GROUP BY v.system_id HAVING COUNT_BIG(l.entity_id)<>1;
             """;
         using(var cancel=SqlReadCancellation.Register(cmd,token))
-            if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,token))!=1)
-                throw new SqlWriteDependencyException("Аудит операции не подтверждён.");
-        RequireState(conn,tx,IsUndo?null:id,token);
-        if(IsUndo)
-        {
-            cmd.CommandText="SELECT TOP(1) id FROM dbo.systems WHERE id=@id OR parent_id=@id OR stage_sys_src=@id;";
-            using var cancel=SqlReadCancellation.Register(cmd,token);
             if(SqlReadCancellation.Scalar(cmd,token) is not null)
-                throw new SqlWriteDependencyException("Свой раздел сохранился после отмены.");
-        }
-        return id;
+                throw new SqlWriteDependencyException("Аудит каждого раздела операции не подтверждён.");
+        RequireState(conn,tx,IsUndo?null:ids,token);
+        if(IsUndo) RequireNoLinkedSection(conn,tx,ids,token,removed:true);
+        return ids;
     }
 
     internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> ReadReceiptValues(SqlConnection conn,SqlTransaction tx,
@@ -331,7 +442,7 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
     }
 
-    internal Task<long> ResolveAsync(string cs,Guid owner,SqlWriteExecutionResult result,SqlWriteFeedCursor shown)
+    internal Task<long[]> ResolveAsync(string cs,Guid owner,SqlWriteExecutionResult result,SqlWriteFeedCursor shown)
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
@@ -342,13 +453,18 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         },CancellationToken.None);
     }
 
-    internal SqlPositionToSectionCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation,long id)
+    internal SqlPositionToSectionCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation,IReadOnlyList<long> ids)
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        if(operation==Intent.OperationId || id<=0 || id>int.MaxValue || sections.Sections.Any(e=>e.Id==id) ||
-            receipt.GeneratedIdentity is { } payload && SqlWriteGeneratedIds.Decode(payload,Intent,FixtureNonce,1)[0]!=id)
-            throw new SqlWriteDependencyException("Не подтверждена история своего раздела.");
-        return new(FixtureNonce,sections,positions,row,values,operation,owner,
-            IsUndo?null:id,IsUndo?null:new SqlWriteGeneratedIds.RequestIdentity(Intent));
+        var exact=ids.ToArray();
+        RequireGeneratedIds(exact);
+        // The recovered generic receipt may not carry the auxiliary bytes.
+        // ResolveAsync reads them; Undo independently re-reads the immutable
+        // source receipt again inside the same transaction before any DML.
+        if(operation==Intent.OperationId || receipt.GeneratedIdentity is { } payload &&
+            !SqlWriteGeneratedIds.Decode(payload,Intent,FixtureNonce,picks.Length).SequenceEqual(exact))
+            throw new SqlWriteDependencyException("Не подтверждена история всего пакета своих разделов.");
+        return new(FixtureNonce,sections,positions,picks,operation,owner,
+            IsUndo?null:exact,IsUndo?null:new SqlWriteGeneratedIds.RequestIdentity(Intent));
     }
 }

@@ -166,7 +166,7 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("Превратить в раздел можно только верхние позиции одной системы.", toSections);
 
         var copySystem = LocalFunction(menu, "string CopySystemDisabledReason()");
-        Assert.Contains("Копирование доступно в обычном КП для корневой системы без подразделов, комплектующих и м².", copySystem);
+        Assert.Contains("Копирование доступно в обычном КП для корневой системы без подразделов и м².", copySystem);
         Assert.Contains("Выберите одну систему или её позицию.", copySystem);
 
         string[] userText =
@@ -176,7 +176,7 @@ public sealed class EstimateContextSelectionSourceTests
             "Выберите обычные позиции или комплектующие без заголовков и групп.",
             "В S-01 выберите одну обычную позицию без комплектующих в корневом разделе.",
             "Превратить в раздел можно только верхние позиции одной системы.",
-            "Копирование доступно в обычном КП для корневой системы без подразделов, комплектующих и м².",
+            "Копирование доступно в обычном КП для корневой системы без подразделов и м².",
             "Выберите одну систему или её позицию."
         ];
         foreach (var text in userText)

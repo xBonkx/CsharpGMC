@@ -27,15 +27,18 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
     private readonly ScopedExcelQuantityBatchEvidence? excelQuantity;
     private bool IsExcelReplacement => this.field == ExcelReplaceKind;
+    private readonly SqlSectionOrderOriginal? excelReplacementSections;
 
     private SqlEstimateIdentityCommand(SqlEstimateIdentityOriginal original, string field, long[] selected,
         IReadOnlyDictionary<long, Row> before, IReadOnlyDictionary<long, Row> after, string? groupKey,
         Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous = null,
-        bool costTabRootText = false, ScopedExcelQuantityBatchEvidence? excelQuantity = null)
+        bool costTabRootText = false, ScopedExcelQuantityBatchEvidence? excelQuantity = null,
+        SqlSectionOrderOriginal? excelReplacementSections = null)
     {
         this.original = original; this.field = field; this.selected = selected;
         this.before = before; this.after = after; this.groupKey = groupKey; this.previous = previous;
         this.excelQuantity = excelQuantity;
+        this.excelReplacementSections = excelReplacementSections;
         IsCostTabRootText = costTabRootText;
         selectedIds = selected.ToHashSet();
         summaryParents = selected.Select(id => before[id].Parent).OfType<long>()
@@ -53,6 +56,13 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
                     SqlWriteValue.From(excel.FileFingerprint)))
                 .Append(new(new(SqlWriteEntity.Contract, original.Owner.ContractId, "excel_quantity_plan"),
                     SqlWriteValue.From(excel.PlanId)));
+        if (excelReplacementSections is { } sections)
+            dependencies = dependencies.Concat(sections.Entries.SelectMany(entry => new SqlWriteExpectation[]
+            {
+                new(new(SqlWriteEntity.System,entry.Id,"order"),SqlWriteValue.From(entry.Order)),
+                new(new(SqlWriteEntity.System,entry.Id,"parent_id"),SqlWriteValue.From(entry.ParentId)),
+                new(new(SqlWriteEntity.System,entry.Id,"stage_sys_src"),SqlWriteValue.From(entry.StageSource))
+            }));
         if (previous is { } history)
             dependencies = dependencies.Append(new(Target(selected[0], "identity_history_operation"), SqlWriteValue.From(history.OperationId.ToString("N"))))
                 .Append(new(Target(selected[0], "identity_history_fingerprint"), SqlWriteValue.From(history.RequestFingerprint)));
@@ -213,8 +223,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     internal SqlEstimateIdentityCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
     {
         _ = SqlWriteUndoStep.FromConfirmed(session, Intent, result);
-        // Group membership was an input to the forward gesture. Undo owns
-        // its exact former members; it must never pick up the destination group.
+        // Group membership and the document order were inputs to the forward
+        // gesture. Undo owns those exact position IDs/native cells, not a
+        // new selection or unrelated edits to the section tree.
         return new(original, field, selected, after, before, null, operation, session, new(Intent), IsCostTabRootText, excelQuantity);
     }
 

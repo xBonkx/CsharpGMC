@@ -41,7 +41,7 @@ public partial class EstimateView
         {
             var names = _rows.Where(r => r.IsSystem).Select(r => r.Name).ToArray();
             var dialog = new PromptDialog("Копировать систему в текущее КП",
-                "Название копии обычной системы (без подразделов, комплектующих и м²)",
+                "Название копии обычной системы (без подразделов и м²)",
                 SqlServerSystemCopy.SuggestName(source.Name, names)) { Owner = window };
             if (dialog.ShowDialog() != true || !OwnerCurrent()) return;
             var basis = await SqlSystemCopyCommand.CaptureAsync(connection, nonce, owner, snapshot, sourceId, cursor);
