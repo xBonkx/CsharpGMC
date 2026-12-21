@@ -165,7 +165,7 @@ public partial class EstimateView
                 catch (SqlWriteDependencyException) when (order is not null) { scoped = null; }
                 if (scoped is null && order is null)
                 {
-                    SetStatus("Проверьте раздел и выделение. Для перестановки выберите одну обычную строку в открытом разделе без комплектующих.", false);
+                    SetStatus("Проверьте раздел и выделение. Для перестановки выберите отдельные строки одного открытого раздела без комплектующих.", false);
                     return;
                 }
                 drag = drag with { Scoped = scoped, Order = order };

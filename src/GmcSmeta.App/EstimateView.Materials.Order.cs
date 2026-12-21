@@ -12,7 +12,7 @@ public partial class EstimateView
     private const int MaxMaterialsOrderPreviewRows = 256;
 
     private sealed record MaterialsOrderBasis(EstimateDocument Estimate, SqlSectionIdentity Identity,
-        DataGrid Grid, ObservableCollection<MaterialsRow> PublishedRows, MaterialsRow[] Section, MaterialsRow Selection,
+        DataGrid Grid, ObservableCollection<MaterialsRow> PublishedRows, MaterialsRow[] Section, MaterialsRow[] Selection,
         Func<bool> OwnerCurrent, Func<bool> DragCurrent);
 
     private bool MaterialsOrderEnabled =>
@@ -27,21 +27,23 @@ public partial class EstimateView
 
     private MaterialsOrderBasis? CaptureMaterialsOrder(MaterialsRow[] selection)
     {
-        if (!ScopedMaterialsOrderReady || selection is not [var moving] ||
-            moving is { IsGroup: true } or { IsSub: true } or { IsWork: true } or { HasChildren: true } or { IsSystemHeader: true } ||
-            moving.SystemId is <= 0 or > int.MaxValue ||
-            moving.Source is not { ParentId: null, IsAreaSummary: false } ||
+        if (!ScopedMaterialsOrderReady || selection.Length is < 1 or >= MaxMaterialsOrderPreviewRows ||
+            selection.Any(row => row is { IsGroup: true } or { IsSub: true } or { IsWork: true } or
+                { HasChildren: true } or { IsSystemHeader: true } ||
+                row.Source is not { ParentId: null, IsAreaSummary: false }) ||
             MaterialsGrid is not { ItemsSource: ObservableCollection<MaterialsRow> published } grid ||
             !GridSelectionScope.MatchesRows(grid, selection) ||
             _scopedStructureIdentity is not { } identity || _estimate is not { } estimate ||
             _materialsData is not { } data || _scopedReadNonce is not { } nonce ||
             Window.GetWindow(this) is not { } window) return null;
-        var system = moving.SystemId;
+        var system = selection[0].SystemId;
+        if (system is <= 0 or > int.MaxValue || selection.Any(row => row.SystemId != system)) return null;
         var section = published.Where(row => row.SystemId == system && !row.IsSystemHeader)
             .Take(MaxMaterialsOrderPreviewRows + 1).ToArray();
         // Reject hidden positions, components and group rows. Do not infer
         // their placement from the visible neighbours on a filtered grid.
-        if (section.Length is < 2 or > MaxMaterialsOrderPreviewRows || !section.Contains(moving) ||
+        if (section.Length > MaxMaterialsOrderPreviewRows || selection.Length >= section.Length ||
+            !selection.All(section.Contains) ||
             section.Any(row => row.IsGroup || row.IsSub || row.HasChildren ||
                 row.Source is not { ParentId: null, IsAreaSummary: false } || row.Source.Id != row.PositionId) ||
             !section.Select(row => row.Source).SequenceEqual(data.Positions.Where(p => p.SystemId == system)) ||
@@ -69,12 +71,12 @@ public partial class EstimateView
             ReferenceEquals(data, _materialsKpPublished);
         bool DragCurrent() => OwnerCurrent() && !_materialsBusy && !_scopedWritePending &&
             ReferenceEquals(grid.ItemsSource, published) && GridSelectionScope.MatchesRows(grid, selection);
-        return DragCurrent() ? new(estimate, identity, grid, published, section, moving, OwnerCurrent, DragCurrent) : null;
+        return DragCurrent() ? new(estimate, identity, grid, published, section, selection, OwnerCurrent, DragCurrent) : null;
     }
 
     private sealed record MaterialsOrderPreview(MaterialsOrderBasis Basis,
         ObservableCollection<MaterialsRow> Rows, GridViewportOffsets? Viewport,
-        DataGridColumn? Column, MaterialsRow Moving, int First)
+        DataGridCellInfo[] Cells, DataGridCellInfo? Anchor, int First)
     {
         internal bool IsDisplayed => ReferenceEquals(Basis.Grid.ItemsSource, Rows);
     }
@@ -87,8 +89,10 @@ public partial class EstimateView
         if (first < 0 || !basis.PublishedRows.Skip(first).Take(basis.Section.Length).SequenceEqual(basis.Section)) return null;
         var originals = basis.Section.ToDictionary(row => row.PositionId);
         if (requested.Count != basis.Section.Length || !requested.ToHashSet().SetEquals(originals.Keys)) return null;
-        return new(basis, basis.PublishedRows, GridViewportOffsets.Capture(basis.Grid),
-            basis.Grid.CurrentCell.Column, basis.Selection, first);
+        var grid = basis.Grid;
+        return new(basis, basis.PublishedRows, GridViewportOffsets.Capture(grid),
+            GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid),
+            GridSelectionScope.IsCurrentVisibleCell(grid, grid.CurrentCell) ? grid.CurrentCell : null, first);
     }
 
     private static void ApplyMaterialsOrder(MaterialsOrderPreview preview, IReadOnlyList<long> requested)
@@ -97,10 +101,23 @@ public partial class EstimateView
         var rows = preview.Rows;
         var first = preview.First;
         var numbers = rows.Skip(first).Take(requested.Count).Select(row => row.Num).ToArray();
-        var moving = preview.Basis.Selection;
-        var destination = first + requested.ToList().IndexOf(moving.PositionId);
-        var source = rows.IndexOf(moving);
-        if (source != destination) rows.Move(source, destination);
+        var destinations = requested.Select((id, i) => (id, index: first + i)).ToDictionary(x => x.id, x => x.index);
+        var selected = preview.Basis.Selection.OrderBy(row => destinations[row.PositionId]).ToArray();
+        // Both directions preserve the relative order of moved and untouched rows.
+        // This only moves selected rows, including when restoring a noncontiguous selection.
+        void Move(IEnumerable<MaterialsRow> sequence, bool left)
+        {
+            foreach (var row in sequence)
+            {
+                if (!preview.IsDisplayed || !preview.Basis.OwnerCurrent()) return;
+                var source = rows.IndexOf(row);
+                var destination = destinations[row.PositionId];
+                if (source >= 0 && (left ? source > destination : source < destination))
+                    rows.Move(source, destination);
+            }
+        }
+        Move(selected, left: true);
+        Move(selected.Reverse(), left: false);
         for (var i = 0; i < requested.Count; i++)
         {
             if (!preview.IsDisplayed || !preview.Basis.OwnerCurrent()) return;
@@ -110,31 +127,30 @@ public partial class EstimateView
         }
     }
 
-    private void SelectMaterialsOrderRow(MaterialsOrderPreview preview, MaterialsRow row, Func<bool> current)
+    private static void RestoreMaterialsOrderSelection(MaterialsOrderPreview preview, Func<bool> current)
     {
-        if (!current()) return;
         var grid = preview.Basis.Grid;
-        if (preview.Column is { } column && grid.Columns.Contains(column) && grid.Items.Contains(row))
-        {
-            var cell = new DataGridCellInfo(row, column);
-            grid.CurrentCell = cell;
-            if (current() && !grid.SelectedCells.Contains(cell)) grid.SelectedCells.Add(cell);
-        }
-        if (current()) preview.Viewport?.RestoreDeferred(grid, current);
+        // A Move may temporarily drop WPF cells. Never replace a different selection.
+        var selected = preview.Basis.Selection.ToHashSet<object>(ReferenceEqualityComparer.Instance);
+        if (!current() || !GridSelectionScope.Rows(grid).All(selected.Contains)) return;
+        if (GridSelectionScope.RestoreResolvedCells(grid, preview.Cells, current, preview.Anchor))
+            preview.Viewport?.RestoreDeferred(grid, current);
     }
 
     private async Task ReorderMaterialsSectionAsync(MaterialsDrag source, MaterialsOrderBasis basis, long? after)
     {
         var shown = basis.Section.Select(row => row.PositionId).ToArray();
-        if (MaterialsSectionOrder.Plan(shown, basis.Selection.PositionId, after) is not { } requested ||
+        if (MaterialsSectionOrder.Plan(shown, source.Roots, after) is not { } requested ||
             CreateMaterialsOrderPreview(basis, requested) is not { } preview ||
             !MaterialsDragCurrent(source) || !basis.DragCurrent() || _scopedReadNonce is not { } nonce)
             return;
         var session = _scopedSession;
-        var system = checked((int)basis.Selection.SystemId);
+        var system = checked((int)basis.Selection[0].SystemId);
         var preparing = true;
         PendingCellOutcome? observedOutcome = null;
         bool Current() => ReferenceEquals(_materialsPendingOrder, preview) && preview.IsDisplayed && basis.OwnerCurrent();
+        var selected = basis.Selection.ToHashSet<object>(ReferenceEqualityComparer.Instance);
+        bool SelectionCurrent() => selected.SetEquals(GridSelectionScope.Rows(basis.Grid));
         void Complete(PendingCellOutcome outcome)
         {
             observedOutcome = outcome;
@@ -144,8 +160,7 @@ public partial class EstimateView
             // Rejection restores only this exact still-visible temporary list.
             if (!preview.IsDisplayed || !basis.OwnerCurrent()) return;
             ApplyMaterialsOrder(preview, basis.Section.Select(row => row.PositionId).ToArray());
-            SelectMaterialsOrderRow(preview, basis.Selection,
-                () => basis.OwnerCurrent() && ReferenceEquals(basis.Grid.ItemsSource, basis.PublishedRows));
+            RestoreMaterialsOrderSelection(preview, () => basis.OwnerCurrent() && preview.IsDisplayed);
         }
 
         try
@@ -156,7 +171,7 @@ public partial class EstimateView
             _materialsBusy = true;
             _scopedWritePending = true;
             ApplyMaterialsOrder(preview, requested);
-            SelectMaterialsOrderRow(preview, preview.Moving, Current);
+            RestoreMaterialsOrderSelection(preview, Current);
 
             var prepared = await Task.Run(() =>
             {
@@ -172,14 +187,14 @@ public partial class EstimateView
             _materialsBusy = false;
             _scopedWritePending = false;
             preparing = false;
-            if (!Current() || !GridSelectionScope.MatchesRows(basis.Grid, new[] { preview.Moving }))
+            if (!Current() || !SelectionCurrent())
                 throw new SqlWriteDependencyException("Материалы или выделение изменились. Порядок не отправлен.");
             // The drag loop has already ended here. Only the exact preview
             // and its frozen document still authorize admission. SQL, receipt,
             // undo and authoritative readback all reuse the position-order path.
             await SubmitScopedEstimateAsync(prepared, "Перестановка материалов", "order", "",
                 recoveryPositions: source.Roots,
-                ownerBeforeAdmission: () => Current() && GridSelectionScope.MatchesRows(basis.Grid, new[] { preview.Moving }),
+                ownerBeforeAdmission: () => Current() && SelectionCurrent(),
                 cellOutcome: Complete);
             // Confirmed or uncertain stays temporary until the ordinary
             // publication replaces ItemsSource. No replay or fake rollback.

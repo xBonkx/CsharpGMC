@@ -9,7 +9,8 @@ public partial class EstimateView
     {
         if (InlineNewStageButton is null || InlineRestButton is null) return;
         var data = _inlineStagesData;
-        InlineNewStageButton.IsEnabled = BulkStageAllowed;
+        InlineNewStageButton.IsEnabled = _scopedReadNonce is not null && data is not null
+            ? CanCreateScopedInlineStage(data) : BulkStageAllowed;
         InlineRestButton.Visibility = data is { Rest: null } && data.Stages.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
         InlineRestButton.IsEnabled = BulkStageAllowed;

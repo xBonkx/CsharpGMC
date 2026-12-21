@@ -1669,12 +1669,34 @@ public partial class MainWindow : Window
                         ? editor.CaptureTreeHeaderEdit(doc, menuConnection, menuNonce,
                             () => ValidDocumentTarget() && CanStartDocumentMutation(doc) ? ScopedShellCursor : null)
                         : null;
+                bool CanPrepareTreeHeader() => menuMode == NavigationMode.Contracts && menuNonce is not null &&
+                    menuConnection is not null && parent is { Archived: false } && doc.Kind is ("main" or "dop") &&
+                    _openDocumentId != doc.Id && !_objectCardTransitionPending &&
+                    EstimateView.IsOwnedContractHeaderDocument(doc) && ScopedShellCursor is { IsPartial: false } &&
+                    PageHost.Content is not EstimateView { CanTransferDocument: false } &&
+                    ValidDocumentTarget() && CanStartDocumentMutation(doc);
                 var props = ContextMenuIcons.Create("Свойства документа…", "Edit", menuNonce is null
-                    ? activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest : ownedEdit is not null);
+                    ? activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest
+                    : ownedEdit is not null || CanPrepareTreeHeader());
                 props.Click += async (_, _) =>
                 {
                     if (menuNonce is null) RunDocumentWrite(() => EditContractProperties(doc));
                     else if (ownedEdit is not null) await ownedEdit();
+                    else if (CanPrepareTreeHeader() && menuConnection is { } connection && menuNonce is { } nonce &&
+                        ScopedShellCursor is { IsPartial: false } shown)
+                    {
+                        OpenEstimate(doc.Id);
+                        if (PageHost.Content is not EstimateView view) return;
+                        var visit = _estimateOpenGeneration;
+                        bool SameSelection() => visit == _estimateOpenGeneration && ValidDocumentTarget() &&
+                            ReferenceEquals(NavigationTree.SelectedItem, target) &&
+                            IsCurrentEstimatePage(doc.Id, doc.ObjectId, view) &&
+                            ScopedShellCursor?.IsCompletedContinuationOf(shown) == true;
+                        if (SameSelection())
+                            view.RequestOwnedHeaderEdit(doc, connection, nonce, shown,
+                                () => SameSelection() && CanStartDocumentMutation(doc) ? ScopedShellCursor : null,
+                                editOwner: SameSelection);
+                    }
                 };
                 menu.Items.Add(props);
             }

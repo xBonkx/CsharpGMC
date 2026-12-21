@@ -67,12 +67,23 @@ public partial class EstimateView
         return snapshot;
     }
 
-    private bool ScopedStageReady(InlineStagesSnapshot snapshot) =>
+    private bool ScopedStageReady(InlineStagesSnapshot snapshot, bool forCreation = false) =>
         _estimate is { } estimate && ScopedEstimateReady(estimate) && _inlineStagesOn &&
         _visibleEstimateMode == "estimate" && !_inlineStagesLoading && !_inlineStageCommandBusy &&
         ReferenceEquals(snapshot, _inlineStagesData) && snapshot.ScopedCursor is { } cursor &&
         cursor.IsCompletedContinuationOf(_scopedCursor) && snapshot.Revision == _serverRevision &&
-        InlineStageParentEditable(snapshot);
+        (forCreation ? ScopedStageCreationContextCurrent(snapshot) : InlineStageParentEditable(snapshot));
+
+    private bool ScopedStageCreationContextCurrent(InlineStagesSnapshot snapshot) =>
+        snapshot.FullMutationProblem is null && !_stageReadbackRequired &&
+        _estimate is { Locked: false } && _isKp &&
+        _doc is { Kind: "kp", StageOf: null, StageRest: false, Locked: false, IsKpArchived: false, BaseContractId: null } &&
+        _scopedFeedKinds?.Contains(SqlStageCreationCommand.FixtureKind) == true &&
+        _stageEditSession is null && !HasActiveEstimateEdit() &&
+        !HasNestedCacheActivityFor(allowHiddenMaterialsPrewarm: true);
+
+    private bool CanCreateScopedInlineStage(InlineStagesSnapshot snapshot) =>
+        !HasUnsettledCacheWrites && ScopedStageReady(snapshot, forCreation: true);
 
     private Func<bool> CaptureScopedStageOwner(InlineStagesSnapshot? snapshot, string nonce, bool forOwnSubmission = false)
     {
@@ -261,17 +272,35 @@ public partial class EstimateView
 
     private async Task CreateScopedStageAsync(InlineStagesSnapshot snapshot, bool rest)
     {
-        if (!CanRunInlineStageCommand(snapshot) || _scopedReadNonce is not { } nonce) return;
+        if (_scopedReadNonce is not { } nonce ||
+            !(rest ? CanRunInlineStageCommand(snapshot) : CanCreateScopedInlineStage(snapshot))) return;
+
+        var document = _doc;
+        var main = Window.GetWindow(this) as MainWindow;
+        var visit = _scopedEstimateVisit;
+        var contract = _contractId;
+        var connection = _sqlConnectionString;
+        var session = _scopedSession;
+        var owner = rest ? null : CaptureScopedStageOwner(null, nonce);
+        var admissionOwner = rest ? null : CaptureScopedStageOwner(null, nonce, forOwnSubmission: true);
+        bool SamePage() => main is not null && main.IsCurrentEstimatePage(contract, document.ObjectId, this) &&
+            ReferenceEquals(document, _doc) && visit == _scopedEstimateVisit &&
+            ReferenceEquals(snapshot, _inlineStagesData) && _inlineStagesOn && _visibleEstimateMode == "estimate" &&
+            !_inlineStagesLoading && !_inlineStageCommandBusy && ScopedStageCreationContextCurrent(snapshot);
+        bool BeforeAdmission() => SamePage() && admissionOwner?.Invoke() == true && !_serverConflict &&
+            _scopedUnresolved is null && _saveError is null && !_saveAwaitingReadback;
+        if (!rest && (!SamePage() || owner?.Invoke() != true)) return;
+
         try
         {
             // A rest uses the displayed allocation, so compare that entire
             // projection in the same Snapshot as its existing native digest.
-            var original = await SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
+            var original = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
             {
-                var group = SqlStageCreationCommand.Read(conn, tx, _contractId, rest, ct);
+                var group = SqlStageCreationCommand.Read(conn, tx, contract, rest, ct);
                 if (rest)
                 {
-                    var (_, rows, _) = SqlServerStages.ReadStageDistributionCore(conn, _contractId, tx, ct);
+                    var (_, rows, _) = SqlServerStages.ReadStageDistributionCore(conn, contract, tx, ct);
                     if (rows.Count != snapshot.Rows.Count || rows.Any(row =>
                         !snapshot.Rows.TryGetValue(checked((int)row.SrcId), out var shown) ||
                         row.SystemId != shown.SystemId || row.Qty != shown.Qty || row.Price != shown.Price ||
@@ -281,13 +310,20 @@ public partial class EstimateView
                 }
                 return group;
             }, default);
-            if (!MatchesScopedStageMembers(snapshot, original) || original.Epoch != snapshot.ScopedCursor?.ProtocolEpoch)
-                throw new SqlWriteDependencyException("Состав этапов изменился.");
-            var command = SqlStageCreationCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), _scopedSession);
-            await SubmitScopedStageAsync(snapshot, SqlWriteExecutor.Prepare(command.Intent, command),
-                rest ? "Создание остатка" : "Создание этапа", "stage_creation", rest ? "Остаток" : "Этап");
+            if (!rest && (!SamePage() || owner?.Invoke() != true || !CanCreateScopedInlineStage(snapshot))) return;
+            if (!MatchesScopedStageMembers(snapshot, original) || original.Epoch != snapshot.ScopedCursor?.ProtocolEpoch ||
+                !rest && (original.FullId != contract || original.ObjectId != document.ObjectId ||
+                    original.AgreementId != document.LegalIdentity?.AgreementId || original.Name != document.Name))
+                throw new SqlWriteDependencyException("Полное КП или состав этапов изменились.");
+            var command = SqlStageCreationCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), session);
+            var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+            if (rest)
+                await SubmitScopedStageAsync(snapshot, prepared, "Создание остатка", "stage_creation", "Остаток");
+            else
+                await SubmitScopedEstimateAsync(prepared, "Создание этапа", "stage_creation", "Этап",
+                    ownerBeforeAdmission: BeforeAdmission);
         }
-        catch (Exception ex) { SetStatus("Этапы: " + ex.Message, true); }
+        catch (Exception ex) { if (rest || SamePage() && owner?.Invoke() == true) SetStatus("Этапы: " + ex.Message, true); }
     }
 
     private bool CanStartScopedChildStageRename(EstimateDocument snapshot) =>

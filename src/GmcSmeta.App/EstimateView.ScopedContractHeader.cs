@@ -28,13 +28,18 @@ public partial class EstimateView
         { Kind: "main", BaseContractId: null, IsStage: false, StageRest: false,
           LegalIdentity: { ActiveCard: true, AgreementId: > 0 } };
 
+    internal static bool IsOwnedContractHeaderDocument(DocRow doc) =>
+        !doc.Locked && !doc.IsKpArchived &&
+        (doc is { Kind: "kp" or "dop", IsStage: false, StageRest: false,
+            BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } || IsLinkedApplicationHeader(doc));
+
     private bool ScopedContractHeaderLifecycleCurrent(EstimateDocument snapshot) =>
         !_detached && IsLoaded && IsVisible && IsEnabled &&
         _scopedReadNonce is not null && !snapshot.Locked &&
         _scopedCursor is { IsPartial: false } cursor && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
         _scopedFeedKinds?.Contains(ContractHeaderCommand.FixtureKind) == true &&
         DocumentHeaderLayout.IsVisible && ScopedContractHeaderPanel() is { IsVisible: true } &&
-        (_doc is { Kind: "kp" or "dop", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null, LegalIdentity: { AgreementId: null, AnnexNumber: "" } } || IsLinkedApplicationHeader(_doc)) &&
+        IsOwnedContractHeaderDocument(_doc) &&
         Window.GetWindow(this) is MainWindow main && main.IsCurrentEstimatePage(_contractId, _objectId, this);
 
     // A read-only preparation of the hidden Materials tab does not edit the header.
@@ -69,7 +74,7 @@ public partial class EstimateView
 
     // A tree popup may belong to a row other than the document open in this editor.
     internal Func<Task>? CaptureTreeHeaderEdit(DocRow target, string connection, string nonce,
-        Func<SqlWriteFeedCursor?> shellFloor)
+        Func<SqlWriteFeedCursor?> shellFloor, Func<bool>? editOwner = null)
     {
         if (_estimate is not { } snapshot || HeaderOnly(target) != HeaderOnly(_doc)) return null;
         var document = _doc;
@@ -80,17 +85,25 @@ public partial class EstimateView
             ReferenceEquals(panel, ScopedContractHeaderPanel()) && shellFloor() is { IsPartial: false } floor &&
             _scopedFeedCursor?.IsCompletedContinuationOf(floor) == true && CanStartScopedContractHeader(snapshot);
         if (!TreeTargetCurrent()) return null;
-        return () => TreeTargetCurrent() ? EditScopedContractHeaderAsync(snapshot) : Task.CompletedTask;
+        return () => TreeTargetCurrent() ? EditScopedContractHeaderAsync(snapshot, editOwner) : Task.CompletedTask;
     }
 
     internal void RequestAgreementHeaderEdit(DocRow target, string connection, string nonce,
         SqlWriteFeedCursor shown, Func<SqlWriteFeedCursor?> shellFloor)
     {
-        if (!IsLinkedApplicationHeader(target)) return;
+        if (IsLinkedApplicationHeader(target))
+            RequestOwnedHeaderEdit(target, connection, nonce, shown, shellFloor);
+    }
+
+    internal void RequestOwnedHeaderEdit(DocRow target, string connection, string nonce,
+        SqlWriteFeedCursor shown, Func<SqlWriteFeedCursor?> shellFloor, Func<bool>? editOwner = null)
+    {
         RunAfterOwnedEstimateRead(target, connection, nonce, async () =>
         {
+            if (editOwner?.Invoke() == false) return;
             var edit = CaptureTreeHeaderEdit(target, connection, nonce,
-                () => shellFloor() is { } live && _scopedFeedCursor?.IsCompletedContinuationOf(shown) == true ? live : null);
+                () => shellFloor() is { } live && _scopedFeedCursor?.IsCompletedContinuationOf(shown) == true ? live : null,
+                editOwner);
             if (edit is not null) await edit();
             else ShowScopedHeaderIssue(ScopedHeaderUnavailableReason());
         });
@@ -125,9 +138,9 @@ public partial class EstimateView
         }), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    private async Task EditScopedContractHeaderAsync(EstimateDocument snapshot)
+    private async Task EditScopedContractHeaderAsync(EstimateDocument snapshot, Func<bool>? editOwner = null)
     {
-        if (_scopedContractHeaderOpening) return;
+        if (_scopedContractHeaderOpening || editOwner?.Invoke() == false) return;
         if (!CanStartScopedContractHeader(snapshot) || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { } cursor || ScopedContractHeaderPanel() is not { IsVisible: true } ownerPanel ||
             Window.GetWindow(this) is not MainWindow main)
@@ -149,7 +162,7 @@ public partial class EstimateView
         }
         // The common submit may run synchronous UI callbacks before FIFO reserve.
         // Recheck identity there, not the idle gates (our write is already counted).
-        bool OwnerBeforeAdmission() => !cancellation.IsCancellationRequested &&
+        bool OwnerBeforeAdmission() => editOwner?.Invoke() != false && !cancellation.IsCancellationRequested &&
             ReferenceEquals(document, _doc) && ReferenceEquals(snapshot, _estimate) &&
             ReferenceEquals(main, Window.GetWindow(this)) && ReferenceEquals(cursor, _scopedCursor) &&
             ReferenceEquals(ownerPanel, ScopedContractHeaderPanel()) &&
@@ -177,7 +190,8 @@ public partial class EstimateView
             }, cancellation.Token);
             if (!Current())
             {
-                if (!cancellation.IsCancellationRequested) ShowScopedHeaderIssue(ScopedHeaderUnavailableReason());
+                if (!cancellation.IsCancellationRequested && editOwner?.Invoke() != false)
+                    ShowScopedHeaderIssue(ScopedHeaderUnavailableReason());
                 return;
             }
             var info = basis.Row.Display;
@@ -243,7 +257,7 @@ public partial class EstimateView
                         dialog.VatHint.Text = "Организация из черновика больше недоступна. Выберите организацию заново.";
                 }
             }
-            if (dialog.ShowDialog() != true || dialog.Result is not { } value) return;
+            if (editOwner?.Invoke() == false || dialog.ShowDialog() != true || dialog.Result is not { } value) return;
             var changedDate = !StringComparer.Ordinal.Equals(value.Date, info.Date.Trim());
             var changedNumber = basis.NumberEligible && !StringComparer.Ordinal.Equals(value.Number, info.Number.Trim());
             var changedCompany = value.CompanyId != info.CompanyId;
@@ -273,7 +287,7 @@ public partial class EstimateView
                 ownerBeforeAdmission: OwnerBeforeAdmission);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception ex) { if (!cancellation.IsCancellationRequested) ShowScopedHeaderIssue(ex.Message); }
+        catch (Exception ex) { if (!cancellation.IsCancellationRequested && editOwner?.Invoke() != false) ShowScopedHeaderIssue(ex.Message); }
         finally
         {
             Unloaded -= LostPage;

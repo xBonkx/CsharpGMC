@@ -163,6 +163,43 @@ public sealed class SqlActExtraDeleteQuantityTests
     }
 
     [Fact]
+    public void SpecialEmptyPrivateExtraNeedsExactDsAndAnUnchangedPayableForm()
+    {
+        const System.Reflection.BindingFlags access = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var date = new DateTime(2026,12,16);
+        var form = SqlActChargeOriginal.RequireSpecialForm("dns",9,"dns","{}",20d,true);
+        var scope = new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C","dns",
+            "1",date,date,date,"pos","main",null,"",null,false,SpecialForm:form);
+        SqlActChargeOriginal Header(SqlActChargeOriginal.Scope identity, bool haveDs, double transport = 0d)
+        {
+            var h = (SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(access).Single()
+                .Invoke([identity,4L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),true,
+                    new[] {SqlWriteValue.From(transport),SqlWriteValue.From(0d)},null,null]);
+            if(haveDs) typeof(SqlActChargeOriginal).GetProperty("NativeRequisites",access)!
+                .SetValue(h,new byte[]?[] { null, [], [65,0] });
+            return h;
+        }
+        var empty = Shared with { Shared=false, Qty=0d, RemainingQty=0d, CanonicalNew=true, SystemId=5 };
+        var paid = empty with { Id=11, Extra=false, Qty=1d };
+        var zero = Own with { Qty=0d };
+        var paidLine = Own with { Id=12, PositionId=paid.Id, Qty=1d };
+        var ds = new SqlActQuantityCommand.SpecialWorkWitness(SqlWriteValue.From(null),
+            SqlWriteValue.From(""),SqlWriteValue.From("A"));
+        var original = new SqlActExtraCommand.Original(Header(scope,true),5,"system",0d,0d,[empty,paid],[zero,paidLine],[],
+            LinkedDeletionTarget:empty.Id,ProtectedDeletion:new(0,"empty")) {SpecialRequisites=ds};
+        SqlActExtraCommand Delete(SqlActExtraCommand.Original value) =>
+            SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),value,empty.Id,Guid.NewGuid(),Guid.NewGuid());
+
+        Assert.True(Delete(original).IsDeletion);
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,false)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {SpecialRequisites=null}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Positions=[empty],Lines=[zero]}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,true,transport:1d)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope with {Discount=1},true)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope with {GrossAdjustmentCents=1},true)}));
+    }
+
+    [Fact]
     public void EmptyExtraMenuUsesTheConfirmedSingleRowDeleteNotQuantityEditing()
     {
         var ui = AppResourceSource.ReadSource("ActsEditorView.xaml.cs");

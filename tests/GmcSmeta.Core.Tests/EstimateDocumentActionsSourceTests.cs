@@ -2,6 +2,36 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class EstimateDocumentActionsSourceTests
 {
+    [Fact]
+    public void OrdinaryInlineStageUsesTheExistingCreationWriterOnlyAfterAdmission()
+    {
+        Assert.Contains(GmcSmeta.Core.Db.SqlStageCreationCommand.FixtureKind,
+            GmcSmeta.Core.Db.SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        var buttons = Source("EstimateView.InlineStages.Commands.cs");
+        Assert.Contains("? CanCreateScopedInlineStage(data) : BulkStageAllowed", buttons);
+        Assert.Contains("InlineRestButton.IsEnabled = BulkStageAllowed;", buttons);
+        var stages = Source("EstimateView.ScopedStages.cs");
+        var gate = stages.Split("private bool ScopedStageCreationContextCurrent(", 2)[1]
+            .Split("private Func<bool> CaptureScopedStageOwner", 2)[0];
+        Assert.Contains("snapshot.FullMutationProblem is null && !_stageReadbackRequired", gate);
+        Assert.Contains("SqlStageCreationCommand.FixtureKind", gate);
+        Assert.DoesNotContain("GmcSmetaPilot_", gate);
+        var creation = stages.Split("private async Task CreateScopedStageAsync(", 2)[1]
+            .Split("private bool CanStartScopedChildStageRename", 2)[0];
+        Assert.Contains("MatchesScopedStageMembers(snapshot, original)", creation);
+        Assert.Contains("ReferenceEquals(document, _doc)", creation);
+        Assert.Contains("ReferenceEquals(snapshot, _inlineStagesData)", creation);
+        Assert.Contains("CaptureScopedStageOwner(null, nonce, forOwnSubmission: true)", creation);
+        Assert.Contains("ownerBeforeAdmission: BeforeAdmission", creation);
+        Assert.Contains("creation.ReadCreatedId(conn, tx, fullId, pending.Intent.OperationId, token)", stages);
+
+        var submit = Source("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("prepared.Adapter is (SqlPositionOrderCommand or SqlStageCreationCommand) && ownerBeforeAdmission is not null", submit);
+        Assert.Contains("displayAccepted = () => { RequireStageReadback(); begin?.Invoke(); };", submit);
+        Assert.True(submit.IndexOf("completion = queue.EnqueueScoped(prepared, reservation);", StringComparison.Ordinal) <
+            submit.IndexOf("try { displayAccepted?.Invoke(); }", StringComparison.Ordinal));
+    }
+
     private static string Source(string file)
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

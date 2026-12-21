@@ -974,9 +974,9 @@ public partial class EstimateView
                 _stageReadbackRequired = true;
                 RefreshInlineStagesSelectionButtons();
             }
-            if (prepared.Adapter is SqlPositionOrderCommand && ownerBeforeAdmission is not null)
+            if (prepared.Adapter is (SqlPositionOrderCommand or SqlStageCreationCommand) && ownerBeforeAdmission is not null)
             {
-                // A reentrant view change can still refuse a mouse reorder.
+                // A reentrant view change can still refuse the command.
                 // No FIFO admission means no stage readback is owed.
                 var begin = displayAccepted;
                 displayAccepted = () => { RequireStageReadback(); begin?.Invoke(); };

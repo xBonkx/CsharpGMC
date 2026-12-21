@@ -7,22 +7,44 @@ public sealed class MaterialsSectionOrderTests
     [Fact]
     public void OneRowMovesWithinItsFrozenSectionWithoutChangingMembership()
     {
-        Assert.Equal(new long[] {3,1,2,4}, MaterialsSectionOrder.Plan([1,2,3,4],3,null));
-        Assert.Equal(new long[] {1,3,4,2}, MaterialsSectionOrder.Plan([1,2,3,4],2,4));
-        Assert.Equal(new long[] {1,3,2,4}, MaterialsSectionOrder.Plan([1,2,3,4],3,1));
+        Assert.Equal(new long[] {3,1,2,4}, MaterialsSectionOrder.Plan([1,2,3,4],[3],null));
+        Assert.Equal(new long[] {1,3,4,2}, MaterialsSectionOrder.Plan([1,2,3,4],[2],4));
+        Assert.Equal(new long[] {1,3,2,4}, MaterialsSectionOrder.Plan([1,2,3,4],[3],1));
     }
 
     [Fact]
     public void NoopMissingForeignAndDuplicateIdsNeverPrepareAWrite()
     {
-        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],2,1));
-        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],1,null));
-        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],2,2));
-        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],2,9));
-        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],9,1));
-        Assert.Null(MaterialsSectionOrder.Plan([1,1,2],2,null));
-        Assert.Null(MaterialsSectionOrder.Plan([1,-2,3],3,null));
+        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],[2],1));
+        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],[1],null));
+        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],[2],2));
+        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],[2],9));
+        Assert.Null(MaterialsSectionOrder.Plan([1,2,3],[9],1));
+        Assert.Null(MaterialsSectionOrder.Plan([1,1,2],[2],null));
+        Assert.Null(MaterialsSectionOrder.Plan([1,-2,3],[3],null));
     }
+    [Fact]
+    public void SeveralRowsFollowDocumentOrderAndNeverMoveATargetOutsideTheirSection()
+    {
+        Assert.Equal(new long[] {1, 3, 5, 2, 4}, MaterialsSectionOrder.Plan([1, 2, 3, 4, 5], [4, 2], 5));
+        Assert.Equal(new long[] {2, 4, 1, 3, 5}, MaterialsSectionOrder.Plan([1, 2, 3, 4, 5], [4, 2], null));
+        Assert.Equal(new long[] {1, 3, 2, 4, 5}, MaterialsSectionOrder.Plan([1, 2, 3, 4, 5], [4, 2], 3));
+        Assert.Null(MaterialsSectionOrder.Plan([1, 2, 3, 4, 5], [2, 4], 4));
+        Assert.Null(MaterialsSectionOrder.Plan([1, 2, 3, 4, 5], [2, 6], 5));
+        Assert.Null(MaterialsSectionOrder.Plan([1, 2, 3, 4, 5], [2, 2], 5));
+        Assert.Null(MaterialsSectionOrder.Plan([1, 2, 3, 4, 5], [2, 3], 1));
+    }
+
+    [Fact]
+    public void GripUsesOneWholeSelectionAndKeepsItAtAdmission()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.Order.cs");
+        Assert.Contains("MaterialsSectionOrder.Plan(shown, source.Roots, after)", route);
+        Assert.Contains("selection.Any(row => row.SystemId != system)", route);
+        Assert.Contains("GridSelectionScope.RestoreResolvedCells", route);
+        Assert.Contains("ownerBeforeAdmission: () => Current() && SelectionCurrent()", route);
+    }
+
     [Fact]
     public void PreviewCannotBecomeNativeOrderOrOverwriteANewerPublication()
     {

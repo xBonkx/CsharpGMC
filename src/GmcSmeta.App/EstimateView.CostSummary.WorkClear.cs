@@ -34,6 +34,13 @@ public partial class EstimateView
         _summaryMode == "same" && ScopedSummaryPlainPriceKp &&
         row is { Kind: "pos", IsTransport: false, SupplierGroupKey: null };
 
+    private bool IsScopedSummaryLegalMainSystemHeading(SummaryRow row) =>
+        _scopedReadNonce is not null && _summaryMode == "kp" &&
+        _doc is { Kind: "main", IsStage: false, StageRest: false, IsKpArchived: false } &&
+        _estimate is { Locked: false, MoneyFromStages: false } &&
+        _scopedSummaryFinancial?.LegalMainSummaryPriceProven == true &&
+        row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
+
     private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
@@ -116,7 +123,10 @@ public partial class EstimateView
     private void AddScopedSummaryWorkClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
-        if (_summaryMode != "kp" || hit.Kind != "pos" ||
+        var legalMainSystem = IsScopedSummaryLegalMainSystemHeading(hit);
+        if (_summaryMode != "kp" || (!legalMainSystem && hit.Kind != "pos") ||
+            (legalMainSystem && (selection.Length != 1 ||
+                hit.MemberIds.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)) ||
             _doc is not { Kind: "kp" or "main", IsStage: false, StageRest: false, IsKpArchived: false } document ||
             _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
@@ -142,6 +152,7 @@ public partial class EstimateView
         {
             if (_scopedSummaryFinancial?.LegalMainSummaryPriceProven != true) return;
             AddFinancialPlanClear(purchase);
+            if (legalMainSystem) return;
             AddFinancialSaleClear("Очистить цену материала для клиента");
         }
         else if (selection.Length > 1)
@@ -282,19 +293,26 @@ public partial class EstimateView
                 document.Kind != basis.Original.Identity.Kind ||
                 document.Kind == "main" && !basis.LegalMainSummaryPriceProven) return;
             var displayed = data.Rows.ToLookup(row => row.Id);
-            var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[selection.Length];
+            // The MAIN graph checks the full system inside the transaction;
+            // this subset identifies precisely the members shown under the heading.
+            var groupIds = legalMainSystem ? hit.MemberIds.ToArray() : null;
+            var systemName = hit.Name;
+            var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[groupIds?.Length ?? selection.Length];
             var ids = new HashSet<long>();
             var hasValue = false;
-            for (var i = 0; i < selection.Length; i++)
+            for (var i = 0; i < targets.Length; i++)
             {
-                var row = selection[i];
-                var target = new SqlFinancialGraphCommand.SummarySaleTarget(row.PositionId, row.SystemId, row.Name, row.Unit);
-                var visible = displayed[target.Position].Take(2).ToArray();
-                if (!MatchesFinancialRow(row, target) || row.IsFact || !ids.Add(target.Position) ||
-                    visible is not [{ ProcurementIdentityKnown: true, Fact: false, Kids: false } record] ||
-                    !SqlFinancialGraphCommand.TryGetSummaryMaterialClearEvidence(basis.Original, target,
-                        "purchase_price", out var price, out var formula))
+                var row = groupIds is null ? selection[i] : hit;
+                var visible = displayed[groupIds is null ? row.PositionId : groupIds[i]].Take(2).ToArray();
+                if (visible is not [{ ProcurementIdentityKnown: true, Fact: false, Kids: false } record])
                     return; // a fact (including zero) or unknown procurement rejects the entire selection
+                SqlFinancialGraphCommand.SummarySaleTarget target = groupIds is null
+                    ? new(row.PositionId, row.SystemId, row.Name, row.Unit)
+                    : new(record.Id, record.SystemId, record.Name, record.Unit);
+                if ((groupIds is null ? !MatchesFinancialRow(row, target) : record.SystemId != system) ||
+                    row.IsFact || !ids.Add(target.Position) ||
+                    !SqlFinancialGraphCommand.TryGetSummaryMaterialClearEvidence(basis.Original, target,
+                        "purchase_price", out var price, out var formula)) return;
                 targets[i] = new(target, record.NativeProcurementId);
                 hasValue |= price.Value is not null || formula.Value is not null;
             }
@@ -306,9 +324,13 @@ public partial class EstimateView
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
             item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),
-                "purchase_price", caption, caption, Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
+                "purchase_price", caption, groupIds is null ? caption : $"{caption} в системе «{systemName}»",
+                Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
                     FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
-                    !selection.Where((row, i) => row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any());
+                    (groupIds is null
+                        ? !selection.Where((row, i) => row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any()
+                        : IsScopedSummaryLegalMainSystemHeading(hit) && hit.SystemId == system &&
+                            hit.Name == systemName && groupIds.AsSpan().SequenceEqual(hit.MemberIds)));
             menu.Items.Add(item);
         }
 
