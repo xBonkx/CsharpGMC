@@ -254,7 +254,8 @@ public partial class EstimateView
             : catalogVisit == _scopedEstimateVisit && CanOpenScopedCatalogFromEstimate());
         Add(catalogNonce is null || HasScopedCatalogInsertCapability ? "Из справочника…" : "Справочник (просмотр)…",
             () => AddFromCatalog_Click(this, new RoutedEventArgs()),
-            ordinaryAnchor && CatalogReady(), "Ctrl+K", glyph: "Book", writeGuard: CatalogReady);
+            ordinaryAnchor && CatalogReady() || catalogNonce is not null && emptyDocument && CatalogReady(),
+            "Ctrl+K", glyph: "Book", needsAnchor: !emptyDocument, writeGuard: CatalogReady);
         Add("Добавить систему", () => AddSection_Click(this, new RoutedEventArgs()), _scopedReadNonce is not null ? CanStartScopedSystemCreate() : canWrite && (ordinaryAnchor || emptyDocument),
             "Ctrl+Shift+Insert", needsAnchor: false, glyph: "Layers",
             writeGuard: _scopedReadNonce is null ? null : CanStartScopedSystemCreate);

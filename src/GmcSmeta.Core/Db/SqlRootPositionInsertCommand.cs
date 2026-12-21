@@ -20,16 +20,57 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private readonly Reverse? reverse;
     private readonly long? afterId,parentPositionId;
     private readonly int insertionOrder;
-    private sealed record Reverse(SqlWriteGeneratedIds.RequestIdentity ConfirmedIdentity,long PositionId,bool Delete)
+    private readonly IReadOnlyList<SqlCatalogRootInsert>? firstSectionCatalog;
+    internal sealed record FirstSectionIds(long SectionId,IReadOnlyList<long> PositionIds);
+    private sealed record Reverse(SqlWriteGeneratedIds.RequestIdentity ConfirmedIdentity,long PositionId,bool Delete,
+        long? SectionId=null,IReadOnlyList<long>? PositionIds=null)
     {
         internal Guid ConfirmedOperation => ConfirmedIdentity.OperationId;
     }
 
     private SqlRootPositionInsertCommand(string nonce,Original original,Guid operation,Guid session,Reverse? reverse=null,
-        long? afterId=null,long? parentPositionId=null,SqlCatalogRootInsert? catalog=null,ClipboardRoot? clipboard=null,ClipboardRoot[]? batch=null,ClipboardSource[]? clipboardSources=null)
+        long? afterId=null,long? parentPositionId=null,SqlCatalogRootInsert? catalog=null,ClipboardRoot? clipboard=null,ClipboardRoot[]? batch=null,ClipboardSource[]? clipboardSources=null,
+        IReadOnlyList<SqlCatalogRootInsert>? firstSectionCatalog=null)
     {
-        FixtureNonce=nonce; this.original=original; this.reverse=reverse; this.catalog=catalog; this.clipboard=clipboard; this.batch=batch; this.clipboardSources=clipboardSources;
+        FixtureNonce=nonce; this.original=original; this.reverse=reverse; this.clipboard=clipboard; this.batch=batch; this.clipboardSources=clipboardSources;
         this.afterId=afterId; this.parentPositionId=parentPositionId;
+        var firstSection=firstSectionCatalog is not null || original.SystemId==0 && catalog is not null;
+        this.firstSectionCatalog=firstSection ? (firstSectionCatalog ?? new[] { catalog! }) : null;
+        this.catalog=firstSection ? null : catalog;
+        if(this.firstSectionCatalog is not null)
+        {
+            if(!Guid.TryParseExact(nonce,"N",out _) || original.SystemId!=0 || !original.RequiresProtectedIdentity ||
+                !Admitted(original.Identity) || afterId is not null || parentPositionId is not null)
+                throw new SqlWriteDependencyException("Не подтверждён пустой документ для создания первого раздела.");
+            ValidateFirstSectionCatalog(this.firstSectionCatalog,original.Identity,reverse);
+            insertionOrder=0;
+            var target=new SqlWriteTarget(SqlWriteEntity.Contract,original.Identity.ContractId,"root_position_creation");
+            var change=reverse is { Delete:true }
+                ? new SqlWriteChange(target,SqlWriteValue.From(reverse.ConfirmedOperation.ToString("N")),SqlWriteValue.From(null))
+                : new SqlWriteChange(target,SqlWriteValue.From(null),SqlWriteValue.From(operation.ToString("N")));
+            var reverseEvidence=reverse is null ? Array.Empty<SqlWriteExpectation>() : FirstSectionReverseEvidence(reverse);
+            IEnumerable<SqlWriteExpectation> protectedEvidence=[
+                new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"root_protected_identity"),SqlWriteValue.From(true))];
+            if(reverse is { Delete:true } own)
+                protectedEvidence=protectedEvidence.Append(new(new(SqlWriteEntity.Contract,original.Identity.ContractId,
+                    "root_history_fingerprint"),SqlWriteValue.From(own.ConfirmedIdentity.RequestFingerprint)));
+            Intent=new(operation,session,FixtureKind,new[] { change },
+                original.Identity.Dependencies().Concat([
+                    new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"name"),SqlWriteValue.From(original.ContractName)),
+                    new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"smr_amount"),original.Smr),
+                    new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"transport_amount"),original.Transport),
+                    new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"pnr_amount"),original.Pnr),
+                    new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"root_section_count"),SqlWriteValue.From(0L)),
+                    new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"root_section_name"),
+                        SqlWriteValue.From(SqlServerDatabase.FirstSectionName))
+                ]).Concat(reverseEvidence).Concat(protectedEvidence)
+                  .Concat(FirstSectionCatalogDependencies(this.firstSectionCatalog)),
+                protocolEpoch:original.Identity.ProtocolEpoch);
+            scope=new(original.Identity.IdentityScopes().Concat([
+                new(new(SqlWriteEntity.Contract,original.Identity.ContractId,SqlWriteScopeRole.Aggregate),
+                    SqlWriteLockMode.Exclusive)]).Concat(FirstSectionCatalogScopes(this.firstSectionCatalog)));
+            return;
+        }
         var members=Members(original);
         SqlSectionOrderOriginal.RequireTree(members,SqlPositionOrderOriginal.MaxPositions,minEntries:0);
         var plan=SqlServerDatabase.PlanAddPosition(members.OrderBy(e=>e.Order).ThenBy(e=>e.Id)
@@ -101,13 +142,21 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private static Original Read(SqlConnection conn,SqlTransaction tx,long contract,long system,bool expectEmpty,
         CancellationToken token=default)
     {
-        var sections=ReadSections(conn,tx,contract,system,expectEmpty,token);
+        var sections=ReadSections(conn,tx,contract,system,expectEmpty,token,out _);
         return sections.TryGetValue(system,out var original) && sections.Count==1 ? original :
             throw new SqlWriteDependencyException("The selected insertion section changed.");
     }
 
+    private static Original ReadEmptyContract(SqlConnection conn,SqlTransaction tx,long contract,
+        CancellationToken token=default)
+    {
+        var sections=ReadSections(conn,tx,contract,null,false,token,out var empty);
+        return sections.Count==0 && empty is not null ? empty :
+            throw new SqlWriteDependencyException("Документ уже содержит раздел. Обнови смету.");
+    }
+
     private static IReadOnlyDictionary<long,Original> ReadSections(SqlConnection conn,SqlTransaction tx,
-        long contract,long? system,bool expectEmpty,CancellationToken token)
+        long contract,long? system,bool expectEmpty,CancellationToken token,out Original? emptyContract)
     {
         SqlTotalsArticleOriginal.RequireReadTransaction(conn,tx,contract,token);
         // Select the fixed query shape instead of optional-parameter OR predicates.
@@ -159,6 +208,9 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             ReadMembers(reader,images,token);
         }
         if(reader.NextResult()) throw new InvalidDataException("Unexpected insertion section result.");
+        emptyContract=images.Count==0 && system is null
+            ? new Original(owner,0,"",contractName,smr,transport,pnr,null,null,requiresProtectedIdentity)
+            : null;
         return images;
     }
 
@@ -179,6 +231,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
+        if(firstSectionCatalog is not null) return ApplyFirstSectionCore(conn,tx,intent,record);
         if((catalog is not null || IsClipboardInsert) && !record)
             throw new InvalidOperationException("Populated insertion requires its protected journal receipt.");
         if(batch is not null) return ApplyClipboardBatch(conn,tx,intent);
@@ -291,6 +344,8 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
 
     internal SqlRootPositionInsertCommand CreateUndo(Guid owner,SqlWriteExecutionResult result,Guid operation,long createdId)
     {
+        if(firstSectionCatalog is not null)
+            throw new ArgumentException("Для первого раздела требуется точный идентификатор раздела и позиций.");
         if(reverse is { Delete:true } || createdId<=0 || operation==Intent.OperationId)
             throw new ArgumentException("Expected a confirmed new own root and a fresh operation.");
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
@@ -302,8 +357,35 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         return new(FixtureNonce,original,operation,owner,new(identity,createdId,Delete:true),afterId,parentPositionId,catalog,clipboard,batch);
     }
 
+    internal SqlRootPositionInsertCommand CreateUndo(Guid owner,SqlWriteExecutionResult result,Guid operation,
+        FirstSectionIds created)
+    {
+        if(firstSectionCatalog is null || reverse is { Delete:true } || created.SectionId<=0 ||
+            created.PositionIds is null || created.PositionIds.Count!=firstSectionCatalog.Count ||
+            created.PositionIds.Any(id=>id<=0) || operation==Intent.OperationId)
+            throw new ArgumentException("Ожидалась подтверждённая первая вставка и новая операция отмены.");
+        var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+        var identity=new SqlWriteGeneratedIds.RequestIdentity(Intent);
+        if(receipt.GeneratedIdentity is { } payload)
+            VerifyProtectedFirstSectionIds(identity,payload,null,created);
+        return new(FixtureNonce,original,operation,owner,
+            new(identity,created.PositionIds[0],Delete:true,created.SectionId,created.PositionIds.ToArray()),
+            afterId,parentPositionId,null,clipboard,firstSectionCatalog:firstSectionCatalog);
+    }
+
     internal SqlRootPositionInsertCommand CreateRedo(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
+        if(firstSectionCatalog is not null)
+        {
+            if(reverse is not { Delete:true } firstRemoval || operation==Intent.OperationId ||
+                operation==firstRemoval.ConfirmedOperation)
+                throw new ArgumentException("Ожидалась подтверждённая отмена первого раздела и новая операция повтора.");
+            _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+            return new(FixtureNonce,original,operation,owner,
+                new(new SqlWriteGeneratedIds.RequestIdentity(Intent),firstRemoval.PositionIds![0],Delete:false,
+                    firstRemoval.SectionId,firstRemoval.PositionIds),
+                afterId,parentPositionId,null,clipboard,firstSectionCatalog:firstSectionCatalog);
+        }
         if(reverse is not { Delete:true } removal || operation==Intent.OperationId ||
             operation==removal.ConfirmedOperation)
             throw new ArgumentException("Expected a confirmed own root removal and a fresh operation.");
@@ -405,11 +487,16 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             return Read(conn,tx,contract,system,expectEmpty:true,token:ct);
         },token);
 
-    internal Task<long> ResolveConfirmedNativeIdAsync(string cs,Guid owner,SqlWriteExecutionResult result,
+    internal async Task<long> ResolveConfirmedNativeIdAsync(string cs,Guid owner,SqlWriteExecutionResult result,
         SqlWriteFeedCursor displayed,CancellationToken token=default)
     {
+        if(firstSectionCatalog is not null)
+        {
+            var ids=await ResolveConfirmedFirstSectionAsync(cs,owner,result,displayed,token);
+            return RemovesRoot?ids.SectionId:ids.PositionIds[0];
+        }
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
+        return await SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
         {
             var current=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             if(current.ProtocolEpoch!=Intent.ProtocolEpoch)
@@ -422,6 +509,16 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> ReadReceiptValues(
         SqlConnection conn,SqlTransaction tx,CancellationToken token,out long positionId)
     {
+        if(firstSectionCatalog is not null)
+        {
+            var ids=RemovesRoot
+                ? ReadRemovedFirstSection(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(Intent),
+                    reverse?.SectionId,reverse?.PositionIds,token)
+                : ReadCreatedFirstSection(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(Intent),
+                    requireProtected:original.RequiresProtectedIdentity,emitted:null,lockForRemoval:false,token);
+            positionId=ids.PositionIds.Count>0?ids.PositionIds[0]:0;
+            return Intent.Changes.ToDictionary(change=>change.Target,change=>change.Desired);
+        }
         positionId=RemovesRoot?ReadRemovedId(conn,tx,token):ReadCreatedId(conn,tx,token);
         // The native row, complete membership and all changed orders were proved above.
         return Intent.Changes.ToDictionary(change=>change.Target,change=>change.Desired);

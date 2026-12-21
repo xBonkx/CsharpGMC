@@ -91,6 +91,7 @@ public partial class EstimateView
         string? TrashNavigationError = null, bool? StageBurstReadback = null, bool ArticlesAdmitted = false,
         IReadOnlySet<string>? EnabledKinds = null, bool FeedHistoryLost = false,
         IReadOnlyDictionary<long,SqlRootPositionInsertCommand.Original>? PositionInsertOriginals = null,
+        SqlRootPositionInsertCommand.Original? FirstSectionOriginal = null,
         long? CreatedPosition = null, SqlExcelAppendCommand.Original? ExcelAppendOriginal = null,
         Guid? ContractHeaderReadbackOperation = null, Guid? MaterialFactMarkupReadbackOperation = null,
         SqlSectionCreateCommand.Original? SystemCreateOriginal = null, (Guid Operation, long Id)? CreatedSystem = null,
@@ -248,6 +249,13 @@ public partial class EstimateView
                 try { positionInserts = SqlRootPositionInsertCommand.ReadDisplayedSections(conn, tx, document, ct); }
                 catch (SqlWriteDependencyException) { /* ineligible insertion sections stay read-only */ }
             }
+            SqlRootPositionInsertCommand.Original? firstSectionOriginal = null;
+            if (enabled.Contains(SqlRootPositionInsertCommand.FixtureKind) && structureIdentity is { } emptyOwner &&
+                document.NativePositionOrders is not null)
+            {
+                try { firstSectionOriginal = SqlRootPositionInsertCommand.ReadDisplayedFirstSection(conn, tx, document, emptyOwner, ct); }
+                catch (SqlWriteDependencyException) { /* non-empty or ineligible documents stay read-only */ }
+            }
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
             if (pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost &&
@@ -361,7 +369,7 @@ public partial class EstimateView
             return new EstimateLoad(document, "s1:" + cursor.Version.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 null, null, metadata, stageParent, null, cursor, discount, articles, mode, structural, cells, structureIdentity,
                 trashNavigation, trashNavigationError, stageBurstReadback, articlesAdmitted, enabled, checkpoint.HistoryLost,
-                PositionInsertOriginals: positionInserts,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
+                PositionInsertOriginals: positionInserts,FirstSectionOriginal: firstSectionOriginal,CreatedPosition: createdPosition,ExcelAppendOriginal: excelAppend, ContractHeaderReadbackOperation: headerReadback, MaterialFactMarkupReadbackOperation: materialMarkupReadback,
                 SystemCreateOriginal: systemCreateOriginal, CreatedSystem: createdSystem,
                 MaterialNoteReadbackOperation: materialNoteReadback, SummarySupplierWorkCostReadbackOperation: supplierWorkCostReadback,
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),

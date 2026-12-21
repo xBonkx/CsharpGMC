@@ -140,7 +140,12 @@ public partial class EstimateView
             _scopedReadNonce == nonce && _sqlConnectionString == cs && _scopedSession == owner &&
             visit == _scopedEstimateVisit && source.Count != 0 && ReferenceEquals(source[^1].Command, previous.Command) &&
             ReferenceEquals(source[^1].Result, previous.Result);
-        var id=await root.ResolveConfirmedNativeIdAsync(cs,owner,previous.Result,cursor);
+        SqlRootPositionInsertCommand.FirstSectionIds? firstIds=null;
+        long id=0;
+        if (root.CreatesFirstSection)
+            firstIds=await root.ResolveConfirmedFirstSectionAsync(cs,owner,previous.Result,cursor);
+        else
+            id=await root.ResolveConfirmedNativeIdAsync(cs,owner,previous.Result,cursor);
         if(!ScopedHistoryReady(undo) || !SameHistoryOwner() || !ScopedStructureContextReady(snapshot) ||
             HasNestedCacheActivity || !ReferenceEquals(window, Window.GetWindow(this)))
             throw new SqlWriteDependencyException("История или смета изменились.");
@@ -161,7 +166,9 @@ public partial class EstimateView
             ReferenceEquals(currentItem, grid.CurrentItem) && ReferenceEquals(currentColumn, grid.CurrentCell.Column) &&
             grid.SelectedItems.Cast<object>().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
 
-        var command=undo?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id):
+        var command=undo?(firstIds is not null
+                ?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),firstIds)
+                :root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)):
             root.CreateRedo(owner,previous.Result,Guid.NewGuid());
         if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),

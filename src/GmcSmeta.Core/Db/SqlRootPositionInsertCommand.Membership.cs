@@ -26,7 +26,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(document.NativePositionOrders is not { } native || native.Count!=document.Positions ||
             document.PositionsInOrder.Count!=document.Positions)
             throw new SqlWriteDependencyException("Complete native position snapshot required for insertion.");
-        var originals=ReadSections(conn,tx,document.ContractId,null,false,token);
+        var originals=ReadSections(conn,tx,document.ContractId,null,false,token,out _);
         var headers=document.Rows.Where(row=>row.IsSystem).ToDictionary(row=>(long)row.SystemId);
         var displayed=document.Rows.Where(row=>!row.IsSystem).ToLookup(row=>(long)row.SystemId);
         var bySystem=native.ToLookup(pair=>(long)pair.Value.SystemId);
@@ -70,16 +70,47 @@ internal sealed partial class SqlRootPositionInsertCommand
         originals[pair.Key]=pair.Value with { Members=members.Count==0?null:Array.AsReadOnly(members.ToArray()) };
     }
 
+    internal static Original? ReadDisplayedFirstSection(SqlConnection conn,SqlTransaction tx,EstimateDocument document,
+        SqlSectionIdentity expected,CancellationToken token)
+    {
+        if(document.ContractId!=expected.ContractId || document.Locked || document.Systems!=0 ||
+            document.Positions!=0 || document.Rows.Count!=0 || document.NativePositionOrders is not { Count:0 })
+            return null;
+        var empty=ReadEmptyContract(conn,tx,document.ContractId,token);
+        return empty.RequiresProtectedIdentity && empty.Identity==expected ? empty : null;
+    }
+
     // Auto-open only the created SQL row that the published projection actually
     // represents. The SQL receipt remains the authority for commit and Undo.
-    internal bool MatchesCreatedPositionProjection(EstimateDocument document,long createdId) =>
-        !RemovesRoot && createdId is >0 and <=int.MaxValue && document.ContractId==original.Identity.ContractId &&
-        !Members(original).Any(entry=>entry.Id==createdId) &&
-        document.NativePositionOrders is { } orders && orders.TryGetValue((int)createdId,out var native) &&
-        native.SystemId==original.SystemId && native.ParentId==parentPositionId && native.Order==insertionOrder &&
-        native.StageSource is null && native.Outside==false &&
-        document.PositionsInOrder.Any(row=>row.Id==createdId && !row.IsSystem && !row.IsAreaSummary &&
-            row.SystemId==original.SystemId && row.ParentPositionId==parentPositionId && !row.OutOfKp);
+    internal bool MatchesCreatedPositionProjection(EstimateDocument document,long createdId)
+    {
+        if(firstSectionCatalog is not null)
+        {
+            if(RemovesRoot || createdId is <=0 or >int.MaxValue ||
+                document.ContractId!=original.Identity.ContractId || document.Locked ||
+                document.Systems!=1 || document.Positions!=firstSectionCatalog.Count ||
+                document.NativePositionOrders is not { } createdOrders)
+                return false;
+            var sections=document.Rows.Where(row=>row.IsSystem).ToArray();
+            if(sections.Length!=1 || sections[0].Name!=SqlServerDatabase.FirstSectionName ||
+                sections[0].ParentSystemId is not null)
+                return false;
+            var sectionId=sections[0].SystemId;
+            var rows=document.Rows.Where(row=>!row.IsSystem && row.SystemId==sectionId).ToArray();
+            if(rows.Length!=firstSectionCatalog.Count || !rows.Any(row=>row.Id==createdId &&
+                !row.IsAreaSummary && row.ParentPositionId is null && !row.OutOfKp))
+                return false;
+            return createdOrders.TryGetValue((int)createdId,out var native) &&
+                native.SystemId==sectionId && native.ParentId is null && native.Order==0;
+        }
+        return !RemovesRoot && createdId is >0 and <=int.MaxValue && document.ContractId==original.Identity.ContractId &&
+            !Members(original).Any(entry=>entry.Id==createdId) &&
+            document.NativePositionOrders is { } orders && orders.TryGetValue((int)createdId,out var nativeRow) &&
+            nativeRow.SystemId==original.SystemId && nativeRow.ParentId==parentPositionId && nativeRow.Order==insertionOrder &&
+            nativeRow.StageSource is null && nativeRow.Outside==false &&
+            document.PositionsInOrder.Any(row=>row.Id==createdId && !row.IsSystem && !row.IsAreaSummary &&
+                row.SystemId==original.SystemId && row.ParentPositionId==parentPositionId && !row.OutOfKp);
+    }
 
     private void RequireInsertedTree(SqlConnection conn,SqlTransaction tx,long created,CancellationToken token) =>
         RequireInsertedTree(conn,tx,[created],token);

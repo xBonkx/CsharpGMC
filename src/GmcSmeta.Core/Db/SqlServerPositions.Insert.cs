@@ -175,7 +175,7 @@ public static partial class SqlServerDatabase
         return (id, systemId, nextOrder, null);
     }
 
-    private const string FirstSectionName = "Новый раздел";
+    internal const string FirstSectionName = "Новый раздел";
 
     // Final native readback after both creation audits, in the last existing
     // DML batch. Any divergence aborts the caller transaction, not just focus.

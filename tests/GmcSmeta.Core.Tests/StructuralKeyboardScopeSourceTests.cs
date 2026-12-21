@@ -217,7 +217,7 @@ public sealed class StructuralKeyboardScopeSourceTests
     {
         var route = Source("EstimateView.ScopedRootInsert.cs").Split("private async Task<bool> TryRunScopedRootHistoryAsync", StringSplitOptions.None)[1];
         var resolve = route.IndexOf("ResolveConfirmedNativeIdAsync(cs,owner,previous.Result,cursor)", StringComparison.Ordinal);
-        var prepare = route.IndexOf("var command=undo?root.CreateUndo", StringComparison.Ordinal);
+        var prepare = route.IndexOf("var command=undo?(firstIds is not null", StringComparison.Ordinal);
         var submit = route.IndexOf("ownerBeforeAdmission: OwnerBeforeAdmission", StringComparison.Ordinal);
         Assert.True(resolve >= 0 && prepare > resolve && submit > prepare);
         Assert.Contains("var source = undo ? _scopedUndo : _scopedRedo", route);

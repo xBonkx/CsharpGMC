@@ -13,7 +13,8 @@ internal sealed record SqlCatalogRootInsert(SqlCatalogRootPick Pick, double Quan
 internal sealed partial class SqlRootPositionInsertCommand
 {
     private readonly SqlCatalogRootInsert? catalog;
-    internal bool IsCatalogInsert => catalog is not null;
+    internal bool IsCatalogInsert => catalog is not null || firstSectionCatalog is not null;
+    internal bool CreatesFirstSection => firstSectionCatalog is not null;
     private const int MaxCatalogDonors = 256;
 
     internal static Task<SqlCatalogRootPick> CaptureCatalogPickAsync(string cs, string nonce, Original section,
@@ -23,15 +24,48 @@ internal sealed partial class SqlRootPositionInsertCommand
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed: displayed);
             var expected = section.Identity;
             if (!section.RequiresProtectedIdentity || !Admitted(expected) || expected.ProtocolEpoch != displayed.ProtocolEpoch ||
-                !checkpoint.Cursor.IsCompletedContinuationOf(displayed) || !checkpoint.EnabledKinds.Contains(FixtureKind) ||
-                !SameOriginal(Read(conn, tx, expected.ContractId, section.SystemId, false, ct), section))
+                !checkpoint.Cursor.IsCompletedContinuationOf(displayed) || !checkpoint.EnabledKinds.Contains(FixtureKind))
+                throw new SqlWriteDependencyException("Добавление из справочника требует точный раздел и защищённое подтверждение новой строки.");
+            var current = section.SystemId == 0
+                ? ReadEmptyContract(conn, tx, expected.ContractId, ct)
+                : Read(conn, tx, expected.ContractId, section.SystemId, false, ct);
+            if (!SameOriginal(current, section))
                 throw new SqlWriteDependencyException("Добавление из справочника требует точный раздел и защищённое подтверждение новой строки.");
             return ReadCatalogPick(conn, tx, expected, id, exclude: null, token: ct);
         }, token);
 
+    internal static Task<IReadOnlyList<SqlCatalogRootPick>> CaptureCatalogFirstSectionPicksAsync(string cs, string nonce,
+        Original contract, IReadOnlyList<long> ids, SqlWriteFeedCursor displayed, CancellationToken token = default)
+    {
+        if (contract.SystemId != 0 || ids is not { Count: > 0 } ||
+            ids.Count >= SqlPositionOrderOriginal.MaxPositions || ids.Distinct().Count() != ids.Count)
+            throw new SqlWriteDependencyException("Не подтверждены выбранные позиции справочника для первого раздела.");
+        return SqlFeedSnapshot.RunOwnedSchema32Async(cs, nonce, (conn, tx, ct) =>
+        {
+            var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct, displayed: displayed);
+            var expected = contract.Identity;
+            if (!contract.RequiresProtectedIdentity || !Admitted(expected) || expected.ProtocolEpoch != displayed.ProtocolEpoch ||
+                !checkpoint.Cursor.IsCompletedContinuationOf(displayed) || !checkpoint.EnabledKinds.Contains(FixtureKind))
+                throw new SqlWriteDependencyException("Добавление из справочника требует пустой документ и защищённое подтверждение.");
+            if (!SameOriginal(ReadEmptyContract(conn, tx, expected.ContractId, ct), contract))
+                throw new SqlWriteDependencyException("Документ уже содержит раздел или изменился.");
+            var quotedIndex=ReadCatalogDonorIndex(conn,tx,ct);
+            return (IReadOnlyList<SqlCatalogRootPick>)ids.Select(id =>
+                ReadCatalogPick(conn, tx, expected, id, exclude: null, token: ct, quotedIndex: quotedIndex)).ToArray();
+        }, token);
+    }
+
     internal static SqlRootPositionInsertCommand CreateOwnedCatalogRoot(string nonce, Original section,
         SqlCatalogRootPick pick, decimal quantity, Guid operation, Guid session, long? afterId = null)
     {
+        if (section.SystemId == 0)
+        {
+            if (afterId is not null || !Guid.TryParseExact(nonce, "N", out _) || !section.RequiresProtectedIdentity ||
+                !Admitted(section.Identity) || pick.Owner != section.Identity || quantity <= 0m || !ValidCatalogPick(pick))
+                throw new SqlWriteDependencyException("Не подтверждены выбранная запись справочника или пустой документ.");
+            return new(nonce, section, operation, session,
+                firstSectionCatalog: new[] { new SqlCatalogRootInsert(pick, (double)quantity) });
+        }
         if (!Guid.TryParseExact(nonce, "N", out _) || !section.RequiresProtectedIdentity ||
             !Admitted(section.Identity) || pick.Owner != section.Identity || quantity <= 0m ||
             section.SystemId <= 0 || Members(section).Count >= SqlPositionOrderOriginal.MaxPositions ||
@@ -41,6 +75,23 @@ internal sealed partial class SqlRootPositionInsertCommand
             throw new SqlWriteDependencyException("Не подтверждены выбранная запись справочника или исходный раздел.");
         return new(nonce, section, operation, session, afterId: afterId,
             catalog: new(pick, (double)quantity));
+    }
+
+    internal static SqlRootPositionInsertCommand CreateOwnedCatalogFirstSection(string nonce, Original contract,
+        IReadOnlyList<(SqlCatalogRootPick Pick, decimal Quantity)> picks, Guid operation, Guid session)
+    {
+        if (contract.SystemId != 0 || picks is not { Count: > 0 })
+            throw new SqlWriteDependencyException("Не подтверждены пустой документ или выбранные позиции справочника.");
+        var data = picks.Select(p => new SqlCatalogRootInsert(p.Pick, (double)p.Quantity)).ToArray();
+        return new(nonce, contract, operation, session, firstSectionCatalog: data);
+    }
+
+    internal static SqlRootPositionInsertCommand CreateOwnedCatalogFirstSection(string nonce, Original contract,
+        IReadOnlyList<SqlCatalogRootInsert> picks, Guid operation, Guid session)
+    {
+        if (contract.SystemId != 0 || picks is not { Count: > 0 })
+            throw new SqlWriteDependencyException("Не подтверждены пустой документ или выбранные позиции справочника.");
+        return new(nonce, contract, operation, session, firstSectionCatalog: picks.ToArray());
     }
 
     private static bool ValidCatalogPick(SqlCatalogRootPick pick) =>

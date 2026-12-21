@@ -1525,6 +1525,7 @@ public partial class EstimateView : UserControl
                     _scopedStructureIdentity = loaded.StructureIdentity;
                     _scopedExcelAppendOriginal = loaded.ExcelAppendOriginal;
                     _scopedPositionInsertOriginals = loaded.PositionInsertOriginals;
+                    _scopedFirstSectionOriginal = loaded.FirstSectionOriginal;
                     _scopedSystemCreateOriginal = loaded.SystemCreateOriginal;
                     _scopedModeOriginal = loaded.ModeOriginal;
                     _scopedCells = loaded.Cells;
@@ -1816,7 +1817,7 @@ public partial class EstimateView : UserControl
         CatalogAddButton.IsEnabled = enabled || visible && scopedCatalog && ScopedCatalogBrowseOwnerReady();
         CatalogAddButton.Content = scopedCatalog && !HasScopedCatalogInsertCapability ? "Справочник (просмотр)" : "Из справочника";
         CatalogAddButton.ToolTip = scopedCatalog
-            ? HasScopedCatalogInsertCapability ? "Выбрать одну позицию для текущего раздела (Ctrl+K)" : ScopedCatalogInsertUnavailable
+            ? HasScopedCatalogInsertCapability ? "Добавить позиции из справочника (Ctrl+K)" : ScopedCatalogInsertUnavailable
             : "Добавить позиции из справочника (Ctrl+K)";
         ToolTipService.SetShowOnDisabled(CatalogAddButton, scopedCatalog);
     }

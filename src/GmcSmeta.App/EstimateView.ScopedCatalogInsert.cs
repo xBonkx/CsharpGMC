@@ -8,7 +8,8 @@ public partial class EstimateView
 {
     private bool HasScopedCatalogInsertCapability =>
         _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true &&
-        _scopedPositionInsertOriginals?.Values.Any(section => section.RequiresProtectedIdentity) == true;
+        (_scopedFirstSectionOriginal is { RequiresProtectedIdentity: true } ||
+         _scopedPositionInsertOriginals?.Values.Any(section => section.RequiresProtectedIdentity) == true);
 
     private async Task OpenScopedCatalogFromEstimateAsync()
     {
@@ -38,6 +39,7 @@ public partial class EstimateView
             : anchor;
         var placementSource=placement?.Source;
         long? after=placement is { IsSystem:false } ? placement.Id : null;
+        var firstSection=_scopedFirstSectionOriginal;
         SqlRootPositionInsertCommand.Original? section=null;
         if (placement is not null && anchor is { IsVirtual:false, IsAreaSummary:false } && !anchor.Source.OutOfKp &&
             CanStartScopedPositionInsert(anchor) && originals?.TryGetValue(anchor.Source.SystemId,out var candidate)==true &&
@@ -62,6 +64,12 @@ public partial class EstimateView
             !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
         if (!Current()) return;
+        if (section is null && firstSection is not null && IsEmptyScopedDocument(estimate, firstSection))
+        {
+            await OpenScopedCatalogFirstSectionAsync(shell, connection, nonce, objectId, document, estimate,
+                displayed, firstSection, Current);
+            return;
+        }
 
         try
         {

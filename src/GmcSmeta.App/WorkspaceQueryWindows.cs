@@ -436,7 +436,9 @@ public sealed class CatalogWindow : Window
     private readonly Func<bool> _catalogRouteCurrent;
     private readonly Func<SqlWriteFeedCursor?>? _liveCatalogCursor;
     private readonly bool _pickOneForEstimate;
+    private readonly bool _allowMultipleForEstimate;
     internal (SqlServerWorkspaceNavigation.CatalogEntry Item, SqlWriteFeedCursor Cursor, decimal Quantity)? EstimatePick { get; private set; }
+    internal IReadOnlyList<(SqlServerWorkspaceNavigation.CatalogEntry Item, SqlWriteFeedCursor Cursor, decimal Quantity)>? EstimatePicks { get; private set; }
 
     private bool PageInvalidationCurrent(int generation) =>
         !_closed && generation == _request && _catalogRouteCurrent();
@@ -465,16 +467,17 @@ public sealed class CatalogWindow : Window
 
     internal CatalogWindow(string connectionString,string? ownedNonce,Func<bool>? routeCurrent,
         SqlWriteFeedCursor? displayed = null, Func<SqlWriteFeedCursor?>? liveCatalogCursor = null,
-        string? readOnlyHint = null, bool pickOneForEstimate = false)
+        string? readOnlyHint = null, bool pickOneForEstimate = false, bool allowMultipleForEstimate = false)
     {
-        if (pickOneForEstimate && (ownedNonce is null || routeCurrent is null))
+        if ((pickOneForEstimate || allowMultipleForEstimate) && (ownedNonce is null || routeCurrent is null))
             throw new ArgumentException("Для выбора позиции нужен точный снимок владельца S-01.");
         if (ownedNonce is not null && liveCatalogCursor is null)
             throw new ArgumentNullException(nameof(liveCatalogCursor));
         _connectionString = connectionString;
         _catalogNonce=ownedNonce;
         _liveCatalogCursor=liveCatalogCursor;
-        _pickOneForEstimate=pickOneForEstimate;
+        _pickOneForEstimate=pickOneForEstimate || allowMultipleForEstimate;
+        _allowMultipleForEstimate=allowMultipleForEstimate;
         _catalogCursor=displayed;
         _catalogObservedCursor=displayed;
         _catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));
@@ -517,6 +520,16 @@ public sealed class CatalogWindow : Window
                 VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Количество новой строки" };
             System.Windows.Automation.AutomationProperties.SetName(quantity, "Количество");
             var pick = WorkspaceWindowUi.Button("Выбрать одну позицию", (_, _) => SelectForEstimate(quantity.Text));
+            footer.Children.Insert(0,pick);
+            footer.Children.Insert(0,quantity);
+        }
+        if (allowMultipleForEstimate)
+        {
+            _items.SelectionMode = DataGridSelectionMode.Extended;
+            var quantity = new TextBox { Text = "1", MinWidth = 72, Margin = new Thickness(8,0,8,0),
+                VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Количество каждой отмеченной позиции" };
+            System.Windows.Automation.AutomationProperties.SetName(quantity, "Количество");
+            var pick = WorkspaceWindowUi.Button("Добавить отмеченные", (_, _) => SelectManyForEstimate(quantity.Text));
             footer.Children.Insert(0,pick);
             footer.Children.Insert(0,quantity);
         }
@@ -611,6 +624,35 @@ public sealed class CatalogWindow : Window
             if (!_catalogRouteCurrent() || !ReferenceEquals(entry,Selected) || !ReferenceEquals(page,_catalogPage))
                 return;
             EstimatePick=(entry,shown,quantity);
+            DialogResult=true;
+        }
+        catch (Exception ex) { if (!_closed && _catalogRouteCurrent()) WorkspaceWindowUi.Error(this,ex,Title); }
+    }
+
+    private void SelectManyForEstimate(string input)
+    {
+        if (_closed || _catalogNonce is null || !_catalogRouteCurrent() || _delay.IsEnabled ||
+            _catalogCursor is not { IsPartial:false } shown || _catalogPage is not { } page)
+            return;
+        try
+        {
+            var picked=_items.SelectedItems.OfType<SqlServerWorkspaceNavigation.CatalogEntry>().ToArray();
+            if (picked.Length==0) throw new ArgumentException("Отметьте хотя бы одну позицию.");
+            if (picked.Length>=SqlPositionOrderOriginal.MaxPositions)
+                throw new ArgumentException("Отмечено слишком много позиций для одного добавления.");
+            if (picked.Any(entry=>entry.EstimateOffer is null || !page.Rows.Any(row=>ReferenceEquals(row,entry))))
+                throw new ArgumentException("Выбранная позиция недоступна для добавления. Обновите список.");
+            if (picked.Select(entry=>entry.Id).Distinct().Count()!=picked.Length)
+                throw new ArgumentException("Позиции справочника не должны повторяться.");
+            if (!shown.IsCompletedContinuationOf(RequireCatalogReadFloor(shown)))
+                throw new SqlWriteDependencyException("Справочник изменился. Обновите список.");
+            if (GmcSmeta.Core.NumberText.Parse(input) is not decimal quantity || quantity <= 0m)
+                throw new ArgumentException("Укажите количество больше нуля.");
+            var ordered=page.Rows.Where(row=>picked.Any(entry=>ReferenceEquals(entry,row))).ToArray();
+            var current=_items.SelectedItems.OfType<SqlServerWorkspaceNavigation.CatalogEntry>().ToArray();
+            if (!_catalogRouteCurrent() || !ReferenceEquals(page,_catalogPage) ||
+                !current.SequenceEqual(picked,ReferenceEqualityComparer.Instance)) return;
+            EstimatePicks=ordered.Select(entry=>(entry,shown,quantity)).ToArray();
             DialogResult=true;
         }
         catch (Exception ex) { if (!_closed && _catalogRouteCurrent()) WorkspaceWindowUi.Error(this,ex,Title); }
