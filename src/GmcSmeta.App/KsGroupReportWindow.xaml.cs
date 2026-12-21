@@ -48,10 +48,13 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     internal event EventHandler<SqlServerActs.ActInfo>? ActRequested;
     internal event EventHandler<Button>? GroupActionsRequested;
+    internal event Action? OwnedGroupActionsChanged;
     internal Func<SqlServerKsPrintData.Package, Button?, bool>? TryOwnedGroupActions { private get; set; }
     internal void RefreshOwnedGroupActions() => UpdateCardCommands();
     internal bool CanLeaveForOwnedGroupMutation => IsScopedReadOnly && IsEmbeddedInstalled && IsSavedGroup &&
         !_closed && !_exportInProgress && IsLoaded && IsVisible;
+    internal bool CanUseOwnedGroupActions => CanLeaveForOwnedGroupMutation &&
+        _package is { } package && TryOwnedGroupActions?.Invoke(package, null) == true;
     internal string? ExpectedRevision => _expectedRevision;
     private SqlServerActs.ActInfo? _vorMenuAct;
     private long _actSelectionGeneration;
@@ -232,12 +235,8 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             else if (!CurrentView()) return;
             _package=package;
             committed = true;
-            if (IsScopedReadOnly) UpdateReportRequisitesCommand();
-            if (!IsScopedReadOnly)
-            {
-                SetExportButtons(true);
-                UpdateCardCommands();
-            }
+            if (!IsScopedReadOnly) SetExportButtons(true);
+            UpdateCardCommands();
             if (InitialExport == "excel") Excel_Click(this, new RoutedEventArgs());
             else if (InitialExport == "pdf") Pdf_Click(this, new RoutedEventArgs());
             InitialExport = null;
@@ -390,9 +389,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     {
         UpdateReportRequisitesCommand();
         if (GroupActionsButton is null) return;
-        GroupActionsButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup && _package is { } package &&
-            (IsScopedReadOnly ? TryOwnedGroupActions?.Invoke(package, null) == true :
-                !string.IsNullOrWhiteSpace(_expectedRevision));
+        GroupActionsButton.IsEnabled = !_closed && !_exportInProgress && IsSavedGroup && _package is not null &&
+            (IsScopedReadOnly ? CanUseOwnedGroupActions : !string.IsNullOrWhiteSpace(_expectedRevision));
+        if (IsScopedReadOnly) OwnedGroupActionsChanged?.Invoke();
     }
 
     private void ActGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)

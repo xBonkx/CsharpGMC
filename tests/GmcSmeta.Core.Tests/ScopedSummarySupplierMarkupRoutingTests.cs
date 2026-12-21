@@ -44,6 +44,29 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
         Assert.Contains("!witness.IsProcurementAbsent", source);
     }
 
+    [Fact]
+    public void SupplierHeadingMenuReusesExactInlineMarkupAfterConfirmingTheCurrentSelection()
+    {
+        var menu = Between(Source("EstimateView.CostSummary.cs"),
+            "internal void SummaryGrid_ContextMenuOpening", "private long[] SummarySupplierIds");
+        Assert.Contains("CreateScopedSummarySupplierMarkupMenuItem(selection, hit, MenuOwnerCurrent)", menu);
+        Assert.Contains("supplierBatch is null && supplierMarkup is null", menu);
+        Assert.Contains("if (supplierMarkup is not null) menu.Items.Add(supplierMarkup);", menu);
+        var helper = Between(Source("EstimateView.CostSummary.Markup.cs"),
+            "private MenuItem? CreateScopedSummarySupplierMarkupMenuItem", "private Task QueueSummaryMarkupAsync");
+        Assert.Contains("selection.Length != 1", helper);
+        Assert.Contains("IsScopedSummarySupplierMarkup(hit, \"markup\")", helper);
+        Assert.Contains("ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit)", helper);
+        Assert.Contains("ScopedSummaryInlineAdmissionCurrent(edit)", helper);
+        var confirmation = helper.IndexOf("dialog.ShowDialog() != true", StringComparison.Ordinal);
+        var prepare = helper.IndexOf("PrepareScopedSummarySupplierMarkup(edit, input)", StringComparison.Ordinal);
+        var fifo = helper.IndexOf("ownerBeforeAdmission: Current", StringComparison.Ordinal);
+        Assert.True(confirmation >= 0 && confirmation < prepare && prepare < fifo);
+        Assert.Contains("!Ready()", helper[confirmation..prepare]);
+        Assert.Contains("dialog.Percent.ToString(CultureInfo.InvariantCulture)", helper[confirmation..prepare]);
+        Assert.DoesNotContain("CreateSummaryMarkup(", helper);
+    }
+
     private static string Between(string text, string first, string next)
     {
         var start = text.IndexOf(first, StringComparison.Ordinal);

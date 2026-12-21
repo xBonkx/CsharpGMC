@@ -99,4 +99,51 @@ public sealed class SqlScopedSystemCopyTests
         Assert.True(SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(copy.Kind));
         Assert.Equal(nonce, SqlWriteExecutor.Prepare(copy.Intent, copy).FixtureNonce);
     }
+    [Fact]
+    public void DeleteButtonCanTargetOnlyConfirmedOwnCopyIdNotSourceOrDifferentReceipt()
+    {
+        const string nonce = "11111111111111111111111111111111";
+        var basis = new SqlSystemCopyCommand.Basis(new(44, 21, Guid.NewGuid(), "", "kp",
+            null, null, null, "", null, null, null, false, true), 1, [new Entry(1, null, 0)], [], "digest");
+        var session = Guid.NewGuid();
+        var copy = SqlSystemCopyCommand.Create(nonce, basis, "Копия", Guid.NewGuid(), session);
+        var map = new SqlKpCopyReceiptMap(1, 10, [new(1, 10)], [], new('A', 64));
+        SqlWriteExecutionResult Result(SqlSystemCopyCommand command, byte[]? payload) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent, command.Intent.Changes
+                .Select(change => new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired)))
+                { GeneratedIdentity = payload });
+        var own = Result(copy, map.Encode(copy.Intent, nonce));
+        Assert.True(copy.MatchesOwnCreatedCopy(10, session, own));
+        Assert.False(copy.MatchesOwnCreatedCopy(1, session, own));
+        Assert.False(copy.MatchesOwnCreatedCopy(10, Guid.NewGuid(), own));
+        Assert.False(copy.MatchesOwnCreatedCopy(10, session, Result(copy, null)));
+        Assert.False(copy.MatchesOwnCreatedCopy(10, session, Result(copy, [1, 2, 3])));
+        var other = SqlSystemCopyCommand.Create(nonce, basis, "Копия 2", Guid.NewGuid(), session);
+        Assert.False(copy.MatchesOwnCreatedCopy(10, session, Result(other, map.Encode(other.Intent, nonce))));
+    }
+
+    [Fact]
+    public void DeletingOwnCopyConfirmsNameAndChecksExactInverseBeforeFifoWithoutLegacyFallback()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.ScopedSystemCopy.cs");
+        Assert.Contains("ScopedHistoryReady(undo: true)", route);
+        Assert.Contains("copy.MatchesOwnCreatedCopy(row.Source.SystemId, _scopedSession, previous.Result)", route);
+        Assert.Contains("ReferenceEquals(row.Source, source) && row.Name == name", route);
+        Assert.Contains("ReferenceEquals(_scopedUndo[^1].Command, previous.Command)", route);
+        Assert.Contains("MessageBoxResult.No) != MessageBoxResult.Yes || !TargetCurrent()", route);
+        Assert.Contains("TryRunScopedSystemCopyHistoryAsync(undo: true, previous, TargetCurrent, source.SystemId)", route);
+        Assert.Contains("commandOwner?.Invoke() != false", route);
+        Assert.Contains("!next.RemovesCopyWithId(id)", route);
+        Assert.Contains("undo ? -1 : 1, ownerBeforeAdmission: Current", route);
+        var menu = AppResourceSource.ReadSource("EstimateView.TemporaryView.cs");
+        Assert.Contains("Удалить свою копию системы…", menu);
+        var keyboard = AppResourceSource.ReadSource("EstimateView.Undo.cs");
+        Assert.Contains("return CanDeleteOwnScopedSystemCopy(anchor);", keyboard);
+        var handler = AppResourceSource.ReadSource("EstimateView.Sections.cs").Split("private async void DeleteSection_Click",2)[1]
+            .Split("private async void MoveSection_Click",2)[0];
+        Assert.Contains("await DeleteOwnScopedSystemCopyAsync(copy);", handler);
+        Assert.True(handler.IndexOf("await DeleteOwnScopedSystemCopyAsync(copy);",StringComparison.Ordinal) <
+            handler.IndexOf("SqlServerDatabase.DeleteSection",StringComparison.Ordinal));
+    }
+
 }

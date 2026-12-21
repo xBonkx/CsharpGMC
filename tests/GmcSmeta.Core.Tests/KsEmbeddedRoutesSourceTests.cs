@@ -500,7 +500,8 @@ public sealed class KsEmbeddedRoutesSourceTests
         var host = Source("ContractActsWorkspace.xaml.cs");
         var tree = Source("AllContractActsWindow.ActCommands.cs");
         var initial = Source("AllContractActsWindow.InitialCosts.cs");
-        Assert.Contains("ActsPage.IsVisible && EditorGroupHost.Content is null", commands);
+        Assert.Contains("ActsPage.IsVisible &&", commands);
+        Assert.Contains("EditorGroupHost.Content is null ?", commands);
         Assert.Contains("EditorGroupHost.IsVisibleChanged += (_, _) => SettingsButton.IsEnabled = CanOpenSettings;", host);
         Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null || acts ? Visibility.Visible : Visibility.Collapsed;", host);
         Assert.Contains("x:Name=\"SettingsButton\" IsEnabled=\"False\"", Source("ContractActsWorkspace.xaml"));
@@ -514,6 +515,24 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("cardCurrent?.Invoke() == false", initial);
         Assert.Contains("TryBeginGroupMutation(cardCurrent)", initial);
         Assert.Contains("SqlKsGroupCommand.CorrectInitialOwnedSchema32(_scopedNonce!", initial);
+    }
+
+    [Fact]
+    public void SavedOwnedReportOffersOnlyInitialCostsThroughTheSameWriter()
+    {
+        var settings = Source("ContractActsWorkspace.Commands.cs");
+        Assert.Contains("_publishedGroupReport is { CanUseOwnedGroupActions: true } report", settings);
+        Assert.Contains("ReferenceEquals(EditorGroupHost.Content, report) && report.SourceDocumentId == _contractId", settings);
+        Assert.Contains("CaptureInitialCostsScope() is { Opening: null } scope && !scope.Acts.Any(a => a.Signed)", settings);
+        Assert.Contains("EditorGroupHost.Content is null ? _allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) : null", settings);
+        Assert.Contains("ReferenceEquals(EditorGroupHost.Content, target.Report)", settings);
+        Assert.Contains("ReferenceEquals(CurrentOwnedInitialCostReport(), target.Report)", settings);
+        Assert.Contains("overview.RequestInitialCosts(scope, OwnedTargetCurrent);", settings);
+        var reportCode = Source("KsGroupReportWindow.xaml.cs");
+        Assert.Contains("CanUseOwnedGroupActions => CanLeaveForOwnedGroupMutation", reportCode);
+        Assert.Contains("_package is { } package && TryOwnedGroupActions?.Invoke(package, null) == true", reportCode);
+        Assert.Contains("!_closed && !_exportInProgress && IsLoaded && IsVisible", reportCode);
+        Assert.Contains("report.OwnedGroupActionsChanged +=", Source("ContractActsWorkspace.GroupReport.cs"));
     }
 
     [Fact]

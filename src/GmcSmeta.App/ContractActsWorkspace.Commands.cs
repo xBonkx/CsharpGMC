@@ -101,14 +101,20 @@ public partial class ContractActsWorkspace
 
     private sealed record SettingsTarget(string Connection, int Document, AllContractActsWindow? Overview,
         SqlServerKsContractScope.Scope? InitialCostsScope, string? ScopedNonce, SqlWriteFeedCursor? Cursor, Window Owner, long Visit,
-        AllContractActsWindow.OwnedPrintRequisitesTarget? PrintScope);
+        AllContractActsWindow.OwnedPrintRequisitesTarget? PrintScope, KsGroupReportWindow? Report);
+
+    private KsGroupReportWindow? CurrentOwnedInitialCostReport() =>
+        _publishedGroupReport is { CanUseOwnedGroupActions: true } report &&
+        ReferenceEquals(EditorGroupHost.Content, report) && report.SourceDocumentId == _contractId &&
+        _allActs?.CaptureInitialCostsScope() is { Opening: null } scope && !scope.Acts.Any(a => a.Signed)
+            ? report : null;
 
     private bool CanOpenSettings => _bound && IsLoaded && IsVisible &&
         !_creatingAct && !_treeCommandPending && _allActs?.IsBusy != true &&
         EmbeddedEditor.CanNavigateWorkspace &&
-        (_ownedKs2Nonce is null || ActsPage.IsVisible && EditorGroupHost.Content is null &&
-            (_allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) is not null ||
-                _allActs?.CaptureInitialCostsScope() is not null));
+        (_ownedKs2Nonce is null || ActsPage.IsVisible &&
+            (EditorGroupHost.Content is null && (_allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) is not null ||
+                _allActs?.CaptureInitialCostsScope() is not null) || CurrentOwnedInitialCostReport() is not null));
 
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
@@ -126,12 +132,14 @@ public partial class ContractActsWorkspace
             ? new SettingsTarget(_connectionString, _contractId, _allActs,
                 ActsPage.IsVisible ? _allActs?.CaptureInitialCostsScope() : null,
                 _ownedKs2Nonce, _allActs?.ScopedOverviewCursor, owner, _groupPresentationVersion,
-                _allActs?.CaptureOwnedPrintRequisitesTarget(_contractId))
+                EditorGroupHost.Content is null ? _allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) : null,
+                CurrentOwnedInitialCostReport())
             : null;
         RequisitesMenuItem.Tag = InitialCostsMenuItem.Tag = target;
         RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null };
-        RequisitesMenuItem.ToolTip = _ownedKs2Nonce is null ? null : target?.PrintScope is null
-            ? "Дождитесь загрузки данных выбранного договора КС."
+        RequisitesMenuItem.ToolTip = _ownedKs2Nonce is null ? null : target?.Report is not null
+            ? "Реквизиты этого отчёта доступны для просмотра в карточке КС-3."
+            : target?.PrintScope is null ? "Дождитесь загрузки данных выбранного договора КС."
             : "Реквизиты выбранного приложения и его договора.";
         InitialCostsMenuItem.IsEnabled = target?.InitialCostsScope is not null &&
             (target.ScopedNonce is null || target.Cursor is { IsPartial:false });
@@ -140,8 +148,9 @@ public partial class ContractActsWorkspace
     private bool IsCurrentSettingsHost(SettingsTarget target) => CanOpenSettings && IsCurrentSettingsBinding(target);
 
     private bool IsCurrentSettingsBinding(SettingsTarget target) => _bound && IsLoaded && IsVisible &&
-        (target.ScopedNonce is null || ActsPage.IsVisible && EditorGroupHost.Content is null &&
-            target.Visit == _groupPresentationVersion) &&
+        (target.ScopedNonce is null || ActsPage.IsVisible && target.Visit == _groupPresentationVersion &&
+            ReferenceEquals(EditorGroupHost.Content, target.Report) &&
+            (target.Report is null || ReferenceEquals(CurrentOwnedInitialCostReport(), target.Report))) &&
         target.Connection == _connectionString && target.Document == _contractId &&
         target.ScopedNonce == _ownedKs2Nonce && ReferenceEquals(target.Overview, _allActs) &&
         target.Owner is { IsLoaded:true, IsVisible:true } && ReferenceEquals(Window.GetWindow(this), target.Owner);

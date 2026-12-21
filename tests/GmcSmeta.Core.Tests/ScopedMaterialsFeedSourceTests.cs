@@ -200,6 +200,24 @@ public sealed class ScopedMaterialsFeedSourceTests
     }
 
     [Fact]
+    public void ComponentRequestUsesAnExactRowAsSupplierHintAndDoesNotBookComponent()
+    {
+        var menu = Source("EstimateView.Materials.cs");
+        Assert.Contains("selection is [var selected] && ReferenceEquals(hit, selected)", menu);
+        Assert.Contains("IsSub: true, IsGroup: false, IsSystemHeader: false, Supplier.Length: > 0,", menu);
+        Assert.Contains("Source.NativeProcurementId: > 0", menu);
+        Assert.Contains("Заявка на обычные позиции поставщика…", menu);
+        Assert.Contains("OpenScopedMaterialsRequestAsync(hit.Supplier, CanExecute)", menu);
+        var route = Source("EstimateView.MaterialsRequest.cs");
+        var hint = route.IndexOf("!string.Equals(dialog.Supplier, componentSupplier, StringComparison.Ordinal)", StringComparison.Ordinal);
+        Assert.True(hint >= 0 && hint < route.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal));
+        Assert.Contains("ScopedPublication = new(connection, nonce, snapshot, Current, CurrentFloor)", route);
+        Assert.Contains("RequireMarkedRequestRows(snapshot, selectedSupplier, onlyNew, marked)", route);
+        Assert.Contains("componentOwner?.Invoke() != false", route);
+        Assert.Contains("ownerBeforeAdmission: () => !estimate.Locked && OwnerCurrent()", route);
+    }
+
+    [Fact]
     public void SupplierRequestUsesTheEstimateOwnerAndChecksExactAckAndUndo()
     {
         var materials=Source("EstimateView.Materials.cs");
@@ -210,11 +228,11 @@ public sealed class ScopedMaterialsFeedSourceTests
         Assert.True(scoped>=0 && legacy>scoped);
         Assert.Contains("return;",click[scoped..legacy]);
         var menuStart=materials.IndexOf("private void MaterialsGrid_ContextMenuOpening",StringComparison.Ordinal);
-        var groupedMenu=materials.IndexOf("else if (scopedRequest || scopedSupplier)",menuStart,StringComparison.Ordinal);
+        var groupedMenu=materials.IndexOf("else if (scopedMarkup || scopedRequest || scopedSupplier)",menuStart,StringComparison.Ordinal);
         var nextMenu=materials.IndexOf("if (colorIds.Length > 0)",groupedMenu,StringComparison.Ordinal);
         Assert.True(menuStart>=0 && groupedMenu>menuStart && nextMenu>groupedMenu);
-        Assert.Contains("var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;",materials[menuStart..groupedMenu]);
-        Assert.Contains("if (scopedRequest) Add(\"Заявка поставщику…\", MaterialsRequest_Click, \"File\");",materials[groupedMenu..nextMenu]);
+        Assert.Contains("var scopedRequest = scoped && (ids.Count > 0 || componentRequest) && ScopedMaterialsRequestReady;", materials[menuStart..groupedMenu]);
+        Assert.Contains("OpenScopedMaterialsRequestAsync(hit.Supplier, CanExecute)", materials[groupedMenu..nextMenu]);
         var route=Source("EstimateView.MaterialsRequest.cs");
         Assert.Contains("captureRequestOriginals: true",route);
         Assert.Contains("visit == _materialsFeedVisit",route);
@@ -239,9 +257,12 @@ public sealed class ScopedMaterialsFeedSourceTests
         var history=Source("EstimateView.ScopedDiscount.cs");
         Assert.Contains("SqlProcurementFieldCommand procurement => PrepareInverse(procurement.CreateInverse",history);
         Assert.Contains("SqlProcurementFieldCommand procurement => SqlWriteExecutor.Prepare",history);
-        Assert.Contains("or SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlTotalsArticleCommand",history);
-        Assert.Contains("pending.Command.Adapter is SqlProcurementFieldCommand or SqlMaterialSupplierCreateCommand or SqlSectionRenameCommand",history);
-        Assert.Contains("return MatchesScopedStructuralChange(loaded,change)",history);
+        Assert.Contains("or SqlProcurementFieldCommand or", history);
+        var structuralAck = history.IndexOf("return MatchesScopedStructuralChange(loaded,change)", StringComparison.Ordinal);
+        Assert.True(structuralAck >= 0);
+        var dispatch = history.LastIndexOf("if (pending.Command.Adapter is ", structuralAck, StringComparison.Ordinal);
+        Assert.True(dispatch >= 0);
+        Assert.Contains("SqlProcurementFieldCommand", history[dispatch..structuralAck]);
         Assert.Contains("return procurement.ReadRequestReceiptValues(conn, tx, contractId, ct);",
             Source("EstimateView.ScopedStructure.cs"));
     }

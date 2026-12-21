@@ -653,7 +653,10 @@ public partial class ProcurementPane
                 $"По КП: {row.Qty} {row.Unit} · пришло {row.Received} · выдано {row.Issued}" +
                 $" · записей: {rows.Count}" +
                 (row.Flags.Length > 0 ? " · ⚠ " + row.Flags : "");
-            if (HistoryVisitCurrent() && scoped is not null) _publishedMovementHistoryRow = row;
+            if (!HistoryVisitCurrent()) return;
+            if (scoped is not null) _publishedMovementHistoryRow = row;
+            UpdateHistoryButtons();
+            if (!HistoryVisitCurrent()) return;
         }
         catch (Exception ex)
         {

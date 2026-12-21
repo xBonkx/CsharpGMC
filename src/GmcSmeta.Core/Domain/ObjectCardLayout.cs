@@ -4,7 +4,11 @@ namespace GmcSmeta.Core.Domain;
 /// Last visual item in the object document grid, matching Python ObjectPage.NewCard.
 /// This is presentation-only; document lists and financial totals stay unchanged.
 /// </summary>
-public sealed record NewContractCardItem(bool CanCreate, string Caption = "Новое КП");
+public sealed record NewContractCardItem(bool CanCreate, string Caption = "Новое КП", DocRow? EmptyDopParent = null)
+{
+    public string Subtitle => EmptyDopParent is null ? "пустое или копия существующего" : "к основному приложению";
+    public string Hint => EmptyDopParent is null ? "Создать документ или копию существующего" : "Создать пустое допсоглашение";
+}
 
 public static class ObjectCardLayout
 {
@@ -52,7 +56,7 @@ public static class ObjectCardLayout
     /// Copy real document cards in their existing order and append exactly one
     /// creation item, including for an empty list. Does not mutate SQL data.
     /// </summary>
-    public static IReadOnlyList<object> AppendNewContract<T>(IReadOnlyList<T> cards, bool canCreate, string caption = "Новое КП")
+    public static IReadOnlyList<object> AppendNewContract<T>(IReadOnlyList<T> cards, bool canCreate, string caption = "Новое КП", DocRow? emptyDopParent = null)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(cards);
@@ -62,7 +66,7 @@ public static class ObjectCardLayout
             presentation[index] = cards[index] ?? throw new ArgumentException(
                 "Document cards must not contain null.", nameof(cards));
 
-        presentation[^1] = new NewContractCardItem(canCreate, caption);
+        presentation[^1] = new NewContractCardItem(canCreate, caption, emptyDopParent);
         return Array.AsReadOnly(presentation);
     }
 }

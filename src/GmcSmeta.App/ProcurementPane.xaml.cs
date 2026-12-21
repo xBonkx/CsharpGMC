@@ -208,6 +208,11 @@ public partial class ProcurementPane : UserControl
         _connectionString = connectionString;
         _contractId = contractId;
         InitializeComponent();
+        if (scopedNonce is not null)
+        {
+            System.Windows.Automation.AutomationProperties.SetName(MovementDeleteButton, "Отменить свой приход…");
+            MovementDeleteButton.ToolTip = "Отменить свой последний подтверждённый приход…";
+        }
         BuyGrid.PreviewKeyDown += BuyGrid_OrderShortcut;
 
         Loaded += (_, _) => ResumeVisibleBuyReads();
@@ -751,12 +756,23 @@ public partial class ProcurementPane : UserControl
         UpdateHistoryButtons();
     }
 
-    private void MovementHistory_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    private int _movementHistorySelectionVersion;
+
+    private void MovementHistory_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        ++_movementHistorySelectionVersion;
         UpdateHistoryButtons();
+    }
 
     private void UpdateHistoryButtons()
     {
         if (MovementDeleteButton is null || MovementEditButton is null || MovementHistoryGrid is null) return;
+        if (_scopedBuyNonce is not null)
+        {
+            MovementDeleteButton.IsEnabled = CanUndoSelectedReceipt(out _, out _, out _);
+            MovementEditButton.IsEnabled = false;
+            return;
+        }
         MovementDeleteButton.IsEnabled = CanStartOperation && _historyRevision == _revision &&
             MovementHistoryGrid.SelectedItem is SqlServerProcurement.MovementHistoryRow movement &&
             SelectedHistoryRow() is ProcurementPreviewRow row &&
@@ -766,6 +782,7 @@ public partial class ProcurementPane : UserControl
 
     private async void MovementDelete_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedBuyNonce is not null) { UndoSelectedReceipt(); return; }
         if (!CanStartOperation || _historyRevision != _revision || SelectedHistoryRow() is not ProcurementPreviewRow row ||
             MovementHistoryGrid.SelectedItem is not SqlServerProcurement.MovementHistoryRow movement)
             return;

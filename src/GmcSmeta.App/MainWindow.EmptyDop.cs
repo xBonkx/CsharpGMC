@@ -19,6 +19,11 @@ public partial class MainWindow
         (_emptyDopPending is not null || SqlEmptyDopCreateCommand.SupportsParent(doc) &&
             _objects.Any(o=>o.Id==doc.ObjectId && !o.Archived) && CanStartDocumentMutation(doc));
 
+    private DocRow? OnlyOwnedDopCardDocument(ObjectRow obj) =>
+        !obj.Archived && _docs.Where(d => d.ObjectId == obj.Id).Take(2).ToArray() is [var doc] &&
+        SqlEmptyDopCreateCommand.SupportsParent(doc) && CanOfferOwnedEmptyDop(doc) &&
+        (_emptyDopPending is null || _emptyDopPending.Parent.Id == doc.Id) ? doc : null;
+
     private void ReportEmptyDop(string message,bool show=true)
     {
         if(_startupClosed) return;
@@ -51,7 +56,8 @@ public partial class MainWindow
         !_objectCardTransitionPending &&
         (PageHost.Content is not EstimateView editor || editor.CanTransferDocument);
 
-    private async Task RunOwnedEmptyDopAsync(DocRow doc,string nonce,bool closeRecovery=false)
+    private async Task RunOwnedEmptyDopAsync(DocRow doc,string nonce,bool closeRecovery=false,
+        Func<bool>? singleDocumentCardCurrent=null)
     {
         if(_startupClosed || _emptyDopBusy || _serverConn is not { } server ||
             _sqlConnectionString is not { } connection || nonce!=ScopedShellNonce) return;
@@ -78,10 +84,12 @@ public partial class MainWindow
                 throw new SqlWriteDependencyException("Завершите сохранение и откройте обычное основное приложение.");
             var generation=_navigationDataGeneration;
             bool OriginalCurrent()=>EmptyDopViewCurrent(route,generation,server) &&
-                _objects.Any(o=>ReferenceEquals(o,folder)) && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc);
+                _objects.Any(o=>ReferenceEquals(o,folder)) && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
+                singleDocumentCardCurrent?.Invoke() != false;
             if(!OriginalCurrent()) throw new SqlWriteDependencyException("Основание изменилось. Обновите список.");
             var basis=await SqlEmptyDopCreateCommand.CaptureAsync(connection,nonce,doc,displayed);
             if(!OriginalCurrent() || !basis.Folder.Cursor.IsCompletedContinuationOf(ScopedShellCursor) ||
+                (singleDocumentCardCurrent is not null && basis.Folder.Members.Count != 1) ||
                 basis.Folder.ObjectId!=folder.Id || basis.Folder.Name!=folder.Name ||
                 !Equals(DocumentMetadata(doc),DocumentMetadata(basis.Main.Document)))
                 throw new SqlWriteDependencyException("Основание ДС изменилось. Откройте создание заново.");

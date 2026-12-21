@@ -67,6 +67,38 @@ public sealed class ProcurementFirstReceiptUiSourceTests
     }
 
     [Fact]
+    public void MovementHistoryCanOnlyUndoTheExactSelectedOwnReceiptAfterConfirmation()
+    {
+        var shell = Source("ProcurementPane.xaml.cs");
+        Assert.Contains("Отменить свой приход…", shell);
+        Assert.Contains("if (_scopedBuyNonce is not null) { UndoSelectedReceipt(); return; }", shell);
+        Assert.Contains("MovementDeleteButton.IsEnabled = CanUndoSelectedReceipt(out _, out _, out _);", shell);
+        var flows = Source("ProcurementPane.MovementFlows.cs");
+        var helper = flows[flows.IndexOf("private bool CanUndoSelectedReceipt(", StringComparison.Ordinal)..
+            flows.IndexOf("private async Task OpenMovementDialogAsync(", StringComparison.Ordinal)];
+        Assert.Contains("ScopedBuyHistoryTop(undo: true)", helper);
+        Assert.Contains("ReferenceEquals(position, _publishedMovementHistoryRow)", helper);
+        Assert.Contains("movement is { Kind: \"in\", ShipmentId: null }", helper);
+        Assert.Contains("movementCursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor)", helper);
+        Assert.Contains("CanScopedBuyHistory(undo: true)", helper);
+        Assert.Contains("OwnedFirstReceipt { IsUndo: false } original", helper);
+        Assert.Contains("FirstReceipt: { MatchesCurrent: true } proof", helper);
+        Assert.Contains("proof.MovementId == movement.Id", helper);
+        Assert.Contains("proof.OperationId == original.Intent.OperationId", helper);
+        var confirmation = helper.IndexOf("MessageBox.Show(owner,", StringComparison.Ordinal);
+        var dispatch = helper.IndexOf("RunScopedBuyHistory(undo: true, step);", confirmation, StringComparison.Ordinal);
+        Assert.True(confirmation >= 0 && dispatch > confirmation);
+        var guard = helper[confirmation..dispatch];
+        Assert.Contains("MessageBoxResult.No", guard);
+        Assert.Contains("selectedPosition != _scopedBuySelectionVersion", guard);
+        Assert.Contains("selectedMovement != _movementHistorySelectionVersion", guard);
+        Assert.Contains("!ReferenceEquals(buyCursor, _scopedBuyHistoryCursor)", guard);
+        Assert.Contains("!ReferenceEquals(movementCursor, _movementHistoryObservedCursor)", guard);
+        Assert.Contains("!ReferenceEquals(step, current)", guard);
+        Assert.DoesNotContain("DeleteMovement(", helper);
+    }
+
+    [Fact]
     public void RemovingDialogPreflightDoesNotRemoveAuthoritativePrepareOrWriteValidation()
     {
         var core = Source("Db/SqlServerProcurement.FirstReceiptWrite.cs", "GmcSmeta.Core");

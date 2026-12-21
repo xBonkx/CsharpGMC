@@ -262,9 +262,14 @@ public partial class MainWindow
         ObjectProgressCard.Visibility = documents.ShowProgress ? Visibility.Visible : Visibility.Collapsed;
         // The final tile is the real Python "Новое КП" action. Financial
         // totals and document count intentionally use documents.Cards only.
+        var emptyDopParent = mode == NavigationMode.Contracts && documents.Cards is [var onlyCard] &&
+            OnlyOwnedDopCardDocument(o) is { } onlyDocument &&
+            DocumentMetadata(onlyDocument) == DocumentMetadata(onlyCard.Document) ? onlyDocument : null;
         var items = ObjectCardLayout.AppendNewContract(
-            documents.Cards, CanOfferEmptyKp(o, mode) || SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive,
-            mode == NavigationMode.Kp ? "Новое КП" : "Добавить документ");
+            documents.Cards, emptyDopParent is not null || CanOfferEmptyKp(o, mode) ||
+                SqlWritesEnabled && !o.Archived && mode != NavigationMode.Archive,
+            emptyDopParent is not null ? "Создать допсоглашение…" : mode == NavigationMode.Kp ? "Новое КП" : "Добавить документ",
+            emptyDopParent);
         if (resetScroll) _objectTotalsUserVisible = null;
         PresentObjectCardItems(items, resetScroll ? 0 : _objectCardPage, resetScroll);
         ObjectCardsStatus.Visibility = Visibility.Collapsed;

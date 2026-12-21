@@ -12,6 +12,25 @@ public sealed class EmptyKpEntryTests
     }
 
     [Fact]
+    public void ContractTileUsesTheSingleDisplayedParentAndExistingEmptyDopWriter()
+    {
+        var cards = App("MainWindow.ObjectCards.cs");
+        Assert.Contains("documents.Cards is [var onlyCard]", cards);
+        Assert.Contains("DocumentMetadata(onlyDocument) == DocumentMetadata(onlyCard.Document)", cards);
+        Assert.Contains("Создать допсоглашение…", cards);
+        var shell = App("MainWindow.xaml.cs");
+        Assert.Contains("ReferenceEquals(dopTile, _objectCardItems.LastOrDefault())", shell);
+        Assert.Contains("DocumentMetadata(current) == DocumentMetadata(parent)", shell);
+        Assert.Contains("RunOwnedEmptyDopAsync(parent, nonce, singleDocumentCardCurrent: TileCurrent)", shell);
+        var flow = App("MainWindow.EmptyDop.cs");
+        Assert.Contains("Take(2).ToArray() is [var doc]", flow);
+        Assert.Contains("basis.Folder.Members.Count != 1", flow);
+        Assert.Contains("singleDocumentCardCurrent?.Invoke() != false", flow);
+        Assert.Contains("!OriginalCurrent() || !basis.Folder.Cursor.IsCompletedContinuationOf(ScopedShellCursor)", flow);
+        Assert.Contains("if(dialog.ShowDialog()!=true) return;", flow);
+    }
+
+    [Fact]
     public void HeaderAndTileUseOneEmptyOnlyCommandWithoutTouchingLegacyOrLegalCards()
     {
         var xaml = XDocument.Parse(App("MainWindow.xaml"));

@@ -25,6 +25,17 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
     private sealed record Inverse(SqlWriteIntent Forward, SqlKpCopyReceiptMap Map, byte[] Payload);
     internal bool IsUndo => inverse is not null;
 
+    internal bool RemovesCopyWithId(long id) => inverse?.Map.TargetId == id;
+
+    internal bool MatchesOwnCreatedCopy(long id, Guid session, SqlWriteExecutionResult result)
+    {
+        if (IsUndo || !SqlWriteReceipt.IsConfirmed(session, Intent, result) ||
+            result.Receipt?.GeneratedIdentity is not { } payload) return false;
+        try { return ReadMap(payload, Intent).TargetId == id; }
+        catch (InvalidDataException) { return false; }
+        catch (SqlWriteDependencyException) { return false; }
+    }
+
     internal static bool Supports(SqlSectionIdentity owner) => SqlSectionCreateCommand.Supports(owner);
 
     private static Entry[] DisplayedOrder(EstimateDocument snapshot)

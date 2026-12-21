@@ -387,7 +387,7 @@
                     IsEnabled="{Binding CanCreate}"
                     AutomationProperties.Name="{Binding Caption}"
                     Width="{Binding CardWidth, RelativeSource={RelativeSource AncestorType=Window}}"
-                    ToolTip="Создать документ или копию существующего">
+                    ToolTip="{Binding Hint}">
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                     <Viewbox Width="28" Height="28" Stretch="Uniform" IsHitTestVisible="False" HorizontalAlignment="Center">
                         <Canvas Width="24" Height="24">
@@ -396,7 +396,7 @@
                     </Viewbox>
                     <TextBlock Text="{Binding Caption}" FontSize="{StaticResource UiH2Size}" FontWeight="SemiBold"
                                Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" TextAlignment="Center" Margin="0,8,0,0"/>
-                    <TextBlock Text="пустое или копия существующего"
+                    <TextBlock Text="{Binding Subtitle}"
                                Foreground="{StaticResource UiMutedTextBrush}" FontSize="{StaticResource UiCaptionSize}"
                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,0"/>
                 </StackPanel>

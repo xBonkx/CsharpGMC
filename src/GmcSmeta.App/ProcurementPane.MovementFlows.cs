@@ -83,6 +83,55 @@ public partial class ProcurementPane
         }
     }
 
+    private bool CanUndoSelectedReceipt(out ScopedBuyHistory? step, out ProcurementPreviewRow? position,
+        out SqlServerProcurement.MovementHistoryRow? movement)
+    {
+        step = ScopedBuyHistoryTop(undo: true);
+        position = SelectedHistoryRow();
+        movement = MovementHistoryGrid?.SelectedItem as SqlServerProcurement.MovementHistoryRow;
+        return position is not null && CurrentBuyingRow(position) &&
+            ReferenceEquals(position, _publishedMovementHistoryRow) && MovementHistoryExpander?.IsExpanded == true &&
+            movement is { Kind: "in", ShipmentId: null } && movement.PositionId == position.PositionId &&
+            _movementHistoryObservedCursor is { IsPartial: false } movementCursor &&
+            movementCursor.IsCompletedContinuationOf(_scopedBuyHistoryCursor) && CanScopedBuyHistory(undo: true) &&
+            step is { Command.Adapter: SqlServerProcurement.OwnedFirstReceipt { IsUndo: false } original,
+                FirstReceipt: { MatchesCurrent: true } proof } &&
+            original.PositionId == movement.PositionId && proof.MovementId == movement.Id &&
+            proof.OperationId == original.Intent.OperationId;
+    }
+
+    private void UndoSelectedReceipt()
+    {
+        if (!CanUndoSelectedReceipt(out var step, out var position, out var movement) ||
+            Window.GetWindow(this) is not { IsLoaded: true } owner) return;
+        var basis = _scopedBuySnapshot;
+        var buyCursor = _scopedBuyHistoryCursor;
+        var movementCursor = _movementHistoryObservedCursor;
+        var visit = _controlExportVisibilityGeneration;
+        var selectedPosition = _scopedBuySelectionVersion;
+        var selectedMovement = _movementHistorySelectionVersion;
+        if (MessageBox.Show(owner,
+                $"Отменить свой приход на {movement!.Qty:0.###} {position!.Unit}?\n" +
+                $"Позиция: {position.EstimateName}\nДата: {movement.Date:dd.MM.yyyy}\n" +
+                "Остаток и статус будут пересчитаны.",
+                "Отмена своего прихода", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+            != MessageBoxResult.Yes) return;
+        // A modal confirmation can pump queued reloads and selection events.
+        // Never undo a different receipt just because it is now at the top.
+        if (!owner.IsLoaded || !ReferenceEquals(owner, Window.GetWindow(this)) ||
+            visit != _controlExportVisibilityGeneration || selectedPosition != _scopedBuySelectionVersion ||
+            selectedMovement != _movementHistorySelectionVersion || !ReferenceEquals(basis, _scopedBuySnapshot) ||
+            !ReferenceEquals(buyCursor, _scopedBuyHistoryCursor) || !ReferenceEquals(movementCursor, _movementHistoryObservedCursor) ||
+            !CanUndoSelectedReceipt(out var current, out var currentPosition, out var currentMovement) ||
+            !ReferenceEquals(step, current) || !ReferenceEquals(position, currentPosition) ||
+            !ReferenceEquals(movement, currentMovement))
+        {
+            SetStatus("Выбор или история изменились. Приход не отменён.");
+            return;
+        }
+        RunScopedBuyHistory(undo: true, step);
+    }
+
     private async Task OpenMovementDialogAsync(ProcurementPreviewRow clicked, string kind, string defaultDocument = "")
     {
         using var operation = TryBeginOperation();

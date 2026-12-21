@@ -103,6 +103,10 @@ public partial class ContractActsWorkspace
                 if (IsPublished() && overview is not null && !overview.TryOpenReportActions(report, anchor) && IsPublished())
                     overview.RequestRefresh();
             };
+            report.OwnedGroupActionsChanged += () =>
+            {
+                if (IsPublished()) SettingsButton.IsEnabled = CanOpenSettings;
+            };
             EditorGroupHost.Content = report;
             if (!StillInstalled()) return false;
             EmbeddedEditor.Visibility = Visibility.Collapsed;

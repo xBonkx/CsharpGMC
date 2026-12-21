@@ -54,8 +54,43 @@ public partial class EstimateView
         finally { _scopedSystemCopyPreparing = false; }
     }
 
+    private bool CanDeleteOwnScopedSystemCopy(EditableEstimateRow? row) =>
+        row is { IsSystem: true, ParentSystemId: null } &&
+        ReferenceEquals(EstimateGrid.SelectedItem, row) && CommandSelectionCurrent([row]) &&
+        _estimate is { } snapshot && ScopedStructureContextReady(snapshot) && ScopedOrderViewReady &&
+        !HasNestedCacheActivity && ScopedHistoryReady(undo: true) &&
+        _scopedUndo[^1] is { Command.Adapter: SqlSystemCopyCommand copy } previous &&
+        copy.MatchesOwnCreatedCopy(row.Source.SystemId, _scopedSession, previous.Result);
+
+    private async Task DeleteOwnScopedSystemCopyAsync(EditableEstimateRow row)
+    {
+        if (!CanDeleteOwnScopedSystemCopy(row) || Window.GetWindow(this) is not { } window) return;
+        var previous = _scopedUndo[^1];
+        var snapshot = _estimate;
+        var visit = _scopedEstimateVisit;
+        var source = row.Source;
+        var name = row.Name;
+        bool TargetCurrent() => !_detached && IsLoaded && IsVisible && IsEnabled &&
+            ReferenceEquals(window, Window.GetWindow(this)) && _visibleEstimateMode == "estimate" &&
+            visit == _scopedEstimateVisit && ReferenceEquals(snapshot, _estimate) &&
+            ReferenceEquals(row.Source, source) && row.Name == name &&
+            ReferenceEquals(EstimateGrid.SelectedItem, row) && CommandSelectionCurrent([row]) &&
+            _scopedUndo.Count != 0 && ReferenceEquals(_scopedUndo[^1].Command, previous.Command) &&
+            ReferenceEquals(_scopedUndo[^1].Result, previous.Result);
+        if (!TargetCurrent() || MessageBox.Show(window,
+            $"Удалить свою копию «{name}» со всеми скопированными строками? Исходная система останется.",
+            "Удалить свою копию системы", MessageBoxButton.YesNo, MessageBoxImage.Question,
+            MessageBoxResult.No) != MessageBoxResult.Yes || !TargetCurrent() || !CanDeleteOwnScopedSystemCopy(row)) return;
+        try
+        {
+            await TryRunScopedSystemCopyHistoryAsync(undo: true, previous, TargetCurrent, source.SystemId);
+        }
+        catch (Exception ex) { if (TargetCurrent()) SetStatus(ex.Message, true); }
+    }
+
     private async Task<bool> TryRunScopedSystemCopyHistoryAsync(bool undo,
-        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous)
+        (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous,
+        Func<bool>? commandOwner = null, long? expectedRemovedCopy = null)
     {
         if (previous.Command.Adapter is not SqlSystemCopyCommand command) return false;
         var steps = undo ? _scopedUndo : _scopedRedo;
@@ -64,7 +99,8 @@ public partial class EstimateView
         var session = _scopedSession;
         var snapshot = _estimate;
         var cursor = _scopedCursor;
-        bool Current() => steps.Count != 0 && ReferenceEquals(steps[^1].Command, previous.Command) &&
+        bool Current() => commandOwner?.Invoke() != false && steps.Count != 0 &&
+            ReferenceEquals(steps[^1].Command, previous.Command) &&
             ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
             session == _scopedSession && command.FixtureNonce == _scopedReadNonce && connection == _sqlConnectionString &&
             ReferenceEquals(snapshot, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
@@ -79,6 +115,7 @@ public partial class EstimateView
             return command.CreateHistory(conn, tx, session, previous.Result, Guid.NewGuid(), token);
         }, default);
         if (!Current() || !ScopedStructureContextReady(snapshot)) return true;
+        if (expectedRemovedCopy is long id && !next.RemovesCopyWithId(id)) throw SqlSystemCopyCommand.Changed();
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(next.Intent, next),
             undo ? "Отмена копирования системы" : "Повтор копирования системы",
             SqlSystemCopyCommand.CopyField, "Проверенная собственная копия", undo ? -1 : 1, ownerBeforeAdmission: Current);

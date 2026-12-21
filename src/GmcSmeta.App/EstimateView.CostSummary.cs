@@ -1888,11 +1888,6 @@ public partial class EstimateView
         var selection = GridSelectionScope.Rows(SummaryGrid).OfType<SummaryRow>().ToArray();
         var supplierIds = _scopedReadNonce is null ? SummarySupplierIds() : Array.Empty<long>();
         var supplierBatch = CaptureScopedSummarySupplierSelection(selection);
-        if (ids.Count == 0 && supplierIds.Length == 0 && supplierBatch is null)
-        {
-            e.Handled = true;
-            return;
-        }
         var contractId = _contractId;
         var revision = _summaryRevision;
         var connection = _sqlConnectionString;
@@ -1914,6 +1909,12 @@ public partial class EstimateView
             mode == _summaryMode && visit == _summaryFeedVisit && load == _summaryLoadVersion &&
             (nonce is null || session == _scopedSession && ReferenceEquals(owner, _scopedCursor) &&
                 ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(originals, _scopedSummaryNumbers));
+        var supplierMarkup = CreateScopedSummarySupplierMarkupMenuItem(selection, hit, MenuOwnerCurrent);
+        if (ids.Count == 0 && supplierIds.Length == 0 && supplierBatch is null && supplierMarkup is null)
+        {
+            e.Handled = true;
+            return;
+        }
         var menu = new ContextMenu();
         // The Python action has no icon.
         var item = new MenuItem { Header = "Наценка на СМР…", IsEnabled = _estimate?.Locked == false &&
@@ -1926,6 +1927,7 @@ public partial class EstimateView
             else SetStatus("Выбор или данные изменились. Откройте меню снова.", true);
         };
         if (ids.Count > 0) menu.Items.Add(item);
+        if (supplierMarkup is not null) menu.Items.Add(supplierMarkup);
         if (nonce is not null && _scopedSummaryFinancial is { } fillBasis &&
             ScopedSummaryMarkupReady(ids, allRows: false) &&
             ScopedSummaryFillEmptyMarkupScope(selection, ids.Count, fillBasis.Original) &&

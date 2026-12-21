@@ -1895,7 +1895,13 @@ public partial class EstimateView
                 clearIds = [];
             if (!MaterialsColorSelectionReady(colorIds)) colorIds = [];
         }
-        var scopedRequest = scoped && ids.Count > 0 && ScopedMaterialsRequestReady;
+        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
+        // Request is document-wide; a selected component can suggest its supplier
+        // without becoming part of the workbook or a procurement write target.
+        var componentRequest = selection is [var selected] && ReferenceEquals(hit, selected) &&
+            selected is { IsSub: true, IsGroup: false, IsSystemHeader: false, Supplier.Length: > 0,
+                Source.NativeProcurementId: > 0 };
+        var scopedRequest = scoped && (ids.Count > 0 || componentRequest) && ScopedMaterialsRequestReady;
         var scopedMarkup = scoped && ScopedMaterialsMarkupSelection() is not null;
         var markupView = scopedMarkup ? CaptureMaterialsMarkupView() : null;
         var supplierIds = scoped ? ScopedMaterialsSupplierSelectedIds() : [];
@@ -1911,7 +1917,6 @@ public partial class EstimateView
         }
         var menu = new ContextMenu();
         var selectedIds = ids.OrderBy(id => id).ToArray();
-        var selection = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
         var contractId = _contractId;
         var revision = _materialsRevision;
         var connection = _sqlConnectionString;
@@ -1971,7 +1976,9 @@ public partial class EstimateView
             if (scopedSupplier) Add(supplierClearOnly ? "Очистить поставщика для выделенных…" :
                 supplierIds.Length > 1 ? $"Поставщик для выделенных… ({supplierIds.Length})" : "Поставщик для выделенных…",
                 MaterialsSupplier_Click, "Building", supplierCurrent);
-            if (scopedRequest) Add("Заявка поставщику…", MaterialsRequest_Click, "File");
+            if (scopedRequest) Add(componentRequest ? "Заявка на обычные позиции поставщика…" : "Заявка поставщику…",
+                componentRequest ? async (_, _) => await OpenScopedMaterialsRequestAsync(hit.Supplier, CanExecute)
+                    : MaterialsRequest_Click, "File");
         }
         if (colorIds.Length > 0)
         {

@@ -945,6 +945,11 @@ public partial class EstimateView
 
     private async void DeleteSection_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            if (EstimateGrid.SelectedItem is EditableEstimateRow copy) await DeleteOwnScopedSystemCopyAsync(copy);
+            return;
+        }
         if (_estimate?.Locked != false)
         {
             SetStatus("Удаление: смета заблокирована. Сними блокировку («Действия»).", true);

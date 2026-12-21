@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -29,6 +32,41 @@ public partial class EstimateView
             row.MemberIds is [var id] && id == row.PositionId &&
             SqlFinancialGraphCommand.TryGetSummaryWorkClearEvidence(original,
                 new(id, row.SystemId, row.Name, row.Unit), "work_sell", out _));
+
+    private MenuItem? CreateScopedSummarySupplierMarkupMenuItem(SummaryRow[] selection, SummaryRow hit,
+        Func<bool> menuOwnerCurrent)
+    {
+        if (_summaryMode != "sup" || selection.Length != 1 || !ReferenceEquals(selection[0], hit) ||
+            !IsScopedSummarySupplierMarkup(hit, "markup") ||
+            _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
+            _scopedCursor is not { IsPartial: false } owner || _summaryFeedObserved is not { IsPartial: false } observed ||
+            !observed.IsCompletedContinuationOf(cursor) || Window.GetWindow(this) is not { } window ||
+            SummaryGrid.Columns.FirstOrDefault(c => SummaryColumnKey(c) == "markup") is not { } column ||
+            CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed) is not { } edit) return null;
+        var filter = _summaryTransportFilterVersion;
+        bool Current() => menuOwnerCurrent() && filter == _summaryTransportFilterVersion &&
+            window.IsLoaded && window.IsVisible && ReferenceEquals(window, Window.GetWindow(this)) &&
+            !HasGridEdit(SummaryGrid) && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit) &&
+            ScopedSummaryInlineAdmissionCurrent(edit);
+        bool Ready() => !_scopedWritePending && Current() && SummaryCellAllowed(hit, "markup");
+        if (!Ready()) return null;
+        var item = new MenuItem { Header = "Наценка на СМР…" };
+        item.Click += async (_, _) =>
+        {
+            if (!Ready()) return;
+            var dialog = new SummaryMarkupDialog($"«{hit.Name}»: позиций в текущем виде — {edit.MemberIds.Length}. " +
+                "Розница СМР за единицу будет пересчитана от закупа СМР.") { Owner = window };
+            if (dialog.ShowDialog() != true || !Ready()) return;
+            try
+            {
+                var input = dialog.Percent.ToString(CultureInfo.InvariantCulture);
+                var prepared = PrepareScopedSummarySupplierMarkup(edit, input);
+                await SubmitScopedCellAsync(prepared, edit.MemberIds, hit.Name, "markup", input, ownerBeforeAdmission: Current);
+            }
+            catch (Exception ex) { if (Current()) SetStatus(ex.Message, true); }
+        };
+        return item;
+    }
 
     // Both entry points recalculate work_sell from work_cost. They do not
     // maintain a second percentage field or silently transfer totals to the estimate.

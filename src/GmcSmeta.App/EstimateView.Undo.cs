@@ -473,6 +473,8 @@ public partial class EstimateView
             return _estimate?.Locked == false;
         if (key == Key.Delete && selection.All(row => !row.IsSystem))
             return CanQueuePositionDelete(selection);
+        if (_scopedReadNonce is not null && key == Key.Delete && anchor.IsSystem)
+            return CanDeleteOwnScopedSystemCopy(anchor);
         if (_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control)
             return selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
                 (ReadClipboardMenuAvailability().Kind == ClipboardMenuKind.InternalHint
