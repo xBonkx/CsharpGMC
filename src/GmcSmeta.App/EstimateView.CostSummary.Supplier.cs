@@ -142,11 +142,13 @@ public partial class EstimateView
         for (var i = 0; i < selection.Length; i++)
         {
             var row = selection[i];
-            if (ScopedSummarySupplierOriginal(row) is not { IsProcurementAbsent: false, Form: "" or "kp" } original ||
-                !seen.Add(row.PositionId)) return null; // never silently skip an ineligible selected row
+            if (ScopedSummarySupplierOriginal(row) is not { Form: "" or "kp" } original ||
+                !seen.Add(row.PositionId) || i > 0 && result[0].SelectedOriginal.IsProcurementAbsent != original.IsProcurementAbsent)
+                return null; // never silently skip or split an ineligible or mixed selection
             result[i] = new(row.PositionId, row, original);
         }
-        return result;
+        return result[0].SelectedOriginal.IsProcurementAbsent && result.Length > SqlProcurementFieldCommand.MaxPositions
+            ? null : result;
     }
 
     private async Task ApplyScopedSummarySupplierSelectionAsync(SummarySupplierTarget[] batch, SummaryRow hit,
@@ -165,6 +167,7 @@ public partial class EstimateView
         var rows = batch.Select(row => row.Row).ToArray();
         var witnesses = batch.Select(row => (row.Id, row.SelectedOriginal)).ToArray();
         var ids = witnesses.Select(row => row.Id).ToArray();
+        var firstAssignment = witnesses[0].SelectedOriginal.IsProcurementAbsent;
 
         // The shared writer sets its own busy flag before rechecking this
         // witness. Only Ready(), not the FIFO owner fence, checks writer idle.
@@ -178,6 +181,7 @@ public partial class EstimateView
             (_summaryFeedObserved is { } current && current.Version == observed.Version &&
                 current.IsCompletedContinuationOf(observed)) &&
             _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) == true &&
+            (!firstAssignment || _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true) &&
             menuOwnerCurrent() && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, rows, hit) &&
             batch.All(target => target.Row.PositionId == target.Id &&
                 ReferenceEquals(originals.GetValueOrDefault(target.Id), target.SelectedOriginal) &&
@@ -190,11 +194,13 @@ public partial class EstimateView
         {
             var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
             var dialog = new PromptDialog("Поставщик",
-                $"Поставщик для {batch.Length} позиций. Введите существующее имя; пустое поле — снять назначение.",
+                firstAssignment ? $"Первое назначение для {batch.Length} позиций. Введите имя поставщика, можно нового." :
+                    $"Поставщик для {batch.Length} позиций. Введите существующее имя; пустое поле — снять назначение.",
                 currentNames.Length == 1 ? currentNames[0] : "", allowDefault: false) { Owner = window };
             dialog.EnableSupplierCompletion(SummaryRecs.Select(row => row.Supplier));
             if (dialog.ShowDialog() != true) return;
-            var input = dialog.Value;
+            var input = dialog.Value.Trim();
+            if (firstAssignment && input.Length == 0) return;
             if (input.Length > SqlServerSuppliers.NameLimit)
                 throw new InvalidOperationException("Слишком длинное имя поставщика.");
             if (!Ready()) throw new SqlWriteDependencyException("Изменилось выделение. Откройте меню снова.");
@@ -210,6 +216,25 @@ public partial class EstimateView
                     _ = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, observed);
                     if (!SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.Supplier, token))
                         throw new SqlWriteDependencyException("Изменился допуск поставщика S-01.");
+                    if (firstAssignment)
+                    {
+                        var absences = SqlPlainPositionRead.ReadMaterialSupplierAbsence(conn, tx, contract, ids,
+                            token, projectFirstAssignment: true).ToDictionary(row => row.PositionId);
+                        if (absences.Count != witnesses.Length || witnesses.Any(target =>
+                            !absences.TryGetValue(target.Id, out var row) ||
+                            !target.SelectedOriginal.MatchesAbsence(row, cursor.ProtocolEpoch, contract, target.Id)))
+                            throw new SqlWriteDependencyException("Изменились позиция или отсутствие закупки. Обновите сводную.");
+                        var firstDirectory = SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token)
+                            ?? throw new SqlWriteDependencyException("Недоступен полный справочник поставщиков.");
+                        if (!SqlSupplierChoice.TryResolveDirectoryName(firstDirectory, input, out var known) &&
+                            firstDirectory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
+                            throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
+                        var exact = string.Equals(known?.Name, input, StringComparison.Ordinal) ? known : null;
+                        var create = SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,
+                            witnesses.Select(target => (absences[target.Id], target.SelectedOriginal.CatalogId)).ToArray(),
+                            exact, input, Guid.NewGuid(), session);
+                        return SqlWriteExecutor.Prepare(create.Intent, create);
+                    }
                     var native = SqlProcurementFieldOriginal.ReadCurrent(conn, tx, ids.Select(id => ((long)contract, id)).ToArray(),
                         SqlProcurementField.Supplier, schema32Fixture: true, materialSupplier: true);
                     var byId = native.ToDictionary(row => row.PositionId);
@@ -219,12 +244,12 @@ public partial class EstimateView
                     var directory = input.Length == 0 ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token);
                     if (!SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice))
                         throw new InvalidOperationException("Назначение возможно только для однозначного имени из справочника.");
-                    return (Native: native, Choice: choice);
+                    if (native.All(row => Equals(row.Value.Value, choice?.Id))) return null;
+                    var command = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, native,
+                        Guid.NewGuid(), session, choice, Guid.NewGuid());
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
                 }, CancellationToken.None);
-                if (captured.Native.All(row => Equals(row.Value.Value, captured.Choice?.Id))) return null;
-                var command = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, captured.Native,
-                    Guid.NewGuid(), session, captured.Choice, Guid.NewGuid());
-                return SqlWriteExecutor.Prepare(command.Intent, command);
+                return captured;
             });
             if (prepared is null) return;
             if (!Ready())

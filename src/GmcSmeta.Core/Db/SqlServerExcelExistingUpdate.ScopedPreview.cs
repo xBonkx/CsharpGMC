@@ -57,7 +57,10 @@ public static partial class SqlServerExcelExistingUpdate
                 token: ct, additionBlocker: origin.Projection.AdditionIssue,
                 composition: new ExcelExistingComposition(expected.ContractId, origin.ObjectId, origin.AreaMode,
                     origin.Projection.NativeSections));
-            var summary = string.Join("  |  ", plan.Differences.GroupBy(x => x.Kind).Select(g => $"{g.Key}: {g.Count()}"));
+            var summary = string.Join("  |  ", plan.Differences.GroupBy(x => x.Kind).Select(g =>
+                g.Key == ExcelExistingChangeKind.DeletedInSource
+                    ? $"Нет в Excel, останутся в КП: {g.Count()}"
+                    : $"{g.Key}: {g.Count()}"));
             var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan,
                 origin.Projection.NativeSections.Count + origin.Projection.Rows.Count + 1, ct);
             if (apply is not null)
@@ -74,8 +77,8 @@ public static partial class SqlServerExcelExistingUpdate
         SqlConnection conn, SqlTransaction tx, string nonce, SqlSectionIdentity owner, SqlWriteFeedCursor cursor,
         ExcelExistingUpdatePlan plan, int preservedCount, CancellationToken token)
     {
-        if (plan.Differences.Any(row => row.Kind is not (ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged)))
-            return (null, "Запись недоступна: есть новые, отсутствующие или спорные строки. Подготовьте блок с точными соответствиями.");
+        if (!plan.Differences.All(ScopedExcelQuantityBatchEvidence.SupportsDifference))
+            return (null, "Запись недоступна: в Excel есть новые или спорные строки. Подготовьте блок с точными соответствиями.");
         var candidates = plan.Differences.Where(row => row is { Kind: ExcelExistingChangeKind.Changed, SafeForBulk: true, CanConfirmLegacySource: false, Source: not null })
             .Select(row => row.Source!.Ordinal).Take(ScopedExcelQuantityBatchEvidence.MaxSelected + 1).ToArray();
         if (candidates.Length == 0)

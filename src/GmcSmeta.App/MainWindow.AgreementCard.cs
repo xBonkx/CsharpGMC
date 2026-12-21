@@ -36,7 +36,10 @@ public partial class MainWindow
             SqlWriteFeedCursor? LiveFloor() => DocumentFileRouteCurrent(route) && ReferenceEquals(pageAtOpen, PageHost.Content) &&
                 _objects.Any(current => Equals(current, target)) ? ScopedShellCursor : null;
             if (LiveFloor() is null) return;
-            AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId, route.Cursor, LiveFloor);
+            var editFolderAndTag = AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId,
+                route.Cursor, LiveFloor, canEditObjectFolderTag: CanOpenOwnedObjectLegalCard(target));
+            if (editFolderAndTag && LiveFloor() is not null && CanOpenOwnedObjectLegalCard(target))
+                _ = OpenOwnedObjectHeaderAsync(target.Id, nonce, folderAndTagOnly: true);
             return;
         }
         if (!SqlWritesEnabled) return;

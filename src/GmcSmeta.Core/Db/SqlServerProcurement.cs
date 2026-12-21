@@ -434,6 +434,7 @@ public static partial class SqlServerProcurement
         internal (Guid OperationId, long? PositionId)? ConfirmedExtraCreation { get; init; }
         internal (Guid OperationId, bool NativeAbsent)? ConfirmedExtraDeletion { get; init; }
         internal OwnedFirstReceipt.Acknowledgement? ConfirmedFirstReceipt { get; init; }
+        internal bool FirstReceiptRegistered { get; init; }
         internal bool HistoryLost { get; init; }
         internal BuyEditScope? ReviewedRows { get; init; }
         internal ImmutableDictionary<long, LinkedNoteOriginal> LinkedNoteOriginals { get; init; } =
@@ -497,8 +498,9 @@ public static partial class SqlServerProcurement
         // linked/locked/extra rows. A large view never gets guessed originals.
         var overflow = snapshot.Rows.Count > SqlFeedSnapshot.MaxLargeRows;
         reviewedRows = snapshot.CanWrite && overflow ? reviewedRows?.OnScreen(snapshot.Rows) : null;
+        var firstReceiptRegistered = false;
         var nativeAdmitted = snapshot.CanWrite && (!overflow || reviewedRows is not null) &&
-            SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct);
+            SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered);
         var projectionAdmitted = nativeAdmitted && !overflow; // not structural/bulk admission
         if (nativeAdmitted)
         {
@@ -542,7 +544,10 @@ public static partial class SqlServerProcurement
             throw new SqlWriteDependencyException("Дата изменилась во время загрузки закупок.");
         return new ScopedBuySnapshot(snapshot with { CanWrite = originals.Count != 0 || linkedNotes.Count != 0, Rows = snapshot.Rows.ToImmutableList() },
             cursor, originals.ToImmutable(), suppliers, contractId, snapshot.CanWrite, projectionAdmitted)
-            { HistoryLost = historyLost, LinkedNoteOriginals = linkedNotes, ReviewedRows = overflow ? reviewedRows : null };
+            {
+                HistoryLost = historyLost, LinkedNoteOriginals = linkedNotes, ReviewedRows = overflow ? reviewedRows : null,
+                FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered
+            };
     }
 
     internal sealed record ScopedBuyDelta(IReadOnlyList<BuyRow> Rows,
@@ -694,8 +699,9 @@ public static partial class SqlServerProcurement
                         ReadLinkedNoteNonce(reader) != basis.Snapshot.LinkedNoteNonce || reader.Read() || reader.NextResult();
                 if (scopeChanged) return Full();
             }
+            var firstReceiptRegistered = false;
             var admitted = basis.WriteScope && basis.Snapshot.Rows.Count <= SqlFeedSnapshot.MaxLargeRows &&
-                SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct);
+                SqlFeedSnapshot.ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered);
             if (admitted != basis.ProjectionAdmitted ||
                 (basis.ReviewedRows is not null
                     ? !SqlFeedSnapshot.IsSchema32ProjectionAdmitted(conn, tx, SqlPositionFeedFields.ProcurementAll, ct)
@@ -708,8 +714,10 @@ public static partial class SqlServerProcurement
             // valid; advancing here is NOT the sparse own-write ACK path.
             var next = ids.Length == 0 ? basis : TryMergeOwnedBuyDelta(basis, delta);
             if (next is null) return Full();
-            return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) && !next.HistoryLost ? next :
-                next with { Cursor = page.Cursor, HistoryLost = false }, delta) { CompleteWindowFrom = basis.Cursor };
+            return new ScopedBuyRefresh(ReferenceEquals(next.Cursor, page.Cursor) && !next.HistoryLost &&
+                next.FirstReceiptRegistered == firstReceiptRegistered ? next :
+                next with { Cursor = page.Cursor, HistoryLost = false, FirstReceiptRegistered = firstReceiptRegistered }, delta)
+                { CompleteWindowFrom = basis.Cursor };
         }, token);
     }
 

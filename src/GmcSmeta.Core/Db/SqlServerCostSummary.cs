@@ -746,15 +746,23 @@ public static partial class SqlServerCostSummary
         return committedRevision;
     }
 
-    internal static void LogSupplierAssignment(SqlConnection conn, SqlTransaction tx, long positionId, string supplierName)
+    internal static void LogSupplierAssignments(SqlConnection conn, SqlTransaction tx, long[] positions, string supplierName)
     {
-        using var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details) " +
-            "VALUES (@ts,@user,N'procurement',@id,N'update',@details)", conn, tx);
+        if (positions.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions)
+            throw new ArgumentOutOfRangeException(nameof(positions));
+        var values = string.Join(",", Enumerable.Range(0, positions.Length).Select(i => $"(@position{i})"));
+        using var log = new SqlCommand("""
+            INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details)
+            SELECT @ts,@user,N'procurement',selected.id,N'update',@details FROM (VALUES
+            """ + " " + values + ") AS selected(id);", conn, tx);
+        for (var i = 0; i < positions.Length; i++)
+            log.Parameters.Add($"@position{i}", SqlDbType.BigInt).Value = positions[i];
         log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
         log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
-        log.Parameters.AddWithValue("@id", positionId);
-        log.Parameters.AddWithValue("@details", $"поставщик → {supplierName.Trim()}");
+        log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"поставщик → {supplierName.Trim()}";
         log.ExecuteNonQuery();
     }
+
+    internal static void LogSupplierAssignment(SqlConnection conn, SqlTransaction tx, long positionId, string supplierName) =>
+        LogSupplierAssignments(conn, tx, [positionId], supplierName);
 }

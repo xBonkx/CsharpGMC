@@ -30,6 +30,74 @@ public sealed class ScopedSummarySupplierSelectionTests
     }
 
     [Fact]
+    public void FirstSelectionRequiresAllAbsencesAndMakesOneAtomicUiSubmission()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.CostSummary.Supplier.cs");
+        Assert.Contains("result[0].SelectedOriginal.IsProcurementAbsent != original.IsProcurementAbsent", route);
+        Assert.Contains("result.Length > SqlProcurementFieldCommand.MaxPositions", route);
+        Assert.Contains("if (firstAssignment && input.Length == 0) return;", route);
+        Assert.Contains("!target.SelectedOriginal.MatchesAbsence(row, cursor.ProtocolEpoch, contract, target.Id)", route);
+        Assert.Contains("SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,", route);
+        var writer = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs");
+        Assert.Contains("summaryFirst: summaryBatchCatalogIds is not null", writer);
+        Assert.Contains("SqlServerCostSummary.LogSupplierAssignments(conn, tx, createTargets.Select", writer);
+        var batch = writer.Split("private SqlWriteReceipt ApplyCreateBatch(")[1].Split("private void BindCreateBatch(")[0];
+        Assert.Contains("ReadNativeBatch(conn, tx, delete ? prior : null", batch);
+        Assert.True(batch.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal) <
+            batch.IndexOf("ReadNativeBatch(conn, tx, delete ? null : proofs", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FirstSummaryBatchBindsEachCatalogAndKeepsExactOwnedUndoProof(bool known)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var a = new SqlMaterialSupplierAbsence(21, 100, epoch, 31, 41, null, "Фланец", "шт",
+            false, null, null) { OrdinaryRootForm = "kp" };
+        var b = a with { PositionId = 200, SystemId = 32, Name = "Отвод" };
+        var choice = known ? new SqlSupplierChoice(55, "Поставщик", epoch) : null;
+        var command = SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,
+            [(b, 77L), (a, null)], choice, " Поставщик ", operation, owner);
+        Assert.Equal(new long[] { 100, 200 }, command.Intent.Changes.Select(x => x.Target.Id));
+        Assert.All(command.Intent.Changes, change =>
+            Assert.Equal(known ? (object)55L : "Поставщик", change.Desired.Value));
+        Assert.Contains(command.Intent.Expectations, x => x.Target.Id == 100 &&
+            x.Target.Field == "catalog_id" && x.Expected.Value is null);
+        Assert.Contains(command.Intent.Expectations, x => x.Target.Id == 200 &&
+            x.Target.Field == "catalog_id" && Equals(x.Expected.Value, 77L));
+        var different = SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,
+            [(a, 77L), (b, null)], choice, "Поставщик", operation, owner);
+        Assert.NotEqual(command.Intent.RequestFingerprint, different.Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateSummaryBatch(
+            nonce, [(a, null), (b with { ParentId = a.PositionId }, 77L)], choice, "Поставщик", operation, owner));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateSummaryBatch(
+            nonce, [(a, null), (a, 77L)], choice, "Поставщик", operation, owner));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.CreateSummaryBatch(
+            nonce, [(a, null), (b with { ProtocolEpoch = Guid.NewGuid() }, 77L)], choice, "Поставщик", operation, owner));
+
+        SqlMaterialSupplierCreateCommand.CreatedProof[] rows =
+        [
+            new(1001L, new DateTime(123456), "operator", new(55, "Поставщик")),
+            new(2001L, new DateTime(123457), "operator", new(55, "Поставщик"))
+        ];
+        _ = SqlWriteExecutor.Prepare(command.Intent, command);
+        var payload = command.EncodeBatchProof(rows);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(change =>
+            new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))) { GeneratedIdentity = payload };
+        var undo = command.CreateInverse(owner, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Equal(rows, undo.DecodeBatchProof(payload, new(command.Intent)));
+        Assert.Throws<InvalidDataException>(() => undo.DecodeBatchProof(payload, new(different.Intent)));
+        Assert.Equal(command.Intent.Changes.Select(c => c.Target), undo.Intent.Changes.Select(c => c.Target));
+        Assert.All(undo.Intent.Changes, change => Assert.Null(change.Desired.Value));
+        Assert.All(command.Intent.Expectations.Where(x => x.Target.Field == "catalog_id"),
+            item => Assert.Contains(item, undo.Intent.Expectations));
+    }
+
+    [Fact]
     public void WriterChecksEverySummaryLeafBeforeDmlAndThroughTheNativeReceiptReader()
     {
         var source = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlProcurementFieldCommand.cs");

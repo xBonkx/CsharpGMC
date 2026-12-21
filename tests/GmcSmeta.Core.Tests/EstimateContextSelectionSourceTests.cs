@@ -157,7 +157,7 @@ public sealed class EstimateContextSelectionSourceTests
 
         var duplicate = LocalFunction(menu, "string DuplicateDisabledReason()");
         Assert.Contains("return ScopedDuplicateDisabledHint;", duplicate);
-        Assert.Contains("Выберите обычные позиции без комплектующих и заголовков.",
+        Assert.Contains("Выберите обычные позиции без комплектующих или одну позицию со всеми её комплектующими.",
             Source("EstimateView.ScopedClipboardRoot.cs"));
         Assert.Contains("Выберите обычные позиции или комплектующие без заголовков и групп.", duplicate);
 

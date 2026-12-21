@@ -13,11 +13,42 @@ public sealed class EstimateDragMarkerSourceTests
         var gate = drag[drag.IndexOf("private bool CanDragEstimate", StringComparison.Ordinal)..
             drag.IndexOf("private IReadOnlyList<EditableEstimateRow> DragRows", StringComparison.Ordinal)];
         Assert.Contains("IsDragPilot() && (CanReorderEstimateRows || CanQueueMovePlacement)", gate);
-        Assert.DoesNotContain("_isKp && IsDragPilot()", gate);
+        Assert.DoesNotContain("private bool CanDragEstimate => _isKp", gate);
         Assert.Contains("selected.IsSystem && !IsDragPilot()", drag);
         Assert.Contains("ScopedPositionOrderAdmitted", drag);
         Assert.Contains("ScopedPositionTransferContextReady", drag);
         Assert.Contains("CaptureScopedPositionTransferOwner(selected, allowAreaSummary: true)", drag);
+    }
+
+    [Fact]
+    public void OrdinaryContractAndAnnexDragReuseThePickerTransferScopeWithoutEnablingReorder()
+    {
+        var drag = AppResourceSource.ReadSource("EstimateView.DragDrop.cs");
+        var gate = drag.Split("private bool CanDragEstimate", 2)[1]
+            .Split("private IReadOnlyList<EditableEstimateRow> DragRows", 2)[0];
+        Assert.Contains(": ScopedPositionTransferContextReady(snapshot)", gate);
+        Assert.Contains(": _isKp && IsDragPilot() && (CanReorderEstimateRows || CanQueueMovePlacement)", gate);
+        Assert.DoesNotContain("=> _isKp &&", gate);
+        Assert.Contains("(!_isKp && item.IsSystem)", drag);
+        Assert.Contains("(!_isKp && data.Kind != DragKind.Rows)", drag);
+        Assert.Contains("if (!_isKp && sameSystem) return false;", drag);
+
+        var route = AppResourceSource.ReadSource("EstimateView.ScopedPositionTransfer.cs");
+        Assert.Contains("CaptureScopedPositionTransferOwner(selection) is not", route);
+        Assert.Contains("SqlPositionTransferOriginal.SupportsOwner(identity)", route);
+        Assert.Contains("await MoveScopedPositionBlockAsync(roots, target, after, selection, OwnerCurrent)", route);
+        Assert.Contains("await MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected,", drag);
+    }
+
+    [Fact]
+    public void PositionDropOnSystemHeaderShowsThatRowsWillBeInsertedBelowIt()
+    {
+        var drag = AppResourceSource.ReadSource("EstimateView.DragDrop.cs");
+        var target = drag.Split("var targetSystem = (long)on.Source.SystemId;", 2)[1]
+            .Split("private void EstimateGrid_DragOver", 2)[0];
+        Assert.Contains("if (on.IsSystem) before = false;", target);
+        Assert.Contains("else if (!positions.TryGetAnchor(", target);
+        Assert.Contains("destination = new DragDestination(targetSystem, anchor,", target);
     }
 
     [Fact]

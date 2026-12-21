@@ -44,8 +44,6 @@ public partial class EstimateView
     private bool _dragMoving;
     private TaskCompletionSource<bool>? _queuedDragCompletion;
 
-    // Modal position placement also works for main/dop documents. The mouse
-    // drag gesture itself stays KP-only to preserve existing navigation.
     private bool CanReorderEstimateRows =>
         _estimate is { Locked: false } && !_serverConflict && !_detached &&
         ActiveEstimateWriter() && _visibleEstimateMode == "estimate" &&
@@ -62,11 +60,15 @@ public partial class EstimateView
 
     private bool CanPlaceEstimateRows => CanReorderEstimateRows && !_inlineStagesOn && IsDragPilot();
 
-    private bool CanDragEstimate => _isKp && !IsMovePickerPinned &&
+    // Outside a KP, expose only the existing S-01 command for moving positions
+    // between systems. Other drag gestures and legacy owners stay unchanged.
+    private bool CanDragEstimate => !IsMovePickerPinned &&
         (_scopedReadNonce is not null
             ? _estimate is { } snapshot && _scopedCursor is { IsPartial: false } &&
-                ScopedStructureContextReady(snapshot, allowInlineOrder: true) && ScopedOrderViewReady
-            : IsDragPilot() && (CanReorderEstimateRows || CanQueueMovePlacement));
+                (_isKp
+                    ? ScopedStructureContextReady(snapshot, allowInlineOrder: true) && ScopedOrderViewReady
+                    : ScopedPositionTransferContextReady(snapshot))
+            : _isKp && IsDragPilot() && (CanReorderEstimateRows || CanQueueMovePlacement));
 
     private IReadOnlyList<EditableEstimateRow> DragRows => _movePreviewIndex?.Rows ?? _rows;
 
@@ -185,7 +187,7 @@ public partial class EstimateView
             return;
         var cell = VisualAncestor<DataGridCell>(hit);
         var row = VisualAncestor<DataGridRow>(hit);
-        if (row?.Item is not EditableEstimateRow item || !IsLiveDragRow(item) || cell is null ||
+        if (row?.Item is not EditableEstimateRow item || (!_isKp && item.IsSystem) || !IsLiveDragRow(item) || cell is null ||
             e.ClickCount != 1 || cell.IsEditing || GridEditInteraction.IsEditorInput(hit) ||
             Keyboard.Modifiers != ModifierKeys.None || Window.GetWindow(this) is not { } window) return;
         var source = EstimateGrid.ItemsSource;
@@ -326,8 +328,8 @@ public partial class EstimateView
         destination = null!;
         rowVisual = null;
         before = false;
-        if (!CanDragEstimate || !ReferenceEquals(data, _activeDragPayload) ||
-            !DragPayloadCurrent(data) || EstimateGrid.InputHitTest(point) is not DependencyObject hit)
+        if (!CanDragEstimate || (!_isKp && data.Kind != DragKind.Rows) ||
+            !ReferenceEquals(data, _activeDragPayload) || !DragPayloadCurrent(data) || EstimateGrid.InputHitTest(point) is not DependencyObject hit)
             return false;
         rowVisual = VisualAncestor<DataGridRow>(hit);
         if (rowVisual?.Item is not EditableEstimateRow on ||
@@ -385,11 +387,13 @@ public partial class EstimateView
         var targetSystem = (long)on.Source.SystemId;
         if (data.Positions is not { } positions) return false;
         var sameSystem = positions.SingleSourceSystem == targetSystem;
+        if (!_isKp && sameSystem) return false;
         if (data.Scoped is { } scoped && (sameSystem ? !ScopedPositionOrderAdmitted :
                 !scoped.TransferAdmittedAtStart || !ScopedPositionTransferContextReady(scoped.Snapshot)) ||
             !sameSystem && (_inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true)) return false;
         long? anchor = null;
-        if (!on.IsSystem && !positions.TryGetAnchor(on.Source.ParentPositionId ?? on.Id, targetSystem, before, out anchor))
+        if (on.IsSystem) before = false;
+        else if (!positions.TryGetAnchor(on.Source.ParentPositionId ?? on.Id, targetSystem, before, out anchor))
             return false;
         destination = new DragDestination(targetSystem, anchor,
             $"Позиции → {section.Name}" +

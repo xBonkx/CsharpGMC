@@ -108,7 +108,8 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("Equals(pair.First.Companion, pair.Second.Companion)", writer);
         var legacy = Source("GmcSmeta.Core/Db/SqlServerCostSummary.cs");
         Assert.Contains("LogSupplierAssignment(conn, tx, positionId, supplierName)", legacy);
-        Assert.Contains("N'procurement',@id,N'update',@details", legacy);
+        Assert.Contains("LogSupplierAssignments(conn, tx, [positionId], supplierName)", legacy);
+        Assert.Contains("N'procurement',selected.id,N'update',@details", legacy);
     }
 
     [Fact]

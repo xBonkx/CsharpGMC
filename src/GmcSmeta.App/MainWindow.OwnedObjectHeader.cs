@@ -105,7 +105,7 @@ public partial class MainWindow
             _=OpenOwnedObjectHeaderAsync(pending.ObjectId,pending.Nonce);
     }
 
-    private async Task OpenOwnedObjectHeaderAsync(int id,string nonce)
+    private async Task OpenOwnedObjectHeaderAsync(int id,string nonce,bool folderAndTagOnly=false)
     {
         if (_objectHeaderBusy || _startupClosed) return;
         _objectHeaderBusy=true;
@@ -118,16 +118,19 @@ public partial class MainWindow
                 await ResolveOwnedObjectHeaderAsync(previous);
                 return; // do not reopen/resend the modal upon a recovery click
             }
-            if (_ownedPageRenameDraft is not null || CurrentMode!=NavigationMode.Kp ||
+            if (_ownedPageRenameDraft is not null ||
                 _objects.FirstOrDefault(o=>o.Id==id) is not { } selected ||
-                CaptureOwnedObjectHeaderContext(selected,nonce,page:false) is not { } context)
+                (folderAndTagOnly ? !CanOpenOwnedObjectLegalCard(selected) : CurrentMode!=NavigationMode.Kp) ||
+                CaptureOwnedObjectHeaderContext(selected,nonce,page:folderAndTagOnly) is not { } context)
                 return;
             bool IsCurrent()=>OwnedObjectHeaderCurrent(context);
             var basis=await HeaderCommand.CaptureDialogAsync(context.Route.Connection,nonce,id,displayed:context.Route.Cursor);
             if(!IsCurrent() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
-            var dialog=new ObjectDialog(basis.DisplayTags,basis.Display,mode:NavigationMode.Kp) {Owner=this};
+            var dialog=new ObjectDialog(basis.DisplayTags,basis.Display,mode:context.Mode,
+                folderAndTagOnly:folderAndTagOnly) {Owner=this};
             if(dialog.ShowDialog()!=true || dialog.Values is not { } values || !IsCurrent()) return;
-            var command=HeaderCommand.Create(nonce,basis.SelectForm(values.Form),values,Guid.NewGuid(),_objectHeaderSession,
+            var input=folderAndTagOnly ? basis.Display with { Folder=values.Folder,Form=values.Form } : values;
+            var command=HeaderCommand.Create(nonce,basis.SelectForm(values.Form),input,Guid.NewGuid(),_objectHeaderSession,
                 preserveUnchangedDisplay:true);
             await SubmitOwnedObjectHeaderAsync(context,basis.Cursor,command);
         }

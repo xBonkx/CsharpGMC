@@ -79,6 +79,8 @@
       </DockPanel>
       <TextBlock Text="Тег заказчика"/>
       <ComboBox x:Name="TagBox" DisplayMemberPath="Caption" SelectedValuePath="Key" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,10"/>
+      <Button x:Name="EditObjectFolderTagButton" Content="Изменить папку и тег…" Click="EditObjectFolderTag_Click"
+              Visibility="Collapsed" Style="{StaticResource PythonToolbarButton}" HorizontalAlignment="Left" Margin="0,0,0,10"/>
       <TextBlock Text="Примечание"/>
       <TextBox x:Name="NoteBox" MinHeight="48" AcceptsReturn="True" TextWrapping="Wrap" Margin="0,4,0,0"/>
      </StackPanel>

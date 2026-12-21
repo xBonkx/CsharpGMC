@@ -130,13 +130,34 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
     }
 
     [Fact]
-    public void AddDeleteOrUnconfirmedSourceRefusesTheWholeBatch()
+    public void MissingWorkbookRowStaysInformationalWhileExactMatchCanUpdate()
+    {
+        var old = Existing();
+        var absent = Existing(2, "Хомут") with { Price = 87m, PurchasePrice = 42m, Note = "сохранить" };
+        var plan = Plan([old, absent], [Incoming(old)]);
+        var omitted = Assert.Single(plan.Differences, row => row.Kind == ExcelExistingChangeKind.DeletedInSource);
+        Assert.Equal(absent, omitted.Existing);
+        Assert.Null(omitted.Source);
+        omitted.Apply = true;
+        Assert.False(omitted.Apply);
+
+        SqlEstimateIdentityOriginal.Row[] rows = [Raw(old), Raw(absent)];
+        var staged = Prepare(plan, rows, [1]);
+        var edit = Assert.Single(staged.Edits);
+        Assert.Equal(old.Id, edit.Existing.Id);
+        var writer = SqlEstimateIdentityCommand.CreateExcelQuantityBatch(staged, Guid.NewGuid(), Guid.NewGuid());
+        Assert.Equal(new[] { "extra_json", "qty" }, writer.Intent.Changes.Select(change => change.Target.Field));
+        Assert.All(writer.Intent.Changes, change => Assert.Equal(old.Id, change.Target.Id));
+        Assert.Throws<SqlWriteDependencyException>(() => staged.SelectOrdinals([2]));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, rows, [2]));
+    }
+
+    [Fact]
+    public void NewOrUnconfirmedWorkbookSourceStillRefusesTheBatch()
     {
         var old = Existing();
         var second = Existing(2, "Хомут");
         var input = Incoming(old);
-        Assert.Throws<SqlWriteDependencyException>(() =>
-            Prepare(Plan([old, second], [input]), [Raw(old), Raw(second)], [1]));
         Assert.Throws<SqlWriteDependencyException>(() =>
             Prepare(Plan([old], [input, Incoming(second, 2, "Хомут") with { StableId = null }]), [Raw(old)], [1]));
         var missingProvenance = old with { ExtraJson = "{\"excel_imported_qty\":\"2\"}" };

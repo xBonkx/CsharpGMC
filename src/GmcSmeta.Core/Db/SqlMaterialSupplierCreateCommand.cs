@@ -21,6 +21,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private readonly SqlServerSuppliers.Identity? procurementSupplier;
     private readonly string? summaryFirstName;
     private readonly long? summaryCatalogId;
+    private readonly IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds;
     private readonly SqlProcurementFieldOriginal[] rows;
     private readonly SqlMaterialSupplierAbsence[] createTargets;
     private SqlProcurementFieldOriginal? reassignment => rows.FirstOrDefault();
@@ -64,8 +65,24 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         string name, Guid operation, Guid session) =>
         CreateBatchCore(nonce, selection, null, RequireName(name), operation, session);
 
+    internal static SqlMaterialSupplierCreateCommand CreateSummaryBatch(string nonce,
+        (SqlMaterialSupplierAbsence Original, long? CatalogId)[] selection, SqlSupplierChoice? choice,
+        string proposedName, Guid operation, Guid session)
+    {
+        proposedName = RequireName(proposedName);
+        if (selection.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions ||
+            selection.Any(row => row.CatalogId is <= 0) ||
+            selection.Select(row => row.Original.PositionId).Distinct().Count() != selection.Length ||
+            choice is not null && !string.Equals(choice.Name, proposedName, StringComparison.Ordinal))
+            throw new SqlWriteDependencyException("Изменился исходный снимок закупок Сводной.");
+        return CreateBatchCore(nonce, selection.Select(row => row.Original).ToArray(), choice,
+            choice is null ? proposedName : null, operation, session, proposedName,
+            selection.ToDictionary(row => row.Original.PositionId, row => row.CatalogId));
+    }
+
     private static SqlMaterialSupplierCreateCommand CreateBatchCore(string nonce, SqlMaterialSupplierAbsence[] selection,
-        SqlSupplierChoice? choice, string? name, Guid operation, Guid session)
+        SqlSupplierChoice? choice, string? name, Guid operation, Guid session, string? summaryName = null,
+        IReadOnlyDictionary<long, long?>? summaryCatalogs = null)
     {
         if (selection.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions)
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
@@ -78,7 +95,9 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Не подтверждён общий владелец, снимок или поставщик.");
         foreach (var target in targets) RequireOriginal(nonce, target);
         return new(nonce, first, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name), name,
-            operation, session, null, false, creation: targets);
+            operation, session, null, false, creation: targets, summarySingleton: summaryName is not null,
+            summaryFirstName: summaryName, summaryCatalogId: summaryCatalogs?.GetValueOrDefault(first.PositionId),
+            summaryBatchCatalogIds: summaryCatalogs);
     }
 
     internal static SqlMaterialSupplierCreateCommand CreateByName(string nonce, SqlMaterialSupplierAbsence original,
@@ -180,7 +199,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         string? requestedName, Guid operation, Guid session, SqlWriteGeneratedIds.RequestIdentity? previous, bool delete,
         SqlProcurementFieldOriginal[]? targets = null, SqlMaterialSupplierAbsence[]? creation = null,
         bool summarySingleton = false, string? summaryFirstName = null, long? summaryCatalogId = null,
-        bool procurementAssignment = false, SqlServerSuppliers.Identity? procurementSupplier = null)
+        bool procurementAssignment = false, SqlServerSuppliers.Identity? procurementSupplier = null,
+        IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds = null)
     {
         FixtureNonce = nonce;
         this.original = original;
@@ -191,6 +211,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         this.summarySingleton = summarySingleton;
         this.summaryFirstName = summaryFirstName;
         this.summaryCatalogId = summaryCatalogId;
+        this.summaryBatchCatalogIds = summaryBatchCatalogIds;
         rows = targets ?? [];
         createTargets = creation ?? [];
         this.procurementAssignment = procurementAssignment;
@@ -267,6 +288,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             evidence.Add(new(Field("system_id"), SqlWriteValue.From(target.SystemId)));
             evidence.Add(new(Field("name"), SqlWriteValue.From(target.Name)));
             evidence.Add(new(Field("unit"), SqlWriteValue.From(target.Unit)));
+            if (summaryBatchCatalogIds is not null)
+                evidence.Add(new(Field("catalog_id"), SqlWriteValue.From(summaryBatchCatalogIds[target.PositionId])));
             evidence.Add(new(new(SqlWriteEntity.System, target.SystemId, "contract_id"), SqlWriteValue.From(target.ContractId)));
         }
         Intent = new(operation, session, FixtureKind, changes, evidence, protocolEpoch: original.ProtocolEpoch);
@@ -279,7 +302,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             ? DecodeProof(receipt.GeneratedIdentity ?? throw new InvalidDataException("Нет ID поставщика."), new(Intent)).Supplier
             : (SqlServerSuppliers.Identity?)null;
         return new(FixtureNonce, original, selected, requestedName, operation, session, new(Intent), !delete, rows, createTargets,
-            summarySingleton, summaryFirstName, summaryCatalogId, procurementAssignment, supplier);
+            summarySingleton, summaryFirstName, summaryCatalogId, procurementAssignment, supplier, summaryBatchCatalogIds);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -418,7 +441,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         var positions = string.Join(",", Enumerable.Range(0, createTargets.Length).Select(i => $"@position{i}"));
         BindCreateBatch(write, supplier);
         write.Parameters.Add("@count", SqlDbType.Int).Value = createTargets.Length;
-        write.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value = Environment.UserName;
+        write.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value =
+            summaryFirstName is not null ? ChangeLog.CurrentUser : Environment.UserName;
         CreatedProof[] proofs;
         if (delete)
         {
@@ -428,7 +452,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 "IF @@ROWCOUNT<>@count THROW 51006,'Exact own procurement rows required',1;";
             write.ExecuteNonQuery();
             proofs = prior;
-            SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, true);
+            if (summaryFirstName is null)
+                SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, true);
         }
         else
         {
@@ -448,8 +473,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 }
                 if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Есть лишние созданные закупки.");
             }
-            SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, original.ContractId, supplier.Name, proofs.Length);
+            if (summaryFirstName is null)
+                SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, original.ContractId, supplier.Name, proofs.Length);
         }
+        if (summaryFirstName is not null)
+            SqlServerCostSummary.LogSupplierAssignments(conn, tx, createTargets.Select(row => row.PositionId).ToArray(),
+                delete ? "" : summaryFirstName);
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
         { GeneratedIdentity = EncodeBatchProof(proofs) };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
@@ -806,15 +835,22 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private bool ReadNativeBatch(SqlConnection conn, SqlTransaction tx, CreatedProof[]? proofs, CancellationToken token,
         SqlServerSuppliers.Identity? supplier, bool requireKeyShape = false)
     {
-        var template = NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null);
+        var template = NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
+            summaryFirst: summaryBatchCatalogIds is not null);
         var sql = string.Concat(Enumerable.Range(0, createTargets.Length).Select(i => template
             .Replace("@position", $"@position{i}", StringComparison.Ordinal)
-            .Replace("@bytes", $"@bytes{i}", StringComparison.Ordinal)));
+            .Replace("@bytes", $"@bytes{i}", StringComparison.Ordinal)
+            .Replace("@catalog", $"@catalog{i}", StringComparison.Ordinal)));
         using var cmd = new SqlCommand((requireKeyShape ? UniquePositionKeySql : "") + sql, conn, tx);
         BindCreateBatch(cmd, supplier);
         cmd.Parameters.Add("@metaBytes", SqlDbType.BigInt).Value = 2L * SqlWriteBinaryCodec.MaxTextLength;
         for (var i = 0; i < createTargets.Length; i++)
+        {
             cmd.Parameters.Add($"@bytes{i}", SqlDbType.BigInt).Value = 2L * createTargets[i].Name.Length;
+            if (summaryBatchCatalogIds is not null)
+                cmd.Parameters.Add($"@catalog{i}", SqlDbType.BigInt).Value =
+                    (object?)summaryBatchCatalogIds[createTargets[i].PositionId] ?? DBNull.Value;
+        }
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
         for (var i = 0; i < createTargets.Length; i++)

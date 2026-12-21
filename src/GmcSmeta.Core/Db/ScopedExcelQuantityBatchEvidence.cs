@@ -9,6 +9,14 @@ internal sealed class ScopedExcelQuantityBatchEvidence
 {
     internal const int MaxSelected = 32;
 
+    // An omitted position is an informational row, not a deletion or a
+    // quantity candidate. New and disputed incoming rows still require a
+    // different, explicitly approved writer.
+    internal static bool SupportsDifference(ExcelExistingDifference difference) =>
+        difference.Kind is ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged ||
+        difference is { Kind: ExcelExistingChangeKind.DeletedInSource, Source: null, Existing: not null,
+            SafeToApply: false, SafeForBulk: false, CanConfirmLegacySource: false, Action: ExcelExistingAction.Skip };
+
     internal sealed record Edit(int SourceOrdinal, ExcelExistingDbRow Existing,
         SqlEstimateIdentityOriginal.Row NativeOriginal, SqlWriteValue NextQuantity, SqlWriteValue NextProvenance)
     {
@@ -59,8 +67,8 @@ internal sealed class ScopedExcelQuantityBatchEvidence
         foreach (var difference in plan.Differences)
         {
             token.ThrowIfCancellationRequested();
-            if (difference.Kind is not (ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged))
-                throw new SqlWriteDependencyException("Требуется полное сопоставление без новых, отсутствующих или спорных строк.");
+            if (!SupportsDifference(difference))
+                throw new SqlWriteDependencyException("Запись недоступна: в Excel есть новые или спорные строки.");
             if (difference.Source is not { } source || !selected.Remove(source.Ordinal)) continue;
             if (difference is not { Kind: ExcelExistingChangeKind.Changed, SafeToApply: true, SafeForBulk: true,
                     CanConfirmLegacySource: false, Existing: { IsImported: true, HasChildren: false,

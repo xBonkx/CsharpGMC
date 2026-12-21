@@ -88,7 +88,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         var current=Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false,token:token);
         var expected=Members(original).Select(entry=>entry with { Order=ShiftedOrder(entry) })
-            .Concat(created.Select((id,i)=>new SqlSectionOrderOriginal.Entry(id,parentPositionId,insertionOrder+i,null,false))).OrderBy(entry=>entry.Id);
+            .Concat(created.Select((id,i)=>new SqlSectionOrderOriginal.Entry(id,ExpectedClipboardParent(created,i),insertionOrder+i,null,false))).OrderBy(entry=>entry.Id);
         if(!SameOwner(current,original) || !Members(current).SequenceEqual(expected))
             throw new SqlWriteDependencyException("Inserted position or surrounding native hierarchy changed.");
     }

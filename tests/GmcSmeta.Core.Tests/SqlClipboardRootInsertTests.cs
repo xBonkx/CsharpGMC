@@ -19,6 +19,46 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void CompleteDuplicateFamilyUsesExactChildOrderAndNormalizesOnlyLegacyChildFields()
+    {
+        var row=Source with { Children=[new("Деталь","м",3m,"изменение")] };
+        var section=Section();
+        Assert.True(SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,11,[12]));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,11,[]));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,11,[13]));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,13,[12]));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row with {Children=[row.Children![0],row.Children[0]]},11,[12]));
+        var child=SqlRootPositionInsertCommand.FlattenClipboardFamily(row)[1];
+        Assert.Equal(0m,child.Price); Assert.Null(child.PurchasePrice); Assert.Null(child.WorkPrice); Assert.Equal("",child.Formulas);
+        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardFamily(Nonce,section,row,[23,29],11,Guid.NewGuid(),Session);
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1" && e.Expected.MatchesNative(0));
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="clipboard_note_1" && e.Expected.MatchesNative("изменение"));
+        var moved=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.Equal(13L,moved.Target.Id);
+        Assert.True(moved.Expected.MatchesNative(2)); Assert.True(moved.Desired.MatchesNative(4));
+        var receipt=new SqlWriteReceipt(forward.Intent,forward.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+            { GeneratedIdentity=SqlWriteGeneratedIds.Encode(forward.Intent,Nonce,[81L,32L]) };
+        var undo=forward.CreateUndo(Session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid(),81);
+        Assert.True(undo.RemovesRoot);
+        Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1");
+    }
+
+    [Fact]
+    public void FamilyWritesAreReachableOnlyFromDuplicateAndRejectForeignIncomingReferences()
+    {
+        var ui=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
+        Assert.Contains("duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0}",ui);
+        Assert.Contains("SupportsClipboardFamily(familySection,picked[0],root.Id,displayedChildren)",ui);
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
+        Assert.Contains("p.parent_id=@familyRoot",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM own k WHERE k.id=q.id)",sql);
+        Assert.Contains("q.stage_src=e.id",sql);
+        Assert.Contains("Incomplete clipboard family removal",sql);
+        Assert.Contains("ExpectedClipboardParent(ids,i)",sql);
+        Assert.Contains("RequireInsertedTree(conn,tx,ids,ct)",sql);
+    }
+
+    [Fact]
     public void BatchBindsOrdinalsAndAllCellsIncludingRepeatedCatalogAndOwnInverse()
     {
         var section=Section(); var operation=Guid.NewGuid(); var rows=new[]{ Source, Source with {Price=0,PurchasePrice=0} };

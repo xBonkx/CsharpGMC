@@ -199,8 +199,22 @@ internal static class SqlFeedSnapshot
     internal static bool CannotRetainHistory(SqlWriteFeedCursor current, SqlWriteFeedCursor? previous, long minimum) =>
         previous is not null && (!current.IsCompletedContinuationOf(previous) || previous.Version < minimum);
 
+    // Procurement already checks projection admission during both a full Snapshot and a
+    // complete feed refresh. Carry the optional registration out of that same SELECT.
+    internal static bool ReadSchema32BuyAdmission(SqlConnection conn, SqlTransaction tx, CancellationToken token,
+        out bool firstReceiptRegistered)
+    {
+        var flags = ReadSchema32AdmissionFlags(conn, tx, SqlPositionFeedFields.ProcurementAll, token, includeFirstReceipt: true);
+        firstReceiptRegistered = flags == 3;
+        return (flags & 1) != 0;
+    }
+
     private static bool CheckSchema32Admission(SqlConnection conn, SqlTransaction tx,
-        SqlPositionFeedFields fields, CancellationToken token)
+        SqlPositionFeedFields fields, CancellationToken token) =>
+        ReadSchema32AdmissionFlags(conn, tx, fields, token) == 1;
+
+    private static int ReadSchema32AdmissionFlags(SqlConnection conn, SqlTransaction tx,
+        SqlPositionFeedFields fields, CancellationToken token, bool includeFirstReceipt = false)
     {
         RequireSnapshot(conn, tx);
         using var command = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
@@ -210,7 +224,11 @@ internal static class SqlFeedSnapshot
             " AND (@needNumeric=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@numeric AND protocol_version=2 AND enabled=1))" +
             " AND (@needProcurement=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@procurement AND protocol_version=2 AND enabled=1))" +
             " AND (@needArticles=0 OR EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE kind=@articles AND protocol_version=2 AND enabled=1))" +
-            " AND " + manifest + " THEN 1 ELSE 0 END;";
+            " AND " + manifest + " THEN 1 ELSE 0 END";
+        if (includeFirstReceipt)
+            command.CommandText += " + CASE WHEN " + SqlServerProcurement.OwnedFirstReceipt.BindEnabledPredicate(command) +
+                " THEN 2 ELSE 0 END";
+        command.CommandText += ";";
         command.Parameters.Add("@note", SqlDbType.NVarChar, 64).Value = SqlSchema32NoteCommand.CommandKind;
         command.Parameters.Add("@numeric", SqlDbType.NVarChar, 64).Value = SqlPurchasePriceKeyCommand.FixtureKind;
         command.Parameters.Add("@needNote", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.Note) != 0;
@@ -220,7 +238,7 @@ internal static class SqlFeedSnapshot
         command.Parameters.Add("@needProcurement", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ProcurementAll) != 0;
         command.Parameters.Add("@needArticles", SqlDbType.Bit).Value = (fields & SqlPositionFeedFields.ContractTotalsArticles) != 0;
         using var cancellation = SqlReadCancellation.Register(command, token);
-        return Equals(SqlReadCancellation.Scalar(command, token), 1);
+        return SqlReadCancellation.Scalar(command, token) is int flags ? flags : 0;
     }
 }
 

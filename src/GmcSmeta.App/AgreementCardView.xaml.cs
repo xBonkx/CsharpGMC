@@ -22,6 +22,8 @@ public partial class AgreementCardView : UserControl
     private bool _loadingCard;
     private CancellationTokenSource? _ordinaryScopedCardRead;
     private bool _ownedModalClosed;
+    private bool _canEditObjectFolderTag;
+    private bool _editObjectFolderTagRequested;
     private long _cardVisit;
     private bool CardVisitCurrent(long visit) => _cardVisit == visit &&
         (_scopedNonce is null ? LegacyCardCurrent() : IsLoaded && !_ownedModalClosed);
@@ -60,9 +62,13 @@ public partial class AgreementCardView : UserControl
 
     // Isolated fixture entry until the ordinary card writer/startup is ported.
     // The existing card is hosted modally so navigation cannot discard a pending PDF.
-    internal static void ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId, SqlWriteFeedCursor? displayed, Func<SqlWriteFeedCursor?> shellFloor)
+    internal static bool ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId,
+        SqlWriteFeedCursor? displayed, Func<SqlWriteFeedCursor?> shellFloor, bool canEditObjectFolderTag)
     {
-        var page = new AgreementCardView(connection, objectId, legalId, nonce, displayed, shellFloor: shellFloor);
+        var page = new AgreementCardView(connection, objectId, legalId, nonce, displayed, shellFloor: shellFloor)
+        {
+            _canEditObjectFolderTag = canEditObjectFolderTag
+        };
         var host = new Window
         {
             Owner = owner, Content = page, Title = "Реквизиты договора", Width = 1065, Height = 780,
@@ -87,6 +93,7 @@ public partial class AgreementCardView : UserControl
         };
         page.BackRequested += host.Close;
         host.ShowDialog();
+        return page._editObjectFolderTagRequested;
     }
 
     private async void LoadOnce(object sender, RoutedEventArgs e)
@@ -259,6 +266,8 @@ public partial class AgreementCardView : UserControl
             SecondRoleBox, SecondOrgBox, SecondPostBox, SecondNameBox, WorkTitleBox, WorksStartBox })
             field.IsReadOnly = readOnly;
         TagBox.IsEnabled = !readOnly;
+        EditObjectFolderTagButton.Visibility = _canEditObjectFolderTag && !selectionOnly
+            ? Visibility.Visible : Visibility.Collapsed;
         LegalDetailsPanel.IsEnabled = !selectionOnly;
         LegalCompanySelector.IsEnabled = !readOnly;
         NewLegalButton.IsEnabled = _scopedNonce is null || _ownedLegalCreateBasis is not null && _ownedLegalCreatePending is null;
@@ -366,6 +375,21 @@ public partial class AgreementCardView : UserControl
             MessageBox.Show(Window.GetWindow(this), "Вернуться без сохранения изменений?", "Реквизиты",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (CardVisitCurrent(visit)) BackRequested?.Invoke();
+    }
+
+    private void EditObjectFolderTag_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_canEditObjectFolderTag || _scopedNonce is null || !CardVisitCurrent(_cardVisit) ||
+            _loadingCard || HasPendingOwnedCardOutcome || _snapshot is not { RequiresLegalSelection: false } snapshot) return;
+        if (_ownedLegalCreateDraft || HasUnsavedOwnedSubject(snapshot))
+        {
+            StatusText.Text = "Сначала сохраните или отмените правки договора.";
+            return;
+        }
+        if (_scopedShellFloor?.Invoke() is not { IsPartial: false } floor ||
+            snapshot.ScopedCursor?.IsCompletedContinuationOf(floor) != true) return;
+        _editObjectFolderTagRequested = true;
+        BackRequested?.Invoke();
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)

@@ -12,7 +12,8 @@ public static partial class SqlServerProcurement
 
     private static SqlProcurementFieldOriginal? FirstReceiptOriginal(ScopedBuySnapshot displayed,long position)
     {
-        if (!displayed.WriteScope || !displayed.ProjectionAdmitted || displayed.HistoryLost || displayed.Cursor.IsPartial ||
+        if (!displayed.FirstReceiptRegistered || !displayed.WriteScope || !displayed.ProjectionAdmitted ||
+            displayed.HistoryLost || displayed.Cursor.IsPartial ||
             !displayed.Originals.TryGetValue((position,SqlProcurementField.Note),out var original) ||
             original.ContractId != displayed.ContractId || original.ProtocolEpoch != displayed.Cursor.ProtocolEpoch ||
             !PlainFirstReceiptOwner(original)) return null;
@@ -142,12 +143,19 @@ public static partial class SqlServerProcurement
             return Equals(command.ExecuteScalar(),1);
         }
 
+        internal static string BindEnabledPredicate(SqlCommand command)
+        {
+            command.Parameters.Add("@firstReceiptKind",SqlDbType.NVarChar,64).Value=FixtureKind;
+            return SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate+
+                " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1"+
+                " AND DATALENGTH(kind)=DATALENGTH(@firstReceiptKind)"+
+                " AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@firstReceiptKind))";
+        }
+
         internal static bool IsEnabled(SqlConnection conn,SqlTransaction tx)
         {
-            using var command=new SqlCommand("SELECT CASE WHEN "+SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate+
-                " AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1"+
-                " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)) THEN 1 ELSE 0 END;",conn,tx);
-            command.Parameters.Add("@kind",SqlDbType.NVarChar,64).Value=FixtureKind;
+            using var command=new SqlCommand { Connection=conn, Transaction=tx };
+            command.CommandText="SELECT CASE WHEN "+BindEnabledPredicate(command)+" THEN 1 ELSE 0 END;";
             return Equals(command.ExecuteScalar(),1);
         }
 

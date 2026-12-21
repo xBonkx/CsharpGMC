@@ -62,6 +62,25 @@ public sealed class ProcurementFirstReceiptUiSourceTests
     }
 
     [Fact]
+    public void FirstReceiptMenuUsesTheRegisteredAdapterFromTheSameBuySnapshotAndRefresh()
+    {
+        const string core = "GmcSmeta.Core";
+        var writer = Source("Db/SqlServerProcurement.FirstReceiptWrite.cs", core);
+        Assert.Contains("!displayed.FirstReceiptRegistered", writer);
+        Assert.Contains("BindEnabledPredicate(command)", writer);
+        var buy = Source("Db/SqlServerProcurement.cs", core);
+        Assert.Equal(2, buy.Split("ReadSchema32BuyAdmission(conn, tx, ct, out firstReceiptRegistered)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("FirstReceiptRegistered = projectionAdmitted && firstReceiptRegistered", buy);
+        Assert.Contains("next.FirstReceiptRegistered == firstReceiptRegistered", buy);
+        Assert.Contains("FirstReceiptRegistered = firstReceiptRegistered", buy);
+        var probe = Source("Db/SqlPositionFeedBootstrap.cs", core);
+        var flags = probe[probe.IndexOf("private static int ReadSchema32AdmissionFlags(")..
+            probe.IndexOf("public sealed class SqlPositionFeedBootstrap")];
+        Assert.Contains("OwnedFirstReceipt.BindEnabledPredicate(command)", flags);
+        Assert.Single(flags.Split("SqlReadCancellation.Scalar(", StringSplitOptions.None).Skip(1));
+    }
+
+    [Fact]
     public void FirstReceiptOnlyPublishesUndoFromTheMatchingNativeFullSnapshot()
     {
         var loader = Source("ProcurementPane.Loading.cs");

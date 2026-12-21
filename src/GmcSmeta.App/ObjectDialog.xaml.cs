@@ -8,7 +8,8 @@ public partial class ObjectDialog : Window
 {
     public ObjectProperties? Values { get; private set; }
     public ObjectDialog(IReadOnlyList<ObjectTag> tags, ObjectProperties? properties = null,
-        AgreementPresentation.Requisites? agreement = null, NavigationMode mode = NavigationMode.Contracts)
+        AgreementPresentation.Requisites? agreement = null, NavigationMode mode = NavigationMode.Contracts,
+        bool folderAndTagOnly = false)
     {
         InitializeComponent();
         Heading.Text = properties is null ? NavigationModeCaptions.For(mode).Create : "Свойства объекта";
@@ -21,7 +22,15 @@ public partial class ObjectDialog : Window
         FolderInput.Text = value.Folder; NoteInput.Text = value.Note;
         TagInput.ItemsSource = tags; TagInput.SelectedValue = value.Form;
         if (TagInput.SelectedIndex < 0) TagInput.SelectedIndex = 0;
-        Loaded += (_, _) => { NameInput.Focus(); NameInput.SelectAll(); };
+        if (folderAndTagOnly)
+        {
+            Heading.Text = Title = "Папка и тег объекта";
+            AgreementInfoText.Text = "Папка используется для новых файлов. Уже сохранённые документы не перемещаются. " +
+                "Тег получат новые документы; форма существующих КС не изменится.";
+            NameInput.IsReadOnly = CustomerInput.IsReadOnly = AddressInput.IsReadOnly = NoteInput.IsReadOnly = true;
+            Loaded += (_, _) => { FolderInput.Focus(); FolderInput.SelectAll(); };
+        }
+        else Loaded += (_, _) => { NameInput.Focus(); NameInput.SelectAll(); };
     }
     public bool TryReadValues()
     {

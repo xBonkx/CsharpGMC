@@ -82,6 +82,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             var suffix=batch is null ? "" : "_" + (ordinal++).ToString(System.Globalization.CultureInfo.InvariantCulture);
             SqlWriteExpectation Value(string field,object? value) =>
                 new(new(SqlWriteEntity.CatalogItem,id,field+suffix),SqlWriteValue.From(value));
+            if(IsClipboardFamily && ordinal>1) yield return Value("clipboard_parent_ordinal",0);
             yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
             yield return Value("clipboard_name",row.Name);
             yield return Value("clipboard_unit",row.Unit);
