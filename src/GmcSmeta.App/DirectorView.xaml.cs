@@ -86,7 +86,7 @@ public partial class DirectorView : UserControl
         InitializeComponent();
         Loaded += (_, _) =>
         {
-            _ = ReloadAsync();
+            _ = ReloadAsync(reattach: true);
             if (OwnedNonce is not null)
             {
                 if (_ownedPollTimer is null)
@@ -192,7 +192,7 @@ public partial class DirectorView : UserControl
             (cell.Item as DirectorPreviewRow)?.ObjectId, cell.Column);
     }
 
-    private async Task ReloadAsync(bool poll = false, DeferredOwnedRefresh? recovery = null)
+    private async Task ReloadAsync(bool poll = false, DeferredOwnedRefresh? recovery = null, bool reattach = false)
     {
         if (poll && (_readCancellation is not null || !CanPublishOwnedPoll())) return;
         if (recovery is not null && (!ReferenceEquals(recovery, _deferredOwnedRefresh) ||
@@ -209,6 +209,7 @@ public partial class DirectorView : UserControl
         var selection = poll ? default : CaptureSelection(mode);
         var kp = mode == "kp";
         var entered = false;
+        var keepBound = false;
         SqlWriteFeedCursor? rejectedProjection = null, recoveryReadFloor = null;
         bool OwnsProspectiveProjection(SqlWriteFeedCursor? candidate)
         {
@@ -223,14 +224,22 @@ public partial class DirectorView : UserControl
                 _snapshotReady = false;
                 ExportButton.IsEnabled = false;
                 if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
-                DirectorGrid.ItemsSource = null;
-                if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
-                RetryButton.Visibility = Visibility.Collapsed;
-                LoadStatus.Text = "Загрузка сводки из SQL Server…";
-                LoadStatusPanel.Visibility = Visibility.Visible;
-                TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
+                // Keep only an already displayed projection from this view's current
+                // owner. Open/export stay disabled until the background read confirms it.
+                keepBound = reattach && OwnedNonce is not null && _snapshots.GetValueOrDefault(mode) is { } shown &&
+                    shown.Day == DateTime.Today && ReferenceEquals(DirectorGrid.ItemsSource, shown.Rows) &&
+                    OwnsCurrentProjection(shown.Cursor);
+                if (!keepBound)
+                {
+                    DirectorGrid.ItemsSource = null;
+                    if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+                    RetryButton.Visibility = Visibility.Collapsed;
+                    LoadStatus.Text = "Загрузка сводки из SQL Server…";
+                    LoadStatusPanel.Visibility = Visibility.Visible;
+                    TileTotalValue.Text = TileClosedValue.Text = TileExtraValue.Text = TileEarnedValue.Text = "—";
+                }
             }
-            if (!poll)
+            if (!poll && !keepBound)
             {
                 HeadingText.Text = kp ? "КП — предварительные просчёты" : "Договоры и группы — в работе";
                 TileTotalCaption.Text = kp ? "КП всего, с НДС" : "Договоры всего, с НДС";
@@ -286,6 +295,21 @@ public partial class DirectorView : UserControl
                     throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
                 if (OwnedNonce is not null) _ownedCursor = data.Cursor;
                 _snapshots[mode] = data;
+                StartupTrace.Mark("director_load_end");
+                return;
+            }
+            if (keepBound && ReferenceEquals(cached?.Rows, data.Rows))
+            {
+                if (!SameBoundProjection())
+                    throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+                ExportButton.IsEnabled = _exportCancellation is null;
+                if (token.IsCancellationRequested || generation != _loadGeneration || !IsLoaded) return;
+                if (!SameBoundProjection())
+                    throw new SqlWriteDependencyException("Изменилась история журнала сводки S-01.");
+                _ownedCursor = data.Cursor;
+                _snapshots[mode] = data;
+                _snapshotReady = true;
+                StartupTrace.Mark("director_reattach_reused_projection");
                 StartupTrace.Mark("director_load_end");
                 return;
             }

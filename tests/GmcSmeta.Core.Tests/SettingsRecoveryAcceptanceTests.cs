@@ -88,5 +88,19 @@ public sealed class SettingsRecoveryAcceptanceTests : IDisposable
         Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));
     }
 
+    [Fact]
+    public void WindowCloseSkipsOnlyIdenticalSettingsFromAValidPrimary()
+    {
+        var source = AppResourceSource.ReadSource("MainWindow.xaml.cs");
+        var geometry = source.Split("private void RememberWindowGeometry()", 2)[1]
+            .Split("// ---------------------------------------------------------------- настройки", 2)[0];
+        Assert.Contains("var loaded = _navigationSettings.Load();", geometry);
+        Assert.Contains("var next = loaded.Settings with", geometry);
+        Assert.Contains("WindowWidth = Math.Round(bounds.Width)", geometry);
+        Assert.Contains("WindowHeight = Math.Round(bounds.Height)", geometry);
+        Assert.Contains("WindowMaximized = WindowState == WindowState.Maximized", geometry);
+        Assert.Matches(@"if \(!loaded\.Recovered && next == loaded\.Settings\) return;\s+_navigationSettings\.Save\(next\);", geometry);
+    }
+
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 }

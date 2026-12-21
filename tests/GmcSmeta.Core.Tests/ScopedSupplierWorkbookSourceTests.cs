@@ -25,4 +25,26 @@ public sealed class ScopedSupplierWorkbookSourceTests
         Assert.Contains("ScopedPublication = new(", Source("EstimateView.MaterialsRequest.cs"));
         Assert.Contains("XlsxExport.SaveCreatedWorkbook", dialog);
     }
+
+    [Fact]
+    public void ScopedWorkbookDoesNotWaitForViewerOrDeleteTemporaryFileOnDispatcher()
+    {
+        var dialog = Source("ProcurementRequestDialog.cs");
+        var save = dialog[dialog.IndexOf("private async Task SaveOwnedWorkbookAsync(", StringComparison.Ordinal)..
+            dialog.IndexOf("private void CompleteSave(", StringComparison.Ordinal)];
+        var destination = save.IndexOf("ContractDocumentSave.Destination", StringComparison.Ordinal);
+        var stage = save.IndexOf("staged = await Task.Run(() => ExportFilePublication.Stage", StringComparison.Ordinal);
+        var publish = save.IndexOf("staged.Publish();", StringComparison.Ordinal);
+        var complete = save.IndexOf("CompleteSave(marked, prepared);", publish, StringComparison.Ordinal);
+        var dispatchViewer = save.IndexOf("_ = Task.Run(() =>", complete, StringComparison.Ordinal);
+        var open = save.IndexOf("Process.Start(", dispatchViewer, StringComparison.Ordinal);
+        var cleanup = save.IndexOf("await Task.Run(staged.Dispose);", open, StringComparison.Ordinal);
+        Assert.True(destination >= 0 && stage > destination && publish > stage &&
+            complete > publish && dispatchViewer > complete && open > dispatchViewer && cleanup > open);
+        Assert.Contains("if (path is null || !IsCurrent()) return;", save[destination..stage]);
+        Assert.Contains("using var workbook = render();", save[stage..publish]);
+        Assert.Contains("staged = null;", save[complete..dispatchViewer]);
+        Assert.Contains("catch", save[open..cleanup]);
+        Assert.DoesNotContain("staged.Dispose()", save);
+    }
 }

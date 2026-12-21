@@ -344,6 +344,7 @@ public sealed class ProcurementRequestDialog : Window
         _ownedSave = cancellation;
         var token = cancellation.Token;
         var owner = Owner;
+        ExportFilePublication.PreparedExport? staged = null;
         Control[] inputs = [_supplier, _number, _due, _note, _onlyNew, _merge, _withPrices, _mark, _grid, _make];
         var enabled = inputs.Select(control => control.IsEnabled).ToArray();
         bool IsCurrent() => !token.IsCancellationRequested && ReferenceEquals(cancellation, _ownedSave) &&
@@ -373,7 +374,7 @@ public sealed class ProcurementRequestDialog : Window
             var path = ContractDocumentSave.Destination(this, "Сохранить в Excel", "Excel (*.xlsx)|*.xlsx",
                 ".xlsx", XlsxExport.SanitizeFileName(filename));
             if (path is null || !IsCurrent()) return;
-            using var staged = await Task.Run(() => ExportFilePublication.Stage(path, stream =>
+            staged = await Task.Run(() => ExportFilePublication.Stage(path, stream =>
             {
                 token.ThrowIfCancellationRequested();
                 using var workbook = render();
@@ -388,8 +389,12 @@ public sealed class ProcurementRequestDialog : Window
             // already prepared optional mark back to its original owner.
             staged.Publish();
             CompleteSave(marked, prepared);
-            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-            catch { /* Excel viewer is optional. */ }
+            staged = null; // Publish already released the temporary file.
+            _ = Task.Run(() =>
+            {
+                try { using var viewer = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+                catch { /* A missing or slow viewer cannot affect the saved file or status handoff. */ }
+            });
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
@@ -399,6 +404,9 @@ public sealed class ProcurementRequestDialog : Window
         }
         finally
         {
+            // A refused or cancelled export may still own a file on a slow share.
+            // Staging and publication are done at this point; only the temp is touched.
+            if (staged is not null) await Task.Run(staged.Dispose);
             _ownedSave = null;
             if (IsLoaded && IsVisible)
             {

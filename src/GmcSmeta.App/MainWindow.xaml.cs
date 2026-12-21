@@ -2162,13 +2162,15 @@ public partial class MainWindow : Window
                 ? new Rect(Left, Top, ActualWidth, ActualHeight)
                 : RestoreBounds;
             if (bounds.Width < MinWidth || bounds.Height < MinHeight) return;
-            var current = _navigationSettings.Load().Settings;
-            _navigationSettings.Save(current with
+            var loaded = _navigationSettings.Load();
+            var next = loaded.Settings with
             {
                 WindowWidth = Math.Round(bounds.Width),
                 WindowHeight = Math.Round(bounds.Height),
                 WindowMaximized = WindowState == WindowState.Maximized,
-            });
+            };
+            if (!loaded.Recovered && next == loaded.Settings) return;
+            _navigationSettings.Save(next);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { LogError(ex); }
     }

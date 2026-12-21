@@ -84,21 +84,33 @@ public partial class ActsEditorView : UserControl
         !_actLoadRequired && !ActWritePending && !_contractLocked && _contractId > 0 &&
         !string.IsNullOrWhiteSpace(_revision);
 
+    private readonly GridSearchDebounce? _actSearchDebounce;
+    private bool _actSearchPending;
+
     public ActsEditorView()
     {
         InitializeComponent();
+        _actSearchDebounce = GridSearchDebounce.Create(() => FilterRows(ActSearchActive),
+            ActSearchActive, ActSearchBlocked);
+        SearchBox.LostKeyboardFocus += (_, _) => _actSearchDebounce.FlushPending();
+        ActGrid.IsVisibleChanged += (_, _) => UpdateActSearchVisibility();
         InitializeActMenuIcons();
         PreviewKeyDown += ScopedActHistoryKeyDown;
         ApplyTilesVisibility();
         Unloaded += (_,_) =>
         {
+            _actSearchDebounce.Stop();
             _exportAttachmentGeneration++;
             _publishedActRevision = "";
             DetachQuantityEditor();
             StopScopedActPolling();
             CancelHiddenActRead();
         };
-        Loaded += (_, _) => UpdateActReadVisibility();
+        Loaded += (_, _) =>
+        {
+            UpdateActReadVisibility();
+            UpdateActSearchVisibility();
+        };
         IsVisibleChanged += (_, _) => UpdateActReadVisibility();
     }
 
@@ -624,11 +636,24 @@ public partial class ActsEditorView : UserControl
         };
     }
 
+    private bool ActSearchActive() => IsLoaded && IsVisible && ActGrid.IsVisible &&
+        _rows is not null && ReferenceEquals(ActGrid.ItemsSource, _rows);
+
+    private bool ActSearchBlocked() => _building || _loadFailed || _actLoadRequired || HasCacheActivity;
+
+    private void UpdateActSearchVisibility()
+    {
+        if (!ActSearchActive()) _actSearchDebounce?.Stop();
+        else if (_actSearchPending) _actSearchDebounce?.Schedule(SearchBox.Text);
+    }
+
     private void FilterRows(Func<bool>? isCurrent = null)
     {
-        if (_rows is null) return;
+        if (_rows is null || isCurrent?.Invoke() == false) return;
         var view = CollectionViewSource.GetDefaultView(ActGrid.ItemsSource);
         if (view is null) return;
+        _actSearchDebounce?.Stop();
+        _actSearchPending = false;
         view.Filter = BuildActRowFilter();
         if (isCurrent?.Invoke() == false) return;
         UpdateSelectionQty();
@@ -665,21 +690,27 @@ public partial class ActsEditorView : UserControl
             OnlyRestToggle.IsChecked = false;
         }
         finally { _building = building; }
-        if (!building) FilterRows();
+        if (!building) ApplyActFilterChange();
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e)
     {
-        if (_building) return;
-        FilterRows();
+        if (!_building) ApplyActFilterChange();
+    }
+
+    private void ApplyActFilterChange()
+    {
+        _actSearchPending = true;
+        if (ActSearchActive() && !ActSearchBlocked()) FilterRows(ActSearchActive);
+        else _actSearchDebounce?.Restart();
     }
 
     private void Search_Changed(object sender, TextChangedEventArgs e)
     {
         if (SearchHint is not null)
             SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (_building) return;
-        FilterRows();
+        _actSearchPending = true;
+        _actSearchDebounce?.Schedule(SearchBox.Text);
     }
 
     private void ListToggle_Changed(object sender, RoutedEventArgs e) =>
@@ -1119,6 +1150,13 @@ public partial class ActsEditorView : UserControl
 
     private void ActGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
+        if (_actSearchPending)
+        {
+            // Applying the query can move a different row under this click.
+            e.Handled = true;
+            _actSearchDebounce?.FlushPending();
+            return;
+        }
         var hit = ContextMenuTarget.SelectCellRow<KsRowVm>(ActGrid, e);
         if (_actId == 0 || _sheet is null || hit is null || _loadingAct || _loadFailed)
         {
@@ -2177,6 +2215,13 @@ public partial class ActsEditorView : UserControl
     // Re-evaluate on every popup opening, including keyboard and right-click.
     private void ActMoreMenu_Opened(object sender, RoutedEventArgs e)
     {
+        if (_actSearchPending && sender is ContextMenu menuWithPendingSearch &&
+            ReferenceEquals(menuWithPendingSearch, CloseVolumesButton.ContextMenu))
+        {
+            menuWithPendingSearch.IsOpen = false;
+            _actSearchDebounce?.FlushPending();
+            return;
+        }
         var current = Current;
         var target = CaptureActCommand();
         var ready = IsVisible && target is not null && current is not null && _sheet is not null;

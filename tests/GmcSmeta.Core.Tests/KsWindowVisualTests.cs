@@ -73,13 +73,38 @@ public sealed class KsWindowVisualTests
         Assert.Contains("Click=\"ClearPositionSearch_Click\"", editor);
         Assert.DoesNotContain("ClearActsSearch_Click", all);
         var handlers = Source("KsSearchUi.cs");
-        Assert.Contains("SearchBox.Clear();", handlers);
+        Assert.Contains("GridSearchDebounce.ClearAndFocus(SearchBox);", handlers);
         Assert.DoesNotContain("ActsSearch", handlers);
         var tree = Source("AllContractActsWindow.xaml.cs");
         Assert.Contains("var groups = _groups;", tree);
         Assert.Contains("Details => $", tree);
         Assert.Contains("CellRenderBrushes.Signed : CellRenderBrushes.Text", tree);
         Assert.Contains("public bool CanMark => !Info.Signed;", tree);
+    }
+
+    [Fact]
+    public void ActSearchCoalescesTypingWithoutRebindingHiddenOrEditingGrids()
+    {
+        var source = Source("ActsEditorView.xaml.cs");
+        Assert.Contains("GridSearchDebounce.Create(() => FilterRows(ActSearchActive),", source);
+        Assert.Contains("ActSearchActive, ActSearchBlocked);", source);
+        Assert.Contains("ActSearchActive() => IsLoaded && IsVisible && ActGrid.IsVisible", source);
+        Assert.Contains("ReferenceEquals(ActGrid.ItemsSource, _rows)", source);
+        Assert.Contains("ActSearchBlocked() => _building || _loadFailed || _actLoadRequired || HasCacheActivity", source);
+        Assert.Contains("if (!ActSearchActive()) _actSearchDebounce?.Stop();", source);
+        Assert.Contains("else if (_actSearchPending) _actSearchDebounce?.Schedule(SearchBox.Text);", source);
+        var typing = source.Split("private void Search_Changed(")[1].Split("private void ListToggle_Changed(")[0];
+        Assert.Contains("SearchHint.Visibility =", typing);
+        Assert.Contains("_actSearchDebounce?.Schedule(SearchBox.Text);", typing);
+        Assert.DoesNotContain("FilterRows(", typing);
+        Assert.Contains("if (ActSearchActive() && !ActSearchBlocked()) FilterRows(ActSearchActive);", source);
+        var menu = source.Split("private void ActGrid_ContextMenuOpening(")[1];
+        var hit = menu.IndexOf("SelectCellRow<KsRowVm>", StringComparison.Ordinal);
+        Assert.True(hit >= 0);
+        Assert.Matches(@"if \(_actSearchPending\)[\s\S]*e\.Handled = true;\s*_actSearchDebounce\?\.FlushPending\(\);\s*return;", menu[..hit]);
+        var actions = source.Split("private void ActMoreMenu_Opened(")[1].Split("var current = Current;")[0];
+        Assert.Contains("ReferenceEquals(menuWithPendingSearch, CloseVolumesButton.ContextMenu)", actions);
+        Assert.Matches(@"menuWithPendingSearch\.IsOpen = false;\s*_actSearchDebounce\?\.FlushPending\(\);\s*return;", actions);
     }
 
     [Fact]
