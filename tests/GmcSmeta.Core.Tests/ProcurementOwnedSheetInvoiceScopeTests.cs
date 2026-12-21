@@ -14,6 +14,39 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Theory]
+    [InlineData("fill")]
+    [InlineData("manual")]
+    [InlineData("mixed")]
+    [InlineData("linked")]
+    [InlineData("missing-id")]
+    [InlineData("due-time")]
+    public void OrderNumberOnlyRequiresExactUnchangedNeighbours(string shape)
+    {
+        var plan=Plan();
+        var row=plan.Rows[0] with { InvoiceRef="", OrderRef="  З-12  " };
+        var target=plan.Targets[0] with { Stage="plan", OrderRef="  " };
+        var peer=row with { PositionId=12, Name="Peer", OrderRef="старый" };
+        var peerTarget=target with { Id=12, Name="Peer", OrderRef=" СТАРЫЙ " };
+        if(shape=="manual") target=target with { OrderRef="не трогать" };
+        if(shape=="mixed") peer=peer with { InvoiceRef="100" };
+        if(shape=="linked") target=target with { Linked=true };
+        if(shape=="missing-id") row=row with { PositionId=null };
+        if(shape=="due-time") target=target with { DueDate=new DateTime(2026,12,21,10,5,0) };
+        var rows=new[]{row,peer};
+        var targets=new[]{target,peerTarget};
+        var review=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        if(shape!="fill")
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(review,SqlProcurementField.OrderRef));
+            return;
+        }
+        Assert.Equal(SqlProcurementField.OrderRef,ClassifyOwnedSheetFill(review));
+        var input=Assert.Single(RequireOwnedSheetFillInputs(review,SqlProcurementField.OrderRef));
+        Assert.Equal(11L,input.Key);
+        Assert.Equal("З-12",input.Value);
+    }
+
+    [Theory]
     [InlineData("shop")]
     [InlineData("stage")]
     [InlineData("order")]

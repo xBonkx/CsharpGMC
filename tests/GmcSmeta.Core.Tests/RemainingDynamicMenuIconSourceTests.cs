@@ -28,7 +28,7 @@ public sealed class RemainingDynamicMenuIconSourceTests
     [InlineData("MainWindow.xaml.cs", "ContextMenuIcons.Create(\"Подписанный PDF\", \"Check\")")]
     [InlineData("MainWindow.xaml.cs", "new MenuItem { Header = \"Добавить / выбрать PDF документа…\" }")]
     [InlineData("MainWindow.xaml.cs", "ContextMenuIcons.Create(\"Файлы документа…\", \"Clip\")")]
-    [InlineData("MainWindow.xaml.cs", "new MenuItem { Header = \"Письма документа…\", IsEnabled = writableFiles }")]
+    [InlineData("MainWindow.xaml.cs", "new MenuItem { Header = \"Письма документа…\", IsEnabled = writableFiles || canReadLetters }")]
     [InlineData("MainWindow.xaml.cs", "new MenuItem { Header = \"АОСР документа…\", IsEnabled = writableFiles }")]
     [InlineData("EstimateView.Materials.cs", "Add(\"Наценка для выделенных…\", MaterialsMarkup_Click, \"List\")")]
     [InlineData("EstimateView.Materials.cs", "Add(\"Подставить закуп из справочника (где пусто)\", MaterialsCatalog_Click, \"Book\")")]

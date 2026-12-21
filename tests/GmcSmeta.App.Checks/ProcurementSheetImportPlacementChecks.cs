@@ -51,6 +51,21 @@ internal static class ProcurementSheetImportPlacementChecks
             mixedReview[1]!="Строка 9, ID 102: без изменений (\"  04-009  \")")
             throw new InvalidOperationException("Confirmation must distinguish unchanged rows and preserve their exact invoice.");
 
+        sheet.Cell(4,7).Value="Номер заявки";
+        var orderRows=ProcurementPane.ParseProcurementSheet(sheet);
+        if(orderRows[0] is not { PositionId:101, OrderRef:"000731", InvoiceRef:"" })
+            throw new InvalidOperationException("Worksheet order reference lost its value or became an invoice.");
+        var orderPlan=exact with { Rows=orderRows, Decisions=SqlServerProcurement.PlanSheet(orderRows,targets,false) };
+        if(!ProcurementPane.FormatOwnedInvoiceReview(orderPlan,SqlProcurementField.OrderRef).Contains("Строка 6, ID 101: \"000731\""))
+            throw new InvalidOperationException("Order import confirmation must show the exact workbook value.");
+        sheet.Cell(4,7).Value="Заявка / счёт";
+        try
+        {
+            _=ProcurementPane.ParseProcurementSheet(sheet);
+            throw new InvalidOperationException("Combined order and invoice column accepted as one number.");
+        }
+        catch(FormatException) { }
+        sheet.Cell(4,7).Value="Номер счёта";
         sheet.Cell(4,8).Value="Примечание";
         sheet.Cell(6,7).Value="";
         sheet.Cell(9,7).Value="";

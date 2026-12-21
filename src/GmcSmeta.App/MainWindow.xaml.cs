@@ -1041,7 +1041,8 @@ public partial class MainWindow : Window
         {
             var writableFiles = route is not null && route?.Nonce is null && SqlWritesEnabled && !doc.IsStage && !doc.StageRest &&
                 _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
-            var letters = new MenuItem { Header = "Письма документа…", IsEnabled = writableFiles };
+            var canReadLetters = route is { Nonce: not null, Cursor.IsPartial: false } && IsScopedLetterDocument(doc);
+            var letters = new MenuItem { Header = "Письма документа…", IsEnabled = writableFiles || canReadLetters };
             letters.Click += (_, _) => { if (ValidTarget()) OpenContractDocuments(doc, false); };
             menu.Items.Add(letters);
             // Use the already applied local UI mode for menu presentation; a
@@ -1058,6 +1059,11 @@ public partial class MainWindow : Window
 
     private void OpenContractDocuments(DocRow target, bool pto)
     {
+        if (!pto && ScopedShellNonce is not null)
+        {
+            OpenScopedDocumentLetterHeaders(target);
+            return;
+        }
         // The independent letter/PTO writers are not admitted by S-01.
         if (PageHost.Content is EstimateView { ScopedNonce: not null } ||
             !SqlWritesEnabled || _sqlConnectionString is not { } connection ||
@@ -1589,9 +1595,19 @@ public partial class MainWindow : Window
             menu.Items.Add(link);
             if (!compactKp)
             {
-                var props = ContextMenuIcons.Create("Свойства документа…", "Edit",
-                    activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest);
-                props.Click += (_, _) => RunDocumentWrite(() => EditContractProperties(doc));
+                var ownedEdit = menuNonce is not null && parent is { Archived: false } &&
+                    doc is { Kind: "main" or "dop", Locked: false, IsStage: false, StageRest: false } &&
+                    PageHost.Content is EstimateView editor && IsCurrentEstimatePage(doc.Id, doc.ObjectId, editor)
+                        ? editor.CaptureTreeHeaderEdit(doc, menuConnection, menuNonce,
+                            () => ValidDocumentTarget() && CanStartDocumentMutation(doc) ? ScopedShellCursor : null)
+                        : null;
+                var props = ContextMenuIcons.Create("Свойства документа…", "Edit", menuNonce is null
+                    ? activeWrite && !doc.Locked && !doc.IsStage && !doc.StageRest : ownedEdit is not null);
+                props.Click += async (_, _) =>
+                {
+                    if (menuNonce is null) RunDocumentWrite(() => EditContractProperties(doc));
+                    else if (ownedEdit is not null) await ownedEdit();
+                };
                 menu.Items.Add(props);
             }
             if (menuNonce is not null && SqlRuntimeAdmission.Active && IsEmptyKpTrashCandidate(doc))

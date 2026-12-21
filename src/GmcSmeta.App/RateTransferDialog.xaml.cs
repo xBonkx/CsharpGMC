@@ -367,6 +367,21 @@ public partial class RateTransferDialog : Window
 
     private void Zero_Click(object sender, RoutedEventArgs e)
     {
+        if (_owned is not null && PreviewGrid.SelectedItems.Count > 1)
+        {
+            if (!SelectedZerosReady()) return;
+            var approved = OwnedSelection().Select(r => r.Source.Id).ToHashSet();
+            _allowZero.UnionWith(approved); // Preview only; Apply still confirms the replacement.
+            RefreshRows();
+            _restoringRateSelection = true;
+            try
+            {
+                foreach (var item in PreviewGrid.Items.OfType<RatePreviewRow>().Where(i => approved.Contains(i.Row.Source.Id)))
+                    PreviewGrid.SelectedItems.Add(item);
+            }
+            finally { _restoringRateSelection = false; UpdateReviewActions(); }
+            return;
+        }
         var row = SelectedRow();
         if (row is { } selected && selected.ZeroReview && !OwnedPairUnavailable(selected) &&
             (_owned is null || OwnedTargetReviewed(selected)))
@@ -385,10 +400,19 @@ public partial class RateTransferDialog : Window
 
     private TransferRow[] OwnedSelection() => PreviewGrid.SelectedItems.OfType<RatePreviewRow>().Select(item => item.Row).ToArray();
 
+    private bool SelectedZerosReady() =>
+        _ownedOriginal is not null && PreviewGrid.SelectedItems.Count > 1 &&
+        PreviewGrid.SelectedItems.Cast<object>().All(item => item is RatePreviewRow i && i.Row.ZeroReview &&
+            !_excluded.Contains(i.Row.Source.Id) && !OwnedPairUnavailable(i.Row) && OwnedTargetReviewed(i.Row));
+
     private bool OwnedRowReady(TransferRow row) =>
         !_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row) && row.Changes.Length > 0;
 
-    private void PreviewSelection_Changed(object sender, SelectionChangedEventArgs e) => UpdateReviewActions();
+    private bool _restoringRateSelection;
+    private void PreviewSelection_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_restoringRateSelection) UpdateReviewActions();
+    }
 
     private void UpdateReviewActions()
     {
@@ -401,6 +425,10 @@ public partial class RateTransferDialog : Window
         var pairUnavailable = OwnedPairUnavailable(row);
         ZeroButton.IsEnabled = canReview && !pairUnavailable && row!.ZeroReview &&
             (_owned is null || OwnedTargetReviewed(row));
+        if (_owned is not null && PreviewGrid.SelectedItems.Count > 1)
+            ZeroButton.IsEnabled = SelectedZerosReady();
+        ZeroButton.Content = _owned is not null && PreviewGrid.SelectedItems.Count > 1
+            ? "Заполнить выбранные нулевые цены" : "Заполнить нулевую цену";
         if (_owned is not null && _data is not null)
             ApplyButton.IsEnabled = PreviewGrid.SelectedItems.Count > 0 &&
                 PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => OwnedRowReady(item.Row));
@@ -484,10 +512,9 @@ public partial class RateTransferDialog : Window
             !OwnerCurrent() || !candidates.Any(r => r.Id == id)) return;
         if (_owned is not null)
         {
-            // One submitted row, one reviewed manual link. Clear the previous
-            // choice, never silently keep it as an additional write.
-            _manual.Clear();
-            _allowZero.Clear();
+            // A new target invalidates this donor’s zero-price approval, not the
+            // independent pairs already reviewed in the same preview.
+            _allowZero.Remove(row.Source.Id);
             ++_previewGeneration;
         }
         _manual[row.Source.Id] = id;
@@ -560,7 +587,7 @@ public partial class RateTransferDialog : Window
             SelectedRow() is not { Target: { } target, Changes.Length: > 0 } row ||
             OwnedPairUnavailable(row) || _excluded.Contains(row.Source.Id) || !OwnedTargetReviewed(row)) return;
         var generation = _previewGeneration;
-        KeyValuePair<int, int>? manual = _manual.Count == 1 ? _manual.Single() : null;
+        var manual = new Dictionary<int, int>(_manual);
         var overwrite = OverwriteCheck.IsChecked == true;
         var work = SmrCheck.IsChecked == true;
         var native = reviewed.Rows[target.Id];
@@ -606,7 +633,7 @@ public partial class RateTransferDialog : Window
         var sourceId = reviewed.Data.Source.Id;
         var work = SmrCheck.IsChecked == true;
         var overwrite = OverwriteCheck.IsChecked == true;
-        KeyValuePair<int, int>? manual = _manual.Count == 1 ? _manual.Single() : null;
+        var manual = new Dictionary<int, int>(_manual);
         if (selection.Length < 2 || selection.Length != PreviewGrid.SelectedItems.Count ||
             !owned.Ready() || !owned.SourceCurrent(sourceId) ||
             selection.Any(row => !OwnedRowReady(row))) return;

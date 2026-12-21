@@ -127,6 +127,17 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             default, atomicGroupId, fixtureNonce: nonce, materialGroup: proof, materialInvoiceFact: true);
     }
 
+    internal static SqlProcurementFieldCommand ClearOwnedSelectedMaterialFacts(string nonce,
+        SqlProcurementFieldOriginal[] rows, Guid operation, Guid session)
+    {
+        RequireNonce(nonce);
+        if (rows.Length is < 2 or > MaxPositions || rows.Any(row => !IsMaterialInvoiceFactOriginal(row) ||
+                row.DocumentLocked || row.LegalOutOfKp == true))
+            throw new SqlWriteDependencyException("Выберите отдельные позиции неподписанного КП с существующей закупкой.");
+        return CreateCore(rows.ToArray(), operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
+            default, Guid.NewGuid(), fixtureNonce: nonce, materialInvoiceFact: true);
+    }
+
     internal static SqlProcurementFieldCommand CreateOwnedMaterialInvoiceFact(string nonce,
         SqlProcurementFieldOriginal original, Guid operation, Guid session, string input)
     {
@@ -140,13 +151,18 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
 
     internal static SqlProcurementFieldCommand CreateOwnedSchema32Group(string nonce,
         IEnumerable<SqlProcurementFieldOriginal> originals, Guid operation, Guid session,
-        IReadOnlyDictionary<long, string> inputs, DateTime inputDay, Guid atomicGroupId)
+        IReadOnlyDictionary<long, string> inputs, DateTime inputDay, Guid atomicGroupId,
+        bool preserveSheetOrderStage = false)
     {
         RequireNonce(nonce);
         ArgumentNullException.ThrowIfNull(originals);
         if (atomicGroupId == Guid.Empty) throw new ArgumentException("Explicit group identity required.", nameof(atomicGroupId));
-        return CreateCore(originals.Take(MaxOwnedPositions + 1).ToArray(), operation, session, inputs, inputDay,
-            atomicGroupId, fixtureNonce: nonce);
+        var rows = originals.Take(MaxOwnedPositions + 1).ToArray();
+        if (preserveSheetOrderStage && rows.Any(r => r.Field != SqlProcurementField.OrderRef))
+            throw new ArgumentException("Only a sheet order reference preserves its exact stage.");
+        return CreateCore(rows, operation, session, inputs, inputDay, atomicGroupId, fixtureNonce: nonce,
+            explicitValues: preserveSheetOrderStage ? row =>
+                (SqlProcurementFieldPolicy.Prepare(row.Field, inputs[row.PositionId], inputDay), row.Companion!) : null);
     }
 
     internal static SqlProcurementFieldCommand AssignOwnedSchema32Supplier(string nonce,

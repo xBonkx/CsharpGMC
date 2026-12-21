@@ -26,6 +26,36 @@ public sealed class ProcurementReviewedBulkScalarTests
             : new(native, 10000 + id, field, SqlWriteValue.From(id == 1 ? null : new DateTime(2026, 12, 24)), null);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("plan")]
+    [InlineData("ordered")]
+    public void SheetOrderReceiptAndInverseKeepTheNativeStage(string stage)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var session=Guid.NewGuid();
+        var identity=Original(Guid.NewGuid(),1,SqlProcurementField.DueDate).Identity;
+        var original=new SqlProcurementFieldOriginal(identity,10001,SqlProcurementField.OrderRef,
+            SqlWriteValue.From("  "),SqlWriteValue.From(stage));
+        var inputs=new Dictionary<long,string>{{1,"З-12"}};
+        var writer=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,[original],Guid.NewGuid(),
+            session,inputs,default,Guid.NewGuid(),preserveSheetOrderStage:true);
+        var target=new SqlServerProcurement.SheetCandidate(1,"С","А","шт",1,false,null,"",stage,"  ","",null,null,"","");
+        var row=new SqlServerProcurement.SheetRow(1,"С","А","шт",1,"","","З-12","",null,null,"","");
+        var plan=new SqlServerProcurement.OwnedSheetPlan(17,null!,[row],
+            SqlServerProcurement.PlanSheet([row],[target],false),[target],[],new string('A',64));
+        var sheet=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,writer,inputs);
+        var receipt=new SqlWriteReceipt(sheet.Intent,sheet.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var updated=Assert.Single(sheet.AdvanceConfirmed(session,ack));
+        Assert.Equal("З-12",updated.Value.Value);
+        Assert.Equal(stage,updated.Stage!.Value);
+        var undo=sheet.CreateInverse(session,ack,Guid.NewGuid());
+        var back=Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="order_ref");
+        Assert.Equal("  ",back.Desired.Value);
+        Assert.Equal(stage,Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="stage").Desired.Value);
+    }
+
     [Fact]
     public void SupplierRequestNeedsEveryReviewedPhysicalRowAndPreservesOwnInverse()
     {

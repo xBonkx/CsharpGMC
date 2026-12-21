@@ -86,17 +86,14 @@ public partial class EstimateView
         // A single row keeps the current direct menu if it is supported.
         // Otherwise the same exact graph route is also valid for one row.
         const string purchase = "Очистить закупочную цену материала";
-        if (document.Kind == "main")
+        var main = document.Kind == "main";
+        if (main)
         {
-            // MAIN reuses the legal financial snapshot only for these two prices.
-            if (_scopedSummaryFinancial?.LegalMainSummaryPriceProven == true)
-            {
-                AddFinancialPlanClear(purchase);
-                AddFinancialSaleClear("Очистить цену материала для клиента");
-            }
-            return;
+            if (_scopedSummaryFinancial?.LegalMainSummaryPriceProven != true) return;
+            AddFinancialPlanClear(purchase);
+            AddFinancialSaleClear("Очистить цену материала для клиента");
         }
-        if (selection.Length > 1)
+        else if (selection.Length > 1)
         {
             if (!Add("purchase_price", purchase, purchase)) AddFinancialPlanClear(purchase);
             const string sale = "Очистить цену материала для клиента";
@@ -109,8 +106,10 @@ public partial class EstimateView
 
         void AddWorkClear(string field, string caption, string prompt)
         {
-            if (Add(field, caption, prompt) || selection.Length is < 2 or > WorkPriceBatchPolicy.MaxBatchRows ||
-                _scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor)) return;
+            if ((!main && (Add(field, caption, prompt) || selection.Length < 2)) ||
+                selection.Length > WorkPriceBatchPolicy.MaxBatchRows ||
+                _scopedSummaryFinancial is not { } basis || basis.Original.Identity.Kind != document.Kind ||
+                !FinancialBasisCurrent(basis, cursor)) return;
 
             var displayed = data.Rows.ToLookup(row => row.Id);
             var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[selection.Length];

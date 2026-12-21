@@ -344,13 +344,13 @@ public partial class EstimateView
         {
             if (previous.Command.Adapter is SqlFinancialGraphCommand { RequiresSummaryClearFactProof: true } group)
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
-                    (group.Original.Identity.Kind != "main" || financial?.LegalMainSummaryPriceProven == true) &&
+                    (group.Original.Identity.Kind != "main" ||
+                     financial is { LegalMainSummaryPriceProven: true } && financial.Original.Identity == group.Original.Identity) &&
                     data is not null && group.MatchesSummaryPlanClearProjection(data);
-            if (previous.Command.Adapter is SqlFinancialGraphCommand { IsSummaryMainSaleClear: true } sale)
+            if (previous.Command.Adapter is SqlFinancialGraphCommand clear && (clear.IsSummaryMainSaleClear || clear.IsSummaryWorkClear))
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
-                    financial is { LegalMainSummaryPriceProven: true } && sale.Original.Identity == financial.Original.Identity;
-            if (previous.Command.Adapter is SqlFinancialGraphCommand { IsSummaryWorkClear: true })
-                return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed);
+                    (clear.Original.Identity.Kind != "main" ||
+                     financial is { LegalMainSummaryPriceProven: true } && financial.Original.Identity == clear.Original.Identity);
             return previous.Command.Adapter is not SqlFinancialGraphCommand
                     { MaterialsPlannedPurchasePositionId: long position } plan ||
                 ReferenceEquals(plans, _scopedSummaryPlans) && ReferenceEquals(financial, _scopedSummaryFinancial) &&

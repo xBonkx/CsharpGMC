@@ -67,7 +67,11 @@ public sealed class KsToolbarLayoutSourceTests
         Assert.Contains("SetEquals(ids)", code);
         Assert.Contains("_ = MergeMarkedAsync(cardCurrent);", code);
         Assert.DoesNotContain("SqlServer", code);
-        Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent);", Source("AllContractActsWindow.ActCommands.cs"));
+        var actMenus = Source("AllContractActsWindow.ActCommands.cs");
+        Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent);", actMenus);
+        var owned = actMenus.Split("private void ShowOwnedActActionsMenu")[1].Split("private void ShowActActionsMenu")[0];
+        Assert.Contains("StillCurrent() && row.Marked && HasGroupWriteSnapshot(scope)", owned);
+        Assert.Contains("if (CanMergeHere()) AppendMarkedMergeCommand(menu, CanMergeHere, CanMergeHere)", owned);
         Assert.Contains("AppendMarkedMergeCommand(menu, StillCurrent, cardCurrent);", Source("AllContractActsWindow.Groups.cs"));
     }
 

@@ -34,11 +34,13 @@ public sealed partial class SqlServerLetters
         FROM dbo.gmc_letters AS l
         """ + "\n" + LetterOwnerJsonSql + "\n" + """
         WHERE owner.objects<=1 AND owner.contracts<=1
+          AND (@document IS NULL OR owner.contractId=@document)
           AND EXISTS(SELECT 1 FROM dbo.objects AS o WHERE o.id=@object AND o.archived=0)
           AND (owner.objectId=@object OR ISNULL(owner.objectType,0)=0)
           AND (owner.objectId=@object OR owner.contractId IS NOT NULL)
           AND (ISNULL(owner.contractType,0)=0 OR EXISTS(
-                 SELECT 1 FROM dbo.contracts AS c WHERE c.id=owner.contractId AND c.object_id=@object))
+                 SELECT 1 FROM dbo.contracts AS c WHERE c.id=owner.contractId AND c.object_id=@object
+                   AND (@document IS NULL OR (c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND c.stage_rest=0))))
         ORDER BY l.updated_utc DESC,l.id DESC;
         """;
 
@@ -70,15 +72,16 @@ public sealed partial class SqlServerLetters
     }
 
     internal static Task<(List<ObjectLetterHeader> Headers, bool More, SqlWriteFeedCursor Cursor)> ObjectHeadersAsync(
-        string connection, string nonce, SqlWriteFeedCursor displayed, long objectId, CancellationToken token)
+        string connection, string nonce, SqlWriteFeedCursor displayed, long objectId, CancellationToken token, long? documentId = null)
     {
         if (objectId <= 0) throw new ArgumentOutOfRangeException(nameof(objectId));
-        return ReadHeadersAsync(connection, nonce, displayed, objectId, accessible: null, token: token);
+        if (documentId is <= 0) throw new ArgumentOutOfRangeException(nameof(documentId));
+        return ReadHeadersAsync(connection, nonce, displayed, objectId, accessible: null, token: token, documentId: documentId);
     }
 
     private static Task<(List<ObjectLetterHeader> Headers, bool More, SqlWriteFeedCursor Cursor)> ReadHeadersAsync(
         string connection, string nonce, SqlWriteFeedCursor displayed, long? objectId, int[]? accessible,
-        CancellationToken token) =>
+        CancellationToken token, long? documentId = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
@@ -86,7 +89,10 @@ public sealed partial class SqlServerLetters
             if (accessible is { Length: 0 }) return (rows, false, cursor);
             using var cmd = new SqlCommand(objectId.HasValue ? ObjectHeaderSql : AccessibleObjectHeaderSql, conn, tx);
             if (objectId is long id)
+            {
                 cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = id;
+                cmd.Parameters.Add("@document", SqlDbType.BigInt).Value = (object?)documentId ?? DBNull.Value;
+            }
             else
                 cmd.Parameters.Add("@accessible", SqlDbType.NVarChar, -1).Value = System.Text.Json.JsonSerializer.Serialize(accessible);
             using var reader = cmd.ExecuteReaderAsync(ct).GetAwaiter().GetResult();

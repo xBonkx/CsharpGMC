@@ -55,6 +55,9 @@ public partial class AllContractActsWindow
             cursor, act, ReadFloor:floor, FromTree:true);
         var menu = new ContextMenu { PlacementTarget = anchor,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        bool StillCurrent() => anchor.IsLoaded && anchor.IsVisible && CanUseTree &&
+            ReferenceEquals(scope, _scope) && ReferenceEquals(cursor, _scopedCursor) &&
+            _visibleRows.TryGetValue(row.Id, out var visible) && ReferenceEquals(row, visible);
         void Add(ActAction action, string title, string glyph, string disabled, bool danger = false)
         {
             var command = new OwnedTreeActCommand(target, scope, action);
@@ -67,14 +70,14 @@ public partial class AllContractActsWindow
                 !entry.IsEnabled ? disabled : null;
             entry.Click += async (_, _) =>
             {
-                if (anchor.IsLoaded && anchor.IsVisible && CanUseTree && IsCurrentOwnedTreeActCommand(command) &&
-                    _visibleRows.TryGetValue(row.Id, out var visible) && ReferenceEquals(row, visible) &&
-                    ExecuteOwnedTreeAct is { } execute)
+                if (StillCurrent() && IsCurrentOwnedTreeActCommand(command) && ExecuteOwnedTreeAct is { } execute)
                     await execute(command);
             };
             menu.Items.Add(entry);
         }
         Add(ActAction.Properties, "Свойства акта…", "Edit", "Свойства этого акта недоступны в текущем снимке.");
+        bool CanMergeHere() => StillCurrent() && row.Marked && HasGroupWriteSnapshot(scope);
+        if (CanMergeHere()) AppendMarkedMergeCommand(menu, CanMergeHere, CanMergeHere);
         menu.Items.Add(new Separator());
         Add(ActAction.Delete, "Удалить акт…", "Trash", "Удаление этого акта недоступно в текущем снимке.", danger: true);
         OpenOverviewMenu(menu);

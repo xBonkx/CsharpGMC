@@ -305,7 +305,7 @@ public sealed class RateTransferOwnedCommandTests
                 true, native, baseline.SourceObject, baseline.TargetObject, baseline.SourceCompany, baseline.TargetCompany);
         }
         SqlServerRateTransfer.OwnedCommand Price(SqlServerRateTransfer.OwnedOriginal evidence, KeyValuePair<int, int> choice) =>
-            evidence.PrepareSingleCustomerPrice(11, 22, false, Guid.NewGuid(), session, reviewed: client, manualChoice: choice);
+            evidence.PrepareSingleCustomerPrice(11, 22, false, Guid.NewGuid(), session, reviewed: client, manualChoice: new Dictionary<int, int> { [choice.Key] = choice.Value });
 
         var snapshot = Observe(selected);
         Assert.Throws<SqlWriteDependencyException>(() => Plan(snapshot, session));
@@ -316,7 +316,7 @@ public sealed class RateTransferOwnedCommandTests
         var price = Price(snapshot, manual);
         price.RequireCurrent(snapshot);
         Assert.Equal("price", Assert.Single(price.Intent.Changes).Target.Field);
-        var smr = snapshot.PrepareSingleWorkRates(11, 22, work, true, Guid.NewGuid(), session, manual);
+        var smr = snapshot.PrepareSingleWorkRates(11, 22, work, true, Guid.NewGuid(), session, new Dictionary<int, int> { [manual.Key] = manual.Value });
         smr.RequireCurrent(snapshot);
         Assert.Equal(new[] { "work_cost", "work_sell" }, smr.Intent.Changes.Select(c => c.Target.Field));
         Assert.Throws<SqlWriteDependencyException>(() => price.RequireCurrent(Observe(selected with { Unit = "кг" })));
@@ -324,6 +324,33 @@ public sealed class RateTransferOwnedCommandTests
         var receipt = new SqlWriteReceipt(price.Intent, [new(write.Target, write.Expected, write.Desired)]);
         var undo = price.CreateInverse(Guid.NewGuid(), session, new(SqlWriteExecutionState.ConfirmedApplied, receipt));
         Assert.Null(Assert.Single(undo.Intent.Changes).Desired.Value);
+    }
+
+    [Fact]
+    public void MultipleManualPairsStayInOneReceiptAndAnUnselectedClaimStillBlocksItsRecipient()
+    {
+        var b = Example();
+        var data = new TransferData(
+            b.Data.Source with { Rows = [b.Data.Source.Rows[0], b.Data.Source.Rows[0] with { Id = 12 }] },
+            b.Data.Target with { Rows = [b.Data.Target.Rows[0] with { Name = "Новый А" },
+                b.Data.Target.Rows[0] with { Id = 23, Name = "Новый Б" }] }, []);
+        var original = new SqlServerRateTransfer.OwnedOriginal(b.Nonce, b.Epoch, data, true,
+            [b.Rows[11], b.Rows[11] with { Id = 12 }, b.Rows[22], b.Rows[22] with { Id = 23 }], 101, 101);
+        var selection = new SqlServerRateTransfer.OwnedOriginal.RateSelection[]
+        { new(11, 22, [(RateFields.Price, 100m)]), new(12, 23, [(RateFields.Price, 100m)]) };
+        var session = Guid.NewGuid();
+        var pairs = new Dictionary<int, int> { [11] = 22, [12] = 23 };
+        var command = original.PrepareBatch(selection, false, new HashSet<int>(), false, Guid.NewGuid(), session, pairs);
+        Assert.Equal(new long[] { 22, 23 }, command.Intent.Changes.Select(c => c.Target.Id));
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)).ToArray());
+        var inverse = command.CreateInverse(Guid.NewGuid(), session, new(SqlWriteExecutionState.ConfirmedApplied, receipt));
+        Assert.All(inverse.Intent.Changes, change => Assert.Null(change.Desired.Value));
+
+        // Single-row submission must still account for the other manually reviewed donor.
+        pairs[12] = 22;
+        Assert.Throws<SqlWriteDependencyException>(() => original.PrepareSingleCustomerPrice(11, 22, false,
+            Guid.NewGuid(), session, reviewed: selection[0].Reviewed, manualChoice: pairs));
     }
 
     [Theory]

@@ -8,6 +8,22 @@ namespace GmcSmeta.App;
 
 public partial class MainWindow
 {
+    private bool IsScopedLetterDocument(DocRow doc) =>
+        doc is { Kind: "main" or "dop", IsStage: false, StageRest: false } &&
+        _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) && _docs.Contains(doc);
+
+    private void OpenScopedDocumentLetterHeaders(DocRow doc)
+    {
+        if (_sqlConnectionString is not { } connection ||
+            CaptureDocumentFileRoute(connection) is not { Nonce: { } nonce, Cursor: { IsPartial: false } displayed } route) return;
+        var mode = CurrentMode;
+        var generation = _navigationDataGeneration;
+        bool Current() => !_objectCardTransitionPending && mode == CurrentMode && generation == _navigationDataGeneration &&
+            DocumentFileRouteCurrent(route) && IsScopedLetterDocument(doc);
+        ShowScopedLetterHeaders("Письма документа · " + doc.Title, showObject: false, current: Current,
+            read: token => SqlServerLetters.ObjectHeadersAsync(connection, nonce, displayed, doc.ObjectId, token, doc.Id));
+    }
+
     private void OpenScopedObjectLetterHeaders(string nonce)
     {
         if (_sqlConnectionString is not { } connection || _selectedObject is not { Archived: false } obj ||
@@ -71,9 +87,9 @@ public partial class MainWindow
                     return;
                 }
                 grid.ItemsSource = snapshot.Headers;
-                status.Text = snapshot.More ? "Показаны 200 последних писем этого объекта. Только просмотр списка." :
+                status.Text = snapshot.More ? "Показаны 200 последних писем. Только просмотр списка." :
                     snapshot.Headers.Count == 0
-                        ? showObject ? "На доступных объектах нет писем." : "У объекта нет писем." :
+                        ? showObject ? "На доступных объектах нет писем." : "Писем нет." :
                     $"Писем: {snapshot.Headers.Count}. Только просмотр списка.";
             }
             catch (OperationCanceledException) when (ended) { }

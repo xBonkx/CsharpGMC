@@ -786,9 +786,11 @@ public sealed class SqlLinkedFinancialGraphTests
     }
 
     [Theory]
-    [InlineData("work_cost")]
-    [InlineData("work_sell")]
-    public void SummaryMixedWorkClearKeepsExactScalarsAndOneInverse(string field)
+    [InlineData("work_cost", false)]
+    [InlineData("work_cost", true)]
+    [InlineData("work_sell", false)]
+    [InlineData("work_sell", true)]
+    public void SummaryMixedWorkClearKeepsExactScalarsAndOneInverse(string field, bool main)
     {
         const int count = 64; // not bounded by the previous 32-row supplier group
         var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
@@ -811,6 +813,14 @@ public sealed class SqlLinkedFinancialGraphTests
         Put(SqlWriteEntity.System, 200, "contract_id", 9L);
         for (long id = 1; id <= count + 1; id++) Row(id, id % 2 == 0 ? 100L : 200L);
         var identity = new SqlSectionIdentity(9, 19, Guid.NewGuid(), "", "kp", null, null, null, "", null, null, null, false, true);
+        if (main)
+        {
+            identity = identity with { Kind = "main", AgreementId = 20, AgreementVersion = "00000000000000AA", Number = "Д-20" };
+            Put(SqlWriteEntity.Act, 701, "signed", true);
+            Put(SqlWriteEntity.Act, 701, "smr_amount", 21d);
+            Put(SqlWriteEntity.ActLine, 702, "position_id", 1L);
+            Put(SqlWriteEntity.ActLine, 702, "work_price", 21d);
+        }
         var original = new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"), identity, new(9, cells));
         var selection = Enumerable.Range(1, count).Select(id =>
             new SqlFinancialGraphCommand.SummaryPlanClearTarget(new(id, id % 2 == 0 ? 100L : 200L, $"Строка {id}", "шт"),
@@ -818,6 +828,18 @@ public sealed class SqlLinkedFinancialGraphTests
         var session = Guid.NewGuid();
         var command = SqlFinancialGraphCommand.CreateSummaryWorkClear(original, selection, field, Guid.NewGuid(), session);
         Assert.True(command.IsSummaryWorkClear);
+        Assert.Equal(main, command.Original.EstimateCells);
+        if (main)
+        {
+            var single = SqlFinancialGraphCommand.CreateSummaryWorkClear(original, [selection[0]], field, Guid.NewGuid(), session);
+            Assert.Single(single.Intent.Changes);
+            Assert.False(SqlFinancialGraphCommand.SupportsSummaryWork(original, selection[0].Row.Position, field)); // inline is independent
+            foreach (var invalid in new[] { identity with { AgreementVersion = null }, identity with { AgreementId = null },
+                identity with { Locked = true }, identity with { Kind = "dop" }, identity with { AnnexNumber = "1" },
+                identity with { StageOf = 12L }, identity with { BaseContractId = 12L } })
+                Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateSummaryWorkClear(
+                    original with { Identity = invalid }, selection, field, Guid.NewGuid(), session));
+        }
         Assert.False(command.IsSummaryPlanClear);
         Assert.Equal(field == "work_cost", command.RequiresSummaryClearFactProof);
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
@@ -840,6 +862,7 @@ public sealed class SqlLinkedFinancialGraphTests
         var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
         var inverse = command.CreateInverse(session, result, Guid.NewGuid());
         Assert.True(inverse.IsSummaryWorkClear);
+        Assert.Equal(main, inverse.Original.EstimateCells);
         Assert.Equal(command.RequiresSummaryClearFactProof, inverse.RequiresSummaryClearFactProof);
         Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, inverse.ExpectedGraph));
         Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateSummaryWorkClear(

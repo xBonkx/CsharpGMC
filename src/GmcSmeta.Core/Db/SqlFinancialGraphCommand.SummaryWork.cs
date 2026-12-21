@@ -49,7 +49,7 @@ internal sealed partial class SqlFinancialGraphCommand
         string field, out SqlWriteValue value)
     {
         value = SqlWriteValue.From(null);
-        return target.Position > 0 && target.System > 0 && SupportsSummaryWork(original, target.Position, field) &&
+        return target.Position > 0 && target.System > 0 && SupportsSummaryWork(original, target.Position, field, legalMainClear: true) &&
             original.Graph.Cells[new(SqlWriteEntity.Position, target.Position, "system_id")].MatchesNative(target.System) &&
             original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, target.Position, "name"), out var name) &&
             name.MatchesNative(target.Name) &&
@@ -61,7 +61,9 @@ internal sealed partial class SqlFinancialGraphCommand
     internal static SqlFinancialGraphCommand CreateSummaryWorkClear(SqlFinancialGraphOriginal original,
         IReadOnlyList<SummaryPlanClearTarget> selection, string field, Guid operation, Guid session)
     {
-        if (field is not ("work_cost" or "work_sell") || selection.Count is < 2 or > WorkPriceBatchPolicy.MaxBatchRows ||
+        var main = SupportsSummaryLegalMainPriceClear(original);
+        if (field is not ("work_cost" or "work_sell") || selection.Count < (main ? 1 : 2) ||
+            selection.Count > WorkPriceBatchPolicy.MaxBatchRows ||
             selection.Select(target => target.Row.Position).Distinct().Count() != selection.Count ||
             selection.Where(target => target.ProcurementId.HasValue)
                 .Select(target => target.ProcurementId).Distinct().Count() != selection.Count(target => target.ProcurementId.HasValue))
@@ -84,6 +86,7 @@ internal sealed partial class SqlFinancialGraphCommand
         if (changed.Length == 0) throw new SqlWriteDependencyException("Выбранные цены СМР уже пусты.");
         var expected = SqlLinkedFinancialGraph.Project(original.Graph, witnesses, false, false, []);
         var noFact = field == "work_cost" ? ordered : null;
+        if (main) original = original with { EstimateCells = true };
         return new(original, expected, operation, session, (conn, tx, _) =>
             SqlServerCostSummary.ClearSummaryWorkCore(conn, tx, original.Identity.ContractId, changed, field),
             externalGuard: noFact is not null ? (conn, tx) => RequireSummaryPlanClearFacts(conn, tx, noFact) : null,
@@ -91,11 +94,15 @@ internal sealed partial class SqlFinancialGraphCommand
             witnesses: witnesses, summaryPlanClear: noFact, summaryWorkClear: true);
     }
 
-    internal static bool SupportsSummaryWork(SqlFinancialGraphOriginal original, long position, string field)
+    internal static bool SupportsSummaryWork(SqlFinancialGraphOriginal original, long position, string field) =>
+        SupportsSummaryWork(original, position, field, legalMainClear: false);
+
+    private static bool SupportsSummaryWork(SqlFinancialGraphOriginal original, long position, string field, bool legalMainClear)
     {
-        if (field is not ("work_cost" or "work_sell") || original.Identity is not
-            { Kind: "kp", StageOf: null, Locked: false, AgreementId: null, BaseContractId: null,
-                Schema32Fixture: true } || original.Graph.OwnerId != original.Identity.ContractId) return false;
+        var kp = original.Identity is { Kind: "kp", StageOf: null, Locked: false, AgreementId: null,
+            BaseContractId: null, Schema32Fixture: true };
+        if (field is not ("work_cost" or "work_sell") || original.Graph.OwnerId != original.Identity.ContractId ||
+            !(kp || legalMainClear && SupportsSummaryLegalMainPriceClear(original))) return false;
         var cells = original.Graph.Cells;
         bool Match(string name, object? value) => cells.TryGetValue(new(SqlWriteEntity.Position, position, name), out var cell) &&
             cell.MatchesNative(value);

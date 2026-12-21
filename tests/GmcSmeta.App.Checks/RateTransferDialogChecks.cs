@@ -88,12 +88,18 @@ internal static class RateTransferDialogChecks
     {
         static RateRow Row(int id, decimal? price) => new(id, id, "Клапан", "", "шт", ["Вентиляция"],
             "", null, "", null, 1, [null, null, null, price], "");
-        var from = new RateDocument(1, "Источник", 1, (false, 0), 0, [Row(11, 150)]);
-        var to = new RateDocument(99, "Приёмник", 99, (false, 0), 0, [Row(21, null)]);
+        var from = new RateDocument(1, "Источник", 1, (false, 0), 0, [Row(11, 150),
+            Row(12, 80) with { Name = "Б" }, Row(13, 90) with { Name = "В" }]);
+        var to = new RateDocument(99, "Приёмник", 99, (false, 0), 0, [Row(21, null),
+            Row(22, 0) with { Name = "Б" }, Row(23, 0) with { Name = "В" }]);
         var reviewed = new SqlServerRateTransfer.OwnedOriginal("11111111111111111111111111111111",
             Guid.NewGuid(), new(from, to, ImmutableHashSet<int>.Empty), true,
             [new(1, 11, null, null, null, 150, null, null, null, null, null),
-             new(99, 21, null, null, null, null, null, null, null, null, null)], 10, 10);
+             new(99, 21, null, null, null, null, null, null, null, null, null),
+             new(1, 12, null, null, null, 80, null, null, null, null, null),
+             new(1, 13, null, null, null, 90, null, null, null, null, null),
+             new(99, 22, null, null, null, 0, null, null, null, null, null),
+             new(99, 23, null, null, null, 0, null, null, null, null, null)], 10, 10);
         var ready = true;
         var captures = 0;
         var submits = 0;
@@ -127,6 +133,17 @@ internal static class RateTransferDialogChecks
             Require(captures == 1 && !apply.IsEnabled, "Preview must wait for one explicit recipient row selection");
             grid.SelectedIndex = 0;
             Require(apply.IsEnabled, "Selected ordinary material price enables Apply without legacy revision");
+            var zero = (Button)dialog.FindName("ZeroButton");
+            grid.SelectedItems.Add(grid.Items[1]);
+            Require(!zero.IsEnabled, "An unrelated nonzero row cannot be silently included");
+            grid.UnselectAll();
+            grid.SelectedItems.Add(grid.Items[1]);
+            grid.SelectedItems.Add(grid.Items[2]);
+            Require(zero.IsEnabled && !apply.IsEnabled, "Two zero prices require explicit review");
+            zero.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(apply.IsEnabled && grid.SelectedItems.Count == 2 && submits == 0 &&
+                ((HashSet<int>)Field("_allowZero").GetValue(dialog)!).SetEquals([12, 13]),
+                "Review approves exactly the displayed zero rows; no SQL before Apply");
             combo.SelectedIndex = 0;
             Require(!apply.IsEnabled && submits == 0, "Changing the source invalidates the owned manifest");
             if (!show) return;

@@ -182,6 +182,7 @@ public partial class ProcurementPane
     {
         var (title,emptyValues,applyText)=field switch
         {
+            SqlProcurementField.OrderRef => ("Импорт номеров заявок","пустые номера заявок","Заполнить номера заявок"),
             SqlProcurementField.DueDate => ("Импорт сроков поставки","пустые сроки поставки","Заполнить сроки"),
             SqlProcurementField.Replacement => ("Импорт замен","пустые поля «Замена»","Заполнить замены"),
             SqlProcurementField.Note => ("Импорт примечаний","пустые примечания","Заполнить примечания"),
@@ -243,6 +244,7 @@ public partial class ProcurementPane
         string Existing(long id) => field switch
         {
             SqlProcurementField.DueDate => targets[id].DueDate?.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture) ?? "",
+            SqlProcurementField.OrderRef => targets[id].OrderRef,
             SqlProcurementField.Note => targets[id].Note,
             SqlProcurementField.Replacement => targets[id].Replacement,
             SqlProcurementField.FactCost => targets[id].CostPrice?.ToString(CultureInfo.InvariantCulture) ?? "",
@@ -303,6 +305,10 @@ public partial class ProcurementPane
                 "qty" or "кол-во" or "количество" => "qty",
                 _ when header.Contains("поставщик") => "supplier",
                 _ when header.Contains("статус") || header == "этап" => "stage",
+                _ when (header.Contains("заявка") || header.Contains("заявки")) &&
+                    (header.Contains("счёт") || header.Contains("счет")) =>
+                    throw new FormatException("Номер заявки и номер счёта должны быть в отдельных колонках."),
+                "order_ref" or "номер заявки" or "№ заявки" => "order",
                 _ when header.Contains("заявка") => "order",
                 _ when header.Contains("счёт") || header.Contains("счет") => "invoice",
                 _ when header.Contains("закупочная цена") || header.Contains("цена закупки") => "cost",

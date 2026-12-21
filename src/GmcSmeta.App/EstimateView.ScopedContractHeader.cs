@@ -66,6 +66,22 @@ public partial class EstimateView
     private bool CanStartScopedContractHeader(EstimateDocument snapshot) =>
         !_scopedContractHeaderOpening && ScopedContractHeaderCurrent(snapshot);
 
+    // A tree popup may belong to a row other than the document open in this editor.
+    internal Func<Task>? CaptureTreeHeaderEdit(DocRow target, string connection, string nonce,
+        Func<SqlWriteFeedCursor?> shellFloor)
+    {
+        if (_estimate is not { } snapshot || HeaderOnly(target) != HeaderOnly(_doc)) return null;
+        var document = _doc;
+        var visit = _scopedEstimateVisit;
+        var panel = ScopedContractHeaderPanel();
+        bool TreeTargetCurrent() => _sqlConnectionString == connection && _scopedReadNonce == nonce &&
+            ReferenceEquals(document, _doc) && ReferenceEquals(snapshot, _estimate) && visit == _scopedEstimateVisit &&
+            ReferenceEquals(panel, ScopedContractHeaderPanel()) && shellFloor() is { IsPartial: false } floor &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(floor) == true && CanStartScopedContractHeader(snapshot);
+        if (!TreeTargetCurrent()) return null;
+        return () => TreeTargetCurrent() ? EditScopedContractHeaderAsync(snapshot) : Task.CompletedTask;
+    }
+
     private async Task EditScopedContractHeaderAsync(EstimateDocument snapshot)
     {
         if (_scopedContractHeaderOpening) return;

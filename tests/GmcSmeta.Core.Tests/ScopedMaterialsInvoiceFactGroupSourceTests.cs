@@ -99,6 +99,29 @@ public sealed class ScopedMaterialsInvoiceFactGroupSourceTests
     }
 
     [Fact]
+    public void ExplicitMultiClearUsesOnlySelectedExistingFactsAndRestoresEachNativeValue()
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var nonce = Guid.NewGuid().ToString("N");
+        var rows = new[] { NativeFact(41, 90, 0d, epoch), NativeFact(42, 85, 17.125d, epoch),
+            NativeFact(43, 86, null, epoch) };
+        var command = SqlProcurementFieldCommand.ClearOwnedSelectedMaterialFacts(nonce, rows, Guid.NewGuid(), session);
+        Assert.True(command.IsMaterialInvoiceFact);
+        Assert.NotNull(command.Intent.AtomicGroupId);
+        Assert.DoesNotContain(command.Intent.Expectations, x => x.Target.Field == "display_group");
+        Assert.All(command.Intent.Changes, x => Assert.Null(x.Desired.Value));
+        SqlWriteExecutionResult Confirm(SqlProcurementFieldCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.Equal(new object?[] { 17.125d, null, 0d }, undo.Intent.Changes.Select(x => x.Desired.Value));
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+        Assert.Throws<SqlWriteDependencyException>(() => SqlProcurementFieldCommand.ClearOwnedSelectedMaterialFacts(nonce,
+            [rows[0], NativeFact(44, 91, 2d, epoch, parent: 41)], Guid.NewGuid(), session));
+    }
+
+    [Fact]
     public void ComponentFactUsesExactParentScopeAndOwnUndoRedo()
     {
         var epoch = Guid.NewGuid();

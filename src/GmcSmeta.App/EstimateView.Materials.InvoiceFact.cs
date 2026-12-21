@@ -139,6 +139,13 @@ public partial class EstimateView
 
     private SqlWritePreparedCommand PrepareScopedMaterialsInvoiceFact(string nonce, long[] ids, string input)
     {
+        if (ids.Length > 1 && input.Length == 0 && _scopedMaterialsInvoiceFact is { } selected &&
+            ReferenceEquals(selected.Cursor, _scopedMaterialsCursor))
+        {
+            var clear = SqlProcurementFieldCommand.ClearOwnedSelectedMaterialFacts(nonce,
+                ids.Select(id => selected.Originals[id]).ToArray(), Guid.NewGuid(), _scopedSession);
+            return SqlWriteExecutor.Prepare(clear.Intent, clear);
+        }
         if (ids.Length != 1 || _scopedMaterialsInvoiceFact is not { } basis ||
             !ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) || !basis.Originals.TryGetValue(ids[0], out var original))
             throw new SqlWriteDependencyException("Недоступен исходный факт по счёту.");

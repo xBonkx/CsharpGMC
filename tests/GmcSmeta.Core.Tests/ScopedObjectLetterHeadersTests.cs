@@ -72,6 +72,18 @@ public sealed class ScopedObjectLetterHeadersTests
     }
 
     [Fact]
+    public void DocumentReadsOnlyItsOwnHeadersBeforeTopAndNeverEditsLetters()
+    {
+        var sql = SqlServerLetters.ObjectHeaderSql;
+        Assert.Contains("(@document IS NULL OR owner.contractId=@document)", sql);
+        Assert.Contains("c.id=owner.contractId AND c.object_id=@object", sql);
+        Assert.Contains("c.kind IN (N'main',N'dop') AND c.stage_of IS NULL AND c.stage_rest=0", sql);
+        Assert.Throws<ArgumentOutOfRangeException>(() => {
+            _ = SqlServerLetters.ObjectHeadersAsync("", "", null!, 1, default, 0);
+        });
+    }
+
+    [Fact]
     public void GlobalScopeProjectsOnlyHeadersForAdmittedActiveOwnersAndKeepsFullList()
     {
         var sql = SqlServerLetters.AccessibleObjectHeaderSql;
