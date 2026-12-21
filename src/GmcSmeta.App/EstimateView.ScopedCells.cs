@@ -911,9 +911,9 @@ public partial class EstimateView
     // existing pending/close/cache guard; no worker queue or SQL reservation
     // is started until the complete proof returns to its original owner.
     private async Task RunScopedPalettePreparationAsync(Func<SqlWritePreparedCommand> prepare,
-        Func<bool> current, Func<SqlWritePreparedCommand, Task> submit)
+        Func<bool> current, Func<SqlWritePreparedCommand, Task> submit, string? progress = "Подготовка пакета цвета…")
     {
-        if (!current()) throw new SqlWriteDependencyException("Исходный снимок цвета изменился.");
+        if (!current()) throw new SqlWriteDependencyException("Исходные данные изменились.");
         var resumeReload = _reloadTimer.IsEnabled;
         _reloadTimer.Stop();
         AttachSaveCloseGuard();
@@ -922,7 +922,7 @@ public partial class EstimateView
         SqlWritePreparedCommand prepared;
         try
         {
-            SetStatus("Подготовка пакета цвета…", false);
+            if (progress is not null) SetStatus(progress, false);
             prepared = await Task.Run(prepare);
         }
         finally
@@ -932,10 +932,10 @@ public partial class EstimateView
             if (resumeReload && !_detached && IsLoaded) _reloadTimer.Start();
             if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
         }
-        if (!current()) throw new SqlWriteDependencyException("Исходный снимок цвета изменился. Запись не отправлена.");
+        if (!current()) throw new SqlWriteDependencyException("Исходные данные изменились. Запись не отправлена.");
         // Undo/Redo can outlive the editor state checked before the worker started.
         if (GridEditInteraction.EditingCellContent(EstimateGrid) is not null)
-            throw new SqlWriteDependencyException("Сначала завершите ввод в смете. Запись цвета не отправлена.");
+            throw new SqlWriteDependencyException("Сначала завершите ввод в смете. Запись не отправлена.");
         await submit(prepared);
     }
 

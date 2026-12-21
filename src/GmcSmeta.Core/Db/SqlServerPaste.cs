@@ -248,6 +248,13 @@ public static partial class SqlServerDatabase
         return id;
     }
 
+    internal static IReadOnlyList<long> InsertCopiedRootsInScopedTransaction(SqlConnection conn, SqlTransaction tx,
+        long contractId, long systemId, int insertAt, IReadOnlyList<CopiedRow> rows)
+    {
+        var total=WriteCopiedRowsAt(conn,tx,systemId,insertAt,rows);
+        return ReadCopiedRowsAtBoundary(conn,tx,contractId,systemId,insertAt,total);
+    }
+
     // Copy and TSV both explicitly insert these values. NULL and empty
     // are distinct; a late trigger must not introduce structural metadata
     // or work amounts on an otherwise correctly identified new position.

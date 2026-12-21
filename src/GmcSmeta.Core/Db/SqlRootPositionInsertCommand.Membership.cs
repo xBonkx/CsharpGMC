@@ -14,7 +14,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         SameOwner(current,expected) && Members(current).SequenceEqual(Members(expected));
 
     private int ShiftedOrder(SqlSectionOrderOriginal.Entry entry) =>
-        entry.Order>=insertionOrder?checked(entry.Order+1):entry.Order;
+        entry.Order>=insertionOrder?checked(entry.Order+(batch?.Length??1)):entry.Order;
 
     private static SqlWriteReceipt ExactReceipt(SqlWriteIntent intent,byte[]? generatedIdentity=null) =>
         new(intent,intent.Changes.Select(change=>new SqlWriteAppliedChange(change.Target,change.Expected,change.Desired)))
@@ -81,11 +81,14 @@ internal sealed partial class SqlRootPositionInsertCommand
         document.PositionsInOrder.Any(row=>row.Id==createdId && !row.IsSystem && !row.IsAreaSummary &&
             row.SystemId==original.SystemId && row.ParentPositionId==parentPositionId && !row.OutOfKp);
 
-    private void RequireInsertedTree(SqlConnection conn,SqlTransaction tx,long created,CancellationToken token)
+    private void RequireInsertedTree(SqlConnection conn,SqlTransaction tx,long created,CancellationToken token) =>
+        RequireInsertedTree(conn,tx,[created],token);
+
+    private void RequireInsertedTree(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long> created,CancellationToken token)
     {
         var current=Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false,token:token);
         var expected=Members(original).Select(entry=>entry with { Order=ShiftedOrder(entry) })
-            .Append(new(created,parentPositionId,insertionOrder,null,false)).OrderBy(entry=>entry.Id);
+            .Concat(created.Select((id,i)=>new SqlSectionOrderOriginal.Entry(id,parentPositionId,insertionOrder+i,null,false))).OrderBy(entry=>entry.Id);
         if(!SameOwner(current,original) || !Members(current).SequenceEqual(expected))
             throw new SqlWriteDependencyException("Inserted position or surrounding native hierarchy changed.");
     }

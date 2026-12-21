@@ -307,16 +307,22 @@ internal static class ConcurrentCellChecks
                 var auditCount = Scalar($"SELECT COUNT_BIG(*) FROM dbo.change_log WHERE contract_id={copyDoc}");
                 var systemCount = Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id={copyDoc}");
                 var positionCount = Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={copyDoc}");
-                foreach (var mutation in new[] { "parent_id=" + originalPosition, "formulas=N' '" })
+                var originalOrder = Scalar($"SELECT [order] FROM dbo.systems WHERE id={original}");
+                foreach (var mutation in new[]
+                {
+                    "UPDATE p SET parent_id=" + originalPosition + " FROM dbo.positions p JOIN inserted a ON a.entity_id=p.system_id WHERE p.name=N'Original child';",
+                    "UPDATE p SET formulas=N' ' FROM dbo.positions p JOIN inserted a ON a.entity_id=p.system_id WHERE p.name=N'Original child';",
+                    $"UPDATE dbo.systems SET [order]=[order]+999 WHERE contract_id={copyDoc} AND id={original};"
+                })
                 {
                     Execute($"""
                         CREATE TRIGGER dbo.qa_f61_same_copy_map ON dbo.change_log AFTER INSERT AS
                         BEGIN
                             SET NOCOUNT ON;
-                            UPDATE p SET {mutation}
-                            FROM dbo.positions p JOIN inserted a ON a.entity_id=p.system_id
-                            WHERE a.contract_id={copyDoc} AND a.entity=N'system' AND a.action=N'copy'
-                              AND p.name=N'Original child';
+                            IF EXISTS(SELECT 1 FROM inserted WHERE contract_id={copyDoc} AND entity=N'system' AND action=N'copy')
+                            BEGIN
+                                {mutation}
+                            END
                         END
                         """);
                     try
@@ -330,7 +336,9 @@ internal static class ConcurrentCellChecks
                             Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id={copyDoc}") == systemCount &&
                             Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={copyDoc}") == positionCount &&
                             Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id={subsection} AND parent_id={originalPosition} AND DATALENGTH(formulas)=0") == 1,
-                            "S1 same-document copy rolls back tampered child parent or formula, audit and revision");
+                            "S1 same-document copy rolls back tampered child, destination order, audit and revision");
+                        Require(Scalar($"SELECT [order] FROM dbo.systems WHERE id={original}") == originalOrder,
+                            "S1 rejected copy restores the original section order");
                     }
                     finally { Execute("DROP TRIGGER dbo.qa_f61_same_copy_map"); }
                 }

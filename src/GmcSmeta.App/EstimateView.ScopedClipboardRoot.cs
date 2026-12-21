@@ -13,6 +13,7 @@ public partial class EstimateView
         ClipboardFormat,
         MultipleRows,
         Components,
+        SourceShape,
         MultipleSelection,
         Location
     }
@@ -20,8 +21,9 @@ public partial class EstimateView
     private ScopedClipboardRefusal ScopedClipboardRootRefusal(EditableEstimateRow? anchor, bool ownedClipboard)
     {
         if (!ownedClipboard || ClipboardRows.Count == 0) return ScopedClipboardRefusal.ClipboardFormat;
-        if (ClipboardRows.Count > 1) return ScopedClipboardRefusal.MultipleRows;
-        if (ClipboardRows[0].Children is { Count: > 0 }) return ScopedClipboardRefusal.Components;
+        if (ClipboardRows.Count > PastedPositions.MaxRows) return ScopedClipboardRefusal.MultipleRows;
+        if (ClipboardRows.Any(r=>r.Children is { Count: > 0 })) return ScopedClipboardRefusal.Components;
+        if (ClipboardRows.Count>1 && !ClipboardOrdinaryBundle) return ScopedClipboardRefusal.SourceShape;
         if (EstimateGrid.SelectedItems.Count > 1) return ScopedClipboardRefusal.MultipleSelection;
         return CanStartScopedClipboardRoot(anchor) ? ScopedClipboardRefusal.None : ScopedClipboardRefusal.Location;
     }
@@ -29,11 +31,13 @@ public partial class EstimateView
     private static string ScopedClipboardRootRefusalMessage(ScopedClipboardRefusal refusal, int copiedCount) => refusal switch
     {
         ScopedClipboardRefusal.ClipboardFormat =>
-            "Формат буфера обмена не поддерживается. Скопируйте одну обычную строку в смете (Ctrl+C).",
+            "Формат буфера обмена не поддерживается. Скопируйте обычные строки в смете (Ctrl+C).",
         ScopedClipboardRefusal.MultipleRows =>
-            $"Скопировано строк: {copiedCount}. В S-01 вставляется одна обычная строка без комплектующих.",
+            $"Скопировано строк: {copiedCount}. За раз можно вставить до {PastedPositions.MaxRows} обычных строк.",
         ScopedClipboardRefusal.Components =>
-            "Строка содержит комплектующие. В S-01 вставляется одна обычная строка без комплектующих.",
+            "Строка содержит комплектующие. Пакет с комплектующими пока не поддерживается, ничего не вставлено.",
+        ScopedClipboardRefusal.SourceShape =>
+            "Скопируйте отдельные обычные позиции без комплектующих, а не заголовок раздела или группу.",
         ScopedClipboardRefusal.MultipleSelection =>
             "Выделено несколько строк. Для вставки выберите одну обычную строку.",
         _ => "Неподходящее место вставки: выберите одну обычную строку КП в подходящем разделе."
@@ -84,7 +88,8 @@ public partial class EstimateView
         _scopedPositionInsertOriginals?.TryGetValue(anchor.Source.SystemId,out var section)==true && section.RequiresProtectedIdentity;
 
     private bool CanStartScopedClipboardRoot(EditableEstimateRow? anchor) =>
-        ClipboardRows.Count==1 && CanStartScopedClipboardInsert(anchor,ClipboardRows[0]);
+        ClipboardRows.Count is >0 and <=PastedPositions.MaxRows && (ClipboardRows.Count==1 || ClipboardOrdinaryBundle) && ClipboardRows.All(r=>r.Children is not {Count:>0}) &&
+        CanStartScopedClipboardInsert(anchor,ClipboardRows[0]);
 
     private bool CanStartScopedDuplicateRoot(EditableEstimateRow? anchor, CopiedRow? row) =>
         CanStartScopedClipboardInsert(anchor,row);
@@ -124,7 +129,7 @@ public partial class EstimateView
     private Task PasteScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row) =>
         InsertScopedClipboardRootAsync(anchor,row,"Вставка строки из буфера");
 
-    private async Task InsertScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row, string caption)
+    private async Task InsertScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row, string caption, CopiedRow[]? bundle=null,uint? sequence=null)
     {
         if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { IsPartial:false } cursor || _scopedPositionInsertOriginals is not { } originals ||
@@ -142,21 +147,24 @@ public partial class EstimateView
             _scopedCursor?.IsCompletedContinuationOf(cursor)==true && ReferenceEquals(anchor.Source,source) &&
             ReferenceEquals(EstimateGrid.CurrentItem,anchor) && ReferenceEquals(EstimateGrid.SelectedItem,anchor) &&
             EstimateGrid.SelectedItems.Count==1 && CommandSelectionCurrent([anchor]);
-        bool BeforeAdmission() => SameOwner() && !snapshot.Locked && !_serverConflict &&
+        bool BeforeAdmission() => SameOwner() && (sequence is null || sequence==ClipboardSequenceAtCopy && sequence==ClipboardMenuMetadata.Sequence) && !snapshot.Locked && !_serverConflict &&
             _publishedEstimateRevision==_serverRevision && _visibleEstimateMode=="estimate" && !_inlineStagesOn &&
             EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
         try
         {
             if (!BeforeAdmission()) return;
-            if (!await Task.Run(() => SqlRootPositionInsertCommand.SupportsClipboardRoot(section,row,anchorId)))
+            if (!await Task.Run(() => bundle is null ? SqlRootPositionInsertCommand.SupportsClipboardRoot(section,row,anchorId) :
+                SqlRootPositionInsertCommand.SupportsClipboardBatch(section,bundle,anchorId)))
                 throw new SqlWriteDependencyException("Неподходящее место вставки: эта строка или порядок раздела не поддерживаются в S-01.");
             if (!BeforeAdmission()) return;
-            var catalogId=await SqlRootPositionInsertCommand.CaptureClipboardCatalogAsync(cs,nonce,row,cursor);
+            long[] catalog=bundle is null ? [await SqlRootPositionInsertCommand.CaptureClipboardCatalogAsync(cs,nonce,row,cursor)] :
+                await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,bundle,cursor);
             if (!BeforeAdmission()) return;
             var prepared=await Task.Run(() =>
             {
-                var command=SqlRootPositionInsertCommand.CreateOwnedClipboardRoot(nonce,section,row,catalogId,anchorId,Guid.NewGuid(),owner);
+                var command=bundle is null ? SqlRootPositionInsertCommand.CreateOwnedClipboardRoot(nonce,section,row,catalog[0],anchorId,Guid.NewGuid(),owner) :
+                    SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(nonce,section,bundle,catalog,anchorId,Guid.NewGuid(),owner);
                 return SqlWriteExecutor.Prepare(command.Intent,command);
             });
             if (!BeforeAdmission()) return;

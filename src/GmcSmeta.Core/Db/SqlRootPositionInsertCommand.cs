@@ -26,9 +26,9 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     }
 
     private SqlRootPositionInsertCommand(string nonce,Original original,Guid operation,Guid session,Reverse? reverse=null,
-        long? afterId=null,long? parentPositionId=null,SqlCatalogRootInsert? catalog=null,ClipboardRoot? clipboard=null)
+        long? afterId=null,long? parentPositionId=null,SqlCatalogRootInsert? catalog=null,ClipboardRoot? clipboard=null,ClipboardRoot[]? batch=null)
     {
-        FixtureNonce=nonce; this.original=original; this.reverse=reverse; this.catalog=catalog; this.clipboard=clipboard;
+        FixtureNonce=nonce; this.original=original; this.reverse=reverse; this.catalog=catalog; this.clipboard=clipboard; this.batch=batch;
         this.afterId=afterId; this.parentPositionId=parentPositionId;
         var members=Members(original);
         SqlSectionOrderOriginal.RequireTree(members,SqlPositionOrderOriginal.MaxPositions,minEntries:0);
@@ -179,8 +179,9 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
-        if((catalog is not null || clipboard is not null) && !record)
+        if((catalog is not null || IsClipboardInsert) && !record)
             throw new InvalidOperationException("Populated insertion requires its protected journal receipt.");
+        if(batch is not null) return ApplyClipboardBatch(conn,tx,intent);
         if(reverse is { Delete:true } removal) return RemoveExactOwnRoot(conn,tx,intent,removal,record);
         if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false),original))
             throw new SqlWriteDependencyException("The displayed section membership or native order changed.");
@@ -231,6 +232,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private long ReadCreatedId(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,CancellationToken token=default,
         bool lockForRemoval=false,bool requireProtected=false,byte[]? emitted=null)
     {
+        if(batch is not null) return ReadBatchCreated(conn,tx,source,emitted,lockForRemoval,token)[0];
         var readProtected=requireProtected || emitted is not null;
         // The inverse must pin the verified physical row until DELETE; an
         // uncommitted item edit isn't covered just by the section's address.
@@ -282,7 +284,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal long VerifyProtectedCreatedId(SqlWriteGeneratedIds.RequestIdentity source,byte[]? payload,byte[]? emitted,long id)
     {
         if(id is <=0 or >int.MaxValue || payload is null || emitted is not null && !emitted.AsSpan().SequenceEqual(payload) ||
-            SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1)[0]!=id)
+            SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,batch?.Length??1)[0]!=id)
             throw new InvalidDataException("Root creation marker differs from its protected operation ID.");
         return id;
     }
@@ -297,7 +299,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         // separate payload; native recovery and the locked inverse recheck it.
         if(receipt.GeneratedIdentity is { } payload)
             VerifyProtectedCreatedId(identity,payload,null,createdId);
-        return new(FixtureNonce,original,operation,owner,new(identity,createdId,Delete:true),afterId,parentPositionId,catalog,clipboard);
+        return new(FixtureNonce,original,operation,owner,new(identity,createdId,Delete:true),afterId,parentPositionId,catalog,clipboard,batch);
     }
 
     internal SqlRootPositionInsertCommand CreateRedo(Guid owner,SqlWriteExecutionResult result,Guid operation)
@@ -306,7 +308,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             operation==removal.ConfirmedOperation)
             throw new ArgumentException("Expected a confirmed own root removal and a fresh operation.");
         _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
-        return new(FixtureNonce,original,operation,owner,new(new SqlWriteGeneratedIds.RequestIdentity(Intent),removal.PositionId,Delete:false),afterId,parentPositionId,catalog,clipboard);
+        return new(FixtureNonce,original,operation,owner,new(new SqlWriteGeneratedIds.RequestIdentity(Intent),removal.PositionId,Delete:false),afterId,parentPositionId,catalog,clipboard,batch);
     }
 
     private SqlWriteReceipt RemoveExactOwnRoot(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,Reverse removal,bool record)
@@ -350,7 +352,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal long ReadRemovedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
     {
         if(reverse is not { Delete:true } removal) throw new InvalidOperationException("Not a root removal receipt.");
-        var id=ReadRemovedId(conn,tx,Intent.OperationId,token);
+        var id=batch is not null ? ReadBatchRemoved(conn,tx,new(Intent),token)[0] : ReadRemovedId(conn,tx,Intent.OperationId,token);
         // Recovery must prove the same physical ID as the immutable removal
         // intent, not just an absent row named by a surviving audit marker.
         if(id!=removal.PositionId)

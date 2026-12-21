@@ -8,13 +8,13 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SummarySystemPriceJournalProofTests
 {
     static SqlScopedNumericCell Row(long id, double? native, bool formula,
-        SqlPositionNumericField field = SqlPositionNumericField.SalePrice)
+        SqlPositionNumericField field = SqlPositionNumericField.SalePrice, long system = 14)
     {
         var b=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
         void Set(string name, object value)=>typeof(SqlNoteWriteBaseline)
             .GetField($"<{name}>k__BackingField", BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(b,value);
         Set(nameof(b.Schema32Fixture),true); Set(nameof(b.ProtocolEpoch),new Guid("11111111-2222-3333-4444-555555555555"));
-        Set(nameof(b.ObjectId),13L); Set(nameof(b.ContractId),12L); Set(nameof(b.SystemId),14L);
+        Set(nameof(b.ObjectId),13L); Set(nameof(b.ContractId),12L); Set(nameof(b.SystemId),system);
         Set(nameof(b.PositionId),id); Set(nameof(b.Field),"note"); Set(nameof(b.Name),SqlWriteValue.From("Фланец"));
         Set(nameof(b.Unit),SqlWriteValue.From("шт")); Set(nameof(b.CatalogId),SqlWriteValue.From(null)); Set(nameof(b.Form),SqlWriteValue.From(""));
         var column = SqlPositionNumericPolicy.Column(field);
@@ -89,12 +89,13 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("if (selection.Length > 1)", scoped);
         Assert.Contains("""Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");""", scoped);
         Assert.Contains("selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions", scoped);
-        Assert.Contains("row.PositionId <= 0 || row.SystemId != system || !ids.Add(row.PositionId)", scoped);
+        Assert.Contains("row.PositionId <= 0 || !ids.Add(row.PositionId)", scoped);
+        Assert.Contains("IsOrdinarySummaryWorkRow(row) && row.SystemId == system", scoped);
         Assert.Contains("!originals.Numbers.TryGetValue((row.PositionId, field), out var number)", scoped);
         Assert.Contains("number.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false }", scoped);
-        Assert.Contains("procurement?.GetValueOrDefault(row.PositionId) is { IsProcurementAbsent: false }", scoped);
-        Assert.Contains("SummaryWorkClearRowMatches(row, number)) return;", scoped);
-        Assert.Contains("selection.Where((row, i) => !SummaryWorkClearRowMatches(row, targets[i])).Any() == false", scoped);
+        Assert.Contains("procurement?.GetValueOrDefault(row.PositionId) is not { IsProcurementAbsent: false }", scoped);
+        Assert.Contains("RowMatches(row, number)) return;", scoped);
+        Assert.Contains("!selection.Where((row, i) => !RowMatches(row, targets[i])).Any()", scoped);
         Assert.Contains("""$"{prompt} у выбранных позиций: {targets.Length}? Остальные цены не изменятся.""", scoped);
         Assert.Contains(
             """var item = new MenuItem { Header = targets.Length > 1 ? $"{caption} ({targets.Length})" : caption };""",
@@ -110,6 +111,48 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice", history);
         Assert.Contains("number.RequiresOwnedSummarySaleJournalProof", history);
         Assert.Contains("number.MatchesOwnedReadback(receipt, numbers.Numbers)", history);
+    }
+
+    [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost)]
+    [InlineData(SqlPositionNumericField.WorkSell)]
+    public void SupplierClearAcrossSystemsWritesOnlySelectedRowsAndOwnUndoRestoresNullAndZero(SqlPositionNumericField field)
+    {
+        SqlScopedNumericCell Work(long id, double? value, long system = 14) =>
+            new(Row(id, null, false, system: system).Identity, field, SqlWriteValue.From(value), SqlWriteValue.From(null));
+        var selected = new[] { Work(15, 0d), Work(16, 48.375, 23), Work(17, null) };
+        var full = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>
+        {
+            [15] = new(101, 501, "buy"), [16] = new(102, 501, "buy"), [17] = new(103, 501, "buy"),
+            [18] = new(104, 501, "buy")
+        };
+        var group = SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(selected, "Снабжение", full);
+        var session = Guid.NewGuid();
+        var clear = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Guid.NewGuid().ToString("N"),
+            selected.Reverse(), Guid.NewGuid(), session, selected.ToDictionary(x => x.PositionId, _ => ""),
+            Guid.NewGuid(), group, requireInEstimate: true);
+        Assert.True(clear.IsOwnedSummarySupplierWorkCost);
+        Assert.Equal(new long[] { 15, 16, 17 }, clear.Intent.Changes.Select(x => x.Target.Id));
+        Assert.All(clear.Intent.Changes, x => { Assert.Equal(SqlPositionNumericPolicy.Column(field), x.Target.Field); Assert.Null(x.Desired.Value); });
+        var undo = clear.CreateInverse(session, Confirm(clear), Guid.NewGuid());
+        Assert.Contains(group.Evidence, undo.Intent.Expectations);
+        Assert.Equal(selected.Select(x => x.Value), undo.Intent.Changes.Select(x => x.Desired));
+        Assert.Equal(clear.Intent.Changes.ToArray(), undo.CreateInverse(session, Confirm(undo), Guid.NewGuid()).Intent.Changes.ToArray());
+        var wrongSupplier = new Dictionary<long, SqlCostGroupOriginal.SummarySupplierMember>(full) { [18] = full[18] with { SupplierId = 999 } };
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(selected, "Снабжение", wrongSupplier));
+        full.Remove(16);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(selected, "Снабжение", full));
+    }
+
+    [Fact]
+    public void MultiRowSupplierClearBuildsFullNativeWitnessWithoutSelectingHiddenPeers()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        Assert.Contains("BuildSummarySupplierWorkMembers(data.Rows,", source);
+        Assert.Contains("FromOwnedSummarySupplierWorkCost(targets, supplier, supplierMembers)", source);
+        Assert.Contains("selection.Length > 1", source);
+        Assert.Contains("SingleSummaryWorkSupplier", source);
+        Assert.Contains("member.InvoiceFact.HasValue == row.IsFact", source);
     }
 
     [Theory]

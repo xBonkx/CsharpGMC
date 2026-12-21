@@ -84,10 +84,48 @@ public static class SqlServerSystemCopy
             }
             catch (DBConcurrencyException ex) { return Fail(ex.Message); }
         }
+        var graph = CopyGraphInTransaction(conn, tx, sourceContractId, sourceSystemId, targetContractId, newName, out var error);
+        if (graph is null) return Fail(error!);
+        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        var receipt = targetBefore is null
+            ? new SqlServerDatabase.SaveResult(true, null, updated)
+            : SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)targetContractId,
+                expectedRevision, rev, updated, targetBefore);
+        // A legacy document receipt can describe state changed by a late trigger.
+        // Confirm only our physical map before committing or returning that receipt.
+        try { SqlPositionCopy.VerifySectionMap(conn, tx, sourceContractId, targetContractId, graph.ObjectId, graph.Positions.Count); }
+        catch (SqlException ex) when (same && ex.Number == 51007)
+        {
+            // This read-only proof raised a known conflict before COMMIT, not a lost save reply.
+            if (tx.Connection is not null) tx.Rollback();
+            return Fail("Скопированные строки или подразделы изменились при сохранении.");
+        }
+        var positionMap = same ? null : graph.Positions;
+        tx.Commit();
+        return new(receipt, graph.RootId) { PositionMap = positionMap };
+    }
+
+    // Physical DML shared by callers: never opens a connection, reads/bumps meta.rev,
+    // writes a protocol receipt or commits. The owner must validate the displayed
+    // graph first and prove the terminal map AFTER its journal/audit side effects.
+    internal sealed record CopiedGraph(long ObjectId, long RootId,
+        IReadOnlyDictionary<long, long> Sections, IReadOnlyDictionary<long, long> Positions);
+
+    internal static CopiedGraph? CopyGraphInTransaction(SqlConnection conn, SqlTransaction tx,
+        long sourceContractId, long sourceSystemId, long targetContractId, string newName, out string? refusal)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.Serializable ||
+            sourceContractId <= 0 || targetContractId <= 0 || sourceSystemId <= 0 ||
+            newName is null || newName.Length is < 1 or > 255 || newName.Trim().Length != newName.Length)
+            throw new ArgumentException("Для копирования нужна действующая транзакция и точный источник.");
+        refusal = null;
+        var same = sourceContractId == targetContractId;
         if (SqlServerWorkspace.IsKpArchived(conn, tx, sourceContractId) ||
             (!same && SqlServerWorkspace.IsKpArchived(conn, tx, targetContractId)))
-            return Fail("КП в архиве. Сначала верните его в работу.");
-
+        {
+            refusal = "КП в архиве. Сначала верните его в работу.";
+            return null;
+        }
         // One database and one object only. Destination stages are managed by
         // their allocation editor, not by inserting unlinked copied positions.
         long objectId;
@@ -103,12 +141,19 @@ public static class SqlServerSystemCopy
             document.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceContractId;
             var owner = document.ExecuteScalar();
             if (owner is null or DBNull)
-                return Fail("Назначение недоступно: другой объект, архив, подпись или этап.");
+            {
+                refusal = "Назначение недоступно: другой объект, архив, подпись или этап.";
+                return null;
+            }
             objectId = SqlInteger.RequireInt64(owner);
         }
 
         var (srcId, srcParent, _, _, srcLabel, srcSmr) = ReadSystem(conn, tx, sourceSystemId, sourceContractId);
-        if (srcId < 0) return Fail("Исходный раздел не найден в выбранном документе.");
+        if (srcId < 0)
+        {
+            refusal = "Исходный раздел не найден в выбранном документе.";
+            return null;
+        }
         var subsection = same && srcParent is not null;
         var existing = ReadSectionOrder(conn, tx, targetContractId);
         var children = srcParent is null ? SubsectionsOf(conn, tx, sourceSystemId, sourceContractId) : new();
@@ -116,11 +161,13 @@ public static class SqlServerSystemCopy
         SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
         var targetParent = subsection ? srcParent : null;
         var newId = InsertSystem(conn, tx, targetContractId, targetParent, newName, 0, srcSmr);
+        var mappedSections = new Dictionary<long, long> { [sourceSystemId] = newId };
         SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId, srcParent, targetParent, mappedPositions);
         var newChildren = new List<long>();
         foreach (var (subId, _, subName, subSmr, _) in children)
         {
             var subCopy = InsertSystem(conn, tx, targetContractId, newId, subName, 0, subSmr);
+            mappedSections.Add(subId, subCopy);
             newChildren.Add(subCopy);
             SqlPositionCopy.CopyMappedSection(conn, tx, subId, subCopy, sourceSystemId, newId, mappedPositions);
         }
@@ -139,23 +186,9 @@ public static class SqlServerSystemCopy
             log.Parameters.AddWithValue("@contract", targetContractId);
             log.ExecuteNonQuery();
         }
-        var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
-        var receipt = targetBefore is null
-            ? new SqlServerDatabase.SaveResult(true, null, updated)
-            : SqlServerDatabase.DocumentWriteReceipt(conn, tx, (int)targetContractId,
-                expectedRevision, rev, updated, targetBefore);
-        // A legacy document receipt can describe state changed by a late trigger.
-        // Confirm only our physical map before committing or returning that receipt.
-        try { SqlPositionCopy.VerifySectionMap(conn, tx, sourceContractId, targetContractId, objectId, mappedPositions.Count); }
-        catch (SqlException ex) when (same && ex.Number == 51007)
-        {
-            // This read-only proof raised a known conflict before COMMIT, not a lost save reply.
-            if (tx.Connection is not null) tx.Rollback();
-            return Fail("Скопированные строки или подразделы изменились при сохранении.");
-        }
-        var positionMap = same ? null : new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(mappedPositions);
-        tx.Commit();
-        return new(receipt, newId) { PositionMap = positionMap };
+        return new(objectId, newId,
+            new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(mappedSections),
+            new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(mappedPositions));
     }
 
     private static List<SystemCopySource.Section> ReadSectionOrder(SqlConnection conn, SqlTransaction tx, long contractId)

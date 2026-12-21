@@ -12,6 +12,22 @@ public sealed class EstimateClipboardProjectionTests
             WorkPrice = 4m, Formulas = "{\"qty\":\"=1+1\"}" };
 
     [Fact]
+    public void BatchSourceRequiresDistinctRootsFromACompleteNativeTree()
+    {
+        var native=new Dictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>
+            { [11]=(1,null,0,null,false),[12]=(1,null,1,null,false),[13]=(1,null,2,null,false) };
+        bool Can(params int[] ids)=>EstimateClipboardProjection.IsOrdinaryRootBundle(ids,2,3,native);
+        Assert.True(Can(11,12));
+        Assert.False(Can(11,11)); Assert.False(Can(11)); Assert.False(Can(11,14));
+        native[13]=(1,11,2,null,false);
+        Assert.False(Can(11,12)); // hidden child below an ordinary-looking row
+        Assert.False(Can(12,13)); // legacy Ctrl+C flattens this selected component
+        native[13]=(1,null,2,90,false); Assert.False(Can(12,13));
+        native[13]=(1,null,2,null,true); Assert.False(Can(12,13));
+        native.Remove(13); Assert.False(Can(11,12)); // incomplete document, not proof of no children
+    }
+
+    [Fact]
     public void MixedSelectionPreservesOrderAndCopiesChildrenOnce()
     {
         var rows = new[] { Row(1, 10, true), Row(2, 10), Row(3, 10, parent: 2),

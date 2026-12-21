@@ -275,7 +275,7 @@ public partial class EstimateView
     // One admission/target planner at both edit start and commit. A group
     // represents every matching top position, not just its visible children.
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false,
-        bool clearExistingPlan = false)
+        bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null)
     {
         if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
@@ -289,7 +289,7 @@ public partial class EstimateView
             _materialsFeedObserved?.IsCompletedContinuationOf(cursor) != true ||
             row.IsSystemHeader || row.IsWork && field != "cost_note" ||
             row.IsSub && field is not ("unit" or "qty" or "purchase_price" or "cost_price" or "cost_note" or "cost_color" or "supplier") ||
-            MaterialsGrid?.Items.Contains(row) != true)
+            (visibleRows is null ? MaterialsGrid?.Items.Contains(row) != true : !visibleRows.Contains(row)))
             return null;
         // A single visible plan with an existing procurement row uses the same
         // exact NULL-invoice witness as typing an empty value. No group fallback.
@@ -630,10 +630,7 @@ public partial class EstimateView
         {
             var rows = ids.Select(id => originals.Numbers[(id, field)]).ToArray();
             var command = rows.Length > 1
-                ? SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
-                    ids.ToDictionary(id => id, _ => value), Guid.NewGuid(),
-                    groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys),
-                    requireInEstimate: true, clearMaterialsSalePrice: clearSalePrice)
+                ? PrepareMaterialsNumberGroup(nonce, rows, operation, _scopedSession, value, groupKeys, clearSalePrice)
                 : !clearSalePrice && rows[0].Identity is { ParentId: null, ComponentNumeric: false } &&
                     rows[0].Field is (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)
                     ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, rows[0], operation, _scopedSession, value)
@@ -643,6 +640,13 @@ public partial class EstimateView
         }
     }
 
+    private static SqlPurchasePriceKeyCommand PrepareMaterialsNumberGroup(string nonce, SqlScopedNumericCell[] rows,
+        Guid operation, Guid session, string value, (string Name, string Unit)[] groupKeys, bool clearSalePrice) =>
+        SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, session,
+            rows.ToDictionary(row => row.PositionId, _ => value), Guid.NewGuid(),
+            groupKeys.Length == 0 ? null : SqlCostGroupOriginal.FromOwnedMaterials(rows, groupKeys),
+            requireInEstimate: true, clearMaterialsSalePrice: clearSalePrice);
+
     private static bool ExistingMaterialsPlanClear(string field, long[] ids, MaterialsRow[] rows) =>
         field == "purchase_price" && ids.Length == 1 && rows.Length == 1 &&
         rows[0].Source?.NativeProcurementId is > 0;
@@ -651,17 +655,28 @@ public partial class EstimateView
     // Each group is checked before the union is formed; hidden members remain included.
     private MaterialsRow[]? ScopedMaterialsSelection(string field, long[] ids, DataGridColumn? column = null)
     {
-        var idLimit = field == "supplier" ? SqlProcurementFieldCommand.MaxOwnedPositions : SqlNoteWriteBatchAdapter.MaxPositions;
+        var idLimit = field switch
+        {
+            "supplier" => SqlProcurementFieldCommand.MaxOwnedPositions,
+            "price" => SqlFeedSnapshot.MaxLargeRows,
+            _ => SqlNoteWriteBatchAdapter.MaxPositions
+        };
         if (ids.Length is < 1 || ids.Length > idLimit || HasGridEdit(MaterialsGrid))
             return null;
         var rows = (column is null ? GridSelectionScope.Rows(MaterialsGrid) :
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
         // Invoice fact accepts one selected row, which can represent a complete same-group.
         if (rows.Length == 0 || field == "cost_price" && rows.Length != 1) return null;
+        var largeSale = field == "price" && ids.Length > SqlNoteWriteBatchAdapter.MaxPositions;
+        if (largeSale && (rows.Length != ids.Length || rows.Any(row =>
+                row.IsSub || row.IsGroup || row.IsSystemHeader || row.IsWork))) return null;
+        // Rechecking membership for every selected row by scanning Items is quadratic.
+        var visible = largeSale ? new HashSet<MaterialsRow>(MaterialsGrid.Items.OfType<MaterialsRow>(),
+            ReferenceEqualityComparer.Instance) : null;
         var targets = new HashSet<long>();
         foreach (var row in rows)
         {
-            if (ScopedMaterialsTargets(row, field,
+            if (ScopedMaterialsTargets(row, field, visibleRows: visible,
                     clearExistingPlan: ExistingMaterialsPlanClear(field, ids, rows)) is not { } exact) return null;
             foreach (var id in exact) targets.Add(id);
         }
@@ -681,6 +696,23 @@ public partial class EstimateView
                 ids.All(id => ScopedMaterialsSupplierAlreadyAbsent(supplierBasis, id)))
             {
                 await SubmitScopedMaterialSupplierAbsentClearAsync(supplierBasis, ids);
+                return;
+            }
+            if (clearSalePrice && ids.Length > SqlNoteWriteBatchAdapter.MaxPositions)
+            {
+                if (field != "price" || input != "0" || ownerBeforeAdmission is null ||
+                    _scopedMaterialsCells is not { } cells)
+                    throw new SqlWriteDependencyException("Изменились исходные цены выделенных материалов.");
+                var numbers = ids.Select(id => cells.Numbers[(id, field)]).ToArray();
+                var session = _scopedSession;
+                var parent = _scopedCursor;
+                bool Current() => ReferenceEquals(parent, _scopedCursor) && ownerBeforeAdmission();
+                await RunScopedPalettePreparationAsync(() =>
+                {
+                    var command = PrepareMaterialsNumberGroup(nonce, numbers, Guid.NewGuid(), session, "0", [], true);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }, Current, cmd => SubmitScopedCellAsync(cmd, ids, caption, field, input, Current),
+                    progress: null);
                 return;
             }
             var existingPlanRow = input.Length == 0 && ExistingMaterialsPlanClear(field, ids, selection)

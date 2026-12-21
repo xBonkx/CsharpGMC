@@ -8,7 +8,7 @@ internal sealed partial class SqlRootPositionInsertCommand
 {
     private sealed record ClipboardRoot(CopiedRow Row,long CatalogId);
     private readonly ClipboardRoot? clipboard;
-    internal bool IsClipboardInsert => clipboard is not null;
+    internal bool IsClipboardInsert => clipboard is not null || batch is not null;
 
     internal static bool SupportsClipboardRoot(Original original, CopiedRow row, long anchor)
     {
@@ -69,24 +69,29 @@ internal sealed partial class SqlRootPositionInsertCommand
         return (id,original.SystemId,insertionOrder,null);
     }
 
-    private IEnumerable<SqlWriteScopeRequest> ClipboardScopes() => clipboard is { CatalogId:var id }
-        ? [new(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
-           new(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)] : [];
+    private IEnumerable<ClipboardRoot> Copies => batch ?? (clipboard is null ? [] : [clipboard]);
+    private IEnumerable<SqlWriteScopeRequest> ClipboardScopes() => Copies.Select(c=>c.CatalogId).Distinct().SelectMany(id=>
+        new SqlWriteScopeRequest[] { new(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared),
+            new(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared) });
 
     private IEnumerable<SqlWriteExpectation> ClipboardDependencies()
     {
-        if (clipboard is not { Row:var row,CatalogId:var id }) yield break;
-        SqlWriteExpectation Value(string field,object? value) =>
-            new(new(SqlWriteEntity.CatalogItem,id,field),SqlWriteValue.From(value));
-        yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
-        yield return Value("clipboard_name",row.Name);
-        yield return Value("clipboard_unit",row.Unit);
-        yield return Value("clipboard_qty",(double)row.Qty);
-        yield return Value("clipboard_price",(double)row.Price);
-        yield return Value("clipboard_purchase",(double?)row.PurchasePrice);
-        yield return Value("clipboard_note",row.Note);
-        yield return Value("clipboard_formulas",row.Formulas);
-        yield return Value("clipboard_work_price",(double?)row.WorkPrice);
+        var ordinal=0;
+        foreach (var (row,id) in Copies)
+        {
+            var suffix=batch is null ? "" : "_" + (ordinal++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            SqlWriteExpectation Value(string field,object? value) =>
+                new(new(SqlWriteEntity.CatalogItem,id,field+suffix),SqlWriteValue.From(value));
+            yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
+            yield return Value("clipboard_name",row.Name);
+            yield return Value("clipboard_unit",row.Unit);
+            yield return Value("clipboard_qty",(double)row.Qty);
+            yield return Value("clipboard_price",(double)row.Price);
+            yield return Value("clipboard_purchase",(double?)row.PurchasePrice);
+            yield return Value("clipboard_note",row.Note);
+            yield return Value("clipboard_formulas",row.Formulas);
+            yield return Value("clipboard_work_price",(double?)row.WorkPrice);
+        }
     }
 
     // Check the exact old copy DML's native cells without retaining temporary

@@ -19,6 +19,48 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void BatchBindsOrdinalsAndAllCellsIncludingRepeatedCatalogAndOwnInverse()
+    {
+        var section=Section(); var operation=Guid.NewGuid(); var rows=new[]{ Source, Source with {Price=0,PurchasePrice=0} };
+        SqlRootPositionInsertCommand Make(params CopiedRow[] ordered) =>
+            SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(Nonce,section,ordered,[23,23],11,operation,Session);
+        var forward=Make(rows);
+        Assert.True(forward.IsClipboardInsert);
+        Assert.NotEmpty(SqlWriteExecutor.Prepare(forward.Intent,forward).DomainScope.Requests);
+        Assert.NotEqual(forward.Intent.RequestFingerprint,Make(rows.Reverse().ToArray()).Intent.RequestFingerprint);
+        var moved=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.True(moved.Expected.MatchesNative(2)); Assert.True(moved.Desired.MatchesNative(4));
+        Assert.Throws<SqlWriteDependencyException>(()=>Make(Source,Source with { Children=[new("child","m",1,"")] }));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(
+            Nonce,section,rows,[23],11,operation,Session));
+        SqlWriteExecutionResult Confirm(SqlRootPositionInsertCommand c,byte[]? ids)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))) { GeneratedIdentity=ids });
+        var receipt=Confirm(forward,SqlWriteGeneratedIds.Encode(forward.Intent,Nonce,[91,17]));
+        Assert.Throws<InvalidDataException>(()=>forward.CreateUndo(Session,receipt,Guid.NewGuid(),17));
+        Assert.Throws<InvalidDataException>(()=>forward.CreateUndo(Session,Confirm(forward,
+            SqlWriteGeneratedIds.Encode(forward.Intent,Nonce,[91])),Guid.NewGuid(),91));
+        var undo=forward.CreateUndo(Session,receipt,Guid.NewGuid(),91);
+        var back=Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.Equal(moved.Desired,back.Expected); Assert.Equal(moved.Expected,back.Desired);
+        Assert.NotEqual(forward.Intent.OperationId,undo.CreateRedo(Session,Confirm(undo,null),Guid.NewGuid()).Intent.OperationId);
+    }
+
+    [Fact]
+    public void RealPasteEntryUsesOneJournalForTheBatch()
+    {
+        var ui=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        Assert.Contains("var bundle=ClipboardRows.ToArray();",ui);
+        Assert.Contains("bundle,expectedClipboardSequence)",ui);
+        var route=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
+        Assert.Contains("CreateOwnedClipboardBatch(nonce,section,bundle,catalog,anchorId",route);
+        Assert.Contains("sequence==ClipboardMenuMetadata.Sequence",route);
+        var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
+        Assert.Contains("ReadBatchCreated(conn,tx,reverse!.ConfirmedIdentity,null,true",sql);
+        Assert.Contains("ReadBatchRemoved(conn,tx,redo.ConfirmedIdentity",sql);
+        Assert.Contains("SqlWriteReceiptStore.Record(conn,tx,intent,receipt)",sql);
+    }
+
+    [Fact]
     public void CopiedRootUsesOriginalOrderAndExactPayloadThroughUndoAndNewRedo()
     {
         var section = Section();
@@ -135,13 +177,13 @@ public sealed class SqlClipboardRootInsertTests
         Assert.DoesNotContain("Вставка новых строк пока недоступна", ui);
         Assert.Contains("ScopedClipboardRootRefusalMessage(ScopedClipboardRefusal.ClipboardFormat, ClipboardRows.Count)", ui);
         Assert.Contains("ScopedClipboardRootRefusalMessage(refusal, ClipboardRows.Count)", ui);
-        Assert.Contains("Скопируйте одну обычную строку заново (Ctrl+C)", ui);
+        Assert.Contains("Скопируйте строки заново (Ctrl+C)", ui);
 
         var route = AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
         Assert.Contains("private ScopedClipboardRefusal ScopedClipboardRootRefusal(", route);
         Assert.Contains("CanStartScopedClipboardRoot(anchor) ? ScopedClipboardRefusal.None : ScopedClipboardRefusal.Location", route);
-        Assert.Contains("ClipboardRows.Count > 1", route);
-        Assert.Contains("ClipboardRows[0].Children is { Count: > 0 }", route);
+        Assert.Contains("ClipboardRows.Count > PastedPositions.MaxRows", route);
+        Assert.Contains("ClipboardRows.Any(r=>r.Children is { Count: > 0 })", route);
         Assert.Contains("EstimateGrid.SelectedItems.Count > 1", route);
         foreach (var reason in new[] { "Формат буфера обмена не поддерживается", "Скопировано строк:",
             "Строка содержит комплектующие", "Выделено несколько строк", "Неподходящее место вставки" })

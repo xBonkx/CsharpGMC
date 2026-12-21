@@ -1,0 +1,226 @@
+using System.Data;
+using System.Globalization;
+using Microsoft.Data.SqlClient;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlRootPositionInsertCommand
+{
+    // One command, one write transaction and one journal payload for the ordered
+    // bundle. Batching *parameters* avoids the SQL Server 2,100-parameter limit.
+    private readonly ClipboardRoot[]? batch;
+    private const int ParameterChunk=96;
+
+    internal static bool SupportsClipboardBatch(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
+        rows.Count>=2 && rows.Count<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
+        rows.All(row=>row.Children is not {Count:>0}) && SqlServerDatabase.ValidateCopiedRows(rows) is null &&
+        SupportsClipboardRoot(section,rows[0],anchor);
+
+    internal static SqlRootPositionInsertCommand CreateOwnedClipboardBatch(string nonce,Original section,
+        IReadOnlyList<CopiedRow> rows,IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)
+    {
+        if (!Guid.TryParseExact(nonce,"N",out _) || rows.Count!=catalog.Count || catalog.Any(id=>id<=0) ||
+            !SupportsClipboardBatch(section,rows,anchor))
+            throw new SqlWriteDependencyException("Изменились состав строк, раздел или справочник. Вставка отменена.");
+        return new(nonce,section with { Members=Array.AsReadOnly(Members(section).ToArray()) },operation,owner,
+            afterId:anchor,batch:rows.Select((r,i)=>new ClipboardRoot(r with {Children=null},catalog[i])).ToArray());
+    }
+
+    internal static Task<long[]> CaptureClipboardBatchCatalogAsync(string cs,string nonce,IReadOnlyList<CopiedRow> rows,SqlWriteFeedCursor shown) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        {
+            var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed:shown);
+            if(!checkpoint.Cursor.IsCompletedContinuationOf(shown) || !checkpoint.EnabledKinds.Contains(FixtureKind))
+                throw new SqlWriteDependencyException("Допуск вставки или снимок КП изменился.");
+            return ReadBatchCatalog(conn,tx,rows,false,ct);
+        },CancellationToken.None);
+
+    private static long[] ReadBatchCatalog(SqlConnection conn,SqlTransaction tx,IReadOnlyList<CopiedRow> rows,bool pin,CancellationToken ct)
+    {
+        var ids=new long[rows.Count];
+        for(var offset=0;offset<ids.Length;offset+=ParameterChunk)
+        {
+            using var cmd=new SqlCommand { Connection=conn,Transaction=tx };
+            var count=Math.Min(ParameterChunk,ids.Length-offset);
+            var tuples=new string[count];
+            for(var i=0;i<count;i++)
+            {
+                var row=rows[offset+i]; var n=i.ToString(CultureInfo.InvariantCulture);
+                cmd.Parameters.Add("@k"+n,SqlDbType.NVarChar,600).Value=Catalog.Key(row.Name,row.Unit);
+                tuples[i]="("+n+",@k"+n+")";
+            }
+            cmd.CommandText="SELECT e.i, c.id FROM (VALUES "+string.Join(",",tuples)+") e(i,k) JOIN dbo.catalog_items c "+
+                (pin?"WITH(UPDLOCK,HOLDLOCK) ":"")+"ON c.[key]=e.k ORDER BY e.i";
+            using var cancel=SqlReadCancellation.Register(cmd,ct);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+            for(var i=0;i<count;i++)
+                if(!reader.Read() || SqlInteger.ReadInt32(reader,0)!=i || (ids[offset+i]=SqlInteger.ReadInt64(reader,1))<=0)
+                    throw new SqlWriteDependencyException("Позиции в справочнике отсутствуют или неоднозначны. Ничего не вставлено.");
+            if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная номенклатура.");
+        }
+        return ids;
+    }
+
+    private SqlWriteReceipt ApplyClipboardBatch(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
+    {
+        long[] ids;
+        var removing=reverse is {Delete:true};
+        if(removing)
+        {
+            ids=ReadBatchCreated(conn,tx,reverse!.ConfirmedIdentity,null,true,default);
+            if(ids[0]!=reverse.PositionId) throw new SqlWriteDependencyException("Изменился исходный пакет отмены.");
+            ChangeBatchRows(conn,tx,intent,ids,remove:true);
+            ApplyExactOrders(conn,tx,intent);
+        }
+        else
+        {
+            if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,false),original) ||
+                reverse is { } redo && ReadBatchRemoved(conn,tx,redo.ConfirmedIdentity,default)[0]!=redo.PositionId)
+                throw new SqlWriteDependencyException("Порядок раздела или исходный пакет повтора изменился.");
+            var rows=batch!.Select(c=>c.Row).ToArray();
+            if(!ReadBatchCatalog(conn,tx,rows,true,default).SequenceEqual(batch!.Select(c=>c.CatalogId)))
+                throw new SqlWriteDependencyException("Связь со справочником изменилась. Вставка отменена.");
+            ApplyExactOrders(conn,tx,intent);
+            ids=SqlServerDatabase.InsertCopiedRootsInScopedTransaction(conn,tx,original.Identity.ContractId,original.SystemId,
+                insertionOrder,rows).ToArray();
+            ChangeBatchRows(conn,tx,intent,ids,remove:false);
+        }
+        var receipt=ExactReceipt(intent,SqlWriteGeneratedIds.Encode(intent,FixtureNonce,ids));
+        SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        var identity=new SqlWriteGeneratedIds.RequestIdentity(intent);
+        var actual=removing?ReadBatchRemoved(conn,tx,identity,default):ReadBatchCreated(conn,tx,identity,receipt.GeneratedIdentity,false,default);
+        if(!actual.SequenceEqual(ids)) throw new InvalidDataException("Состав записанного пакета изменился.");
+        return receipt;
+    }
+
+    private static readonly string[] CopyFields=["order","copyCatalog","copyKey","copyQty","copyPrice","copyPurchase",
+        "copyWork","copyName","copyUnit","copyNote","copyFormulas"];
+    private static readonly string BatchPositionMatchesSql=System.Text.RegularExpressions.Regex.Replace(
+        ClipboardPositionMatchesSql,@"@(\w+)",m=>"e.["+m.Groups[1].Value+"]");
+
+    private long[] ReadBatchIds(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,byte[]? emitted,CancellationToken ct)
+    {
+        var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,SqlWriteGeneratedIds.PayloadBytes(batch!.Length),ct)
+            ?? throw new InvalidDataException("Нет защищённой квитанции пакета.");
+        if(emitted is not null && !payload.AsSpan().SequenceEqual(emitted))
+            throw new InvalidDataException("Квитанции пакета не совпадают.");
+        var ids=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,batch.Length);
+        if(ids.Any(id=>id>int.MaxValue)) throw new InvalidDataException("Некорректный ID позиции.");
+        return ids;
+    }
+
+    private SqlCommand BatchCommand(SqlConnection conn,SqlTransaction tx,Guid op)
+    {
+        var cmd=new SqlCommand {Connection=conn,Transaction=tx};
+        cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
+        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
+        cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=original.SystemId;
+        cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(op);
+        return cmd;
+    }
+
+    private const string MarkerRows=" FROM dbo.change_log l WHERE l.contract_id=@contract AND l.object_id=@object "+
+        "AND l.entity=N'position' AND l.action=@action AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker";
+    private void RequireBatchMarkers(SqlConnection conn,SqlTransaction tx,Guid operation,bool removing,long[] ids,CancellationToken ct)
+    {
+        using var cmd=BatchCommand(conn,tx,operation);
+        cmd.Parameters.Add("@action",SqlDbType.NVarChar,12).Value=removing?"delete":"create";
+        cmd.Parameters.Add("@lim",SqlDbType.Int).Value=ids.Length+1;
+        cmd.CommandText="SELECT TOP(@lim) l.entity_id"+MarkerRows+" ORDER BY l.entity_id";
+        using var cancel=SqlReadCancellation.Register(cmd,ct);
+        using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+        foreach(var id in ids.Order())
+            if(!reader.Read() || SqlInteger.ReadInt64(reader,0)!=id)
+                throw new SqlWriteDependencyException("Состав записей журнала не совпал с пакетом.");
+        if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Лишняя запись журнала пакета.");
+    }
+
+    private long[] ReadBatchCreated(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,byte[]? emitted,bool pin,CancellationToken ct)
+    {
+        var ids=ReadBatchIds(conn,tx,source,emitted,ct);
+        RequireBatchMarkers(conn,tx,source.OperationId,false,ids,ct);
+        for(var offset=0;offset<ids.Length;offset+=ParameterChunk)
+        {
+            using var cmd=BatchCommand(conn,tx,source.OperationId);
+            cmd.Parameters.Add("@action",SqlDbType.NVarChar,12).Value="create";
+            var size=Math.Min(ParameterChunk,ids.Length-offset);
+            var tuples=new string[size];
+            for(var j=0;j<size;j++)
+            {
+                int i=offset+j; var suffix=j.ToString(CultureInfo.InvariantCulture);
+                using var row=new SqlCommand();
+                row.Parameters.Add("@order",SqlDbType.Int).Value=insertionOrder+i;
+                BindClipboardRoot(row,batch![i]);
+                cmd.Parameters.Add("@id"+suffix,SqlDbType.BigInt).Value=ids[i];
+                foreach(SqlParameter input in row.Parameters)
+                {
+                    var p=(SqlParameter)((ICloneable)input).Clone();
+                    p.ParameterName+=suffix; cmd.Parameters.Add(p);
+                }
+                tuples[j]="(@id"+suffix+","+string.Join(",",CopyFields.Select(f=>"@"+f+suffix))+")";
+            }
+            cmd.CommandText="WITH expected AS (SELECT * FROM (VALUES "+string.Join(",",tuples)+") x(id,"+
+                string.Join(",",CopyFields.Select(f=>"["+f+"]"))+")), marks AS (SELECT l.id,l.entity_id"+MarkerRows+") "+
+                "SELECT COUNT_BIG(*) FROM expected e JOIN dbo.positions p "+(pin?"WITH(UPDLOCK,HOLDLOCK) ":"")+
+                "ON p.id=e.id AND p.system_id=@system JOIN marks m ON m.entity_id=p.id WHERE "+BatchPositionMatchesSql+
+                " AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>m.id)";
+            using var cancel=SqlReadCancellation.Register(cmd,ct);
+            if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))!=size) throw new SqlWriteDependencyException("Скопированные строки были изменены.");
+        }
+        RequireInsertedTree(conn,tx,ids,ct);
+        return ids;
+    }
+
+    private const string NoReferences="""
+        NOT EXISTS(SELECT 1 FROM dbo.positions q WITH(UPDLOCK,HOLDLOCK) WHERE q.parent_id=e.id OR q.stage_src=e.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.act_lines q WITH(UPDLOCK,HOLDLOCK) WHERE q.position_id=e.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WITH(UPDLOCK,HOLDLOCK) WHERE q.position_id=e.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.movements q WITH(UPDLOCK,HOLDLOCK) WHERE q.position_id=e.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines q WITH(UPDLOCK,HOLDLOCK) WHERE q.position_id=e.id)
+        """;
+    private static string BatchIdTable(SqlCommand cmd,long[] group)
+    {
+        var names=new List<string>(group.Length);
+        for(var i=0;i<group.Length;i++)
+        {
+            var p="@i"+i.ToString(CultureInfo.InvariantCulture); cmd.Parameters.Add(p,SqlDbType.BigInt).Value=group[i]; names.Add("("+p+")");
+        }
+        return "(VALUES "+string.Join(",",names)+") e(id)";
+    }
+
+    private void ChangeBatchRows(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,long[] ids,bool remove)
+    {
+        if(remove)
+            foreach(var group in ids.Chunk(ParameterChunk))
+            {
+                using var cmd=BatchCommand(conn,tx,intent.OperationId);
+                cmd.Parameters.Add("@n",SqlDbType.Int).Value=group.Length;
+                cmd.CommandText="DELETE p FROM dbo.positions p JOIN "+BatchIdTable(cmd,group)+
+                    " ON e.id=p.id WHERE p.system_id=@system AND p.parent_id IS NULL AND "+NoReferences+
+                    "; IF @@ROWCOUNT<>@n THROW 51007,'Incomplete clipboard group removal',1;";
+                cmd.ExecuteNonQuery();
+            }
+        var marker=SqlActLifecycleCommand.CreationMarker(intent.OperationId);
+        SqlServerDatabase.LogPositionChanges(conn,tx,original.Identity.ContractId,original.Identity.ObjectId,
+            remove?"delete":"create",ids.Select(id=>(id,marker)));
+    }
+
+    private long[] ReadBatchRemoved(SqlConnection conn,SqlTransaction tx,SqlWriteGeneratedIds.RequestIdentity source,CancellationToken ct)
+    {
+        var ids=ReadBatchIds(conn,tx,source,null,ct);
+        if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,false,ct),original))
+            throw new SqlWriteDependencyException("После отмены изменился состав раздела.");
+        RequireBatchMarkers(conn,tx,source.OperationId,true,ids,ct);
+        foreach(var group in ids.Chunk(ParameterChunk))
+        {
+            using var cmd=BatchCommand(conn,tx,source.OperationId);
+            // Recovery may use snapshot/read-only authority. The delete rechecks under locks.
+            cmd.CommandText="SELECT COUNT_BIG(*) FROM "+BatchIdTable(cmd,group)+" WHERE NOT EXISTS(SELECT 1 FROM dbo.positions p WHERE p.id=e.id) AND "+
+                NoReferences.Replace(" WITH(UPDLOCK,HOLDLOCK)","");
+            using var cancel=SqlReadCancellation.Register(cmd,ct);
+            if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))!=group.Length) throw new SqlWriteDependencyException("Не подтверждена отмена пакета.");
+        }
+        return ids;
+    }
+}

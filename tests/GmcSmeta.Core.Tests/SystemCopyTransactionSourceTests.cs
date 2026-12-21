@@ -1,3 +1,5 @@
+using GmcSmeta.Core.Db;
+
 namespace GmcSmeta.Core.Tests;
 
 public sealed class SystemCopyTransactionSourceTests
@@ -72,13 +74,25 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("var targetParent = subsection ? srcParent : null;", writer);
         Assert.Contains("CopyMappedSection(conn, tx, sourceSystemId, newId, srcParent, targetParent, mappedPositions)", writer);
         Assert.Contains("CopyMappedSection(conn, tx, subId, subCopy, sourceSystemId, newId, mappedPositions)", writer);
-        var begin = writer.IndexOf("BeginCrossDocumentMap(conn, tx)", StringComparison.Ordinal);
-        var insert = writer.IndexOf("var newId = InsertSystem", StringComparison.Ordinal);
+        var dispatch = writer.IndexOf("var graph = CopyGraphInTransaction", StringComparison.Ordinal);
         var receipt = writer.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal);
         var verify = writer.IndexOf("SqlPositionCopy.VerifySectionMap(", StringComparison.Ordinal);
         var commit = writer.IndexOf("tx.Commit()", StringComparison.Ordinal);
         var publish = writer.IndexOf("PositionMap = positionMap", StringComparison.Ordinal);
-        Assert.True(begin >= 0 && begin < insert && insert < receipt && receipt < verify && verify < commit && commit < publish);
+        Assert.True(dispatch >= 0 && dispatch < receipt && receipt < verify && verify < commit && commit < publish);
+        var kernel = writer.Split("internal static CopiedGraph? CopyGraphInTransaction(")[1]
+            .Split("private static List<SystemCopySource.Section>")[0];
+        Assert.Contains("tx.IsolationLevel != IsolationLevel.Serializable", kernel);
+        Assert.Contains("ReferenceEquals(tx.Connection, conn)", kernel);
+        Assert.DoesNotContain("BumpPositionRevision", kernel);
+        Assert.DoesNotContain("Commit()", kernel);
+        Assert.DoesNotContain("BeginTransaction", kernel);
+        Assert.DoesNotContain("LockRevision", kernel);
+        var begin = kernel.IndexOf("BeginCrossDocumentMap(conn, tx)", StringComparison.Ordinal);
+        var insert = kernel.IndexOf("var newId = InsertSystem", StringComparison.Ordinal);
+        Assert.True(begin >= 0 && begin < insert);
+        Assert.Contains("[sourceSystemId] = newId", kernel);
+        Assert.Contains("mappedSections.Add(subId, subCopy)", kernel);
         Assert.Contains("var positionMap = same ? null", writer);
         Assert.DoesNotContain("if (mappedPositions", writer);
 
@@ -90,6 +104,34 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("JOIN dbo.systems child ON child.parent_id=k.dst", physical);
         Assert.Contains("DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas)", physical);
         Assert.Contains("AcceptMoveReceipt(result.Save)", Source("GmcSmeta.App", "EstimateView.SystemCopy.cs"));
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("UPDATE systems SET [order]=99 WHERE id=2", false)]
+    [InlineData("DELETE FROM systems WHERE id=2", false)]
+    [InlineData("INSERT INTO systems VALUES (15,7,3)", false)]
+    [InlineData("UPDATE systems SET [order]=99 WHERE contract_id=8", true)]
+    public void TerminalSystemOrderCoversOldDestinationSectionsAndIgnoresOtherDocuments(string change, bool matches)
+    {
+        // Execute the two actual relational projections; only translate SQL Server
+        // table names. Mutation of a pre-existing, uncopied section is significant.
+        var text = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
+        var predicate = text.Split("IF EXISTS(SELECT id,ord FROM #new_section_order", 2)[1]
+            .Split("THROW 51007,'Section copy destination order changed',1;", 2)[0];
+        using var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "CREATE TABLE expected(id INTEGER PRIMARY KEY,ord INTEGER);" +
+            "CREATE TABLE systems(id INTEGER PRIMARY KEY,contract_id INTEGER,[order] INTEGER);" +
+            "INSERT INTO expected VALUES (2,0),(12,1),(13,2);" +
+            "INSERT INTO systems VALUES (2,7,0),(12,7,1),(13,7,2),(14,8,2);";
+        cmd.ExecuteNonQuery();
+        if (change.Length != 0) { cmd.CommandText = change; cmd.ExecuteNonQuery(); }
+        cmd.CommandText = ("SELECT EXISTS(SELECT id,ord FROM #new_section_order" + predicate)
+            .Replace("dbo.systems", "systems").Replace("#new_section_order", "expected");
+        cmd.Parameters.AddWithValue("@target", 7);
+        Assert.Equal(matches ? 0L : 1L, SqlInteger.RequireInt64(cmd.ExecuteScalar()));
     }
 
     [Fact]

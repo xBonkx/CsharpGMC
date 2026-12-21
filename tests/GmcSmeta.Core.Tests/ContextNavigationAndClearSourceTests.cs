@@ -84,4 +84,18 @@ public sealed class ContextNavigationAndClearSourceTests
         Assert.True(clear.IndexOf("MessageBoxResult.Yes) return", StringComparison.Ordinal) <
             clear.IndexOf("ownerBeforeAdmission: exactClear ? ExactClearCurrent : null", StringComparison.Ordinal));
     }
+    [Fact]
+    public void LargeMaterialsClearRequiresExplicitRootsAndKeepsTheCapturedSelection()
+    {
+        var code = Source("EstimateView.Materials.cs");
+        var gate = code[code.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection(")..code.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync(")];
+        Assert.Contains("\"price\" => SqlFeedSnapshot.MaxLargeRows", gate);
+        Assert.Contains("rows.Length != ids.Length", gate);
+        Assert.Contains("row.IsSub || row.IsGroup || row.IsSystemHeader || row.IsWork", gate);
+        Assert.Contains("targets.SetEquals(ids)", gate);
+        var submit = code[code.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync(")..code.IndexOf("private static ScopedCells? ReadScopedMaterialsCells(")];
+        Assert.Contains("RunScopedPalettePreparationAsync", submit);
+        Assert.Contains("ownerBeforeAdmission", submit);
+    }
+
 }

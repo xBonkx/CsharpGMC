@@ -33,10 +33,14 @@ public partial class ActsEditorView
     private async void AddExtra_Click(object sender, RoutedEventArgs e)
     {
         var target = CaptureReadCommand(sender);
-        var current = Current;
-        if (target is null || current is null || current.Signed || _contractLocked || _sheet is not { } sheet) return;
-        var scoped=target.ScopedNonce is not null;
-        if(scoped && !ScopedExtraCanSubmit) return;
+        if (target is null || _sheet is not { } sheet || Window.GetWindow(this) is not { IsLoaded: true } owner) return;
+        var scoped = target.ScopedNonce is not null;
+        // The scoped snapshot deliberately disables the legacy writer; only the
+        // published act's actual signed/lock state and scoped capability apply here.
+        bool CanAddHere() => owner.IsLoaded && ReferenceEquals(Window.GetWindow(this), owner) &&
+            ReferenceEquals(_sheet, sheet) && IsCurrentReadCommand(target) && Current is { Signed: false } && !_signed &&
+            (scoped ? ScopedExtraCanSubmit && _details is { Signed: false, ContractLocked: false } : !_contractLocked);
+        if (!CanAddHere()) return;
         var selectedSystem = GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().FirstOrDefault()?.SystemId;
         List<(long Id, string Label)> systems;
         try
@@ -67,7 +71,7 @@ public partial class ActsEditorView
                     throw new InvalidOperationException("Данные изменились во время чтения систем. Обновите КС.");
                 return rows;
             });
-            if(!IsCurrentReadCommand(target) || !ReferenceEquals(sheet,_sheet) || _signed || _contractLocked) return;
+            if (!CanAddHere()) return;
         }
         catch (Exception ex)
         {
@@ -76,7 +80,7 @@ public partial class ActsEditorView
         }
         if (systems.Count == 0)
         {
-            MessageBox.Show(Window.GetWindow(this), "В договоре нет систем — сначала создайте систему.",
+            MessageBox.Show(owner, "В договоре нет систем — сначала создайте систему.",
                 "Позиция вне сметы", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -88,7 +92,7 @@ public partial class ActsEditorView
             Width = 560,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = Window.GetWindow(this),
+            Owner = owner,
         };
         var panel = new StackPanel { Margin = LayoutSpacing.Get("LayoutPreviewInset") };
         panel.Children.Add(new TextBlock
@@ -195,12 +199,12 @@ public partial class ActsEditorView
         if (dialog.ShowDialog() != true || draft is not { } value) return;
         try
         {
-            if(!IsCurrentReadCommand(target) || !ReferenceEquals(sheet,_sheet) || _signed || _contractLocked)
+            if (!CanAddHere() || !systems.Any(s => s.Id == value.SystemId))
                 throw new InvalidOperationException("Снимок акта изменился. Повторите команду.");
             if(scoped)
             {
                 var basis=await ReadScopedExtraAsync(target,sheet,value.SystemId);
-                if(!GridEditInteraction.TryCommitEditor(ActGrid) || !IsCurrentReadCommand(target)) return;
+                if (!GridEditInteraction.TryCommitEditor(ActGrid) || !CanAddHere()) return;
                 await SubmitScopedExtraAsync(SqlActExtraCommand.Add(target.ScopedNonce!,basis,value.Name,value.Unit,
                     value.Qty,value.Price,Guid.NewGuid(),_scopedSession),value.Name);
                 return;

@@ -59,6 +59,13 @@ internal static class SqlPositionCopy
             """ + "\n" + SqlServerWorkspace.KpArchiveExistsForContractSql + """
             )
               THROW 51007,'Section copy owners changed',1;
+            -- Inserting the copy also renumbers pre-existing target sections. A late
+            -- audit trigger must not be able to change one behind a successful receipt.
+            IF EXISTS(SELECT id,ord FROM #new_section_order
+                      EXCEPT SELECT id,[order] FROM dbo.systems WHERE contract_id=@target)
+               OR EXISTS(SELECT id,[order] FROM dbo.systems WHERE contract_id=@target
+                         EXCEPT SELECT id,ord FROM #new_section_order)
+              THROW 51007,'Section copy destination order changed',1;
             IF NOT EXISTS(SELECT 1 FROM #cross_copy_sections)
                OR EXISTS(SELECT 1 FROM #cross_copy_sections k
                   LEFT JOIN dbo.systems s ON s.id=k.src

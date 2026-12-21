@@ -6,6 +6,19 @@ namespace GmcSmeta.Core.Domain;
 /// The caller supplies selection identity; no SQL or UI dependencies.</summary>
 public static class EstimateClipboardProjection
 {
+    // Build intentionally flattens an individually copied component and expands
+    // selected sections (legacy parity). The scoped multi-root writer must not
+    // infer source hierarchy from a flat clipboard DTO or a filtered grid.
+    internal static bool IsOrdinaryRootBundle(IReadOnlyCollection<int> selected,int copiedCount,int total,
+        IReadOnlyDictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>? native)
+    {
+        if(copiedCount<2 || selected.Count!=copiedCount || native is null || native.Count!=total) return false;
+        var ids=selected.ToHashSet();
+        return ids.Count==selected.Count && ids.All(id=>id>0 && native.TryGetValue(id,out var row) &&
+            row.ParentId is null && row.StageSource is null && row.Outside==false) &&
+            !native.Values.Any(row=>row.ParentId is int parent && ids.Contains(parent));
+    }
+
     public static List<CopiedRow> Build<T>(IReadOnlyList<T> rows,
         Func<T, EstimateRow> source, Func<T, bool> selected)
     {

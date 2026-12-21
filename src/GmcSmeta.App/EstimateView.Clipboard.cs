@@ -24,6 +24,7 @@ public partial class EstimateView
     // Общий на всё приложение буфер скопированных строк (kp_clipboard._ROWS_CLIP).
     private static readonly List<CopiedRow> ClipboardRows = new();
     private static bool ClipboardIsOurs;
+    private static bool ClipboardOrdinaryBundle;
     private static string? ClipboardTextAtCopy;
     private static string? ClipboardTokenAtCopy;
     private static uint ClipboardSequenceAtCopy;
@@ -87,6 +88,13 @@ public partial class EstimateView
             SetStatus("Выделите строки для копирования", true);
             return;
         }
+        var ordinaryBundle=false;
+        if(picked.Count>1 && _estimate is { } source)
+        {
+            var selected=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+            ordinaryBundle=selected.All(r=>!r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.IsVirtual && !r.IsGroup && !r.IsTypeHeader) &&
+                EstimateClipboardProjection.IsOrdinaryRootBundle(selected.Select(r=>r.Id).ToArray(),picked.Count,source.Positions,source.NativePositionOrders);
+        }
         // Prepare the Windows payload without disturbing the current token/rows.
         string exported;
         try
@@ -116,6 +124,7 @@ public partial class EstimateView
             var sequence = ClipboardMenuMetadata.Sequence;
             ClipboardRows.Clear();
             ClipboardRows.AddRange(picked);
+            ClipboardOrdinaryBundle=ordinaryBundle;
             ClipboardTextAtCopy = exported;
             ClipboardTokenAtCopy = token;
             ClipboardSequenceAtCopy = sequence;
@@ -187,7 +196,7 @@ public partial class EstimateView
             if (scoped)
             {
                 SetStatus("Формат буфера обмена не поддерживается: в S-01 из Excel вставляется только числовой столбец, " +
-                    "а строки — Ctrl+C в смете, затем Ctrl+V (одна обычная строка без комплектующих).", true);
+                    "а обычные строки без комплектующих — через Ctrl+C в смете и Ctrl+V.", true);
                 return;
             }
             await PasteExcelAsync(text);            // parse exactly the text already validated
@@ -206,7 +215,7 @@ public partial class EstimateView
                 expectedClipboardSequence!=ClipboardMenuMetadata.Sequence || clipboardAnchor is null ||
                 !ReferenceEquals(clipboardDocument,_estimate) || !ReferenceEquals(clipboardAnchor.Source,anchorSource))
             {
-                SetStatus("Буфер обмена или выделение изменились. Скопируйте одну обычную строку заново (Ctrl+C) и повторите вставку.", true);
+                SetStatus("Буфер обмена или выделение изменились. Скопируйте строки заново (Ctrl+C) и повторите вставку.", true);
                 return;
             }
             var refusal = ScopedClipboardRootRefusal(clipboardAnchor, isInternal);
@@ -215,7 +224,12 @@ public partial class EstimateView
                 SetStatus(ScopedClipboardRootRefusalMessage(refusal, ClipboardRows.Count), true);
                 return;
             }
-            await PasteScopedClipboardRootAsync(clipboardAnchor,ClipboardRows[0]);
+            if (ClipboardRows.Count==1) await PasteScopedClipboardRootAsync(clipboardAnchor,ClipboardRows[0]);
+            else
+            {
+                var bundle=ClipboardRows.ToArray();
+                await InsertScopedClipboardRootAsync(clipboardAnchor,bundle[0],$"Вставка строк: {bundle.Length}",bundle,expectedClipboardSequence);
+            }
             return;
         }
         if (!isInternal || ClipboardRows.Count == 0)

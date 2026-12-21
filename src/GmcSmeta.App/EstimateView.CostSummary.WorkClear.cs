@@ -11,8 +11,8 @@ public partial class EstimateView
             SupplierMixed: false, SupplierGroupKey: null, SupplierRaw.Length: 0 } &&
         row.MemberIds is [var member] && member == row.PositionId;
 
-    private static bool SummaryWorkClearRowMatches(SummaryRow row, SqlScopedNumericCell original) =>
-        IsOrdinarySummaryWorkRow(row) && row.PositionId == original.PositionId &&
+    private static bool SummaryWorkClearIdentityMatches(SummaryRow row, SqlScopedNumericCell original) =>
+        row.PositionId == original.PositionId &&
         row.SystemId == original.Identity.SystemId &&
         string.Equals(row.Name, original.Identity.Name.Value as string ?? "", StringComparison.Ordinal) &&
         string.Equals(row.Unit, original.Identity.Unit.Value as string ?? "", StringComparison.Ordinal);
@@ -93,29 +93,56 @@ public partial class EstimateView
 
         void Add(string field, string caption, string prompt)
         {
+            // The supplier route already proves the entire native supplier group, including hidden
+            // peers. Only the displayed selected IDs go to the writer. Never mix suppliers or
+            // silently narrow a selection; the existing single-row command stays separate.
+            var column = field switch { "work_cost" => "w_ucost", "work_sell" => "w_usell", _ => null };
+            var supplier = selection.Length > 1 && column is not null ? SingleSummaryWorkSupplier(hit, column) : null;
+            var supplierMembers = supplier is not null && procurement is not null
+                ? BuildSummarySupplierWorkMembers(data.Rows, selection.Select(row => row.PositionId).ToArray(),
+                    column!, originals, procurement, supplier)
+                : null;
+            if (supplier is not null && supplierMembers is null) return;
+
+            bool RowMatches(SummaryRow row, SqlScopedNumericCell cell) =>
+                SummaryWorkClearIdentityMatches(row, cell) && (supplier is null
+                    ? IsOrdinarySummaryWorkRow(row) && row.SystemId == system &&
+                        procurement?.GetValueOrDefault(row.PositionId) is not { IsProcurementAbsent: false }
+                    : SingleSummaryWorkSupplier(row, column!) == supplier &&
+                        supplierMembers!.TryGetValue(row.PositionId, out var member) && member.InvoiceFact.HasValue == row.IsFact);
+
             var targets = new SqlScopedNumericCell[selection.Length];
             var ids = new HashSet<long>();
             for (var i = 0; i < selection.Length; i++)
             {
                 var row = selection[i];
-                if (row.PositionId <= 0 || row.SystemId != system || !ids.Add(row.PositionId) ||
+                if (row.PositionId <= 0 || !ids.Add(row.PositionId) ||
                     !originals.Numbers.TryGetValue((row.PositionId, field), out var number) ||
                     !number.Identity.Schema32Fixture || number.Identity.ProtocolEpoch != cursor.ProtocolEpoch ||
                     number.ContractId != contract ||
                     number.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
-                    procurement?.GetValueOrDefault(row.PositionId) is { IsProcurementAbsent: false } ||
-                    !SummaryWorkClearRowMatches(row, number)) return; // the complete selection, never an eligible subset
+                    !RowMatches(row, number)) return; // the complete selection, never an eligible subset
                 targets[i] = number;
             }
             if (targets.All(cell => cell.Value.Value is null)) return;
             // The menu names the same full selection the confirmation counts;
             // one selected row keeps the original caption.
             var item = new MenuItem { Header = targets.Length > 1 ? $"{caption} ({targets.Length})" : caption };
-            item.Click += async (_, _) => await ClearAsync(targets, field, caption, prompt);
+            SqlCostGroupOriginal Group()
+            {
+                if (supplier is not null && supplierMembers is not null)
+                    return SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(targets, supplier, supplierMembers);
+                var fullGroupIds = data.Rows.Where(record => record.SystemId == system).Select(record => record.Id);
+                return SqlCostGroupOriginal.FromOwnedSummary(targets, SqlCostGroupMode.System,
+                    systemId: system, fullGroupIds: fullGroupIds);
+            }
+            item.Click += async (_, _) => await ClearAsync(targets, field, caption, prompt, Group,
+                () => !selection.Where((row, i) => !RowMatches(row, targets[i])).Any());
             menu.Items.Add(item);
         }
 
-        async Task ClearAsync(SqlScopedNumericCell[] targets, string field, string caption, string prompt)
+        async Task ClearAsync(SqlScopedNumericCell[] targets, string field, string caption, string prompt,
+            Func<SqlCostGroupOriginal> createGroup, Func<bool> rowsCurrent)
         {
             // Revalidate after the modal, after worker preparation and at FIFO
             // admission. Current must not test the common writer's own busy flag.
@@ -127,8 +154,7 @@ public partial class EstimateView
                 ReferenceEquals(procurement, _scopedSummarySuppliers) && _summaryFeedObserved is { } currentObserved &&
                 currentObserved.Version == observed.Version && currentObserved.IsCompletedContinuationOf(observed) &&
                 _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
-                ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit) &&
-                selection.Where((row, i) => !SummaryWorkClearRowMatches(row, targets[i])).Any() == false;
+                ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit) && rowsCurrent();
             bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && Current();
             if (!Ready()) return;
             if (MessageBox.Show(window, $"{prompt} у выбранных позиций: {targets.Length}? Остальные цены не изменятся.",
@@ -149,9 +175,7 @@ public partial class EstimateView
                     {
                         // Full membership is a witness only. The command
                         // clears exactly the selected IDs, including native 0.
-                        var fullGroupIds = data.Rows.Where(record => record.SystemId == system).Select(record => record.Id);
-                        var group = SqlCostGroupOriginal.FromOwnedSummary(targets, SqlCostGroupMode.System,
-                            systemId: system, fullGroupIds: fullGroupIds);
+                        var group = createGroup();
                         var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, targets, Guid.NewGuid(), session,
                             targets.ToDictionary(cell => cell.PositionId, _ => string.Empty), Guid.NewGuid(), group,
                             requireInEstimate: true);

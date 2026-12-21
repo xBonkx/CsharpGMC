@@ -93,6 +93,32 @@ public sealed class ActMenuSourceTests
         Assert.DoesNotContain("Add(\"Открыть КС-2\"", tree);
     }
     [Fact]
+    public void AddExtraChecksThePublishedScopedWriterNotTheLegacyReadOnlySnapshot()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var code = File.ReadAllText(Path.Combine(app, "ActsEditorView.MoreCommands.cs"));
+        var add = code[code.IndexOf("private async void AddExtra_Click", StringComparison.Ordinal)..];
+        // Normal scoped snapshots intentionally leave the legacy writer disabled.
+        Assert.Contains("totals,rules,shared,false,", File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs")));
+        Assert.Contains("scoped ? ScopedExtraCanSubmit && _details is { Signed: false, ContractLocked: false } : !_contractLocked", add);
+        Assert.Contains("ReferenceEquals(Window.GetWindow(this), owner)", add);
+        Assert.Contains("ReferenceEquals(_sheet, sheet)", add);
+        Assert.Contains("IsCurrentReadCommand(target)", add);
+        Assert.DoesNotContain("|| _contractLocked", add);
+        var basis = add.IndexOf("await ReadScopedExtraAsync", StringComparison.Ordinal);
+        var submit = add.IndexOf("await SubmitScopedExtraAsync", StringComparison.Ordinal);
+        var dialog = add.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        Assert.True(dialog > 0 && basis > dialog && submit > basis);
+        Assert.Contains("CanAddHere()", add[..add.IndexOf("long defaultSystem", StringComparison.Ordinal)]);
+        Assert.Contains("!CanAddHere()", add[dialog..basis]);
+        Assert.Contains("!CanAddHere()", add[basis..submit]);
+        Assert.Contains("s.Id == value.SystemId", add[dialog..basis]);
+        Assert.Contains("!GridEditInteraction.TryCommitEditor(ActGrid) || !CanAddHere()", add[basis..submit]);
+    }
+
+    [Fact]
     public void MoreCommandsCaptureSnapshotAndNeverWriteInsideAddDialog()
     {
         DirectoryInfo? root = new(AppContext.BaseDirectory);

@@ -80,18 +80,53 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
         Assert.False(sale.MatchesOwnedReadback(result.Receipt!, numbers));
     }
 
-    [Fact]
-    public void PublishedMaterialsGroupMustKeepTheExactCapturedMembers()
+    private static SqlNoteWriteBaseline OrdinaryRoot(Guid epoch, long id)
     {
         var native = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
         void Set(string key, object value) => typeof(SqlNoteWriteBaseline).GetField($"<{key}>k__BackingField",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(native, value);
-        Set(nameof(native.Schema32Fixture), true); Set(nameof(native.ProtocolEpoch), Guid.NewGuid());
+        Set(nameof(native.Schema32Fixture), true); Set(nameof(native.ProtocolEpoch), epoch);
         Set(nameof(native.ContractId), 12L); Set(nameof(native.ObjectId), 13L);
-        Set(nameof(native.SystemId), 14L); Set(nameof(native.PositionId), 15L);
+        Set(nameof(native.SystemId), 14L); Set(nameof(native.PositionId), id);
         Set(nameof(native.Field), "note"); Set(nameof(native.Name), SqlWriteValue.From("Фланец"));
         Set(nameof(native.Unit), SqlWriteValue.From("шт")); Set(nameof(native.CatalogId), SqlWriteValue.From(null));
         Set(nameof(native.Form), SqlWriteValue.From(""));
+        return native;
+    }
+
+    [Theory]
+    [InlineData(33)]
+    [InlineData(2500)]
+    public void ExplicitMaterialsClearIsOneAtomicPriceAndFormulaReceipt(int count)
+    {
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var rows = Enumerable.Range(1, count).Select(i => new SqlScopedNumericCell(OrdinaryRoot(epoch, i),
+            SqlPositionNumericField.SalePrice, SqlWriteValue.From(i % 3 == 0 ? null : i % 3 == 1 ? 0d : 12.5d),
+            SqlWriteValue.From(i % 3 == 2 ? "\"25/2\"" : null))).ToArray();
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(epoch.ToString("N"), rows,
+            Guid.NewGuid(), session, rows.ToDictionary(r => r.PositionId, _ => "0"), Guid.NewGuid(),
+            requireInEstimate: true, clearMaterialsSalePrice: true);
+        Assert.True(command.IsOwnedFinancialSelection && command.RequiresOwnedMaterialsJournalProof);
+        Assert.NotNull(command.Intent.AtomicGroupId);
+        Assert.Equal(count * 2, command.Intent.Changes.Count);
+        Assert.All(command.Intent.Changes, change =>
+        {
+            Assert.True(change.Target.Field is "formula_price" or "price");
+            Assert.Equal(change.Target.Field == "formula_price" || change.Target.Id % 3 == 0
+                ? null : (object)0d, change.Desired.Value);
+        });
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undo = command.CreateInverse(session, result, Guid.NewGuid());
+        Assert.True(undo.RequiresOwnedMaterialsJournalProof);
+        Assert.Equal(command.Intent.Changes.Select(c => (c.Target, c.Expected)), undo.Intent.Changes.Select(c => (c.Target, c.Desired)));
+    }
+
+    [Fact]
+    public void PublishedMaterialsGroupMustKeepTheExactCapturedMembers()
+    {
+        var native = OrdinaryRoot(Guid.NewGuid(), 15);
         var cell = new SqlScopedNumericCell(native, SqlPositionNumericField.SalePrice,
             SqlWriteValue.From(10d), SqlWriteValue.From(null));
         var session = Guid.NewGuid();
