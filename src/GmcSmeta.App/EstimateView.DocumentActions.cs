@@ -138,12 +138,15 @@ public partial class EstimateView
         var discountNonce = _scopedReadNonce;
         var discountVisit = _scopedEstimateVisit;
         var discountOriginal = _scopedDiscountOriginal;
+        var discountFinancial = _scopedEstimateFinancial;
         bool DiscountOwnerCurrent() => Current() && discountNonce == _scopedReadNonce &&
             (discountNonce is null || DocumentHeaderLayout.IsVisible &&
-                discountVisit == _scopedEstimateVisit && ReferenceEquals(discountOriginal, _scopedDiscountOriginal));
+                discountVisit == _scopedEstimateVisit && ReferenceEquals(discountOriginal, _scopedDiscountOriginal) &&
+                ReferenceEquals(discountFinancial, _scopedEstimateFinancial));
         Add("Скидка на всю смету…", (_, _) => Discount_Click(DiscountOwnerCurrent), "Download",
             () => ordinary && DiscountOwnerCurrent() &&
-                (discountNonce is null ? CanChangeHeader(snapshot, revision, false) : ScopedDiscountReady(snapshot)));
+                (discountNonce is null ? CanChangeHeader(snapshot, revision, false)
+                    : ScopedDiscountReady(snapshot) || ScopedPriceDiscountReady(snapshot)));
         Add("Цены работ из справочника (где пусто)", FillWork_Click, "Book", () => ordinary && (_scopedReadNonce is null
             ? Write(false) : Current() && CanStartScopedFillWork(snapshot)),
             disabledReason: _scopedReadNonce is null ? null : () =>

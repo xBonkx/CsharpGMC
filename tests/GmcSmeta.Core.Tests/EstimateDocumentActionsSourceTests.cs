@@ -154,9 +154,10 @@ public sealed class EstimateDocumentActionsSourceTests
             menu.IndexOf("Add(\"Цены работ из справочника", StringComparison.Ordinal)];
         Assert.Contains("Discount_Click(DiscountOwnerCurrent)", entry);
         Assert.Contains("ordinary && DiscountOwnerCurrent()", entry);
-        Assert.Contains("discountNonce is null ? CanChangeHeader(snapshot, revision, false) : ScopedDiscountReady(snapshot)", entry);
+        Assert.Contains("ScopedDiscountReady(snapshot) || ScopedPriceDiscountReady(snapshot)", entry);
         Assert.Contains("DiscountOwnerCurrent() => Current() && discountNonce == _scopedReadNonce", menu);
         Assert.Contains("discountVisit == _scopedEstimateVisit && ReferenceEquals(discountOriginal, _scopedDiscountOriginal)", menu);
+        Assert.Contains("ReferenceEquals(discountFinancial, _scopedEstimateFinancial)", menu);
         var scoped = Source("EstimateView.ScopedDiscount.cs");
         var ready = scoped[scoped.IndexOf("private bool ScopedDiscountReady", StringComparison.Ordinal)..
             scoped.IndexOf("private bool ScopedArticleAvailable", StringComparison.Ordinal)];
@@ -164,10 +165,15 @@ public sealed class EstimateDocumentActionsSourceTests
             "Contains(SqlContractDiscountCommand.FixtureKind)", "original.Epoch == _scopedCursor?.ProtocolEpoch",
             "original.ContractId == _contractId", "original.ObjectId == _objectId" })
             Assert.Contains(gate, ready);
+        Assert.Contains("private bool ScopedPriceDiscountReady", ready);
+        Assert.Contains("SqlFinancialGraphCommand.SupportsEstimatePriceDiscount(basis.Original)", ready);
+        Assert.Contains("basis.Original.FixtureNonce == _scopedReadNonce", ready);
         var apply = scoped[scoped.IndexOf("private async Task ApplyScopedDiscountAsync", StringComparison.Ordinal)..
             scoped.IndexOf("private async Task SubmitScopedEstimateAsync", StringComparison.Ordinal)];
         Assert.Contains("!ownerCurrent()", apply);
-        Assert.Contains("!result.OnTotal", apply);
+        Assert.Contains("SqlContractDiscountCommand.CreateOwnedSchema32", apply);
+        Assert.Contains("SqlFinancialGraphCommand.CreateEstimatePriceDiscount", apply);
+        Assert.Contains("!ScopedPriceDiscountReady(estimate)", apply);
         Assert.Contains("ownerBeforeAdmission: ownerCurrent", apply);
         Assert.DoesNotContain("SqlServerEditorOps.ApplyDiscount", apply);
     }

@@ -56,79 +56,15 @@ public static class SqlServerEditorOps
             if(Convert.ToDouble(discount.ExecuteScalar(),CultureInfo.InvariantCulture)!=0d)
                 return SqlServerDatabase.SaveResult.Fail("Сначала снимите итоговую скидку, чтобы не применить две скидки.",rev);
         }
-        var k = (double)(1m - percent / 100m);
-        int digits = wholeRubles ? 0 : 2;
-        decimal Scale(decimal v) => decimal.Round(v * (decimal)k, digits, MidpointRounding.AwayFromZero);
-
-        var changed = 0;
-        using (var update = new SqlCommand(
-            "UPDATE p SET p.price = CAST(ROUND(p.price * @k, @digits) AS FLOAT) " +
-            "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-            "WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 " +
-            "AND ISNULL(p.price,0) <> 0", conn, tx))
-        {
-            update.Parameters.AddWithValue("@k", k);
-            update.Parameters.AddWithValue("@digits", digits);
-            update.Parameters.AddWithValue("@cid", contractId);
-            changed += update.ExecuteNonQuery();
-        }
-        // Формулы цен устаревают при любой записи цены (update_position).
-        ClearFormula(conn, tx, contractId, "price");
-
-        if (smr && smrMode == "pos")
-            using (var update = new SqlCommand(
-                "UPDATE p SET p.work_price = CAST(ROUND(p.work_price * @k, @digits) AS FLOAT) " +
-                "FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id " +
-                "WHERE sy.contract_id=@cid AND p.parent_id IS NULL AND p.out_of_kp=0 " +
-                "AND ISNULL(p.work_price,0) <> 0", conn, tx))
-            {
-                update.Parameters.AddWithValue("@k", k);
-                update.Parameters.AddWithValue("@digits", digits);
-                update.Parameters.AddWithValue("@cid", contractId);
-                update.ExecuteNonQuery();
-                ClearFormula(conn, tx, contractId, "work_price");
-            }
-
-        if (smr && smrMode == "systems")
-            using (var update = new SqlCommand(
-                "UPDATE sy SET sy.smr_amount = CAST(ROUND(sy.smr_amount * @k, @digits) AS FLOAT) " +
-                "FROM dbo.systems sy WHERE sy.contract_id=@cid AND ISNULL(sy.smr_amount,0) <> 0", conn, tx))
-            {
-                update.Parameters.AddWithValue("@k", k);
-                update.Parameters.AddWithValue("@digits", digits);
-                update.Parameters.AddWithValue("@cid", contractId);
-                update.ExecuteNonQuery();
-            }
-        else if (smr && smrMode != "percent")
-            using (var update = new SqlCommand(
-                "UPDATE dbo.contracts SET smr_amount = CAST(ROUND(smr_amount * @k, 2) AS FLOAT) " +
-                "WHERE id=@id AND ISNULL(smr_amount,0) <> 0", conn, tx))
-            {
-                update.Parameters.AddWithValue("@k", k);
-                update.Parameters.AddWithValue("@id", contractId);
-                update.ExecuteNonQuery();
-            }
-
-        using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,contract_id,object_id) " +
-            "VALUES (@ts,@user,N'contract',@id,N'discount',@details,@contract,@object)", conn, tx))
-        {
-            log.Parameters.AddWithValue("@ts", DateTime.Now);
-            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-            log.Parameters.AddWithValue("@id", contractId);
-            log.Parameters.AddWithValue("@details",
-                $"{title}: скидка {percent.ToString("0.##", CultureInfo.InvariantCulture)}% ({changed} строк)");
-            log.Parameters.AddWithValue("@contract", contractId);
-            log.Parameters.AddWithValue("@object", objectId);
-            log.ExecuteNonQuery();
-        }
+        SqlEstimatePriceDiscount.ApplyCore(conn, tx, contractId, objectId, title, smrMode,
+            percent, smr, wholeRubles);
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated);
     }
 
     /// <summary>Сброс устаревшей формулы цены у строк сметы (set_formula(f, None)).</summary>
-    private static void ClearFormula(SqlConnection conn, SqlTransaction tx, long contractId, string field)
+    internal static void ClearFormula(SqlConnection conn, SqlTransaction tx, long contractId, string field)
     {
         var updates = new List<(long Id, string Json)>();
         using (var read = new SqlCommand(

@@ -390,6 +390,13 @@ public partial class EstimateView
         (original.Standalone is not null) == _isKp && (original.Standalone is not { } standalone ||
             !estimate.MoneyFromStages && standalone.Totals == estimate.Totals);
 
+    private bool ScopedPriceDiscountReady(EstimateDocument estimate) =>
+        ScopedEstimateReady(estimate) && CanTransferDocument && !estimate.Locked && !_doc.IsStage &&
+        _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
+        _scopedEstimateFinancial is { } basis && FinancialBasisCurrent(basis, _scopedCursor) &&
+        basis.Original.EstimateCells && basis.Original.FixtureNonce == _scopedReadNonce &&
+        basis.Original.Identity.ObjectId == _objectId && SqlFinancialGraphCommand.SupportsEstimatePriceDiscount(basis.Original);
+
     private bool ScopedArticleAvailable(SqlTotalsArticleOriginal? original, SqlTotalsArticle article)
     {
         if (original is null || original.ContractId != _contractId ||
@@ -932,6 +939,29 @@ public partial class EstimateView
                 result.Percent, Guid.NewGuid(), _scopedSession);
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Скидка",
                 "discount_percent", result.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ownerBeforeAdmission: ownerCurrent);
+        }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+    }
+
+    private async Task ApplyScopedPriceDiscountAsync(EstimateDocument estimate,
+        EstimateDiscountInput.Preview result, string connectionString, int contractId, Func<bool> ownerCurrent)
+    {
+        if (!ownerCurrent() || _scopedReadNonce is not { } nonce || _scopedCursor is not { } cursor ||
+            result.OnTotal || !ScopedPriceDiscountReady(estimate) || _scopedEstimateFinancial is not { } basis ||
+            contractId != _contractId || !string.Equals(connectionString, _sqlConnectionString, StringComparison.Ordinal) ||
+            !SqlFinancialGraphCommand.SupportsEstimatePriceDiscount(basis.Original) ||
+            basis.Original.FixtureNonce != nonce || basis.Original.Identity.ProtocolEpoch != cursor.ProtocolEpoch)
+        {
+            SetStatus("Скидка недоступна: контекст S-01 изменился. Обновите смету.", true);
+            return;
+        }
+        try
+        {
+            var command = SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis.Original,
+                result.Percent, result.Smr, result.WholeRubles, Guid.NewGuid(), _scopedSession);
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Скидка на расценки",
+                "price", result.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ownerBeforeAdmission: ownerCurrent);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }

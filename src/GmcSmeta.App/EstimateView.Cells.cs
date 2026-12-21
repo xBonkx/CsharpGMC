@@ -375,9 +375,10 @@ public partial class EstimateView
         if (!ownerCurrent() || _estimate is not {Locked:false} estimate) return;
         var scoped=_scopedReadNonce is not null;
         var scopedReady=scoped && ScopedDiscountReady(estimate);
+        var scopedPriceReady=scoped && ScopedPriceDiscountReady(estimate);
         if (scoped)
         {
-            if (!scopedReady)
+            if (!scopedReady && !scopedPriceReady)
             { SetStatus("Скидка недоступна: обновите смету.",true); return; }
         }
         else if (_doc.IsStage || !CanChangeHeader(estimate, _serverRevision, false))
@@ -388,20 +389,25 @@ public partial class EstimateView
         var targetContract=_contractId;
         bool SameTarget() => _sqlConnectionString==targetConnection && _contractId==targetContract;
         var canApply=scoped
-            ? scopedReady
+            ? scopedReady || scopedPriceReady
             : SqlSchemaCompatibility.Schema31WritesAllowed(_sqlConnectionString)&&estimate.SupportsFinalDiscount&&!_doc.IsStage;
         var dialog=new EstimateDiscountDialog(new(
             totals.Total+totals.DiscountAmount,totals.Total,totals.Materials,totals.Smr,
-            estimate.SmrMode=="percent",totals.DiscountPercent,canApply), totalOnly:scoped)
+            estimate.SmrMode=="percent",totals.DiscountPercent,canApply), totalOnly:scoped && !scopedPriceReady)
             {Owner=Window.GetWindow(this)};
         if(dialog.ShowDialog()!=true||dialog.Result is not {Changed:true} result)return;
         if(!SameTarget())
         { SetStatus("Смета изменилась. Откройте окно скидки заново.",true);return; }
         if (scoped)
         {
-            if (!result.OnTotal)
-            { SetStatus("В режиме S-01 доступна только скидка на итог.",true); return; }
-            await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract,ownerCurrent);
+            if (result.OnTotal)
+            {
+                await ApplyScopedDiscountAsync(estimate,result,targetConnection,targetContract,ownerCurrent);
+                return;
+            }
+            if (!scopedPriceReady || !ScopedPriceDiscountReady(estimate))
+            { SetStatus("Скидка на расценки недоступна: обновите смету.",true); return; }
+            await ApplyScopedPriceDiscountAsync(estimate,result,targetConnection,targetContract,ownerCurrent);
             return;
         }
         if(!CanChangeHeader(estimate, baselineRevision, false))
