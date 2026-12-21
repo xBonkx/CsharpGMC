@@ -6,7 +6,7 @@ using Entry = GmcSmeta.Core.Db.SqlSectionOrderOriginal.Entry;
 
 namespace GmcSmeta.Core.Db;
 
-// One ordinary root system inside its own standalone KP. The previous
+// One ordinary system or leaf subsection inside its own standalone KP. The previous
 // physical copy remains shared; this owns original, journal and exact inverse.
 internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
 {
@@ -17,6 +17,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
     public string Kind => FixtureKind;
     private readonly Basis original;
     private readonly string name;
+    private readonly long? sourceParent;
     private readonly Inverse? inverse;
 
     internal readonly record struct Position(long Id, long? ParentId, int Order);
@@ -56,7 +57,10 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         if (snapshot.Locked || snapshot.MoneyFromStages ||
             snapshot.NativeSectionOrders is not { Count: > 0 and < SqlKpCopySourceSnapshot.MaxSystems } ||
             snapshot.NativePositionOrders is null) return false;
-        return snapshot.Rows.Any(r => r.IsSystem && r.SystemId == source && r.ParentSystemId is null) &&
+        var selected = snapshot.Rows.FirstOrDefault(r => r.IsSystem && r.SystemId == source);
+        return selected is not null &&
+            (selected.ParentSystemId is not int parent || snapshot.Rows.Any(r =>
+                r.IsSystem && r.SystemId == parent && r.ParentSystemId is null)) &&
             !snapshot.Rows.Any(r => r.IsSystem ? r.ParentSystemId == source :
                 r.SystemId == source && (r.OutOfKp || r.IsAreaSummary));
     }
@@ -84,7 +88,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
             RequireOriginalOrder(order, source);
             RequireOrder(conn, tx, owner.ContractId, order, ct);
             return new Basis(owner, source, Array.AsReadOnly(order), Array.AsReadOnly(positions),
-                ReadNative(conn, tx, owner, source, positions, ct));
+                ReadNative(conn, tx, owner, source, order.Single(e => e.Id == source).ParentId, positions, ct));
         }, token);
 
     internal static SqlSystemCopyCommand Create(string nonce, Basis basis, string name, Guid operation, Guid session) =>
@@ -98,6 +102,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         FixtureNonce = nonce;
         original = basis;
         this.name = name;
+        sourceParent = basis.Order.Single(e => e.Id == basis.Source).ParentId;
         this.inverse = inverse;
         var target = new SqlWriteTarget(SqlWriteEntity.Contract, basis.Owner.ContractId, CopyField);
         var value = SqlWriteValue.From((inverse?.Forward.OperationId ?? operation).ToString("N"));
@@ -112,6 +117,10 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
                 SqlWriteValue.From(inverse?.Map.DestinationDigest))
         }).Concat(basis.Order.Select(entry => new SqlWriteExpectation(
             new(SqlWriteEntity.System, entry.Id, "copy_original_order"), SqlWriteValue.From(entry.Order))));
+        // Peer memberships matter when a copy is inserted inside the existing group.
+        if (sourceParent is not null)
+            dependencies = dependencies.Concat(basis.Order.Select(entry => new SqlWriteExpectation(
+                new(SqlWriteEntity.System, entry.Id, "copy_original_parent"), SqlWriteValue.From(entry.ParentId))));
         Intent = new(operation, session, Kind,
             [new(target, inverse is null ? empty : value, inverse is null ? value : empty)],
             dependencies, atomicGroupId: operation, protocolEpoch: basis.Owner.ProtocolEpoch);
@@ -153,11 +162,11 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
             RequireOrder(conn, tx, contract, expected, default);
             var positions = RemapPositions(original.Positions, undo.Map);
             if (!undo.Payload.AsSpan().SequenceEqual(SqlKpCopyReceiptMap.ReadSystemUndo(conn, tx, undo.Forward)) ||
-                !StringComparer.Ordinal.Equals(undo.Map.DestinationDigest, ReadNative(conn, tx, owner, undo.Map.TargetId, positions, default)))
+                !StringComparer.Ordinal.Equals(undo.Map.DestinationDigest, ReadNative(conn, tx, owner, undo.Map.TargetId, sourceParent, positions, default)))
                 throw Changed();
             SqlKpCopyUndoSql.RequireSystemEdgesUnoccupied(conn, tx, undo.Map, positions, removed: false);
             var rank = expected.Single(s => s.Id == undo.Map.TargetId).Order;
-            SqlKpCopyUndoSql.RemoveOnlySystemCopy(conn, tx, undo.Map, positions, contract, rank, expected.Length - rank - 1);
+            SqlKpCopyUndoSql.RemoveOnlySystemCopy(conn, tx, undo.Map, positions, contract, sourceParent, rank, expected.Length - rank - 1);
             var audit = SqlServerWorkspace.LogOwnSystemCopyUndo(conn, tx, owner, undo.Map.TargetId, intent.OperationId, undo.Forward.OperationId);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (!SqlKpCopyUndoSql.IsSystemSchemaEligible(conn, tx, default)) throw Changed();
@@ -175,20 +184,22 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         else
         {
             RequireOrder(conn, tx, contract, original.Order, default);
-            if (ReadNative(conn, tx, owner, original.Source, original.Positions, default) != original.NativeDigest) throw Changed();
+            if (ReadNative(conn, tx, owner, original.Source, sourceParent, original.Positions, default) != original.NativeDigest) throw Changed();
             var graph = SqlServerSystemCopy.CopyGraphInTransaction(conn, tx, contract, original.Source, contract, name, out var refusal, this)
                 ?? throw new SqlWriteDependencyException(refusal ?? "Не удалось скопировать систему.");
             var map = SqlKpCopyReceiptMap.Capture(conn, tx, original.Source, graph.RootId);
             if (map.Sections.Count != 1 || map.Sections[0] != new SqlKpCopyReceiptMap.Edge(original.Source, graph.RootId))
                 throw Changed();
             var positions = RemapPositions(original.Positions, map);
-            var digest = ReadNative(conn, tx, owner, graph.RootId, positions, default);
+            var digest = ReadNative(conn, tx, owner, graph.RootId, sourceParent, positions, default);
             var terminal = new SqlWriteReceipt(intent, receipt.Changes)
                 { GeneratedIdentity = map.WithDestinationProof(digest).Encode(intent, FixtureNonce) };
             SqlWriteReceiptStore.Record(conn, tx, intent, terminal);
             SqlPositionCopy.VerifySectionMap(conn, tx, contract, contract, owner.ObjectId, positions.Length);
+            if (sourceParent is not null)
+                RequireOrder(conn, tx, contract, CopiedOrder(original.Order, original.Source, graph.RootId), default);
             SqlKpCopyUndoSql.RequireSystemEdgesUnoccupied(conn, tx, map, positions, removed: false);
-            if (ReadNative(conn, tx, owner, graph.RootId, positions, default) != digest) throw Changed();
+            if (ReadNative(conn, tx, owner, graph.RootId, sourceParent, positions, default) != digest) throw Changed();
             receipt = terminal;
         }
         if (SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, contract) != owner) throw Changed();
@@ -227,7 +238,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         }
         var map = ReadMap(SqlKpCopyReceiptMap.ReadStored(conn, tx, Intent, token), Intent);
         RequireOrder(conn, tx, contract, CopiedOrder(original.Order, original.Source, map.TargetId), token);
-        if (ReadNative(conn, tx, original.Owner, map.TargetId, RemapPositions(original.Positions, map), token) != map.DestinationDigest)
+        if (ReadNative(conn, tx, original.Owner, map.TargetId, sourceParent, RemapPositions(original.Positions, map), token) != map.DestinationDigest)
             throw Changed();
         return map.TargetId;
     }
@@ -277,9 +288,10 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
     internal static Entry[] CopiedOrder(IReadOnlyList<Entry> basis, long source, long copy)
     {
         var byId = basis.ToDictionary(e => e.Id);
+        var parent = byId[source].ParentId;
         return SystemCopySource.InsertCopyOrder(basis.Select(e => new SystemCopySource.Section(e.Id, e.ParentId)).ToArray(),
-                source, copy, [], subsection: false)
-            .Select((id, rank) => id == copy ? new Entry(id, null, rank) : byId[id] with { Order = rank }).ToArray();
+                source, copy, [], subsection: parent is not null)
+            .Select((id, rank) => id == copy ? new Entry(id, parent, rank) : byId[id] with { Order = rank }).ToArray();
     }
 
     internal static void RequireOriginalOrder(IReadOnlyList<Entry> basis, long source)
@@ -287,7 +299,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         if (basis.Count is < 1 or >= SqlKpCopySourceSnapshot.MaxSystems ||
             basis.Any(e => e.Id <= 0 || e.StageSource is not null || e.Outside is not null) ||
             !basis.Select(e => e.Order).SequenceEqual(Enumerable.Range(0, basis.Count)) ||
-            !basis.Any(e => e.Id == source && e.ParentId is null) || basis.Any(e => e.ParentId == source) ||
+            !basis.Any(e => e.Id == source) || basis.Any(e => e.ParentId == source) ||
             !CopiedOrder(basis, source, long.MaxValue).Where(e => e.Id != long.MaxValue).Select(e => e.Id)
                 .SequenceEqual(basis.Select(e => e.Id))) throw Changed();
     }
@@ -310,7 +322,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
     }
 
     private static string ReadNative(SqlConnection conn, SqlTransaction tx, SqlSectionIdentity owner,
-        long system, IReadOnlyList<Position> positions, CancellationToken token)
+        long system, long? parent, IReadOnlyList<Position> positions, CancellationToken token)
     {
         var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? " WITH (FORCESEEK) " : " WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ";
         using var cmd = new SqlCommand(PositionShapeSql + """
@@ -324,7 +336,8 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
             WHERE c.id=@doc AND c.object_id=@owner;
             SELECT sy.id AS witness_id,sy.* FROM dbo.systems sy
             """ + hint + """
-            WHERE sy.id=@system AND sy.contract_id=@doc AND sy.parent_id IS NULL
+            WHERE sy.id=@system AND sy.contract_id=@doc
+                AND (sy.parent_id=@parent OR (sy.parent_id IS NULL AND @parent IS NULL))
                 AND NOT EXISTS (SELECT 1 FROM dbo.systems child
             """ + hint + """
                     WHERE child.parent_id=sy.id);
@@ -344,6 +357,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         cmd.Parameters.Add("@doc", SqlDbType.BigInt).Value = owner.ContractId;
         cmd.Parameters.Add("@owner", SqlDbType.BigInt).Value = owner.ObjectId;
         cmd.Parameters.Add("@system", SqlDbType.BigInt).Value = system;
+        cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)parent ?? DBNull.Value;
         cmd.Parameters.Add("@limit", SqlDbType.Int).Value = positions.Count + 1;
         BindPositionShape(cmd, positions);
         using var cancel = SqlReadCancellation.Register(cmd, token);

@@ -304,7 +304,7 @@ public partial class EstimateView
                 {
                     var basis = ContractHeaderCommand.ReadInSnapshot(conn, tx, _contractId, header.ObjectId,
                         cursor.ProtocolEpoch, ct, expectedAgreementId: header.AgreementId);
-                    if (header.MatchesReadback(basis, confirmedHeader.Receipt))
+                    if (header.MatchesReadback(basis, confirmedHeader.Receipt) && header.MatchesFormDirectory(conn, tx, write: false, ct))
                         headerReadback = confirmedHeader.Receipt.OperationId;
                 }
                 catch (SqlWriteDependencyException) { /* revoked or superseded owner */ }

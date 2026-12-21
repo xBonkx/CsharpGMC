@@ -134,8 +134,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return name;
     }
 
-    internal static bool CanReassign(SqlProcurementFieldOriginal[] rows) =>
-        rows.Length is > 0 and <= SqlProcurementFieldCommand.MaxPositions &&
+    // A wide, explicit Materials selection keeps all seven possible per-row
+    // locks and reserves the same five shared keys as first assignment.
+    internal const int MaxMaterialsReassignmentPositions = (SqlWriteScopeLocks.MaxDomainRequests - 5) / 7;
+
+    internal static bool CanReassign(SqlProcurementFieldOriginal[] rows, bool wideMaterials = false) =>
+        rows.Length > 0 && rows.Length <= (wideMaterials ? MaxMaterialsReassignmentPositions : SqlProcurementFieldCommand.MaxPositions) &&
         rows.Select(r => r.PositionId).Distinct().Count() == rows.Length &&
         rows.Select(r => r.ProcurementId).Distinct().Count() == rows.Length &&
         rows.All(r => r.ContractId == rows[0].ContractId && r.ProtocolEpoch == rows[0].ProtocolEpoch &&
@@ -183,7 +187,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         string name, Guid operation, Guid session, bool summaryLeaves, bool component = false)
     {
         if (component ? selection.Length != 1 || !CanReassignComponent(selection[0]) :
-                !CanReassign(selection) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
+                !CanReassign(selection, wideMaterials: !summaryLeaves) || (summaryLeaves && selection.Any(row => row.Companion?.Value is not string ||
                     row.Identity.ParentId is not null || row.LegalBase is not null || row.LegalOutOfKp == true)))
             throw new SqlWriteDependencyException("Нет подтверждённой закупки для назначения поставщика.");
         var rows = selection.OrderBy(r => r.PositionId).ToArray();
@@ -652,7 +656,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     internal static string ReassignmentSql(int count)
     {
-        if (count is < 1 or > SqlProcurementFieldCommand.MaxPositions)
+        if (count is < 1 or > MaxMaterialsReassignmentPositions)
             throw new ArgumentOutOfRangeException(nameof(count));
         var positions = string.Join(",", Enumerable.Range(0, count).Select(i => $"@position{i}"));
         return SqlServerCostOperations.MaterialSupplierUpdateSql(positions, "", exactAssignmentRows: count) +

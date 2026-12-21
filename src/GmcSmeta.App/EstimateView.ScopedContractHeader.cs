@@ -10,7 +10,7 @@ public partial class EstimateView
 {
     private bool _scopedContractHeaderOpening;
     private Action? _ownedDocumentActionAfterRead;
-    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits, string? DateText, string? BasisDate, string? NumberText, string? BasisNumber, ContractHeaderCommand.ApplicationCard? Card, string? BasisName, string? BasisNote)? _scopedContractHeaderDraft;
+    private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits, string? DateText, string? BasisDate, string? NumberText, string? BasisNumber, ContractHeaderCommand.ApplicationCard? Card, string? BasisName, string? BasisNote, string? Form)? _scopedContractHeaderDraft;
 
     // The properties belong to the document header, not to an active
     // estimate-grid editor. An ordinary KP keeps that header over its
@@ -198,7 +198,9 @@ public partial class EstimateView
             var companies = basis.Companies?.Select(company => company.Display).ToList() ?? [];
             if (info.CompanyId is long existing && companies.All(company => company.Id != existing))
                 companies.Add(new(existing, snapshot.Company, (decimal)info.VatRate));
-            IReadOnlyList<ObjectTag> tags = info.Form.Length == 0 ? [] : [new(info.Form, info.Form)];
+            IReadOnlyList<ObjectTag> tags = basis.FormOptions?.Select(tag =>
+                new ObjectTag(tag.Key, tag.Key == "" ? "— обычный" : tag.Name ?? tag.Key)).ToArray()
+                ?? (info.Form.Length == 0 ? [] : [new(info.Form, info.Form)]);
             var dialog = new ContractDialog(snapshot.ObjectName, info, companies, tags, [], false) { Owner = main };
             var linkedApplication = basis.Card is not null;
             var historicalDs = info.Kind == "dop";
@@ -218,7 +220,10 @@ public partial class EstimateView
             // Do not turn a name/note edit of an existing unassigned KP into
             // an implicit assignment by the dialog's new-document default.
             if (info.CompanyId is null) dialog.CompanyCombo.SelectedIndex = 0;
-            dialog.KindCombo.IsEnabled = dialog.TagCombo.IsEnabled = false;
+            dialog.KindCombo.IsEnabled = false;
+            dialog.TagCombo.IsEnabled = basis.FormOptions is { Count: > 1 };
+            dialog.TagCombo.ToolTip = dialog.TagCombo.IsEnabled
+                ? "Сохраняйте изменение формы отдельно от других реквизитов." : null;
             dialog.NumberBox.IsReadOnly = !basis.NumberEligible;
             if (!basis.NumberEligible && !linkedApplication) dialog.NumberBox.ToolTip = "Номер нельзя изменить: для этого КП не подтверждено безопасное перенумерование.";
             var initialVatText = dialog.VatBox.Text;
@@ -249,6 +254,8 @@ public partial class EstimateView
                     else
                         dialog.NumberBox.ToolTip = $"Номер из черновика: «{numberText}». Сверьте номер и связанность документа.";
                 }
+                if (draft.Form is { } form)
+                    dialog.TagCombo.ToolTip = $"Форма из черновика: «{form}». Сверьте справочник и выберите форму заново.";
                 if (draft.VatText is { } vatText)
                 {
                     if (draft.BasisCompany != info.CompanyId || draft.BasisVatBits != BitConverter.DoubleToInt64Bits(info.VatRate))
@@ -262,12 +269,14 @@ public partial class EstimateView
             var changedNumber = basis.NumberEligible && !StringComparer.Ordinal.Equals(value.Number, info.Number.Trim());
             var changedCompany = value.CompanyId != info.CompanyId;
             var changedVat = value.VatRate != initialVatValue;
+            var changedForm = dialog.TagCombo.IsEnabled && value.Form != info.Form;
             // Do not write the rounded display of an untouched native FLOAT, including a name/note retry.
             var submittedVat = changedCompany || changedVat ? value.VatRate : null;
             _scopedContractHeaderDraft = (connection, nonce, session, id, value.Name, value.Note, value.CompanyId,
                 changedCompany || changedVat ? dialog.VatBox.Text : null, info.CompanyId, BitConverter.DoubleToInt64Bits(info.VatRate),
                 changedDate ? dialog.DateBox.Text : null, basis.Identity.NativeDate,
-                changedNumber ? dialog.NumberBox.Text : null, basis.Identity.NativeNumber, basis.Card, basis.Row.Name, basis.Row.Note);
+                changedNumber ? dialog.NumberBox.Text : null, basis.Identity.NativeNumber, basis.Card, basis.Row.Name, basis.Row.Note,
+                changedForm ? value.Form : null);
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");
             var prepared = await Task.Run(() =>
             {
@@ -277,7 +286,7 @@ public partial class EstimateView
                         { AgreementId = basis.Card!.Id, AnnexNumber = basis.Identity.AnnexNumber }, Guid.NewGuid(), session)
                     : ContractHeaderCommand.Create(nonce, basis, new(Kind: info.Kind, Number: changedNumber ? value.Number : info.Number, Date: value.Date,
                     Name: value.Name, CompanyId: value.CompanyId, VatRate: submittedVat,
-                    Note: value.Note, Form: info.Form), Guid.NewGuid(), session);
+                    Note: value.Note, Form: changedForm ? value.Form : info.Form), Guid.NewGuid(), session);
                 return command is null ? null : SqlWriteExecutor.Prepare(command.Intent, command);
             }, cancellation.Token);
             if (!Current()) throw new SqlWriteDependencyException("Вкладка изменилась. Введённые реквизиты оставлены в черновике.");

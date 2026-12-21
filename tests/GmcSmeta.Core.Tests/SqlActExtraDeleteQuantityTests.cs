@@ -163,11 +163,14 @@ public sealed class SqlActExtraDeleteQuantityTests
     }
 
     [Theory]
-    [InlineData("pos")]
-    [InlineData("sum")]
-    [InlineData("percent")]
-    [InlineData("systems")]
-    public void SpecialEmptyPrivateExtraNeedsExactDsAndAnUnchangedPayableForm(string smrMode)
+    [InlineData("pos",0d)]
+    [InlineData("sum",0d)]
+    [InlineData("sum",12.345678d)]
+    [InlineData("percent",0d)]
+    [InlineData("percent",1_000_000_000_000d)]
+    [InlineData("systems",0d)]
+    [InlineData("systems",0.001d)]
+    public void SpecialEmptyPrivateExtraNeedsExactDsAndAnUnchangedPayableForm(string smrMode,double originalSmr)
     {
         const System.Reflection.BindingFlags access = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
         var date = new DateTime(2026,12,16);
@@ -189,7 +192,8 @@ public sealed class SqlActExtraDeleteQuantityTests
         var paidLine = Own with { Id=12, PositionId=paid.Id, Qty=1d };
         var ds = new SqlActQuantityCommand.SpecialWorkWitness(SqlWriteValue.From(null),
             SqlWriteValue.From(""),SqlWriteValue.From("A"));
-        var original = new SqlActExtraCommand.Original(Header(scope,true),5,"system",0d,0d,[empty,paid],[zero,paidLine],[],
+        var original = new SqlActExtraCommand.Original(Header(scope,true,smr:originalSmr),5,"system",originalSmr,0d,
+            [empty,paid],[zero,paidLine],[],
             LinkedDeletionTarget:empty.Id,ProtectedDeletion:new(0,"empty")) {SpecialRequisites=ds};
         SqlActExtraCommand Delete(SqlActExtraCommand.Original value) =>
             SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),value,empty.Id,Guid.NewGuid(),Guid.NewGuid());
@@ -200,17 +204,21 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.Equal(smrMode=="pos",command.Intent.Changes.Any(c=>c.Target.Field=="smr_amount"));
         if(smrMode!="pos")
         {
-            foreach(var amount in new double?[]{null, -0d, 0.001d, 12.34d})
-                Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,true,smr:amount)}));
-            Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Smr=1d}));
-            Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope with {SmrMode="unknown"},true)}));
+            Assert.True(SqlActExtraCommand.SameSpecialEmptyHeader(original.Header,Header(scope,true,smr:originalSmr)));
+            var changedSmr=originalSmr==1_000_000_000_000d ? Math.BitDecrement(originalSmr) : Math.BitIncrement(originalSmr);
+            Assert.False(SqlActExtraCommand.SameSpecialEmptyHeader(original.Header,Header(scope,true,smr:changedSmr)));
+            Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Smr=changedSmr}));
+            foreach(var amount in new double?[]{null,-0d,-0.001d,1_000_000_000_001d})
+                Assert.False(SqlActExtraCommand.CanDeleteSpecialEmpty(Header(scope,true,smr:amount)));
+            Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with
+                {Header=Header(scope with {SmrMode="unknown"},true,smr:originalSmr)}));
         }
-        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,false)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,false,smr:originalSmr)}));
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {SpecialRequisites=null}));
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Positions=[empty],Lines=[zero]}));
-        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,true,transport:1d)}));
-        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope with {Discount=1},true)}));
-        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope with {GrossAdjustmentCents=1},true)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,true,transport:1d,smr:originalSmr)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope with {Discount=1},true,smr:originalSmr)}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope with {GrossAdjustmentCents=1},true,smr:originalSmr)}));
     }
 
     [Fact]

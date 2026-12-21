@@ -182,7 +182,7 @@ public partial class ProcurementPane
     {
         var (title,emptyValues,applyText)=field switch
         {
-            SqlProcurementField.OrderRef when orderAndInvoice => ("Импорт заказов и счетов","номера заказа и счёта","Заполнить оба номера"),
+            SqlProcurementField.OrderRef when orderAndInvoice => ("Импорт заказов и счетов","пустые номера заказов и счетов","Заполнить номера"),
             SqlProcurementField.OrderRef => ("Импорт номеров заявок / заказов","пустые номера заявок / заказов","Заполнить номера"),
             SqlProcurementField.Stage => ("Импорт статусов закупки","пустые статусы закупки","Заполнить статусы"),
             SqlProcurementField.Supplier => ("Импорт поставщика","пустые поля «Поставщик»","Назначить поставщика"),
@@ -263,9 +263,21 @@ public partial class ProcurementPane
             _ => targets[id].InvoiceRef
         };
         return string.Join(Environment.NewLine,preview.Decisions.Select(d=>
-            inputs.TryGetValue(d.PositionId!.Value,out var fill)
-                ? pair is { } refs ? $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: заказ \"{Visible(fill)}\", счёт \"{Visible(refs.Invoices[d.PositionId.Value])}\"" : $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(field==SqlProcurementField.Stage ? SqlServerProcurement.StatusLabel(fill) : fill)}\""
-                : $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: без изменений (\"{Visible(Existing(d.PositionId.Value))}\")"));
+        {
+            var id=d.PositionId!.Value;
+            var prefix=$"Строка {d.WorkbookRow(preview.Rows)}, ID {id}: ";
+            var hasFill=inputs.TryGetValue(id,out var fill);
+            if(pair is { } refs)
+            {
+                var order=hasFill ? $"заказ \"{Visible(fill!)}\"" : "";
+                var invoice=refs.Invoices.TryGetValue(id,out var number) ? $"счёт \"{Visible(number)}\"" : "";
+                if(order.Length!=0 || invoice.Length!=0)
+                    return prefix+order+(order.Length!=0 && invoice.Length!=0 ? ", " : "")+invoice;
+            }
+            return prefix+(hasFill
+                ? $"\"{Visible(field==SqlProcurementField.Stage ? SqlServerProcurement.StatusLabel(fill!) : fill!)}\""
+                : $"без изменений (\"{Visible(Existing(id))}\")");
+        }));
     }
 
     private static string? PickSheet(IReadOnlyList<string> sheets)

@@ -402,6 +402,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Общий объём доппозиции не равен составу актов.");
     }
 
+    // SyncActWork only writes positional SMR. Manual SMR stays bit-exact
+    // through the existing displayed, transaction and post-journal checks.
     internal static bool CanDeleteSpecialEmpty(SqlActChargeOriginal header) =>
         header.Identity is { SpecialForm:not null, Signed:false, GrossAdjustmentCents:0,
             SectionJson.Length:0, ManualTotalCents:-1, SmrBySystem:false, DiscountOverride:false,
@@ -410,7 +412,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         header.Value.Equals(SqlWriteValue.From(0d)) &&
         header.UnselectedAmounts is [var transport, var smr] && transport.MatchesNative(0d) &&
         (header.Identity.SmrMode=="pos" ||
-            SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) && smr.MatchesNative(0d));
+            SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) &&
+            (smr.MatchesNative(0d) || smr.Value is double amount && amount is >0d and <=(double)NumberText.MaxNumber));
 
     internal static bool SameSpecialEmptyHeader(SqlActChargeOriginal expected,SqlActChargeOriginal actual) =>
         CanDeleteSpecialEmpty(expected) && CanDeleteSpecialEmpty(actual) && expected.ActId==actual.ActId &&

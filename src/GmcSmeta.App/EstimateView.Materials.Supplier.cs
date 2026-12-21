@@ -498,9 +498,10 @@ public partial class EstimateView
         // and same-name/unit views. Supplier view cohorts use their transition.
         var existing = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
             _materialsMode is "kp" or "same" && selection.All(r => !r.IsGroup && !r.IsSub) &&
-            ids.Length is > 0 and <= SqlProcurementFieldCommand.MaxPositions && ids.All(basis.Originals.ContainsKey)
+            ids.Length is > 0 and <= SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions &&
+            ids.All(basis.Originals.ContainsKey)
             ? ids.Select(id => basis.Originals[id]).ToArray() : null;
-        if (existing is not null && !SqlMaterialSupplierCreateCommand.CanReassign(existing)) existing = null;
+        if (existing is not null && !SqlMaterialSupplierCreateCommand.CanReassign(existing, wideMaterials: true)) existing = null;
         var existingComponent = basis.CanReassignByName && !basis.Locked && basis.Directory is not null &&
             _materialsMode is "kp" or "same" && selection is [{ IsGroup: false, IsSub: true }] &&
             ids.Length == 1 && ids[0] == selection[0].PositionId && basis.Originals.ContainsKey(ids[0]) &&

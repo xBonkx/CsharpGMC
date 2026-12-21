@@ -68,6 +68,7 @@ public sealed class OwnedMaterialSupplierReassignmentTests
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(32)]
+    [InlineData(141)]
     public void OneLegacyUpdateBindsEachPairAndRejectsPartialApplication(int count)
     {
         var sql = SqlMaterialSupplierCreateCommand.ReassignmentSql(count);
@@ -79,7 +80,7 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         Assert.Contains("ISNULL(pr.supplier_id,-1)<>ISNULL(assignment.supplier_after,-1)", sql);
         Assert.Contains("IF @@ROWCOUNT<>@count", sql);
         Assert.Contains("pr.supplier_id IS NULL AND assignment.supplier_before IS NULL", sql);
-        Assert.Throws<ArgumentOutOfRangeException>(() => SqlMaterialSupplierCreateCommand.ReassignmentSql(33));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlMaterialSupplierCreateCommand.ReassignmentSql(142));
     }
 
     [Fact]
@@ -89,7 +90,8 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         var epoch = Guid.NewGuid();
         var session = Guid.NewGuid();
         var request = Guid.NewGuid();
-        SqlProcurementFieldOriginal Root(long position, long procurement, long? supplier = 7, string? name = "Старый")
+        SqlProcurementFieldOriginal Root(long position, long procurement, long? supplier = 7, string? name = "Старый",
+            long system = 8)
         {
             // In-memory projection of the native baseline; no provider or live fixture.
             var identity = (SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers
@@ -102,7 +104,7 @@ public sealed class OwnedMaterialSupplierReassignmentTests
             Set("Schema32Fixture", true);
             Set("ContractId", 1L);
             Set("PositionId", position);
-            Set("SystemId", 8L);
+            Set("SystemId", system);
             Set("ObjectId", 9L);
             Set("Name", SqlWriteValue.From("Клапан"));
             Set("Unit", SqlWriteValue.From("шт"));
@@ -150,5 +152,25 @@ public sealed class OwnedMaterialSupplierReassignmentTests
         var mixedInverse = mixed.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, mixedReceipt), Guid.NewGuid());
         Assert.Equal(new object?[] { "Старый", null, "Запасной" }, mixedInverse.Intent.Changes.Select(c => c.Desired.Value));
         Assert.Throws<InvalidOperationException>(() => mixed.CreateInverse(session, result, Guid.NewGuid()));
+
+        // Worst case for the lock budget: each purchase is in a different
+        // system with a different previous supplier; one has no supplier.
+        var many = Enumerable.Range(1, 142).Select(i =>
+            Root(1000 + i, 2000 + i, i == 1 ? null : i, i == 1 ? null : $"Старый {i}", 3000 + i)).ToArray();
+        var wide = Prepare(many[..141]);
+        _ = SqlWriteExecutor.Prepare(wide.Intent, wide);
+        Assert.Equal(141, wide.Intent.Changes.Count);
+        Assert.Equal(141, wide.Intent.Expectations.Count(e => e.Target.Field == "material_procurement_id"));
+        Assert.All(many[1..141], row => Assert.Contains(wide.PrepareScope(wide.Intent).Requests,
+            r => r.Key == new SqlWriteScopeKey(SqlWriteEntity.Supplier, (long)row.Value.Value!, SqlWriteScopeRole.Identity)));
+        var wideReceipt = new SqlWriteReceipt(wide.Intent, wide.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var wideUndo = wide.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, wideReceipt), Guid.NewGuid());
+        _ = SqlWriteExecutor.Prepare(wideUndo.Intent, wideUndo);
+        Assert.Equal(many[..141].Select(r => r.SupplierName), wideUndo.Intent.Changes.Select(c => c.Desired.Value));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(many));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(
+            nonce, many[..33], "Новый", request, session));
+
     }
 }

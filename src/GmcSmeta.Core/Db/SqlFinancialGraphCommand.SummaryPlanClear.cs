@@ -10,15 +10,25 @@ internal sealed partial class SqlFinancialGraphCommand
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
     internal bool RequiresSummaryClearFactProof => summaryPlanClear is not null;
 
-    internal static bool SupportsSummaryLegalMainPriceClear(SqlFinancialGraphOriginal original) =>
+    private static bool HasSummaryMainPriceIdentity(SqlFinancialGraphOriginal original) =>
         original.Identity is { Kind: "main", Locked: false, StageOf: null, BaseContractId: null,
-            AnnexNumber.Length: 0, AgreementId: > 0, AgreementVersion.Length: 16,
+            AgreementId: > 0, AgreementVersion.Length: 16,
             Number.Length: > 0, Schema32Fixture: true } owner && original.Graph.OwnerId == owner.ContractId;
+
+    internal static bool SupportsSummaryLegalMainPriceClear(SqlFinancialGraphOriginal original) =>
+        original.Identity.AnnexNumber.Length == 0 && HasSummaryMainPriceIdentity(original);
+
+    // Only the existing exact estimate-cell reader admits a numbered legal MAIN.
+    // Reuse it for one planned purchase; do not extend other Summary price routes.
+    internal static bool SupportsSummaryNumberedMainPlanClear(SqlFinancialGraphOriginal original) =>
+        original.EstimateCells && original.Identity.AnnexNumber.Length is > 0 and <= 200 &&
+        HasSummaryMainPriceIdentity(original);
 
     internal static SqlFinancialGraphCommand CreateSummaryPlanClear(SqlFinancialGraphOriginal original,
         IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session)
     {
         if (selection.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            original.IsNumberedMain && selection.Count != 1 ||
             selection.Select(target => target.Row.Position).Distinct().Count() != selection.Count ||
             selection.Where(target => target.ProcurementId.HasValue)
                 .Select(target => target.ProcurementId).Distinct().Count() != selection.Count(target => target.ProcurementId.HasValue) ||

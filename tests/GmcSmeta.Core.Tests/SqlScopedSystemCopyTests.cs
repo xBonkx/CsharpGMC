@@ -41,6 +41,34 @@ public sealed class SqlScopedSystemCopyTests
     }
 
     [Fact]
+    public void CopyOfSelectedSubsectionStaysUnderItsParentImmediatelyAfterTheSource()
+    {
+        Entry[] shown = [new(1, null, 0), new(6, 1, 1), new(7, 1, 2), new(4, null, 3)];
+        SqlSystemCopyCommand.RequireOriginalOrder(shown, 6);
+        Assert.Equal(new[]
+        {
+            shown[0], shown[1], new Entry(9, 1, 2), shown[2] with { Order = 3 }, shown[3] with { Order = 4 }
+        }, SqlSystemCopyCommand.CopiedOrder(shown, 6, 9));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RequireOriginalOrder(shown, 1));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RequireOriginalOrder(
+            [shown[0], shown[1], shown[2] with { ParentId = 6 }, shown[3]], 6));
+    }
+
+    [Fact]
+    public void SubsectionCopyFingerprintPinsParentAndPeersEvenWithTheSameRanks()
+    {
+        const string nonce = "11111111111111111111111111111111";
+        var owner = new SqlSectionIdentity(44, 21, Guid.NewGuid(), "", "kp",
+            null, null, null, "", null, null, null, false, true);
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        Entry[] shown = [new(1, null, 0), new(6, 1, 1), new(7, 1, 2), new(4, null, 3)];
+        string Fingerprint(Entry[] layout) => SqlSystemCopyCommand.Create(nonce,
+            new(owner, 6, layout, [], "digest"), "Копия", operation, session).Intent.RequestFingerprint;
+        Assert.NotEqual(Fingerprint(shown), Fingerprint([shown[0], shown[1], shown[2] with { ParentId = null }, shown[3]]));
+    }
+
+    [Fact]
     public void DirectComponentsKeepTheirOwnMappedParentsAndNativeSiblingOrder()
     {
         SqlSystemCopyCommand.Position[] before =

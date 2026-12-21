@@ -14,12 +14,14 @@ public partial class EstimateView
     private int _summaryFeedVisit;
     private TagRules? _scopedSummaryTotalsRules;
     private IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? _scopedSummaryPlans;
+    private ScopedFinancialBasis? _scopedSummaryNumberedPlan;
 
     private sealed record OwnedSummarySnapshot(CostSummaryData Data, ScopedCells? Numbers,
         SqlTotalsArticleOriginal? Articles, SqlSystemSmrTransferOriginal? Transfer, bool HistoryLost,
         IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness>? Suppliers, TagRules Rules)
     {
         internal ScopedFinancialBasis? Financial { get; init; }
+        internal ScopedFinancialBasis? NumberedPlan { get; init; }
         internal IReadOnlyDictionary<long, SqlMaterialMarkupOriginal>? Plans { get; init; }
     }
 
@@ -119,9 +121,16 @@ public partial class EstimateView
                     financial = candidate with { LegalMainSummaryPriceProven = true };
             }
             catch (SqlWriteDependencyException) { /* legal MAIN without the full proof remains unavailable */ }
+        // Numbered MAIN has private evidence for one plan clear. Do not publish
+        // it as the general financial basis used by all other Summary commands.
+        var numberedPlan = financial is null && !locked && document.Kind == "main" &&
+            ReadScopedFinancialBasis(conn, tx, nonce, contract, cursor, enabledKinds, token,
+                estimateCells: true) is { } plan &&
+            SqlFinancialGraphCommand.SupportsSummaryNumberedMainPlanClear(plan.Original) ? plan : null;
         return new OwnedSummarySnapshot(summary, numbers, articles, transfer, checkpoint.HistoryLost, suppliers, rules)
         {
             Financial = financial,
+            NumberedPlan = numberedPlan,
             Plans = ReadScopedSummaryPlans(conn, tx, summary, financial, numbers, token)
         };
     }
@@ -296,6 +305,7 @@ public partial class EstimateView
         _scopedSummaryTotalsRules = owned?.Rules;
         _scopedSummaryNumbers = owned?.Numbers;
         _scopedSummaryFinancial = owned?.Financial;
+        _scopedSummaryNumberedPlan = owned?.NumberedPlan;
         _scopedSummaryPlans = owned?.Plans;
         _scopedSummarySuppliers = owned?.Suppliers;
         _scopedSummaryArticles = owned?.Articles;
@@ -323,7 +333,8 @@ public partial class EstimateView
         SummaryDisplayCurrent && IsLoaded && IsVisible && IsEnabled && SummaryPanel.IsVisible &&
         _visibleEstimateMode == "summary" && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
         _summaryDeferredRows is null && _costSummaryData is not null &&
-        (_scopedSummaryNumbers is not null || _scopedSummaryPlans is { Count: > 0 } || _scopedSummaryFinancial is not null) &&
+        (_scopedSummaryNumbers is not null || _scopedSummaryPlans is { Count: > 0 } ||
+            _scopedSummaryFinancial is not null || _scopedSummaryNumberedPlan is not null) &&
         _scopedSummaryCursor is { } cursor && ReferenceEquals(cursor, _summaryFeedBasis) &&
         _summaryFeedObserved?.IsCompletedContinuationOf(cursor) == true &&
         _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true;
@@ -340,13 +351,20 @@ public partial class EstimateView
         var load = _summaryLoadVersion;
         var plans = _scopedSummaryPlans;
         var financial = _scopedSummaryFinancial;
+        var numbered = _scopedSummaryNumberedPlan;
         bool PlanCurrent()
         {
             if (previous.Command.Adapter is SqlFinancialGraphCommand { RequiresSummaryClearFactProof: true } group)
+            {
+                if (group.IsSummaryPlanClear && group.Original.IsNumberedMain)
+                    return numbered is not null && ReferenceEquals(numbered, _scopedSummaryNumberedPlan) &&
+                        FinancialBasisCurrent(numbered, displayed) && numbered.Original.Identity == group.Original.Identity &&
+                        data is not null && group.MatchesSummaryPlanClearProjection(data);
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
                     (group.Original.Identity.Kind != "main" ||
                      financial is { LegalMainSummaryPriceProven: true } && financial.Original.Identity == group.Original.Identity) &&
                     data is not null && group.MatchesSummaryPlanClearProjection(data);
+            }
             if (previous.Command.Adapter is SqlFinancialGraphCommand clear && (clear.IsSummaryMainSaleClear || clear.IsSummaryWorkClear))
                 return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
                     (clear.Original.Identity.Kind != "main" ||
@@ -377,6 +395,7 @@ public partial class EstimateView
         _scopedSummaryCursor = _scopedSummaryOwner = null;
         _scopedSummaryTotalsRules = null;
         _scopedSummaryNumbers = null;
+        _scopedSummaryNumberedPlan = null;
         _scopedSummaryPlans = null;
         _scopedSummarySuppliers = null;
         _scopedSummaryArticles = null;

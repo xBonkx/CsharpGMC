@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 public static partial class SqlServerWorkspace
 {
     // Opt-in properties of a standalone KP or historical unlinked DS.
-    // Agreement, other financial fields, form, and stage mutations remain outside this owner.
+    // Outgoing legal links and stage mutations remain outside this owner.
     internal sealed class SqlContractHeaderCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_contract_header";
@@ -29,26 +29,31 @@ public static partial class SqlServerWorkspace
             SqlWriteValue StageNo, string? LockedBy, SqlWriteValue LockedAt);
         internal sealed record Basis(Guid Epoch, long Id, Owner Identity, ContractPropertiesRow Row,
             NativeControls? Controls = null, IReadOnlyList<NativeCompany>? Companies = null, bool NumberEligible = false,
-            ApplicationCard? Card = null);
+            ApplicationCard? Card = null, IReadOnlyList<SqlObjectHeaderCommand.TagEvidence>? FormOptions = null);
         internal sealed record ApplicationCard(long Id, string RowVersion);
         private readonly Basis original;
         private readonly NativeCompany? selectedCompany;
+        private sealed record FormFence(SqlObjectHeaderCommand.TagEvidence Before, SqlObjectHeaderCommand.TagEvidence After);
+        private readonly FormFence? formFence;
 
         private SqlContractHeaderCommand(string nonce, Basis basis, Guid operation, Guid session,
-            IEnumerable<SqlWriteChange> changes, NativeCompany? selected) : this(nonce, basis,
+            IEnumerable<SqlWriteChange> changes, NativeCompany? selected, FormFence? form = null) : this(nonce, basis,
                 new SqlWriteIntent(operation, session, FixtureKind, changes,
                     [new(Target(basis.Id, "header_owner"), SqlWriteValue.From(OwnerDigest(basis.Identity))),
                      .. SelectedExpectation(basis.Id, selected),
+                     .. (form is null ? [] : new SqlWriteExpectation[] {new(Target(basis.Id, "form_directory"),
+                         SqlWriteValue.From(SqlActSignatureCommand.Digest(form)))}),
                      .. (basis.Card is { } card ? new SqlWriteExpectation[] {new(new(SqlWriteEntity.Agreement, card.Id, "row_version"), SqlWriteValue.From(card.RowVersion))} : [])],
-                    protocolEpoch: basis.Epoch), selected) { }
+                    protocolEpoch: basis.Epoch), selected, form) { }
 
-        private SqlContractHeaderCommand(string nonce, Basis basis, SqlWriteIntent intent, NativeCompany? selected)
+        private SqlContractHeaderCommand(string nonce, Basis basis, SqlWriteIntent intent, NativeCompany? selected, FormFence? form)
         {
             if (!Guid.TryParseExact(nonce, "N", out _) || basis.Epoch == Guid.Empty)
                 throw new SqlWriteDependencyException("Снимок свойств КП не допущен.");
             FixtureNonce = nonce;
-            original = basis with { Companies = null };
+            original = basis with { Companies = null, FormOptions = null };
             selectedCompany = selected;
+            formFence = form;
             Intent = intent;
         }
 
@@ -85,8 +90,7 @@ public static partial class SqlServerWorkspace
             }
             else if (basis.Card is not null || owner.DocumentKind is not ("kp" or "dop") || input.Kind != owner.DocumentKind ||
                 input.BaseContractId.HasValue || input.AgreementId.HasValue ||
-                !string.IsNullOrEmpty(input.AnnexNumber) ||
-                input.Form != (owner.Form ?? ""))
+                !string.IsNullOrEmpty(input.AnnexNumber))
                 throw new SqlWriteDependencyException("Для этого режима доступны дата, название, организация, НДС и примечание КП.");
             var value = NormalizeContractProperties(basis.Id, input);
             var changes = new List<SqlWriteChange>(4);
@@ -99,6 +103,20 @@ public static partial class SqlServerWorkspace
             Add("name", basis.Row.Name, ResolveOrdinaryContractName(basis.Row.Name, value.Name));
             Add("note", basis.Row.Note, value.Note == basis.Row.Display.Note ? basis.Row.Note : value.Note);
             if (linked) return changes.Count == 0 ? null : new(nonce, basis, operation, session, changes, selected: null);
+            if (value.Form != (owner.Form ?? ""))
+            {
+                if (owner.DocumentKind != "kp" || !basis.NumberEligible || basis.FormOptions is not { } tags ||
+                    changes.Count != 0 || !StringComparer.Ordinal.Equals(value.Date, owner.Date.Trim()) ||
+                    !StringComparer.Ordinal.Equals(value.Number, owner.Number.Trim()) ||
+                    value.CompanyId != owner.CompanyId || value.VatRate.HasValue)
+                    throw new SqlWriteDependencyException("Форма сохраняется отдельно и только у КП без этапов, ДС и актов.");
+                SqlObjectHeaderCommand.TagEvidence ExactTag(string key) =>
+                    tags.SingleOrDefault(t => StringComparer.Ordinal.Equals(t.Key, key)) ??
+                    throw new SqlWriteDependencyException("Выбранной формы нет в снимке справочника.");
+                var form = new FormFence(ExactTag(owner.Form ?? ""), ExactTag(value.Form));
+                Add("form", owner.Form, value.Form);
+                return new(nonce, basis, operation, session, changes, selected: null, form);
+            }
             if (owner.DocumentKind == "dop")
             {
                 // Historical DS with no parent/legal identity: only company/VAT are owned.
@@ -175,7 +193,7 @@ public static partial class SqlServerWorkspace
 
         internal SqlContractHeaderCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation) =>
             new(FixtureNonce, original, SqlWriteUndoStep.FromConfirmed(session, Intent, result)
-                .CreateInverse(operation, FixtureKind), selectedCompany);
+                .CreateInverse(operation, FixtureKind), selectedCompany, formFence);
 
         internal static Basis ReadInSnapshot(SqlConnection conn, SqlTransaction tx, long id, long objectId,
             Guid epoch, CancellationToken token, bool includeCompanies = false, bool includeNumberAdmission = false, long? expectedAgreementId = null)
@@ -183,9 +201,17 @@ public static partial class SqlServerWorkspace
             var basis = Read(conn, tx, id, objectId, epoch, false, token, expectedAgreementId);
             if (basis.Card is not null) return basis;
             if (includeCompanies) basis = basis with { Companies = ReadNativeCompanies(conn, tx, token) };
-            return includeNumberAdmission && NumberOwnerEligible(basis) &&
-                NumberIndexesPresent(conn, tx, token) && NumberHasNoIncoming(conn, tx, id, write: false, token)
-                ? basis with { NumberEligible = true } : basis;
+            if (!includeNumberAdmission || !NumberOwnerEligible(basis) ||
+                !NumberIndexesPresent(conn, tx, token) || !NumberHasNoIncoming(conn, tx, id, write: false, token))
+                return basis;
+            basis = basis with { NumberEligible = true };
+            try
+            {
+                var tags = SqlObjectHeaderCommand.ReadTagChoices(conn, tx, token);
+                return tags.Any(tag => StringComparer.Ordinal.Equals(tag.Key, basis.Identity.Form ?? ""))
+                    ? basis with { FormOptions = tags } : basis;
+            }
+            catch (SqlWriteDependencyException) { return basis; } // leave other properties available
         }
 
         // Reuse the reviewed exact leading keys from the legal fixture. An
@@ -317,16 +343,19 @@ public static partial class SqlServerWorkspace
         {
             RequireExact(intent);
             var scopes = new List<SqlWriteScopeRequest>();
-            var number = intent.Changes.Any(c => c.Target.Field == "number");
+            var guardedOwner = formFence is not null || intent.Changes.Any(c => c.Target.Field == "number");
             foreach (var role in new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Membership })
             {
                 scopes.Add(new(new(SqlWriteEntity.Object, original.Identity.ObjectId, role), SqlWriteLockMode.Shared));
-                scopes.Add(new(new(SqlWriteEntity.Contract, original.Id, role), number &&
+                scopes.Add(new(new(SqlWriteEntity.Contract, original.Id, role), guardedOwner &&
                     role is SqlWriteScopeRole.Identity or SqlWriteScopeRole.Membership
                         ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared));
             }
             if (original.Card is { } card)
                 scopes.Add(new(new(SqlWriteEntity.Agreement, card.Id, SqlWriteScopeRole.Membership), SqlWriteLockMode.Shared));
+            if (formFence is { } form)
+                foreach (var tagId in new[] { form.Before.Id, form.After.Id }.OfType<long>().Distinct())
+                    scopes.Add(new(new(SqlWriteEntity.Tag, tagId, SqlWriteScopeRole.Identity), SqlWriteLockMode.Shared));
             return new(scopes.Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive))));
         }
 
@@ -345,6 +374,7 @@ public static partial class SqlServerWorkspace
         {
             "number" => SqlWriteValue.From(basis.Identity.NativeNumber),
             "date" => SqlWriteValue.From(basis.Identity.NativeDate),
+            "form" => SqlWriteValue.From(basis.Identity.Form),
             "name" => SqlWriteValue.From(basis.Row.Name),
             "note" => SqlWriteValue.From(basis.Row.Note),
             "company_id" => SqlWriteValue.From(basis.Identity.CompanyId),
@@ -363,6 +393,7 @@ public static partial class SqlServerWorkspace
                 {
                     "number" => owner with { Number = (string?)value ?? "", NativeNumber = (string?)value },
                     "date" => owner with { Date = (string?)value ?? "", NativeDate = (string?)value },
+                    "form" => owner with { Form = (string?)value },
                     "company_id" => owner with { CompanyId = (long?)value },
                     "vat_rate" => owner with { VatRate = (double)value! },
                     _ => owner
@@ -410,6 +441,11 @@ public static partial class SqlServerWorkspace
                 throw new SqlWriteDependencyException("Выбранная организация изменилась. Откройте свойства заново.");
         }
 
+        internal bool MatchesFormDirectory(SqlConnection conn, SqlTransaction tx, bool write, CancellationToken token = default) =>
+            formFence is not { } form ||
+            SqlObjectHeaderCommand.ReadTag(conn, tx, form.Before.Key, write, token) == form.Before &&
+            SqlObjectHeaderCommand.ReadTag(conn, tx, form.After.Key, write, token) == form.After;
+
         internal static bool SameUnchangedDisplay(ContractInfo before, ContractInfo after)
         {
             static long Bits(double value) => BitConverter.DoubleToInt64Bits(value);
@@ -441,10 +477,12 @@ public static partial class SqlServerWorkspace
                 if (!current.Equals(change.Expected))
                     throw new SqlWriteConflictException(new(change.Target, change.Expected, current, change.Desired, Isolated: false));
             }
-            var number = intent.Changes.Any(c => c.Target.Field == "number");
-            if (number && (!NumberOwnerEligible(before) || !NumberIndexesPresent(conn, tx, default) ||
+            var guardedOwner = formFence is not null || intent.Changes.Any(c => c.Target.Field == "number");
+            if (guardedOwner && (!NumberOwnerEligible(before) || !NumberIndexesPresent(conn, tx, default) ||
                 !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)))
-                throw new SqlWriteDependencyException("Не подтверждён самостоятельный номер КП без связанных этапов, ДС и актов.");
+                throw new SqlWriteDependencyException("Не подтверждено самостоятельное КП без связанных этапов, ДС и актов.");
+            if (!MatchesFormDirectory(conn, tx, write: true))
+                throw new SqlWriteDependencyException("Форма изменилась в справочнике. Откройте свойства заново.");
             var desired = ProjectOwner(before.Identity, desired: true);
             RequireSelectedCompany(conn, tx, desired);
             WriteContractHeaderFields(conn, tx, original.Id,
@@ -464,9 +502,10 @@ public static partial class SqlServerWorkspace
             var after = Read(conn, tx, original.Id, original.Identity.ObjectId, original.Epoch, true, default, AgreementId);
             RequireSelectedCompany(conn, tx, desired);
             if (after.Card != before.Card || !after.Identity.SameNative(desired) || !MatchesNativeControls(before.Controls, after.Controls, intent) ||
-                (number && !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)) ||
+                (guardedOwner && !NumberHasNoIncoming(conn, tx, original.Id, write: true, default)) ||
+                !MatchesFormDirectory(conn, tx, write: true) ||
                 !SameUnchangedDisplay(before.Row.Display with { Number = desired.Number, Date = desired.Date,
-                    CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display) ||
+                    CompanyId = desired.CompanyId, VatRate = desired.VatRate, Form = desired.Form ?? "" }, after.Row.Display) ||
                 new[] { "name", "note" }.Any(field =>
                 !ReadField(after, field).Equals(intent.Changes.SingleOrDefault(c => c.Target.Field == field)?.Desired ??
                     ReadField(before, field))))

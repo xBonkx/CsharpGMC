@@ -153,6 +153,13 @@ public partial class EstimateView
         // Otherwise the same exact graph route is also valid for one row.
         const string purchase = "Очистить закупочную цену материала";
         var main = document.Kind == "main";
+        if (main && _scopedSummaryNumberedPlan is { } numbered && FinancialBasisCurrent(numbered, cursor))
+        {
+            if (!groupedPlan && selection.Length == 1 &&
+                (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost"))))
+                AddFinancialPlanClear(purchase, numbered);
+            return;
+        }
         if (groupedPlan)
         {
             AddFinancialPlanClear(purchase);
@@ -296,11 +303,12 @@ public partial class EstimateView
             return true;
         }
 
-        void AddFinancialPlanClear(string caption)
+        void AddFinancialPlanClear(string caption, ScopedFinancialBasis? numberedBasis = null)
         {
-            if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
+            var basis = numberedBasis ?? _scopedSummaryFinancial;
+            if (basis is null || !FinancialBasisCurrent(basis, cursor) ||
                 document.Kind != basis.Original.Identity.Kind ||
-                document.Kind == "main" && !basis.LegalMainSummaryPriceProven) return;
+                main && numberedBasis is null && !basis.LegalMainSummaryPriceProven) return;
             var groupIds = groupedPlan ? hit.MemberIds.ToArray() : null;
             var groupName = hit.Name;
             var groupUnit = hit.Unit;
@@ -349,7 +357,8 @@ public partial class EstimateView
             }
             item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),
                 "purchase_price", caption, groupIds is null ? caption : $"{caption} в группе «{groupName}»",
-                Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
+                Prepare, () => (numberedBasis is null ? ReferenceEquals(basis, _scopedSummaryFinancial) :
+                        ReferenceEquals(basis, _scopedSummaryNumberedPlan) && _summaryMode == "kp") &&
                     FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
                     (groupIds is null
                         ? !selection.Where((row, i) => row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any()

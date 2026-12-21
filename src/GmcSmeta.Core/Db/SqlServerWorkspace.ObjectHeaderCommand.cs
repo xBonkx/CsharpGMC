@@ -103,23 +103,8 @@ public static partial class SqlServerWorkspace
                     SqlServerAgreements.ReadEnabled(conn, id, tx, ct).Count > 1))
                     throw new SqlWriteDependencyException("Откройте реквизиты объекта и выберите юридический договор.");
                 var values=Read(conn,tx,id,false);
-                var tags=new List<TagEvidence> {new("",null,null)};
-                using var cmd=new SqlCommand("SELECT TOP (257) id,[key],name,rules FROM dbo.tags ORDER BY name,[key]",conn,tx);
-                using var cancel=SqlReadCancellation.Register(cmd,ct);
-                using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
-                var keys=new HashSet<string>(StringComparer.Ordinal) {""};
-                while (reader.Read())
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var tag=new TagEvidence(reader.GetString(1),reader.IsDBNull(2)?null:reader.GetString(2),
-                        reader.IsDBNull(3)?null:reader.GetString(3),SqlInteger.ReadInt64(reader,0));
-                    if(tags.Count>=257 || !ValidTag(tag) || !keys.Add(tag.Key))
-                        throw new SqlWriteDependencyException("Состав типов объекта не подтверждён.");
-                    tags.Add(tag);
-                }
-                if(reader.NextResult()) throw new InvalidDataException("Unexpected object tag result.");
-                ct.ThrowIfCancellationRequested();
-                var result=new DialogBasis(checkpoint.Cursor,id,Array.AsReadOnly(values),tags.AsReadOnly());
+                var tags=ReadTagChoices(conn,tx,ct);
+                var result=new DialogBasis(checkpoint.Cursor,id,Array.AsReadOnly(values),tags);
                 _=result.SelectForm(values[5]??"");
                 return result;
             },token);
@@ -368,13 +353,35 @@ public static partial class SqlServerWorkspace
             return result;
         }
 
-        private static TagEvidence ReadTag(SqlConnection conn,SqlTransaction tx,string key,bool write)
+        internal static IReadOnlyList<TagEvidence> ReadTagChoices(SqlConnection conn,SqlTransaction tx,CancellationToken ct)
+        {
+            var tags=new List<TagEvidence> {new("",null,null)};
+            using var cmd=new SqlCommand("SELECT TOP (257) id,[key],name,rules FROM dbo.tags ORDER BY name,[key]",conn,tx);
+            using var cancel=SqlReadCancellation.Register(cmd,ct);
+            using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+            var keys=new HashSet<string>(StringComparer.Ordinal) {""};
+            while (reader.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                var tag=new TagEvidence(reader.GetString(1),reader.IsDBNull(2)?null:reader.GetString(2),
+                    reader.IsDBNull(3)?null:reader.GetString(3),SqlInteger.ReadInt64(reader,0));
+                if(tags.Count>=257 || !ValidTag(tag) || !keys.Add(tag.Key))
+                    throw new SqlWriteDependencyException("Состав типов объекта не подтверждён.");
+                tags.Add(tag);
+            }
+            if(reader.NextResult()) throw new InvalidDataException("Unexpected object tag result.");
+            ct.ThrowIfCancellationRequested();
+            return tags.AsReadOnly();
+        }
+
+        internal static TagEvidence ReadTag(SqlConnection conn,SqlTransaction tx,string key,bool write, CancellationToken token=default)
         {
             if(key.Length==0) return new("",null,null);
             using var cmd=new SqlCommand("SELECT [key],name,rules,id FROM dbo.tags"+
                 (write?" WITH(HOLDLOCK)":"")+" WHERE [key]=@key",conn,tx);
             cmd.Parameters.Add("@key",SqlDbType.NVarChar,32).Value=key;
-            using var r=cmd.ExecuteReader();
+            using var cancellation=SqlReadCancellation.Register(cmd,token);
+            using var r=SqlReadCancellation.ExecuteReader(cmd,token);
             if(!r.Read())
             {
                 if(r.NextResult()) throw new InvalidDataException("Unexpected object tag result.");

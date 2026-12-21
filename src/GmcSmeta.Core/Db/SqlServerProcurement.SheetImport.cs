@@ -427,18 +427,22 @@ public static partial class SqlServerProcurement
     private static string ReadOwnedSheetNativeProof(SqlConnection conn, SqlTransaction tx,
         int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false,
         IReadOnlySet<long>? invoiceWrites = null, SqlProcurementField field = SqlProcurementField.InvoiceRef,
-        IReadOnlySet<long>? requiredLegacyFillParity = null, bool orderAndInvoice = false)
+        IReadOnlySet<long>? requiredLegacyFillParity = null, IReadOnlySet<long>? pairedInvoiceWrites = null)
     {
         if (ids.Count == 0) return "";
         if (ids.Count > MaxOwnedSheetRows || ids.Any(id => id <= 0))
             throw new SqlWriteDependencyException("Недопустимый состав строк импорта.");
         // Exact native positive integers only; no external text in SQL.
-        var idList = string.Join(",",ids.OrderBy(id => id).Select(id =>
-            id.ToString(CultureInfo.InvariantCulture)));
+        static string IdList(IEnumerable<long> keys) => string.Join(",",keys.OrderBy(id=>id)
+            .Select(id=>id.ToString(CultureInfo.InvariantCulture)));
+        static string Mask(IReadOnlySet<long> keys) => "CASE WHEN p.id IN ("+IdList(keys)+") THEN NULL ELSE pr.";
+        var idList = IdList(ids);
         // Mask only the actual DML targets. Unchanged workbook rows keep
         // their exact invoice and audit metadata in the same native hash.
         if(invoiceWrites is not null && (!preserveOthersOnly || invoiceWrites.Count==0 ||
-            !invoiceWrites.IsSubsetOf(ids)))
+            !invoiceWrites.IsSubsetOf(ids)) || pairedInvoiceWrites is not null &&
+            (invoiceWrites is null || field!=SqlProcurementField.OrderRef || pairedInvoiceWrites.Count==0 ||
+                !pairedInvoiceWrites.IsSubsetOf(ids)))
             throw new SqlWriteDependencyException("Недопустимый состав изменений счетов.");
         if(field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate or SqlProcurementField.Note or
             SqlProcurementField.Replacement or SqlProcurementField.FactCost or SqlProcurementField.OrderRef or SqlProcurementField.Stage or SqlProcurementField.Supplier) ||
@@ -449,7 +453,10 @@ public static partial class SqlServerProcurement
         var supplier = skipSupplier ? "NULL AS supplier_id,NULL AS supplier_name" : "pr.supplier_id,sup.name AS supplier_name";
         var source = preserveOthersOnly && field is (SqlProcurementField.Stage or SqlProcurementField.Supplier) ? "NULL AS source" : "pr.source";
         var order = preserveOthersOnly && field==SqlProcurementField.OrderRef ? "NULL AS order_ref" : "pr.order_ref";
-        var invoice = preserveOthersOnly && (field==SqlProcurementField.InvoiceRef || orderAndInvoice) ? "NULL AS invoice_ref" : "pr.invoice_ref";
+        var invoice = preserveOthersOnly && (field==SqlProcurementField.InvoiceRef || pairedInvoiceWrites?.Count==ids.Count)
+            ? "NULL AS invoice_ref" : "pr.invoice_ref";
+        if(pairedInvoiceWrites is not null && pairedInvoiceWrites.Count!=ids.Count)
+            invoice=Mask(pairedInvoiceWrites)+"invoice_ref END AS invoice_ref";
         var due = preserveOthersOnly && field==SqlProcurementField.DueDate ? "NULL AS due_date" : "pr.due_date";
         var cost = preserveOthersOnly && field==SqlProcurementField.FactCost ?
             "CAST(NULL AS binary(8)) AS cost_price" : "CONVERT(binary(8),pr.cost_price) AS cost_price";
@@ -463,9 +470,8 @@ public static partial class SqlServerProcurement
             ? "NULL AS updated_at,NULL AS updated_by" : "pr.updated_at,pr.updated_by";
         if(invoiceWrites is not null && invoiceWrites.Count!=ids.Count)
         {
-            var written=string.Join(",",invoiceWrites.OrderBy(id=>id).Select(id=>
-                id.ToString(CultureInfo.InvariantCulture)));
-            var mask="CASE WHEN p.id IN ("+written+") THEN NULL ELSE pr.";
+            var written=IdList(invoiceWrites);
+            var mask=Mask(invoiceWrites);
             if(field==SqlProcurementField.Stage)
             {
                 stage=mask+"stage END AS stage";
@@ -476,16 +482,19 @@ public static partial class SqlServerProcurement
                 supplier=mask+"supplier_id END AS supplier_id,CASE WHEN p.id IN ("+written+") THEN NULL ELSE sup.name END AS supplier_name";
                 source=mask+"source END AS source";
             }
-            else if(field==SqlProcurementField.OrderRef)
-            {
-                order=mask+"order_ref END AS order_ref";
-                if(orderAndInvoice) invoice=mask+"invoice_ref END AS invoice_ref";
-            }
+            else if(field==SqlProcurementField.OrderRef) order=mask+"order_ref END AS order_ref";
             else if(field==SqlProcurementField.InvoiceRef) invoice=mask+"invoice_ref END AS invoice_ref";
             else if(field==SqlProcurementField.DueDate) due=mask+"due_date END AS due_date";
             else if(field==SqlProcurementField.FactCost) cost="CASE WHEN p.id IN ("+written+") THEN NULL ELSE CONVERT(binary(8),pr.cost_price) END AS cost_price";
             else if(field==SqlProcurementField.Replacement) replacement="CASE WHEN p.id IN ("+written+") THEN NULL ELSE CONVERT(varbinary(max),pr.replacement) END AS replacement_native";
             else note="CASE WHEN p.id IN ("+written+") THEN NULL ELSE CONVERT(varbinary(max),pr.note) END AS note_native";
+        }
+        // Either write legitimately changes row audit metadata, but never
+        // mask the other reference outside its own write set.
+        var metadataIds=pairedInvoiceWrites is null ? invoiceWrites : invoiceWrites!.Concat(pairedInvoiceWrites).ToHashSet();
+        if(metadataIds is not null && metadataIds.Count!=ids.Count)
+        {
+            var mask=Mask(metadataIds);
             modified=mask+"updated_at END AS updated_at,"+mask+"updated_by END AS updated_by";
         }
         // The legacy model COALESCEs purchase_price and converts nullable

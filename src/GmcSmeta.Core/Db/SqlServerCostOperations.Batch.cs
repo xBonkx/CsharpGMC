@@ -83,7 +83,7 @@ public static partial class SqlServerCostOperations
     internal static string MaterialSupplierUpdateSql(string positions, string exactRow,
         int exactAssignmentRows = 0)
     {
-        if (exactAssignmentRows is < 0 or > SqlProcurementFieldCommand.MaxPositions)
+        if (exactAssignmentRows is < 0 or > SqlMaterialSupplierCreateCommand.MaxMaterialsReassignmentPositions)
             throw new ArgumentOutOfRangeException(nameof(exactAssignmentRows));
         var after = exactAssignmentRows == 0 ? "@supplier" : "assignment.supplier_after";
         var join = exactAssignmentRows == 0 ? "" : "JOIN (VALUES " + string.Join(",",

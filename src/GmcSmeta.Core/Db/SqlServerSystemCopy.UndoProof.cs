@@ -62,18 +62,20 @@ internal static partial class SqlKpCopyUndoSql
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@doc
             WHERE p.parent_id IS NULL AND m.parent_id IS NULL OPTION(FORCE ORDER,LOOP JOIN);
         IF @@ROWCOUNT<>@rootCount THROW 51007,N'Не подтверждено удаление собственных позиций',1;
-        DELETE FROM dbo.systems WHERE id=@target AND contract_id=@doc AND parent_id IS NULL AND [order]=@order;
+        DELETE FROM dbo.systems WHERE id=@target AND contract_id=@doc AND [order]=@order
+            AND (parent_id=@parent OR (parent_id IS NULL AND @parent IS NULL));
         IF @@ROWCOUNT<>1 THROW 51007,N'Не подтверждено удаление собственной системы',1;
         UPDATE dbo.systems SET [order]=[order]-1 WHERE contract_id=@doc AND [order]>@order;
         IF @@ROWCOUNT<>@shifted THROW 51007,N'Не подтверждён восстановленный порядок',1;
         """;
 
     internal static void RemoveOnlySystemCopy(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,
-        IReadOnlyList<SqlSystemCopyCommand.Position> positions, long contract, int newOrder, int shifted)
+        IReadOnlyList<SqlSystemCopyCommand.Position> positions, long contract, long? parent, int newOrder, int shifted)
     {
         using var cmd = Bind(conn, tx, map, SystemRemovalSql);
         SqlSystemCopyCommand.BindPositionShape(cmd, positions);
         cmd.Parameters.Add("@doc", SqlDbType.BigInt).Value = contract;
+        cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)parent ?? DBNull.Value;
         cmd.Parameters.Add("@order", SqlDbType.Int).Value = newOrder;
         cmd.Parameters.Add("@shifted", SqlDbType.Int).Value = shifted;
         var children = positions.Count(p => p.ParentId is not null);

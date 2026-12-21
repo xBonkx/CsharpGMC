@@ -12,9 +12,9 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         var source=File.ReadAllText(Path.Combine(root!.FullName,relativePath));
         // Preparation, transaction replan, and pre-DML native proof only.
         // On inverse the target may now legitimately hold a different value.
-        Assert.Contains("requiredLegacyFillParity:inputs.Keys.ToHashSet()",source);
-        Assert.Contains("requiredLegacyFillParity:ids)",source);
-        Assert.Contains("requiredLegacyFillParity:displayed is not null ? ids : null",source);
+        Assert.Contains("requiredLegacyFillParity:prepared.WrittenIds",source);
+        Assert.Contains("requiredLegacyFillParity:WrittenIds)",source);
+        Assert.Contains("requiredLegacyFillParity:displayed is not null ? WrittenIds : null",source);
         Assert.Contains("return new(FixtureNonce,null,inverse,Intent.RequestFingerprint)",source);
     }
 
@@ -69,6 +69,9 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.Contains("!invoiceWrites.IsSubsetOf(ids)",proof);
         Assert.Contains("invoiceWrites.Count!=ids.Count",proof);
         Assert.Contains("CASE WHEN p.id IN (",proof);
+        Assert.Contains("invoice=Mask(pairedInvoiceWrites)+\"invoice_ref END AS invoice_ref\"",proof);
+        Assert.Contains("invoiceWrites!.Concat(pairedInvoiceWrites).ToHashSet()",proof);
+        Assert.Contains("var mask=Mask(metadataIds)",proof);
         Assert.Contains("invoice_ref END AS invoice_ref",proof);
         Assert.Contains("order_ref END AS order_ref",proof);
         Assert.Contains("stage=mask+\"stage END AS stage\"",proof);

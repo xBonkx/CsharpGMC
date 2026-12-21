@@ -16,6 +16,51 @@ public sealed class SqlContractHeaderCommandTests
     private static Command? Create(Command.Basis basis, ContractProperties properties) =>
         Command.Create(Guid.NewGuid().ToString("N"), basis, properties, Guid.NewGuid(), Guid.NewGuid());
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void Form_only_writes_one_native_field_and_round_trips_its_exact_original(string? form)
+    {
+        var basis = Original() with { NumberEligible = true, Identity = Original().Identity with { Form = form },
+            FormOptions = [new("", null, null), new("dns", "ДНС", "{\"vat_top\":true}", 11)] };
+        var command = Create(basis, new(Name: "КП", Form: "dns"))!;
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("form", change.Target.Field);
+        Assert.Equal(SqlWriteValue.From(form), change.Expected);
+        Assert.Equal(SqlWriteValue.From("dns"), change.Desired);
+        Assert.Contains(command.Intent.Expectations, x => x.Target.Field == "form_directory");
+        Assert.Contains(command.PrepareScope(command.Intent).Requests,
+            x => x.Key == new SqlWriteScopeKey(SqlWriteEntity.Tag, 11, SqlWriteScopeRole.Identity) && x.Mode == SqlWriteLockMode.Shared);
+        var receipt = new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]);
+        var after = basis with { Identity = basis.Identity with { Form = "dns" } };
+        Assert.True(command.MatchesReadback(after, receipt));
+        Assert.False(command.MatchesReadback(after with { Identity = after.Identity with { Form = "DNS" } }, receipt));
+        var inverse = command.CreateInverse(command.Intent.ClientSessionId,
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.Equal(SqlWriteValue.From(form), Assert.Single(inverse.Intent.Changes).Desired);
+        Assert.True(inverse.MatchesReadback(basis,
+            new SqlWriteReceipt(inverse.Intent, [new(change.Target, change.Desired, change.Expected)])));
+    }
+
+    [Fact]
+    public void Form_does_not_consume_a_compound_edit_or_an_unobserved_tag()
+    {
+        var baseline = Original();
+        var basis = baseline with { NumberEligible = true, FormOptions = [new("", null, null), new("dns", "ДНС", "{}", 11)] };
+        var input = new ContractProperties(Name: "КП", Form: "dns");
+        Assert.Null(Create(basis, input with { Form = "" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(baseline, input));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with { NumberEligible = false }, input));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, input with { Form = "DNS" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, input with { Note = "Другая запись" }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, input with { CompanyId = 99L }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis, input with { VatRate = 10m }));
+        Assert.Throws<SqlWriteDependencyException>(() => Create(basis with
+        {
+            Identity = basis.Identity with { DocumentKind = "dop" }, Row = basis.Row with { Display = basis.Row.Display with { Kind = "dop" } }
+        }, input with { Kind = "dop" }));
+    }
+
     [Fact]
     public void Linked_numbered_main_can_edit_its_own_name_and_note_without_changing_the_card()
     {
@@ -616,7 +661,9 @@ public sealed class SqlContractHeaderCommandTests
         Assert.DoesNotContain("Read(conn, tx,", source[audit..journal]);
         Assert.Contains("!after.Identity.SameNative(desired) || !MatchesNativeControls(before.Controls, after.Controls, intent)", source[proof..publish]);
         Assert.Contains("!SameUnchangedDisplay(before.Row.Display with { Number = desired.Number, Date = desired.Date,", source[proof..publish]);
-        Assert.Contains("CompanyId = desired.CompanyId, VatRate = desired.VatRate }, after.Row.Display)", source[proof..publish]);
+        Assert.Contains("CompanyId = desired.CompanyId, VatRate = desired.VatRate, Form = desired.Form", source[proof..publish]);
+        Assert.Contains("!MatchesFormDirectory(conn, tx, write: true)", source[proof..publish]);
+        Assert.Contains("!MatchesFormDirectory(conn, tx, write: true)", source[..audit]);
         Assert.Contains("!NumberHasNoIncoming(conn, tx, original.Id, write: true, default)", source[proof..publish]);
         Assert.Contains("!NumberHasNoIncoming(conn, tx, original.Id, write: true, default)", source[..proof]);
 
