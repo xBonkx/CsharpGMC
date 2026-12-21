@@ -258,10 +258,31 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("summaryPlanClear:summaryPlanClear", core);
     }
 
+    [Fact]
+    public void ClearingMaterialPricesUsesTheExactSystemOrSameNameAndUnitShownInSummary()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        var clear = source[..source.IndexOf("private void AddScopedSummaryWorkClearItems", StringComparison.Ordinal)];
+        Assert.Contains("var materialGroup = systemHeading || sameGroup", clear);
+        Assert.Contains("MaterialsMerge.IdentityKey(row.Name, row.Unit) == materialKey", clear);
+        Assert.Contains("ProcurementIdentityKnown: true, NativeProcurementId: null, Fact: false, Kids: false", clear);
+        Assert.Contains("number.FormulaEvidence.Value is not null", clear);
+        Assert.Contains("""field == "m_uprice" ? number.Value.Value is double amount && amount != 0d""", clear);
+        Assert.Contains("hit.Name == name && hit.Unit == unit", clear);
+        Assert.Contains("SummaryRatePlan(edit) : null, Current", clear);
+
+        var writer = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
+        Assert.Contains("FromOwnedSummary(rows, SqlCostGroupMode.Same, name: plan.Name, unit: plan.Unit", writer);
+        Assert.Contains("SummaryFullSameIds(plan.SummaryRows, [(plan.Name, plan.Unit)])", writer);
+    }
+
     [Theory]
-    [InlineData(SqlPositionNumericField.PurchasePrice)]
-    [InlineData(SqlPositionNumericField.SalePrice)]
-    public void ClearingMaterialGroupKeepsFormulaAndOtherPricesInOwnInverse(SqlPositionNumericField field)
+    [InlineData(SqlPositionNumericField.PurchasePrice, SqlCostGroupMode.System)]
+    [InlineData(SqlPositionNumericField.SalePrice, SqlCostGroupMode.System)]
+    [InlineData(SqlPositionNumericField.PurchasePrice, SqlCostGroupMode.Same)]
+    [InlineData(SqlPositionNumericField.SalePrice, SqlCostGroupMode.Same)]
+    public void ClearingMaterialGroupKeepsFormulaAndOtherPricesInOwnInverse(
+        SqlPositionNumericField field, SqlCostGroupMode mode)
     {
         var column = SqlPositionNumericPolicy.Column(field);
         var formulaKey = SqlPositionNumericPolicy.FormulaTarget(field);
@@ -270,11 +291,13 @@ public sealed class SummarySystemPriceJournalProofTests
         var originals = new[]
         {
             Row(15, 0d, true, field),
-            Row(16, 42.375d, true, field),
+            Row(16, 42.375d, true, field, system: mode == SqlCostGroupMode.Same ? 21 : 14, name: " фланец "),
             Row(17, null, false, field)
         };
-        var group = SqlCostGroupOriginal.FromOwnedSummary(originals, SqlCostGroupMode.System,
-            systemId: 14, fullGroupIds: [15, 16, 17, 18]);
+        SqlCostGroupOriginal GroupOf(long[] ids) => mode == SqlCostGroupMode.System
+            ? SqlCostGroupOriginal.FromOwnedSummary(originals, mode, systemId: 14, fullGroupIds: ids)
+            : SqlCostGroupOriginal.FromOwnedSummary(originals, mode, name: "Фланец", unit: "шт", fullGroupIds: ids);
+        var group = GroupOf([15, 16, 17, 18]);
         var clear = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, originals.Reverse(),
             Guid.NewGuid(), session, originals.ToDictionary(cell => cell.PositionId, _ => string.Empty),
             Guid.NewGuid(), group, requireInEstimate: true);
@@ -315,8 +338,7 @@ public sealed class SummarySystemPriceJournalProofTests
         var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
         Assert.Equal(clear.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
         Assert.DoesNotContain(redo.Intent.Changes, change => change.Target.Id == 18);
-        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummary(
-            originals, SqlCostGroupMode.System, systemId: 14, fullGroupIds: [15, 16, 18]));
+        Assert.Throws<SqlWriteDependencyException>(() => GroupOf([15, 16, 18]));
     }
 
     [Fact]

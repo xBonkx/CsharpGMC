@@ -3,7 +3,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class MaterialsMixedSupplierSourceTests
 {
     [Fact]
-    public void MixedExplicitAssignmentReusesOneExistingSupplierAndOneOwnedCommand()
+    public void MixedExplicitAssignmentCreatesOrReusesSupplierInOneOwnedCommand()
     {
         var route = AppResourceSource.ReadSource("EstimateView.Materials.Supplier.cs");
         var snapshot = route[route.IndexOf("CaptureMixedMaterialsSupplier(ScopedMaterialsSupplierBasis basis,", StringComparison.Ordinal)..
@@ -18,9 +18,13 @@ public sealed class MaterialsMixedSupplierSourceTests
         var submit = route[route.IndexOf("if (mixed is { } assignment)", StringComparison.Ordinal)..
             route.IndexOf("if (first is not null && dialog.Value", StringComparison.Ordinal)];
         Assert.Contains("if (input.Length == 0) return;", submit);
-        Assert.Contains("TryResolveDirectoryName(basis.Directory, input, out var choice) || choice is null", submit);
+        Assert.Contains("можно ввести нового", route[route.IndexOf("mixed is { } batch ?", StringComparison.Ordinal)..
+            route.IndexOf("first is not null || firstBatch", StringComparison.Ordinal)]);
+        Assert.Contains("!SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice) &&", submit);
+        Assert.Contains("directory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase))", submit);
+        Assert.Contains("var name = choice?.Name ?? input;", submit);
         Assert.Contains("AssignSummaryMixed(nonce, assignment.Existing,", submit);
-        Assert.Contains("assignment.Missing, choice, choice.Name", submit);
+        Assert.Contains("assignment.Missing, choice, name", submit);
         Assert.Contains("ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup)", submit);
         Assert.Contains("_materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor)", submit);
         Assert.Contains("ReferenceEquals(basis.Cursor, _scopedMaterialsCursor)", submit);

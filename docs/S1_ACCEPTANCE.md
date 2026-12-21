@@ -210,6 +210,7 @@
 - <a id="s01-accept-697"></a>[№697 · R41](S1_ACCEPT_662.md#s01-accept-697)
 - <a id="s01-accept-698"></a>[№698 · R46](S1_ACCEPT_662.md#s01-accept-698)
 - <a id="s01-accept-699"></a>[№699 · R36/R44](S1_ACCEPT_662.md#s01-accept-699)
+- [Штатные команды, начиная с №700](S1_ACCEPT_662.md#s01-accept-700)
 - <a id="s01-queue-r62"></a>[s01-queue-r62](S1_ACCEPT_657.md#s01-queue-r62)
 - <a id="s01-queue-r63"></a>[s01-queue-r63](S1_ACCEPT_657.md#s01-queue-r63)
 - <a id="s01-queue-r59"></a>[s01-queue-r59](S1_ACCEPT_659.md#s01-queue-r59)

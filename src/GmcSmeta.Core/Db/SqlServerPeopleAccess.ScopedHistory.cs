@@ -9,23 +9,34 @@ public sealed partial class SqlServerPeopleAccess
         public string Caption => $"№ {Id} · {CreatedAt:dd.MM.yyyy HH:mm} · {Author}";
     }
     // Never read a stored file path, personal details, or the payload for all historical lists.
-    private const string ListOwner = """
+    private const string ActiveOwner = """
          FROM dbo.access_lists a JOIN dbo.objects o ON o.id=a.object_id
-         WHERE a.object_id=@owner AND o.archived=0 AND a.kind=N'list'
+         WHERE a.object_id=@owner AND o.archived=0
         """;
+    private const string ListOwner = ActiveOwner + " AND a.kind=N'list'";
+
     internal static Task<(List<Issue> Items, bool More, SqlWriteFeedCursor Cursor)> IssuedListsAsync(
-        string connection, string nonce, SqlWriteFeedCursor floor, long owner, CancellationToken token)
+        string connection, string nonce, SqlWriteFeedCursor floor, long owner, CancellationToken token) =>
+        IssuedHeadersAsync(connection, nonce, floor, owner, "list", token);
+
+    internal static Task<(List<Issue> Items, bool More, SqlWriteFeedCursor Cursor)> IssuedOrdersAsync(
+        string connection, string nonce, SqlWriteFeedCursor floor, long owner, CancellationToken token) =>
+        IssuedHeadersAsync(connection, nonce, floor, owner, "order", token);
+
+    private static Task<(List<Issue> Items, bool More, SqlWriteFeedCursor Cursor)> IssuedHeadersAsync(
+        string connection, string nonce, SqlWriteFeedCursor floor, long owner, string kind, CancellationToken token)
     {
         if (owner <= 0) throw new ArgumentOutOfRangeException(nameof(owner));
         return SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, floor);
-            using var cmd = Command(conn, tx, "SELECT TOP (201) a.id,a.object_id,a.created_at,a.[user],a.kind " + ListOwner + " ORDER BY a.id DESC", ("@owner",owner));
+            using var cmd = Command(conn, tx, "SELECT TOP (201) a.id,a.object_id,a.created_at,a.[user],a.kind " + ActiveOwner +
+                " AND a.kind=@kind ORDER BY a.id DESC", ("@owner",owner), ("@kind",kind));
             using var r = cmd.ExecuteReaderAsync(ct).GetAwaiter().GetResult();
             var items = new List<Issue>();
             while (r.ReadAsync(ct).GetAwaiter().GetResult())
             {
-                if (SqlInteger.ReadInt64(r,1) != owner || r.GetString(4) != "list") throw new InvalidDataException("Некорректный владелец или вид записи допуска.");
+                if (SqlInteger.ReadInt64(r,1) != owner || r.GetString(4) != kind) throw new InvalidDataException("Некорректный владелец или вид записи выдачи.");
                 if (items.Count == 200) return (items,true,cursor);
                 items.Add(new(SqlInteger.ReadInt64(r,0),owner,r.GetDateTime(2),r.GetString(3)));
             }

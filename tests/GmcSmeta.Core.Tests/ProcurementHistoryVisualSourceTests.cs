@@ -38,4 +38,30 @@ public sealed class ProcurementHistoryVisualSourceTests
         Assert.Contains("SqlServerProcurement.MovementDeletionError", source);
         Assert.Contains("CancelMovementHistory();", source);
     }
+    [Fact]
+    public void EmbeddedScopedProcurementToolbarNeverFallsBackToEstimateHistory()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.Undo.cs")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        string App(string name) => File.ReadAllText(Path.Combine(root!.FullName, "src", "GmcSmeta.App", name));
+        var host = App("EstimateView.Undo.cs");
+        Assert.Contains("""_scopedReadNonce is not null && _isContract && _activeContractWorkspace == "procurement" """.TrimEnd(), host);
+        Assert.Contains("Отменить своё действие в закупках", host);
+        Assert.Contains("pane?.CanUseOwnHistoryToolbar(true) == true", host);
+        Assert.Contains("pane?.CanUseOwnHistoryToolbar(false) == true", host);
+        var click = host.IndexOf("private async Task UndoRedoAsync", StringComparison.Ordinal);
+        var scopedEstimate = host.IndexOf("await ScopedUndoRedoAsync(undo);", click, StringComparison.Ordinal);
+        Assert.Contains("if (OwnsProcurementHistoryToolbar)", host[click..scopedEstimate]);
+        Assert.Contains("_contractProcurementPane?.UseOwnHistoryToolbar(undo);", host[click..scopedEstimate]);
+        Assert.Contains("UpdateUndoButtons();\n            return;", host[click..scopedEstimate]);
+
+        var buy = App("ProcurementPane.ScopedCells.cs");
+        Assert.Contains("CanScopedBuyHistory(undo);", buy);
+        Assert.Contains("ComponentDispatcher.IsThreadModal", buy);
+        Assert.Contains("Window.GetWindow(this) is not { IsLoaded: true, IsActive: true }", buy);
+        Assert.Contains("RunScopedBuyHistory(undo, ScopedBuyHistoryTop(undo));", buy);
+        Assert.Contains("OwnHistoryToolbarChanged += UpdateUndoButtons;", App("EstimateView.xaml.cs"));
+    }
 }

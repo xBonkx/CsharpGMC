@@ -1449,15 +1449,23 @@ public partial class MainWindow : Window
             if (menuMode == NavigationMode.Contracts)
             {
                 if (menuNonce is not null)
-                    AddObjectCommand("Выданные списки допуска…", obj => OpenAccessListHistory(obj,
-                        () => MenuCurrent() && _objectNodes.TryGetValue(obj.Id, out var node) && ReferenceEquals(node,target)),
-                        "Users", !selected.Archived && ScopedShellCursor is not null, ownedHeader:true);
+                {
+                    bool HistoryTargetCurrent() => MenuCurrent() &&
+                        _objectNodes.TryGetValue(selected.Id, out var node) && ReferenceEquals(node,target);
+                    var historyAvailable = !selected.Archived && ScopedShellCursor is { IsPartial: false };
+                    AddObjectCommand("Выданные списки допуска…", obj => OpenAccessListHistory(obj, HistoryTargetCurrent),
+                        "Users", historyAvailable, ownedHeader:true);
+                    AddObjectCommand("Выданные приказы…", obj => OpenAccessListHistory(obj, HistoryTargetCurrent, showOrders: true),
+                        "File", historyAvailable, ownedHeader:true);
+                }
                 else
+                {
                     AddObjectCommand("Список людей на допуск…", obj =>
                         OpenObjectTool(obj, "Допуск", (connection, current) => new PeopleWindow(connection, current.Id)), "Users");
-                AddObjectCommand("Приказы об ответственных…", obj =>
-                    OpenObjectTool(obj, "Приказы", (connection, current) =>
-                        new OrdersWindow(connection, current.Id)), "File");
+                    AddObjectCommand("Приказы об ответственных…", obj =>
+                        OpenObjectTool(obj, "Приказы", (connection, current) =>
+                            new OrdersWindow(connection, current.Id)), "File");
+                }
             }
             menu.Items.Add(new Separator());
             AppendEmptyFolderMove(menu, selected, action =>

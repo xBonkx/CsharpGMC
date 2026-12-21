@@ -517,7 +517,7 @@ public partial class EstimateView
             ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
-            mixed is { } batch ? $"Существующий поставщик для {ids.Length} строк. Будет создано закупок: {batch.Missing.Length}." :
+            mixed is { } batch ? $"Поставщик для {ids.Length} строк (можно ввести нового). Будет создано закупок: {batch.Missing.Length}." :
             first is not null || firstBatch is not null || existing is not null || existingComponent is not null
                 ? "Поставщик (можно ввести нового):" :
                 $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
@@ -536,9 +536,12 @@ public partial class EstimateView
             {
                 var input = dialog.Value.Trim();
                 if (input.Length == 0) return; // the new route assigns only; it never clears
-                if (_scopedReadNonce is not { } nonce ||
-                    !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice) || choice is null)
-                    throw new SqlWriteDependencyException("Выберите однозначного существующего поставщика.");
+                if (_scopedReadNonce is not { } nonce || basis.Directory is not { } directory)
+                    throw new SqlWriteDependencyException("Изменился режим записи или недоступен справочник поставщиков.");
+                if (!SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice) &&
+                    directory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
+                    throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
+                var name = choice?.Name ?? input;
                 var owner = _scopedCursor;
                 bool OwnerCurrent() => contextCurrent() && _visibleEstimateMode == "materials" &&
                     _materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor) &&
@@ -546,9 +549,9 @@ public partial class EstimateView
                     ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup) &&
                     GridSelectionScope.Rows(MaterialsGrid).SequenceEqual(selection, ReferenceEqualityComparer.Instance);
                 var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
-                    assignment.Missing, choice, choice.Name, Guid.NewGuid(), _scopedSession);
+                    assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Поставщик материалов", "supplier", choice.Name, recoveryPositions: ids, ownerBeforeAdmission: OwnerCurrent);
+                    "Поставщик материалов", "supplier", name, recoveryPositions: ids, ownerBeforeAdmission: OwnerCurrent);
                 return;
             }
             if (first is not null && dialog.Value.Trim().Length != 0)

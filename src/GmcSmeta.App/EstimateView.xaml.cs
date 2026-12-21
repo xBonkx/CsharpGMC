@@ -656,6 +656,8 @@ public partial class EstimateView : UserControl
                                 () => _scopedReadNonce is null && !_detached, _objectId,
                                 () => _scopedReadNonce is { } nonce && CanOpenOwnedFiles(_sqlConnectionString, nonce)
                                     ? _scopedCursor : null);
+                        if (_scopedReadNonce is not null)
+                            _contractProcurementPane.OwnHistoryToolbarChanged += UpdateUndoButtons;
                     }
                     else if (was != page) _contractProcurementPane.RefreshOnTabReturn();
                     break;
@@ -697,6 +699,11 @@ public partial class EstimateView : UserControl
             }
             MessageBox.Show(Window.GetWindow(this), ex.Message,
                 "Не удалось открыть раздел документа", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            if (_scopedReadNonce is not null && (was == "procurement" || page == "procurement"))
+                UpdateUndoButtons();
         }
     }
 

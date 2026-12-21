@@ -789,7 +789,7 @@
                                                 Visibility="{Binding Visibility, ElementName=PtoMenuItem}" ToolTip="Исполнительная документация по объекту"/>
                                         <Button Content="Письма" Style="{StaticResource PythonToolbarButton}" Click="ObjectLetters_Click" Margin="0,0,8,3"/>
                                         <Button Content="Допуск" Style="{StaticResource PythonToolbarButton}" Click="ObjectAccess_Click" Margin="0,0,8,3"/>
-                                        <Button Content="Приказы" Style="{StaticResource PythonToolbarButton}" Click="ObjectOrders_Click" Margin="0,0,8,3"/>
+                                        <Button x:Name="ObjectOrdersButton" Content="Приказы" Style="{StaticResource PythonToolbarButton}" Click="ObjectOrders_Click" Margin="0,0,8,3"/>
                                         <Button Content="Паспорта" Style="{StaticResource PythonToolbarButton}" Click="ObjectPassports_Click" Margin="0,0,0,3" Visibility="{x:Static local:WorkspaceModules.PassportsVisibility}"
                                                 ToolTip="Паспорта вентиляционных систем объекта"/>
                                     </WrapPanel>

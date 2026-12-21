@@ -41,9 +41,17 @@ public partial class MainWindow
         OpenObjectTool("Допуск", (connection, obj) => new PeopleWindow(connection, obj.Id));
     }
 
-    private void ObjectOrders_Click(object sender, RoutedEventArgs e) =>
-        OpenObjectTool("Приказы", (connection, obj) =>
-            new OrdersWindow(connection, obj.Id));
+    private void ObjectOrders_Click(object sender, RoutedEventArgs e)
+    {
+        if (ScopedShellNonce is not null)
+        {
+            if (_selectedObject is { } selected)
+                OpenAccessListHistory(selected, () => ReferenceEquals(PageHost.Content, ObjectPage) &&
+                    _displayedObjectId == selected.Id && Equals(_selectedObject, selected), showOrders: true);
+            return;
+        }
+        OpenObjectTool("Приказы", (connection, obj) => new OrdersWindow(connection, obj.Id));
+    }
 
     private void OpenObjectTool(string title, Func<string, ObjectRow, Window> create) =>
         OpenObjectTool(_selectedObject, title, create);

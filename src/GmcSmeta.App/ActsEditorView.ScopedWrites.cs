@@ -74,6 +74,17 @@ public partial class ActsEditorView
     private bool ScopedExtraRowAvailable(KsRowVm row) => ScopedExtraDeleteCanSubmit &&
         row.OutOfKp && row.InAct && !row.IsSection;
 
+    private bool SupportsSavedEmptyExtras => _sheet is {Form.Length:0} && Current is {GrossAdjustmentCents:0} &&
+        _details is {Signed:false,ContractLocked:false,ManualTotalCents:-1,SmrBySystem:false} details &&
+        string.IsNullOrEmpty(details.SectionAmountsJson);
+
+    private static bool IsSavedEmptyExtra(SqlServerActs.ActSheetRow row) =>
+        row is {OutOfKp:true,LineId:>0,NativeLineBits:(0L,_,0L),QtyByKp:0m,ClosedByOthers:0m,LineFormula.Length:0};
+
+    private bool CanDeleteSavedEmptyExtra(KsRowVm row) => ScopedExtraDeleteCanSubmit && SupportsSavedEmptyExtras &&
+        !row.IsSection && row.OutOfKp && row.InAct && _sheet!.Positions.Any(position=>
+            position.PositionId==row.PositionId && position.SystemId==row.SystemId && IsSavedEmptyExtra(position));
+
     // The full special-form graph owns exact extra quantities, peer lines,
     // the financial header and terminal DS/charge proof. Do not
     // grant the narrow extra add/delete writer merely to edit a quantity.
@@ -136,10 +147,12 @@ public partial class ActsEditorView
             if(!current() || !ScopedExtraRowAvailable(row) || _sheet is not { } sheet) return;
             var basis=await ReadScopedExtraAsync(target,sheet,row.SystemId,row.PositionId);
             if(!current() || !ScopedExtraRowAvailable(row)) return;
-            if(!Confirm("Удаление доппозиции","Удалить из КС-2 позицию «"+row.Name+"»?")) return;
+            var command=SqlActExtraCommand.Delete(target.ScopedNonce!,basis,row.PositionId,Guid.NewGuid(),_scopedSession);
+            var warning=basis.Lines.Any(line=>line.PositionId==row.PositionId && line.Qty==0d)
+                ? "\n\nУдаление нельзя отменить." : "";
+            if(!Confirm("Удаление доппозиции","Удалить из КС-2 позицию «"+row.Name+"»?"+warning)) return;
             if(!current() || !ScopedExtraRowAvailable(row) || !GridEditInteraction.TryCommitEditor(ActGrid) || !current()) return;
-            await SubmitScopedExtraAsync(SqlActExtraCommand.Delete(target.ScopedNonce!,basis,row.PositionId,
-                Guid.NewGuid(),_scopedSession),"Удаление доппозиции: "+row.Name);
+            await SubmitScopedExtraAsync(command,"Удаление доппозиции: "+row.Name);
         }
         catch(Exception ex) { SetStatus("Доппозиция: "+ex.Message,true); }
     }
@@ -371,7 +384,9 @@ public partial class ActsEditorView
         foreach(var kind in Enum.GetValues<ActChargeKind>())
             ChargeEditor(kind).IsEnabled=available && _scopedInputs?.Charges.ContainsKey(kind)==true;
         CloseVolumesButton.IsEnabled=available && (_scopedInputs?.Quantities.Count>0 ||
-            _scopedInputs?.ExtraDeletionEnabled==true && _sheet?.Positions.Any(row=>row.OutOfKp && row.LineQty>0)==true);
+            _scopedInputs?.ExtraDeletionEnabled==true && _sheet is { } sheet &&
+            (sheet.Positions.Any(row=>row.OutOfKp && row.LineQty>0) ||
+                SupportsSavedEmptyExtras && sheet.Positions.Any(IsSavedEmptyExtra)));
         var hasWriteAction=admitted && _scopedInputs is { } inputs &&
             (inputs.Signature is not null || available && (inputs.Deletion is not null || inputs.Properties is not null || inputs.Adjustment is not null ||
                 inputs.Charges.Count>0 || inputs.Quantities.Count>0 || inputs.ExtrasEnabled || inputs.ExtraDeletionEnabled || inputs.ExtraEditEnabled));
@@ -795,6 +810,7 @@ public partial class ActsEditorView
     private bool CanClearScopedSelection(IReadOnlyCollection<KsRowVm> rows)
     {
         if(!ScopedCanSubmit || ScopedChargeHasPendingInput()) return false;
+        if(rows.Count==1 && CanDeleteSavedEmptyExtra(rows.First())) return true;
         var active=SelectedPositionStates(rows).Where(row=>row.LineQty!=0m).ToArray();
         if(active.Length==0) return false;
         if(active.Length==1 && active[0].OutOfKp) return ScopedExtraDeleteCanSubmit;

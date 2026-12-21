@@ -9,27 +9,35 @@ namespace GmcSmeta.App;
 public partial class MainWindow
 {
     // Existing «Допуск» action. In S-01 it shows the issued composition, not a new export.
-    private void OpenAccessListHistory(ObjectRow obj, Func<bool> sourceCurrent)
+    private void OpenAccessListHistory(ObjectRow obj, Func<bool> sourceCurrent, bool showOrders = false)
     {
         if (_sqlConnectionString is not { } connection || ScopedShellNonce is not { } nonce ||
-            ScopedShellCursor is not { } displayed || obj.Archived || CurrentMode != NavigationMode.Contracts) return;
+            ScopedShellCursor is not { IsPartial: false } displayed || obj.Archived || CurrentMode != NavigationMode.Contracts) return;
         var generation = _navigationDataGeneration;
+        var visit = _estimateOpenGeneration;
+        var page = PageHost.Content;
         bool Current() => !_startupClosed && !_objectCardTransitionPending && sourceCurrent() &&
             generation == _navigationDataGeneration && _objects.Contains(obj) && CurrentMode == NavigationMode.Contracts &&
-            _sqlConnectionString == connection && nonce == ScopedShellNonce && ScopedShellCursor is not null;
+            _sqlConnectionString == connection && nonce == ScopedShellNonce && ScopedShellCursor is { IsPartial: false } &&
+            (!showOrders || visit == _estimateOpenGeneration && ReferenceEquals(page, PageHost.Content));
         if (!Current()) return;
-        var window = new Window { Owner = this, Title = "Списки допуска · " + obj.Name, Width = 760, Height = 450,
+        var window = new Window { Owner = this, Title = (showOrders ? "Выданные приказы · " : "Списки допуска · ") + obj.Name, Width = 760, Height = 450,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         WorkspaceWindowUi.ApplyChrome(window);
         var root = new DockPanel { Margin = WorkspaceWindowUi.Pad };
         var status = WorkspaceWindowUi.Hint("Читаю историю выдачи…");
         var picker = new ComboBox { DisplayMemberPath = "Caption", IsEnabled = false };
         DockPanel.SetDock(status,Dock.Top); root.Children.Add(status);
-        DockPanel.SetDock(picker,Dock.Top); root.Children.Add(picker);
         var grid = WorkspaceWindowUi.Table();
-        grid.Columns.Add(WorkspaceWindowUi.Column("Вид", "Kind", 115));
-        grid.Columns.Add(WorkspaceWindowUi.Column("ФИО / модель", "Name", 0));
-        grid.Columns.Add(WorkspaceWindowUi.Column("Должность / госномер", "Detail", 0));
+        if (showOrders)
+            grid.Columns.Add(WorkspaceWindowUi.Column("Запись · дата и время · автор", "Caption", 0));
+        else
+        {
+            DockPanel.SetDock(picker,Dock.Top); root.Children.Add(picker);
+            grid.Columns.Add(WorkspaceWindowUi.Column("Вид", "Kind", 115));
+            grid.Columns.Add(WorkspaceWindowUi.Column("ФИО / модель", "Name", 0));
+            grid.Columns.Add(WorkspaceWindowUi.Column("Должность / госномер", "Detail", 0));
+        }
         root.Children.Add(grid); window.Content = root;
         var cancellation = new CancellationTokenSource();
         var pending = false;
@@ -65,7 +73,7 @@ public partial class MainWindow
         picker.SelectionChanged += async (_,_) =>
         {
             grid.ItemsSource = null;
-            if (picker.SelectedItem is not SqlServerPeopleAccess.Issue issue) return;
+            if (showOrders || picker.SelectedItem is not SqlServerPeopleAccess.Issue issue) return;
             await Read(async () =>
             {
                 status.Text = "Читаю состав выданного списка…";
@@ -78,8 +86,19 @@ public partial class MainWindow
         };
         window.Loaded += async (_,_) => await Read(async () =>
         {
-            var history = await SqlServerPeopleAccess.IssuedListsAsync(connection,nonce,displayed,obj.Id,cancellation.Token);
+            var history = showOrders
+                ? await SqlServerPeopleAccess.IssuedOrdersAsync(connection,nonce,displayed,obj.Id,cancellation.Token)
+                : await SqlServerPeopleAccess.IssuedListsAsync(connection,nonce,displayed,obj.Id,cancellation.Token);
             RequireCurrent(history.Cursor);
+            if (showOrders)
+            {
+                grid.ItemsSource = history.Items;
+                try { RequireCurrent(history.Cursor); }
+                catch { grid.ItemsSource = null; throw; }
+                status.Text = history.Items.Count == 0 ? "У этого объекта нет выданных приказов." :
+                    history.More ? "Показаны 200 последних выдач. Только просмотр истории." : "Только просмотр истории. Новые приказы не формируются.";
+                return;
+            }
             displayed = history.Cursor;
             more = history.More;
             picker.ItemsSource = history.Items;

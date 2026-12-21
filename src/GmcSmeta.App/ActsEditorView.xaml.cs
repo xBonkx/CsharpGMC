@@ -1336,6 +1336,13 @@ public partial class ActsEditorView : UserControl
         {
             if(CaptureReadCommand(sender,selectionRequired:true) is not { } scopedTarget) return;
             var scopedSelection=GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().ToArray();
+            if(scopedSelection is [var empty] && _sheet is { } emptySheet && CanDeleteSavedEmptyExtra(empty))
+            {
+                bool SameEmptySelection()=>IsCurrentReadCommand(scopedTarget) && ReferenceEquals(_sheet,emptySheet) &&
+                    CanDeleteSavedEmptyExtra(empty) && GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(scopedSelection);
+                await DeleteScopedExtraAsync(empty,scopedTarget,SameEmptySelection);
+                return;
+            }
             var scopedStates=SelectedPositionStates(scopedSelection);
             var scopedEdits=KsBatchQuantities.Clear(scopedStates);
             var extraIds=scopedStates.Where(row=>row.OutOfKp && row.LineQty!=0m).Select(row=>row.PositionId).ToHashSet();

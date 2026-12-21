@@ -151,6 +151,7 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             throw new SqlWriteDependencyException("Формульный оригинал требует подтверждённого нулевого ввода.");
         formulaDeletion=recalculateDeletion?original.FormulaDeletion:null;
         var h=original.Header; var changes=new List<SqlWriteChange>();
+        var emptyDeletion=false;
         if((action is Action.Add or Action.Edit) && (this.name.Length==0 || this.name.Length>SqlWriteBinaryCodec.MaxTextLength ||
             this.unit.Length is <1 or >32 || price is <0m or >NumberText.MaxNumber ||
             action==Action.Add && (qty<=0.000001m || qty>NumberText.MaxNumber)))
@@ -301,7 +302,9 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             }
             else
             {
-                RequireExactDeletionQuantity(p,line,original.PeerLines,original.LinkedDeletionTarget==positionId,
+                emptyDeletion=!recalculateDeletion && SameFloat(line.Qty,0d);
+                if(emptyDeletion) RequireExactEmptyPrivateDeletion(original,p,line);
+                else RequireExactDeletionQuantity(p,line,original.PeerLines,original.LinkedDeletionTarget==positionId,
                     retainProtectedReferences:retainProtected);
                 if(shared || retainProtected) changes.Add(new(Pos("qty"),SqlWriteValue.From(p.Qty),SqlWriteValue.From(p.RemainingQty)));
                 else changes.Add(new(Pos("extra_exists"),SqlWriteValue.From(true),SqlWriteValue.From(false)));
@@ -313,6 +316,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             ? SqlServerDatabase.CalculateActWork(original.Lines.Where(l=>action!=Action.Delete || l.PositionId!=positionId)
                 .Select(l=>formulaDeletion is null?l:formulaDeletion.ExpectedLine(l)).OfType<Line>()
                 .Select(l=>(action==Action.Quantity && l.PositionId==positionId ? this.qty : l.Qty,l.WorkPrice))) : original.Smr;
+        if(emptyDeletion && !SameFloat(expectedSmr,original.Smr))
+            throw new SqlWriteDependencyException("Удаление пустой доппозиции не должно исправлять начисления КС-2.");
         if(h.Identity.SmrMode=="pos" && (action is Action.Add or Action.Delete or Action.Quantity))
             changes.Add(new(new(SqlWriteEntity.Act,h.ActId,"smr_amount"),SqlWriteValue.From(original.Smr),SqlWriteValue.From(expectedSmr)));
         Intent=new(operation,session,FixtureKind,changes,h.Dependencies(bindGrossAdjustment:true)
@@ -394,6 +399,25 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         if(before>NumberText.MaxNumber || !totalMatches ||
             !SqlWriteValue.From((double)remaining).Equals(SqlWriteValue.From(position.RemainingQty)))
             throw new SqlWriteDependencyException("Общий объём доппозиции не равен составу актов.");
+    }
+
+    // Explicit deletion of an already saved empty row, not a zero quantity
+    // edit or a relaxation of the shared/cascade aggregate check.
+    private static void RequireExactEmptyPrivateDeletion(Original original,Position position,Line own)
+    {
+        if(original.LinkedDeletionTarget!=position.Id || original.ProtectedDeletion is not {Count:0} ||
+            original.AllowDeletionChildStage || original.AllowDeletionFinancialMetadata ||
+            original.Header.ExtraFinancialStorageDigest is not null ||
+            original.Header.Identity is not {Signed:false,Form.Length:0,GrossAdjustmentCents:0,
+                SectionJson.Length:0,ManualTotalCents:-1,SmrBySystem:false} ||
+            !position.CanonicalNew || position.Unsafe || position.Shared || position.RetainOnDelete ||
+            own.Id<=0 || own.Formula.Length!=0 || !SameFloat(own.WorkPrice,0d) ||
+            !SameFloat(position.Qty,0d) || !SameFloat(position.RemainingQty,0d) ||
+            !ValidNativePrice(position.Price) || !ValidNativePrice(own.Price) ||
+            original.PeerLines.Any(p=>p.Line.PositionId==position.Id) ||
+            !original.RemainingFormulaValuesExact || original.FormulaDeletion is not null ||
+            original.Lines.Any(line=>line.Formula.Contains('@')))
+            throw new SqlWriteDependencyException("Нулевая доппозиция не подтверждена как своя строка без зависимостей.");
     }
 
     private static bool DeletionFormulaAllowed(Line line,bool linkedReferencesVerified) =>

@@ -129,6 +129,61 @@ public sealed class SqlActExtraDeleteQuantityTests
     }
 
     [Fact]
+    public void ExplicitDeleteAdmitsOnlyAnExactEmptyPrivateExtraWithoutChangingMoney()
+    {
+        const System.Reflection.BindingFlags access = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var date = new DateTime(2026,12,16);
+        var scope = new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C","",
+            "1",date,date,date,"pos","main",null,"",null,false);
+        var header = (SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(access).Single()
+            .Invoke([scope,4L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),true,Array.Empty<SqlWriteValue>(),null,null]);
+        var position = Shared with { Shared=false, Qty=0d, RemainingQty=0d, CanonicalNew=true, SystemId=5 };
+        var line = Own with { Qty=0d };
+        var original = new SqlActExtraCommand.Original(header,5,"system",0d,0d,[position],[line],[],
+            LinkedDeletionTarget:position.Id,ProtectedDeletion:new(0,"empty"));
+        var nonce = Guid.NewGuid().ToString("N");
+        var session = Guid.NewGuid();
+        SqlActExtraCommand Delete(SqlActExtraCommand.Original value) =>
+            SqlActExtraCommand.Delete(nonce,value,position.Id,Guid.NewGuid(),session);
+
+        var command = Delete(original);
+        Assert.True(command.IsDeletion);
+        Assert.False(command.SupportsStructuralHistory);
+        Assert.Equal(2, command.Intent.Changes.Count(x=>x.Target.Field=="extra_exists"));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Smr=1d}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {AllowDeletionChildStage=true}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {ProtectedDeletion=null}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Positions=[position with {Shared=true}],PeerLines=[SignedPeer]}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Positions=[position with {Unsafe=true}]}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Positions=[position with {Qty=Math.BitIncrement(0d)}]}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Lines=[line with {Qty=BitConverter.Int64BitsToDouble(long.MinValue)}]}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Lines=[line with {Formula="@77"}]}));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlActExtraCommand.SetQuantity(nonce,original,
+            position.Id,0m,Guid.NewGuid(),session));
+    }
+
+    [Fact]
+    public void EmptyExtraMenuUsesTheConfirmedSingleRowDeleteNotQuantityEditing()
+    {
+        var ui = AppResourceSource.ReadSource("ActsEditorView.xaml.cs");
+        var route = ui.Split("private async void ClearSelected_Click(", StringSplitOptions.None)[1]
+            .Split("var scopedStates=", StringSplitOptions.None)[0];
+        Assert.Contains("scopedSelection is [var empty]", route);
+        Assert.Contains("SequenceEqual(scopedSelection)", route);
+        Assert.Contains("await DeleteScopedExtraAsync(empty,scopedTarget,SameEmptySelection);", route);
+        var scoped = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
+        var delete = scoped.Split("private async Task DeleteScopedExtraAsync(", StringSplitOptions.None)[1]
+            .Split("private static ScopedActInputs ReadScopedActInputs", StringSplitOptions.None)[0];
+        Assert.Contains("NativeLineBits:(0L,_,0L)", scoped);
+        Assert.Contains("sheet.Positions.Any(IsSavedEmptyExtra)", scoped);
+        Assert.Contains("Удаление нельзя отменить.", delete);
+        Assert.True(delete.IndexOf("SqlActExtraCommand.Delete(", StringComparison.Ordinal) <
+            delete.IndexOf("Confirm(", StringComparison.Ordinal));
+        Assert.True(delete.IndexOf("Confirm(", StringComparison.Ordinal) <
+            delete.IndexOf("SubmitScopedExtraAsync(command", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void LinkedDeletionRequiresExplicitValidatedReferenceMode()
     {
         var own=Own with {Formula="@12*2"};

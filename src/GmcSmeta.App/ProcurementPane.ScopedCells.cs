@@ -118,6 +118,7 @@ public partial class ProcurementPane
                  _scopedBuySnapshot is not ({ Originals.Count: > 0 } or { LinkedNoteOriginals.Count: > 0 }));
             UpdateScopedSupplierButton();
             UpdateScopedBuyDetailControls();
+            RequestOwnHistoryToolbarUpdate();
         }
     }
 
@@ -589,6 +590,33 @@ public partial class ProcurementPane
         return stack.Count == 0 ? null : stack[^1];
     }
 
+    internal event Action? OwnHistoryToolbarChanged;
+    private bool _ownHistoryToolbarUpdateQueued;
+
+    // WPF can raise editor/selection changes while it still owns the old
+    // cell. Check the settled control state once after those callbacks.
+    private void RequestOwnHistoryToolbarUpdate()
+    {
+        if (OwnHistoryToolbarChanged is null || _ownHistoryToolbarUpdateQueued) return;
+        _ownHistoryToolbarUpdateQueued = true;
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            _ownHistoryToolbarUpdateQueued = false;
+            OwnHistoryToolbarChanged?.Invoke();
+        }));
+    }
+
+    internal bool CanUseOwnHistoryToolbar(bool undo) =>
+        !_applyingBuySnapshot && !_restoringBuySelection && !_preparingSparseBuy && CanScopedBuyHistory(undo);
+
+    internal void UseOwnHistoryToolbar(bool undo)
+    {
+        if (System.Windows.Interop.ComponentDispatcher.IsThreadModal ||
+            Window.GetWindow(this) is not { IsLoaded: true, IsActive: true } ||
+            !CanUseOwnHistoryToolbar(undo)) return;
+        RunScopedBuyHistory(undo, ScopedBuyHistoryTop(undo));
+    }
+
     private bool CanScopedBuyHistory(bool undo)
     {
         // Reuse the complete displayed/observed cursor and unsettled input
@@ -770,6 +798,7 @@ public partial class ProcurementPane
 
     private void WakeScopedBuyAfterEditor()
     {
+        RequestOwnHistoryToolbarUpdate();
         if (_pendingScopedBuy is not { Inline: true }) return;
         // CellEditEnding runs before WPF closes the editor. Do not attempt
         // readback in it or force a live editor to commit.

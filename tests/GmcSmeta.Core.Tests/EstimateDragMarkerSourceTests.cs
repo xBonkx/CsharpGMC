@@ -28,7 +28,7 @@ public sealed class EstimateDragMarkerSourceTests
         var move = drag.Split("private void EstimateGrid_DragMouseMove(", 2)[1]
             .Split("private bool TryDragTarget(", 2)[0];
         Assert.DoesNotContain("selected.IsSystem && !IsDragPilot()", move);
-        Assert.Contains("selected.IsSystem && (_scopedReadNonce is null || selected.ParentSystemId is not null) && !IsDragPilot()", move);
+        Assert.Contains("selected.IsSystem && _scopedReadNonce is null && !IsDragPilot()", move);
         Assert.Contains("ScopedStructureReady(scopedSnapshot, selection, reorder: true)", move);
         Assert.Contains("selected.ParentSystemId is null ? DragKind.RootSystem : DragKind.Subsection", move);
 
@@ -39,6 +39,25 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("source.Kind == DragKind.Subsection ? destination.SystemId : null", drop);
         Assert.Contains("ownerBeforeAdmission: () => OwnerCurrent()", drop);
         Assert.Contains("SqlSectionOrderCommand.FixtureKind", drop);
+    }
+
+    [Fact]
+    public void OrdinaryScopedSubsectionDragStaysUnderItsOwnParent()
+    {
+        var drag = AppResourceSource.ReadSource("EstimateView.DragDrop.cs");
+        var target = drag.Split("if (data.Kind == DragKind.Subsection)", 2)[1]
+            .Split("// Python:", 2)[0];
+        Assert.Contains("movingSection.ParentSystemId != rootSystemId &&", target);
+        Assert.Contains("data.ScopedSnapshot is not null && (!ScopedSubsectionReparentReady || !IsDragPilot())", target);
+        Assert.Contains("x.ParentSystemId == rootSystemId", target);
+
+        var drop = drag.Split("private async Task DropScopedOrderAsync(", 2)[1]
+            .Split("private void QueueDragPlacement(", 2)[0];
+        Assert.Contains("selected[0].ParentSystemId != parent &&", drop);
+        Assert.Contains("source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady && IsDragPilot()", drop);
+        Assert.Contains("TryPlanSectionPlacement(snapshot, source.Ids[0], parent,", drop);
+        Assert.Contains("destination.AfterId, allowReparent: allowReparent)", drop);
+        Assert.Contains("!step.ChangesMoneyOwner || allowReparent", drop);
     }
 
     [Fact]
@@ -177,7 +196,6 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("SqlSectionOrderCommand.SupportsReparentOwner(identity)", structure);
         Assert.Contains("await DropScopedOrderAsync(snapshot, source, destination)", drag);
         Assert.Contains("allowCrossSystem: false", drag);
-        Assert.Contains("allowReparent: ScopedSubsectionReparentReady", drag);
         Assert.Contains("await ApplyScopedOrderAsync(snapshot, selected, step.Preview,", drag);
         Assert.Contains("_dragMarkerLayer?.Remove(_dragMarker)", drag);
         Assert.DoesNotContain("row.BorderThickness =", drag);

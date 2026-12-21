@@ -22,18 +22,26 @@ public partial class EstimateView
         _scopedReadNonce is not null && _summaryMode == "sup" &&
         row is { Kind: "system", IsTransport: false, SupplierGroupKey.Length: > 0 };
 
-    private bool IsScopedSummarySystemHeading(SummaryRow row) =>
-        _scopedReadNonce is not null && _summaryMode == "kp" &&
+    private bool ScopedSummaryPlainPriceKp => _scopedReadNonce is not null &&
         _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
-        _estimate is { Locked: false, MoneyFromStages: false } &&
+        _estimate is { Locked: false, MoneyFromStages: false };
+
+    private bool IsScopedSummarySystemHeading(SummaryRow row) =>
+        _summaryMode == "kp" && ScopedSummaryPlainPriceKp &&
         row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
+
+    private bool IsScopedSummarySamePriceGroup(SummaryRow row) =>
+        _summaryMode == "same" && ScopedSummaryPlainPriceKp &&
+        row is { Kind: "pos", IsTransport: false, SupplierGroupKey: null };
 
     private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
         var supplierHeading = IsScopedSummarySupplierHeading(hit);
         var systemHeading = IsScopedSummarySystemHeading(hit);
-        var groupHeading = supplierHeading || systemHeading;
+        var sameGroup = IsScopedSummarySamePriceGroup(hit);
+        var materialGroup = systemHeading || sameGroup;
+        var groupHeading = supplierHeading || materialGroup;
         if (selection.Length != 1 || !ReferenceEquals(selection[0], hit) ||
             (!groupHeading && (_summaryMode != "kp" ||
                 hit is not { Kind: "pos", HasKids: false, IsTransport: false, PositionId: > 0 } ||
@@ -41,15 +49,18 @@ public partial class EstimateView
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             _scopedCursor is not { IsPartial: false } owner || _summaryFeedObserved is not { IsPartial: false } observed ||
             !observed.IsCompletedContinuationOf(cursor) || Window.GetWindow(this) is not { } window) return;
-        // The existing system writer owns plain root positions. Do not mix in
-        // a separate procurement (even a zero fact) or a component group.
-        if (systemHeading && (_costSummaryData is not { } data || data.Rows.Any(row => row.SystemId == hit.SystemId &&
+        var name = hit.Name;
+        var unit = hit.Unit;
+        var materialKey = sameGroup ? MaterialsMerge.IdentityKey(name, unit) : default;
+        // The plain numeric writer owns root positions without separate purchases.
+        // Eligibility is checked against the full group, even with a display filter.
+        if (materialGroup && (_costSummaryData is not { } data || data.Rows.Any(row =>
+            (systemHeading ? row.SystemId == hit.SystemId : MaterialsMerge.IdentityKey(row.Name, row.Unit) == materialKey) &&
             row is not { ProcurementIdentityKnown: true, NativeProcurementId: null, Fact: false, Kids: false }))) return;
 
         var filter = _summaryTransportFilterVersion;
         var items = SummaryGrid.ItemsSource;
-        var name = hit.Name;
-        if (!groupHeading)
+        if (!supplierHeading)
         {
             if (!hit.IsFact) Add("m_ucost", "Очистить закупочную цену материала");
             Add("m_uprice", "Очистить цену материала для клиента");
@@ -69,17 +80,23 @@ public partial class EstimateView
             if (field is "w_ucost" or "w_usell")
             {
                 if (edit.SingleSaleBasis is not null || (!groupHeading && edit.SingleWorkSupplier is null) ||
-                    edit.NumericOriginals is not { } originals ||
+                    edit.NumericOriginals is null ||
                     (!systemHeading && ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals) is null)) return;
-                // A blank aggregate may represent several different prices, not SQL NULL.
-                if (groupHeading && !edit.MemberIds.Any(memberId => originals.Numbers.TryGetValue(
-                        (memberId, ScopedSummaryNumericField(field)!), out var number) && number.Value.Value is not null)) return;
             }
+            // A blank aggregate can hide different prices. Inspect the native
+            // values and own formula; an already-zero customer price needs no clear.
+            if (groupHeading && (edit.NumericOriginals is not { } originals ||
+                !edit.MemberIds.Any(memberId => originals.Numbers.TryGetValue(
+                    (memberId, ScopedSummaryNumericField(field)!), out var number) &&
+                    (number.FormulaEvidence.Value is not null ||
+                     (field == "m_uprice" ? number.Value.Value is double amount && amount != 0d :
+                         number.Value.Value is not null))))) return;
             bool Current() => menuOwnerCurrent() && window.IsLoaded && window.IsVisible &&
                 ReferenceEquals(window, Window.GetWindow(this)) && !HasGridEdit(SummaryGrid) &&
                 (!groupHeading || filter == _summaryTransportFilterVersion &&
-                    ReferenceEquals(items, SummaryGrid.ItemsSource) && hit.Name == name) &&
+                    ReferenceEquals(items, SummaryGrid.ItemsSource) && hit.Name == name && hit.Unit == unit) &&
                 (!systemHeading || IsScopedSummarySystemHeading(hit)) &&
+                (!sameGroup || IsScopedSummarySamePriceGroup(hit)) &&
                 ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
             bool Ready() => Current() && SummaryCellAllowed(hit, field) && ScopedSummaryInlineAdmissionCurrent(edit);
             var item = new MenuItem { Header = groupHeading ? $"{caption} ({edit.MemberIds.Length})" : caption };

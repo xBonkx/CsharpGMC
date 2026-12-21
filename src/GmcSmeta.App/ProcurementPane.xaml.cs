@@ -212,6 +212,10 @@ public partial class ProcurementPane : UserControl
         {
             System.Windows.Automation.AutomationProperties.SetName(MovementDeleteButton, "Отменить свой приход…");
             MovementDeleteButton.ToolTip = "Отменить свой последний подтверждённый приход…";
+            ReplacementDetail.TextChanged += (_, _) => RequestOwnHistoryToolbarUpdate();
+            ResponsibleDetail.TextChanged += (_, _) => RequestOwnHistoryToolbarUpdate();
+            DirectDetail.Checked += (_, _) => RequestOwnHistoryToolbarUpdate();
+            DirectDetail.Unchecked += (_, _) => RequestOwnHistoryToolbarUpdate();
         }
         BuyGrid.PreviewKeyDown += BuyGrid_OrderShortcut;
 
@@ -220,6 +224,7 @@ public partial class ProcurementPane : UserControl
         {
             if (IsVisible) ResumeVisibleBuyReads();
             else SuspendBuyReads();
+            RequestOwnHistoryToolbarUpdate();
         };
         Unloaded += (_, _) =>
         {
@@ -736,6 +741,7 @@ public partial class ProcurementPane : UserControl
             if (!SelectionVisitCurrent()) return;
         }
         _buySelectionNeedsResume = false;
+        RequestOwnHistoryToolbarUpdate();
         if (loadHistory && !retainFeedHistory && MovementHistoryExpander?.IsExpanded == true && !_applyingBuySnapshot)
             _ = LoadSelectedMovementHistoryAsync();
     }
@@ -771,6 +777,7 @@ public partial class ProcurementPane : UserControl
         {
             MovementDeleteButton.IsEnabled = CanUndoSelectedReceipt(out _, out _, out _);
             MovementEditButton.IsEnabled = false;
+            RequestOwnHistoryToolbarUpdate();
             return;
         }
         MovementDeleteButton.IsEnabled = CanStartOperation && _historyRevision == _revision &&
@@ -1019,6 +1026,7 @@ public partial class ProcurementPane : UserControl
         _buyEditSnapshot = new BuyEditSnapshot(row, e.Column, field, _revision,
             _attachmentGeneration, _reloadGeneration, scopedOriginal is null ? original.Trim() : original,
             row.CostValue, row.DueOn?.Date, row.Stage, scopedOriginal, linkedNote);
+        RequestOwnHistoryToolbarUpdate();
     }
 
     private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject

@@ -229,8 +229,7 @@ public partial class EstimateView
             !ReferenceEquals(gesture.Snapshot, _estimate) || !ReferenceEquals(gesture.Preview, _movePreview) ||
             !ReferenceEquals(gesture.Window, Window.GetWindow(this)) || gesture.StageVersion != _inlineStagesVersion ||
             gesture.InlineStages != _inlineStagesOn || !DragSelectionCurrent(selection)) return;
-        // Outside Pilot, only root system headers use the scoped order gesture.
-        if (selected.IsSystem && (_scopedReadNonce is null || selected.ParentSystemId is not null) && !IsDragPilot())
+        if (selected.IsSystem && _scopedReadNonce is null && !IsDragPilot())
             return;
         if (selection.Length > 1 && selection.Any(row => row.IsSystem))
         {
@@ -364,8 +363,9 @@ public partial class EstimateView
         if (data.Kind == DragKind.Subsection)
         {
             if (index.FindSection((int)draggingId) is not { } movingSection ||
-                ((data.ScopedSnapshot is not null && !ScopedSubsectionReparentReady || _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true) &&
-                    movingSection.ParentSystemId != rootSystemId))
+                movingSection.ParentSystemId != rootSystemId &&
+                (data.ScopedSnapshot is not null && (!ScopedSubsectionReparentReady || !IsDragPilot()) ||
+                    _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true))
                 return false;
             long? after = null;
             if (section.ParentSystemId is not null)
@@ -524,6 +524,7 @@ public partial class EstimateView
         }
         if (!ScopedStructureReady(snapshot, selected, reorder: true)) return;
         EstimateMovePreview.ArrowStep? step;
+        var allowReparent = false;
         if (source.Kind == DragKind.Rows)
         {
             if (!ScopedPositionOrderBasisCurrent(basis) ||
@@ -537,14 +538,16 @@ public partial class EstimateView
             if (selected.Length != 1 || !selected[0].IsSystem || source.Ids.Length != 1 ||
                 selected[0].Source.SystemId != source.Ids[0] ||
                 source.Kind is not (DragKind.RootSystem or DragKind.Subsection)) return;
-            step = EstimateMovePreview.TryPlanSectionPlacement(snapshot, source.Ids[0],
-                source.Kind == DragKind.Subsection ? destination.SystemId : null,
-                destination.AfterId, allowReparent: ScopedSubsectionReparentReady);
+            long? parent = source.Kind == DragKind.Subsection ? destination.SystemId : null;
+            // Keep reparenting Pilot-only; the ordinary gesture only changes sibling order.
+            allowReparent = selected[0].ParentSystemId != parent &&
+                source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady && IsDragPilot();
+            step = EstimateMovePreview.TryPlanSectionPlacement(snapshot, source.Ids[0], parent,
+                destination.AfterId, allowReparent: allowReparent);
         }
         // The preview is used only to describe the complete requested tree.
         // Financial projections are published by the authoritative readback.
-        if (step is not null && (!step.ChangesMoneyOwner ||
-                source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady))
+        if (step is not null && (!step.ChangesMoneyOwner || allowReparent))
             await ApplyScopedOrderAsync(snapshot, selected, step.Preview,
                 ownerBeforeAdmission: () => OwnerCurrent() && (source.Kind == DragKind.Rows
                     ? ScopedPositionOrderAdmitted : _scopedFeedKinds?.Contains(SqlSectionOrderCommand.FixtureKind) == true));

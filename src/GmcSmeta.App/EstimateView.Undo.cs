@@ -19,8 +19,21 @@ namespace GmcSmeta.App;
 /// <summary>Отмена/повтор правок сметы: кнопки, Ctrl+Z/Ctrl+Y и маршрутизация клавиш.</summary>
 public partial class EstimateView
 {
+    private bool OwnsProcurementHistoryToolbar =>
+        _scopedReadNonce is not null && _isContract && _activeContractWorkspace == "procurement";
+
     private void UpdateUndoButtons()
     {
+        var procurementHistory = OwnsProcurementHistoryToolbar;
+        UndoButton.ToolTip = procurementHistory ? "Отменить своё действие в закупках" : "Отменить последнее действие (Ctrl+Z)";
+        RedoButton.ToolTip = procurementHistory ? "Вернуть отменённое действие в закупках" : "Вернуть отменённое (Ctrl+Y)";
+        if (procurementHistory)
+        {
+            var pane = _detached ? null : _contractProcurementPane;
+            UndoButton.IsEnabled = pane?.CanUseOwnHistoryToolbar(true) == true;
+            RedoButton.IsEnabled = pane?.CanUseOwnHistoryToolbar(false) == true;
+            return;
+        }
         if (_scopedReadNonce is not null)
         {
             UndoButton.IsEnabled = ScopedHistoryReady(true);
@@ -81,6 +94,12 @@ public partial class EstimateView
 
     private async Task UndoRedoAsync(bool undo)
     {
+        if (OwnsProcurementHistoryToolbar)
+        {
+            if (!_detached) _contractProcurementPane?.UseOwnHistoryToolbar(undo);
+            UpdateUndoButtons();
+            return;
+        }
         if (_scopedReadNonce is not null)
         {
             await ScopedUndoRedoAsync(undo);

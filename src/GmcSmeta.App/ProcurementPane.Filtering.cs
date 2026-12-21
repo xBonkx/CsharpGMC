@@ -24,6 +24,7 @@ public partial class ProcurementPane
         // end of the typing debounce. Keep the requested view dirty on hide/edit.
         CancelBuyFilter();
         _categoryRefreshPending = true;
+        RequestOwnHistoryToolbarUpdate();
         if (!IsLoaded || !IsVisible) return;
         _buySearchDebounce ??= GridSearchDebounce.Create(RequestBuyFilter,
             () => IsLoaded && IsVisible,
@@ -90,6 +91,7 @@ public partial class ProcurementPane
         ApplyBuyDisplay(display, !(filter.Mode == "kp" && filter.Sort != "kp"));
         _publishedBuyFilter = filter;
         _categoryRefreshPending = false;
+        RequestOwnHistoryToolbarUpdate();
     }
 
     // Authoritative snapshot publication must remain atomic with the SQL revision.
@@ -110,6 +112,7 @@ public partial class ProcurementPane
         if (BuyGrid is null || ProcurementSearchBox is null || ProcurementSupplierFilter is null ||
             _rebuildingScopeFilters) return;
         _categoryRefreshPending = true;
+        RequestOwnHistoryToolbarUpdate();
         if (!IsLoaded || !IsVisible || _batchBusy || !HasPublishedBuySnapshot ||
             GridEditInteraction.HasLayoutBlockingEdit(BuyGrid)) return;
 
