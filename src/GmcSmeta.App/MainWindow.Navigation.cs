@@ -128,7 +128,7 @@ public partial class MainWindow
             {
                 LettersMenuItem.IsEnabled = SqlWritesEnabled || ScopedShellCursor is not null;
                 LettersMenuItem.ToolTip = ScopedShellNonce is not null
-                    ? "Письма выбранного объекта. Только просмотр списка." : null;
+                    ? "Письма всех доступных объектов. Только просмотр списка." : null;
             }
             UpdateLettersMenu();
             top.SubmenuOpened += (_, _) =>

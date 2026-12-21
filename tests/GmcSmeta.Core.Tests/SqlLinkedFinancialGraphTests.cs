@@ -524,6 +524,55 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.Null(graph.Cells[new(SqlWriteEntity.Contract,2,"smr_amount")].Value);
     }
 
+    [Fact]
+    public void SummaryCustomerGroupClearKeepsPurchasePricesAndOwnExactInverse()
+    {
+        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        void Put(SqlWriteEntity entity, long id, string field, object? value) => cells[new(entity, id, field)] = SqlWriteValue.From(value);
+        void Row(long id, long system, string name, double? price, double? purchase, string? formulas)
+        {
+            Put(SqlWriteEntity.Position, id, "system_id", system);
+            Put(SqlWriteEntity.Position, id, "name", name);
+            Put(SqlWriteEntity.Position, id, "unit", "шт");
+            Put(SqlWriteEntity.Position, id, "price", price);
+            Put(SqlWriteEntity.Position, id, "purchase_price", purchase);
+            Put(SqlWriteEntity.Position, id, "formulas", formulas);
+            Put(SqlWriteEntity.Position, id, "parent_id", null);
+            Put(SqlWriteEntity.Position, id, "stage_src", null);
+            Put(SqlWriteEntity.Position, id, "out_of_kp", false);
+        }
+        Put(SqlWriteEntity.Contract, 1, "object_id", 9L);
+        Put(SqlWriteEntity.Contract, 1, "kind", "kp");
+        Put(SqlWriteEntity.Contract, 1, "stage_of", null);
+        Put(SqlWriteEntity.Contract, 1, "locked", false);
+        Put(SqlWriteEntity.Object, 9, "archived", false);
+        Put(SqlWriteEntity.System, 10, "contract_id", 1L);
+        Put(SqlWriteEntity.System, 20, "contract_id", 1L);
+        Row(3, 10, "Фланец", 13.25, 4d, """{"price":"=13+0.25","qty":"=1+1"}""");
+        Row(4, 20, "Отвод", null, 0d, null);
+        Row(5, 20, "Остальная строка", 17d, null, null);
+        var identity = new SqlSectionIdentity(1, 9, Guid.NewGuid(), "", "kp", null, null, null, "", null, null, null, false, true);
+        var original = new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"), identity, new(1, cells));
+        var selection = new SqlFinancialGraphCommand.SummarySaleTarget[] { new(3, 10, "Фланец", "шт"), new(4, 20, "Отвод", "шт") };
+        var session = Guid.NewGuid();
+        var clear = SqlFinancialGraphCommand.CreateSummarySaleClear(original, selection, Guid.NewGuid(), session);
+        Assert.Equal(0d, clear.ExpectedGraph.Cells[P("price")].Value);
+        Assert.Equal(0d, clear.ExpectedGraph.Cells[new(SqlWriteEntity.Position, 4, "price")].Value);
+        Assert.Equal("""{"qty":"=1+1"}""", clear.ExpectedGraph.Cells[P("formulas")].Value);
+        Assert.All(cells.Where(row => row.Key.Id == 5 || row.Key.Field == "purchase_price"),
+            row => Assert.Equal(row.Value, clear.ExpectedGraph.Cells[row.Key]));
+        Assert.All(clear.Intent.Changes, change => Assert.Contains(change.Target.Id, new long[] { 3, 4 }));
+        var receipt = new SqlWriteReceipt(clear.Intent, clear.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var undo = clear.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, undo.ExpectedGraph));
+        Assert.False(SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(original,
+            selection[1] with { System = 10 }, out _, out _));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateSummarySaleClear(
+            original, [selection[0], selection[1] with { Name = "Изменено" }], Guid.NewGuid(), session));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateSummarySaleClear(
+            original, [selection[0], selection[0]], Guid.NewGuid(), session));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

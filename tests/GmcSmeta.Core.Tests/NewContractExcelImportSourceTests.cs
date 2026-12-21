@@ -23,7 +23,7 @@ public sealed class NewContractExcelImportSourceTests
         var import = File.ReadAllText(Path.Combine(app, "MainWindow.ExcelImport.cs"));
         Assert.Contains("e.CanExecute = CanOpenExcelImport", import);
         Assert.Contains("!CanOpenExcelImport", import); // also recheck before opening a file on click
-        Assert.Contains("CurrentMode != NavigationMode.Archive && CommandObject() is { Archived: false }", import);
+        Assert.Contains("_excelCreatePending is not null || CurrentMode != NavigationMode.Archive", import);
 
         // Independent create buttons still fail closed: removing the panel's old binding
         // must not enable the second copy of «Новый договор» in a read-only shell.

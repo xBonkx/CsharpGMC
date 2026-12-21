@@ -26,7 +26,7 @@ public static partial class SqlServerExcelImport
             VerifyContract(conn, tx, header, applied.LegalSchema);
         }
         VerifyObject(conn, tx, applied.ObjectId, applied.NewObjectName,
-            applied.NewObjectName is null ? null : applied.ContractIds.Count);
+            applied.NewObjectName is null ? null : applied.ContractIds.Count, applied.OwnedObject, applied.LegalSchema);
     }
 
     private static long ReadCreatedIdentity(SqlCommand command)
@@ -163,7 +163,37 @@ public static partial class SqlServerExcelImport
         command.ExecuteNonQuery();
     }
 
-    private static void VerifyObject(SqlConnection conn, SqlTransaction tx, long objectId, string? newName, int? newDocumentCount)
+    // A trusted owner FK cannot link a peer's rows to the object we just
+    // inserted until our transaction commits. The terminal owner scans may
+    // therefore stay READ COMMITTED; no index or table-range lock is required.
+    private const string OwnedObjectForeignKeys = """
+        NOT EXISTS(SELECT 1 FROM
+            (VALUES(N'contracts'),(N'agreements')) required(table_name)
+            WHERE (required.table_name=N'contracts' OR @legal=1) AND NOT EXISTS(
+                SELECT 1 FROM sys.foreign_keys fk
+                JOIN sys.foreign_key_columns f ON f.constraint_object_id=fk.object_id
+                JOIN sys.columns child ON child.object_id=f.parent_object_id AND child.column_id=f.parent_column_id
+                JOIN sys.columns parent ON parent.object_id=f.referenced_object_id AND parent.column_id=f.referenced_column_id
+                WHERE fk.parent_object_id=OBJECT_ID(N'dbo.'+required.table_name,N'U')
+                  AND fk.referenced_object_id=OBJECT_ID(N'dbo.objects',N'U')
+                  AND fk.is_disabled=0 AND fk.is_not_trusted=0 AND fk.is_not_for_replication=0
+                  AND child.name=N'object_id' AND parent.name=N'id'
+                  AND f.constraint_column_id=1 AND NOT EXISTS(
+                      SELECT 1 FROM sys.foreign_key_columns x
+                      WHERE x.constraint_object_id=fk.object_id AND x.constraint_column_id<>1)))
+        """;
+
+    internal static void RequireOwnedObjectForeignKeys(SqlConnection conn, SqlTransaction tx)
+    {
+        using var cmd = new SqlCommand("SELECT CONVERT(bit,CASE WHEN " + OwnedObjectForeignKeys +
+            " THEN 1 ELSE 0 END);", conn, tx);
+        cmd.Parameters.Add("@legal", SqlDbType.Bit).Value = SqlServerAgreements.Enabled(conn, tx);
+        if (!SqlFlag.Require(cmd.ExecuteScalar()))
+            throw new SqlWriteDependencyException("Не подтверждены связи документов с новым объектом Excel.");
+    }
+
+    private static void VerifyObject(SqlConnection conn, SqlTransaction tx, long objectId, string? newName,
+        int? newDocumentCount, SqlServerWorkspace.ExcelObjectEvidence? owned, bool legalSchema)
     {
         // Existing object's fields belong to the user/other writers and are
         // not compared against the defaults of a newly imported object.
@@ -188,12 +218,41 @@ public static partial class SqlServerExcelImport
             IF (SELECT COUNT_BIG(*) FROM dbo.contracts WHERE object_id=@id)<>@documents
                 THROW 51007,'Unexpected document in newly imported Excel object',1;
             """), conn, tx);
+        if (owned is not null)
+        {
+            if (owned.Id != objectId || newName is null)
+                throw new DBConcurrencyException("Объект импорта не соответствует журналу.");
+            command.CommandText += " IF NOT (" + OwnedObjectForeignKeys + ") " +
+                "THROW 51007,'Excel object ownership is no longer enforced',1; ";
+            command.CommandText += """
+                IF NOT EXISTS(SELECT 1 FROM dbo.objects WHERE id=@id AND created_at=@created)
+                    THROW 51007,'Excel object creation timestamp changed',1;
+                """;
+            if (legalSchema)
+                command.CommandText += """
+                    IF EXISTS(SELECT 1 FROM dbo.agreements WHERE object_id=@id)
+                        THROW 51007,'Unexpected agreement in Excel object',1;
+                    """;
+            command.CommandText += """
+                SELECT id,[user],entity,entity_id,action,details,contract_id,object_id
+                FROM dbo.change_log WHERE id=@audit AND ts=@timestamp;
+                """;
+            command.Parameters.Add("@legal", SqlDbType.Bit).Value = legalSchema;
+            command.Parameters.Add("@created", SqlDbType.DateTime2).Value = owned.CreatedAt;
+            command.Parameters.Add("@audit", SqlDbType.BigInt).Value = owned.Audit.AuditId;
+            command.Parameters.Add("@timestamp", SqlDbType.DateTime2).Value = owned.Audit.Timestamp;
+        }
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = objectId;
         if (newName is not null)
         {
             command.Parameters.Add("@name", SqlDbType.NVarChar, 255).Value = newName;
             command.Parameters.Add("@documents", SqlDbType.Int).Value = newDocumentCount!.Value;
         }
-        command.ExecuteNonQuery();
+        if (owned is null) command.ExecuteNonQuery();
+        else
+        {
+            using var reader = command.ExecuteReader();
+            SqlServerWorkspace.RequireExactWorkspaceAudit(reader, owned.Audit);
+        }
     }
 }

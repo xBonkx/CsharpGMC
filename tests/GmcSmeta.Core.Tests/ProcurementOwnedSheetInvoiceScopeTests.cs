@@ -99,10 +99,52 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Theory]
+    [InlineData("zero-fill")]
+    [InlineData("cost-fill")]
+    [InlineData("mixed")]
+    [InlineData("manual-zero")]
+    [InlineData("plan-price")]
+    [InlineData("due-time")]
+    [InlineData("linked")]
+    [InlineData("missing-id")]
+    [InlineData("sub-kopeck")]
+    public void CostOnlySheetFillsBlankFactAndPlanWithoutChangingOtherValues(string shape)
+    {
+        var plan=Plan();
+        var row=plan.Rows[0] with { InvoiceRef="", CostPrice=shape=="zero-fill" ? 0m : 122.45m };
+        var target=plan.Targets[0];
+        var peer=row with { PositionId=12, Name="Peer", CostPrice=0m };
+        var peerTarget=target with { Id=12, Name="Peer", CostPrice=0m };
+        switch(shape)
+        {
+            case "mixed": peer=peer with { Note="заказано" }; break;
+            case "manual-zero": target=target with { CostPrice=0m }; break;
+            case "plan-price": target=target with { CostPrice=120m }; break; // COALESCE(fact, plan)
+            case "due-time": target=target with { DueDate=new DateTime(2026,12,21,13,45,0) }; break;
+            case "linked": target=target with { Linked=true }; break;
+            case "missing-id": peer=peer with { PositionId=null }; break;
+            case "sub-kopeck": row=row with { CostPrice=122.123m }; break;
+        }
+        var rows=new[]{row,peer};
+        var targets=new[]{target,peerTarget};
+        var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        if(shape is not ("zero-fill" or "cost-fill"))
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.FactCost));
+            return;
+        }
+        Assert.Equal(SqlProcurementField.FactCost,ClassifyOwnedSheetFill(reviewed));
+        var input=Assert.Single(RequireOwnedSheetFillInputs(reviewed,SqlProcurementField.FactCost));
+        Assert.Equal(11L,input.Key);
+        Assert.Equal(shape=="zero-fill" ? "0" : "122.45",input.Value);
+    }
+
+    [Theory]
     [InlineData(SqlProcurementField.Note, "kp")]
     [InlineData(SqlProcurementField.Replacement, "kp")]
     [InlineData(SqlProcurementField.Replacement, "main")]
-    public void TextOnlyReceiptAndOwnInverseKeepExactBlankWhitespaceAndExcludeManualPeer(SqlProcurementField field,string kind)
+    [InlineData(SqlProcurementField.FactCost, "kp")]
+    public void ReceiptAndOwnInverseKeepExactBlankAndExcludeManualPeer(SqlProcurementField field,string kind)
     {
         const string nonce="abcdef0123456789abcdef0123456789";
         const string blank="  \t\u00a0";
@@ -118,6 +160,13 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
             rows=rows.Select(r=>r with { Replacement=r.Note, Note="" }).ToArray();
             targets=targets.Select(r=>r with { Replacement=r.Note, Note="" }).ToArray();
         }
+        if(field==SqlProcurementField.FactCost)
+        {
+            rows=rows.Select(r=>r with { Note="", CostPrice=r.PositionId==11L ? 122.45m : 0m }).ToArray();
+            targets=targets.Select(r=>r with { Note="", CostPrice=r.Id==11L ? null : 0m }).ToArray();
+        }
+        object? before=field==SqlProcurementField.FactCost ? null : blank;
+        object after=field==SqlProcurementField.FactCost ? 122.45d : desired;
         var reviewed=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
         var identity=(SqlNoteWriteBaseline)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
         void Set(string property,object value)=>typeof(SqlNoteWriteBaseline)
@@ -135,30 +184,30 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
         var owner=new SqlSectionIdentity(1,2,identity.ProtocolEpoch,"ordinary",kind,null,
             kind=="main" ? 7L : null,null,"1",kind=="main" ? "v1" : null,"№1",null,false,true);
         SqlProcurementFieldOriginal Original(SqlProcurementField f,SqlSectionIdentity? o,long? parent,bool? outside) =>
-            new(identity,91,f,SqlWriteValue.From(blank),null,legalOwner:o,nativeParentId:parent,legalOutOfKp:outside);
+            new(identity,91,f,SqlWriteValue.From(before),null,legalOwner:o,nativeParentId:parent,legalOutOfKp:outside);
         var original=Original(field,owner,null,false);
-        Assert.True(IsOwnedSheetTextRoot(original));
-        Assert.False(IsOwnedSheetTextRoot(Original(field,owner,null,true)));
-        Assert.False(IsOwnedSheetTextRoot(Original(field,owner,13,false)));
-        Assert.False(IsOwnedSheetTextRoot(Original(field,null,null,null)));
-        if(kind=="main") Assert.False(IsOwnedSheetTextRoot(Original(SqlProcurementField.Note,owner,null,false)));
+        Assert.True(IsOwnedSheetIndependentRoot(original));
+        Assert.False(IsOwnedSheetIndependentRoot(Original(field,owner,null,true)));
+        Assert.False(IsOwnedSheetIndependentRoot(Original(field,owner,13,false)));
+        Assert.False(IsOwnedSheetIndependentRoot(Original(field,null,null,null)));
+        if(kind=="main") Assert.False(IsOwnedSheetIndependentRoot(Original(SqlProcurementField.Note,owner,null,false)));
         var inputs=RequireOwnedSheetFillInputs(reviewed,field);
         var writer=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,[original],Guid.NewGuid(),session,inputs,default,Guid.NewGuid());
         var sheet=new OwnedSheetInvoiceWrite(nonce,reviewed,writer,inputs);
         Assert.Equal(11L,Assert.Single(sheet.PositionIds));
         var change=Assert.Single(sheet.Intent.Changes);
         Assert.Equal(SqlProcurementFieldPolicy.Column(field),change.Target.Field);
-        Assert.Equal(blank,change.Expected.Value);
-        Assert.Equal(desired,change.Desired.Value);
+        Assert.Equal(before,change.Expected.Value);
+        Assert.Equal(after,change.Desired.Value);
         var receipt=new SqlWriteReceipt(sheet.Intent,[new(change.Target,change.Expected,change.Desired)]);
         var acknowledged=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
-        Assert.Equal(desired,Assert.Single(sheet.AdvanceConfirmed(session,acknowledged)).Value.Value);
+        Assert.Equal(after,Assert.Single(sheet.AdvanceConfirmed(session,acknowledged)).Value.Value);
         var inverse=sheet.CreateInverse(session,acknowledged,Guid.NewGuid());
         Assert.Equal(11L,Assert.Single(inverse.PositionIds));
         var revert=Assert.Single(inverse.Intent.Changes);
         Assert.Equal(change.Target,revert.Target);
-        Assert.Equal(desired,revert.Expected.Value);
-        Assert.Equal(blank,revert.Desired.Value);
+        Assert.Equal(after,revert.Expected.Value);
+        Assert.Equal(before,revert.Desired.Value);
     }
 
     [Theory]

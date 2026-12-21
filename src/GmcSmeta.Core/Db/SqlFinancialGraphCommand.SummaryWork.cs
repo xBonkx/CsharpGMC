@@ -2,6 +2,34 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlFinancialGraphCommand
 {
+    internal sealed record SummarySaleTarget(long Position, long System, string Name, string Unit);
+
+    internal static bool TryGetSummarySaleClearEvidence(SqlFinancialGraphOriginal original, SummarySaleTarget target,
+        out SqlWriteValue price, out SqlWriteValue formula)
+    {
+        price = formula = SqlWriteValue.From(null);
+        if (original.Identity is not
+            { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null, Schema32Fixture: true } ||
+            original.Graph.OwnerId != original.Identity.ContractId) return false;
+        bool Exact(string field, object? value) =>
+            original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, target.Position, field), out var native) &&
+            native.MatchesNative(value);
+        return Exact("parent_id", null) && Exact("stage_src", null) && Exact("out_of_kp", false) &&
+            Exact("system_id", target.System) && Exact("name", target.Name) && Exact("unit", target.Unit) &&
+            TryGetEditorEvidence(original, target.Position, "price", out price, out formula);
+    }
+
+    internal static SqlFinancialGraphCommand CreateSummarySaleClear(SqlFinancialGraphOriginal original,
+        IReadOnlyList<SummarySaleTarget> selection, Guid operation, Guid session)
+    {
+        if (selection.Count is < 2 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            selection.Select(target => target.Position).Distinct().Count() != selection.Count ||
+            selection.Any(target => !TryGetSummarySaleClearEvidence(original, target, out _, out _)))
+            throw new SqlWriteDependencyException("Недоступен исходный состав выбранных цен Сводной.");
+        return CreateCells(original, "price", selection.ToDictionary(target => target.Position, _ => string.Empty),
+            operation, session);
+    }
+
     internal static bool SupportsSummaryWork(SqlFinancialGraphOriginal original, long position, string field)
     {
         if (field is not ("work_cost" or "work_sell") || original.Identity is not

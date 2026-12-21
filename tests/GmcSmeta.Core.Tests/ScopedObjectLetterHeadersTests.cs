@@ -38,11 +38,15 @@ public sealed class ScopedObjectLetterHeadersTests
         var handler = Source("GmcSmeta.App", "MainWindow.Letters.cs");
         var scoped = handler[handler.IndexOf("if (ScopedShellNonce is not null)", StringComparison.Ordinal)..];
         Assert.Contains("OpenScopedMenuLetterHeaders();\n                return;", scoped[..scoped.IndexOf("!SqlWritesEnabled", StringComparison.Ordinal)]);
-        Assert.Contains("CommandObject()", handler);
+        Assert.DoesNotContain("CommandObject()", handler);
         Assert.Contains("DocumentFileRouteCurrent(route)", handler);
         Assert.Contains("navigationData == _navigationDataGeneration", handler);
-        Assert.Contains("ShowScopedObjectLetterHeaders(obj, route.Connection, nonce, displayed, Current)", handler);
-        Assert.Contains("Выберите открытый объект или его документ", handler);
+        Assert.Contains("_objects.Where(o => !o.Archived).Select(o => o.Id).ToArray()", handler);
+        Assert.Contains("AccessibleObjectHeadersAsync(route.Connection, nonce, displayed, objectIds, token)", handler);
+        Assert.Contains("""ShowScopedLetterHeaders("Письма · все доступные объекты", showObject: true""", handler);
+        var ui = Source("GmcSmeta.App", "MainWindow.ObjectLetterHeaders.cs");
+        Assert.Contains("""showObject) grid.Columns.Add(WorkspaceWindowUi.Column("Объект", "ObjectName", """, ui);
+        Assert.Contains("ObjectHeadersAsync(connection, nonce, displayed, obj.Id, token)", ui);
     }
 
     [Fact]
@@ -65,6 +69,36 @@ public sealed class ScopedObjectLetterHeadersTests
         Assert.Contains("CASE WHEN ISJSON(l.payload_json)=1", sql);
         Assert.Contains("c.id=owner.contractId AND c.object_id=@object", sql);
         Assert.DoesNotContain("object_name", sql);
+    }
+
+    [Fact]
+    public void GlobalScopeProjectsOnlyHeadersForAdmittedActiveOwnersAndKeepsFullList()
+    {
+        var sql = SqlServerLetters.AccessibleObjectHeaderSql;
+        Assert.Equal("SELECT l.outgoing_number,l.letter_date,l.subject,l.recipient,l.status,o.name", sql.Split('\n')[0]);
+        Assert.Contains("COALESCE(owner.objectId,c.object_id) AND o.archived=0", sql);
+        Assert.Contains("owner.objects<=1 AND owner.contracts<=1", sql);
+        Assert.Contains("owner.objectId=o.id OR ISNULL(owner.objectType,0)=0", sql);
+        Assert.Contains("owner.objectId=o.id OR owner.contractId IS NOT NULL", sql);
+        Assert.Contains("ISNULL(owner.contractType,0)=0 OR c.object_id=o.id", sql);
+        Assert.Contains("OPENJSON(@accessible)", sql);
+        Assert.Contains("TRY_CONVERT(int,allowed.[value])=o.id", sql);
+        Assert.Contains("ORDER BY l.updated_utc DESC,l.id DESC", sql);
+        Assert.DoesNotContain("TOP", sql);
+        Assert.DoesNotContain("object_name", sql);
+        var read = Source("GmcSmeta.Core", "Db/SqlServerLetters.ObjectHeaders.cs");
+        Assert.Contains("if (accessible is { Length: 0 }) return (rows, false, cursor)", read);
+        Assert.Contains("var more = objectId.HasValue && rows.Count > 200", read);
+        Assert.Contains("SqlDbType.NVarChar, -1).Value = System.Text.Json.JsonSerializer.Serialize(accessible)", read);
+    }
+
+    [Fact]
+    public void InvalidGlobalScopeIsRefusedBeforeOpeningAConnection()
+    {
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 2, 1, 123);
+        Assert.Throws<SqlWriteDependencyException>(() => {
+            _ = SqlServerLetters.AccessibleObjectHeadersAsync("", "", cursor, [32, 0], default);
+        });
     }
 
     [Fact]

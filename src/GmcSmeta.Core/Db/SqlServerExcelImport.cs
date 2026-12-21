@@ -89,8 +89,12 @@ public static partial class SqlServerExcelImport
         cancellationToken.ThrowIfCancellationRequested();
     }
 
+    internal sealed record OwnedNewObjectCompany(long? CompanyId, decimal Vat);
     internal sealed record Applied(long ObjectId, IReadOnlyList<long> ContractIds,
-        IReadOnlyList<ImportedHeader> Headers, string? NewObjectName, bool LegalSchema);
+        IReadOnlyList<ImportedHeader> Headers, string? NewObjectName, bool LegalSchema)
+    {
+        internal SqlServerWorkspace.ExcelObjectEvidence? OwnedObject { get; init; }
+    }
 
     // Caller owns admission, original comparison, transaction, operation journal
     // and COMMIT. The existing public writer is one caller, not a second DML path.
@@ -98,11 +102,17 @@ public static partial class SqlServerExcelImport
     // the staged graph for a final native proof after its last write.
     internal static Applied ApplyInTransaction(SqlConnection conn, SqlTransaction tx,
         long? existingObjectId, string newObjectName, string fileName,
-        IReadOnlyList<ExcelImportChoice> choices, CancellationToken cancellationToken)
+        IReadOnlyList<ExcelImportChoice> choices, CancellationToken cancellationToken,
+        OwnedNewObjectCompany? protectedNewObjectCompany = null)
     {
         if (!ReferenceEquals(tx.Connection, conn))
             throw new InvalidOperationException("Excel import requires an active caller transaction.");
         cancellationToken.ThrowIfCancellationRequested();
+        if (protectedNewObjectCompany is not null &&
+            (existingObjectId is not null || choices.Any(c => c.Kind != "kp" || c.BaseContractId is not null ||
+                c.AgreementId is not null || c.CompanyId is not null)))
+            throw new SqlWriteDependencyException("В новый объект доступны только обычные КП.");
+        SqlServerWorkspace.ExcelObjectEvidence? ownedObject = null;
         long objectId;
         if (existingObjectId is long id)
         {
@@ -125,6 +135,11 @@ public static partial class SqlServerExcelImport
                     $"«{workbookName}», лист «{choices[duplicate].Block.Sheet}» уже загружен в объект. " +
                     "Повторный импорт заблокирован во избежание дублей.");
         }
+        else if (protectedNewObjectCompany is not null)
+        {
+            ownedObject = SqlServerWorkspace.InsertOwnedExcelObject(conn, tx, newObjectName);
+            objectId = ownedObject.Id;
+        }
         else
         {
             using var create = new SqlCommand(
@@ -140,7 +155,8 @@ public static partial class SqlServerExcelImport
             Log(conn, tx, "object", objectId, "create", newObjectName.Trim(), null, objectId);
         }
         // The legal schema uses explicit identities, never a match by number.
-        var targetCards = ReadLegalImportTargetsCore(conn, tx, objectId);
+        var targetCards = protectedNewObjectCompany is null ? ReadLegalImportTargetsCore(conn, tx, objectId)
+            : SqlServerAgreements.Enabled(conn, tx) ? Array.Empty<ExcelImportLegalTarget>() : null;
         if (targetCards is not null)
         {
             var annexes = choices.Where(x => x.Kind == "main").ToArray();
@@ -170,19 +186,9 @@ public static partial class SqlServerExcelImport
                 baseAgreementIds[choice.BaseContractId.Value] = parentLegal.Value;
             }
         }
-        var companies = new Dictionary<long, decimal>();
-        long? defaultCompanyId = null;
-        using (var co = new SqlCommand(
-            "SELECT id,vat_rate FROM dbo.companies WITH (HOLDLOCK) ORDER BY [order],id", conn, tx))
-        using (var r = co.ExecuteReader())
-            while (r.Read())
-            {
-                var directoryCompanyId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
-                defaultCompanyId ??= directoryCompanyId;
-                companies.Add(directoryCompanyId, r.IsDBNull(1) ? 22m : Convert.ToDecimal(r.GetValue(1), CultureInfo.InvariantCulture));
-            }
-        var resolvedCompanies = choices.Select(c =>
-            ExcelImportAgreementPolicy.ResolveCompany(c, defaultCompanyId, companies)).ToArray();
+        var resolvedCompanies = protectedNewObjectCompany is { } company
+            ? choices.Select(_ => (company.CompanyId, company.Vat)).ToArray()
+            : ResolveCompanies(conn, tx, choices);
         SqlServerExcelPositionBatch.CreateStaging(conn, tx);
         using var data = SqlServerExcelPositionBatch.NewTable();
         var created = new List<long>();
@@ -191,9 +197,11 @@ public static partial class SqlServerExcelImport
         var nextIndex = 0;
         long bufferedTextChars = 0;
         var nextOrder = 0;
-        using (var orderCommand = new SqlCommand(
-            "SELECT COALESCE(MAX([order]),0) FROM dbo.contracts WHERE object_id=@obj", conn, tx))
+        if (protectedNewObjectCompany is not null) nextOrder = 1;
+        else
         {
+            using var orderCommand = new SqlCommand(
+                "SELECT COALESCE(MAX([order]),0) FROM dbo.contracts WHERE object_id=@obj", conn, tx);
             orderCommand.Parameters.Add("@obj", SqlDbType.BigInt).Value = objectId;
             nextOrder = checked((int)SqlInteger.RequireInt64(orderCommand.ExecuteScalar()) + 1);
         }
@@ -255,7 +263,7 @@ public static partial class SqlServerExcelImport
         areaWitness?.Flush();
         cancellationToken.ThrowIfCancellationRequested();
         return new Applied(objectId, created.AsReadOnly(), expectedHeaders.AsReadOnly(),
-            existingObjectId is null ? newObjectName.Trim() : null, targetCards is not null);
+            existingObjectId is null ? newObjectName.Trim() : null, targetCards is not null) { OwnedObject = ownedObject };
     }
 
     internal static int? FindFirstImportedChoice(DbDataReader history, string workbookName,
@@ -298,6 +306,23 @@ public static partial class SqlServerExcelImport
             rows.Add(new(SqlInteger.ReadInt64(r,0),SqlInteger.ReadInt64(r,1),r.GetString(2),
                 r.IsDBNull(3) ? "" : r.GetString(3),r.IsDBNull(4) ? null : SqlInteger.ReadInt64(r,4),SqlFlag.Read(r,5)));
         return rows;
+    }
+
+    private static (long? CompanyId, decimal Vat)[] ResolveCompanies(SqlConnection conn, SqlTransaction tx,
+        IReadOnlyList<ExcelImportChoice> choices)
+    {
+        var companies = new Dictionary<long, decimal>();
+        long? defaultCompanyId = null;
+        using (var co = new SqlCommand(
+            "SELECT id,vat_rate FROM dbo.companies WITH (HOLDLOCK) ORDER BY [order],id", conn, tx))
+        using (var r = co.ExecuteReader())
+            while (r.Read())
+            {
+                var directoryCompanyId = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
+                defaultCompanyId ??= directoryCompanyId;
+                companies.Add(directoryCompanyId, r.IsDBNull(1) ? 22m : Convert.ToDecimal(r.GetValue(1), CultureInfo.InvariantCulture));
+            }
+        return choices.Select(c => ExcelImportAgreementPolicy.ResolveCompany(c, defaultCompanyId, companies)).ToArray();
     }
 
     private static void Log(SqlConnection conn, SqlTransaction tx, string entity,

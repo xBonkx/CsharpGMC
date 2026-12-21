@@ -223,4 +223,63 @@ public sealed class RateTransferOwnedCommandTests
         Assert.Equal(price, Assert.Single(inverse.Intent.Changes).Desired.Value);
     }
 
+    [Fact]
+    public void OneWorkRowCopiesBothReviewedRatesAndRestoresThemAsOneOwnOperation()
+    {
+        var baseline = Example();
+        var original = baseline.Rows[22];
+        var donor = baseline.Rows[11];
+        var session = Guid.NewGuid();
+        var reviewed = new (int, decimal)[] { (RateFields.WorkCost, 5m), (RateFields.WorkSell, 6m) };
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow source, SqlServerRateTransfer.NativeRateRow target) =>
+            new(baseline.Nonce, baseline.Epoch, baseline.Data, true, [source, target],
+                baseline.SourceObject, baseline.TargetObject, baseline.SourceCompany, baseline.TargetCompany);
+        SqlServerRateTransfer.OwnedCommand Plan(SqlServerRateTransfer.OwnedOriginal evidence,
+            IReadOnlyList<(int, decimal)> fields, bool replace = true) =>
+            evidence.PrepareSingleWorkRates(11, 22, fields, replace, Guid.NewGuid(), session);
+        Assert.Throws<SqlWriteDependencyException>(() => Plan(baseline, reviewed.Take(1).ToArray()));
+        Assert.Throws<SqlWriteDependencyException>(() => Plan(baseline, reviewed, replace: false));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Plan(Observe(donor with { Parent = 12 }, original), reviewed));
+
+        var command = Plan(baseline, reviewed);
+        command.RequireCurrent(baseline);
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            command.RequireCurrent(Observe(donor with { WorkCost = 9d }, original)));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            command.RequireCurrent(Observe(donor, original with { WorkSell = 9d })));
+        Assert.Equal(new[] { "work_cost", "work_sell" }, command.Intent.Changes.Select(c => c.Target.Field));
+        var after = original with { WorkCost = 5d, WorkSell = 6d };
+        var evidence = command.RequireResult(baseline, Observe(donor, after));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            command.RequireResult(baseline, Observe(donor, after with { WorkSell = 8d })));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            command.RequireResult(baseline, Observe(donor, after with { PurchasePrice = 42d })));
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            command.RequireResult(baseline, Observe(donor, after with { Formulas = """{"work_price":"2*4"}""" })));
+        var receipt = new SqlWriteReceipt(command.Intent, evidence);
+        var rows = new Dictionary<long, SqlServerRateTransfer.NativeRateRow> { [22] = after };
+        Assert.True(command.MatchesTargetReadbackRows(receipt, rows));
+        rows[22] = after with { WorkCost = 9d };
+        Assert.False(command.MatchesTargetReadbackRows(receipt, rows));
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, receipt);
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), Guid.NewGuid(), result));
+        var undo = command.CreateInverse(Guid.NewGuid(), session, result);
+        undo.RequireCurrent(Observe(donor, after));
+        Assert.Null(undo.Intent.Changes[0].Desired.Value);
+        Assert.Equal(8d, undo.Intent.Changes[1].Desired.Value);
+    }
+
+    [Fact]
+    public void WorkModeWithoutReplacementFillsOnlyAReviewedBlankAndDoesNotTouchClientPrice()
+    {
+        var baseline = Example();
+        var command = baseline.PrepareSingleWorkRates(11, 22, [(RateFields.WorkCost, 5m)],
+            replaceConfirmed: false, Guid.NewGuid(), Guid.NewGuid());
+        var change = Assert.Single(command.Intent.Changes);
+        Assert.Equal("work_cost", change.Target.Field);
+        Assert.Null(change.Expected.Value);
+        Assert.Equal(5d, change.Desired.Value);
+    }
+
 }

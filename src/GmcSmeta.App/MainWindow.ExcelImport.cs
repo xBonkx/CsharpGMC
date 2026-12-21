@@ -18,8 +18,8 @@ public partial class MainWindow
     private bool _excelCreateBusy;
     private bool _excelCreateCloseGuardInstalled;
     private bool CanOpenExcelImport => _ready && !_startupClosed && !_excelCreateBusy &&
-        (SqlWritesEnabled || ScopedShellNonce is not null && (_excelCreatePending is not null ||
-            CurrentMode != NavigationMode.Archive && CommandObject() is { Archived: false }));
+        (SqlWritesEnabled || ScopedShellNonce is not null &&
+            (_excelCreatePending is not null || CurrentMode != NavigationMode.Archive));
 
     private bool CanOfferObjectExcelImport(ObjectRow obj, NavigationMode mode) =>
         !_startupClosed && _serverConn is not null && !obj.Archived &&
@@ -122,30 +122,31 @@ public partial class MainWindow
 
         if (scopedNonce is not null)
         {
-            if (preferred is null)
-            {
-                StatusText.Text = "S-01: сначала выберите существующий объект для новой сметы Excel.";
-                return;
-            }
             try
             {
-                var basis = await SqlExcelCreateCommand.CaptureAsync(connection, scopedNonce, preferred.Id,
+                var basis = await SqlExcelCreateCommand.CaptureAsync(connection, scopedNonce, preferred?.Id,
                     RequireScopedShellCursor());
                 if (!ContextCurrent() || ScopedShellCursor is not { } current ||
-                    !basis.Cursor.IsCompletedContinuationOf(current) || basis.Name != preferred.Name || !await FileCurrentAsync()) return;
+                    !basis.Cursor.IsCompletedContinuationOf(current) ||
+                    (preferred is not null && basis.Name != preferred.Name) || !await FileCurrentAsync()) return;
                 var loaded = basis.Members.Where(m => !string.IsNullOrEmpty(m.File))
                     .Select(m => Path.GetFileName(m.File!.Replace('\\', '/')) + "|" + (m.Sheet ?? ""))
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var ownedPreview = new ExcelImportPreviewWindow(this, result, [preferred],
-                    basis.Bases.Select(x => x.Document).ToArray(), preferred.Id,
-                    new Dictionary<long, IReadOnlySet<string>> { [preferred.Id] = loaded },
+                var existingKeys = new Dictionary<long, IReadOnlySet<string>>();
+                if (preferred is not null) existingKeys.Add(preferred.Id, loaded);
+                var ownedPreview = new ExcelImportPreviewWindow(this, result,
+                    preferred is null ? [] : [preferred], basis.Bases.Select(x => x.Document).ToArray(), preferred?.Id,
+                    existingKeys,
                     basis.Legal.Select(x => x.Company).DistinctBy(x => x.Id).ToArray(),
                     basis.Legal.Select(x => x.Target).ToArray());
                 if (ownedPreview.ShowDialog() != true || !ContextCurrent() || !await FileCurrentAsync()) return;
-                if (ownedPreview.ObjectId != preferred.Id)
-                    throw new SqlWriteDependencyException("Создание самого объекта из Excel ещё не подключено в S-01.");
-                await RunOwnedExcelCreateAsync(scopedNonce, basis, fileName, ownedPreview.Choices.ToArray(),
-                    () => ContextCurrent() && ScopedShellCursor is { } live && basis.Cursor.IsCompletedContinuationOf(live));
+                var scopedTarget = ownedPreview.ObjectId;
+                if (scopedTarget is not null && scopedTarget != preferred?.Id)
+                    throw new SqlWriteDependencyException("Объект импорта изменился. Откройте импорт заново.");
+                await RunOwnedExcelCreateAsync(scopedNonce, scopedTarget is null ? basis.ForNewObject() : basis,
+                    fileName, ownedPreview.Choices.ToArray(),
+                    () => ContextCurrent() && ScopedShellCursor is { } live && basis.Cursor.IsCompletedContinuationOf(live),
+                    scopedTarget is null ? ownedPreview.NewObjectName : null, parsedFingerprint);
             }
             catch (Exception ex) { if (ContextCurrent()) StatusText.Text = "Импорт Excel: " + ex.Message; }
             return;
@@ -235,7 +236,8 @@ public partial class MainWindow
     }
 
     private async Task RunOwnedExcelCreateAsync(string nonce, SqlExcelCreateCommand.Basis? basis,
-        string? fileName, IReadOnlyList<ExcelImportChoice>? choices, Func<bool> admissionCurrent)
+        string? fileName, IReadOnlyList<ExcelImportChoice>? choices, Func<bool> admissionCurrent,
+        string? newObjectName = null, string? workbookFingerprint = null)
     {
         if (_excelCreateBusy || _shellTrashBusy || _startupClosed || _sqlConnectionString is not { } connection ||
             ScopedShellNonce != nonce) return;
@@ -280,11 +282,16 @@ public partial class MainWindow
             if (_excelCreatePending is null)
             {
                 if (basis is null || fileName is null || choices is null || !admissionCurrent()) return;
+                // The handle validated off the dispatcher stays open until
+                // admission and receipt handling for this submitted workbook.
+                using var workbook = await Task.Run(() => PinExcelImportWorkbook(fileName, workbookFingerprint));
+                if (!PublicationCurrent() || !admissionCurrent()) return;
                 // The modal preview is closed and its accepted rows are no longer edited.
                 // Keep all UI state checks on the dispatcher; only snapshot processing runs here.
                 var (command, prepared) = await Task.Run(() =>
                 {
-                    var built = new SqlExcelCreateCommand(nonce, basis, fileName, choices, Guid.NewGuid(), _excelCreateSession);
+                    var built = new SqlExcelCreateCommand(nonce, basis, fileName, choices, Guid.NewGuid(), _excelCreateSession,
+                        newObjectName, workbookFingerprint);
                     return (built, SqlWriteExecutor.Prepare(built.Intent, built));
                 });
                 if (!PublicationCurrent() || !admissionCurrent()) return;
@@ -347,7 +354,7 @@ public partial class MainWindow
                     StatusText.Text = "Импорт Excel подтверждён журналом. Открытая страница изменилась; обновите список (F5).";
                 return;
             }
-            if (!read.Superseded) publishObject = checked((int)pending.Command.Intent.Changes.Single().Target.Id);
+            if (!read.Superseded) publishObject = checked((int)read.ObjectId);
             publishedStatus = read.Superseded
                 ? "Импорт подтверждён, но документы уже изменены или перемещены. Обновите список."
                 : $"Загружено документов: {read.Count}.";
@@ -367,6 +374,23 @@ public partial class MainWindow
         if (!PublicationCurrent()) return;
         if (publishedStatus is not null) StatusText.Text = publishedStatus;
         if (publishObject is int objectId && PublicationCurrent()) ReloadAndSelect(objectId);
+    }
+
+    private static FileStream PinExcelImportWorkbook(string path, string? fingerprint)
+    {
+        var handle = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (fingerprint is not { Length: 64 } ||
+                !string.Equals(SqlServerExcelExistingUpdate.FileFingerprint(handle, default), fingerprint, StringComparison.OrdinalIgnoreCase))
+                throw new SqlWriteDependencyException("Файл Excel изменился после предпросмотра; импорт не отправлен.");
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
     }
 
     private Window ImportProgressWindow(string message, CancellationTokenSource cancellation)

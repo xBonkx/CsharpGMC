@@ -280,6 +280,69 @@ public sealed class ExcelCreateGeneratedResultTests
     }
 
     [Fact]
+    public void NewObjectUsesOneProtectedImportAndPublishesTheActualObjectIdentity()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
+        Assert.NotNull(root);
+        var core = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.Core", "Db", "SqlExcelCreateCommand.cs"));
+        var apply = core.IndexOf("NewObject ? null : original.ObjectId", StringComparison.Ordinal);
+        Assert.True(apply >= 0);
+        var receipt = core.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, receipt)", apply, StringComparison.Ordinal);
+        var terminal = core.IndexOf("SqlServerExcelImport.VerifyApplied(conn, tx, applied, default)", receipt, StringComparison.Ordinal);
+        Assert.True(receipt > apply && terminal > receipt);
+        var shell = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "MainWindow.ExcelImport.cs"));
+        Assert.Contains("publishObject = checked((int)read.ObjectId)", shell);
+        Assert.DoesNotContain("publishObject = checked((int)pending.Command.Intent.Changes.Single().Target.Id)", shell);
+    }
+
+    [Fact]
+    public void ExcelObjectAndDocumentIdsMayCoincideAcrossTablesButRemainTyped()
+    {
+        var intent = Intent();
+        var nonce = Guid.NewGuid().ToString("N");
+        var payload = SqlExcelCreateCommand.EncodeNewObjectIds(intent, nonce, 15, [15, 11]);
+        var read = SqlExcelCreateCommand.ReadNewObjectIds(intent, nonce, payload, payload, 2);
+        Assert.Equal(15, read.ObjectId);
+        Assert.Equal(new long[] { 15, 11 }, read.ContractIds);
+        Assert.Equal(15, SqlExcelCreateCommand.ReadNewObjectIds(intent, nonce, payload, null, 2).ObjectId);
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.EncodeNewObjectIds(intent, nonce, 15, [11, 11]));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.EncodeNewObjectIds(intent, nonce, 0, [11]));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadNewObjectIds(Intent(), nonce, payload, null, 2));
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadNewObjectIds(intent, nonce, payload, null, 1));
+        var differentObject = SqlExcelCreateCommand.EncodeNewObjectIds(intent, nonce, 16, [15, 11]);
+        Assert.Throws<InvalidDataException>(() => SqlExcelCreateCommand.ReadNewObjectIds(intent, nonce, payload, differentObject, 2));
+    }
+
+    [Fact]
+    public void NewObjectIntentBindsNameAndOriginalWorkbookAndSharesOnlyTheCreationOwner()
+    {
+        var block = new ExcelImportBlock { Sheet = "Лист" };
+        var section = new ExcelImportSection { Name = "Раздел" };
+        section.Positions.Add(new ExcelImportPosition { Name = "Позиция", Unit = "м", Quantity = 5m });
+        block.Sections.Add(section);
+        var choice = new ExcelImportChoice(block, "kp", "", "", "Смета");
+        var basis = new SqlExcelCreateCommand.Basis(15, "Old", "hex", null, null, [],
+            new(Guid.NewGuid(), 3, 1, 2)).ForNewObject();
+        var nonce = Guid.NewGuid().ToString("N");
+        var operation = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var file = new string('a', 64);
+        SqlExcelCreateCommand Create(string name, string hash, ExcelImportChoice value) =>
+            new(nonce, basis, "book.xlsx", [value], operation, owner, name, hash);
+
+        var command = Create("Новый объект", file, choice);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Create("Другой объект", file, choice).Intent.RequestFingerprint);
+        Assert.NotEqual(command.Intent.RequestFingerprint, Create("Новый объект", new string('b', 64), choice).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Create("Новый объект", "short", choice));
+        Assert.Throws<ArgumentException>(() => Create(" ", file, choice));
+        Assert.Throws<SqlWriteDependencyException>(() => Create("Новый объект", file, choice with { CompanyId = 12 }));
+        var scope = Assert.Single(command.PrepareScope(command.Intent).Requests);
+        Assert.Equal(new SqlWriteScopeKey(SqlWriteEntity.Object, 1, SqlWriteScopeRole.Structure, "object_creation"), scope.Key);
+        Assert.Equal(SqlWriteLockMode.Exclusive, scope.Mode);
+    }
+
+    [Fact]
     public void ConfirmedImportChecksOnlyItsGeneratedIdsInThePublicationSnapshot()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

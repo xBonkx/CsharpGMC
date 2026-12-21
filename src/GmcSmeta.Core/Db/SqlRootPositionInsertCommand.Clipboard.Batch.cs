@@ -27,13 +27,36 @@ internal sealed partial class SqlRootPositionInsertCommand
             afterId:anchor,batch:rows.Select((r,i)=>new ClipboardRoot(r with {Children=null},catalog[i])).ToArray());
     }
 
-    private bool IsClipboardFamily => batch?[0].Row.Children is {Count:>0};
+    private bool IsClipboardFamily => batch is not null && batch.Any(r=>r.ParentOrdinal.HasValue);
 
     internal static bool SupportsClipboardFamilyTarget(Original section,CopiedRow row,long anchor) =>
-        row.Children is {Count:>0} children && children.Count<ParameterChunk &&
-        children.Count+1<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
-        SqlServerDatabase.ValidateCopiedRows([row]) is null &&
-        SupportsClipboardRoot(section,row with {Children=null},anchor);
+        SupportsClipboardFamiliesTarget(section,[row],anchor);
+
+    private static bool SupportsClipboardFamiliesTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
+        rows.Any(r=>r.Children is {Count:>0}) && SqlServerDatabase.ValidateCopiedRows(rows) is null &&
+        rows.Sum(r=>1+(r.Children?.Count??0))<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
+        SupportsClipboardRoot(section,rows[0] with {Children=null},anchor);
+
+    internal static bool SupportsClipboardDuplicateFamilies(Original section,IReadOnlyList<CopiedRow> rows,
+        IReadOnlyList<int> sourceRoots,long anchor,ILookup<int,int>? displayedChildren=null)
+    {
+        if(sourceRoots.Count<2 || sourceRoots.Count!=rows.Count || anchor!=sourceRoots[^1] ||
+            !SupportsClipboardFamiliesTarget(section,rows,anchor)) return false;
+        var native=Members(section).ToDictionary(m=>m.Id);
+        var children=Members(section).ToLookup(m=>m.ParentId);
+        int previous=-1;
+        for(var i=0;i<sourceRoots.Count;i++)
+        {
+            var id=sourceRoots[i];
+            if(!native.TryGetValue(id,out var root) || root.ParentId is not null || root.Outside!=false || root.Order<=previous)
+                return false;
+            previous=root.Order;
+            var exact=children[id].OrderBy(m=>m.Order).ToArray();
+            if(exact.Length!=(rows[i].Children?.Count??0) || exact.Any(m=>m.Outside!=false || m.StageSource is not null) ||
+                displayedChildren is not null && !exact.Select(m=>m.Id).SequenceEqual(displayedChildren[id].Select(x=>(long)x))) return false;
+        }
+        return true;
+    }
 
     internal static bool SupportsClipboardFamily(Original section,CopiedRow row,long anchor,IReadOnlyList<int>? displayedChildren=null)
     {
@@ -43,8 +66,24 @@ internal sealed partial class SqlRootPositionInsertCommand
             (displayedChildren is null || native.Select(m=>m.Id).SequenceEqual(displayedChildren.Select(id=>(long)id)));
     }
 
-    internal static CopiedRow[] FlattenClipboardFamily(CopiedRow row) =>
-        [row, .. (row.Children??[]).Select(c=>new CopiedRow(c.Name,c.Unit,c.Qty,0m,null,c.Note,"",null))];
+    private static IEnumerable<(CopiedRow Row,int? Parent)> FlattenClipboardFamilies(IReadOnlyList<CopiedRow> rows)
+    {
+        var next=0;
+        foreach(var root in rows)
+        {
+            int parent=next++;
+            yield return (root,null);
+            foreach(var child in root.Children??[])
+            {
+                next++;
+                yield return (new CopiedRow(child.Name,child.Unit,child.Qty,0m,null,child.Note,"",null),parent);
+            }
+        }
+    }
+
+    internal static CopiedRow[] FlattenClipboardFamily(CopiedRow row) => FlattenClipboardFamilies([row]).Select(r=>r.Row).ToArray();
+    internal static CopiedRow[] FlattenClipboardGraph(IReadOnlyList<CopiedRow> rows) =>
+        FlattenClipboardFamilies(rows).Select(r=>r.Row).ToArray();
 
     internal static SqlRootPositionInsertCommand CreateOwnedClipboardFamily(string nonce,Original section,CopiedRow row,
         IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)
@@ -54,23 +93,35 @@ internal sealed partial class SqlRootPositionInsertCommand
         return CreateOwnedPastedClipboardFamily(nonce,section,row,catalog,anchor,operation,owner);
     }
 
+    internal static SqlRootPositionInsertCommand CreateOwnedClipboardDuplicateFamilies(string nonce,Original section,
+        IReadOnlyList<CopiedRow> rows,IReadOnlyList<int> sourceRoots,IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)
+    {
+        if(!SupportsClipboardDuplicateFamilies(section,rows,sourceRoots,anchor))
+            throw new SqlWriteDependencyException("Не подтверждён полный состав выбранных позиций. Копирование отменено.");
+        return CreateOwnedClipboardGraph(nonce,section,rows,catalog,anchor,operation,owner);
+    }
+
     // Paste checks the completed Ctrl+C snapshot at the app's clipboard
     // boundary. The destination anchor need not have the same children.
     internal static SqlRootPositionInsertCommand CreateOwnedPastedClipboardFamily(string nonce,Original section,CopiedRow row,
+        IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner) =>
+        CreateOwnedClipboardGraph(nonce,section,[row],catalog,anchor,operation,owner);
+
+    private static SqlRootPositionInsertCommand CreateOwnedClipboardGraph(string nonce,Original section,IReadOnlyList<CopiedRow> roots,
         IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)
     {
-        if (!Guid.TryParseExact(nonce,"N",out _) || !SupportsClipboardFamilyTarget(section,row,anchor) ||
-            catalog.Count!=1+row.Children!.Count || catalog.Any(id=>id<=0))
+        if (!Guid.TryParseExact(nonce,"N",out _) || !SupportsClipboardFamiliesTarget(section,roots,anchor) ||
+            catalog.Count!=roots.Sum(r=>1+(r.Children?.Count??0)) || catalog.Any(id=>id<=0))
             throw new SqlWriteDependencyException("Раздел или справочник не позволяют вставить все комплектующие.");
-        // The ordinary legacy batch writer receives the preserved hierarchy,
-        // while terminal proof uses the same canonical ordinal as its native OUTPUT.
-        var family=row with {Children=Array.AsReadOnly(row.Children.ToArray())};
+        // The DML receives the original grouped shape; protected identity and
+        // native proof use its exact flattened parent and child ordinals.
+        var frozen=roots.Select(row=>row with {Children=row.Children is { } parts?Array.AsReadOnly(parts.ToArray()):null}).ToArray();
         return new(nonce,section with {Members=Array.AsReadOnly(Members(section).ToArray())},operation,owner,
-            afterId:anchor,batch:FlattenClipboardFamily(family).Select((r,i)=>new ClipboardRoot(r,catalog[i])).ToArray());
+            afterId:anchor,batch:FlattenClipboardFamilies(frozen).Select((r,i)=>new ClipboardRoot(r.Row,catalog[i],r.Parent)).ToArray());
     }
 
     private long? ExpectedClipboardParent(IReadOnlyList<long> ids,int ordinal) =>
-        IsClipboardFamily && ordinal>0 ? ids[0] : parentPositionId;
+        batch?[ordinal].ParentOrdinal is int parent ? ids[parent] : parentPositionId;
 
     internal static Task<long[]> CaptureClipboardBatchCatalogAsync(string cs,string nonce,IReadOnlyList<CopiedRow> rows,SqlWriteFeedCursor shown) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -128,7 +179,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 throw new SqlWriteDependencyException("Связь со справочником изменилась. Вставка отменена.");
             ApplyExactOrders(conn,tx,intent);
             ids=SqlServerDatabase.InsertCopiedRootsInScopedTransaction(conn,tx,original.Identity.ContractId,original.SystemId,
-                insertionOrder,IsClipboardFamily?[rows[0]]:rows).ToArray();
+                insertionOrder,batch!.Where(r=>r.ParentOrdinal is null).Select(r=>r.Row).ToArray()).ToArray();
             ChangeBatchRows(conn,tx,intent,ids,remove:false);
         }
         var receipt=ExactReceipt(intent,SqlWriteGeneratedIds.Encode(intent,FixtureNonce,ids));
@@ -193,7 +244,8 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         var ids=ReadBatchIds(conn,tx,source,emitted,ct);
         RequireBatchMarkers(conn,tx,source.OperationId,false,ids,ct);
-        var fields=IsClipboardFamily?FamilyCopyFields:CopyFields;
+        var family=IsClipboardFamily;
+        var fields=family?FamilyCopyFields:CopyFields;
         for(var offset=0;offset<ids.Length;offset+=ParameterChunk)
         {
             using var cmd=BatchCommand(conn,tx,source.OperationId);
@@ -206,7 +258,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 using var row=new SqlCommand();
                 row.Parameters.Add("@order",SqlDbType.Int).Value=insertionOrder+i;
                 BindClipboardRoot(row,batch![i]);
-                if(IsClipboardFamily)
+                if(family)
                     row.Parameters.Add("@expectedParent",SqlDbType.BigInt).Value=(object?)ExpectedClipboardParent(ids,i)??DBNull.Value;
                 cmd.Parameters.Add("@id"+suffix,SqlDbType.BigInt).Value=ids[i];
                 foreach(SqlParameter input in row.Parameters)
@@ -219,7 +271,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             cmd.CommandText="WITH expected AS (SELECT * FROM (VALUES "+string.Join(",",tuples)+") x(id,"+
                 string.Join(",",fields.Select(f=>"["+f+"]"))+")), marks AS (SELECT l.id,l.entity_id"+MarkerRows+") "+
                 "SELECT COUNT_BIG(*) FROM expected e JOIN dbo.positions p "+(pin?"WITH(UPDLOCK,HOLDLOCK) ":"")+
-                "ON p.id=e.id AND p.system_id=@system JOIN marks m ON m.entity_id=p.id WHERE "+(IsClipboardFamily?FamilyPositionMatchesSql:BatchPositionMatchesSql)+
+                "ON p.id=e.id AND p.system_id=@system JOIN marks m ON m.entity_id=p.id WHERE "+(family?FamilyPositionMatchesSql:BatchPositionMatchesSql)+
                 " AND NOT EXISTS(SELECT 1 FROM dbo.change_log peer WHERE peer.entity=N'position' AND peer.entity_id=p.id AND peer.id>m.id)";
             using var cancel=SqlReadCancellation.Register(cmd,ct);
             if(SqlInteger.RequireInt64(SqlReadCancellation.Scalar(cmd,ct))!=size) throw new SqlWriteDependencyException("Скопированные строки были изменены.");
@@ -252,14 +304,26 @@ internal sealed partial class SqlRootPositionInsertCommand
             // One statement owns the complete family; giving an external row
             // the same parent never entitles this operation to delete it.
             using var cmd=BatchCommand(conn,tx,intent.OperationId);
-            cmd.Parameters.Add("@familyRoot",SqlDbType.BigInt).Value=ids[0];
             cmd.Parameters.Add("@n",SqlDbType.Int).Value=ids.Length;
+            cmd.CommandText="CREATE TABLE #gmc_owned_clipboard_undo (id bigint PRIMARY KEY,parent_id bigint NULL);";
+            cmd.ExecuteNonQuery();
+            using var map=new DataTable();
+            map.Columns.Add("id",typeof(long));
+            map.Columns.Add("parent_id",typeof(long));
+            for(var i=0;i<ids.Length;i++) map.Rows.Add(ids[i],(object?)ExpectedClipboardParent(ids,i)??DBNull.Value);
+            using(var bulk=new SqlBulkCopy(conn,SqlBulkCopyOptions.Default,tx))
+            {
+                bulk.DestinationTableName="#gmc_owned_clipboard_undo";
+                bulk.WriteToServer(map);
+            }
             var noForeign=NoReferences.Replace("q.parent_id=e.id OR",
-                "(q.parent_id=e.id AND NOT EXISTS(SELECT 1 FROM own k WHERE k.id=q.id)) OR",StringComparison.Ordinal);
-            cmd.CommandText=";WITH own AS (SELECT id FROM "+BatchIdTable(cmd,ids)+") "+
+                "(q.parent_id=e.id AND NOT EXISTS(SELECT 1 FROM own k WHERE k.id=q.id AND k.parent_id=e.id)) OR",
+                StringComparison.Ordinal);
+            cmd.CommandText=";WITH own AS (SELECT id,parent_id FROM #gmc_owned_clipboard_undo) "+
                 "DELETE p FROM dbo.positions p JOIN own e ON e.id=p.id WHERE p.system_id=@system "+
-                "AND ((e.id=@familyRoot AND p.parent_id IS NULL) OR (e.id<>@familyRoot AND p.parent_id=@familyRoot)) AND "+
-                noForeign+"; IF @@ROWCOUNT<>@n THROW 51007,'Incomplete clipboard family removal',1;";
+                "AND (p.parent_id=e.parent_id OR (p.parent_id IS NULL AND e.parent_id IS NULL)) AND "+
+                noForeign+"; IF @@ROWCOUNT<>@n THROW 51007,'Incomplete clipboard family removal',1; "+
+                "DROP TABLE #gmc_owned_clipboard_undo;";
             cmd.ExecuteNonQuery();
         }
         else if(remove)

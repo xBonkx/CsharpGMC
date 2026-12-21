@@ -68,6 +68,9 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.Contains("invoiceWrites.Count!=ids.Count",proof);
         Assert.Contains("CASE WHEN p.id IN (",proof);
         Assert.Contains("invoice_ref END AS invoice_ref",proof);
+        Assert.Contains("THEN NULL ELSE CONVERT(binary(8),pr.cost_price) END AS cost_price",proof);
+        Assert.Contains("CAST(NULL AS binary(8)) AS cost_price",proof);
+        Assert.Contains("CONVERT(binary(8),p.purchase_price) AS purchase_price",proof);
         Assert.Contains("due_date END AS due_date",proof);
         Assert.Contains("else if(field==SqlProcurementField.DueDate) due=mask",proof);
         Assert.Contains("ELSE CONVERT(varbinary(max),pr.note) END AS note_native",proof);

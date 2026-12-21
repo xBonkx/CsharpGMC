@@ -21,7 +21,7 @@ public static partial class SqlServerRateTransfer
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.TargetObject;
             cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = (object?)original.TargetCompany ?? DBNull.Value;
-            cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = change.Target.Id;
+            cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = position;
             cmd.CommandText = """
                 SELECT p.id,p.work_cost,p.work_sell,p.purchase_price,p.price,p.formulas,pr.id,pr.supplier_id,
                     pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src
@@ -52,11 +52,15 @@ public static partial class SqlServerRateTransfer
 
         internal bool MatchesTargetReadbackRows(SqlWriteReceipt receipt, IReadOnlyDictionary<long, NativeRateRow> rows)
         {
-            if (receipt.Changes is not [var written] || written.Target != change.Target ||
-                !written.Before.Equals(change.Expected) || !written.After.Equals(change.Desired) ||
-                !rows.TryGetValue(change.Target.Id, out var row) || !SameCoordinates(original.Rows[change.Target.Id], row) ||
-                !written.After.MatchesNative(row.Price)) return false;
-            try { return HasNoCustomerFormula(row); }
+            if (receipt.Changes.Count != changes.Count || !rows.TryGetValue(position, out var row) ||
+                !SameCoordinates(original.Rows[position], row)) return false;
+            try
+            {
+                return receipt.Changes.All(written => changes.TryGetValue(written.Target.Field, out var change) &&
+                    written.Target == change.Target && written.Before.Equals(change.Expected) &&
+                    written.After.Equals(change.Desired) && written.After.MatchesNative(row.Value(written.Target.Field)) &&
+                    HasNoRateFormula(row, written.Target.Field));
+            }
             catch (InvalidDataException) { return false; }
         }
     }

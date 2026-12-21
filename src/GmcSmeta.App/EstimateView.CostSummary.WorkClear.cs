@@ -69,7 +69,7 @@ public partial class EstimateView
             _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             _summaryFeedObserved is not { IsPartial: false } observed ||
-            _scopedSummaryNumbers is not { } originals || _costSummaryData is not { } data ||
+            _costSummaryData is not { } data ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             Window.GetWindow(this) is not { } window ||
             selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
@@ -88,13 +88,15 @@ public partial class EstimateView
         if (selection.Length > 1)
         {
             Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");
-            Add("price", "Очистить цену материала для клиента", "Очистить цену материала для клиента");
+            const string sale = "Очистить цену материала для клиента";
+            if (!Add("price", sale, sale)) AddFinancialSaleClear(sale);
         }
         Add("work_cost", "Очистить закуп СМР", "Очистить закупочную цену СМР");
         Add("work_sell", "Очистить розницу СМР", "Очистить розничную цену СМР");
 
-        void Add(string field, string caption, string prompt)
+        bool Add(string field, string caption, string prompt)
         {
+            if (_scopedSummaryNumbers is not { } originals) return false;
             // The supplier route already proves the entire native supplier group, including hidden
             // peers. Only the displayed selected IDs go to the writer. Never mix suppliers or
             // silently narrow a selection; the existing single-row command stays separate.
@@ -104,7 +106,7 @@ public partial class EstimateView
                 ? BuildSummarySupplierWorkMembers(data.Rows, selection.Select(row => row.PositionId).ToArray(),
                     column!, originals, procurement, supplier)
                 : null;
-            if (supplier is not null && supplierMembers is null) return;
+            if (supplier is not null && supplierMembers is null) return false;
 
             bool RowMatches(SummaryRow row, SqlScopedNumericCell cell) =>
                 SummaryWorkClearIdentityMatches(row, cell) && (supplier is null
@@ -123,10 +125,10 @@ public partial class EstimateView
                     !number.Identity.Schema32Fixture || number.Identity.ProtocolEpoch != cursor.ProtocolEpoch ||
                     number.ContractId != contract ||
                     number.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
-                    !RowMatches(row, number)) return; // the complete selection, never an eligible subset
+                    !RowMatches(row, number)) return false; // the complete selection, never an eligible subset
                 targets[i] = number;
             }
-            if (targets.All(cell => cell.Value.Value is null)) return;
+            if (targets.All(cell => cell.Value.Value is null)) return false;
             // The menu names the same full selection the confirmation counts;
             // one selected row keeps the original caption.
             var item = new MenuItem { Header = targets.Length > 1 ? $"{caption} ({targets.Length})" : caption };
@@ -147,13 +149,61 @@ public partial class EstimateView
                 return SqlCostGroupOriginal.FromOwnedSummary(targets, SqlCostGroupMode.System,
                     systemId: system, fullGroupIds: fullGroupIds);
             }
-            item.Click += async (_, _) => await ClearAsync(targets, field, caption, prompt, Group,
-                () => !selection.Where((row, i) => !RowMatches(row, targets[i])).Any());
+            SqlWritePreparedCommand Prepare()
+            {
+                // Full membership is a witness only. The command clears
+                // exactly the selected IDs, including native zero.
+                var group = Group();
+                var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, targets, Guid.NewGuid(), session,
+                    targets.ToDictionary(cell => cell.PositionId, _ => string.Empty), Guid.NewGuid(), group,
+                    requireInEstimate: true);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+            item.Click += async (_, _) => await ClearAsync(targets.Select(cell => cell.PositionId).ToArray(),
+                field, caption, prompt, Prepare, () => !selection.Where((row, i) => !RowMatches(row, targets[i])).Any());
             menu.Items.Add(item);
+            return true;
         }
 
-        async Task ClearAsync(SqlScopedNumericCell[] targets, string field, string caption, string prompt,
-            Func<SqlCostGroupOriginal> createGroup, Func<bool> rowsCurrent)
+        void AddFinancialSaleClear(string caption)
+        {
+            if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
+                _summaryFeedKinds?.Contains(SqlFinancialGraphCommand.FixtureKind) != true) return;
+            var targets = new SqlFinancialGraphCommand.SummarySaleTarget[selection.Length];
+            var ids = new HashSet<long>();
+            var hasValue = false;
+            for (var i = 0; i < selection.Length; i++)
+            {
+                var row = selection[i];
+                var target = new SqlFinancialGraphCommand.SummarySaleTarget(row.PositionId, row.SystemId, row.Name, row.Unit);
+                if (!Matches(row, target) || !ids.Add(target.Position) ||
+                    !SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(basis.Original, target, out var price, out var formula))
+                    return; // the whole selection must have price/formula evidence
+                targets[i] = target;
+                hasValue |= price.Value is double amount && amount != 0d || formula.Value is not null;
+            }
+            if (!hasValue) return;
+            var item = new MenuItem { Header = $"{caption} ({targets.Length})" };
+            SqlWritePreparedCommand Prepare()
+            {
+                var command = SqlFinancialGraphCommand.CreateSummarySaleClear(basis.Original, targets, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+            item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Position).ToArray(),
+                "price", caption, caption, Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
+                    FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
+                    _summaryFeedKinds?.Contains(SqlFinancialGraphCommand.FixtureKind) == true &&
+                    !selection.Where((row, i) => !Matches(row, targets[i])).Any(), linked: true);
+            menu.Items.Add(item);
+
+            static bool Matches(SummaryRow row, SqlFinancialGraphCommand.SummarySaleTarget target) =>
+                row is { Kind: "pos", HasKids: false, IsTransport: false, SupplierGroupKey: null, PositionId: > 0 } &&
+                row.MemberIds is [var id] && id == target.Position && row.PositionId == target.Position &&
+                row.SystemId == target.System && row.Name == target.Name && row.Unit == target.Unit;
+        }
+
+        async Task ClearAsync(long[] targets, string field, string caption, string prompt,
+            Func<SqlWritePreparedCommand> prepare, Func<bool> rowsCurrent, bool linked = false)
         {
             // Revalidate after the modal, after worker preparation and at FIFO
             // admission. Current must not test the common writer's own busy flag.
@@ -168,8 +218,10 @@ public partial class EstimateView
                 ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit) && rowsCurrent();
             bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && Current();
             if (!Ready()) return;
-            if (MessageBox.Show(window, $"{prompt} у выбранных позиций: {targets.Length}? Остальные цены не изменятся.",
-                caption, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            var confirmation = linked
+                ? $"{prompt} у выбранных позиций: {targets.Length}? Связанные расчёты обновятся по обычным правилам."
+                : $"{prompt} у выбранных позиций: {targets.Length}? Остальные цены не изменятся.";
+            if (MessageBox.Show(window, confirmation, caption, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             const string changed = "Выбор или данные «Сводной» изменились. Откройте меню снова.";
             try
             {
@@ -182,16 +234,7 @@ public partial class EstimateView
                 SqlWritePreparedCommand prepared;
                 try
                 {
-                    prepared = await Task.Run(() =>
-                    {
-                        // Full membership is a witness only. The command
-                        // clears exactly the selected IDs, including native 0.
-                        var group = createGroup();
-                        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, targets, Guid.NewGuid(), session,
-                            targets.ToDictionary(cell => cell.PositionId, _ => string.Empty), Guid.NewGuid(), group,
-                            requireInEstimate: true);
-                        return SqlWriteExecutor.Prepare(command.Intent, command);
-                    });
+                    prepared = await Task.Run(prepare);
                 }
                 finally
                 {
@@ -202,7 +245,7 @@ public partial class EstimateView
                 }
                 if (!Ready()) throw new SqlWriteDependencyException(changed);
                 await SubmitScopedEstimateAsync(prepared, caption, field, string.Empty,
-                    recoveryPositions: targets.Select(cell => cell.PositionId).ToArray(), ownerBeforeAdmission: Current);
+                    recoveryPositions: targets, ownerBeforeAdmission: Current);
             }
             catch (Exception ex)
             {

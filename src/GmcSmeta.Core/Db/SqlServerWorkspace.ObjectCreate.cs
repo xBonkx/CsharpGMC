@@ -7,6 +7,18 @@ namespace GmcSmeta.Core.Db;
 
 public static partial class SqlServerWorkspace
 {
+    internal sealed record ExcelObjectEvidence(long Id, DateTime CreatedAt, WorkspaceAuditEvidence Audit);
+
+    internal static ExcelObjectEvidence InsertOwnedExcelObject(SqlConnection conn, SqlTransaction tx, string name)
+    {
+        var values = ValidateObject(new ObjectProperties(name));
+        var (id, created) = InsertObject(conn, tx, values);
+        if (id > int.MaxValue) throw new DBConcurrencyException("ID объекта не помещается в навигацию.");
+        var audit = Log(conn, tx, "object", id, "create", values.Name, null, id, captureExact: true)
+            ?? throw new DBConcurrencyException("Не подтверждена история создания объекта из Excel.");
+        return new(id, created, audit);
+    }
+
     internal sealed class SqlObjectCreateCommand : ISqlWriteAdapter
     {
         internal const string FixtureKind = "fixture32_object_create";

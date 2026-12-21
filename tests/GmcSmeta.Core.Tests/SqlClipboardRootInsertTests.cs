@@ -19,6 +19,48 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void CompleteDuplicateGraphIncludesPlainRootsAndBindsEachChildToItsOwnParentOrdinal()
+    {
+        var section=Section() with {Members=[new(11,null,0,null,false),new(12,11,1,null,false),
+            new(13,null,2,null,false),new(14,null,3,null,false),new(15,14,4,null,false),new(16,null,5,null,false)]};
+        CopiedRow Family(string name)=>Source with {Name=name,Children=[new("Общая деталь","м",1m,"")]};
+        CopiedRow[] rows=[Family("Первая"),Source,Family("Третья")];
+        int[] roots=[11,13,14];
+        var displayed=new[] {(11,12),(14,15)}.ToLookup(x=>x.Item1,x=>x.Item2);
+        Assert.True(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,rows,roots,14,displayed));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,rows,roots,13,displayed));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,rows,[11,14,13],13,displayed));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,rows,roots,14,
+            new[] {(11,15),(14,12)}.ToLookup(x=>x.Item1,x=>x.Item2)));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,[rows[0],rows[1],Source],roots,14,displayed));
+        var flattened=SqlRootPositionInsertCommand.FlattenClipboardGraph(rows);
+        Assert.Equal(new[]{"Первая","Общая деталь",Source.Name,"Третья","Общая деталь"},flattened.Select(r=>r.Name));
+        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardDuplicateFamilies(Nonce,section,rows,roots,
+            [23,29,30,31,29],14,Guid.NewGuid(),Session);
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1" && e.Expected.MatchesNative(0));
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_4" && e.Expected.MatchesNative(3));
+        Assert.DoesNotContain(forward.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_2");
+        var move=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.Equal(16L,move.Target.Id); Assert.True(move.Expected.MatchesNative(5)); Assert.True(move.Desired.MatchesNative(10));
+        SqlWriteExecutionResult Confirm(SqlRootPositionInsertCommand c,byte[]? ids)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))) { GeneratedIdentity=ids });
+        var receipt=Confirm(forward,SqlWriteGeneratedIds.Encode(forward.Intent,Nonce,[83,61,88,31,18]));
+        Assert.Throws<InvalidDataException>(()=>forward.CreateUndo(Session,receipt,Guid.NewGuid(),31));
+        var undo=forward.CreateUndo(Session,receipt,Guid.NewGuid(),83);
+        Assert.Equal(move.Expected,Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="order").Desired);
+        Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_4" && e.Expected.MatchesNative(3));
+        Assert.False(undo.CreateRedo(Session,Confirm(undo,null),Guid.NewGuid()).RemovesRoot);
+    }
+
+    [Fact]
+    public void FamilyTargetUsesActualSectionAndCopyBudgetRatherThanOneSqlParameterChunk()
+    {
+        var row=Source with {Children=Enumerable.Range(1,150).Select(i=>new CopiedChild("Компонент "+i,"м",1m,"")).ToArray()};
+        Assert.True(SqlRootPositionInsertCommand.SupportsClipboardFamilyTarget(Section(),row,13));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamilyTarget(Section(),row,12));
+    }
+
+    [Fact]
     public void FamilyPastesAfterDifferentAnchorWithOneExactOrderedReceiptAndInverse()
     {
         var row=Source with { Children=[new("Деталь","м",3m,"заметка")] };
@@ -79,8 +121,9 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("pastedFamily:family",clipboard);
         Assert.Contains("SupportsClipboardFamily(familySection,picked[0],root.Id,displayedChildren)",ui);
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
-        Assert.Contains("p.parent_id=@familyRoot",sql);
-        Assert.Contains("NOT EXISTS(SELECT 1 FROM own k WHERE k.id=q.id)",sql);
+        Assert.Contains("p.parent_id=e.parent_id",sql);
+        Assert.Contains("#gmc_owned_clipboard_undo",sql);
+        Assert.Contains("NOT EXISTS(SELECT 1 FROM own k WHERE k.id=q.id AND k.parent_id=e.id)",sql);
         Assert.Contains("q.stage_src=e.id",sql);
         Assert.Contains("Incomplete clipboard family removal",sql);
         Assert.Contains("ExpectedClipboardParent(ids,i)",sql);
@@ -245,7 +288,9 @@ public sealed class SqlClipboardRootInsertTests
         Assert.DoesNotContain("ClipboardRows",duplicateBody);
         var plan=route[route.IndexOf("private (EditableEstimateRow Anchor",StringComparison.Ordinal)..duplicateRoute];
         Assert.Contains("BuildClipboardFromSelection()",plan);
-        Assert.Contains("var last=_rows.LastOrDefault(members.Contains);",plan);
+        Assert.Contains("var ordered=_rows.Where(members.Contains).ToArray();",plan);
+        Assert.Contains("var last=ordered.LastOrDefault();",plan);
+        Assert.Contains("SupportsClipboardDuplicateFamilies(section,picked,roots,last.Id,displayedChildrenByRoot)",plan);
         Assert.Contains("IsOrdinaryClipboardBundle(selected,picked.Length,source)",plan);
         Assert.Contains("CanStartScopedPositionInsert(last,selection:selected)",plan);
         var pasteBody=route[paste..shared];

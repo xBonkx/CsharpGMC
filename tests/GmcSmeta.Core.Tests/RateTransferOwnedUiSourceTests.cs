@@ -3,10 +3,10 @@ namespace GmcSmeta.Core.Tests;
 public sealed class RateTransferOwnedUiSourceTests
 {
     [Fact]
-    public void ScopedMenuNamesOnlyTheSinglePriceAndRequiresTheRegisteredOptionalKind()
+    public void ScopedMenuNamesOnlyOneRowAndRequiresTheRegisteredOptionalKind()
     {
         var menu = AppResourceSource.ReadSource("EstimateView.DocumentActions.cs");
-        Assert.Contains("Перенести цену клиента одной строки…", menu);
+        Assert.Contains("Скопировать расценки одной строки…", menu);
         Assert.Contains("Current() && CanOpenScopedRateTransfer()", menu);
         var route = AppResourceSource.ReadSource("EstimateView.ScopedRateTransfer.cs");
         Assert.Contains("SqlWriteProtocolAdmission.IsFixture32Kind(SqlServerRateTransfer.OwnedCommand.FixtureKind)", route);
@@ -82,6 +82,17 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("RefreshRows();", toggle);
         Assert.DoesNotContain("Capture(", toggle);
         Assert.DoesNotContain("ApplyTransferWithReceipt", route);
+    }
+
+    [Fact]
+    public void WorkModeShowsBothReviewedRatesAndSubmitsThemThroughTheSameFifo()
+    {
+        var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
+        Assert.Contains("Вместо цены клиента: расценки СМР", dialog);
+        Assert.Contains("SmrCheck.IsChecked == true ? RateFields.Work : [RateFields.Price]", dialog);
+        Assert.Contains("row.Changes.Select", dialog);
+        Assert.Contains("reviewed.PrepareSingleWorkRates(row.Source.Id, target.Id, row.Changes", dialog);
+        Assert.Contains("await owned.Submit(command)", dialog);
     }
 
     [Fact]

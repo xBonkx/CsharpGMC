@@ -92,8 +92,9 @@ public partial class RateTransferDialog : Window
         TargetText.Text = "В: " + targetTitle;
         if (_owned is not null)
         {
-            AllObjects.Visibility = SmrCheck.Visibility = MaterialsCheck.Visibility =
-                ChooseButton.Visibility = Visibility.Collapsed;
+            AllObjects.Visibility = MaterialsCheck.Visibility = ChooseButton.Visibility = Visibility.Collapsed;
+            SmrCheck.IsChecked = false;
+            SmrCheck.Content = "Вместо цены клиента: расценки СМР";
             OverwriteCheck.Content = "Предлагать замену цены клиента";
             ApplyButton.Content = "Скопировать цену выбранной строки";
         }
@@ -166,7 +167,7 @@ public partial class RateTransferDialog : Window
         _manual.Clear();
         _excluded.Clear();
         _allowZero.Clear();
-        _fields = _owned is not null ? [RateFields.Price] : (SmrCheck.IsChecked == true ? RateFields.Work : Array.Empty<int>())
+        _fields = _owned is not null ? OwnedRateFields() : (SmrCheck.IsChecked == true ? RateFields.Work : Array.Empty<int>())
             .Concat(MaterialsCheck.IsChecked == true ? RateFields.Material : Array.Empty<int>())
             .ToArray();
         CheckButton.IsEnabled = (SourceCombo.SelectedItem as ComboItem)?.Id is not null && _fields.Length > 0;
@@ -190,12 +191,19 @@ public partial class RateTransferDialog : Window
         if (IsInitialized) FillSources();
     }
 
+    private int[] OwnedRateFields() => SmrCheck.IsChecked == true ? RateFields.Work : [RateFields.Price];
+
     private void Invalidate_Changed(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded) return;
-        if (_owned is not null && ReferenceEquals(sender, OverwriteCheck))
+        if (_owned is not null && (ReferenceEquals(sender, OverwriteCheck) || ReferenceEquals(sender, SmrCheck)))
         {
             ++_previewGeneration;
+            _fields = OwnedRateFields();
+            _allowZero.Clear();
+            var work = SmrCheck.IsChecked == true;
+            OverwriteCheck.Content = work ? "Предлагать замену расценок СМР" : "Предлагать замену цены клиента";
+            ApplyButton.Content = work ? "Скопировать расценки выбранной строки" : "Скопировать цену выбранной строки";
             RefreshRows(); // Matching only: reuse the same native source and destination snapshot.
         }
         else Invalidate();
@@ -329,7 +337,7 @@ public partial class RateTransferDialog : Window
             var all = _rows;
             var offered = _owned is null
                 ? $"К переносу цен: {count}, поставщиков: {_rows.Count(r => r.SupplierChange is not null)}"
-                : $"Вариантов переноса: {count}. Сохраняется только выбранная строка.";
+                : $"Подходящих строк: {all.Count(r => r.HasChanges && !OwnedPairUnavailable(r))}. Сохраняется только выбранная строка.";
             InfoText.Text =
                 $"Точных совпадений: {all.Count(r => r.Exact)} · {offered} · " +
                 $"Уже с ценами: {all.Count(r => r.Status == "Уже есть расценки")} · " +
@@ -376,7 +384,7 @@ public partial class RateTransferDialog : Window
         ZeroButton.IsEnabled = canReview && !pairUnavailable && row!.ZeroReview && (_owned is null || row.Exact);
         if (_owned is not null)
             ApplyButton.IsEnabled = canReview && !pairUnavailable && row is
-                { Exact: true, Target: not null, Changes: [{ Field: RateFields.Price }] };
+                { Exact: true, Target: not null, Changes.Length: > 0 };
     }
 
     /// <summary>Ручной выбор: среди совместимых строк сметы — по поиску, с сохранением пары.</summary>
@@ -504,21 +512,30 @@ public partial class RateTransferDialog : Window
     {
         var sourceId = reviewed.Data.Source.Id;
         if (!owned.Ready() || !owned.SourceCurrent(sourceId) ||
-            SelectedRow() is not { Exact: true, Target: { } target, Changes: [{ Field: RateFields.Price, Amount: var proposed }] } row ||
+            SelectedRow() is not { Exact: true, Target: { } target, Changes.Length: > 0 } row ||
             OwnedPairUnavailable(row) || _excluded.Contains(row.Source.Id)) return;
         var generation = _previewGeneration;
         var overwrite = OverwriteCheck.IsChecked == true;
-        var previous = reviewed.Rows[target.Id].Price;
-        var replaceFilled = previous is not (null or 0d) && overwrite;
-        var replaceZero = previous == 0d && (overwrite || _allowZero.Contains(row.Source.Id));
-        if (previous is double current)
+        var work = SmrCheck.IsChecked == true;
+        var native = reviewed.Rows[target.Id];
+        var replacing = row.Changes.Any(c => c.Field switch
         {
-            if ((!replaceFilled && !replaceZero) || !double.IsFinite(current) ||
-                target.Rate(RateFields.Price) is not decimal shown) return;
+            RateFields.WorkCost => native.WorkCost is not null,
+            RateFields.WorkSell => native.WorkSell is not null,
+            _ => native.Price is not null
+        });
+        var replaceFilled = replacing && overwrite && (work || native.Price != 0d);
+        var replaceZero = !work && native.Price == 0d && (overwrite || _allowZero.Contains(row.Source.Id));
+        if (replacing)
+        {
+            if (!replaceFilled && !replaceZero) return;
             var culture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
-            if (MessageBox.Show(this,
-                    $"«{target.SystemLabel} · {target.Name}»\nЦена клиента: {shown.ToString("0.######", culture)} → {proposed.ToString("0.######", culture)}.\nЗаменить только эту цену?",
-                    "Подтвердить замену цены", MessageBoxButton.YesNo, MessageBoxImage.Question,
+            string Format(decimal? number) => number?.ToString("0.######", culture) ?? "пусто";
+            var values = string.Join("\n", row.Changes.Select(c =>
+                $"{RateFields.Short[c.Field]}: {Format(target.Rate(c.Field))} → {Format(c.Amount)}"));
+            var prompt = work ? "Заменить расценки только этой строки?" : "Заменить только эту цену?";
+            if (MessageBox.Show(this, $"«{target.SystemLabel} · {target.Name}»\n{values}\n{prompt}",
+                    "Подтвердить замену", MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
         }
         if (!owned.Ready() || !owned.SourceCurrent(sourceId) || generation != _previewGeneration ||
@@ -527,8 +544,10 @@ public partial class RateTransferDialog : Window
             InfoText.Text = "Предпросмотр изменился. Повторите проверку.";
             return;
         }
-        await SubmitOwnedAsync(owned, reviewed, generation, row, () =>
-            reviewed.PrepareSingleCustomerPrice(row.Source.Id, target.Id, replaceZero,
+        await SubmitOwnedAsync(owned, reviewed, generation, row, () => work
+            ? reviewed.PrepareSingleWorkRates(row.Source.Id, target.Id, row.Changes, replaceFilled,
+                Guid.NewGuid(), owned.Session)
+            : reviewed.PrepareSingleCustomerPrice(row.Source.Id, target.Id, replaceZero,
                 Guid.NewGuid(), owned.Session, replaceConfirmed: replaceFilled));
     }
 

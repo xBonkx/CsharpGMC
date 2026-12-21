@@ -21,10 +21,15 @@ public partial class MainWindow
     }
 
     private void ShowScopedObjectLetterHeaders(ObjectRow obj, string connection, string nonce,
-        SqlWriteFeedCursor displayed, Func<bool> current)
+        SqlWriteFeedCursor displayed, Func<bool> current) =>
+        ShowScopedLetterHeaders("Письма объекта · " + obj.Name, showObject: false, current: current,
+            read: token => SqlServerLetters.ObjectHeadersAsync(connection, nonce, displayed, obj.Id, token));
+
+    private void ShowScopedLetterHeaders(string title, bool showObject, Func<bool> current,
+        Func<CancellationToken, Task<(List<SqlServerLetters.ObjectLetterHeader> Headers, bool More, SqlWriteFeedCursor Cursor)>> read)
     {
         if (!current()) return;
-        var window = new Window { Owner = this, Title = "Письма объекта · " + obj.Name, Width = 850, Height = 470,
+        var window = new Window { Owner = this, Title = title, Width = showObject ? 1030 : 850, Height = 470,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         WorkspaceWindowUi.ApplyChrome(window);
         var panel = new DockPanel { Margin = WorkspaceWindowUi.Pad };
@@ -32,9 +37,10 @@ public partial class MainWindow
         DockPanel.SetDock(status, Dock.Top);
         panel.Children.Add(status);
         var grid = WorkspaceWindowUi.Table();
-        foreach (var (title, field, width) in new[] { ("Исходящий №", "Number", 115), ("Дата", "Date", 105),
+        if (showObject) grid.Columns.Add(WorkspaceWindowUi.Column("Объект", "ObjectName", 180));
+        foreach (var (columnTitle, field, width) in new[] { ("Исходящий №", "Number", 115), ("Дата", "Date", 105),
                      ("Тема", "Subject", 0), ("Кому", "Recipient", 0), ("Статус", "Status", 120) })
-            grid.Columns.Add(WorkspaceWindowUi.Column(title, field, width));
+            grid.Columns.Add(WorkspaceWindowUi.Column(columnTitle, field, width));
         panel.Children.Add(grid);
         window.Content = panel;
         var cancellation = new CancellationTokenSource();
@@ -57,7 +63,7 @@ public partial class MainWindow
                     status.Text = "Карточка изменилась. Откройте письма заново.";
                     return;
                 }
-                var snapshot = await SqlServerLetters.ObjectHeadersAsync(connection, nonce, displayed, obj.Id, cancellation.Token);
+                var snapshot = await read(cancellation.Token);
                 if (ended) return;
                 if (!current() || !snapshot.Cursor.IsCompletedContinuationOf(ScopedShellCursor))
                 {
@@ -66,7 +72,8 @@ public partial class MainWindow
                 }
                 grid.ItemsSource = snapshot.Headers;
                 status.Text = snapshot.More ? "Показаны 200 последних писем этого объекта. Только просмотр списка." :
-                    snapshot.Headers.Count == 0 ? "У объекта нет писем." :
+                    snapshot.Headers.Count == 0
+                        ? showObject ? "На доступных объектах нет писем." : "У объекта нет писем." :
                     $"Писем: {snapshot.Headers.Count}. Только просмотр списка.";
             }
             catch (OperationCanceledException) when (ended) { }

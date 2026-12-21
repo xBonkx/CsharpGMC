@@ -6,7 +6,7 @@ namespace GmcSmeta.Core.Db;
 
 internal sealed partial class SqlRootPositionInsertCommand
 {
-    private sealed record ClipboardRoot(CopiedRow Row,long CatalogId);
+    private sealed record ClipboardRoot(CopiedRow Row,long CatalogId,int? ParentOrdinal=null);
     private readonly ClipboardRoot? clipboard;
     internal bool IsClipboardInsert => clipboard is not null || batch is not null;
 
@@ -77,12 +77,12 @@ internal sealed partial class SqlRootPositionInsertCommand
     private IEnumerable<SqlWriteExpectation> ClipboardDependencies()
     {
         var ordinal=0;
-        foreach (var (row,id) in Copies)
+        foreach (var (row,id,parentOrdinal) in Copies)
         {
             var suffix=batch is null ? "" : "_" + (ordinal++).ToString(System.Globalization.CultureInfo.InvariantCulture);
             SqlWriteExpectation Value(string field,object? value) =>
                 new(new(SqlWriteEntity.CatalogItem,id,field+suffix),SqlWriteValue.From(value));
-            if(IsClipboardFamily && ordinal>1) yield return Value("clipboard_parent_ordinal",0);
+            if(parentOrdinal is int parent) yield return Value("clipboard_parent_ordinal",parent);
             yield return Value("clipboard_key",Catalog.Key(row.Name,row.Unit));
             yield return Value("clipboard_name",row.Name);
             yield return Value("clipboard_unit",row.Unit);

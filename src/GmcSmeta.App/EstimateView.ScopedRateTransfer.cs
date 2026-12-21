@@ -59,7 +59,7 @@ public partial class EstimateView
                     (source, materials) => SqlServerRateTransfer.CaptureOwnedAsync(sourceConnection, nonce,
                         source, doc.Id, materials, displayed: cursor, requiredObjectId: doc.ObjectId),
                     command => SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                        "Перенос цены клиента", "rate_transfer", "Проверенная строка (не повторять автоматически).",
+                        "Перенос расценок", "rate_transfer", "Проверенная строка (не повторять автоматически).",
                         ownerBeforeAdmission: () => Owner() && SourceCurrent(command.SourceId)))) { Owner = main };
             dialog.ShowDialog();
         }

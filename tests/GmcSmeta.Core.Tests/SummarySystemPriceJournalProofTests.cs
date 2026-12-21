@@ -94,7 +94,7 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("!originals.Numbers.TryGetValue((row.PositionId, field), out var number)", scoped);
         Assert.Contains("number.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false }", scoped);
         Assert.Contains("procurement?.GetValueOrDefault(row.PositionId) is not { IsProcurementAbsent: false }", scoped);
-        Assert.Contains("RowMatches(row, number)) return;", scoped);
+        Assert.Contains("RowMatches(row, number)) return false;", scoped);
         Assert.Contains("!selection.Where((row, i) => !RowMatches(row, targets[i])).Any()", scoped);
         Assert.Contains("""$"{prompt} у выбранных позиций: {targets.Length}? Остальные цены не изменятся.""", scoped);
         Assert.Contains(
@@ -210,6 +210,21 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("FromOwnedSummarySameSelection(targets, groups", clear);
         Assert.Contains("procurement?.GetValueOrDefault(row.PositionId) is not { IsProcurementAbsent: false }", clear);
         Assert.Contains("ownerBeforeAdmission: Current", clear);
+    }
+
+    [Fact]
+    public void SummaryCustomerClearFallsBackToOneGraphCommandForTheWholeSelection()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        Assert.Contains("""if (!Add("price", sale, sale)) AddFinancialSaleClear(sale);""", source);
+        var fallback = source[source.IndexOf("void AddFinancialSaleClear", StringComparison.Ordinal)..
+            source.IndexOf("async Task ClearAsync", StringComparison.Ordinal)];
+        Assert.Contains("!SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence", fallback);
+        Assert.Contains("return; // the whole selection must have price/formula evidence", fallback);
+        Assert.Contains("CreateSummarySaleClear(basis.Original, targets", fallback);
+        Assert.Contains("ReferenceEquals(basis, _scopedSummaryFinancial)", fallback);
+        Assert.Contains("linked: true", fallback);
+        Assert.DoesNotContain("IsProcurementAbsent", fallback);
     }
 
     [Theory]

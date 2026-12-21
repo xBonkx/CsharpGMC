@@ -1,5 +1,5 @@
 using System.Windows;
-using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
 
@@ -38,23 +38,13 @@ public partial class MainWindow
         var mode = CurrentMode;
         var navigationData = _navigationDataGeneration;
         var openDocument = _openDocumentId;
-        if (CommandObject() is not { Archived: false } obj || mode == NavigationMode.Archive)
-        {
-            StatusText.Text = "Выберите открытый объект или его документ. В S-01 показаны письма только этого объекта.";
-            return;
-        }
-
+        var objectIds = _objects.Where(o => !o.Archived).Select(o => o.Id).ToArray();
         bool Current() => _ready && !_objectCardTransitionPending && ReferenceEquals(host, PageHost.Content) &&
             navigationData == _navigationDataGeneration && mode == CurrentMode && openDocument == _openDocumentId &&
-            DocumentFileRouteCurrent(route) && Equals(CommandObject(), obj) && _objects.Contains(obj) &&
-            (host is EstimateView editor
-                ? _docs.Any(doc => doc.Id == openDocument && doc.ObjectId == obj.Id && editor.MatchesDocumentIdentity(doc))
-                : !ReferenceEquals(host, ObjectPage) || Equals(_selectedObject, obj));
-        if (!Current())
-        {
-            StatusText.Text = "Карточка изменилась. Выберите объект ещё раз, затем откройте «Письма».";
-            return;
-        }
-        ShowScopedObjectLetterHeaders(obj, route.Connection, nonce, displayed, Current);
+            DocumentFileRouteCurrent(route);
+        if (!Current()) return;
+
+        ShowScopedLetterHeaders("Письма · все доступные объекты", showObject: true, current: Current,
+            read: token => SqlServerLetters.AccessibleObjectHeadersAsync(route.Connection, nonce, displayed, objectIds, token));
     }
 }
