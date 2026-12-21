@@ -58,13 +58,50 @@ internal static class ProcurementSheetImportPlacementChecks
         var orderPlan=exact with { Rows=orderRows, Decisions=SqlServerProcurement.PlanSheet(orderRows,targets,false) };
         if(!ProcurementPane.FormatOwnedInvoiceReview(orderPlan,SqlProcurementField.OrderRef).Contains("Строка 6, ID 101: \"000731\""))
             throw new InvalidOperationException("Order import confirmation must show the exact workbook value.");
-        sheet.Cell(4,7).Value="Заявка / счёт";
-        try
+        foreach(var unusedLegacyHeader in new[]{"Номер заказа","№ заказа","invoice_ref"})
         {
-            _=ProcurementPane.ParseProcurementSheet(sheet);
-            throw new InvalidOperationException("Combined order and invoice column accepted as one number.");
+            sheet.Cell(4,7).Value=unusedLegacyHeader;
+            if(ProcurementPane.ParseProcurementSheet(sheet)[0] is not { OrderRef:"", InvoiceRef:"" })
+                throw new InvalidOperationException($"Legacy behavior changed for the S-01-only header {unusedLegacyHeader}.");
         }
-        catch(FormatException) { }
+        sheet.Cell(4,7).Value="Заказ / счёт";
+        if(ProcurementPane.ParseProcurementSheet(sheet)[0] is not { OrderRef:"", InvoiceRef:"000731" })
+            throw new InvalidOperationException("The legacy mixed-header lookup must remain unchanged.");
+        sheet.Cell(4,7).Value="Заявка / счёт";
+        RejectHeader("в отдельных колонках");
+
+        foreach(var orderHeader in new[]{"Номер заказа","№ заказа","order_ref"})
+        {
+            sheet.Cell(4,7).Value=orderHeader;
+            var replacements=ProcurementPane.ParseProcurementSheet(sheet, scoped: true);
+            if(replacements[0] is not { PositionId:101, OrderRef:"000731", InvoiceRef:"" })
+                throw new InvalidOperationException($"Order header {orderHeader} did not preserve the exact order reference.");
+        }
+
+        sheet.Cell(4,8).Value="invoice_ref";
+        sheet.Cell(6,8).Value="0042";
+        var separate=ProcurementPane.ParseProcurementSheet(sheet, scoped: true);
+        if(separate[0] is not { OrderRef:"000731", InvoiceRef:"0042" })
+            throw new InvalidOperationException("Separate order and invoice columns must retain separate values.");
+        sheet.Cell(4,8).Value="Номер заявки";
+        RejectHeader("Повтор колонки", scoped: true);
+        sheet.Cell(4,7).Value="Номер счёта";
+        sheet.Cell(4,8).Value="invoice_ref";
+        RejectHeader("Повтор колонки", scoped: true);
+        sheet.Cell(4,8).Clear();
+        sheet.Cell(6,8).Clear();
+        foreach(var combined in new[]{"Заявка / счёт","Заказ / счёт","Номер заказа / номер счета","order_ref / invoice_ref"})
+        {
+            sheet.Cell(4,7).Value=combined;
+            RejectHeader("в отдельных колонках", scoped: true);
+        }
+
+        void RejectHeader(string reason, bool scoped=false)
+        {
+            try { _=ProcurementPane.ParseProcurementSheet(sheet, scoped); }
+            catch(FormatException ex) when(ex.Message.Contains(reason,StringComparison.Ordinal)) { return; }
+            throw new InvalidOperationException("Ambiguous order or invoice column entered the import.");
+        }
         sheet.Cell(4,7).Value="Номер счёта";
         sheet.Cell(4,8).Value="Статус закупки";
         sheet.Cell(6,7).Value="";

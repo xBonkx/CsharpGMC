@@ -438,6 +438,39 @@ public partial class EstimateView
         }
     }
 
+    private (SqlProcurementFieldOriginal[] Existing, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] Missing,
+        ScopedMaterialsMarkupBasis Markup)? CaptureMixedMaterialsSupplier(ScopedMaterialsSupplierBasis basis,
+            long[] ids, MaterialsRow[] selection)
+    {
+        if (_materialsMode != "kp" || basis is not { Locked: false, CanCreateSupplierRow: true, Directory: not null } ||
+            _doc is not { Kind: "kp", IsStage: false, StageRest: false } ||
+            _estimate is not { Locked: false, MoneyFromStages: false } ||
+            ids.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions || selection.Length != ids.Length ||
+            !ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey) ||
+            _scopedMaterialsMarkup is not { } markup || !ReferenceEquals(markup.Cursor, basis.Cursor))
+            return null;
+
+        var existing = new List<SqlProcurementFieldOriginal>();
+        var missing = new List<(SqlMaterialSupplierAbsence Original, long? CatalogId)>();
+        var remaining = ids.ToHashSet();
+        foreach (var row in selection)
+        {
+            if (row is not { IsGroup: false, IsSub: false, IsSystemHeader: false, HasChildren: false,
+                    Source: { ParentId: null, IsAreaSummary: false, Work: false } source } ||
+                row.PositionId != source.Id || !remaining.Remove(source.Id)) return null;
+            if (basis.Originals.TryGetValue(source.Id, out var original))
+                existing.Add(original);
+            else if (basis.Absent.TryGetValue(source.Id, out var absent) &&
+                absent is { Locked: false, ParentId: null, OrdinaryRootForm: not null } &&
+                markup.Originals.TryGetValue(source.Id, out var native) && MatchesScopedMaterialsMarkup(source.Id, markup))
+                missing.Add((absent, (long?)native.Sale.Identity.CatalogId.Value));
+            else return null;
+        }
+        var previous = existing.ToArray();
+        return remaining.Count == 0 && missing.Count > 0 && SqlMaterialSupplierCreateCommand.CanReassign(previous)
+            ? (previous, missing.ToArray(), markup) : null;
+    }
+
     private async Task AssignScopedMaterialsSupplierAsync()
     {
         var ids = ScopedMaterialsSupplierSelectedIds();
@@ -451,9 +484,9 @@ public partial class EstimateView
         // never the root batch or an aggregate's selection.
         var first = selection is [{ IsGroup: false }]
             ? ScopedMaterialsSupplierFirstAssignment(basis, ids) : null;
+        var mixed = CaptureMixedMaterialsSupplier(basis, ids, selection);
         // Selected absent independent roots may get one supplier in any view.
-        // Displayed groups, components and mixed absent/existing selections stay
-        // with their narrower routes.
+        // Displayed groups and components stay with their narrower routes.
         var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&
             ids.Length is > 1 and <= SqlProcurementFieldCommand.MaxPositions &&
             selection.All(row => !row.IsGroup && !row.IsSub) &&
@@ -484,6 +517,7 @@ public partial class EstimateView
             ? ids.Select(id => basis.Originals.GetValueOrDefault(id)?.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray()
             : Array.Empty<string>();
         var dialog = new PromptDialog("Поставщик",
+            mixed is { } batch ? $"Существующий поставщик для {ids.Length} строк. Будет создано закупок: {batch.Missing.Length}." :
             first is not null || firstBatch is not null || existing is not null || existingComponent is not null
                 ? "Поставщик (можно ввести нового):" :
                 $"Существующий поставщик для {ids.Length} строк (пусто — очистить):",
@@ -498,6 +532,25 @@ public partial class EstimateView
                 ScopedMaterialsSupplierActionSelection(ids) is not { } current ||
                 !current.SequenceEqual(selection, ReferenceEqualityComparer.Instance))
                 throw new SqlWriteDependencyException("Выбор или данные изменились. Повторите действие.");
+            if (mixed is { } assignment)
+            {
+                var input = dialog.Value.Trim();
+                if (input.Length == 0) return; // the new route assigns only; it never clears
+                if (_scopedReadNonce is not { } nonce ||
+                    !SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, input, out var choice) || choice is null)
+                    throw new SqlWriteDependencyException("Выберите однозначного существующего поставщика.");
+                var owner = _scopedCursor;
+                bool OwnerCurrent() => contextCurrent() && _visibleEstimateMode == "materials" &&
+                    _materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor) &&
+                    ReferenceEquals(basis.Cursor, _scopedMaterialsCursor) &&
+                    ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup) &&
+                    GridSelectionScope.Rows(MaterialsGrid).SequenceEqual(selection, ReferenceEqualityComparer.Instance);
+                var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
+                    assignment.Missing, choice, choice.Name, Guid.NewGuid(), _scopedSession);
+                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+                    "Поставщик материалов", "supplier", choice.Name, recoveryPositions: ids, ownerBeforeAdmission: OwnerCurrent);
+                return;
+            }
             if (first is not null && dialog.Value.Trim().Length != 0)
             {
                 if (_scopedReadNonce is not { } nonce)

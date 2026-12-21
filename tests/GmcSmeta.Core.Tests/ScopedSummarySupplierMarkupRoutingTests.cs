@@ -89,6 +89,30 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
         Assert.Contains("SummaryRatePlan(edit) : null, Current", clear);
     }
 
+    [Fact]
+    public void KpSystemHeadingClearsItsVisibleNativeWorkPricesWithExactGroupProof()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var menu = Between(source, "internal void SummaryGrid_ContextMenuOpening", "private long[] SummarySupplierIds");
+        Assert.Contains("!IsScopedSummarySystemHeading(hit)", menu);
+        Assert.Contains("AddSummaryMaterialClearItems(menu, selection, hit, MenuOwnerCurrent);", menu);
+        var clear = Between(Source("EstimateView.CostSummary.WorkClear.cs"),
+            "private bool IsScopedSummarySystemHeading", "private void AddScopedSummaryWorkClearItems");
+        Assert.Contains("_summaryMode == \"kp\"", clear);
+        Assert.Contains("""Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null""", clear);
+        Assert.Contains("ProcurementIdentityKnown: true, NativeProcurementId: null, Fact: false, Kids: false", clear);
+        Assert.Contains("selection.Length != 1 || !ReferenceEquals(selection[0], hit)", clear);
+        Assert.Contains("number.Value.Value is not null", clear);
+        Assert.Contains("ScopedSummaryInlineAdmissionCurrent(edit)", clear);
+        Assert.Contains("!Ready()) return;", clear);
+        Assert.Contains("SummaryRatePlan(edit) : null, Current", clear);
+        var writer = Between(source, "private static SqlWritePreparedCommand PrepareScopedSummaryRateCommand(",
+            "private SqlWritePreparedCommand PrepareScopedSummarySupplierMarkup");
+        Assert.Contains("FromOwnedSummary(rows, SqlCostGroupMode.System, systemId: plan.SystemId", writer);
+        Assert.Contains("plan.SummaryRows.Where(r => r.SystemId == plan.SystemId)", writer);
+        Assert.Contains("plan.MemberIds.ToDictionary(id => id, _ => input)", writer);
+    }
+
     private static string Between(string text, string first, string next)
     {
         var start = text.IndexOf(first, StringComparison.Ordinal);

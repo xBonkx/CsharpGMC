@@ -243,6 +243,11 @@ public partial class ContractActsWorkspace : UserControl
         if (CurrentSettingsTarget(sender) is not { } target ||
             !EmbeddedEditor.TryCommitWorkspaceNavigation()) return;
         if (!ReferenceEquals(CurrentSettingsTarget(sender), target)) return;
+        if (target.Report is not null)
+        {
+            target.ViewReportRequisites?.Invoke();
+            return;
+        }
 
         KsRequisitesWindow dlg;
         if (target.ScopedNonce is { } nonce)

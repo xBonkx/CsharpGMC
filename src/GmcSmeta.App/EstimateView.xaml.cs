@@ -214,7 +214,7 @@ public partial class EstimateView : UserControl
         Unloaded += (_, _) =>
         {
             _detached = true;
-            _agreementHeaderAfterRead = null;
+            _ownedDocumentActionAfterRead = null;
             ClearInitialEstimateViewport();
             _summaryExcelCancellation?.Cancel();
             _reloadAfterAttach |= _inlineStagesLoading;
@@ -1701,10 +1701,10 @@ public partial class EstimateView : UserControl
             if (ReferenceEquals(_reloadCancellation, cancellation))
             {
                 _reloadCancellation = null;
-                var openAgreementHeader = _agreementHeaderAfterRead;
-                _agreementHeaderAfterRead = null;
-                if (openAgreementHeader is not null && !token.IsCancellationRequested)
-                    Dispatcher.BeginInvoke(openAgreementHeader, DispatcherPriority.Background);
+                var ownedDocumentAction = _ownedDocumentActionAfterRead;
+                _ownedDocumentActionAfterRead = null;
+                if (ownedDocumentAction is not null && !token.IsCancellationRequested)
+                    Dispatcher.BeginInvoke(ownedDocumentAction, DispatcherPriority.Background);
                 if (_scopedReadNonce is not null)
                 {
                     UpdateUndoButtons();

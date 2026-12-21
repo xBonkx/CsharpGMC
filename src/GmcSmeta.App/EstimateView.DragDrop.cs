@@ -228,7 +228,10 @@ public partial class EstimateView
         if (gesture.Visit != _scopedEstimateVisit || !ReferenceEquals(gesture.Source, EstimateGrid.ItemsSource) ||
             !ReferenceEquals(gesture.Snapshot, _estimate) || !ReferenceEquals(gesture.Preview, _movePreview) ||
             !ReferenceEquals(gesture.Window, Window.GetWindow(this)) || gesture.StageVersion != _inlineStagesVersion ||
-            gesture.InlineStages != _inlineStagesOn || !DragSelectionCurrent(selection) || (selected.IsSystem && !IsDragPilot())) return;
+            gesture.InlineStages != _inlineStagesOn || !DragSelectionCurrent(selection)) return;
+        // Outside Pilot, only root system headers use the scoped order gesture.
+        if (selected.IsSystem && (_scopedReadNonce is null || selected.ParentSystemId is not null) && !IsDragPilot())
+            return;
         if (selection.Length > 1 && selection.Any(row => row.IsSystem))
         {
             SetStatus("Перетаскивай либо позиции, либо одну систему или подраздел.", true);

@@ -99,11 +99,11 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
         Assert.Contains("DocumentLocallyCurrent(application.Document)", shell);
         Assert.Contains("editor.RequestAgreementHeaderEdit(document, connection, nonce, application.Floor", shell);
         var editor = Source("EstimateView.ScopedContractHeader.cs");
-        Assert.Contains("if (_reloadCancellation is not null) _agreementHeaderAfterRead = OpenWhenRead;", editor);
+        Assert.Contains("if (_reloadCancellation is not null) _ownedDocumentActionAfterRead = OpenWhenRead;", editor);
         Assert.Contains("visit != _scopedEstimateVisit", editor);
         Assert.Contains("var edit = CaptureTreeHeaderEdit(target, connection, nonce,", editor);
         var reload = Source("EstimateView.xaml.cs");
-        Assert.Contains("if (openAgreementHeader is not null && !token.IsCancellationRequested)", reload);
+        Assert.Contains("if (ownedDocumentAction is not null && !token.IsCancellationRequested)", reload);
     }
 
     [Fact]

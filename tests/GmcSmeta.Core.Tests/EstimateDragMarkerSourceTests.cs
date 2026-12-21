@@ -14,10 +14,31 @@ public sealed class EstimateDragMarkerSourceTests
             drag.IndexOf("private IReadOnlyList<EditableEstimateRow> DragRows", StringComparison.Ordinal)];
         Assert.Contains("IsDragPilot() && (CanReorderEstimateRows || CanQueueMovePlacement)", gate);
         Assert.DoesNotContain("private bool CanDragEstimate => _isKp", gate);
-        Assert.Contains("selected.IsSystem && !IsDragPilot()", drag);
         Assert.Contains("ScopedPositionOrderAdmitted", drag);
         Assert.Contains("ScopedPositionTransferContextReady", drag);
         Assert.Contains("CaptureScopedPositionTransferOwner(selected, allowAreaSummary: true)", drag);
+    }
+
+    [Fact]
+    public void OrdinaryScopedRootSystemDragUsesTheExistingGuardedOrderWriter()
+    {
+        Assert.Contains(GmcSmeta.Core.Db.SqlSectionOrderCommand.FixtureKind,
+            GmcSmeta.Core.Db.SqlWriteProtocolAdmission.RuntimeInstallKinds);
+        var drag = AppResourceSource.ReadSource("EstimateView.DragDrop.cs");
+        var move = drag.Split("private void EstimateGrid_DragMouseMove(", 2)[1]
+            .Split("private bool TryDragTarget(", 2)[0];
+        Assert.DoesNotContain("selected.IsSystem && !IsDragPilot()", move);
+        Assert.Contains("selected.IsSystem && (_scopedReadNonce is null || selected.ParentSystemId is not null) && !IsDragPilot()", move);
+        Assert.Contains("ScopedStructureReady(scopedSnapshot, selection, reorder: true)", move);
+        Assert.Contains("selected.ParentSystemId is null ? DragKind.RootSystem : DragKind.Subsection", move);
+
+        var drop = drag.Split("private async Task DropScopedOrderAsync(", 2)[1]
+            .Split("private void QueueDragPlacement(", 2)[0];
+        Assert.Contains("!DragPayloadCurrent(source)", drop);
+        Assert.Contains("!ScopedStructureReady(snapshot, selected, reorder: true)", drop);
+        Assert.Contains("source.Kind == DragKind.Subsection ? destination.SystemId : null", drop);
+        Assert.Contains("ownerBeforeAdmission: () => OwnerCurrent()", drop);
+        Assert.Contains("SqlSectionOrderCommand.FixtureKind", drop);
     }
 
     [Fact]

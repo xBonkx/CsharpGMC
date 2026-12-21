@@ -23,16 +23,44 @@ public partial class MainWindow
         pending.Connection == _sqlConnectionString && pending.Nonce == ScopedShellNonce &&
         pending.Documents.Contains(documentId);
 
-    internal bool CanOfferOwnedLegalTransfer(DocRow doc) =>
-        !_startupClosed && !HasLegalTransferToSettle && CurrentMode == NavigationMode.Contracts &&
-        _sqlConnectionString is { } connection && ScopedShellNonce is { } nonce &&
-        ScopedShellCursor is { IsPartial: false } floor &&
+    private bool CanPrepareOwnedLegalTransfer(DocRow doc) =>
+        !_startupClosed && !_objectCardTransitionPending && !HasLegalTransferToSettle &&
+        CurrentMode == NavigationMode.Contracts &&
+        _sqlConnectionString is not null && ScopedShellNonce is not null &&
+        ScopedShellCursor is { IsPartial: false } &&
         doc is { Kind: "main", IsStage: false, StageRest: false, Locked: false,
             BaseContractId: null, LegalIdentity: { ActiveCard: true, AgreementId: > 0 } } &&
-        PageHost.Content is EstimateView view && view.OffersOwnedLegalTransfer(connection, nonce, floor) &&
-        IsCurrentEstimatePage(doc.Id, doc.ObjectId, view) &&
         DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
         _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
+
+    internal bool CanOfferOwnedLegalTransfer(DocRow doc) => CanPrepareOwnedLegalTransfer(doc) &&
+        _sqlConnectionString is { } connection && ScopedShellNonce is { } nonce &&
+        ScopedShellCursor is { IsPartial: false } floor &&
+        PageHost.Content is EstimateView view && view.OffersOwnedLegalTransfer(connection, nonce, floor) &&
+        IsCurrentEstimatePage(doc.Id, doc.ObjectId, view);
+
+    private void PrepareOwnedLegalTransferFromTree(DocRow doc, Func<bool> targetCurrent)
+    {
+        if (!targetCurrent() || !CanPrepareOwnedLegalTransfer(doc) || !CanLeaveScopedEstimate() ||
+            _sqlConnectionString is not { } connection || ScopedShellNonce is not { } nonce ||
+            ScopedShellCursor is not { } displayed) return;
+        OpenEstimate(doc.Id);
+        if (!targetCurrent() || PageHost.Content is not EstimateView view ||
+            !IsCurrentEstimatePage(doc.Id, doc.ObjectId, view) ||
+            NavigationTree.SelectedItem is not { } selected || !_documentNodes.TryGetValue(doc.Id, out var node) ||
+            !ReferenceEquals(selected, node)) return;
+        var visit = _estimateOpenGeneration;
+        view.RunAfterOwnedEstimateRead(doc, connection, nonce, () =>
+        {
+            if (visit != _estimateOpenGeneration || !targetCurrent() ||
+                !ReferenceEquals(NavigationTree.SelectedItem, node) ||
+                _sqlConnectionString != connection || ScopedShellNonce != nonce ||
+                ScopedShellCursor?.IsCompletedContinuationOf(displayed) != true) return Task.CompletedTask;
+            if (CanOfferOwnedLegalTransfer(doc)) return RunOwnedLegalTransferAsync(doc);
+            StatusText.Text = "Перенос недоступен для текущего снимка приложения.";
+            return Task.CompletedTask;
+        }, showEstimateTab: false);
+    }
 
     private async Task RunOwnedLegalTransferAsync(DocRow doc)
     {

@@ -101,7 +101,8 @@ public partial class ContractActsWorkspace
 
     private sealed record SettingsTarget(string Connection, int Document, AllContractActsWindow? Overview,
         SqlServerKsContractScope.Scope? InitialCostsScope, string? ScopedNonce, SqlWriteFeedCursor? Cursor, Window Owner, long Visit,
-        AllContractActsWindow.OwnedPrintRequisitesTarget? PrintScope, KsGroupReportWindow? Report);
+        AllContractActsWindow.OwnedPrintRequisitesTarget? PrintScope, KsGroupReportWindow? Report,
+        Action? ViewReportRequisites);
 
     private KsGroupReportWindow? CurrentOwnedInitialCostReport() =>
         _publishedGroupReport is { CanUseOwnedGroupActions: true } report &&
@@ -109,12 +110,17 @@ public partial class ContractActsWorkspace
         _allActs?.CaptureInitialCostsScope() is { Opening: null } scope && !scope.Acts.Any(a => a.Signed)
             ? report : null;
 
+    private KsGroupReportWindow? CurrentOwnedSettingsReport() =>
+        _publishedGroupReport is { } report && ReferenceEquals(EditorGroupHost.Content, report) &&
+        report.SourceDocumentId == _contractId && report.CanViewPublishedReportRequisites
+            ? report : CurrentOwnedInitialCostReport();
+
     private bool CanOpenSettings => _bound && IsLoaded && IsVisible &&
         !_creatingAct && !_treeCommandPending && _allActs?.IsBusy != true &&
         EmbeddedEditor.CanNavigateWorkspace &&
         (_ownedKs2Nonce is null || ActsPage.IsVisible &&
             (EditorGroupHost.Content is null && (_allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) is not null ||
-                _allActs?.CaptureInitialCostsScope() is not null) || CurrentOwnedInitialCostReport() is not null));
+                _allActs?.CaptureInitialCostsScope() is not null) || CurrentOwnedSettingsReport() is not null));
 
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
@@ -128,17 +134,20 @@ public partial class ContractActsWorkspace
     {
         // Native right click/keyboard opening must capture the same target as
         // the explicit toolbar click. Never resolve a new document at Click.
+        var report = _ownedKs2Nonce is not null ? CurrentOwnedSettingsReport() : null;
         var target = CanOpenSettings && Window.GetWindow(this) is { IsLoaded:true, IsVisible:true } owner
             ? new SettingsTarget(_connectionString, _contractId, _allActs,
-                ActsPage.IsVisible ? _allActs?.CaptureInitialCostsScope() : null,
+                ActsPage.IsVisible && (report is null || ReferenceEquals(CurrentOwnedInitialCostReport(), report))
+                    ? _allActs?.CaptureInitialCostsScope() : null,
                 _ownedKs2Nonce, _allActs?.ScopedOverviewCursor, owner, _groupPresentationVersion,
                 EditorGroupHost.Content is null ? _allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) : null,
-                CurrentOwnedInitialCostReport())
+                report, report?.CaptureReportRequisites())
             : null;
         RequisitesMenuItem.Tag = InitialCostsMenuItem.Tag = target;
-        RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null };
+        RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null } or { ViewReportRequisites: not null };
+        RequisitesMenuItem.Header = report is not null ? "Посмотреть реквизиты отчёта…" : "Реквизиты для КС…";
         RequisitesMenuItem.ToolTip = _ownedKs2Nonce is null ? null : target?.Report is not null
-            ? "Реквизиты этого отчёта доступны для просмотра в карточке КС-3."
+            ? "Реквизиты из отчёта КС-3, только просмотр."
             : target?.PrintScope is null ? "Дождитесь загрузки данных выбранного договора КС."
             : "Реквизиты выбранного приложения и его договора.";
         InitialCostsMenuItem.IsEnabled = target?.InitialCostsScope is not null &&
@@ -150,7 +159,7 @@ public partial class ContractActsWorkspace
     private bool IsCurrentSettingsBinding(SettingsTarget target) => _bound && IsLoaded && IsVisible &&
         (target.ScopedNonce is null || ActsPage.IsVisible && target.Visit == _groupPresentationVersion &&
             ReferenceEquals(EditorGroupHost.Content, target.Report) &&
-            (target.Report is null || ReferenceEquals(CurrentOwnedInitialCostReport(), target.Report))) &&
+            (target.Report is null || ReferenceEquals(CurrentOwnedSettingsReport(), target.Report))) &&
         target.Connection == _connectionString && target.Document == _contractId &&
         target.ScopedNonce == _ownedKs2Nonce && ReferenceEquals(target.Overview, _allActs) &&
         target.Owner is { IsLoaded:true, IsVisible:true } && ReferenceEquals(Window.GetWindow(this), target.Owner);
@@ -171,6 +180,7 @@ public partial class ContractActsWorkspace
         // This is the tree's admitted accounting Snapshot, not the print
         // snapshot or a linked editor underneath the toolbar.
         bool OwnedTargetCurrent() => IsCurrentSettingsHost(target) &&
+            (target.Report is null || ReferenceEquals(CurrentOwnedInitialCostReport(), target.Report)) &&
             target.Cursor is { IsPartial:false } && ReferenceEquals(overview.ScopedOverviewCursor, target.Cursor) &&
             ReferenceEquals(overview.CaptureInitialCostsScope(), scope);
         overview.RequestInitialCosts(scope, OwnedTargetCurrent);

@@ -15,6 +15,26 @@ public sealed class OwnedLegalTransferUiSourceTests
     }
 
     [Fact]
+    public void TreeCanPrepareWithoutBypassingTheActiveEstimateOrSelectionGuards()
+    {
+        var tree = Source("MainWindow.xaml.cs");
+        Assert.Contains("PrepareOwnedLegalTransferFromTree(doc, ValidDocumentTarget)", tree);
+        var owned = Source("MainWindow.OwnedLegalTransfer.cs");
+        var launch = owned.Split("private void PrepareOwnedLegalTransferFromTree(")[1]
+            .Split("private async Task RunOwnedLegalTransferAsync(")[0];
+        Assert.Contains("!targetCurrent() || !CanPrepareOwnedLegalTransfer(doc) || !CanLeaveScopedEstimate()", launch);
+        Assert.Contains("OpenEstimate(doc.Id);", launch);
+        Assert.Contains("IsCurrentEstimatePage(doc.Id, doc.ObjectId, view)", launch);
+        var whenLoaded = launch[launch.IndexOf("view.RunAfterOwnedEstimateRead(", StringComparison.Ordinal)..];
+        Assert.Contains("!ReferenceEquals(NavigationTree.SelectedItem, node)", whenLoaded);
+        Assert.Contains("ScopedShellCursor?.IsCompletedContinuationOf(displayed) != true", whenLoaded);
+        Assert.Contains("if (CanOfferOwnedLegalTransfer(doc)) return RunOwnedLegalTransferAsync(doc);", whenLoaded);
+        Assert.Contains("showEstimateTab: false", whenLoaded);
+        var editor = Source("EstimateView.ScopedContractHeader.cs");
+        Assert.Contains("visit != _scopedEstimateVisit || mode != _visibleEstimateMode", editor);
+    }
+
+    [Fact]
     public void ConfirmationPrecedesOneFifoWriteAndRecoveryNeverReplays()
     {
         var owned = Source("MainWindow.OwnedLegalTransfer.cs");

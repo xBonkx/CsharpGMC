@@ -1571,7 +1571,7 @@ public partial class MainWindow : Window
                 };
                 menu.Items.Add(dop);
                 var move = ContextMenuIcons.Create("Перенести в другой договор / группу…", "FilePlus",
-                    menuNonce is null ? activeWrite && !doc.IsStage : CanOfferOwnedLegalTransfer(doc));
+                    menuNonce is null ? activeWrite && !doc.IsStage : CanPrepareOwnedLegalTransfer(doc));
                 if (menuNonce is not null && !move.IsEnabled)
                 {
                     move.ToolTip = "Откройте неподписанное основное приложение и завершите запись. Для переноса нужен допуск на этом подключении S-01.";
@@ -1580,8 +1580,11 @@ public partial class MainWindow : Window
                 move.Click += (_, _) =>
                 {
                     if (menuNonce is null) RunDocumentWrite(() => MoveCurrentContract(doc));
-                    else if (ValidDocumentTarget() && CanOfferOwnedLegalTransfer(doc))
-                        _ = RunOwnedLegalTransferAsync(doc);
+                    else if (ValidDocumentTarget())
+                    {
+                        if (CanOfferOwnedLegalTransfer(doc)) _ = RunOwnedLegalTransferAsync(doc);
+                        else PrepareOwnedLegalTransferFromTree(doc, ValidDocumentTarget);
+                    }
                 };
                 menu.Items.Add(move);
             }

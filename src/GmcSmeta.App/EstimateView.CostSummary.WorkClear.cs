@@ -22,27 +22,39 @@ public partial class EstimateView
         _scopedReadNonce is not null && _summaryMode == "sup" &&
         row is { Kind: "system", IsTransport: false, SupplierGroupKey.Length: > 0 };
 
+    private bool IsScopedSummarySystemHeading(SummaryRow row) =>
+        _scopedReadNonce is not null && _summaryMode == "kp" &&
+        _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+        _estimate is { Locked: false, MoneyFromStages: false } &&
+        row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
+
     private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
         var supplierHeading = IsScopedSummarySupplierHeading(hit);
+        var systemHeading = IsScopedSummarySystemHeading(hit);
+        var groupHeading = supplierHeading || systemHeading;
         if (selection.Length != 1 || !ReferenceEquals(selection[0], hit) ||
-            (!supplierHeading && (_summaryMode != "kp" ||
+            (!groupHeading && (_summaryMode != "kp" ||
                 hit is not { Kind: "pos", HasKids: false, IsTransport: false, PositionId: > 0 } ||
                 hit.MemberIds is not [var id] || id != hit.PositionId)) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             _scopedCursor is not { IsPartial: false } owner || _summaryFeedObserved is not { IsPartial: false } observed ||
             !observed.IsCompletedContinuationOf(cursor) || Window.GetWindow(this) is not { } window) return;
+        // The existing system writer owns plain root positions. Do not mix in
+        // a separate procurement (even a zero fact) or a component group.
+        if (systemHeading && (_costSummaryData is not { } data || data.Rows.Any(row => row.SystemId == hit.SystemId &&
+            row is not { ProcurementIdentityKnown: true, NativeProcurementId: null, Fact: false, Kids: false }))) return;
 
         var filter = _summaryTransportFilterVersion;
         var items = SummaryGrid.ItemsSource;
         var name = hit.Name;
-        if (!supplierHeading)
+        if (!groupHeading)
         {
             if (!hit.IsFact) Add("m_ucost", "Очистить закупочную цену материала");
             Add("m_uprice", "Очистить цену материала для клиента");
         }
-        if (supplierHeading || SingleSummaryWorkSupplier(hit, "w_ucost") is not null)
+        if (systemHeading || supplierHeading || SingleSummaryWorkSupplier(hit, "w_ucost") is not null)
         {
             Add("w_ucost", "Очистить закуп СМР");
             Add("w_usell", "Очистить розницу СМР");
@@ -50,29 +62,30 @@ public partial class EstimateView
 
         void Add(string field, string caption)
         {
-            if ((!supplierHeading && string.IsNullOrWhiteSpace(SummaryInlineText(hit, field))) || !SummaryCellAllowed(hit, field) ||
+            if ((!groupHeading && string.IsNullOrWhiteSpace(SummaryInlineText(hit, field))) || !SummaryCellAllowed(hit, field) ||
                 SummaryGrid.Columns.FirstOrDefault(c => SummaryColumnKey(c) == field) is not { } column ||
                 CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed) is not { } edit) return;
 
             if (field is "w_ucost" or "w_usell")
             {
-                if (edit.SingleSaleBasis is not null || (!supplierHeading && edit.SingleWorkSupplier is null) ||
+                if (edit.SingleSaleBasis is not null || (!groupHeading && edit.SingleWorkSupplier is null) ||
                     edit.NumericOriginals is not { } originals ||
-                    ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals) is null) return;
+                    (!systemHeading && ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals) is null)) return;
                 // A blank aggregate may represent several different prices, not SQL NULL.
-                if (supplierHeading && !edit.MemberIds.Any(memberId => originals.Numbers.TryGetValue(
+                if (groupHeading && !edit.MemberIds.Any(memberId => originals.Numbers.TryGetValue(
                         (memberId, ScopedSummaryNumericField(field)!), out var number) && number.Value.Value is not null)) return;
             }
             bool Current() => menuOwnerCurrent() && window.IsLoaded && window.IsVisible &&
                 ReferenceEquals(window, Window.GetWindow(this)) && !HasGridEdit(SummaryGrid) &&
-                (!supplierHeading || filter == _summaryTransportFilterVersion &&
+                (!groupHeading || filter == _summaryTransportFilterVersion &&
                     ReferenceEquals(items, SummaryGrid.ItemsSource) && hit.Name == name) &&
+                (!systemHeading || IsScopedSummarySystemHeading(hit)) &&
                 ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
             bool Ready() => Current() && SummaryCellAllowed(hit, field) && ScopedSummaryInlineAdmissionCurrent(edit);
-            var item = new MenuItem { Header = supplierHeading ? $"{caption} ({edit.MemberIds.Length})" : caption };
+            var item = new MenuItem { Header = groupHeading ? $"{caption} ({edit.MemberIds.Length})" : caption };
             item.Click += async (_, _) =>
             {
-                var target = supplierHeading ? $"«{name}», позиций в текущем виде: {edit.MemberIds.Length}" : $"«{hit.Name}»";
+                var target = groupHeading ? $"«{name}», позиций в текущем виде: {edit.MemberIds.Length}" : $"«{hit.Name}»";
                 if (!Ready() || MessageBox.Show(window, $"{caption} для {target}?", caption,
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes ||
                     !Ready()) return;
@@ -86,7 +99,7 @@ public partial class EstimateView
     private void AddScopedSummaryWorkClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
-        if (_summaryMode != "kp" ||
+        if (_summaryMode != "kp" || hit.Kind != "pos" ||
             _doc is not { Kind: "kp" or "main", IsStage: false, StageRest: false, IsKpArchived: false } document ||
             _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||

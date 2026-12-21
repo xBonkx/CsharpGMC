@@ -365,27 +365,36 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         catch (SqlWriteDependencyException) { return false; }
     }
 
+    internal bool CanViewPublishedReportRequisites =>
+        _package is { } package && CanViewReportRequisites(package, Window.GetWindow(this));
+
     private void UpdateReportRequisitesCommand()
     {
         if (ViewReportRequisitesButton is not { } button) return;
         var available = IsScopedReadOnly && IsSavedGroup && !_closed && _package is not null;
         button.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
-        button.IsEnabled = available && _package is { } package && CanViewReportRequisites(package, Window.GetWindow(this));
+        button.IsEnabled = available && CanViewPublishedReportRequisites;
     }
 
-    private void ViewReportRequisites_Click(object sender, RoutedEventArgs e)
+    private void ViewReportRequisites_Click(object sender, RoutedEventArgs e) => CaptureReportRequisites()?.Invoke();
+
+    internal Action? CaptureReportRequisites()
     {
         var owner = Window.GetWindow(this);
-        if (_package is not { } package || !CanViewReportRequisites(package, owner)) return;
+        if (_package is not { } package || !CanViewReportRequisites(package, owner)) return null;
         var visit = _visibilityGeneration;
-        var dialog = KsRequisitesWindow.FromReportSnapshot(package.Requisites);
-        if (visit != _visibilityGeneration || !CanViewReportRequisites(package, owner))
+        return () =>
         {
-            dialog.Close();
-            return;
-        }
-        dialog.Owner = owner;
-        dialog.ShowDialog();
+            if (visit != _visibilityGeneration || !CanViewReportRequisites(package, owner)) return;
+            var dialog = KsRequisitesWindow.FromReportSnapshot(package.Requisites);
+            if (visit != _visibilityGeneration || !CanViewReportRequisites(package, owner))
+            {
+                dialog.Close();
+                return;
+            }
+            dialog.Owner = owner;
+            dialog.ShowDialog();
+        };
     }
 
     private void UpdateCardCommands()

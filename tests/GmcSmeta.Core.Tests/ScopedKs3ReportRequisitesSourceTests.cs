@@ -21,6 +21,22 @@ public sealed class ScopedKs3ReportRequisitesSourceTests
     }
 
     [Fact]
+    public void CommonSettingsViewsThePublishedReportInsteadOfOpeningTheAgreementEditor()
+    {
+        var menu = AppResourceSource.ReadSource("ContractActsWorkspace.Commands.cs");
+        Assert.Contains("report.CanViewPublishedReportRequisites", menu);
+        Assert.Contains("report?.CaptureReportRequisites()", menu);
+        Assert.Contains("Посмотреть реквизиты отчёта…", menu);
+        var host = AppResourceSource.ReadSource("ContractActsWorkspace.xaml.cs");
+        var click = host.Split("private void Requisites_Click(", StringSplitOptions.None)[1]
+            .Split("private void EnsureAllActs(", StringSplitOptions.None)[0];
+        Assert.Contains("if (target.Report is not null)", click);
+        Assert.Contains("target.ViewReportRequisites?.Invoke();", click);
+        Assert.True(click.IndexOf("target.ViewReportRequisites?.Invoke();", StringComparison.Ordinal) <
+            click.IndexOf("new KsRequisitesWindow(", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ReportSnapshotDoesNotReadOrExposeAnyWriter()
     {
         var source = AppResourceSource.ReadSource("KsRequisitesWindow.xaml.cs");

@@ -506,7 +506,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("SettingsButton.Visibility = _ownedKs2Nonce is null || acts ? Visibility.Visible : Visibility.Collapsed;", host);
         Assert.Contains("x:Name=\"SettingsButton\" IsEnabled=\"False\"", Source("ContractActsWorkspace.xaml"));
         Assert.Contains("_allActs?.CaptureInitialCostsScope() is not null", commands);
-        Assert.Contains("RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null };", commands);
+        Assert.Contains("RequisitesMenuItem.IsEnabled = target is { ScopedNonce: null } or { PrintScope: not null } or { ViewReportRequisites: not null };", commands);
         Assert.Contains("current.ObjectId == print.ObjectId && current.AgreementId == print.AgreementId", host);
         Assert.Contains("target.ScopedNonce == _ownedKs2Nonce", commands);
         Assert.Contains("ReferenceEquals(overview.ScopedOverviewCursor, target.Cursor)", commands);
@@ -518,7 +518,7 @@ public sealed class KsEmbeddedRoutesSourceTests
     }
 
     [Fact]
-    public void SavedOwnedReportOffersOnlyInitialCostsThroughTheSameWriter()
+    public void SavedOwnedReportOffersInitialCostsThroughTheSameWriter()
     {
         var settings = Source("ContractActsWorkspace.Commands.cs");
         Assert.Contains("_publishedGroupReport is { CanUseOwnedGroupActions: true } report", settings);
@@ -526,6 +526,7 @@ public sealed class KsEmbeddedRoutesSourceTests
         Assert.Contains("CaptureInitialCostsScope() is { Opening: null } scope && !scope.Acts.Any(a => a.Signed)", settings);
         Assert.Contains("EditorGroupHost.Content is null ? _allActs?.CaptureOwnedPrintRequisitesTarget(_contractId) : null", settings);
         Assert.Contains("ReferenceEquals(EditorGroupHost.Content, target.Report)", settings);
+        Assert.Contains("ReferenceEquals(CurrentOwnedSettingsReport(), target.Report)", settings);
         Assert.Contains("ReferenceEquals(CurrentOwnedInitialCostReport(), target.Report)", settings);
         Assert.Contains("overview.RequestInitialCosts(scope, OwnedTargetCurrent);", settings);
         var reportCode = Source("KsGroupReportWindow.xaml.cs");

@@ -22,7 +22,7 @@ public partial class ProcurementPane
 
         try
         {
-            var input = await ChooseProcurementSheetAsync(operation.IsCurrent);
+            var input = await ChooseProcurementSheetAsync(operation.IsCurrent, scoped: false);
             if (input is null) return;
             var (chosenSheet, rows) = input.Value;
             var preview = await Task.Run(() => SqlServerProcurement.PreviewSheet(
@@ -88,7 +88,7 @@ public partial class ProcurementPane
     private bool _ownedSheetPreviewBusy;
 
     private async Task<(string Sheet, List<SqlServerProcurement.SheetRow> Rows)?> ChooseProcurementSheetAsync(
-        Func<bool> isCurrent)
+        Func<bool> isCurrent, bool scoped)
     {
         if (!isCurrent()) return null;
         var chooser = new OpenFileDialog
@@ -108,7 +108,7 @@ public partial class ProcurementPane
         var sheet = sheets.Length == 1 ? sheets[0] : PickSheet(sheets);
         if (sheet is null || !isCurrent()) return null;
         SetStatus("Предварительная проверка Excel без записи в SQL…");
-        var rows = await Task.Run(() => ParseSheet(path, sheet));
+        var rows = await Task.Run(() => ParseSheet(path, sheet, scoped));
         if (!isCurrent()) return null;
         if (rows.Count == 0) throw new InvalidOperationException("Не найдены строки закупок.");
         if (rows.Count > SqlServerProcurement.MaxOwnedSheetRows)
@@ -137,7 +137,7 @@ public partial class ProcurementPane
         _ownedSheetPreviewBusy = true;
         try
         {
-            var input = await ChooseProcurementSheetAsync(IsCurrent);
+            var input = await ChooseProcurementSheetAsync(IsCurrent, scoped: true);
             if (input is null || !IsCurrent()) return;
             var (sheet, rows) = input.Value;
             var preview = await SqlServerProcurement.PreviewOwnedSheetAsync(
@@ -182,7 +182,7 @@ public partial class ProcurementPane
     {
         var (title,emptyValues,applyText)=field switch
         {
-            SqlProcurementField.OrderRef => ("Импорт номеров заявок","пустые номера заявок","Заполнить номера заявок"),
+            SqlProcurementField.OrderRef => ("Импорт номеров заявок / заказов","пустые номера заявок / заказов","Заполнить номера"),
             SqlProcurementField.Stage => ("Импорт статусов закупки","пустые статусы закупки","Заполнить статусы"),
             SqlProcurementField.Supplier => ("Импорт поставщика","пустые поля «Поставщик»","Назначить поставщика"),
             SqlProcurementField.DueDate => ("Импорт сроков поставки","пустые сроки поставки","Заполнить сроки"),
@@ -293,19 +293,26 @@ public partial class ProcurementPane
         return dialog.ShowDialog() == true ? combo.SelectedItem as string : null;
     }
 
-    private static List<SqlServerProcurement.SheetRow> ParseSheet(string path, string sheetName)
+    private static List<SqlServerProcurement.SheetRow> ParseSheet(string path, string sheetName, bool scoped)
     {
         using var workbook = new XLWorkbook(path);
-        return ParseProcurementSheet(workbook.Worksheet(sheetName));
+        return ParseProcurementSheet(workbook.Worksheet(sheetName), scoped);
     }
 
-    internal static List<SqlServerProcurement.SheetRow> ParseProcurementSheet(IXLWorksheet sheet)
+    internal static List<SqlServerProcurement.SheetRow> ParseProcurementSheet(IXLWorksheet sheet, bool scoped = false)
     {
         var range = sheet.RangeUsed() ?? throw new FormatException("Пустой лист.");
         var columns = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var cell in range.Row(1).Cells())
         {
             var header = cell.GetString().Trim().ToLowerInvariant();
+            var hasRussianInvoice = header.Contains("счёт") || header.Contains("счет");
+            var hasRequest = header.Contains("заявка") || header.Contains("заявки");
+            // A report may combine both references and the delivery date.
+            // Never send that display text to either field's import writer.
+            if (scoped && (hasRussianInvoice || header.Contains("invoice_ref")) &&
+                (hasRequest || header.Contains("заказ") || header.Contains("order_ref")))
+                throw new FormatException("Номер заявки / заказа и номер счёта должны быть в отдельных колонках.");
             var key = header switch
             {
                 "position_id" or "id позиции" or "id закупочной позиции" => "id",
@@ -315,12 +322,13 @@ public partial class ProcurementPane
                 "qty" or "кол-во" or "количество" => "qty",
                 _ when header.Contains("поставщик") => "supplier",
                 _ when header.Contains("статус") || header == "этап" => "stage",
-                _ when (header.Contains("заявка") || header.Contains("заявки")) &&
-                    (header.Contains("счёт") || header.Contains("счет")) =>
+                _ when hasRequest && hasRussianInvoice =>
                     throw new FormatException("Номер заявки и номер счёта должны быть в отдельных колонках."),
                 "order_ref" or "номер заявки" or "№ заявки" => "order",
+                "номер заказа" or "№ заказа" when scoped => "order",
                 _ when header.Contains("заявка") => "order",
-                _ when header.Contains("счёт") || header.Contains("счет") => "invoice",
+                "invoice_ref" when scoped => "invoice",
+                _ when hasRussianInvoice => "invoice",
                 _ when header.Contains("закупочная цена") || header.Contains("цена закупки") => "cost",
                 _ when header.Contains("срок поставки") || header == "дата поставки" => "due",
                 _ when header.Contains("замена") => "replacement",
