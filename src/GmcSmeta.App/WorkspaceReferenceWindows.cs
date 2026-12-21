@@ -483,9 +483,12 @@ public sealed class TagsWindow : Window
     private readonly Guid _tagSession = Guid.NewGuid();
     private readonly OrderedWriteGate _tagOrder = new();
     private sealed record PendingTag(SqlTagUpdateCommand Command, SqlWriteFeedCursor Cursor,
-        SqlWriteExecutionResult? Confirmed = null);
+        SqlWriteExecutionResult? Confirmed = null, bool UndoNote = false);
+    private sealed record ConfirmedTagNote(SqlTagUpdateCommand Command, SqlWriteExecutionResult Result, long TagId);
     private PendingTag? _pendingTag;
+    private ConfirmedTagNote? _tagNoteUndo;
     private readonly Button _saveButton;
+    private readonly Button _undoNoteButton;
     private readonly Button _refreshButton;
     private readonly Button _newButton;
     private readonly Button _deleteButton;
@@ -544,7 +547,9 @@ public sealed class TagsWindow : Window
 
         _saveButton = WorkspaceWindowUi.Button("Сохранить", async (_, _) => await SaveAsync());
         _refreshButton = WorkspaceWindowUi.Button("Обновить", async (_, _) => await LoadAsync());
-        var buttons = WorkspaceWindowUi.Buttons(_saveButton, _refreshButton,
+        _undoNoteButton = WorkspaceWindowUi.Button("Отменить правку примечания", async (_, _) => await UndoScopedNoteAsync());
+        _undoNoteButton.Visibility = Visibility.Collapsed;
+        var buttons = WorkspaceWindowUi.Buttons(_saveButton, _undoNoteButton, _refreshButton,
             WorkspaceWindowUi.Button("Закрыть", (_, _) => Close()));
         buttons.Margin = LayoutSpacing.Get("LayoutDialogFieldTopGap");
         DockPanel.SetDock(buttons, Dock.Bottom); root.Children.Add(buttons);
@@ -573,12 +578,18 @@ public sealed class TagsWindow : Window
         right.Children.Add(_note);
         _usage.Margin = LayoutSpacing.Get("LayoutCompactFooterGap");
         right.Children.Add(_usage);
-        _name.TextChanged += (_, _) => { if (!_loading) _dirty = true; };
-        _note.TextChanged += (_, _) => { if (!_loading) _dirty = true; };
+        void MarkDirty()
+        {
+            if (_loading) return;
+            _dirty = true;
+            UpdateScopedControls();
+        }
+        _name.TextChanged += (_, _) => MarkDirty();
+        _note.TextChanged += (_, _) => MarkDirty();
         foreach (var cb in _rules.Values)
         {
-            cb.Checked += (_, _) => { if (!_loading) _dirty = true; };
-            cb.Unchecked += (_, _) => { if (!_loading) _dirty = true; };
+            cb.Checked += (_, _) => MarkDirty();
+            cb.Unchecked += (_, _) => MarkDirty();
         }
         var scroll = new ScrollViewer { Content = right, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetColumn(scroll, 1); body.Children.Add(scroll);
@@ -733,6 +744,8 @@ public sealed class TagsWindow : Window
         var pending = _pendingTag is not null;
         var editable = !pending && _scopedBasis is not null;
         _saveButton.IsEnabled = editable;
+        _undoNoteButton.Visibility = _tagNoteUndo?.TagId == _editingId ? Visibility.Visible : Visibility.Collapsed;
+        _undoNoteButton.IsEnabled = editable && !_dirty;
         _newButton.IsEnabled = editable;
         _deleteButton.IsEnabled = editable && _editingId > 0;
         _refreshButton.Content = pending ? "Сверить запись…" : "Обновить";
@@ -747,12 +760,20 @@ public sealed class TagsWindow : Window
         _editingId = tag.Id; _name.Text = tag.Name; _note.Text = tag.Note;
         using var json = JsonDocument.Parse(string.IsNullOrWhiteSpace(tag.Rules) ? "{}" : tag.Rules);
         foreach (var (key, check) in _rules)
-            check.IsChecked = json.RootElement.TryGetProperty(key, out var value) &&
-                value.ValueKind == JsonValueKind.True;
+            check.IsChecked = TagRuleChecked(json.RootElement, key);
         _usage.Text = $"Документов с тегом: {tag.Documents}; объектов: {tag.Objects}";
         _dirty = false;
         _loading = false;
         UpdateScopedControls();
+    }
+
+    private static bool TagRuleChecked(JsonElement rules, string key) =>
+        rules.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private bool KeepsVisibleTagRules(string original)
+    {
+        using var json = JsonDocument.Parse(string.IsNullOrWhiteSpace(original) ? "{}" : original);
+        return _rules.All(rule => (rule.Value.IsChecked == true) == TagRuleChecked(json.RootElement, rule.Key));
     }
 
     private void New()
@@ -795,10 +816,17 @@ public sealed class TagsWindow : Window
             {
                 if (_scopedBasis is not { } basis)
                     throw new InvalidOperationException("Нет исходного снимка S-01.");
-                var command = _editingId==0
-                    ? SqlTagUpdateCommand.CreateNew(nonce,basis.Cursor,entry,Guid.NewGuid(),_tagSession)
-                    : SqlTagUpdateCommand.Create(nonce, basis.Cursor,
-                        old ?? throw new InvalidOperationException("Нет исходного тега S-01."), entry, Guid.NewGuid(), _tagSession);
+                SqlTagUpdateCommand command;
+                if (old is not null && _name.Text == old.Name && KeepsVisibleTagRules(old.Rules))
+                {
+                    if (entry.Note == old.Note) { _dirty = false; return; }
+                    command = SqlTagUpdateCommand.CreateNote(nonce, basis.Cursor, old, entry.Note, Guid.NewGuid(), _tagSession);
+                }
+                else
+                    command = _editingId==0
+                        ? SqlTagUpdateCommand.CreateNew(nonce,basis.Cursor,entry,Guid.NewGuid(),_tagSession)
+                        : SqlTagUpdateCommand.Create(nonce, basis.Cursor,
+                            old ?? throw new InvalidOperationException("Нет исходного тега S-01."), entry, Guid.NewGuid(), _tagSession);
                 await SaveScopedTagAsync(command, basis.Cursor, basis);
                 return;
             }
@@ -821,6 +849,24 @@ public sealed class TagsWindow : Window
         finally { UpdateScopedControls(); }
     }
 
+    private async Task UndoScopedNoteAsync()
+    {
+        if (_scopedNonce is null || _closed || _dirty || _pendingTag is not null ||
+            _scopedBasis is not { } basis || _tagNoteUndo is not { } own || own.TagId != _editingId) return;
+        using var operation = _operation.TryEnter(this);
+        if (operation is null) return;
+        try
+        {
+            var command = own.Command.CreateNoteInverse(_tagSession, own.Result, basis, Guid.NewGuid());
+            await SaveScopedTagAsync(command, basis.Cursor, basis, undoNote: true);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) WorkspaceWindowUi.Error(this, ex, "Отмена правки примечания");
+        }
+        finally { UpdateScopedControls(); }
+    }
+
     private void RequireTagAttemptCurrent(PendingTag pending)
     {
         if (_closed || !IsLoaded || !ReferenceEquals(_pendingTag, pending))
@@ -837,14 +883,14 @@ public sealed class TagsWindow : Window
     }
 
     private async Task SaveScopedTagAsync(SqlTagUpdateCommand command, SqlWriteFeedCursor cursor,
-        SqlTagUpdateCommand.Snapshot displayed)
+        SqlTagUpdateCommand.Snapshot displayed, bool undoNote = false)
     {
         if (!cursor.IsCompletedContinuationOf(displayed.Cursor))
             throw new SqlWriteDependencyException("Снимок выбора тега устарел.");
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
         var queue = new ContractCellSaveQueue(new SqlWriteQueueMode(_tagSession, cursor.ProtocolEpoch,
             c => Task.FromResult(SqlWriteExecutor.ExecutePrepared(_connectionString,c))));
-        var submitted = new PendingTag(command, cursor);
+        var submitted = new PendingTag(command, cursor, UndoNote: undoNote);
         _pendingTag = submitted;
         ContractCellSaveQueue.Receipt ack;
         OrderedWriteGate.Ticket? reservation = null;
@@ -933,6 +979,8 @@ public sealed class TagsWindow : Window
         _scopedBasis = fresh;
         _scopedObservedCursor = fresh.Cursor;
         _pendingTag = null;
+        _tagNoteUndo = pending.Command.IsNoteOnly && !pending.UndoNote && readback.Matches &&
+            readback.SelectedId is long tagId ? new(pending.Command, result, tagId) : null;
         UpdateScopedControls();
         if (!readback.Matches)
             MessageBox.Show(this, "Запись тега подтверждена SQL, но текущие данные или история изменились. Показан актуальный список; не повторяйте операцию.",

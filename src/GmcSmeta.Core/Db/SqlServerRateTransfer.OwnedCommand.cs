@@ -34,35 +34,53 @@ public static partial class SqlServerRateTransfer
             static RateDocument Freeze(RateDocument doc) => doc with { Rows = Array.AsReadOnly(doc.Rows.ToArray()) };
         }
 
+        internal bool HasOwnedOrdinaryRateDonor(int donorId) =>
+            Rows.TryGetValue(donorId, out var donor) && donor.Owner == Data.Source.Id &&
+            donor.Parent is null && donor.StageSource is null;
+
         internal bool HasOwnedOrdinaryRatePair(int donorId, int recipientId) =>
             Materials && SourceObject > 0 && SourceObject == TargetObject && Data.Source.Id != Data.Target.Id &&
-            Rows.TryGetValue(donorId, out var donor) && donor.Owner == Data.Source.Id &&
+            HasOwnedOrdinaryRateDonor(donorId) &&
             Rows.TryGetValue(recipientId, out var recipient) && recipient.Owner == Data.Target.Id &&
-            donor.Parent is null && donor.StageSource is null && recipient.Parent is null && recipient.StageSource is null;
+            recipient.Parent is null && recipient.StageSource is null;
 
         internal OwnedCommand PrepareSingleCustomerPrice(int donorId, int recipientId, bool zeroConfirmed,
-            Guid operation, Guid session, bool replaceConfirmed = false) =>
-            PrepareRates(donorId, recipientId, [RateFields.Price], zeroConfirmed, replaceConfirmed, operation, session);
+            Guid operation, Guid session, bool replaceConfirmed = false,
+            IReadOnlyList<(int Field, decimal Amount)>? reviewed = null, KeyValuePair<int, int>? manualChoice = null) =>
+            PrepareRates(donorId, recipientId, [RateFields.Price], zeroConfirmed, replaceConfirmed, operation, session, reviewed, manualChoice);
 
         internal OwnedCommand PrepareSingleWorkRates(int donorId, int recipientId,
-            IReadOnlyList<(int Field, decimal Amount)> reviewed, bool replaceConfirmed, Guid operation, Guid session) =>
+            IReadOnlyList<(int Field, decimal Amount)> reviewed, bool replaceConfirmed, Guid operation, Guid session,
+            KeyValuePair<int, int>? manualChoice = null) =>
             PrepareRates(donorId, recipientId, [RateFields.WorkCost, RateFields.WorkSell],
-                false, replaceConfirmed, operation, session, reviewed);
+                false, replaceConfirmed, operation, session, reviewed, manualChoice);
 
         private OwnedCommand PrepareRates(int donorId, int recipientId, int[] fields, bool zeroConfirmed,
-            bool replaceConfirmed, Guid operation, Guid session, IReadOnlyList<(int Field, decimal Amount)>? reviewed = null)
+            bool replaceConfirmed, Guid operation, Guid session, IReadOnlyList<(int Field, decimal Amount)>? reviewed,
+            KeyValuePair<int, int>? manualChoice)
         {
             if (!HasOwnedOrdinaryRatePair(donorId, recipientId))
                 throw new SqlWriteDependencyException("Перенос возможен только между обычными строками двух КП одного объекта.");
             var donor = Rows[donorId];
             var recipient = Rows[recipientId];
-            // Match the whole snapshot. Hiding competing donors or dropping
-            // an unsupported field must never create a new confirmed match.
-            var pairs = RateTransfer.MakePreview(Data, fields, overwrite: replaceConfirmed,
+            Dictionary<int, int>? manual = null;
+            if (manualChoice is { } choice)
+            {
+                var source = Data.Source.Rows.SingleOrDefault(r => r.Id == choice.Key);
+                var target = Data.Target.Rows.SingleOrDefault(r => r.Id == choice.Value);
+                if (reviewed is null || !HasOwnedOrdinaryRatePair(choice.Key, choice.Value) ||
+                    source is null || target is null || !RateTransfer.Compatible(source, target))
+                    throw new SqlWriteDependencyException("Ручная пара больше не подходит. Выберите строку заново.");
+                manual = new() { [choice.Key] = choice.Value };
+            }
+            // Re-evaluate the exact manual choice on the whole match set;
+            // hiding another claimant cannot authorize a different recipient.
+            var pairs = RateTransfer.MakePreview(Data, fields, overwrite: replaceConfirmed, manual: manual,
                 allowZero: zeroConfirmed ? new HashSet<int> { donorId } : null);
+            var explicitlySelected = manualChoice is { } selected && selected.Key == donorId && selected.Value == recipientId;
             if (pairs.SingleOrDefault(r => r.Source.Id == donorId) is not
-                { Exact: true, Target.Id: var matched, HasChanges: true } pair || matched != recipientId ||
-                reviewed is not null && !pair.Changes.SequenceEqual(reviewed))
+                { Target.Id: var matched, HasChanges: true } pair || matched != recipientId ||
+                pair.Exact == explicitlySelected || reviewed is not null && !pair.Changes.SequenceEqual(reviewed))
                 throw new SqlWriteDependencyException("Нет точного совпадения с предпросмотром. Проверьте связи строки и режим НДС.");
 
             var changes = new List<SqlWriteChange>(pair.Changes.Length);
@@ -80,7 +98,7 @@ public static partial class SqlServerRateTransfer
             }
             // Identity of the complete reviewed original, not only the values being replaced.
             var proof = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-                new { Data.Source, Data.Target, Protection = Data.ProtectedPrices.Order(), SourceObject, TargetObject,
+                new { Data.Source, Data.Target, Manual = manualChoice, Protection = Data.ProtectedPrices.Order(), SourceObject, TargetObject,
                     SourceCompany, TargetCompany,
                     Native = Rows.Values.OrderBy(r => r.Id) }, new JsonSerializerOptions { IncludeFields = true })));
             var witness = new SqlWriteExpectation(new(SqlWriteEntity.Contract, Data.Target.Id, "rate_transfer_original"),

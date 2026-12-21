@@ -20,23 +20,33 @@ public static class EstimateClipboardProjection
     }
 
     internal enum FamilyShape { None,Complete,Unproven }
+    internal readonly record struct FamilySource(int RootId,int SystemId,int CopiedChildren,IReadOnlyList<int> DisplayedChildren);
 
     internal static FamilyShape ClassifyFamily(int anchor,int section,int total,
         IReadOnlyDictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>? native,
-        IReadOnlyList<int> displayedChildren,int copiedChildren)
+        IReadOnlyList<int> displayedChildren,int copiedChildren) =>
+        ClassifyFamilies([new(anchor,section,copiedChildren,displayedChildren)],total,native);
+
+    internal static FamilyShape ClassifyFamilies(IReadOnlyList<FamilySource> source,int total,
+        IReadOnlyDictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>? native)
     {
-        if(native is null || native.Count!=total || !native.TryGetValue(anchor,out var root) ||
-            root.SystemId!=section || root.ParentId is not null || root.StageSource is not null || root.Outside!=false)
-            return FamilyShape.Unproven;
-        var direct=native.Where(kv=>kv.Value.ParentId==anchor).OrderBy(kv=>kv.Value.Order).ThenBy(kv=>kv.Key).ToArray();
-        if(direct.Length!=copiedChildren || !direct.Select(kv=>kv.Key).SequenceEqual(displayedChildren))
-            return FamilyShape.Unproven;
-        if(direct.Length==0) return FamilyShape.None;
-        var ids=direct.Select(kv=>kv.Key).ToHashSet();
-        return direct.All(kv=>kv.Value.SystemId==section && kv.Value.Order.HasValue &&
-            kv.Value.StageSource is null && kv.Value.Outside==false) &&
-            !native.Values.Any(p=>p.ParentId is int parent && ids.Contains(parent))
-            ? FamilyShape.Complete : FamilyShape.Unproven;
+        if(source.Count==0 || native is null || native.Count!=total) return FamilyShape.Unproven;
+        var children=native.Where(kv=>kv.Value.ParentId.HasValue).ToLookup(kv=>kv.Value.ParentId!.Value);
+        var selected=new HashSet<int>();
+        var hasChildren=false;
+        foreach(var family in source)
+        {
+            if(family.RootId<=0 || !selected.Add(family.RootId) || !native.TryGetValue(family.RootId,out var root) ||
+                root.SystemId!=family.SystemId || root.ParentId is not null || root.StageSource is not null || root.Outside!=false)
+                return FamilyShape.Unproven;
+            var direct=children[family.RootId].OrderBy(kv=>kv.Value.Order).ThenBy(kv=>kv.Key).ToArray();
+            if(direct.Length!=family.CopiedChildren || !direct.Select(kv=>kv.Key).SequenceEqual(family.DisplayedChildren) ||
+                direct.Any(kv=>kv.Value.SystemId!=family.SystemId || !kv.Value.Order.HasValue ||
+                    kv.Value.StageSource is not null || kv.Value.Outside!=false || children.Contains(kv.Key)))
+                return FamilyShape.Unproven;
+            hasChildren|=direct.Length>0;
+        }
+        return hasChildren ? FamilyShape.Complete : FamilyShape.None;
     }
 
     public static List<CopiedRow> Build<T>(IReadOnlyList<T> rows,

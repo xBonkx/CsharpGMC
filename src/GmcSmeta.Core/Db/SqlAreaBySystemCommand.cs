@@ -14,21 +14,35 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     private readonly Original original;
     private readonly CellWriteBaseline before;
     private readonly Inverse? inverse;
+    private readonly int? onlyGroup;
+    private readonly long[]? recollapseIds;
+    internal bool IsExpansion => inverse is not null;
 
     private sealed record Inverse(SqlWriteGeneratedIds.RequestIdentity Source, long[] Ids);
 
-    private SqlAreaBySystemCommand(string nonce, Original original, Guid operation, Guid owner, Inverse? inverse)
+    private SqlAreaBySystemCommand(string nonce, Original original, Guid operation, Guid owner, Inverse? inverse,
+        int? onlyGroup = null, long[]? recollapseIds = null)
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce))
             throw new ArgumentException("Требуется привязка к S-01.", nameof(nonce));
         FixtureNonce = nonce;
         this.original = original;
         this.inverse = inverse;
-        before = inverse is null ? original.Image : original.ProjectCollapsed(inverse.Ids);
-        var target = new SqlWriteTarget(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_mode");
+        this.onlyGroup = onlyGroup;
+        this.recollapseIds = recollapseIds;
+        before = inverse is not null ? original.ProjectCollapsed(inverse.Ids) :
+            recollapseIds is not null ? original.ProjectExpanded(recollapseIds, onlyGroup!.Value) : original.Image;
+        var target = new SqlWriteTarget(SqlWriteEntity.Contract, original.Identity.ContractId,
+            onlyGroup.HasValue ? "m2_group" : "m2_mode");
+        // Named group keys may repeat across systems; include the ordered group
+        // ordinal and its original home in the selected-group receipt.
+        var marker = onlyGroup is int group
+            ? FormattableString.Invariant($"{group}/{original.Groups[group].OriginalSystemId}/{original.Groups[group].Key}")
+            : original.Mode;
+        var empty = onlyGroup.HasValue ? null : "";
         Intent = new SqlWriteIntent(operation, owner, FixtureKind,
-            [new(target, SqlWriteValue.From(inverse is null ? "" : original.Mode),
-                SqlWriteValue.From(inverse is null ? original.Mode : ""))],
+            [new(target, SqlWriteValue.From(inverse is null ? empty : marker),
+                SqlWriteValue.From(inverse is null ? marker : empty))],
             original.Identity.Dependencies().Append(new(
                 new(SqlWriteEntity.Contract, original.Identity.ContractId, "m2_document_image"),
                 SqlWriteValue.From(before.DocumentFingerprintV1()))), protocolEpoch: original.Identity.ProtocolEpoch);
@@ -37,13 +51,31 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     internal static SqlAreaBySystemCommand Prepare(string nonce, Original original, Guid operation, Guid owner) =>
         new(nonce, original, operation, owner, null);
 
-    internal SqlAreaBySystemCommand PrepareOwnExpand(SqlWriteExecutionResult result, Guid operation, Guid owner)
+    internal bool HasOwnSummary(SqlWriteExecutionResult result, Guid owner, long summaryId)
+    {
+        if (inverse is not null) return false;
+        var receipt = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
+        var ids = ReadOwnIds(receipt.GeneratedIdentity, new(Intent));
+        var index = Array.IndexOf(ids, summaryId);
+        return index >= 0 && (onlyGroup is not int one || index == one);
+    }
+
+    internal SqlAreaBySystemCommand PrepareOwnExpand(SqlWriteExecutionResult result, Guid operation, Guid owner,
+        long? summaryId = null)
     {
         if (inverse is not null) throw new InvalidOperationException("Сначала требуется подтверждённое сворачивание.");
         if (operation == Intent.OperationId) throw new ArgumentException("Для отмены нужен новый ID операции.", nameof(operation));
         var receipt = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
         var ids = ReadOwnIds(receipt.GeneratedIdentity, new(Intent));
-        return new(FixtureNonce, original, operation, owner, new(new(Intent), ids));
+        var group = onlyGroup;
+        if (summaryId is long selected)
+        {
+            var index = Array.IndexOf(ids, selected);
+            if (index < 0 || (group is int single && single != index))
+                throw new SqlWriteDependencyException("Выбранная строка м² не принадлежит подтверждённой свёртке.");
+            if (ids.Length > 1) group = index;
+        }
+        return new(FixtureNonce, original, operation, owner, new(new(Intent), ids), group);
     }
 
     internal SqlAreaBySystemCommand PrepareOwnRedo(SqlWriteExecutionResult result, Guid operation, Guid owner)
@@ -54,7 +86,7 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
         _ = SqlWriteReceipt.RequireConfirmed(owner, Intent, result);
         // Recreate only if the exact original preimage still matches. New ID
         // values become the next protected receipt, not a restored old guess.
-        return new(FixtureNonce, original, operation, owner, null);
+        return new(FixtureNonce, original, operation, owner, null, onlyGroup, onlyGroup.HasValue ? inverse.Ids : null);
     }
 
     // Existing journal resolution returns the generic receipt without its
@@ -113,10 +145,22 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
             var result = SqlServerDatabase.CollapseAreaInTransaction(conn, tx, original.Identity.ContractId,
                 wholeContract: false, "", original.Identity.ObjectId, original.Title,
                 rectangularOnly: original.RectangularOnly, onCreatedSummary: ids.Add);
-            if (!result.Saved || !result.ModeChanged || result.Groups != original.Groups.Count ||
-                result.Rows != original.Groups.Sum(group => group.Rows.Count) || ids.Count != result.Groups)
+            var groupCount = onlyGroup.HasValue ? 1 : original.Groups.Count;
+            var rowCount = onlyGroup is int group ? original.Groups[group].Rows.Count : original.Groups.Sum(item => item.Rows.Count);
+            if (!result.Saved || result.ModeChanged == onlyGroup.HasValue || result.Groups != groupCount ||
+                result.Rows != rowCount || ids.Count != groupCount)
                 throw new SqlWriteDependencyException("Изменился исходный состав свёртки м².");
-            expected = original.ProjectCollapsed(ids);
+            if (onlyGroup is int selected)
+            {
+                var newSummary = ids.Single();
+                ids = recollapseIds!.ToList();
+                ids[selected] = newSummary;
+                expected = original.ProjectCollapsed(ids);
+                var projected = expected.Snapshot.Rows("positions").Single(row => SqlInteger.RequireInt64(row["id"]) == newSummary);
+                SqlServerDatabase.RestoreOwnAreaSummaryOrder(conn, tx, newSummary,
+                    SqlInteger.RequireInt64(projected["system_id"]), checked((int)SqlInteger.RequireInt64(projected["order"])));
+            }
+            else expected = original.ProjectCollapsed(ids);
             created = SqlWriteGeneratedIds.Encode(intent, FixtureNonce, ids);
         }
         else
@@ -126,8 +170,8 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
             var payload = SqlWriteGeneratedIds.ReadPayload(conn, tx, inverse.Source, length, default);
             if (!ReadOwnIds(payload, inverse.Source).SequenceEqual(inverse.Ids))
                 throw new SqlWriteDependencyException("Состав собственной свёртки м² не подтверждён журналом.");
-            SqlServerDatabase.ExpandOwnAreaBySystemInTransaction(conn, tx, original, inverse.Ids);
-            expected = original.Image;
+            SqlServerDatabase.ExpandOwnAreaBySystemInTransaction(conn, tx, original, inverse.Ids, onlyGroup);
+            expected = onlyGroup is int selected ? original.ProjectExpanded(inverse.Ids, selected) : original.Image;
         }
 
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(x =>
@@ -154,7 +198,8 @@ internal sealed partial class SqlAreaBySystemCommand : ISqlWriteAdapter
     {
         if (observed.Identity != original.Identity ||
             !SqlWriteReceipt.IsConfirmed(Intent.ClientSessionId, Intent, confirmed)) return false;
-        if (inverse is not null) return Original.MatchesImage(original.Image, observed.Image);
+        if (inverse is not null) return Original.MatchesImage(
+            onlyGroup is int selected ? original.ProjectExpanded(inverse.Ids, selected) : original.Image, observed.Image);
         return Original.MatchesImage(
             original.ProjectCollapsed(ReadOwnIds(confirmed.Receipt!.GeneratedIdentity, new(Intent))), observed.Image);
     }

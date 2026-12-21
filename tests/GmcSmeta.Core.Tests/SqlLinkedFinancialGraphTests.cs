@@ -573,6 +573,78 @@ public sealed class SqlLinkedFinancialGraphTests
             original, [selection[0], selection[0]], Guid.NewGuid(), session));
     }
 
+    [Fact]
+    public void SummaryMixedPlanClearRestoresNativeZeroAndFormulasWithoutChangingClientPrice()
+    {
+        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        void Put(SqlWriteEntity entity, long id, string field, object? value) => cells[new(entity, id, field)] = SqlWriteValue.From(value);
+        void Row(long id, long system, string name, double purchase, string? formulas)
+        {
+            Put(SqlWriteEntity.Position, id, "system_id", system);
+            Put(SqlWriteEntity.Position, id, "name", name);
+            Put(SqlWriteEntity.Position, id, "unit", "шт");
+            Put(SqlWriteEntity.Position, id, "price", 99d);
+            Put(SqlWriteEntity.Position, id, "purchase_price", purchase);
+            Put(SqlWriteEntity.Position, id, "formulas", formulas);
+            Put(SqlWriteEntity.Position, id, "parent_id", null);
+            Put(SqlWriteEntity.Position, id, "stage_src", null);
+            Put(SqlWriteEntity.Position, id, "out_of_kp", false);
+        }
+        Put(SqlWriteEntity.System, 10, "contract_id", 1L);
+        Put(SqlWriteEntity.System, 20, "contract_id", 1L);
+        Row(3, 10, "Фланец", 13.25, """{"purchase_price":"=13+0.25","qty":"=1+1"}""");
+        Row(4, 20, "Отвод", 0d, null);
+        Row(5, 20, "Другая строка", 17d, null);
+        var identity = new SqlSectionIdentity(1, 9, Guid.NewGuid(), "", "kp", null, null, null, "", null, null, null, false, true);
+        var original = new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"), identity, new(1, cells));
+        var selection = new SqlFinancialGraphCommand.SummaryPlanClearTarget[]
+            { new(new(3, 10, "Фланец", "шт"), 21), new(new(4, 20, "Отвод", "шт"), null) };
+        var session = Guid.NewGuid();
+        var clear = SqlFinancialGraphCommand.CreateSummaryPlanClear(original, selection, Guid.NewGuid(), session);
+        Assert.True(clear.IsSummaryPlanClear);
+        Assert.Null(clear.ExpectedGraph.Cells[P("purchase_price")].Value);
+        Assert.Null(clear.ExpectedGraph.Cells[new(SqlWriteEntity.Position, 4, "purchase_price")].Value);
+        Assert.Equal("""{"qty":"=1+1"}""", clear.ExpectedGraph.Cells[P("formulas")].Value);
+        Assert.All(cells.Where(row => row.Key.Id == 5 || row.Key.Field == "price"),
+            row => Assert.Equal(row.Value, clear.ExpectedGraph.Cells[row.Key]));
+        Assert.Contains(clear.Intent.Expectations,
+            e => e.Target == new SqlWriteTarget(SqlWriteEntity.Procurement, 21, "cost_price") && e.Expected.Value is null);
+        Assert.Contains(clear.Intent.Expectations,
+            e => e.Target == new SqlWriteTarget(SqlWriteEntity.Position, 4, "material_plan_procurement_id") && e.Expected.Value is null);
+        var receipt = new SqlWriteReceipt(clear.Intent, clear.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var undo = clear.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.True(undo.IsSummaryPlanClear);
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, undo.ExpectedGraph));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateSummaryPlanClear(
+            original, [selection[0], selection[1] with { Row = selection[1].Row with { System = 10 } }], Guid.NewGuid(), session));
+    }
+
+    [Fact]
+    public void SummaryPlanFactProbeRejectsNativeZeroDuplicateReplacementAndUnexpectedProcurement()
+    {
+        var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[]
+            { new(new(3, 10, "Фланец", "шт"), 21), new(new(4, 20, "Отвод", "шт"), null) };
+        bool Matches(params (long Position, long? Procurement, double? Fact)[] records)
+        {
+            using var table = new System.Data.DataTable();
+            table.Columns.Add("pos", typeof(long));
+            table.Columns.Add("procurement", typeof(long));
+            table.Columns.Add("fact", typeof(double));
+            foreach (var row in records)
+                table.Rows.Add(row.Position, (object?)row.Procurement ?? DBNull.Value, (object?)row.Fact ?? DBNull.Value);
+            using var reader = table.CreateDataReader();
+            return SqlFinancialGraphCommand.IsExactSummaryPlanClearFacts(reader, targets);
+        }
+        Assert.True(Matches((3, 21, null), (4, null, null)));
+        Assert.False(Matches((3, 21, 0), (4, null, null)));
+        Assert.False(Matches((3, 21, null), (3, 21, null), (4, null, null)));
+        Assert.False(Matches((3, 22, null), (4, null, null)));
+        Assert.False(Matches((3, 21, null), (4, 23, null)));
+        Assert.False(Matches((3, 21, null)));
+        Assert.Contains("WITH (HOLDLOCK,FORCESEEK)", SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot: false));
+        Assert.DoesNotContain("HOLDLOCK", SqlFinancialGraphCommand.SummaryPlanClearFactsSql(snapshot: true));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

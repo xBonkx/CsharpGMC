@@ -25,12 +25,12 @@ public partial class EstimateView
     private static readonly List<CopiedRow> ClipboardRows = new();
     private static bool ClipboardIsOurs;
     private static bool ClipboardOrdinaryBundle;
-    private sealed record ClipboardFamilyStamp(CopiedRow Row,string Token,uint Sequence,bool Complete);
+    private sealed record ClipboardFamilyStamp(IReadOnlyList<CopiedRow> Rows,string Token,uint Sequence,bool Complete);
     private static ClipboardFamilyStamp? ClipboardFamilyAtCopy;
 
     private static bool IsCurrentClipboardFamily(ClipboardFamilyStamp? stamp) =>
         stamp is {Complete:true,Sequence:>0} && ReferenceEquals(stamp,ClipboardFamilyAtCopy) &&
-        ClipboardIsOurs && ClipboardRows.Count==1 && ReferenceEquals(stamp.Row,ClipboardRows[0]) &&
+        ClipboardIsOurs && stamp.Rows.SequenceEqual(ClipboardRows,ReferenceEqualityComparer.Instance) &&
         stamp.Token==ClipboardTokenAtCopy && stamp.Sequence==ClipboardSequenceAtCopy &&
         stamp.Sequence==ClipboardMenuMetadata.Sequence;
 
@@ -99,23 +99,29 @@ public partial class EstimateView
         }
         var selected=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         var ordinaryBundle=picked.Count>1 && _estimate is { } source && IsOrdinaryClipboardBundle(selected,picked.Count,source);
-        var familyShape=EstimateClipboardProjection.FamilyShape.None;
-        if(picked.Count==1)
+        var ordinaryRoots=picked.Count==selected.Length && selected.All(root=>
+            root is {IsVirtual:false,IsSystem:false,IsAreaSummary:false,IsSub:false,IsGroup:false,IsTypeHeader:false} &&
+            root.Source.ParentPositionId is null && !root.Source.OutOfKp) && CommandSelectionCurrent(selected);
+        // The legacy projection can flatten a header or child into a bare
+        // row. It does not by itself prove the source tree is complete.
+        var familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
+        if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoots)
         {
-            var n=picked[0].Children?.Count??0;
-            var root=selected.Length==1 ? selected[0] : null;
-            var ordinaryRoot=root is {IsVirtual:false,IsSystem:false,IsAreaSummary:false,IsSub:false,IsGroup:false,IsTypeHeader:false} &&
-                root.Source.ParentPositionId is null && CommandSelectionCurrent(selected);
-            // Legacy projection can flatten a section or a selected child
-            // to a single bare row. It is not proof of an ordinary root.
-            if(n>0 || !ordinaryRoot || _scopedReadNonce is not null) familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
-            if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoot && root is not null)
-            {
-                familyShape=EstimateClipboardProjection.ClassifyFamily(root.Id,root.Source.SystemId,document.Positions,
-                    document.NativePositionOrders,ClipboardChildIds(root),n);
-                if(familyShape==EstimateClipboardProjection.FamilyShape.Complete)
-                    picked[0]=picked[0] with {Children=Array.AsReadOnly(picked[0].Children!.ToArray())};
-            }
+            var members=selected.ToHashSet(ReferenceEqualityComparer.Instance);
+            var ordered=_rows.Where(members.Contains).ToArray();
+            var roots=ordered.Select(r=>r.Id).ToHashSet();
+            // The same document order as BuildClipboardFromSelection; the
+            // native proof will refuse a missing/foreign or nested child.
+            var displayed=_rows.Where(r=>!r.IsSystem && r.Source.ParentPositionId is int parent && roots.Contains(parent))
+                .ToLookup(r=>r.Source.ParentPositionId!.Value,r=>r.Id);
+            if(ordered.Length==picked.Count)
+                familyShape=EstimateClipboardProjection.ClassifyFamilies(ordered.Select((root,i)=>
+                    new EstimateClipboardProjection.FamilySource(root.Id,root.Source.SystemId,picked[i].Children?.Count??0,
+                        displayed[root.Id].ToArray())).ToArray(),document.Positions,document.NativePositionOrders);
+            if(familyShape==EstimateClipboardProjection.FamilyShape.Complete)
+                for(var i=0;i<picked.Count;i++)
+                    if(picked[i].Children is { } children)
+                        picked[i]=picked[i] with {Children=Array.AsReadOnly(children.ToArray())};
         }
         // Prepare the Windows payload without disturbing the current token/rows.
         string exported;
@@ -151,7 +157,7 @@ public partial class EstimateView
             ClipboardTokenAtCopy = token;
             ClipboardSequenceAtCopy = sequence;
             ClipboardFamilyAtCopy=familyShape==EstimateClipboardProjection.FamilyShape.None ? null :
-                new ClipboardFamilyStamp(picked[0],token,sequence,familyShape==EstimateClipboardProjection.FamilyShape.Complete);
+                new ClipboardFamilyStamp(Array.AsReadOnly(picked.ToArray()),token,sequence,familyShape==EstimateClipboardProjection.FamilyShape.Complete);
             ClipboardIsOurs = true;
         }
         catch
@@ -220,8 +226,8 @@ public partial class EstimateView
             }
             if (scoped)
             {
-                SetStatus("Формат буфера обмена не поддерживается: в S-01 из Excel вставляется только числовой столбец, " +
-                    "а обычные строки без комплектующих — через Ctrl+C в смете и Ctrl+V.", true);
+                if (!ReferenceEquals(snapshot, clipboardDocument) || !ReferenceEquals(clipboardAnchor?.Source, anchorSource)) return;
+                await PasteScopedExcelTableAsync(text, expectedClipboardSequence, snapshot, clipboardAnchor);
                 return;
             }
             await PasteExcelAsync(text);            // parse exactly the text already validated
@@ -254,7 +260,8 @@ public partial class EstimateView
                 // Refusal above checks the local stamp; compare the marker
                 // actually read from the same Windows object as the text too.
                 if (family.Token!=clipboardToken || !IsCurrentClipboardFamily(family)) return;
-                await InsertScopedClipboardRootAsync(clipboardAnchor,family.Row,"Вставка строки с комплектующими",
+                await InsertScopedClipboardRootAsync(clipboardAnchor,family.Rows[0],
+                    family.Rows.Count==1 ? "Вставка строки с комплектующими" : $"Вставка строк с комплектующими: {family.Rows.Count}",
                     sequence:expectedClipboardSequence,pastedFamily:family);
             }
             else if (ClipboardRows.Count==1) await PasteScopedClipboardRootAsync(clipboardAnchor,ClipboardRows[0]);

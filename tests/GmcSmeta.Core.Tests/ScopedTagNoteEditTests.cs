@@ -1,0 +1,78 @@
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class ScopedTagNoteEditTests
+{
+    private static readonly SqlServerWorkspaceNavigation.TagEntry Original =
+        new(73, "tag", " T ", """ { "supplier_custom": { "x": 1 }, "round_rows": true } """, "Было", 4, 2);
+
+    private static SqlWriteExecutionResult Confirm(SqlTagUpdateCommand command) =>
+        new(SqlWriteExecutionState.ConfirmedApplied, new(command.Intent,
+            command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+
+    [Fact]
+    public void NoteOnlyKeepsNativeNameUnknownRulesAndReferenceIdentity()
+    {
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 2, 1, 123);
+        var command = SqlTagUpdateCommand.CreateNote(Guid.NewGuid().ToString("N"), cursor, Original,
+            "Стало", Guid.NewGuid(), Guid.NewGuid());
+        Assert.True(command.IsNoteOnly);
+        var changed = Assert.Single(command.Intent.Changes, c => !c.Expected.Equals(c.Desired));
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Tag, 73, "note"), changed.Target);
+        Assert.Equal("Было", changed.Expected.Value);
+        Assert.Equal("Стало", changed.Desired.Value);
+        Assert.All(command.Intent.Changes.Where(c => c.Target.Field != "note"), c => Assert.Equal(c.Expected, c.Desired));
+        Assert.Equal(Original.Rules, command.Intent.Changes.Single(c => c.Target.Field == "rules").Desired.Value);
+        Assert.Equal(Original.Name, command.Intent.Changes.Single(c => c.Target.Field == "name").Desired.Value);
+        Assert.Contains(command.Intent.Expectations, e => e.Target.Field == "key" && e.Expected.Value as string == "tag");
+    }
+
+    [Fact]
+    public void UndoRestoresOnlyOwnNoteOnExactCommittedNativePostimage()
+    {
+        var owner = Guid.NewGuid();
+        var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 2, 1, 123);
+        var command = SqlTagUpdateCommand.CreateNote(Guid.NewGuid().ToString("N"), cursor, Original,
+            "Стало", Guid.NewGuid(), owner);
+        var result = Confirm(command);
+        var next = new SqlWriteFeedCursor(cursor.ProtocolEpoch, 3, 1, 123);
+        var after = Original with { Note = "Стало", Documents = 5 };
+        var shown = new SqlTagUpdateCommand.Snapshot(next, [after]);
+        var inverse = command.CreateNoteInverse(owner, result, shown, Guid.NewGuid());
+        var changed = Assert.Single(inverse.Intent.Changes, c => !c.Expected.Equals(c.Desired));
+        Assert.Equal("note", changed.Target.Field);
+        Assert.Equal("Стало", changed.Expected.Value);
+        Assert.Equal("Было", changed.Desired.Value);
+        Assert.Throws<InvalidOperationException>(() => command.CreateNoteInverse(Guid.NewGuid(), result, shown, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => command.CreateNoteInverse(owner, result, shown, command.Intent.OperationId));
+        Assert.Throws<SqlWriteDependencyException>(() => command.CreateNoteInverse(owner, result,
+            new(next, [after with { Rules = "{}" }]), Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(() => command.CreateNoteInverse(owner, result,
+            new(next, [after with { Note = "Кто-то ещё изменил" }]), Guid.NewGuid()));
+        Assert.Throws<SqlWriteDependencyException>(() => command.CreateNoteInverse(owner, result,
+            new(new(Guid.NewGuid(), 3, 1, 123), [after]), Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void WindowAndSharedWriterKeepSignedRulesGuardAndJournaledUndo()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App"))) root = root.Parent;
+        Assert.NotNull(root);
+        string Read(string path) => File.ReadAllText(Path.Combine(root!.FullName, "src", path));
+        var window = Read("GmcSmeta.App/WorkspaceReferenceWindows.cs");
+        Assert.Contains("_name.Text == old.Name && KeepsVisibleTagRules(old.Rules)", window);
+        Assert.Contains("SqlTagUpdateCommand.CreateNote(nonce, basis.Cursor, old, entry.Note", window);
+        Assert.Contains("own.Command.CreateNoteInverse(_tagSession, own.Result, basis, Guid.NewGuid())", window);
+        Assert.Contains("SaveScopedTagAsync(command, basis.Cursor, basis, undoNote: true)", window);
+        Assert.Contains("readback.SelectedId is long tagId ? new(pending.Command, result, tagId) : null", window);
+        var shared = Read("GmcSmeta.Core/Db/SqlServerWorkspaceReferenceWrites.cs");
+        Assert.Contains("if (!string.Equals(before.Rules, desired.Rules, StringComparison.Ordinal) &&", shared);
+        Assert.Contains("WHERE form=@key AND locked=1", shared);
+        var code = Read("GmcSmeta.Core/Db/SqlTagUpdateCommand.cs");
+        Assert.Contains("current != original", code);
+        var journal = code.IndexOf("SqlWriteReceiptStore.Record(conn, tx, intent, updatedReceipt)", StringComparison.Ordinal);
+        Assert.True(journal >= 0 && code.IndexOf("ReadTagForWrite(conn,tx,original.Id)", journal, StringComparison.Ordinal) > journal);
+    }
+}

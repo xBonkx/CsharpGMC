@@ -32,7 +32,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static bool SupportsClipboardFamilyTarget(Original section,CopiedRow row,long anchor) =>
         SupportsClipboardFamiliesTarget(section,[row],anchor);
 
-    private static bool SupportsClipboardFamiliesTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
+    internal static bool SupportsClipboardFamiliesTarget(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
         rows.Any(r=>r.Children is {Count:>0}) && SqlServerDatabase.ValidateCopiedRows(rows) is null &&
         rows.Sum(r=>1+(r.Children?.Count??0))<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
         SupportsClipboardRoot(section,rows[0] with {Children=null},anchor);
@@ -105,7 +105,11 @@ internal sealed partial class SqlRootPositionInsertCommand
     // boundary. The destination anchor need not have the same children.
     internal static SqlRootPositionInsertCommand CreateOwnedPastedClipboardFamily(string nonce,Original section,CopiedRow row,
         IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner) =>
-        CreateOwnedClipboardGraph(nonce,section,[row],catalog,anchor,operation,owner);
+        CreateOwnedPastedClipboardFamilies(nonce,section,[row],catalog,anchor,operation,owner);
+
+    internal static SqlRootPositionInsertCommand CreateOwnedPastedClipboardFamilies(string nonce,Original section,
+        IReadOnlyList<CopiedRow> roots,IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner) =>
+        CreateOwnedClipboardGraph(nonce,section,roots,catalog,anchor,operation,owner);
 
     private static SqlRootPositionInsertCommand CreateOwnedClipboardGraph(string nonce,Original section,IReadOnlyList<CopiedRow> roots,
         IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)

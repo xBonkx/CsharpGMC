@@ -266,7 +266,8 @@ public partial class EstimateView
             SetStatus(_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control &&
                 !_detached && _estimate is not null && IsLoaded && IsEnabled && EstimateGrid.IsEnabled &&
                 EstimateGrid.Items.Count > 0
-                ? ScopedClipboardPasteRefusal()
+                ? ReadClipboardMenuAvailability().Kind == ClipboardMenuKind.InternalHint
+                    ? ScopedClipboardPasteRefusal() : ScopedExcelTablePasteHint
                 : "Выбери актуальную строку и заверши сохранение перед командой.", true);
             return;
         }
@@ -472,7 +473,8 @@ public partial class EstimateView
         if (_scopedReadNonce is not null && key == Key.V && modifiers == ModifierKeys.Control)
             return selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
                 (ReadClipboardMenuAvailability().Kind == ClipboardMenuKind.InternalHint
-                    ? CanStartScopedClipboardRoot(anchor) : CanPasteScopedNumber(anchor, Field(cell.Column)));
+                    ? CanStartScopedClipboardRoot(anchor) : CanPasteScopedNumber(anchor, Field(cell.Column)) ||
+                        CanStartScopedExcelTablePaste(anchor));
         if (_scopedReadNonce is not null && key == Key.F2 && anchor.IsSystem)
             return _estimate is { } renameDocument && selection.Length == 1 &&
                 ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&

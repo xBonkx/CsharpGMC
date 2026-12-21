@@ -296,4 +296,72 @@ public sealed class SqlAreaBySystemTests
         projected.Snapshot.Rows("positions")[0]["extra_json"] = "{}";
         Assert.False(forward.MatchesReadback(new(original.Identity, projected), accepted));
     }
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    public void OwnSelectedExpansionAndItsInverseOnlyRestoreTheChosenGroup(bool rectangular, int selected)
+    {
+        // Two groups in one system prove that the vacated summary order,
+        // not an append order calculated after expansion, is restored.
+        var seed = Basis();
+        var tables = seed.Image.Snapshot.TableNames.ToDictionary(key => key, key => seed.Image.Snapshot.Rows(key)
+            .Select(row => new Dictionary<string, object?>(row, StringComparer.Ordinal)).ToList());
+        tables["positions"][1]["system_id"] = 10L;
+        tables["positions"][1]["name"] = "Воздуховод 200x100 b=0.7";
+        var basis = new SqlAreaBySystemCommand.Original(seed.Identity, new(new UndoSnapshot(1, tables), seed.Image.Context));
+        if (rectangular) basis = Assert.IsType<SqlAreaBySystemCommand.Original>(basis.RectangularVariant);
+        Assert.Equal(2, basis.Groups.Count);
+
+        var owner = Guid.NewGuid();
+        var forward = SqlAreaBySystemCommand.Prepare(Nonce, basis, Guid.NewGuid(), owner);
+        long[] ids = [30, 31];
+        var collapsed = basis.ProjectCollapsed(ids);
+        var accepted = Ack(forward, ids);
+        Assert.False(forward.HasOwnSummary(accepted, owner, 99));
+        Assert.False(forward.HasOwnSummary(accepted, owner, 0));
+        Assert.True(forward.HasOwnSummary(accepted, owner, ids[selected]));
+        Assert.Throws<SqlWriteDependencyException>(() => forward.PrepareOwnExpand(accepted, Guid.NewGuid(), owner, 99));
+        var expansion = forward.PrepareOwnExpand(accepted, Guid.NewGuid(), owner, ids[selected]);
+        Assert.True(expansion.IsExpansion);
+        Assert.Equal("m2_group", Assert.Single(expansion.Intent.Changes).Target.Field);
+        var expanded = basis.ProjectExpanded(ids, selected);
+        Assert.Equal(basis.Mode, expanded.Snapshot.Rows("contract").Single()["m2_mode"]);
+        var native = expanded.Snapshot.Rows("positions").ToDictionary(row => SqlInteger.RequireInt64(row["id"]));
+        Assert.False(native.ContainsKey(ids[selected]));
+        Assert.True(native.ContainsKey(ids[1 - selected]));
+        foreach (var child in basis.Groups[selected].Rows)
+        {
+            var original = basis.Image.Snapshot.Rows("positions").Single(row => Equals(row["id"], child.Id));
+            Assert.Equal(original.OrderBy(c => c.Key), native[child.Id].OrderBy(c => c.Key));
+        }
+        foreach (var child in basis.Groups[1 - selected].Rows)
+            Assert.Equal(ids[1 - selected], native[child.Id]["parent_id"]);
+
+        var expandedAck = Ack(expansion);
+        Assert.True(expansion.MatchesReadback(new(basis.Identity, expanded), expandedAck));
+        Assert.False(expansion.MatchesReadback(new(basis.Identity, collapsed), expandedAck));
+        Assert.False(expansion.MatchesReadback(new(basis.Identity, basis.ProjectExpanded(ids, 1 - selected)), expandedAck));
+        var undo = expansion.PrepareOwnRedo(expandedAck, Guid.NewGuid(), owner);
+        Assert.False(undo.IsExpansion);
+        var replacement = (long[])ids.Clone();
+        replacement[selected] = 38;
+        var undoAck = Ack(undo, replacement);
+        var recollapsed = basis.ProjectCollapsed(replacement);
+        Assert.True(undo.MatchesReadback(new(basis.Identity, recollapsed), undoAck));
+        var replacementRow = recollapsed.Snapshot.Rows("positions").Single(row => Equals(row["id"], 38L));
+        var deletedRow = collapsed.Snapshot.Rows("positions").Single(row => Equals(row["id"], ids[selected]));
+        Assert.Equal(deletedRow["order"], replacementRow["order"]);
+        Assert.True(undo.HasOwnSummary(undoAck, owner, 38));
+        Assert.False(undo.HasOwnSummary(undoAck, owner, ids[1 - selected]));
+        var redo = undo.PrepareOwnExpand(undoAck, Guid.NewGuid(), owner);
+        Assert.True(redo.MatchesReadback(new(basis.Identity, expanded), Ack(redo)));
+
+        static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, long[]? generated = null) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
+                command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
+            { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
+    }
+
 }

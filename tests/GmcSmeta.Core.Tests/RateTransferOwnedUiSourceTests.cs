@@ -52,7 +52,7 @@ public sealed class RateTransferOwnedUiSourceTests
     {
         var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
         Assert.Contains("original.HasOwnedOrdinaryRatePair(row.Source.Id, target.Id)", dialog);
-        Assert.Contains("ResultText = OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status", dialog);
+        Assert.Contains("OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status", dialog);
         Assert.Contains("selected.ZeroReview && !OwnedPairUnavailable(selected)", dialog);
         Assert.Contains("ZeroButton.IsEnabled = canReview && !pairUnavailable", dialog);
         Assert.Contains("ApplyButton.IsEnabled = canReview && !pairUnavailable", dialog);

@@ -15,6 +15,9 @@ public sealed record CostSummaryRow(
     bool Fact, decimal? Plan, bool Kids, bool Work, string CostColor = "", string CostNote = "",
     decimal? FactPrice = null)
 {
+    internal bool ProcurementIdentityKnown { get; init; }
+    internal long? NativeProcurementId { get; init; }
+
     /// <summary>Exact component subtotal before adding the parent unit cost.</summary>
     public decimal ComponentCost { get; init; }
 

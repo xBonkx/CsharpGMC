@@ -100,7 +100,7 @@ public partial class EstimateView
         var clipboardPreview = ReadClipboardMenuAvailability();
         bool ScopedPasteReady() => _scopedReadNonce is not null && ordinaryAnchor && targetCell.IsValid &&
             (clipboardPreview.Kind == ClipboardMenuKind.InternalHint ? CanStartScopedClipboardRoot(selected) :
-                CanPasteScopedNumber(selected!, Field(targetCell.Column)));
+                CanPasteScopedNumber(selected!, Field(targetCell.Column)) || CanStartScopedExcelTablePaste(selected));
         bool PasteReady() => _scopedReadNonce is null
             ? CanWrite() && ordinaryAnchor && targetCell.IsValid : ScopedPasteReady();
         var sectionContext = document is not null && singleReal && selected is { IsSystem: true }
@@ -151,7 +151,8 @@ public partial class EstimateView
         void AddScopedPasteHint(MenuItem item)
         {
             if (_scopedReadNonce is null || item.IsEnabled) return;
-            item.ToolTip = ScopedClipboardPasteHint(clipboardPreview, selected);
+            item.ToolTip = clipboardPreview.Kind == ClipboardMenuKind.InternalHint
+                ? ScopedClipboardPasteHint(clipboardPreview, selected) : ScopedExcelTablePasteHint;
             ToolTipService.SetShowOnDisabled(item, true);
         }
         void ExplainDisabled(MenuItem item, Func<string> reason)
@@ -364,7 +365,15 @@ public partial class EstimateView
             }
         }
         if (selected is { IsAreaSummary: true, IsVirtual: false })
-            Add("Развернуть эту строку м² обратно", () => ExpandArea(selected.Id), canWrite && singleReal, glyph: "Undo");
+        {
+            bool AreaRowReady() => document is not null && singleReal && CanExpandOwnScopedAreaRow(document, selected.Id);
+            Add("Развернуть эту строку м² обратно", () =>
+            {
+                if (_scopedReadNonce is not null) _ = ExpandOwnScopedAreaAsync(selected.Id, SelectionCurrent);
+                else ExpandArea(selected.Id);
+            }, _scopedReadNonce is null ? canWrite && singleReal : AreaRowReady(),
+                glyph: "Undo", writeGuard: _scopedReadNonce is null ? null : AreaRowReady);
+        }
         if (document is not null && EstimateColorIds(document, selection).Length > 0)
         {
             var colors = ContextMenuIcons.Create("Цвет строки", "Edit");

@@ -19,6 +19,32 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void PasteForestUnderOrdinaryDestinationBindsDistinctParentsAndWholeAtomicUndo()
+    {
+        CopiedRow Family(string name)=>Source with {Name=name,Children=[new("Общая деталь","м",1m,"")]};
+        CopiedRow[] rows=[Family("Первая"),Source,Family("Третья")];
+        var owner=Section();
+        var section=owner with {Members=[..owner.Members!,new(15,null,3,null,false)]};
+        Assert.True(SqlRootPositionInsertCommand.SupportsClipboardFamiliesTarget(section,rows,13));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamiliesTarget(section,rows,12));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedPastedClipboardFamilies(
+            Nonce,section,rows,[23,29,30,31],13,Guid.NewGuid(),Session));
+        var forward=SqlRootPositionInsertCommand.CreateOwnedPastedClipboardFamilies(Nonce,section,rows,
+            [23,29,30,31,29],13,Guid.NewGuid(),Session);
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1" && e.Expected.MatchesNative(0));
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_4" && e.Expected.MatchesNative(3));
+        var move=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.Equal(15L,move.Target.Id); Assert.True(move.Expected.MatchesNative(3)); Assert.True(move.Desired.MatchesNative(8));
+        SqlWriteExecutionResult Confirm(SqlRootPositionInsertCommand c,byte[]? ids)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))) { GeneratedIdentity=ids });
+        var receipt=Confirm(forward,SqlWriteGeneratedIds.Encode(forward.Intent,Nonce,[83,61,88,31,18]));
+        Assert.Throws<InvalidDataException>(()=>forward.CreateUndo(Session,receipt,Guid.NewGuid(),31));
+        var undo=forward.CreateUndo(Session,receipt,Guid.NewGuid(),83);
+        Assert.Equal(move.Expected,Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="order").Desired);
+        Assert.False(undo.CreateRedo(Session,Confirm(undo,null),Guid.NewGuid()).RemovesRoot);
+    }
+
+    [Fact]
     public void CompleteDuplicateGraphIncludesPlainRootsAndBindsEachChildToItsOwnParentOrdinal()
     {
         var section=Section() with {Members=[new(11,null,0,null,false),new(12,11,1,null,false),
@@ -113,11 +139,12 @@ public sealed class SqlClipboardRootInsertTests
         var ui=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
         Assert.Contains("duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0}",ui);
         Assert.Contains("pastedFamily is null || IsCurrentClipboardFamily(pastedFamily)",ui);
-        Assert.Contains("CreateOwnedPastedClipboardFamily(nonce,section,row,catalog,anchorId",ui);
+        Assert.Contains("CreateOwnedPastedClipboardFamilies(nonce,section,pastedFamily.Rows,catalog,anchorId",ui);
         var clipboard=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
-        Assert.Contains("EstimateClipboardProjection.ClassifyFamily(root.Id,root.Source.SystemId,document.Positions,",clipboard);
+        Assert.Contains("EstimateClipboardProjection.ClassifyFamilies(ordered.Select((root,i)=>",clipboard);
         Assert.Contains("family.Token!=clipboardToken || !IsCurrentClipboardFamily(family)",clipboard);
         Assert.Contains("stamp.Sequence==ClipboardMenuMetadata.Sequence",clipboard);
+        Assert.Contains("stamp.Rows.SequenceEqual(ClipboardRows,ReferenceEqualityComparer.Instance)",clipboard);
         Assert.Contains("pastedFamily:family",clipboard);
         Assert.Contains("SupportsClipboardFamily(familySection,picked[0],root.Id,displayedChildren)",ui);
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
@@ -326,7 +353,7 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("ClipboardRows.Any(r=>r.Children is { Count: > 0 })", route);
         Assert.Contains("EstimateGrid.SelectedItems.Count > 1", route);
         foreach (var reason in new[] { "Формат буфера обмена не поддерживается", "Скопировано строк:",
-            "скопируйте одну обычную строку со всеми её комплектующими", "Выделено несколько строк", "Неподходящее место вставки" })
+            "скопируйте обычные строки со всеми их комплектующими", "Выделено несколько строк", "Неподходящее место вставки" })
             Assert.Contains(reason, route);
         Assert.Contains("ScopedClipboardRootRefusal(anchor, ClipboardIsOurs)", route);
         Assert.Contains("private string ScopedClipboardPasteRefusal()", route);

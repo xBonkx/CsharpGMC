@@ -230,7 +230,8 @@ public static class SqlServerWorkspaceReferenceWrites
     {
         if (before.Id != desired.Id || before.Key != desired.Key)
             throw new ArgumentException("Изменение идентификатора тега запрещено.");
-        if (!string.Equals(NormalizeRules(before.Rules ?? "{}"), desired.Rules, StringComparison.Ordinal))
+        if (!string.Equals(before.Rules, desired.Rules, StringComparison.Ordinal) &&
+            !string.Equals(NormalizeRules(before.Rules ?? "{}"), desired.Rules, StringComparison.Ordinal))
         {
             // Rules affect financial forms. Preserve the existing signed-document
             // predicate and transaction-duration range protection.

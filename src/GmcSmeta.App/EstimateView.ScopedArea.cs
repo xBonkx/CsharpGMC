@@ -186,7 +186,7 @@ public partial class EstimateView
 
     private bool CanExpandOwnScopedArea(EstimateDocument snapshot) =>
         ReferenceEquals(snapshot, _estimate) && ScopedHistoryReady(undo: true) &&
-        _scopedUndo[^1].Command.Adapter is SqlAreaBySystemCommand;
+        _scopedUndo[^1].Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false };
 
     private async Task CollapseScopedAreaBySystemAsync(bool rectangularOnly = false)
     {
@@ -220,18 +220,45 @@ public partial class EstimateView
         catch (Exception ex) { if (owner()) SetStatus(ex.Message, true); }
     }
 
-    private async Task ExpandOwnScopedAreaAsync()
+    private bool CanExpandOwnScopedAreaRow(EstimateDocument snapshot, long summaryId)
+    {
+        if (!CanExpandOwnScopedArea(snapshot) ||
+            _scopedUndo[^1] is not { Command.Adapter: SqlAreaBySystemCommand command } previous) return false;
+        try { return command.HasOwnSummary(previous.Result, _scopedSession, summaryId); }
+        catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return false; }
+    }
+
+    private async Task ExpandOwnScopedAreaAsync(long? summaryId = null, Func<bool>? selectionCurrent = null)
     {
         if (_estimate is not { } snapshot || !CanExpandOwnScopedArea(snapshot) ||
-            _scopedPublishedArea is not { } area) return;
+            _scopedPublishedArea is not { } area ||
+            (summaryId is long selected && !CanExpandOwnScopedAreaRow(snapshot, selected))) return;
         var previous = _scopedUndo[^1];
         var owner = CaptureScopedAreaOwner(area, snapshot);
-        if (MessageBox.Show(Window.GetWindow(this),
-            "Вернуть исходные строки последнего собственного сворачивания? Чужие группы м² не удаляются.",
+        bool Handoff() => owner() && selectionCurrent?.Invoke() != false && OwnAreaHistoryStepCurrent(true, previous);
+        if (!Handoff() || MessageBox.Show(Window.GetWindow(this),
+            summaryId is null ? "Вернуть исходные строки последнего собственного сворачивания? Чужие группы м² не удаляются." :
+                "Развернуть только выбранную строку м²? Остальные группы и цены не изменятся.",
             "Развернуть м²", MessageBoxButton.YesNo, MessageBoxImage.Question,
-            MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (!owner() || !OwnAreaHistoryStepCurrent(true, previous)) return;
-        try { await TryRunScopedAreaHistoryAsync(true, previous, owner); }
+            MessageBoxResult.No) != MessageBoxResult.Yes || !Handoff()) return;
+        try
+        {
+            if (summaryId is null)
+            {
+                await TryRunScopedAreaHistoryAsync(true, previous, owner);
+                return;
+            }
+            var session = _scopedSession;
+            var prepared = await Task.Run(() =>
+            {
+                var command = ((SqlAreaBySystemCommand)previous.Command.Adapter)
+                    .PrepareOwnExpand(previous.Result, Guid.NewGuid(), session, summaryId);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            if (session != _scopedSession || !Handoff() || !ScopedHistoryReady(true)) return;
+            await SubmitScopedEstimateAsync(prepared, "Разворачивание выбранной строки м²", "m2_mode",
+                "Исходные строки", ownerBeforeAdmission: Handoff);
+        }
         catch (Exception ex) { if (owner()) SetStatus(ex.Message, true); }
     }
 
@@ -248,15 +275,15 @@ public partial class EstimateView
         var session = _scopedSession;
         var prepared = await Task.Run(() =>
         {
-            var command = undo
-                ? areaCommand.PrepareOwnExpand(previous.Result, Guid.NewGuid(), session)
-                : areaCommand.PrepareOwnRedo(previous.Result, Guid.NewGuid(), session);
+            var command = areaCommand.IsExpansion
+                ? areaCommand.PrepareOwnRedo(previous.Result, Guid.NewGuid(), session)
+                : areaCommand.PrepareOwnExpand(previous.Result, Guid.NewGuid(), session);
             return SqlWriteExecutor.Prepare(command.Intent, command);
         });
         if (session != _scopedSession || !Handoff() || !ScopedHistoryReady(undo)) return true;
         await SubmitScopedEstimateAsync(prepared,
-            undo ? "Разворачивание м²" : "Повтор сворачивания м²", "m2_mode",
-            undo ? "Исходные строки" : areaCommand.RectangularOnly ? "Только прямоугольные по системам" : "По системам",
+            areaCommand.IsExpansion ? "Сворачивание м²" : "Разворачивание м²", "m2_mode",
+            !areaCommand.IsExpansion ? "Исходные строки" : areaCommand.RectangularOnly ? "Только прямоугольные по системам" : "По системам",
             undo ? -1 : 1, ownerBeforeAdmission: Handoff);
         return true;
     }

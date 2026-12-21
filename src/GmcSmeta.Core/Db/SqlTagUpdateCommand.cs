@@ -53,6 +53,25 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         SqlServerWorkspaceNavigation.TagEntry original,SqlServerWorkspaceNavigation.TagEntry desired,
         Guid operation,Guid session) => new(nonce,cursor,original,desired,Operation.Update,[],operation,session);
 
+    internal bool IsNoteOnly { get; }
+
+    internal static SqlTagUpdateCommand CreateNote(string nonce, SqlWriteFeedCursor cursor,
+        SqlServerWorkspaceNavigation.TagEntry original, string note, Guid operation, Guid session) =>
+        new(nonce, cursor, original, original with { Note = note }, Operation.Update, [], operation, session, noteOnly: true);
+
+    internal SqlTagUpdateCommand CreateNoteInverse(Guid session, SqlWriteExecutionResult result, Snapshot displayed,
+        Guid newOperation)
+    {
+        if (!IsNoteOnly || newOperation == Intent.OperationId)
+            throw new InvalidOperationException("Нужна новая команда отмены своей правки примечания.");
+        SqlWriteReceipt.RequireConfirmed(session, Intent, result);
+        var proof = AssessReadback(displayed, result);
+        if (!proof.Matches || proof.SelectedId != original.Id)
+            throw new SqlWriteDependencyException("Реквизиты тега изменились. Своя правка не отменена.");
+        return CreateNote(FixtureNonce, displayed.Cursor, displayed.Rows.Single(r => r.Id == original.Id),
+            original.Note!, newOperation, session);
+    }
+
     internal static SqlTagUpdateCommand CreateNew(string nonce,SqlWriteFeedCursor cursor,
         SqlServerWorkspaceNavigation.TagEntry draft,Guid operation,Guid session) =>
         new(nonce,cursor,draft,draft,Operation.Create,[],operation,session);
@@ -63,7 +82,7 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
 
     private SqlTagUpdateCommand(string nonce,SqlWriteFeedCursor cursor,
         SqlServerWorkspaceNavigation.TagEntry before,SqlServerWorkspaceNavigation.TagEntry after,
-        Operation operation,IReadOnlyList<TagObject> objects,Guid operationId,Guid session)
+        Operation operation,IReadOnlyList<TagObject> objects,Guid operationId,Guid session,bool noteOnly=false)
     {
         if (!Guid.TryParseExact(nonce,"N",out _) || cursor.IsPartial ||
             before.Id!=after.Id || before.Key!=after.Key ||
@@ -74,7 +93,11 @@ internal sealed class SqlTagUpdateCommand : ISqlWriteAdapter
         this.operation=operation;
         FixtureNonce=nonce;
         original=TagValues.FromDisplayed(before);
-        desired=operation==Operation.Delete ? original :
+        IsNoteOnly=noteOnly;
+        if(noteOnly && (operation!=Operation.Update || before.Note is null or { Length:>16000 } ||
+            after.Note is null or { Length:>16000 } || before.Note==after.Note))
+            throw new ArgumentException("Ожидается изменение примечания (до 16000 символов).");
+        desired=operation==Operation.Delete ? original : noteOnly ? original with {Note=after.Note} :
             original with { Name=after.Name.Trim(),Rules=WorkspaceReferencePolicy.PrepareTag(after),Note=after.Note };
         this.objects=objects.OrderBy(o=>o.Id).ToArray();
         if(operation==Operation.Delete && (before.Documents!=0 || this.objects.LongLength!=before.Objects ||

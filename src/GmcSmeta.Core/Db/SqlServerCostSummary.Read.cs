@@ -132,7 +132,12 @@ public static partial class SqlServerCostSummary
             plan,
             false,
             EstimateStatistics.IsWorkName(name), Text(14), Text(15),
-            fact) { MarkupCostOverride = markupCost == workCost ? null : markupCost };
+            fact)
+        {
+            MarkupCostOverride = markupCost == workCost ? null : markupCost,
+            ProcurementIdentityKnown = r.FieldCount > 16,
+            NativeProcurementId = r.FieldCount > 16 && !r.IsDBNull(16) ? SqlInteger.ReadInt64(r, 16) : null
+        };
     }
 
     private static CostSummaryRow FoldSummaryComponent(CostSummaryRow owner, decimal qty, decimal cost) =>
@@ -161,20 +166,20 @@ public static partial class SqlServerCostSummary
         SqlTransaction? transaction = null, int? rehearsalSchema = null,
         Dictionary<long, long>? financialProcurements = null, Totals.ClientCapture? clientCapture = null,
         Dictionary<long, SummarySupplierWitness>? supplierWitnesses = null, bool includeSupplierAbsences = false,
-        SqlServerCostTotals.DisplayMetadataCapture? totalsMetadata = null)
+        SqlServerCostTotals.DisplayMetadataCapture? totalsMetadata = null, bool includeProcurementIdentity = false)
     {
         token.ThrowIfCancellationRequested();
         using var readTiming = StartupTrace.Measure("cost_summary_sql_and_mapping");
-        if (supplierWitnesses is not null && (rehearsalSchema != 32 || transaction is null))
+        if ((supplierWitnesses is not null || includeProcurementIdentity) && (rehearsalSchema != 32 || transaction is null))
             throw new InvalidOperationException("Supplier evidence requires an owned Summary Snapshot.");
         if (totalsMetadata is not null && (rehearsalSchema != 32 || transaction is null ||
             supplierWitnesses is not null || financialProcurements is not null || totalsMetadata.Value is not null))
             throw new InvalidOperationException("Totals display metadata requires its own capture in an owned Summary Snapshot.");
-        if (supplierWitnesses is not null || totalsMetadata is not null)
+        if (supplierWitnesses is not null || totalsMetadata is not null || includeProcurementIdentity)
             SqlFeedSnapshot.RequireSnapshot(conn, transaction!);
         using var command = new SqlCommand(supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
             totalsMetadata is not null ? OwnedTotalsSummaryReadBatchSql :
-            financialProcurements is null ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql, conn);
+            financialProcurements is null && !includeProcurementIdentity ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql, conn);
         var supplierBudgetExceeded = false;
         // A large set of missing rows must not revoke previously admitted
         // existing-row edits. Budget the opt-in additional evidence separately.

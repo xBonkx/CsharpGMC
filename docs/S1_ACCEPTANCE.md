@@ -180,6 +180,7 @@
 - <a id="s01-accept-667"></a>[№667 · R49](S1_ACCEPT_662.md#s01-accept-667)
 - <a id="s01-accept-668"></a>[№668 · R36.03](S1_ACCEPT_662.md#s01-accept-668)
 - <a id="s01-accept-669"></a>[№669 · R44.02](S1_ACCEPT_662.md#s01-accept-669)
+- <a id="s01-accept-670"></a>[№670 · R36.03/R44.22](S1_ACCEPT_662.md#s01-accept-670)
 - <a id="s01-queue-r62"></a>[s01-queue-r62](S1_ACCEPT_657.md#s01-queue-r62)
 - <a id="s01-queue-r63"></a>[s01-queue-r63](S1_ACCEPT_657.md#s01-queue-r63)
 - <a id="s01-queue-r59"></a>[s01-queue-r59](S1_ACCEPT_659.md#s01-queue-r59)

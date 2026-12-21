@@ -82,15 +82,17 @@ public partial class EstimateView
         var filter = _summaryTransportFilterVersion;
         var source = SummaryGrid.ItemsSource;
         var procurement = _scopedSummarySuppliers;
-        // One selected KP row keeps the existing direct material items in
-        // AddSummaryMaterialClearItems. Multi-row clearing reuses the atomic
-        // full-selection route below.
+        // A single row keeps the current direct menu if it is supported.
+        // Otherwise the same exact graph route is also valid for one row.
+        const string purchase = "Очистить закупочную цену материала";
         if (selection.Length > 1)
         {
-            Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");
+            if (!Add("purchase_price", purchase, purchase)) AddFinancialPlanClear(purchase);
             const string sale = "Очистить цену материала для клиента";
             if (!Add("price", sale, sale)) AddFinancialSaleClear(sale);
         }
+        else if (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost")))
+            AddFinancialPlanClear(purchase);
         Add("work_cost", "Очистить закуп СМР", "Очистить закупочную цену СМР");
         Add("work_sell", "Очистить розницу СМР", "Очистить розничную цену СМР");
 
@@ -165,6 +167,40 @@ public partial class EstimateView
             return true;
         }
 
+        void AddFinancialPlanClear(string caption)
+        {
+            if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor)) return;
+            var displayed = data.Rows.ToDictionary(row => row.Id);
+            var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[selection.Length];
+            var ids = new HashSet<long>();
+            var hasValue = false;
+            for (var i = 0; i < selection.Length; i++)
+            {
+                var row = selection[i];
+                var target = new SqlFinancialGraphCommand.SummarySaleTarget(row.PositionId, row.SystemId, row.Name, row.Unit);
+                if (!MatchesFinancialRow(row, target) || row.IsFact || !ids.Add(target.Position) ||
+                    !displayed.TryGetValue(target.Position, out var record) || record is not
+                        { ProcurementIdentityKnown: true, Fact: false, Kids: false } ||
+                    !SqlFinancialGraphCommand.TryGetSummaryMaterialClearEvidence(basis.Original, target,
+                        "purchase_price", out var price, out var formula))
+                    return; // a fact (including zero) or unknown procurement rejects the entire selection
+                targets[i] = new(target, record.NativeProcurementId);
+                hasValue |= price.Value is not null || formula.Value is not null;
+            }
+            if (!hasValue) return;
+            var item = new MenuItem { Header = $"{caption} ({targets.Length})" };
+            SqlWritePreparedCommand Prepare()
+            {
+                var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(basis.Original, targets, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            }
+            item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),
+                "purchase_price", caption, caption, Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
+                    FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
+                    !selection.Where((row, i) => row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any());
+            menu.Items.Add(item);
+        }
+
         void AddFinancialSaleClear(string caption)
         {
             if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
@@ -176,7 +212,7 @@ public partial class EstimateView
             {
                 var row = selection[i];
                 var target = new SqlFinancialGraphCommand.SummarySaleTarget(row.PositionId, row.SystemId, row.Name, row.Unit);
-                if (!Matches(row, target) || !ids.Add(target.Position) ||
+                if (!MatchesFinancialRow(row, target) || !ids.Add(target.Position) ||
                     !SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(basis.Original, target, out var price, out var formula))
                     return; // the whole selection must have price/formula evidence
                 targets[i] = target;
@@ -193,14 +229,14 @@ public partial class EstimateView
                 "price", caption, caption, Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
                     FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
                     _summaryFeedKinds?.Contains(SqlFinancialGraphCommand.FixtureKind) == true &&
-                    !selection.Where((row, i) => !Matches(row, targets[i])).Any(), linked: true);
+                    !selection.Where((row, i) => !MatchesFinancialRow(row, targets[i])).Any(), linked: true);
             menu.Items.Add(item);
-
-            static bool Matches(SummaryRow row, SqlFinancialGraphCommand.SummarySaleTarget target) =>
-                row is { Kind: "pos", HasKids: false, IsTransport: false, SupplierGroupKey: null, PositionId: > 0 } &&
-                row.MemberIds is [var id] && id == target.Position && row.PositionId == target.Position &&
-                row.SystemId == target.System && row.Name == target.Name && row.Unit == target.Unit;
         }
+
+        static bool MatchesFinancialRow(SummaryRow row, SqlFinancialGraphCommand.SummarySaleTarget target) =>
+            row is { Kind: "pos", HasKids: false, IsTransport: false, SupplierGroupKey: null, PositionId: > 0 } &&
+            row.MemberIds is [var id] && id == target.Position && row.PositionId == target.Position &&
+            row.SystemId == target.System && row.Name == target.Name && row.Unit == target.Unit;
 
         async Task ClearAsync(long[] targets, string field, string caption, string prompt,
             Func<SqlWritePreparedCommand> prepare, Func<bool> rowsCurrent, bool linked = false)

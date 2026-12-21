@@ -282,4 +282,48 @@ public sealed class RateTransferOwnedCommandTests
         Assert.Equal(5d, change.Desired.Value);
     }
 
+    [Fact]
+    public void OneExplicitManualPairCopiesOnlyReviewedClientOrWorkFieldsAndRejectsOtherClaims()
+    {
+        var baseline = Example();
+        var original = baseline.Rows[22];
+        var donor = baseline.Rows[11];
+        var selected = baseline.Data.Target.Rows[0] with { Name = "Клапан переименован" };
+        var session = Guid.NewGuid();
+        var manual = new KeyValuePair<int, int>(11, 22);
+        var client = new (int, decimal)[] { (RateFields.Price, 100m) };
+        var work = new (int, decimal)[] { (RateFields.WorkCost, 5m), (RateFields.WorkSell, 6m) };
+        SqlServerRateTransfer.OwnedOriginal Observe(RateRow target, bool protectedPrice = false, bool competitor = false)
+        {
+            var source = competitor ? baseline.Data.Source with { Rows = [baseline.Data.Source.Rows[0], baseline.Data.Source.Rows[0] with
+                { Id = 13, Name = target.Name }] } : baseline.Data.Source;
+            SqlServerRateTransfer.NativeRateRow[] native = competitor
+                ? [donor, original, donor with { Id = 13 }]
+                : [donor, original];
+            return new(baseline.Nonce, baseline.Epoch, new(source,
+                    baseline.Data.Target with { Rows = [target] }, protectedPrice ? [22] : []),
+                true, native, baseline.SourceObject, baseline.TargetObject, baseline.SourceCompany, baseline.TargetCompany);
+        }
+        SqlServerRateTransfer.OwnedCommand Price(SqlServerRateTransfer.OwnedOriginal evidence, KeyValuePair<int, int> choice) =>
+            evidence.PrepareSingleCustomerPrice(11, 22, false, Guid.NewGuid(), session, reviewed: client, manualChoice: choice);
+
+        var snapshot = Observe(selected);
+        Assert.Throws<SqlWriteDependencyException>(() => Plan(snapshot, session));
+        Assert.Throws<SqlWriteDependencyException>(() => Price(Observe(selected with { Unit = "м" }), manual));
+        Assert.Throws<SqlWriteDependencyException>(() => Price(Observe(selected, protectedPrice: true), manual));
+        Assert.Throws<SqlWriteDependencyException>(() => Price(Observe(selected, competitor: true), manual));
+        Assert.Throws<SqlWriteDependencyException>(() => Price(snapshot, new(11, 99)));
+        var price = Price(snapshot, manual);
+        price.RequireCurrent(snapshot);
+        Assert.Equal("price", Assert.Single(price.Intent.Changes).Target.Field);
+        var smr = snapshot.PrepareSingleWorkRates(11, 22, work, true, Guid.NewGuid(), session, manual);
+        smr.RequireCurrent(snapshot);
+        Assert.Equal(new[] { "work_cost", "work_sell" }, smr.Intent.Changes.Select(c => c.Target.Field));
+        Assert.Throws<SqlWriteDependencyException>(() => price.RequireCurrent(Observe(selected with { Unit = "кг" })));
+        var write = Assert.Single(price.Intent.Changes);
+        var receipt = new SqlWriteReceipt(price.Intent, [new(write.Target, write.Expected, write.Desired)]);
+        var undo = price.CreateInverse(Guid.NewGuid(), session, new(SqlWriteExecutionState.ConfirmedApplied, receipt));
+        Assert.Null(Assert.Single(undo.Intent.Changes).Desired.Value);
+    }
+
 }

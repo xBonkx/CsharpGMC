@@ -87,7 +87,7 @@ public sealed class SummarySystemPriceJournalProofTests
         var scoped = clear[clear.IndexOf("private void AddScopedSummaryWorkClearItems", StringComparison.Ordinal)..];
         Assert.Contains("""Add("price",""", scoped);
         Assert.Contains("if (selection.Length > 1)", scoped);
-        Assert.Contains("""Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");""", scoped);
+        Assert.Contains("""if (!Add("purchase_price", purchase, purchase)) AddFinancialPlanClear(purchase);""", scoped);
         Assert.Contains("selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions", scoped);
         Assert.Contains("row.PositionId <= 0 || !ids.Add(row.PositionId)", scoped);
         Assert.Contains("IsOrdinarySummaryWorkRow(row) &&", scoped);
@@ -225,6 +225,22 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("ReferenceEquals(basis, _scopedSummaryFinancial)", fallback);
         Assert.Contains("linked: true", fallback);
         Assert.DoesNotContain("IsProcurementAbsent", fallback);
+    }
+
+    [Fact]
+    public void SummaryPlanClearUsesOnePreciseFallbackAndDoesNotSkipInvoiceRows()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        var fallback = source[source.IndexOf("void AddFinancialPlanClear", StringComparison.Ordinal)..
+            source.IndexOf("void AddFinancialSaleClear", StringComparison.Ordinal)];
+        Assert.Contains("row.IsFact || !ids.Add(target.Position)", fallback);
+        Assert.Contains("ProcurementIdentityKnown: true, Fact: false, Kids: false", fallback);
+        Assert.Contains("record.NativeProcurementId", fallback);
+        Assert.Contains("CreateSummaryPlanClear(basis.Original, targets", fallback);
+        Assert.Contains("ReferenceEquals(basis, _scopedSummaryFinancial)", fallback);
+        var core = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlFinancialGraphCommand.cs");
+        Assert.Contains("externalGuard:summaryPlan is not null ? (conn,tx) => RequireSummaryPlanClearFacts(conn,tx,summaryPlan)", core);
+        Assert.Contains("summaryPlanClear:summaryPlanClear", core);
     }
 
     [Theory]

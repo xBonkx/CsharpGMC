@@ -133,6 +133,9 @@ public partial class EstimateView
             }
             catch (SqlWriteDependencyException) { return null; }
         }
+        if (basis is not null && pending is { Command.Adapter: SqlFinancialGraphCommand { IsSummaryPlanClear: true } summary } &&
+            !summary.MatchesSummaryPlanClearReadback(connection, transaction, token))
+            return null;
         return basis;
     }
 

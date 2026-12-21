@@ -5,7 +5,11 @@ internal sealed partial class SqlFinancialGraphCommand
     internal sealed record SummarySaleTarget(long Position, long System, string Name, string Unit);
 
     internal static bool TryGetSummarySaleClearEvidence(SqlFinancialGraphOriginal original, SummarySaleTarget target,
-        out SqlWriteValue price, out SqlWriteValue formula)
+        out SqlWriteValue price, out SqlWriteValue formula) =>
+        TryGetSummaryMaterialClearEvidence(original, target, "price", out price, out formula);
+
+    internal static bool TryGetSummaryMaterialClearEvidence(SqlFinancialGraphOriginal original, SummarySaleTarget target,
+        string column, out SqlWriteValue price, out SqlWriteValue formula)
     {
         price = formula = SqlWriteValue.From(null);
         if (original.Identity is not
@@ -16,7 +20,7 @@ internal sealed partial class SqlFinancialGraphCommand
             native.MatchesNative(value);
         return Exact("parent_id", null) && Exact("stage_src", null) && Exact("out_of_kp", false) &&
             Exact("system_id", target.System) && Exact("name", target.Name) && Exact("unit", target.Unit) &&
-            TryGetEditorEvidence(original, target.Position, "price", out price, out formula);
+            TryGetEditorEvidence(original, target.Position, column, out price, out formula);
     }
 
     internal static SqlFinancialGraphCommand CreateSummarySaleClear(SqlFinancialGraphOriginal original,

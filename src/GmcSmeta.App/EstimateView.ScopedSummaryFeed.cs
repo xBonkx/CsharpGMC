@@ -32,7 +32,8 @@ public partial class EstimateView
             ? new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>() : null;
         var summary = SqlServerCostSummary.Summary(conn, contract, out var document, out var rules, token,
             transaction: tx, rehearsalSchema: 32, supplierWitnesses: suppliers,
-            includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind));
+            includeSupplierAbsences: !cursor.IsPartial && enabledKinds.Contains(SqlMaterialSupplierCreateCommand.FixtureKind),
+            includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind));
         if (document is null || document.Id != contract)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
         // Only fields actually editable on this tab. The same Snapshot
@@ -296,7 +297,8 @@ public partial class EstimateView
 
     private bool IsVisibleSummaryPriceHistory(SqlWritePreparedCommand command) =>
         _visibleEstimateMode == "summary" &&
-        (command.Adapter is SqlFinancialGraphCommand { MaterialsPlannedPurchasePositionId: not null } ||
+        (command.Adapter is SqlFinancialGraphCommand { MaterialsPlannedPurchasePositionId: not null } or
+            SqlFinancialGraphCommand { IsSummaryPlanClear: true } ||
          command.Adapter is SqlPurchasePriceKeyCommand
             { Field: SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice or
                 SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell } number &&
@@ -310,7 +312,7 @@ public partial class EstimateView
         SummaryDisplayCurrent && IsLoaded && IsVisible && IsEnabled && SummaryPanel.IsVisible &&
         _visibleEstimateMode == "summary" && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
         _summaryDeferredRows is null && _costSummaryData is not null &&
-        (_scopedSummaryNumbers is not null || _scopedSummaryPlans is { Count: > 0 }) &&
+        (_scopedSummaryNumbers is not null || _scopedSummaryPlans is { Count: > 0 } || _scopedSummaryFinancial is not null) &&
         _scopedSummaryCursor is { } cursor && ReferenceEquals(cursor, _summaryFeedBasis) &&
         _summaryFeedObserved?.IsCompletedContinuationOf(cursor) == true &&
         _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true;
@@ -327,11 +329,17 @@ public partial class EstimateView
         var load = _summaryLoadVersion;
         var plans = _scopedSummaryPlans;
         var financial = _scopedSummaryFinancial;
-        bool PlanCurrent() => previous.Command.Adapter is not SqlFinancialGraphCommand
-                { MaterialsPlannedPurchasePositionId: long position } plan ||
-            ReferenceEquals(plans, _scopedSummaryPlans) && ReferenceEquals(financial, _scopedSummaryFinancial) &&
-            FinancialBasisCurrent(financial, displayed) &&
-            plans?.TryGetValue(position, out var operand) == true && plan.MatchesMaterialsPlannedPurchaseFact(operand);
+        bool PlanCurrent()
+        {
+            if (previous.Command.Adapter is SqlFinancialGraphCommand { IsSummaryPlanClear: true } group)
+                return ReferenceEquals(financial, _scopedSummaryFinancial) && FinancialBasisCurrent(financial, displayed) &&
+                    data is not null && group.MatchesSummaryPlanClearProjection(data);
+            return previous.Command.Adapter is not SqlFinancialGraphCommand
+                    { MaterialsPlannedPurchasePositionId: long position } plan ||
+                ReferenceEquals(plans, _scopedSummaryPlans) && ReferenceEquals(financial, _scopedSummaryFinancial) &&
+                FinancialBasisCurrent(financial, displayed) &&
+                plans?.TryGetValue(position, out var operand) == true && plan.MatchesMaterialsPlannedPurchaseFact(operand);
+        }
         // A new selection is not a new undo target. The step, publication and
         // visit must still be the ones the user saw before status callbacks.
         return () => SummaryPriceHistoryPublished && visit == _summaryFeedVisit && load == _summaryLoadVersion &&

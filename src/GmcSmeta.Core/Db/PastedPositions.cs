@@ -52,6 +52,12 @@ public static class PastedPositions
         return result;
     }
 
+    // A clipboard table carries text/numbers, not internal formulas or
+    // component identity. Preserve a missing purchase price as native NULL.
+    internal static CopiedRow[] AsOrdinaryCopyRows(IReadOnlyList<PastedPosition> rows) =>
+        rows.Select(row => new CopiedRow(row.Name, row.Unit, row.Qty, row.Price,
+            row.PurchasePrice, row.Note, "", null)).ToArray();
+
     private static decimal ReadNumber(IReadOnlyList<string> fields, int index, decimal fallback,
         int row, string label)
     {

@@ -12,6 +12,29 @@ public sealed class EstimateClipboardProjectionTests
             WorkPrice = 4m, Formulas = "{\"qty\":\"=1+1\"}" };
 
     [Fact]
+    public void SeveralCopiedFamiliesAreCertifiedAsOneForestOrEntirelyRefused()
+    {
+        var native=new Dictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>
+        {
+            [11]=(1,null,0,null,false),[12]=(1,11,1,null,false),
+            [21]=(2,null,0,null,false),[22]=(2,21,1,null,false),[23]=(2,null,2,null,false)
+        };
+        var first=new EstimateClipboardProjection.FamilySource(11,1,1,[12]);
+        var second=new EstimateClipboardProjection.FamilySource(21,2,1,[22]);
+        var plain=new EstimateClipboardProjection.FamilySource(23,2,0,[]);
+        Assert.Equal(EstimateClipboardProjection.FamilyShape.Complete,
+            EstimateClipboardProjection.ClassifyFamilies([first,second,plain],5,native));
+        var rejected=EstimateClipboardProjection.FamilyShape.Unproven;
+        Assert.Equal(rejected,EstimateClipboardProjection.ClassifyFamilies([first with {CopiedChildren=0,DisplayedChildren=[]},second,plain],5,native));
+        Assert.Equal(rejected,EstimateClipboardProjection.ClassifyFamilies([first,second with {DisplayedChildren=[12]},plain],5,native));
+        Assert.Equal(rejected,EstimateClipboardProjection.ClassifyFamilies([first,second,first],5,native));
+        native[24]=(2,22,3,null,false);
+        Assert.Equal(rejected,EstimateClipboardProjection.ClassifyFamilies([first,second,plain],6,native));
+        native[24]=(1,21,2,null,false);
+        Assert.Equal(rejected,EstimateClipboardProjection.ClassifyFamilies([first,second with {CopiedChildren=2,DisplayedChildren=[22,24]},plain],6,native));
+    }
+
+    [Fact]
     public void FamilyStampRequiresAllOriginalDirectIdsInOrderAndNeverTreatsMissingChildrenAsAnOrdinaryRoot()
     {
         var native=new Dictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>

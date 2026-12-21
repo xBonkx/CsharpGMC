@@ -146,6 +146,22 @@ internal sealed partial class SqlAreaBySystemCommand
             return new(new UndoSnapshot(Image.ContractId, tables), Image.Context);
         }
 
+        internal CellWriteBaseline ProjectExpanded(IReadOnlyList<long> summaries, int selected)
+        {
+            if (selected < 0 || selected >= Groups.Count)
+                throw new InvalidDataException("Нет исходной группы выбранной сводной строки м².");
+            var collapsed = ProjectCollapsed(summaries).Snapshot;
+            if (Groups.Count == 1) return Image;
+            var originalIds = Groups[selected].Rows.Select(child => child.Id).ToHashSet();
+            var restored = Image.Snapshot.Rows("positions").Where(row => originalIds.Contains(SqlInteger.RequireInt64(row["id"])))
+                .ToDictionary(row => SqlInteger.RequireInt64(row["id"]));
+            var tables = collapsed.TableNames.ToDictionary(key => key, key => collapsed.Rows(key).ToList());
+            tables["positions"] = tables["positions"].Where(row => SqlInteger.RequireInt64(row["id"]) != summaries[selected])
+                .Select(row => restored.TryGetValue(SqlInteger.RequireInt64(row["id"]), out var original)
+                    ? new Dictionary<string, object?>(original, StringComparer.Ordinal) : row).ToList();
+            return new(new UndoSnapshot(Image.ContractId, tables), Image.Context);
+        }
+
         internal static bool MatchesImage(CellWriteBaseline expected, CellWriteBaseline actual)
         {
             if (!expected.MatchesDocument(actual)) return false;

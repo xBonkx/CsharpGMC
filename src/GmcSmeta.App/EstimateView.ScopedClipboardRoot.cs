@@ -36,7 +36,7 @@ public partial class EstimateView
         ScopedClipboardRefusal.MultipleRows =>
             $"Скопировано строк: {copiedCount}. За раз можно вставить до {PastedPositions.MaxRows} обычных строк.",
         ScopedClipboardRefusal.Components =>
-            "Вставка отменена: скопируйте одну обычную строку со всеми её комплектующими в загруженной смете.",
+            "Вставка отменена: скопируйте обычные строки со всеми их комплектующими в загруженной смете.",
         ScopedClipboardRefusal.SourceShape =>
             "Скопируйте отдельные обычные позиции без комплектующих, а не заголовок раздела или группу.",
         ScopedClipboardRefusal.MultipleSelection =>
@@ -90,7 +90,7 @@ public partial class EstimateView
 
     private bool CanStartScopedClipboardRoot(EditableEstimateRow? anchor) =>
         ClipboardFamilyAtCopy is { } family
-            ? anchor is {IsGroup:false,IsTypeHeader:false} && IsCurrentClipboardFamily(family) && CanStartScopedClipboardInsert(anchor,family.Row,family:true)
+            ? anchor is {IsGroup:false,IsTypeHeader:false} && IsCurrentClipboardFamily(family) && CanStartScopedClipboardInsert(anchor,family.Rows[0],family:true)
             : ClipboardRows.Count is >0 and <=PastedPositions.MaxRows && (ClipboardRows.Count==1 || ClipboardOrdinaryBundle) &&
                 ClipboardRows.All(r=>r.Children is not {Count:>0}) && CanStartScopedClipboardInsert(anchor,ClipboardRows[0]);
 
@@ -214,14 +214,15 @@ public partial class EstimateView
             var family=pastedFamily is not null || (duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0});
             if (!await Task.Run(() => duplicateFamilyRoots is not null && bundle is not null
                 ? SqlRootPositionInsertCommand.SupportsClipboardDuplicateFamilies(section,bundle,duplicateFamilyRoots,anchorId)
-                : pastedFamily is not null ? SqlRootPositionInsertCommand.SupportsClipboardFamilyTarget(section,row,anchorId) :
+                : pastedFamily is not null ? SqlRootPositionInsertCommand.SupportsClipboardFamiliesTarget(section,pastedFamily.Rows,anchorId) :
                 family ? SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,anchorId) :
                 bundle is null ? SqlRootPositionInsertCommand.SupportsClipboardRoot(section,row,anchorId) :
                     SqlRootPositionInsertCommand.SupportsClipboardBatch(section,bundle,anchorId)))
                 throw new SqlWriteDependencyException("Неподходящее место вставки: эта строка или порядок раздела не поддерживаются в S-01.");
             if (!BeforeAdmission()) return;
             var rows=duplicateFamilyRoots is not null && bundle is not null ? SqlRootPositionInsertCommand.FlattenClipboardGraph(bundle) :
-                family?SqlRootPositionInsertCommand.FlattenClipboardFamily(row):bundle;
+                pastedFamily is not null ? SqlRootPositionInsertCommand.FlattenClipboardGraph(pastedFamily.Rows) :
+                    family?SqlRootPositionInsertCommand.FlattenClipboardFamily(row):bundle;
             long[] catalog=rows is null ? [await SqlRootPositionInsertCommand.CaptureClipboardCatalogAsync(cs,nonce,row,cursor)] :
                 await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,rows,cursor);
             if (!BeforeAdmission()) return;
@@ -230,7 +231,7 @@ public partial class EstimateView
                 var operation=Guid.NewGuid();
                 var command=duplicateFamilyRoots is not null && bundle is not null
                     ? SqlRootPositionInsertCommand.CreateOwnedClipboardDuplicateFamilies(nonce,section,bundle,duplicateFamilyRoots,catalog,anchorId,operation,owner)
-                    : pastedFamily is not null ? SqlRootPositionInsertCommand.CreateOwnedPastedClipboardFamily(nonce,section,row,catalog,anchorId,operation,owner) :
+                    : pastedFamily is not null ? SqlRootPositionInsertCommand.CreateOwnedPastedClipboardFamilies(nonce,section,pastedFamily.Rows,catalog,anchorId,operation,owner) :
                     family ? SqlRootPositionInsertCommand.CreateOwnedClipboardFamily(nonce,section,row,catalog,anchorId,operation,owner) :
                     bundle is null ? SqlRootPositionInsertCommand.CreateOwnedClipboardRoot(nonce,section,row,catalog[0],anchorId,operation,owner) :
                         SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(nonce,section,bundle,catalog,anchorId,operation,owner);
