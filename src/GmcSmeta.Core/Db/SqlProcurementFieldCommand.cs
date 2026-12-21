@@ -524,10 +524,16 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
             RequireSummarySingleton(connection, transaction, originals[0].PositionId, token);
             return;
         }
+        RequireSummaryLeafSelection(connection, transaction, originals.Select(row => row.PositionId).ToArray(), token);
+    }
+
+    internal static void RequireSummaryLeafSelection(SqlConnection connection, SqlTransaction transaction,
+        IReadOnlyList<long> positions, CancellationToken token)
+    {
         // Every selected leaf is proved together under the same caller-owned
         // transaction (exclusive contract Membership for writes, Snapshot for ACK).
         using var command = new SqlCommand { Connection = connection, Transaction = transaction };
-        BindSummaryLeafProbe(command, originals.Select(row => row.PositionId).ToArray());
+        BindSummaryLeafProbe(command, positions);
         RequireNoSummaryChildren(command, token);
     }
 

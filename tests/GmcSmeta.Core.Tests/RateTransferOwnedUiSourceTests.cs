@@ -57,7 +57,31 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("ZeroButton.IsEnabled = canReview && !pairUnavailable", dialog);
         Assert.Contains("ApplyButton.IsEnabled = canReview && !pairUnavailable", dialog);
         Assert.Contains("WriteAttempted || !ApplyButton.IsEnabled", dialog);
-        Assert.Contains("OwnedPairUnavailable(row) || excluded.Contains(row.Source.Id)", dialog);
+        Assert.Contains("OwnedPairUnavailable(row) || _excluded.Contains(row.Source.Id)", dialog);
+    }
+
+    [Fact]
+    public void OwnedReplacementConfirmsTheOneSelectedRowAndRejectsAnEditedPreview()
+    {
+        var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
+        Assert.Contains("""OverwriteCheck.Content = "Предлагать замену цены клиента";""", dialog);
+        var route = dialog.Split("private async Task ApplyOwnedSelectionAsync(", 2)[1]
+            .Split("private async Task SubmitOwnedAsync(", 2)[0];
+        var selected = route.IndexOf("SelectedRow() is not", StringComparison.Ordinal);
+        var confirm = route.IndexOf("Заменить только эту цену?", StringComparison.Ordinal);
+        var recheck = route.IndexOf("!ReferenceEquals(SelectedRow(), row)", StringComparison.Ordinal);
+        var submit = route.IndexOf("await SubmitOwnedAsync", StringComparison.Ordinal);
+        Assert.True(selected >= 0 && confirm > selected && recheck > confirm && submit > recheck);
+        Assert.Contains("generation != _previewGeneration", route[confirm..submit]);
+        Assert.Contains("!owned.SourceCurrent(sourceId)", route[confirm..submit]);
+        Assert.Contains("replaceConfirmed: replaceFilled", route[submit..]);
+        var toggle = dialog.Split("private void Invalidate_Changed(", 2)[1]
+            .Split("private void Refresh_Changed(", 2)[0];
+        Assert.Contains("ReferenceEquals(sender, OverwriteCheck)", toggle);
+        Assert.Contains("++_previewGeneration;", toggle);
+        Assert.Contains("RefreshRows();", toggle);
+        Assert.DoesNotContain("Capture(", toggle);
+        Assert.DoesNotContain("ApplyTransferWithReceipt", route);
     }
 
     [Fact]

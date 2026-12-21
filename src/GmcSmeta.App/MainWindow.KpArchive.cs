@@ -19,6 +19,22 @@ public partial class MainWindow
         long Visit, long DataGeneration, object? Page, NavigationMode Mode,
         SqlWriteExecutionResult? Confirmed = null);
 
+    internal bool CanOfferOwnedEstimateKpArchive(DocRow doc, EstimateView estimate, string nonce) =>
+        !_startupClosed && !_kpArchiveBusy && _kpArchivePending is null && !ArchiveSharesBusyShell() &&
+        doc is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null } &&
+        doc.LegalIdentity?.AgreementId is null &&
+        nonce == ScopedShellNonce && _sqlConnectionString is { } connection &&
+        ScopedShellCursor is { IsPartial: false } floor && estimate.OffersOwnedKpArchive(connection, nonce, floor) &&
+        IsCurrentEstimatePage(doc.Id, doc.ObjectId, estimate) && DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
+        _objects.Any(o => o.Id == doc.ObjectId && !o.Archived) &&
+        !_docs.Any(d => d.StageOf == doc.Id || d.BaseContractId == doc.Id);
+
+    internal void ArchiveOwnedKpFromEstimate(DocRow doc, EstimateView estimate, string nonce)
+    {
+        if (CanOfferOwnedEstimateKpArchive(doc, estimate, nonce))
+            RunOwnedKpArchive(doc, nonce);
+    }
+
     private async void RunOwnedKpArchive(DocRow doc, string nonce)
     {
         if (_kpArchiveBusy || _kpArchivePending is not null || ArchiveSharesBusyShell() || _startupClosed ||

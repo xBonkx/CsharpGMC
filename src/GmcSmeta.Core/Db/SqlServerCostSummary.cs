@@ -746,20 +746,26 @@ public static partial class SqlServerCostSummary
         return committedRevision;
     }
 
-    internal static void LogSupplierAssignments(SqlConnection conn, SqlTransaction tx, long[] positions, string supplierName)
+    internal static void LogSupplierAssignments(SqlConnection conn, SqlTransaction tx, long[] positions, string supplierName) =>
+        LogSupplierAssignmentChanges(conn, tx, positions.Select(id => (id, supplierName)).ToArray());
+
+    internal static void LogSupplierAssignmentChanges(SqlConnection conn, SqlTransaction tx,
+        (long Position, string SupplierName)[] changes)
     {
-        if (positions.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions)
-            throw new ArgumentOutOfRangeException(nameof(positions));
-        var values = string.Join(",", Enumerable.Range(0, positions.Length).Select(i => $"(@position{i})"));
+        if (changes.Length is < 1 or > SqlProcurementFieldCommand.MaxPositions)
+            throw new ArgumentOutOfRangeException(nameof(changes));
+        var values = string.Join(",", Enumerable.Range(0, changes.Length).Select(i => $"(@position{i},@details{i})"));
         using var log = new SqlCommand("""
             INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details)
-            SELECT @ts,@user,N'procurement',selected.id,N'update',@details FROM (VALUES
-            """ + " " + values + ") AS selected(id);", conn, tx);
-        for (var i = 0; i < positions.Length; i++)
-            log.Parameters.Add($"@position{i}", SqlDbType.BigInt).Value = positions[i];
+            SELECT @ts,@user,N'procurement',selected.id,N'update',selected.details FROM (VALUES
+            """ + " " + values + ") AS selected(id,details);", conn, tx);
+        for (var i = 0; i < changes.Length; i++)
+        {
+            log.Parameters.Add($"@position{i}", SqlDbType.BigInt).Value = changes[i].Position;
+            log.Parameters.Add($"@details{i}", SqlDbType.NVarChar, -1).Value = $"поставщик → {changes[i].SupplierName.Trim()}";
+        }
         log.Parameters.Add("@ts", SqlDbType.DateTime2).Value = DateTime.Now;
         log.Parameters.Add("@user", SqlDbType.NVarChar, 64).Value = ChangeLog.CurrentUser;
-        log.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value = $"поставщик → {supplierName.Trim()}";
         log.ExecuteNonQuery();
     }
 

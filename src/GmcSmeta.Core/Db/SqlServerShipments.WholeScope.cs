@@ -279,6 +279,35 @@ public static partial class SqlServerShipments
         "WHERE sh.id=@id AND ISNULL(o.archived,0)=0;";
     private const string ShipmentHeaderSql = "SELECT " + ShipmentHeaderColumns + ShipmentHeaderFrom;
 
+    // A draft header edit never reads the unrelated, potentially long note.
+    private const int DraftDetailsCount = 9;
+    private const string DraftDetailsSql = """
+        SELECT sh.object_id,CONVERT(bit,sh.fixed),sh.fixed_at,sh.fixed_by,
+            sh.number,sh.[date],sh.recipient,sh.issued_by,sh.created_at
+        """ + ShipmentHeaderFrom;
+    private const string DraftDetailsMismatch =
+        "SQL не подтвердил точные реквизиты черновика или его принадлежность. Изменение отменено.";
+
+    internal static SqlWriteValue[] ReadExpectedDraftDetails(DbDataReader before, string number, DateTime date,
+        string recipient, string issuedBy)
+    {
+        if (before.FieldCount != DraftDetailsCount) throw new DBConcurrencyException(DraftDetailsMismatch);
+        var expected = ReadNativeRow(before, DraftDetailsCount);
+        expected[4] = SqlWriteValue.From(number);
+        // SQL DATE has no time or .NET time-zone kind.
+        expected[5] = SqlWriteValue.From(DateTime.SpecifyKind(date.Date, DateTimeKind.Unspecified));
+        expected[6] = SqlWriteValue.From(recipient);
+        expected[7] = SqlWriteValue.From(issuedBy);
+        if (before.Read() || before.NextResult()) throw new DBConcurrencyException(DraftDetailsMismatch);
+        return expected;
+    }
+
+    internal static void RequireDraftDetailsTerminal(DbDataReader reader, SqlWriteValue[] expected)
+    {
+        RequireNativeShipmentRow(reader, expected, DraftDetailsMismatch);
+        if (reader.Read() || reader.NextResult()) throw new DBConcurrencyException(DraftDetailsMismatch);
+    }
+
     private static SqlWriteValue[] ReadNativeRow(DbDataReader reader, int count)
     {
         var row = new SqlWriteValue[count];

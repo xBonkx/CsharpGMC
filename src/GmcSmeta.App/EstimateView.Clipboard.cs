@@ -25,6 +25,15 @@ public partial class EstimateView
     private static readonly List<CopiedRow> ClipboardRows = new();
     private static bool ClipboardIsOurs;
     private static bool ClipboardOrdinaryBundle;
+    private sealed record ClipboardFamilyStamp(CopiedRow Row,string Token,uint Sequence,bool Complete);
+    private static ClipboardFamilyStamp? ClipboardFamilyAtCopy;
+
+    private static bool IsCurrentClipboardFamily(ClipboardFamilyStamp? stamp) =>
+        stamp is {Complete:true,Sequence:>0} && ReferenceEquals(stamp,ClipboardFamilyAtCopy) &&
+        ClipboardIsOurs && ClipboardRows.Count==1 && ReferenceEquals(stamp.Row,ClipboardRows[0]) &&
+        stamp.Token==ClipboardTokenAtCopy && stamp.Sequence==ClipboardSequenceAtCopy &&
+        stamp.Sequence==ClipboardMenuMetadata.Sequence;
+
     private static string? ClipboardTextAtCopy;
     private static string? ClipboardTokenAtCopy;
     private static uint ClipboardSequenceAtCopy;
@@ -88,11 +97,25 @@ public partial class EstimateView
             SetStatus("Выделите строки для копирования", true);
             return;
         }
-        var ordinaryBundle=false;
-        if(picked.Count>1 && _estimate is { } source)
+        var selected=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        var ordinaryBundle=picked.Count>1 && _estimate is { } source && IsOrdinaryClipboardBundle(selected,picked.Count,source);
+        var familyShape=EstimateClipboardProjection.FamilyShape.None;
+        if(picked.Count==1)
         {
-            var selected=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-            ordinaryBundle=IsOrdinaryClipboardBundle(selected,picked.Count,source);
+            var n=picked[0].Children?.Count??0;
+            var root=selected.Length==1 ? selected[0] : null;
+            var ordinaryRoot=root is {IsVirtual:false,IsSystem:false,IsAreaSummary:false,IsSub:false,IsGroup:false,IsTypeHeader:false} &&
+                root.Source.ParentPositionId is null && CommandSelectionCurrent(selected);
+            // Legacy projection can flatten a section or a selected child
+            // to a single bare row. It is not proof of an ordinary root.
+            if(n>0 || !ordinaryRoot || _scopedReadNonce is not null) familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
+            if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoot && root is not null)
+            {
+                familyShape=EstimateClipboardProjection.ClassifyFamily(root.Id,root.Source.SystemId,document.Positions,
+                    document.NativePositionOrders,ClipboardChildIds(root),n);
+                if(familyShape==EstimateClipboardProjection.FamilyShape.Complete)
+                    picked[0]=picked[0] with {Children=Array.AsReadOnly(picked[0].Children!.ToArray())};
+            }
         }
         // Prepare the Windows payload without disturbing the current token/rows.
         string exported;
@@ -127,6 +150,8 @@ public partial class EstimateView
             ClipboardTextAtCopy = exported;
             ClipboardTokenAtCopy = token;
             ClipboardSequenceAtCopy = sequence;
+            ClipboardFamilyAtCopy=familyShape==EstimateClipboardProjection.FamilyShape.None ? null :
+                new ClipboardFamilyStamp(picked[0],token,sequence,familyShape==EstimateClipboardProjection.FamilyShape.Complete);
             ClipboardIsOurs = true;
         }
         catch
@@ -136,6 +161,7 @@ public partial class EstimateView
             ClipboardTextAtCopy = null;
             ClipboardTokenAtCopy = null;
             ClipboardSequenceAtCopy = 0;
+            ClipboardFamilyAtCopy = null;
             ClipboardIsOurs = false;
             ClipboardRows.Clear();
             SetStatus("Буфер Windows временно занят. Повтори копирование.", true);
@@ -223,7 +249,15 @@ public partial class EstimateView
                 SetStatus(ScopedClipboardRootRefusalMessage(refusal, ClipboardRows.Count), true);
                 return;
             }
-            if (ClipboardRows.Count==1) await PasteScopedClipboardRootAsync(clipboardAnchor,ClipboardRows[0]);
+            if (ClipboardFamilyAtCopy is { } family)
+            {
+                // Refusal above checks the local stamp; compare the marker
+                // actually read from the same Windows object as the text too.
+                if (family.Token!=clipboardToken || !IsCurrentClipboardFamily(family)) return;
+                await InsertScopedClipboardRootAsync(clipboardAnchor,family.Row,"Вставка строки с комплектующими",
+                    sequence:expectedClipboardSequence,pastedFamily:family);
+            }
+            else if (ClipboardRows.Count==1) await PasteScopedClipboardRootAsync(clipboardAnchor,ClipboardRows[0]);
             else
             {
                 var bundle=ClipboardRows.ToArray();

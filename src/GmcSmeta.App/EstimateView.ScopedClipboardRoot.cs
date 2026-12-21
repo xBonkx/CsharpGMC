@@ -22,7 +22,8 @@ public partial class EstimateView
     {
         if (!ownedClipboard || ClipboardRows.Count == 0) return ScopedClipboardRefusal.ClipboardFormat;
         if (ClipboardRows.Count > PastedPositions.MaxRows) return ScopedClipboardRefusal.MultipleRows;
-        if (ClipboardRows.Any(r=>r.Children is { Count: > 0 })) return ScopedClipboardRefusal.Components;
+        if ((ClipboardFamilyAtCopy is not null || ClipboardRows.Any(r=>r.Children is { Count: > 0 })) &&
+            !IsCurrentClipboardFamily(ClipboardFamilyAtCopy)) return ScopedClipboardRefusal.Components;
         if (ClipboardRows.Count>1 && !ClipboardOrdinaryBundle) return ScopedClipboardRefusal.SourceShape;
         if (EstimateGrid.SelectedItems.Count > 1) return ScopedClipboardRefusal.MultipleSelection;
         return CanStartScopedClipboardRoot(anchor) ? ScopedClipboardRefusal.None : ScopedClipboardRefusal.Location;
@@ -35,7 +36,7 @@ public partial class EstimateView
         ScopedClipboardRefusal.MultipleRows =>
             $"Скопировано строк: {copiedCount}. За раз можно вставить до {PastedPositions.MaxRows} обычных строк.",
         ScopedClipboardRefusal.Components =>
-            "Строка содержит комплектующие. Пакет с комплектующими пока не поддерживается, ничего не вставлено.",
+            "Вставка отменена: скопируйте одну обычную строку со всеми её комплектующими в загруженной смете.",
         ScopedClipboardRefusal.SourceShape =>
             "Скопируйте отдельные обычные позиции без комплектующих, а не заголовок раздела или группу.",
         ScopedClipboardRefusal.MultipleSelection =>
@@ -81,15 +82,20 @@ public partial class EstimateView
             : ScopedClipboardRootRefusalMessage(refusal, ClipboardRows.Count);
     }
 
-    private bool CanStartScopedClipboardInsert(EditableEstimateRow? anchor, CopiedRow? row) =>
+    private bool CanStartScopedClipboardInsert(EditableEstimateRow? anchor, CopiedRow? row, bool family=false) =>
         anchor is { IsVirtual:false, IsSystem:false, IsSub:false, IsAreaSummary:false } && !anchor.Source.OutOfKp &&
-        row is not null && row.Children is not { Count:>0 } &&
+        row is not null && (family || (row.Children is not { Count:>0 })) &&
         ReferenceEquals(EstimateGrid.CurrentItem,anchor) && CanStartScopedPositionInsert(anchor) &&
         _scopedPositionInsertOriginals?.TryGetValue(anchor.Source.SystemId,out var section)==true && section.RequiresProtectedIdentity;
 
     private bool CanStartScopedClipboardRoot(EditableEstimateRow? anchor) =>
-        ClipboardRows.Count is >0 and <=PastedPositions.MaxRows && (ClipboardRows.Count==1 || ClipboardOrdinaryBundle) && ClipboardRows.All(r=>r.Children is not {Count:>0}) &&
-        CanStartScopedClipboardInsert(anchor,ClipboardRows[0]);
+        ClipboardFamilyAtCopy is { } family
+            ? anchor is {IsGroup:false,IsTypeHeader:false} && IsCurrentClipboardFamily(family) && CanStartScopedClipboardInsert(anchor,family.Row,family:true)
+            : ClipboardRows.Count is >0 and <=PastedPositions.MaxRows && (ClipboardRows.Count==1 || ClipboardOrdinaryBundle) &&
+                ClipboardRows.All(r=>r.Children is not {Count:>0}) && CanStartScopedClipboardInsert(anchor,ClipboardRows[0]);
+
+    private int[] ClipboardChildIds(EditableEstimateRow root) => _rows.Skip(_rows.IndexOf(root)+1)
+        .TakeWhile(r=>!r.IsSystem && r.Source.ParentPositionId==root.Id).Select(r=>r.Id).ToArray();
 
     private static bool IsOrdinaryClipboardBundle(EditableEstimateRow[] selected,int copiedCount,EstimateDocument source) =>
         selected.All(r=>!r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.IsVirtual && !r.IsGroup && !r.IsTypeHeader) &&
@@ -113,8 +119,7 @@ public partial class EstimateView
             // BuildClipboardFromSelection flattens the following visible
             // rows. Prove exactly its input IDs against the complete SQL tree
             // so that no collapsed/unloaded child disappears from the copy.
-            var displayedChildren=_rows.Skip(_rows.IndexOf(root)+1)
-                .TakeWhile(r=>!r.IsSystem && r.Source.ParentPositionId==root.Id).Select(r=>r.Id).ToArray();
+            var displayedChildren=ClipboardChildIds(root);
             return SqlRootPositionInsertCommand.SupportsClipboardFamily(familySection,picked[0],root.Id,displayedChildren)
                 ? (root,picked) : null;
         }
@@ -168,7 +173,7 @@ public partial class EstimateView
         InsertScopedClipboardRootAsync(anchor,row,"Вставка строки из буфера");
 
     private async Task InsertScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row, string caption, CopiedRow[]? bundle=null,uint? sequence=null,
-        Func<bool>? duplicateSelectionCurrent=null)
+        Func<bool>? duplicateSelectionCurrent=null,ClipboardFamilyStamp? pastedFamily=null)
     {
         if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { IsPartial:false } cursor || _scopedPositionInsertOriginals is not { } originals ||
@@ -187,15 +192,17 @@ public partial class EstimateView
             (duplicateSelectionCurrent?.Invoke() ?? (ReferenceEquals(EstimateGrid.CurrentItem,anchor) &&
                 ReferenceEquals(EstimateGrid.SelectedItem,anchor) && EstimateGrid.SelectedItems.Count==1 &&
                 CommandSelectionCurrent([anchor])));
-        bool BeforeAdmission() => SameOwner() && (sequence is null || sequence==ClipboardSequenceAtCopy && sequence==ClipboardMenuMetadata.Sequence) && !snapshot.Locked && !_serverConflict &&
+        bool BeforeAdmission() => SameOwner() && (pastedFamily is null || IsCurrentClipboardFamily(pastedFamily)) &&
+            (sequence is null || sequence==ClipboardSequenceAtCopy && sequence==ClipboardMenuMetadata.Sequence) && !snapshot.Locked && !_serverConflict &&
             _publishedEstimateRevision==_serverRevision && _visibleEstimateMode=="estimate" && !_inlineStagesOn &&
             EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
         try
         {
             if (!BeforeAdmission()) return;
-            var family=duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0};
-            if (!await Task.Run(() => family ? SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,anchorId) :
+            var family=pastedFamily is not null || (duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0});
+            if (!await Task.Run(() => pastedFamily is not null ? SqlRootPositionInsertCommand.SupportsClipboardFamilyTarget(section,row,anchorId) :
+                family ? SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,anchorId) :
                 bundle is null ? SqlRootPositionInsertCommand.SupportsClipboardRoot(section,row,anchorId) :
                     SqlRootPositionInsertCommand.SupportsClipboardBatch(section,bundle,anchorId)))
                 throw new SqlWriteDependencyException("Неподходящее место вставки: эта строка или порядок раздела не поддерживаются в S-01.");
@@ -207,7 +214,9 @@ public partial class EstimateView
             var prepared=await Task.Run(() =>
             {
                 var operation=Guid.NewGuid();
-                var command=family ? SqlRootPositionInsertCommand.CreateOwnedClipboardFamily(nonce,section,row,catalog,anchorId,operation,owner) :
+                var command=pastedFamily is not null
+                    ? SqlRootPositionInsertCommand.CreateOwnedPastedClipboardFamily(nonce,section,row,catalog,anchorId,operation,owner) :
+                    family ? SqlRootPositionInsertCommand.CreateOwnedClipboardFamily(nonce,section,row,catalog,anchorId,operation,owner) :
                     bundle is null ? SqlRootPositionInsertCommand.CreateOwnedClipboardRoot(nonce,section,row,catalog[0],anchorId,operation,owner) :
                         SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(nonce,section,bundle,catalog,anchorId,operation,owner);
                 return SqlWriteExecutor.Prepare(command.Intent,command);

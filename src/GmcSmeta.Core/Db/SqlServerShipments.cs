@@ -1162,7 +1162,9 @@ public static partial class SqlServerShipments
                 !MatchesDraftHeaderScope(conn, tx, shipmentId, expectedObjectId, scope)))
             return SqlServerDatabase.SaveResult.Fail("Изменились реквизиты или состав ведомости. Перечитайте данные.", rev);
         long objectId;
-        using (var read = new SqlCommand("SELECT object_id,fixed FROM dbo.shipments WHERE id=@id", conn, tx))
+        SqlWriteValue[]? expectedDraft = null;
+        using (var read = new SqlCommand(expectedFixed ? "SELECT object_id,fixed FROM dbo.shipments WHERE id=@id" :
+            DraftDetailsSql, conn, tx))
         {
             read.Parameters.AddWithValue("@id", shipmentId);
             using var reader = read.ExecuteReader();
@@ -1170,19 +1172,22 @@ public static partial class SqlServerShipments
             objectId = SqlInteger.ReadInt64(reader, 0);
             if (SqlFlag.Read(reader, 1) != expectedFixed)
                 return SqlServerDatabase.SaveResult.Fail("Состояние ведомости изменилось.", rev);
+            if (!expectedFixed) expectedDraft = ReadExpectedDraftDetails(reader, number, date, recipient, issuedBy);
         }
         // A scoped fixed-header change rewrites linked movements, so require a
         // consistent ledger before touching any of them.
         if (expectedFixed && scope is not null && FixedLedgerProblem(conn, tx, shipmentId) is { } problem)
             return SqlServerDatabase.SaveResult.Fail(problem, rev);
         using (var update = new SqlCommand(
-            "UPDATE dbo.shipments SET number=@number,[date]=@date,recipient=@recipient,issued_by=@issued WHERE id=@id", conn, tx))
+            "UPDATE dbo.shipments SET number=@number,[date]=@date,recipient=@recipient,issued_by=@issued WHERE id=@id" +
+            (expectedFixed ? "" : " AND object_id=@object AND fixed=0"), conn, tx))
         {
             update.Parameters.Add("@number", SqlDbType.NVarChar, 32).Value = number;
             update.Parameters.Add("@date", SqlDbType.Date).Value = date.Date;
             update.Parameters.Add("@recipient", SqlDbType.NVarChar, 255).Value = recipient;
             update.Parameters.Add("@issued", SqlDbType.NVarChar, 255).Value = issuedBy;
             update.Parameters.AddWithValue("@id", shipmentId);
+            if (!expectedFixed) update.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
             if (update.ExecuteNonQuery() != 1)
                 return SqlServerDatabase.SaveResult.Fail("Не удалось сохранить ведомость.", rev);
         }
@@ -1207,6 +1212,13 @@ public static partial class SqlServerShipments
             log.ExecuteNonQuery();
         }
         var updated = SqlServerDatabase.BumpPositionRevision(conn, tx);
+        if (expectedDraft is not null)
+        {
+            using var confirm = new SqlCommand(DraftDetailsSql, conn, tx);
+            confirm.Parameters.Add("@id", SqlDbType.BigInt).Value = shipmentId;
+            using var terminal = confirm.ExecuteReader();
+            RequireDraftDetailsTerminal(terminal, expectedDraft);
+        }
         tx.Commit();
         return new SqlServerDatabase.SaveResult(true, null, updated)
             { MergedConcurrentChanges = expectedRevision != rev };

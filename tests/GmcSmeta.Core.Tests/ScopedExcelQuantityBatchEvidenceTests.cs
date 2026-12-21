@@ -152,6 +152,55 @@ public sealed class ScopedExcelQuantityBatchEvidenceTests
         Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, rows, [2]));
     }
 
+    [Theory]
+    [InlineData("customer")]
+    [InlineData("purchase")]
+    [InlineData("work")]
+    [InlineData("note")]
+    public void ReadOnlyPriceOrNoteDifferenceDoesNotBlockAnotherExactQuantity(string field)
+    {
+        var old = Existing();
+        var preserved = Existing(2, "Хомут");
+        var sameQuantity = Incoming(preserved, 2, "Хомут") with
+        {
+            Quantity = preserved.Quantity, Price = preserved.Price, PurchasePrice = preserved.PurchasePrice,
+            WorkPrice = preserved.WorkPrice, Note = preserved.Note
+        };
+        var withoutQuantityChange = field switch
+        {
+            "customer" => sameQuantity with { Price = 999m },
+            "purchase" => sameQuantity with { PurchasePrice = 999m },
+            "work" => sameQuantity with { WorkPrice = 999m },
+            _ => sameQuantity with { Note = "Из Excel" }
+        };
+        var plan = Plan([old, preserved], [Incoming(old), withoutQuantityChange]);
+        var readOnly = Assert.Single(plan.Differences, row => row.Kind == ExcelExistingChangeKind.Conflict);
+        Assert.Equal(preserved, readOnly.Existing);
+        Assert.False(readOnly.SafeToApply);
+
+        SqlEstimateIdentityOriginal.Row[] rows = [Raw(old), Raw(preserved)];
+        var staged = Prepare(plan, rows, [1]);
+        var edit = Assert.Single(staged.Edits);
+        Assert.Equal(old.Id, edit.Existing.Id);
+        Assert.Equal(new[] { "qty", "extra_json" }, edit.Changes.Select(change => change.Target.Field));
+        Assert.Throws<SqlWriteDependencyException>(() => staged.SelectOrdinals([2]));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(plan, rows, [2]));
+    }
+
+    [Fact]
+    public void ProtectedQuantityAndNonexactNameStillBlockASeparateSelection()
+    {
+        var old = Existing();
+        var other = Existing(2, "Хомут") with { Formulas = "{\"qty\":\"=1+1\"}" };
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(Plan([old, other], [Incoming(old), Incoming(other, 2, "Хомут")]), [Raw(old), Raw(other)], [1]));
+
+        var sameQuantityDifferentName = Incoming(other, 2, "ХОМУТ") with { Quantity = other.Quantity };
+        var normal = other with { Formulas = "" };
+        Assert.Throws<SqlWriteDependencyException>(() =>
+            Prepare(Plan([old, normal], [Incoming(old), sameQuantityDifferentName]), [Raw(old), Raw(normal)], [1]));
+    }
+
     [Fact]
     public void NewOrUnconfirmedWorkbookSourceStillRefusesTheBatch()
     {

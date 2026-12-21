@@ -175,4 +175,52 @@ public sealed class RateTransferOwnedCommandTests
             inverse.RequireCurrent(Alter(101, "{\"price\":\"10*10\"}", 100d)));
     }
 
+    [Fact]
+    public void ReplacingOneFilledPriceRequiresConfirmationAndUndoesToExactNativeValue()
+    {
+        var baseline = Example();
+        const double price = 47.25000000000001d;
+        var target = baseline.Data.Target with { Rows = [Row(22, [null, 8, 41, 47.25m])] };
+        var native = baseline.Rows[22] with { Price = price };
+        SqlServerRateTransfer.OwnedOriginal Observed(SqlServerRateTransfer.NativeRateRow source,
+            SqlServerRateTransfer.NativeRateRow recipient, bool protectedPrice = false, RateDocument? targetDoc = null) =>
+            new(baseline.Nonce, baseline.Epoch, new(baseline.Data.Source, targetDoc ?? target, protectedPrice ? [22] : []),
+                true, [source, recipient], baseline.SourceObject, baseline.TargetObject, baseline.SourceCompany, baseline.TargetCompany);
+        var original = Observed(baseline.Rows[11], native);
+        var session = Guid.NewGuid();
+        SqlServerRateTransfer.OwnedCommand Prepare(SqlServerRateTransfer.OwnedOriginal evidence, bool confirmed) =>
+            evidence.PrepareSingleCustomerPrice(11, 22, zeroConfirmed: false, Guid.NewGuid(), session, replaceConfirmed: confirmed);
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(original, false));
+        // Replacing a filled value never bypasses the separately confirmed zero path.
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Observed(baseline.Rows[11], native with { Price = 0d }), true));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Observed(baseline.Rows[11], native, protectedPrice: true), true));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Observed(baseline.Rows[11],
+            native with { Formulas = """{"price":"41+6.25"}""" }), true));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Observed(baseline.Rows[11], native,
+            targetDoc: target with { Vat = (true, 20m) }), true));
+
+        var command = Prepare(original, true);
+        command.RequireCurrent(original);
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireCurrent(Observed(baseline.Rows[11],
+            native with { Price = Math.BitIncrement(price) })));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireCurrent(Observed(
+            baseline.Rows[11] with { Price = Math.BitIncrement(100d) }, native)));
+
+        var write = Assert.Single(command.Intent.Changes);
+        Assert.Equal("price", write.Target.Field);
+        Assert.Equal(22L, write.Target.Id);
+        Assert.Equal(price, write.Expected.Value);
+        Assert.Equal(100d, write.Desired.Value);
+        var after = native with { Price = 100d };
+        var applied = command.RequireResult(original, Observed(baseline.Rows[11], after));
+        Assert.Throws<SqlWriteDependencyException>(() => command.RequireResult(original,
+            Observed(baseline.Rows[11], after with { PurchasePrice = 42d })));
+        var receipt = new SqlWriteReceipt(command.Intent, applied);
+        Assert.Throws<InvalidOperationException>(() => command.CreateInverse(Guid.NewGuid(), Guid.NewGuid(),
+            new(SqlWriteExecutionState.ConfirmedApplied, receipt)));
+        var inverse = command.CreateInverse(Guid.NewGuid(), session, new(SqlWriteExecutionState.ConfirmedApplied, receipt));
+        inverse.RequireCurrent(Observed(baseline.Rows[11], after));
+        Assert.Equal(price, Assert.Single(inverse.Intent.Changes).Desired.Value);
+    }
+
 }

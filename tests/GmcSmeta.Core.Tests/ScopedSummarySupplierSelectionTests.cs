@@ -97,6 +97,61 @@ public sealed class ScopedSummarySupplierSelectionTests
             item => Assert.Contains(item, undo.Intent.Expectations));
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(32)]
+    public void TypedSummaryBatchKeepsEveryPhysicalPurchaseSourceAndOwnInverse(int count)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var rows = Enumerable.Range(1, count).Select(i =>
+            Original(epoch, i, i % 2 == 0 ? 13 : null, i % 2 == 0 ? "buy" : "shop")).ToArray();
+        SqlMaterialSupplierCreateCommand Prepare(SqlProcurementFieldOriginal[] selection) =>
+            SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(nonce, selection, " Новый ", operation, session);
+        var command = Prepare(rows.Reverse().ToArray());
+        var proof = new SqlMaterialSupplierCreateCommand.CreatedProof(rows[0].ProcurementId, default, "", new(14, "Новый"));
+        var payload = command.EncodeProof(command.Intent, proof);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c =>
+            new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))) { GeneratedIdentity = payload };
+        var inverse = command.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        _ = SqlWriteExecutor.Prepare(command.Intent, command);
+        _ = SqlWriteExecutor.Prepare(inverse.Intent, inverse);
+        Assert.Equal(proof, inverse.DecodeProof(payload, new(command.Intent)));
+        Assert.Equal(rows.Select(row => row.PositionId), command.Intent.Changes.Select(change => change.Target.Id));
+        Assert.All(command.Intent.Changes, change => Assert.Equal("Новый", change.Desired.Value));
+        Assert.Equal(rows.Select(row => row.SupplierName), inverse.Intent.Changes.Select(change => change.Desired.Value));
+        foreach (var row in rows)
+        {
+            Assert.Contains(command.Intent.Expectations, x => x.Target.Id == row.PositionId &&
+                x.Target.Field == "material_procurement_id" && Equals(x.Expected.Value, row.ProcurementId));
+            Assert.Contains(command.Intent.Expectations, x => x.Target.Id == row.PositionId &&
+                x.Target.Field == "summary_supplier_source" && x.Expected.Equals(row.Companion));
+            Assert.Contains(inverse.Intent.Expectations, x => x.Target.Id == row.PositionId &&
+                x.Target.Field == "summary_supplier_leaf" && Equals(x.Expected.Value, true));
+        }
+        var changed = rows[..^1].Append(Original(epoch, count, 13, "shop")).ToArray();
+        Assert.NotEqual(command.Intent.RequestFingerprint, Prepare(changed).Intent.RequestFingerprint);
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(rows[..^1].Append(
+            Original(epoch, count, 13, "shop", parent: 50)).ToArray()));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare(Enumerable.Range(1, 33).Select(i =>
+            Original(epoch, i, 13, "buy")).ToArray()));
+    }
+
+    [Fact]
+    public void TypedSummaryBatchReusesTheExactLeafProbeAndAuditsOwnChangedRowsOnly()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.CostSummary.Supplier.cs");
+        Assert.Contains("ReassignSummaryBatchByName(nonce, native.ToArray()", route);
+        Assert.Contains("if (!allowNewName || directory is null", route);
+        Assert.Contains("requiresCreation = prepared.Adapter is SqlMaterialSupplierCreateCommand", route);
+        var writer = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs");
+        Assert.Contains("RequireSummaryLeafSelection(conn, tx, rows.Select(row => row.PositionId).ToArray()", writer);
+        Assert.Contains(".Where(i => from[i] != to[i])", writer);
+        Assert.Contains("delete ? old[i]?.Name ??", writer);
+    }
+
     [Fact]
     public void WriterChecksEverySummaryLeafBeforeDmlAndThroughTheNativeReceiptReader()
     {

@@ -83,6 +83,7 @@ public sealed class ExcelExistingDifference
     public required string Explanation { get; init; }
     public bool SafeToApply { get; init; }
     public bool CanConfirmLegacySource { get; init; }
+    internal bool ReferenceOnlyPriceNoteDifference { get; init; }
     public bool CanMap => Source is not null &&
         (Kind is ExcelExistingChangeKind.Ambiguous or ExcelExistingChangeKind.Added ||
          Kind == ExcelExistingChangeKind.Conflict && Existing is null || CanConfirmLegacySource);
@@ -534,6 +535,15 @@ public sealed class ExcelExistingUpdatePlan
                 SafeToApply = selectedChange && !restricted,
                 CanConfirmLegacySource = canConfirmLegacySource,
                 SafeForBulk = quantityChanged && !rememberRename && !confirmLegacySource && !restricted && hasBaseline,
+                // On an exact ordinary match, differing prices or notes
+                // without a quantity change are not a competing edit.
+                ReferenceOnlyPriceNoteDifference = !selectedChange && (priceChanged || noteChanged) &&
+                    !restricted && !missingLegacySource && !mappings.ContainsKey(source.Ordinal) &&
+                    incomingGroups[key] == 1 && candidates.Length == 1 && !row.AreaMember &&
+                    source.ParentOrdinal is null && row.ParentId is null &&
+                    source.ParentName.Length == 0 && row.ParentName.Length == 0 &&
+                    source.SectionPath == row.SectionPath && source.Unit == row.Unit &&
+                    source.Name == originalNames[row.Id],
                 Explanation = warning
             });
         }

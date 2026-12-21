@@ -14,6 +14,11 @@ public partial class EstimateView
         _scopedFeedCursor?.IsCompletedContinuationOf(floor) == true &&
         _scopedFeedKinds?.Contains(SqlServerWorkspace.SqlOwnedLegalTransfer.FixtureKind) == true;
 
+    internal bool OffersOwnedKpArchive(string connection, string nonce, SqlWriteFeedCursor floor) =>
+        CanOpenOwnedFiles(connection, nonce) && !_estimateReadbackPublicationPending &&
+        _scopedFeedCursor?.IsCompletedContinuationOf(floor) == true &&
+        _scopedFeedKinds?.Contains(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind) == true;
+
     private ContextMenu? _documentActionsMenu;
 
     internal string? OwnedKpCopyCapabilityIssue(string connection, string nonce, SqlWriteFeedCursor cursor)
@@ -171,6 +176,10 @@ public partial class EstimateView
         Group("Прочее");
         Add("История изменений документа…", ShowHistory_Click, "History", Current);
         Add("Сохранить ссылку на расчёт в папку…", SaveDocumentLink_Click, "Folder", Settled);
+        if (kp && _scopedReadNonce is { } archiveNonce)
+            Add("Перенести КП в архив…", (_, _) => main.ArchiveOwnedKpFromEstimate(document, this, archiveNonce), "Check",
+                () => Current() && main.CanOfferOwnedEstimateKpArchive(document, this, archiveNonce),
+                disabledReason: () => "Для архива нужно самостоятельное неподписанное КП без связанных этапов и завершённое сохранение.");
         menu.Items.Add(new Separator());
         if (_scopedReadNonce is not null && SqlRuntimeAdmission.Active && MainWindow.IsEmptyKpTrashCandidate(document))
         {

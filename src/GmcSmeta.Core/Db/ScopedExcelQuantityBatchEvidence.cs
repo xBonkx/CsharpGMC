@@ -9,13 +9,14 @@ internal sealed class ScopedExcelQuantityBatchEvidence
 {
     internal const int MaxSelected = 32;
 
-    // An omitted position is an informational row, not a deletion or a
-    // quantity candidate. New and disputed incoming rows still require a
-    // different, explicitly approved writer.
+    // Omitted positions and exact matches that differ only in ignored
+    // prices/notes remain read-only. Real conflicts still block the write.
     internal static bool SupportsDifference(ExcelExistingDifference difference) =>
         difference.Kind is ExcelExistingChangeKind.Changed or ExcelExistingChangeKind.Unchanged ||
-        difference is { Kind: ExcelExistingChangeKind.DeletedInSource, Source: null, Existing: not null,
-            SafeToApply: false, SafeForBulk: false, CanConfirmLegacySource: false, Action: ExcelExistingAction.Skip };
+        difference is { Existing: not null, SafeToApply: false, SafeForBulk: false,
+            CanConfirmLegacySource: false, Action: ExcelExistingAction.Skip } &&
+        (difference is { Kind: ExcelExistingChangeKind.DeletedInSource, Source: null } ||
+         difference is { Kind: ExcelExistingChangeKind.Conflict, Source: not null, ReferenceOnlyPriceNoteDifference: true });
 
     internal sealed record Edit(int SourceOrdinal, ExcelExistingDbRow Existing,
         SqlEstimateIdentityOriginal.Row NativeOriginal, SqlWriteValue NextQuantity, SqlWriteValue NextProvenance)

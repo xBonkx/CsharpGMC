@@ -40,23 +40,24 @@ public static partial class SqlServerRateTransfer
             Rows.TryGetValue(recipientId, out var recipient) && recipient.Owner == Data.Target.Id &&
             donor.Parent is null && donor.StageSource is null && recipient.Parent is null && recipient.StageSource is null;
 
-        // First enabled surface: one automatic, unprotected material match.
-        // Leave the stored formula map and every other field exactly as read.
+        // One exact, unprotected material match. Replacing the reviewed native
+        // value requires explicit confirmation. No other field is written.
         internal OwnedCommand PrepareSingleCustomerPrice(int donorId, int recipientId, bool zeroConfirmed,
-            Guid operation, Guid session)
+            Guid operation, Guid session, bool replaceConfirmed = false)
         {
             if (!HasOwnedOrdinaryRatePair(donorId, recipientId))
                 throw new SqlWriteDependencyException("Перенос возможен только между обычными строками двух КП одного объекта.");
             var donor = Rows[donorId];
             var recipient = Rows[recipientId];
-            if (recipient.Price is not (null or 0d) || recipient.Price == 0d && !zeroConfirmed ||
+            if (recipient.Price is double previous &&
+                    (!double.IsFinite(previous) || (previous == 0d ? !zeroConfirmed : !replaceConfirmed)) ||
                 donor.Price is not double rate || !double.IsFinite(rate) || rate <= 0d ||
                 !HasNoCustomerFormula(donor) || !HasNoCustomerFormula(recipient))
-                throw new SqlWriteDependencyException("Допустима только одна исходная цена без формулы в пустую строку обычного КП.");
+                throw new SqlWriteDependencyException("Нужна цена без формулы; замену заполненной цены нужно подтвердить.");
 
             // Keep the entire match set: hiding other sources may not turn
             // an ambiguous match into a confirmed automatic match.
-            var pairs = RateTransfer.MakePreview(Data, [RateFields.Price], overwrite: false,
+            var pairs = RateTransfer.MakePreview(Data, [RateFields.Price], overwrite: replaceConfirmed,
                 allowZero: zeroConfirmed ? new HashSet<int> { donorId } : null);
             if (pairs.SingleOrDefault(r => r.Source.Id == donorId) is not
                 { Exact: true, Target.Id: var matched, Changes: [{ Field: RateFields.Price, Amount: var amount }] } ||

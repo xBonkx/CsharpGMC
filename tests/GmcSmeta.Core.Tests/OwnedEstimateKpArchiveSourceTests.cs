@@ -1,0 +1,55 @@
+namespace GmcSmeta.Core.Tests;
+
+public sealed class OwnedEstimateKpArchiveSourceTests
+{
+    private static string Source(string relative)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root!.FullName, relative));
+    }
+
+    [Fact]
+    public void OpenEstimateOffersScopedArchiveFromItsOwnReadySnapshot()
+    {
+        var menu = Source("src/GmcSmeta.App/EstimateView.DocumentActions.cs");
+        Assert.Contains("if (kp && _scopedReadNonce is { } archiveNonce)", menu);
+        Assert.Contains("ArchiveOwnedKpFromEstimate(document, this, archiveNonce)", menu);
+        Assert.Contains("Current() && main.CanOfferOwnedEstimateKpArchive(document, this, archiveNonce)", menu);
+        Assert.Contains("Contains(SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind) == true", menu);
+        var shell = Source("src/GmcSmeta.App/MainWindow.KpArchive.cs");
+        var gate = shell[shell.IndexOf("internal bool CanOfferOwnedEstimateKpArchive(", StringComparison.Ordinal)..
+            shell.IndexOf("private async void RunOwnedKpArchive(", StringComparison.Ordinal)];
+        Assert.Contains("Locked: false, IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null", gate);
+        Assert.Contains("doc.LegalIdentity?.AgreementId is null", gate);
+        Assert.Contains("d.StageOf == doc.Id || d.BaseContractId == doc.Id", gate);
+        Assert.Contains("IsCurrentEstimatePage(doc.Id, doc.ObjectId, estimate)", gate);
+        Assert.Contains("!o.Archived", gate);
+        Assert.Contains("CanStartDocumentMutation(doc)", gate);
+        Assert.Contains("if (CanOfferOwnedEstimateKpArchive(doc, estimate, nonce))", gate);
+        Assert.Contains("RunOwnedKpArchive(doc, nonce);", gate);
+        Assert.DoesNotContain("ToggleKpArchive", gate);
+        Assert.DoesNotContain("SqlWriteExecutor.ExecutePrepared", gate);
+    }
+
+    [Fact]
+    public void EstimateAndArchivedPreviewUseTheExistingConfirmedReversibleArchiveRoute()
+    {
+        var shell = Source("src/GmcSmeta.App/MainWindow.KpArchive.cs");
+        var start = shell.IndexOf("private async void RunOwnedKpArchive(", StringComparison.Ordinal);
+        var captured = shell.IndexOf("SqlKpArchiveCommand.CaptureAsync", start, StringComparison.Ordinal);
+        var confirmed = shell.IndexOf("MessageBoxResult.No) != MessageBoxResult.Yes", captured, StringComparison.Ordinal);
+        var dispatch = shell.IndexOf("queue.EnqueueScoped(prepared, ticket)", confirmed, StringComparison.Ordinal);
+        Assert.True(start >= 0 && captured > start && confirmed > captured && dispatch > confirmed);
+        Assert.Contains("!Current() || !command.Cursor.IsCompletedContinuationOf(ScopedShellCursor)", shell[confirmed..dispatch]);
+        Assert.Contains("_shellTrashOrder.Reserve();", shell[confirmed..dispatch]);
+        Assert.Contains("ReconcileOwnedSchema32(pending.Connection, pending.Nonce, command.Intent)", shell);
+        Assert.Contains("else RunOwnedKpArchive(doc, nonce);", shell);
+        var adapter = Source("src/GmcSmeta.Core/Db/SqlKpArchiveCommand.cs");
+        Assert.Contains("var archive = !doc.IsKpArchived;", adapter);
+        Assert.Contains("if (!SameNativeState(original, before))", adapter);
+        Assert.Contains("MarkerExists = Archive, Marker = marker", adapter);
+        Assert.Contains("if (!reader.Read()) return !reader.NextResult() && !archive;", adapter);
+    }
+}

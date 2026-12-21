@@ -92,8 +92,9 @@ public partial class RateTransferDialog : Window
         TargetText.Text = "В: " + targetTitle;
         if (_owned is not null)
         {
-            AllObjects.Visibility = SmrCheck.Visibility = MaterialsCheck.Visibility = OverwriteCheck.Visibility =
+            AllObjects.Visibility = SmrCheck.Visibility = MaterialsCheck.Visibility =
                 ChooseButton.Visibility = Visibility.Collapsed;
+            OverwriteCheck.Content = "Предлагать замену цены клиента";
             ApplyButton.Content = "Скопировать цену выбранной строки";
         }
         if (loadLegacy) LoadDocs();
@@ -191,7 +192,13 @@ public partial class RateTransferDialog : Window
 
     private void Invalidate_Changed(object sender, RoutedEventArgs e)
     {
-        if (IsLoaded) Invalidate();
+        if (!IsLoaded) return;
+        if (_owned is not null && ReferenceEquals(sender, OverwriteCheck))
+        {
+            ++_previewGeneration;
+            RefreshRows(); // Matching only: reuse the same native source and destination snapshot.
+        }
+        else Invalidate();
     }
 
     private void Refresh_Changed(object sender, RoutedEventArgs e) => RefreshRows();
@@ -320,8 +327,11 @@ public partial class RateTransferDialog : Window
         else
         {
             var all = _rows;
+            var offered = _owned is null
+                ? $"К переносу цен: {count}, поставщиков: {_rows.Count(r => r.SupplierChange is not null)}"
+                : $"Вариантов переноса: {count}. Сохраняется только выбранная строка.";
             InfoText.Text =
-                $"Точных совпадений: {all.Count(r => r.Exact)} · К переносу цен: {count}, поставщиков: {_rows.Count(r => r.SupplierChange is not null)} · " +
+                $"Точных совпадений: {all.Count(r => r.Exact)} · {offered} · " +
                 $"Уже с ценами: {all.Count(r => r.Status == "Уже есть расценки")} · " +
                 $"Не найдено: {all.Count(r => r.Status == "Не найдено")} · " +
                 $"На проверку: {all.Count(NeedsReview)}";
@@ -439,15 +449,19 @@ public partial class RateTransferDialog : Window
     {
         if (_applying || (_owned is not null && (WriteAttempted || !ApplyButton.IsEnabled)) || _data is not { } data ||
             (_owned is null ? string.IsNullOrWhiteSpace(_revision) : _ownedOriginal is null)) return;
-        var reviewed = _ownedOriginal;
+        if (_owned is { } owned)
+        {
+            if (_ownedOriginal is { } reviewed) await ApplyOwnedSelectionAsync(owned, reviewed);
+            return;
+        }
         var revision = _revision;
         var replace = OverwriteCheck.IsChecked == true || _allowZero.Count > 0;
         if (replace && MessageBox.Show(this,
                 "Заполненные цены, отмеченные в предпросмотре, будут заменены. Продолжить?",
                 "Подтвердить замену цен", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        if (!ReferenceEquals(_data, data) || !ReferenceEquals(_ownedOriginal, reviewed) || _revision != revision) return;
-        if (_owned is null ? revision != _expectedRevision || !_canApply() : !_canApply())
+        if (!ReferenceEquals(_data, data) || _revision != revision) return;
+        if (revision != _expectedRevision || !_canApply())
         {
             Invalidate();
             InfoText.Text = "Документ изменился. Закройте диалог и обновите смету.";
@@ -459,17 +473,6 @@ public partial class RateTransferDialog : Window
         var manual = new Dictionary<int, int>(_manual);
         var excluded = new HashSet<int>(_excluded);
         var allowZero = new HashSet<int>(_allowZero);
-        if (_owned is { } owned)
-        {
-            if (reviewed is null || !owned.SourceCurrent(reviewed.Data.Source.Id) ||
-                SelectedRow() is not { Exact: true, Target: { } target, Changes: [{ Field: RateFields.Price }] } row ||
-                OwnedPairUnavailable(row) || excluded.Contains(row.Source.Id)) return;
-            var generation = _previewGeneration;
-            await SubmitOwnedAsync(owned, reviewed, generation, () =>
-                reviewed.PrepareSingleCustomerPrice(row.Source.Id, target.Id, allowZero.Contains(row.Source.Id),
-                    Guid.NewGuid(), owned.Session));
-            return;
-        }
         _applying = true;
         IsEnabled = false;
         Exception? failure = null;
@@ -496,8 +499,41 @@ public partial class RateTransferDialog : Window
         DialogResult = true;
     }
 
+    private async Task ApplyOwnedSelectionAsync(OwnedSession owned,
+        SqlServerRateTransfer.OwnedOriginal reviewed)
+    {
+        var sourceId = reviewed.Data.Source.Id;
+        if (!owned.Ready() || !owned.SourceCurrent(sourceId) ||
+            SelectedRow() is not { Exact: true, Target: { } target, Changes: [{ Field: RateFields.Price, Amount: var proposed }] } row ||
+            OwnedPairUnavailable(row) || _excluded.Contains(row.Source.Id)) return;
+        var generation = _previewGeneration;
+        var overwrite = OverwriteCheck.IsChecked == true;
+        var previous = reviewed.Rows[target.Id].Price;
+        var replaceFilled = previous is not (null or 0d) && overwrite;
+        var replaceZero = previous == 0d && (overwrite || _allowZero.Contains(row.Source.Id));
+        if (previous is double current)
+        {
+            if ((!replaceFilled && !replaceZero) || !double.IsFinite(current) ||
+                target.Rate(RateFields.Price) is not decimal shown) return;
+            var culture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+            if (MessageBox.Show(this,
+                    $"«{target.SystemLabel} · {target.Name}»\nЦена клиента: {shown.ToString("0.######", culture)} → {proposed.ToString("0.######", culture)}.\nЗаменить только эту цену?",
+                    "Подтвердить замену цены", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        }
+        if (!owned.Ready() || !owned.SourceCurrent(sourceId) || generation != _previewGeneration ||
+            !ReferenceEquals(_ownedOriginal, reviewed) || !ReferenceEquals(SelectedRow(), row))
+        {
+            InfoText.Text = "Предпросмотр изменился. Повторите проверку.";
+            return;
+        }
+        await SubmitOwnedAsync(owned, reviewed, generation, row, () =>
+            reviewed.PrepareSingleCustomerPrice(row.Source.Id, target.Id, replaceZero,
+                Guid.NewGuid(), owned.Session, replaceConfirmed: replaceFilled));
+    }
+
     private async Task SubmitOwnedAsync(OwnedSession owned, SqlServerRateTransfer.OwnedOriginal reviewed,
-        int generation, Func<SqlServerRateTransfer.OwnedCommand> prepare)
+        int generation, TransferRow row, Func<SqlServerRateTransfer.OwnedCommand> prepare)
     {
         _applying = true;
         IsEnabled = false;
@@ -508,7 +544,8 @@ public partial class RateTransferDialog : Window
             // common owner to reserve FIFO, confirm it is still this preview.
             var command = await Task.Run(prepare);
             if (!owned.Ready() || !owned.SourceCurrent(reviewed.Data.Source.Id) ||
-                generation != _previewGeneration || !ReferenceEquals(_ownedOriginal, reviewed))
+                generation != _previewGeneration || !ReferenceEquals(_ownedOriginal, reviewed) ||
+                !ReferenceEquals(SelectedRow(), row))
             {
                 InfoText.Text = "Изменились КП или предпросмотр. Перенос не отправлен.";
                 return;

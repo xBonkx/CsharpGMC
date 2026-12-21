@@ -29,14 +29,17 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     private bool IsClipboardFamily => batch?[0].Row.Children is {Count:>0};
 
+    internal static bool SupportsClipboardFamilyTarget(Original section,CopiedRow row,long anchor) =>
+        row.Children is {Count:>0} children && children.Count<ParameterChunk &&
+        children.Count+1<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
+        SqlServerDatabase.ValidateCopiedRows([row]) is null &&
+        SupportsClipboardRoot(section,row with {Children=null},anchor);
+
     internal static bool SupportsClipboardFamily(Original section,CopiedRow row,long anchor,IReadOnlyList<int>? displayedChildren=null)
     {
-        if(row.Children is not {Count:>0} children || children.Count>=ParameterChunk ||
-            children.Count+1>SqlPositionOrderOriginal.MaxPositions-Members(section).Count ||
-            SqlServerDatabase.ValidateCopiedRows([row]) is not null ||
-            !SupportsClipboardRoot(section,row with {Children=null},anchor)) return false;
+        if(!SupportsClipboardFamilyTarget(section,row,anchor)) return false;
         var native=Members(section).Where(m=>m.ParentId==anchor).OrderBy(m=>m.Order).ToArray();
-        return native.Length==children.Count && native.All(m=>m.StageSource is null && m.Outside==false) &&
+        return native.Length==row.Children!.Count && native.All(m=>m.StageSource is null && m.Outside==false) &&
             (displayedChildren is null || native.Select(m=>m.Id).SequenceEqual(displayedChildren.Select(id=>(long)id)));
     }
 
@@ -46,9 +49,19 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal static SqlRootPositionInsertCommand CreateOwnedClipboardFamily(string nonce,Original section,CopiedRow row,
         IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)
     {
-        if (!Guid.TryParseExact(nonce,"N",out _) || !SupportsClipboardFamily(section,row,anchor) ||
+        if(!SupportsClipboardFamily(section,row,anchor))
+            throw new SqlWriteDependencyException("Изменился исходный состав комплектующих. Копирование отменено.");
+        return CreateOwnedPastedClipboardFamily(nonce,section,row,catalog,anchor,operation,owner);
+    }
+
+    // Paste checks the completed Ctrl+C snapshot at the app's clipboard
+    // boundary. The destination anchor need not have the same children.
+    internal static SqlRootPositionInsertCommand CreateOwnedPastedClipboardFamily(string nonce,Original section,CopiedRow row,
+        IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)
+    {
+        if (!Guid.TryParseExact(nonce,"N",out _) || !SupportsClipboardFamilyTarget(section,row,anchor) ||
             catalog.Count!=1+row.Children!.Count || catalog.Any(id=>id<=0))
-            throw new SqlWriteDependencyException("Изменились состав комплектующих или раздел. Копирование отменено.");
+            throw new SqlWriteDependencyException("Раздел или справочник не позволяют вставить все комплектующие.");
         // The ordinary legacy batch writer receives the preserved hierarchy,
         // while terminal proof uses the same canonical ordinal as its native OUTPUT.
         var family=row with {Children=Array.AsReadOnly(row.Children.ToArray())};

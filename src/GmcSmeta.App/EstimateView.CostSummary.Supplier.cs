@@ -168,6 +168,9 @@ public partial class EstimateView
         var witnesses = batch.Select(row => (row.Id, row.SelectedOriginal)).ToArray();
         var ids = witnesses.Select(row => row.Id).ToArray();
         var firstAssignment = witnesses[0].SelectedOriginal.IsProcurementAbsent;
+        var allowNewName = batch.Length <= SqlProcurementFieldCommand.MaxPositions &&
+            _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
+        var requiresCreation = firstAssignment;
 
         // The shared writer sets its own busy flag before rechecking this
         // witness. Only Ready(), not the FIFO owner fence, checks writer idle.
@@ -181,7 +184,7 @@ public partial class EstimateView
             (_summaryFeedObserved is { } current && current.Version == observed.Version &&
                 current.IsCompletedContinuationOf(observed)) &&
             _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) == true &&
-            (!firstAssignment || _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true) &&
+            (!requiresCreation || _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true) &&
             menuOwnerCurrent() && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, rows, hit) &&
             batch.All(target => target.Row.PositionId == target.Id &&
                 ReferenceEquals(originals.GetValueOrDefault(target.Id), target.SelectedOriginal) &&
@@ -195,7 +198,8 @@ public partial class EstimateView
             var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
             var dialog = new PromptDialog("Поставщик",
                 firstAssignment ? $"Первое назначение для {batch.Length} позиций. Введите имя поставщика, можно нового." :
-                    $"Поставщик для {batch.Length} позиций. Введите существующее имя; пустое поле — снять назначение.",
+                    allowNewName ? $"Поставщик для {batch.Length} позиций. Можно ввести новое имя; пустое поле — снять назначение." :
+                        $"Поставщик для {batch.Length} позиций. Введите существующее имя; пустое поле — снять назначение.",
                 currentNames.Length == 1 ? currentNames[0] : "", allowDefault: false) { Owner = window };
             dialog.EnableSupplierCompletion(SummaryRecs.Select(row => row.Supplier));
             if (dialog.ShowDialog() != true) return;
@@ -243,7 +247,14 @@ public partial class EstimateView
                         throw new SqlWriteDependencyException("Изменились поставщик или строка закупки. Обновите сводную.");
                     var directory = input.Length == 0 ? null : SqlSupplierChoice.ReadDirectory(conn, tx, cursor.ProtocolEpoch, token);
                     if (!SqlSupplierChoice.TryResolveDirectoryName(directory, input, out var choice))
-                        throw new InvalidOperationException("Назначение возможно только для однозначного имени из справочника.");
+                    {
+                        if (!allowNewName || directory is null ||
+                            directory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
+                            throw new InvalidOperationException("Назначение возможно только для однозначного имени из справочника.");
+                        var typed = SqlMaterialSupplierCreateCommand.ReassignSummaryBatchByName(nonce, native.ToArray(),
+                            input, Guid.NewGuid(), session);
+                        return SqlWriteExecutor.Prepare(typed.Intent, typed);
+                    }
                     if (native.All(row => Equals(row.Value.Value, choice?.Id))) return null;
                     var command = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, native,
                         Guid.NewGuid(), session, choice, Guid.NewGuid());
@@ -252,6 +263,7 @@ public partial class EstimateView
                 return captured;
             });
             if (prepared is null) return;
+            requiresCreation = prepared.Adapter is SqlMaterialSupplierCreateCommand;
             if (!Ready())
             {
                 if (!_detached && ReferenceEquals(estimate, _estimate))

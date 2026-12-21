@@ -12,6 +12,28 @@ public sealed class EstimateClipboardProjectionTests
             WorkPrice = 4m, Formulas = "{\"qty\":\"=1+1\"}" };
 
     [Fact]
+    public void FamilyStampRequiresAllOriginalDirectIdsInOrderAndNeverTreatsMissingChildrenAsAnOrdinaryRoot()
+    {
+        var native=new Dictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>
+            { [11]=(1,null,0,null,false),[12]=(1,11,1,null,false),[13]=(1,11,2,null,false) };
+        EstimateClipboardProjection.FamilyShape Classify(int[] shown,int copied,int total=3) =>
+            EstimateClipboardProjection.ClassifyFamily(11,1,total,native,shown,copied);
+        var rejected=EstimateClipboardProjection.FamilyShape.Unproven;
+        Assert.Equal(EstimateClipboardProjection.FamilyShape.Complete,Classify([12,13],2));
+        Assert.Equal(rejected,Classify([12],1));
+        Assert.Equal(rejected,Classify([],0));
+        Assert.Equal(rejected,Classify([13,12],2));
+        Assert.Equal(rejected,Classify([12,12],2));
+        Assert.Equal(rejected,Classify([12,13],2,4));
+        native[14]=(1,12,3,null,false); Assert.Equal(rejected,Classify([12,13],2,4));
+        native.Remove(14);
+        native[13]=(2,11,1,null,false); Assert.Equal(rejected,Classify([12,13],2));
+        native[13]=(1,11,2,4,false); Assert.Equal(rejected,Classify([12,13],2));
+        native.Remove(13); native.Remove(12);
+        Assert.Equal(EstimateClipboardProjection.FamilyShape.None,Classify([],0,1));
+    }
+
+    [Fact]
     public void BatchSourceRequiresDistinctRootsFromACompleteNativeTree()
     {
         var native=new Dictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>

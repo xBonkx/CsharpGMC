@@ -19,6 +19,26 @@ public static class EstimateClipboardProjection
             !native.Values.Any(row=>row.ParentId is int parent && ids.Contains(parent));
     }
 
+    internal enum FamilyShape { None,Complete,Unproven }
+
+    internal static FamilyShape ClassifyFamily(int anchor,int section,int total,
+        IReadOnlyDictionary<int,(int SystemId,int? ParentId,int? Order,long? StageSource,bool? Outside)>? native,
+        IReadOnlyList<int> displayedChildren,int copiedChildren)
+    {
+        if(native is null || native.Count!=total || !native.TryGetValue(anchor,out var root) ||
+            root.SystemId!=section || root.ParentId is not null || root.StageSource is not null || root.Outside!=false)
+            return FamilyShape.Unproven;
+        var direct=native.Where(kv=>kv.Value.ParentId==anchor).OrderBy(kv=>kv.Value.Order).ThenBy(kv=>kv.Key).ToArray();
+        if(direct.Length!=copiedChildren || !direct.Select(kv=>kv.Key).SequenceEqual(displayedChildren))
+            return FamilyShape.Unproven;
+        if(direct.Length==0) return FamilyShape.None;
+        var ids=direct.Select(kv=>kv.Key).ToHashSet();
+        return direct.All(kv=>kv.Value.SystemId==section && kv.Value.Order.HasValue &&
+            kv.Value.StageSource is null && kv.Value.Outside==false) &&
+            !native.Values.Any(p=>p.ParentId is int parent && ids.Contains(parent))
+            ? FamilyShape.Complete : FamilyShape.Unproven;
+    }
+
     public static List<CopiedRow> Build<T>(IReadOnlyList<T> rows,
         Func<T, EstimateRow> source, Func<T, bool> selected)
     {

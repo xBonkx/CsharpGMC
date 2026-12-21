@@ -19,6 +19,28 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void FamilyPastesAfterDifferentAnchorWithOneExactOrderedReceiptAndInverse()
+    {
+        var row=Source with { Children=[new("Деталь","м",3m,"заметка")] };
+        var section=Section() with { Members=[..Section().Members!,new(15,null,3,null,false)] };
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,13));
+        Assert.True(SqlRootPositionInsertCommand.SupportsClipboardFamilyTarget(section,row,13));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardFamilyTarget(section,row,12));
+        var forward=SqlRootPositionInsertCommand.CreateOwnedPastedClipboardFamily(Nonce,section,row,[23,29],13,Guid.NewGuid(),Session);
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="root_creation_after" && e.Expected.MatchesNative(13L));
+        var move=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.Equal(15L,move.Target.Id); Assert.True(move.Expected.MatchesNative(3)); Assert.True(move.Desired.MatchesNative(5));
+        SqlWriteExecutionResult Confirm(SqlRootPositionInsertCommand c,byte[]? ids)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))) { GeneratedIdentity=ids });
+        var receipt=Confirm(forward,SqlWriteGeneratedIds.Encode(forward.Intent,Nonce,[82L,65L]));
+        Assert.Throws<InvalidDataException>(()=>forward.CreateUndo(Session,receipt,Guid.NewGuid(),65L));
+        var undo=forward.CreateUndo(Session,receipt,Guid.NewGuid(),82L);
+        Assert.Contains(undo.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1");
+        Assert.Equal(move.Expected,Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="order").Desired);
+        Assert.False(undo.CreateRedo(Session,Confirm(undo,null),Guid.NewGuid()).RemovesRoot);
+    }
+
+    [Fact]
     public void CompleteDuplicateFamilyUsesExactChildOrderAndNormalizesOnlyLegacyChildFields()
     {
         var row=Source with { Children=[new("Деталь","м",3m,"изменение")] };
@@ -44,10 +66,17 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
-    public void FamilyWritesAreReachableOnlyFromDuplicateAndRejectForeignIncomingReferences()
+    public void FamilyWritesAreReachableFromDuplicateOrStampedPasteAndRejectForeignIncomingReferences()
     {
         var ui=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
         Assert.Contains("duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0}",ui);
+        Assert.Contains("pastedFamily is null || IsCurrentClipboardFamily(pastedFamily)",ui);
+        Assert.Contains("CreateOwnedPastedClipboardFamily(nonce,section,row,catalog,anchorId",ui);
+        var clipboard=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
+        Assert.Contains("EstimateClipboardProjection.ClassifyFamily(root.Id,root.Source.SystemId,document.Positions,",clipboard);
+        Assert.Contains("family.Token!=clipboardToken || !IsCurrentClipboardFamily(family)",clipboard);
+        Assert.Contains("stamp.Sequence==ClipboardMenuMetadata.Sequence",clipboard);
+        Assert.Contains("pastedFamily:family",clipboard);
         Assert.Contains("SupportsClipboardFamily(familySection,picked[0],root.Id,displayedChildren)",ui);
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
         Assert.Contains("p.parent_id=@familyRoot",sql);
@@ -252,7 +281,7 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("ClipboardRows.Any(r=>r.Children is { Count: > 0 })", route);
         Assert.Contains("EstimateGrid.SelectedItems.Count > 1", route);
         foreach (var reason in new[] { "Формат буфера обмена не поддерживается", "Скопировано строк:",
-            "Строка содержит комплектующие", "Выделено несколько строк", "Неподходящее место вставки" })
+            "скопируйте одну обычную строку со всеми её комплектующими", "Выделено несколько строк", "Неподходящее место вставки" })
             Assert.Contains(reason, route);
         Assert.Contains("ScopedClipboardRootRefusal(anchor, ClipboardIsOurs)", route);
         Assert.Contains("private string ScopedClipboardPasteRefusal()", route);

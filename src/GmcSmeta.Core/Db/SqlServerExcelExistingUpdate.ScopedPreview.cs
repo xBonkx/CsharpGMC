@@ -57,10 +57,12 @@ public static partial class SqlServerExcelExistingUpdate
                 token: ct, additionBlocker: origin.Projection.AdditionIssue,
                 composition: new ExcelExistingComposition(expected.ContractId, origin.ObjectId, origin.AreaMode,
                     origin.Projection.NativeSections));
-            var summary = string.Join("  |  ", plan.Differences.GroupBy(x => x.Kind).Select(g =>
-                g.Key == ExcelExistingChangeKind.DeletedInSource
-                    ? $"Нет в Excel, останутся в КП: {g.Count()}"
-                    : $"{g.Key}: {g.Count()}"));
+            var summary = string.Join("  |  ", plan.Differences.GroupBy(row => row switch
+                {
+                    { ReferenceOnlyPriceNoteDifference: true } => "Цены и примечания останутся из КП",
+                    { Kind: ExcelExistingChangeKind.DeletedInSource } => "Нет в Excel, останутся в КП",
+                    _ => row.Kind.ToString()
+                }).Select(g => $"{g.Key}: {g.Count()}"));
             var (apply, reason) = PrepareSpecificationPreviewApply(conn, tx, nonce, actual, cursor, plan,
                 origin.Projection.NativeSections.Count + origin.Projection.Rows.Count + 1, ct);
             if (apply is not null)
