@@ -162,6 +162,20 @@ public sealed class EstimateMovePreviewTests
     }
 
     [Fact]
+    public void AreaRootTransferKeepsComponentsAtEndOfTheOtherSystemWithoutChangingTotals()
+    {
+        var original = Document(false, extraComponents: true);
+        var rows = original.Rows.Select(r => r.Id == 2 ? r with { IsAreaSummary = true } : r).ToArray();
+        var doc = original with { Rows = rows, PositionsInOrder = rows.Where(r => !r.IsSystem).ToArray() };
+        var move = Assert.IsType<EstimateMovePreview.PositionsArrowStep>(
+            EstimateMovePreview.TryPlanPositionPlacement(doc, [2L], 8, 4, allowCrossSystem: true));
+        Assert.Equal(new[] { 1, 3, 4, 2, 20, 21, 22 }, move.Preview.PositionsInOrder.Select(r => r.Id));
+        Assert.True(move.Preview.PositionsInOrder.Single(r => r.Id == 2).IsAreaSummary);
+        Assert.All(move.Preview.PositionsInOrder.Where(r => r.ParentPositionId == 2), r => Assert.Equal(8, r.SystemId));
+        Assert.Same(doc.Totals, move.Preview.Totals);
+    }
+
+    [Fact]
     public void QueuedSubsectionTransferKeepsPositionsAndRejectsNestedDestination()
     {
         var original = SectionDocument(false);

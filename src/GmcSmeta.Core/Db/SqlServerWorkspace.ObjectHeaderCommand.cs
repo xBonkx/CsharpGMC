@@ -92,12 +92,16 @@ public static partial class SqlServerWorkspace
         // All displayed values and allowed tags are captured before user input.
         // Never recapture the selected tag after the modal returns.
         internal static Task<DialogBasis> CaptureDialogAsync(string cs,string nonce,long id,CancellationToken token=default,
-            SqlWriteFeedCursor? displayed=null) =>
+            SqlWriteFeedCursor? displayed=null, bool requireUnambiguousLegalCard=false) =>
             SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
             {
                 var checkpoint=SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn,tx,ct,displayed,null,null);
                 if (checkpoint.Cursor.IsPartial || !checkpoint.EnabledKinds.Contains(FixtureKind))
                     throw new SqlWriteDependencyException("Изменение свойств объекта не допущено.");
+                // The tree shortcut has no explicit legal selection; preserve the card's scope.
+                if (requireUnambiguousLegalCard && (!SqlServerAgreements.Enabled(conn, tx, ct) ||
+                    SqlServerAgreements.ReadEnabled(conn, id, tx, ct).Count > 1))
+                    throw new SqlWriteDependencyException("Откройте реквизиты объекта и выберите юридический договор.");
                 var values=Read(conn,tx,id,false);
                 var tags=new List<TagEvidence> {new("",null,null)};
                 using var cmd=new SqlCommand("SELECT TOP (257) id,[key],name,rules FROM dbo.tags ORDER BY name,[key]",conn,tx);

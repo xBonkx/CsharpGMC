@@ -69,6 +69,22 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
     }
 
     [Fact]
+    public void ContractTreeFolderTagUsesTheExactCurrentObjectAndExistingNarrowEditor()
+    {
+        var menu = Source("MainWindow.xaml.cs").Split("private void NavigationTree_ContextMenuOpening(")[1];
+        Assert.Contains("AddObjectCommand(\"Изменить папку и тег…\",", menu);
+        Assert.Contains("if (CanOpenFolderTag(obj))", menu);
+        Assert.Contains("OpenOwnedObjectHeaderAsync(obj.Id, objectNonce, folderAndTagOnly: true, requireUnambiguousLegalCard: true)", menu);
+        Assert.Contains("CanOpenFolderTag(selected), ownedHeader: true", menu);
+        var header = Source("MainWindow.OwnedObjectHeader.cs");
+        Assert.Contains("requireUnambiguousLegalCard: folderAndTagOnly && requireUnambiguousLegalCard", header);
+        Assert.Contains("if(dialog.ShowDialog()!=true || dialog.Values is not { } values || !IsCurrent()) return;", header);
+        Assert.Contains("basis.Display with { Folder=values.Folder,Form=values.Form }", header);
+        var reader = Source("Db/SqlServerWorkspace.ObjectHeaderCommand.cs", "GmcSmeta.Core");
+        Assert.Contains("SqlServerAgreements.ReadEnabled(conn, id, tx, ct).Count > 1", reader);
+    }
+
+    [Fact]
     public void PendingCreationUsesJournalRecoveryAndExactAuthoritativeCard()
     {
         var modal=Source("AgreementCardView.OwnedLegalCreate.cs");

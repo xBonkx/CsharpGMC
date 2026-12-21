@@ -13,7 +13,18 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         Assert.Contains("ApplyScopedSummaryMarkupAsync(ids, allRows: false, onlyEmpty: true)", menu);
         Assert.Contains("MenuCurrent() && new HashSet<long>(ids).SetEquals(SummarySelectedIds())", menu);
         Assert.Contains("original.Graph.Cells[new(SqlWriteEntity.Position, id, \"work_sell\")].Value is null", helpers);
-        Assert.Contains("SqlFinancialGraphCommand.SupportsSummaryWork(original, row.PositionId, \"work_sell\")", helpers);
+        var scope = helpers[helpers.IndexOf("private bool ScopedSummaryFillEmptyMarkupScope", StringComparison.Ordinal)..
+            helpers.IndexOf("// Both entry points", StringComparison.Ordinal)];
+        Assert.Contains("""_doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false }""", scope);
+        Assert.Contains("Kind: \"pos\", HasKids: false, IsTransport: false", scope);
+        Assert.Contains("SupplierMixed: false, SupplierGroupKey: null", scope);
+        Assert.Contains("row.MemberIds is [var id] && id == row.PositionId", scope);
+        Assert.Contains("SqlFinancialGraphCommand.TryGetSummaryWorkClearEvidence(original,", scope);
+        Assert.Contains("""new(id, row.SystemId, row.Name, row.Unit), "work_sell", out _)""", scope);
+        Assert.DoesNotContain("IsOrdinarySummaryWorkRow", scope);
+        Assert.DoesNotContain("_scopedSummaryNumbers", scope);
+        Assert.DoesNotContain("_scopedSummarySuppliers", scope);
+        Assert.DoesNotContain("row.IsFact", scope);
         var owner = BulkMarkup();
         var capture = owner.IndexOf("var selectedIds = planIds.ToHashSet()", StringComparison.Ordinal);
         var filter = owner.IndexOf("planIds = EmptySummaryWorkSellTargets(financial.Original, planIds).ToArray()", StringComparison.Ordinal);

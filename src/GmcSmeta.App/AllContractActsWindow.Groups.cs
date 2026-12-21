@@ -331,7 +331,7 @@ public partial class AllContractActsWindow
         e.Effects = DragDropEffects.Move;
     }
 
-    private async Task TransferAsync(long id, string to, Func<bool>? cardCurrent = null)
+    private async Task TransferAsync(long id, string to, Func<bool>? cardCurrent = null, bool confirm = false)
     {
         if (TransferBlockReason(id, to) is { } reason)
         {
@@ -342,10 +342,11 @@ public partial class AllContractActsWindow
         var act = _acts.Single(a => a.Id == id);
         var ids = new[] { id };
         var date = RequiredTransferDate(to, ids);
-        if (date is DateTime newDate)
+        if (confirm || date is not null)
         {
+            var dateNotice = date is DateTime newDate ? "\n\n" + TransferDateNotice(to, newDate) : "";
             if (MessageBox.Show(Window.GetWindow(this),
-                $"Перенести КС-2 № {act.Number} в КС-3 № {to}?\n\n" + TransferDateNotice(to, newDate),
+                $"Перенести КС-2 № {act.Number} в КС-3 № {to}?" + dateNotice,
                 "Перенос КС-2", MessageBoxButton.YesNo, MessageBoxImage.Question,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!ReferenceEquals(scope, _scope) || !CanTransfer(id, to) || RequiredTransferDate(to, ids) != date) return;
@@ -471,21 +472,8 @@ public partial class AllContractActsWindow
         var edit = new MenuItem { Header = "Перенести КС-2 из этой КС-3", IsEnabled = editable };
         foreach (var act in group.Acts)
         {
-            var id = act.Id;
             var entry = new MenuItem { Header = $"КС-2 № {act.Number} · {act.SourceName}" };
-            foreach (var target in _groups.Where(g => CanTransfer(id, g.Key)))
-            {
-                var to = target.Key;
-                var destination = new MenuItem { Header = "КС-3 № " + to };
-                destination.Click += async (_, _) => { if (StillCurrent()) await TransferAsync(id, to, cardCurrent); };
-                entry.Items.Add(destination);
-            }
-            if (compositionReason is null)
-            {
-                var create = new MenuItem { Header = "В новую КС-3…" };
-                create.Click += async (_, _) => { if (StillCurrent()) await TransferToNewGroupAsync(group, act, StillCurrent); };
-                entry.Items.Add(create);
-            }
+            AddSingleActTransferDestinations(entry, group, act, compositionReason is null, StillCurrent, cardCurrent);
             if (entry.Items.Count > 0) edit.Items.Add(entry);
         }
         edit.IsEnabled = editable && edit.Items.Count > 0;
@@ -506,6 +494,27 @@ public partial class AllContractActsWindow
             Add("Сохранить комплект в PDF…", true, () => OpenGroupKs3(key, "pdf"));
         }
         OpenOverviewMenu(menu);
+    }
+
+    private void AddSingleActTransferDestinations(MenuItem entry, KsWorkspaceProjection.Ks3Group group,
+        SqlServerActs.ActInfo act, bool canCreate, Func<bool> stillCurrent,
+        Func<bool>? cardCurrent = null, bool confirm = false)
+    {
+        foreach (var target in _groups.Where(g => CanTransfer(act.Id, g.Key)))
+        {
+            bool Current() => stillCurrent() && _groups.Any(g => ReferenceEquals(g, target)) &&
+                CanTransfer(act.Id, target.Key);
+            var destination = new MenuItem { Header = "КС-3 № " + target.Key };
+            destination.Click += async (_, _) =>
+            {
+                if (Current()) await TransferAsync(act.Id, target.Key, confirm ? Current : cardCurrent, confirm);
+            };
+            entry.Items.Add(destination);
+        }
+        if (!canCreate) return;
+        var create = new MenuItem { Header = "В новую КС-3…" };
+        create.Click += async (_, _) => { if (stillCurrent()) await TransferToNewGroupAsync(group, act, stillCurrent); };
+        entry.Items.Add(create);
     }
 
     private void AddMarkedTransferCommands(ContextMenu menu, KsWorkspaceProjection.Ks3Group group,

@@ -34,9 +34,9 @@ public sealed class EstimateDragMarkerSourceTests
         Assert.Contains("if (!_isKp && sameSystem) return false;", drag);
 
         var route = AppResourceSource.ReadSource("EstimateView.ScopedPositionTransfer.cs");
-        Assert.Contains("CaptureScopedPositionTransferOwner(selection) is not", route);
+        Assert.Contains("CaptureScopedPositionTransferOwner(selection, allowAreaSummary) is not", route);
         Assert.Contains("SqlPositionTransferOriginal.SupportsOwner(identity)", route);
-        Assert.Contains("await MoveScopedPositionBlockAsync(roots, target, after, selection, OwnerCurrent)", route);
+        Assert.Contains("await MoveScopedPositionBlockAsync(roots, target, after, selection,", route);
         Assert.Contains("await MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected,", drag);
     }
 

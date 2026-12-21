@@ -127,16 +127,37 @@ public partial class EstimateView
         finally { _scopedPositionTransferPreparing = false; }
     }
 
+    // The picker admits only one genuine m² root, the same source row as
+    // drag/drop. Group projections and mixed selections do not opt in.
+    private bool ScopedPickerIncludesAreaRoot(IReadOnlyList<EditableEstimateRow> selection) =>
+        _isKp && !_doc.IsStage && !IsMovePickerPinned &&
+        selection is [{ IsAreaSummary: true } row] && IsLiveDragRow(row);
+
+    private bool CanStartScopedPositionTransferFromPicker(IReadOnlyList<EditableEstimateRow> selection) =>
+        CanStartScopedPositionTransfer(selection, ScopedPickerIncludesAreaRoot(selection));
+
+    private bool ScopedPickerAreaDestinationCurrent(long target, long? after)
+    {
+        if (RowViewIndex.FindSection(checked((int)target)) is not { } section || !IsLiveDragRow(section))
+            return false;
+        // Last root in the destination (or its header when empty) must be a
+        // live drop target, not a row found only in the native graph.
+        return after is null || RowViewIndex.ByPositionId.GetValueOrDefault(checked((int)after.Value)) is { } anchor &&
+            anchor.Source.SystemId == target && anchor.Source.ParentPositionId is null && IsLiveDragRow(anchor);
+    }
+
     private async Task MoveScopedPositionsFromPickerAsync()
     {
         if (_scopedPositionTransferPreparing || !GridEditInteraction.TryCommitEditor(EstimateGrid) ||
             _estimate is not { } snapshot) return;
         var selection = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        var allowAreaSummary = ScopedPickerIncludesAreaRoot(selection);
         if (!EstimateTablePanel.IsVisible ||
-            CaptureScopedPositionTransferOwner(selection) is not { } capturedOwner) return;
+            CaptureScopedPositionTransferOwner(selection, allowAreaSummary) is not { } capturedOwner) return;
         var visit = _scopedEstimateVisit;
         using var selectionWatch = new ScopedTransferSelectionWatch(EstimateGrid);
-        bool OwnerCurrent() => !selectionWatch.Changed && capturedOwner();
+        bool OwnerCurrent() => !selectionWatch.Changed && capturedOwner() &&
+            (!allowAreaSummary || ScopedPickerIncludesAreaRoot(selection));
         var selectionBasis = selection.Select(row => (row.SortKey, Id: (long)(row.Source.ParentPositionId ?? row.Id))).ToArray();
         long[] roots;
         long target;
@@ -161,13 +182,15 @@ public partial class EstimateView
                     .Select(row => (Id: (long)row.Id, row.Name)).ToArray();
                 return (frozenRoots, choices, lastBySystem);
             });
-            if (!OwnerCurrent() || !CanStartScopedPositionTransfer(selection)) return;
-            var targets = pickerBasis.choices;
+            if (!OwnerCurrent() || !CanStartScopedPositionTransferFromPicker(selection)) return;
+            var targets = allowAreaSummary ? pickerBasis.choices.Where(choice =>
+                ScopedPickerAreaDestinationCurrent(choice.Id, pickerBasis.lastBySystem.GetValueOrDefault(choice.Id))).ToArray()
+                : pickerBasis.choices;
             if (targets.Length == 0) return;
             var picker = new SectionPickerDialog(targets) { Owner = Window.GetWindow(this) };
             if (picker.ShowDialog() != true || picker.SelectedSectionId is not long selectedTarget ||
                 !targets.Any(item => item.Id == selectedTarget)) return;
-            if (!OwnerCurrent() || !CanStartScopedPositionTransfer(selection))
+            if (!OwnerCurrent() || !CanStartScopedPositionTransferFromPicker(selection))
             {
                 if (ScopedPositionTransferVisitCurrent(visit))
                     SetStatus("Перенос не отправлен: смета или выделение изменились.", true);
@@ -186,6 +209,8 @@ public partial class EstimateView
 
         // The modal's original selection remains pinned during preparation
         // and through the shared FIFO's last pre-admission check.
-        await MoveScopedPositionBlockAsync(roots, target, after, selection, OwnerCurrent);
+        await MoveScopedPositionBlockAsync(roots, target, after, selection,
+            () => OwnerCurrent() && (!allowAreaSummary || ScopedPickerAreaDestinationCurrent(target, after)),
+            allowAreaSummary);
     }
 }

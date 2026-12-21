@@ -220,14 +220,16 @@ public partial class ProcurementPane
                 OpenScopedBuyOrder(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "File", shortcut: "F4", enabled: hasOrder);
-        MenuAction(menu, "Пришло на склад…", async (_, _) =>
-        {
-            if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
-                owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
-                CanOpenScopedFirstReceipt(selection))
-                await OpenScopedFirstReceiptAsync(selection);
-            else SetStatus("Первый приход доступен только для одной актуальной позиции без движений.");
-        }, "Download", enabled: hasFirstReceipt);
+        void AddFirstReceipt(string label, string defaultDocument = "", string? glyph = null) =>
+            MenuAction(menu, label, async (_, _) =>
+            {
+                if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
+                    owner is { IsLoaded: true } && ReferenceEquals(owner, Window.GetWindow(this)) &&
+                    CanOpenScopedFirstReceipt(selection))
+                    await OpenScopedFirstReceiptAsync(selection, defaultDocument);
+                else SetStatus("Первый приход доступен только для одной актуальной позиции без движений.");
+            }, glyph, enabled: hasFirstReceipt);
+        AddFirstReceipt("Пришло на склад…", glyph: "Download");
         MenuAction(menu, "Отдать в цех…", (_, _) =>
         {
             if (IsCurrentContext() && visit == _controlExportVisibilityGeneration &&
@@ -235,6 +237,8 @@ public partial class ProcurementPane
                 OpenScopedBuyShop(selection);
             else SetStatus("Данные или выбор изменились. Откройте меню заново.");
         }, "Settings", enabled: hasShop);
+        // Same as the legacy «in» action: only prefill the editable document.
+        AddFirstReceipt("Изготовлено → на склад…", "из цеха");
         return true;
     }
 

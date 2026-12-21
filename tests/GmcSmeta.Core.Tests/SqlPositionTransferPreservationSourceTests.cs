@@ -43,7 +43,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
         var source = File.ReadAllText(Path.Combine(AppResourceSource.AppDirectory(), "EstimateView.ScopedPositionTransfer.cs"));
         var route = source[source.IndexOf("private async Task MoveScopedPositionsFromPickerAsync()", StringComparison.Ordinal)..];
         var prepare = route.IndexOf("await Task.Run(() =>", StringComparison.Ordinal);
-        var guard = route.IndexOf("if (!OwnerCurrent() || !CanStartScopedPositionTransfer(selection", StringComparison.Ordinal);
+        var guard = route.IndexOf("if (!OwnerCurrent() || !CanStartScopedPositionTransferFromPicker(selection", StringComparison.Ordinal);
         var dialog = route.IndexOf("picker.ShowDialog()", StringComparison.Ordinal);
         var submit = route.IndexOf("await MoveScopedPositionBlockAsync(", StringComparison.Ordinal);
         Assert.True(prepare >= 0 && guard > prepare && dialog > guard && submit > dialog);
@@ -61,10 +61,10 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.NotNull(root);
         var source = File.ReadAllText(Path.Combine(root.FullName, "src", "GmcSmeta.App", "EstimateView.ScopedPositionTransfer.cs"));
         var route = source[source.IndexOf("private async Task MoveScopedPositionsFromPickerAsync()", StringComparison.Ordinal)..];
-        var capture = route.IndexOf("CaptureScopedPositionTransferOwner(selection)", StringComparison.Ordinal);
+        var capture = route.IndexOf("CaptureScopedPositionTransferOwner(selection, allowAreaSummary)", StringComparison.Ordinal);
         var modal = route.IndexOf("picker.ShowDialog()", StringComparison.Ordinal);
         var check = route.IndexOf("!OwnerCurrent()", modal, StringComparison.Ordinal);
-        var relay = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, after, selection, OwnerCurrent)", StringComparison.Ordinal);
+        var relay = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, after, selection,", StringComparison.Ordinal);
         Assert.True(capture >= 0 && modal > capture && check > modal && relay > check);
         Assert.Contains("ReferenceEquals(cursor, _scopedCursor)", source);
         Assert.Contains("ReferenceEquals(observed, _scopedFeedCursor)", source);
@@ -95,8 +95,8 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("ScopedPositionTransferVisitCurrent(visit)", captured);
         Assert.Contains("ReferenceEquals(items, EstimateGrid.ItemsSource)", captured);
         Assert.Contains("visit == _scopedEstimateVisit", transfer);
-        Assert.Contains("bool OwnerCurrent() => !selectionWatch.Changed && capturedOwner();", route[..modal]);
-        var submit = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, after, selection, OwnerCurrent)", StringComparison.Ordinal);
+        Assert.Contains("bool OwnerCurrent() => !selectionWatch.Changed && capturedOwner() &&", route[..modal]);
+        var submit = route.IndexOf("MoveScopedPositionBlockAsync(roots, target, after, selection,", StringComparison.Ordinal);
         Assert.True(submit > modal);
         Assert.Contains("!OwnerCurrent()", route[modal..submit]);
 
@@ -178,7 +178,7 @@ public sealed class SqlPositionTransferPreservationSourceTests
     }
 
     [Fact]
-    public void PersistedAreaRootsAreAllowedOnlyThroughTheExistingDragRoute()
+    public void PersistedAreaRootPickerUsesTheExistingDragEligibilityAndTransferWriter()
     {
         var app = AppResourceSource.AppDirectory();
         var transfer = File.ReadAllText(Path.Combine(app, "EstimateView.ScopedPositionTransfer.cs"));
@@ -188,7 +188,16 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("ScopedPositionTransferContextReady(scoped.Snapshot)", drag);
         Assert.Contains("MoveScopedPositionBlockAsync(source.Ids, destination.SystemId, destination.AfterId, selected,", drag);
         Assert.Contains("ownerCurrent: () => OwnerCurrent() && transferOwner(), allowAreaSummary: true", drag);
-        Assert.Contains("CaptureScopedPositionTransferOwner(selection) is not", transfer);
+        Assert.Contains("selection is [{ IsAreaSummary: true } row] && IsLiveDragRow(row)", transfer);
+        Assert.Contains("CaptureScopedPositionTransferOwner(selection, allowAreaSummary) is not", transfer);
+        Assert.Contains("anchor.Source.ParentPositionId is null && IsLiveDragRow(anchor)", transfer);
+        Assert.Contains("OwnerCurrent() && (!allowAreaSummary || ScopedPickerAreaDestinationCurrent(target, after))", transfer);
+        var menu = AppResourceSource.ReadSource("EstimateView.TemporaryView.cs");
+        Assert.Contains("CanStartScopedPositionTransferFromPicker(selection)", menu);
+        var shortcuts = AppResourceSource.ReadSource("EstimateView.Undo.cs");
+        Assert.Contains("selection.Any(row => ReferenceEquals(row, anchor)) && CanStartScopedPositionTransferFromPicker(selection)", shortcuts);
+        var history = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("SqlPositionTransferCommand positionTransfer => PrepareInverse(positionTransfer.CreateInverse(", history);
     }
 
     private static string DbSource(string file) =>

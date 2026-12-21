@@ -22,7 +22,7 @@ public partial class ProcurementPane
         _scopedBuyHistoryCursor is { IsPartial: false } observed && observed.IsCompletedContinuationOf(basis.Cursor) &&
         SqlServerProcurement.CanSelectFirstReceipt(basis, row.PositionId);
 
-    private async Task OpenScopedFirstReceiptAsync(ProcurementPreviewRow[] selected)
+    private async Task OpenScopedFirstReceiptAsync(ProcurementPreviewRow[] selected, string defaultDocument)
     {
         if (!CanOpenScopedFirstReceipt(selected) || _scopedBuySnapshot is not { } basis ||
             _scopedBuyHistoryCursor is not { } observed || _scopedBuyNonce is not { } nonce ||
@@ -51,7 +51,7 @@ public partial class ProcurementPane
             // admission, indexes and current stock are checked after input.
             // Same date, quantity, document and note as the ordinary receipt.
             // This route deliberately handles only the first delivery of one row.
-            var dialog = new ProcurementMovementDialog("in", selected, firstReceiptOnly: true) { Owner = owner };
+            var dialog = new ProcurementMovementDialog("in", selected, defaultDocument: defaultDocument, firstReceiptOnly: true) { Owner = owner };
             if (dialog.ShowDialog() != true) return;
             if (!Current() || dialog.Items is not [var item] || item.PositionId != selected[0].PositionId ||
                 dialog.MovementDate is not { } date || dialog.DirectToSite)

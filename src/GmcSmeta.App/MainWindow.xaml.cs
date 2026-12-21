@@ -1391,8 +1391,20 @@ public partial class MainWindow : Window
             AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived, ownedHeader:true);
             menu.Items.Add(new Separator());
             AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2", ownedHeader:true);
-            AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived,
-                ownedHeader:menuMode==NavigationMode.Kp);
+            if (menuNonce is { } objectNonce && menuMode == NavigationMode.Contracts)
+            {
+                bool CanOpenFolderTag(ObjectRow obj) => ScopedShellCursor is { IsPartial: false } &&
+                    !_objectHeaderBusy && _objectHeaderPending is null && _ownedPageRenameDraft is null &&
+                    CanOpenOwnedObjectLegalCard(obj);
+                AddObjectCommand("Изменить папку и тег…", obj =>
+                {
+                    if (CanOpenFolderTag(obj))
+                        _ = OpenOwnedObjectHeaderAsync(obj.Id, objectNonce, folderAndTagOnly: true, requireUnambiguousLegalCard: true);
+                }, "Edit", CanOpenFolderTag(selected), ownedHeader: true);
+            }
+            else
+                AddObjectCommand("Свойства объекта…", obj => EditObjectProperties(obj.Id), "Edit", !selected.Archived,
+                    ownedHeader:menuMode==NavigationMode.Kp);
             if (menuNonce is { } historyNonce)
             {
                 if (GetOwnedObjectHeaderHistory(selected,historyNonce,undo:true) is { } undoHeader)

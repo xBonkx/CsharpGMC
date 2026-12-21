@@ -105,7 +105,8 @@ public partial class MainWindow
             _=OpenOwnedObjectHeaderAsync(pending.ObjectId,pending.Nonce);
     }
 
-    private async Task OpenOwnedObjectHeaderAsync(int id,string nonce,bool folderAndTagOnly=false)
+    private async Task OpenOwnedObjectHeaderAsync(int id,string nonce,bool folderAndTagOnly=false,
+        bool requireUnambiguousLegalCard=false)
     {
         if (_objectHeaderBusy || _startupClosed) return;
         _objectHeaderBusy=true;
@@ -124,7 +125,8 @@ public partial class MainWindow
                 CaptureOwnedObjectHeaderContext(selected,nonce,page:folderAndTagOnly) is not { } context)
                 return;
             bool IsCurrent()=>OwnedObjectHeaderCurrent(context);
-            var basis=await HeaderCommand.CaptureDialogAsync(context.Route.Connection,nonce,id,displayed:context.Route.Cursor);
+            var basis=await HeaderCommand.CaptureDialogAsync(context.Route.Connection,nonce,id,displayed:context.Route.Cursor,
+                requireUnambiguousLegalCard: folderAndTagOnly && requireUnambiguousLegalCard);
             if(!IsCurrent() || !basis.Cursor.IsCompletedContinuationOf(ScopedShellCursor)) return;
             var dialog=new ObjectDialog(basis.DisplayTags,basis.Display,mode:context.Mode,
                 folderAndTagOnly:folderAndTagOnly) {Owner=this};

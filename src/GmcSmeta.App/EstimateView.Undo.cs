@@ -308,7 +308,8 @@ public partial class EstimateView
                     QueuePositionMoveFromPicker();
                 return;
             }
-            if (!CommandSelectionCurrent(selection) || selection.Any(row => row.IsSystem))
+            if (_scopedReadNonce is not null ? !CanStartScopedPositionTransferFromPicker(selection) :
+                !CommandSelectionCurrent(selection) || selection.Any(row => row.IsSystem))
             {
                 SetStatus("Выбери только реальные позиции для переноса.", true);
                 return;
@@ -463,6 +464,8 @@ public partial class EstimateView
 
         if (key == Key.Delete && selection.Any(row => row.IsPendingInsert))
             return selection.Any(row => ReferenceEquals(row, anchor)) && CanDeletePendingDrafts(selection);
+        if (_scopedReadNonce is not null && key == Key.M)
+            return selection.Any(row => ReferenceEquals(row, anchor)) && CanStartScopedPositionTransferFromPicker(selection);
         var reorder = modifiers == ModifierKeys.Alt && key is Key.Up or Key.Down;
         if (!CommandSelectionCurrent(selection, allowAreaSummary: reorder) || !selection.Any(row => ReferenceEquals(row, anchor)))
             return false;
@@ -482,8 +485,6 @@ public partial class EstimateView
         if (_scopedReadNonce is not null && reorder)
             return _estimate is { } document && (anchor.IsSystem || ScopedPositionOrderAdmitted) &&
                 ScopedStructureReady(document, selection, reorder: true);
-        if (_scopedReadNonce is not null && key == Key.M)
-            return CanStartScopedPositionTransfer(selection);
         if (!CanAppendImport(_serverRevision)) return false;
 
         var single = selection.Length == 1 && ReferenceEquals(EstimateGrid.SelectedItem, anchor);

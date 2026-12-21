@@ -76,6 +76,16 @@ public partial class AllContractActsWindow
             menu.Items.Add(entry);
         }
         Add(ActAction.Properties, "Свойства акта…", "Edit", "Свойства этого акта недоступны в текущем снимке.");
+        var group = _groups.SingleOrDefault(g => g.Key == KsWorkspaceProjection.GroupKey(act));
+        var transfer = new MenuItem { Header = "Перенести КС-2…" };
+        bool CanTransferHere() => StillCurrent() && act.ContractId == _contractId &&
+            group is not null && _groups.Any(g => ReferenceEquals(g, group)) &&
+            group.Acts.Any(a => ReferenceEquals(a, act)) && group.Acts.All(a => !a.Signed) &&
+            HasGroupWriteSnapshot(scope) && !HasGroupDeductions(scope, group.Key);
+        if (group is not null && CanTransferHere())
+            AddSingleActTransferDestinations(transfer, group, act, canCreate: true, stillCurrent: CanTransferHere, confirm: true);
+        transfer.IsEnabled = transfer.Items.Count > 0;
+        menu.Items.Add(transfer);
         bool CanMergeHere() => StillCurrent() && row.Marked && HasGroupWriteSnapshot(scope);
         if (CanMergeHere()) AppendMarkedMergeCommand(menu, CanMergeHere, CanMergeHere);
         menu.Items.Add(new Separator());

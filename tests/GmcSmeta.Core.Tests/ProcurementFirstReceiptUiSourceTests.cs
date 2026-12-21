@@ -15,7 +15,7 @@ public sealed class ProcurementFirstReceiptUiSourceTests
     {
         var menu = Source("ProcurementPane.Navigation.cs");
         Assert.Contains("var hasFirstReceipt = CanOpenScopedFirstReceipt(selection);", menu);
-        Assert.Contains("await OpenScopedFirstReceiptAsync(selection);", menu);
+        Assert.Contains("await OpenScopedFirstReceiptAsync(selection, defaultDocument);", menu);
         Assert.Contains("enabled: hasFirstReceipt", menu);
         Assert.Contains("if (PopulateScopedBulkStatusMenu(scopedMenu,", menu);
         Assert.Contains("PopulateScopedBulkStatusMenu(MovementMenu, selected, includeSupplier: true)", Source("ProcurementPane.xaml.cs"));
@@ -27,7 +27,7 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("selected is [var row]", scoped);
         Assert.Contains("SqlServerProcurement.CanSelectFirstReceipt(basis, row.PositionId)", scoped);
         Assert.Contains("!HasUnsubmittedBuyDetails()", scoped);
-        var dialog = scoped.IndexOf("new ProcurementMovementDialog(\"in\", selected, firstReceiptOnly: true)", StringComparison.Ordinal);
+        var dialog = scoped.IndexOf("new ProcurementMovementDialog(\"in\", selected, defaultDocument: defaultDocument, firstReceiptOnly: true)", StringComparison.Ordinal);
         var prepare = scoped.IndexOf("await SqlServerProcurement.PrepareFirstReceiptAsync", StringComparison.Ordinal);
         var enqueue = scoped.IndexOf("SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis, reviewedEdit: true)", StringComparison.Ordinal);
         Assert.True(dialog > 0 && prepare > dialog && enqueue > prepare);
@@ -43,6 +43,27 @@ public sealed class ProcurementFirstReceiptUiSourceTests
         Assert.Contains("следующую поставку этой позиции здесь не провести", Source("ProcurementMovementDialog.cs"));
         Assert.DoesNotContain("AddMovements(", scoped);
         Assert.DoesNotContain("TryBeginOperation(", scoped);
+    }
+
+    [Fact]
+    public void ManufacturedFirstReceiptUsesTheLegacyDocumentWithoutASecondStockWriter()
+    {
+        var menu = Source("ProcurementPane.Navigation.cs");
+        var begin = menu.IndexOf("void AddFirstReceipt(", StringComparison.Ordinal);
+        var end = menu.IndexOf("private void ProcurementStatusMenu_Click(", StringComparison.Ordinal);
+        Assert.True(begin >= 0 && end > begin);
+        var owned = menu[begin..end];
+        Assert.Contains("AddFirstReceipt(\"Пришло на склад…\", glyph: \"Download\");", owned);
+        Assert.Contains("AddFirstReceipt(\"Изготовлено → на склад…\", \"из цеха\");", owned);
+        Assert.Contains("Movement(\"Изготовлено → на склад…\", \"in\", document: \"из цеха\");", menu[end..]);
+        Assert.Contains("CanOpenScopedFirstReceipt(selection)", owned);
+        Assert.Contains("enabled: hasFirstReceipt", owned);
+        Assert.Single(owned.Split("await OpenScopedFirstReceiptAsync(", StringSplitOptions.None).Skip(1));
+        var dialog = Source("ProcurementMovementDialog.cs");
+        Assert.Contains("Text = edit?.Document ?? defaultDocument", dialog);
+        Assert.Contains("public string Document => _document.Text.Trim();", dialog);
+        var flows = Source("ProcurementPane.MovementFlows.cs");
+        Assert.Contains("item, date, dialog.Document, dialog.Note, _scopedBuySession", flows);
     }
 
     [Fact]

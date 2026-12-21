@@ -204,7 +204,10 @@ public partial class EstimateView
             (groups.Count != 0 || explicitRootIds.Length != 0) &&
             componentIds.All(id => ScopedMaterialsClearableComponent(basis, id) &&
                 basis.Originals[id].NativeParentId == _materialsById[id].ParentId);
-        if (ids.Length > 1 && componentIds.Length != 0 && _materialsMode == "sup_same" && !mixedComponentClear)
+        var explicitComponentClear = choice is null && groups.Count == 0 &&
+            ScopedMaterialsIndependentComponentSelection(basis, ids);
+        if (ids.Length > 1 && componentIds.Length != 0 && _materialsMode == "sup_same" &&
+            !mixedComponentClear && !explicitComponentClear)
             throw new SqlWriteDependencyException(choice is not null
                 ? "Назначение поставщика смешанной выборке с комплектующей недоступно."
                 : "Смешанная очистка требует полную группу поставщика.");
@@ -319,6 +322,12 @@ public partial class EstimateView
         basis.Originals.TryGetValue(id, out var original) &&
         original is { NativeParentId: not null, LegalOwner: null, LegalOutOfKp: not true };
 
+    private bool ScopedMaterialsIndependentComponentSelection(ScopedMaterialsSupplierBasis basis, long[] ids) =>
+        !basis.Locked && ids.Length > 1 && ids.All(id =>
+            ScopedMaterialsIndependentComponent(basis, id) &&
+            _materialsById.TryGetValue(id, out var source) && source.ParentId is long parent &&
+            basis.Originals[id].NativeParentId == parent);
+
     // Components are always outside the root supplier-group proof: they keep
     // only their exact native original CAS. Legal components are clear-only;
     // assignment remains refused above.
@@ -342,7 +351,12 @@ public partial class EstimateView
                     source.ParentId is not null &&
                     ScopedMaterialsClearableComponent(basis, row.PositionId) &&
                     basis.Originals[row.PositionId].NativeParentId == source.ParentId);
-            if (_scopedMaterialsSupplier?.Locked != true && !mixedClear) return null;
+            // Component-only selections never enter the root supplier
+            // grouping proof. Each existing purchase keeps its exact parent.
+            var componentClear = _scopedMaterialsSupplier is { } componentBasis &&
+                rows.All(row => row is { IsSub: true, IsGroup: false, IsSystemHeader: false }) &&
+                ScopedMaterialsIndependentComponentSelection(componentBasis, ids);
+            if (_scopedMaterialsSupplier?.Locked != true && !mixedClear && !componentClear) return null;
         }
         return rows;
     }

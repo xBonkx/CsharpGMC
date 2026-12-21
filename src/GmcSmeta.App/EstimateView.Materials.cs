@@ -2039,11 +2039,16 @@ public partial class EstimateView
             }
             var originals = _scopedMaterialsCells;
             var supplierContextCurrent = field == "supplier" ? CaptureScopedMaterialsSupplierContext() : null;
+            var independentComponentsClear = field == "supplier" && selection.Length == ids.Length &&
+                selection.All(row => row is { IsSub: true, IsGroup: false, IsSystemHeader: false }) &&
+                _scopedMaterialsSupplier is { } supplierBasis &&
+                ScopedMaterialsIndependentComponentSelection(supplierBasis, ids);
             var existingPlanClear = ExistingMaterialsPlanClear(field, ids, selection);
             var invoiceContextCurrent = field == "cost_price" || existingPlanClear ? CaptureScopedMaterialsInvoiceClearContext() : null;
             // Confirmation pumps the dispatcher. Do not clear an identical-looking
             // selection from a later Materials visit or a replacement feed owner.
-            var exactClear = field is "cost_note" or "price" or "purchase_price" || field == "cost_price" && selection.Length > 1;
+            var exactClear = field is "cost_note" or "price" or "purchase_price" ||
+                independentComponentsClear || field == "cost_price" && selection.Length > 1;
             var clearVisit = _materialsFeedVisit;
             var clearCursor = _scopedMaterialsCursor;
             var clearNonce = _scopedReadNonce;
@@ -2054,7 +2059,8 @@ public partial class EstimateView
             bool ExactClearOwnerChanged() => clearVisit != _materialsFeedVisit ||
                 !ReferenceEquals(clearCursor, _scopedMaterialsCursor) || clearNonce != _scopedReadNonce ||
                 clearSession != _scopedSession || !ReferenceEquals(clearSnapshot, _materialsData) ||
-                field == "cost_price" && selection.Length > 1 && !ReferenceEquals(clearOwner, _scopedCursor) ||
+                (independentComponentsClear || field == "cost_price" && selection.Length > 1) &&
+                    !ReferenceEquals(clearOwner, _scopedCursor) ||
                 existingPlanClear && (!ReferenceEquals(clearOwner, _scopedCursor) ||
                     !ReferenceEquals(clearSource, selection[0].Source) || invoiceContextCurrent?.Invoke() != true);
             var clearGrid = MaterialsGrid;
@@ -2068,7 +2074,7 @@ public partial class EstimateView
                 clearLoad == _materialsLoadVersion && clearOrder == _materialsOrderVersion &&
                 revision == _materialsRevision && revision == _serverRevision && !_materialsSearchDirty &&
                 !_materialsViewProjection.IsPending && !_materialsSearchProjection.IsPending && !_materialsProjection.IsPending &&
-                invoiceContextCurrent?.Invoke() != false &&
+                supplierContextCurrent?.Invoke() != false && invoiceContextCurrent?.Invoke() != false &&
                 clearGrid is not null && ReferenceEquals(clearGrid, MaterialsGrid) && ReferenceEquals(clearRows, clearGrid.ItemsSource) &&
                 !HasGridEdit(clearGrid) && GridSelectionScope.Rows(clearGrid, column).SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
                 MaterialsEditPolicy.ClearIds(field, selection.Select(SelectionRow)).SequenceEqual(ids);

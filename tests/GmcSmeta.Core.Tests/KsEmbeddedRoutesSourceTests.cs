@@ -606,13 +606,30 @@ public sealed class KsEmbeddedRoutesSourceTests
     }
 
     [Fact]
+    public void OwnedTreeMoveSharesExactDestinationsAndRequiresConfirmation()
+    {
+        var owned = Source("AllContractActsWindow.ActCommands.cs").Split("private void ShowOwnedActActionsMenu(")[1]
+            .Split("private void ShowActActionsMenu(")[0];
+        Assert.Contains("StillCurrent() && act.ContractId == _contractId", owned);
+        Assert.Contains("group.Acts.Any(a => ReferenceEquals(a, act)) && group.Acts.All(a => !a.Signed)", owned);
+        Assert.Contains("HasGroupWriteSnapshot(scope) && !HasGroupDeductions(scope, group.Key)", owned);
+        Assert.Contains("AddSingleActTransferDestinations(transfer, group, act, canCreate: true, stillCurrent: CanTransferHere, confirm: true)", owned);
+        var groups = Source("AllContractActsWindow.Groups.cs");
+        Assert.Contains("ReferenceEquals(g, target)", groups);
+        Assert.Contains("CanTransfer(act.Id, target.Key)", groups);
+        Assert.Contains("await TransferAsync(act.Id, target.Key, confirm ? Current : cardCurrent, confirm)", groups);
+        Assert.Contains("if (confirm || date is not null)", groups);
+        Assert.Contains("!CanTransfer(id, to) || RequiredTransferDate(to, ids) != date", groups);
+    }
+
+    [Fact]
     public void GroupMenuCanMoveOneActToNewGroupWithoutAnExistingDestination()
     {
         var route = Source("AllContractActsWindow.Groups.cs");
-        int entry = route.IndexOf("Header = \"В новую КС-3…\"", StringComparison.Ordinal);
-        int enable = route.IndexOf("edit.IsEnabled = editable && edit.Items.Count > 0;", StringComparison.Ordinal);
-        Assert.True(entry >= 0 && enable > entry);
-        Assert.Contains("await TransferToNewGroupAsync(group, act, StillCurrent)", route[entry..enable]);
+        Assert.Contains("AddSingleActTransferDestinations(entry, group, act, compositionReason is null, StillCurrent, cardCurrent)", route);
+        var destinations = route.Split("private void AddSingleActTransferDestinations(")[1].Split("private void AddMarkedTransferCommands(")[0];
+        Assert.Contains("Header = \"В новую КС-3…\"", destinations);
+        Assert.Contains("await TransferToNewGroupAsync(group, act, stillCurrent)", destinations);
         var move = route.Split("private async Task TransferToNewGroupAsync(")[1].Split("internal async Task ReassignAsync")[0];
         var modal = move.IndexOf("KsActPropertiesDialog.NewGroup", StringComparison.Ordinal);
         var revalidate = move.IndexOf("!Current()", modal, StringComparison.Ordinal);

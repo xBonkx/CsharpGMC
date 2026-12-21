@@ -321,9 +321,9 @@ public partial class EstimateView
                 writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionToSection(selection));
             ExplainDisabled(toSections, ToSectionsDisabledReason);
             Add("Перенести в другую систему…", () => MoveSection_Click(this, new RoutedEventArgs()),
-                _scopedReadNonce is not null ? CanStartScopedPositionTransfer(selection) : canWrite && positionsOnly && CanPlaceEstimateRows,
+                _scopedReadNonce is not null ? CanStartScopedPositionTransferFromPicker(selection) : canWrite && positionsOnly && CanPlaceEstimateRows,
                 "Ctrl+M", needsAnchor: false, glyph: "Layers",
-                writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionTransfer(selection));
+                writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionTransferFromPicker(selection));
             if ((canWrite || _scopedReadNonce is not null) && CanStartPriceLike() && ordinaryAnchor && sameAnchor && !selected.IsSub &&
                 selected.Source.ParentPositionId is null && _estimate is { } snapshot)
             {

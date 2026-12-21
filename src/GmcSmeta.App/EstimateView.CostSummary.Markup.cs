@@ -15,19 +15,20 @@ public partial class EstimateView
         IEnumerable<long> ids) => ids.Where(id =>
         original.Graph.Cells[new(SqlWriteEntity.Position, id, "work_sell")].Value is null);
 
+    // Markup owns work_cost/work_sell in the financial snapshot, not the
+    // supplier's purchase/invoice. The direct-row proof also fences name/unit,
+    // stages and exact system ownership for every selected row.
     private bool ScopedSummaryFillEmptyMarkupScope(IReadOnlyList<SummaryRow> selection, int positionCount,
         SqlFinancialGraphOriginal original) => _summaryMode == "kp" &&
         _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
         _estimate is { Locked: false, MoneyFromStages: false } &&
         selection.Count > 0 && selection.Count == positionCount &&
         _summaryFeedKinds?.Contains(SqlFinancialGraphCommand.FixtureKind) == true &&
-        _scopedSummaryNumbers is { } numbers && selection.All(row => IsOrdinarySummaryWorkRow(row) &&
-            !(_scopedSummarySuppliers?.GetValueOrDefault(row.PositionId) is { IsProcurementAbsent: false }) &&
-            numbers.Numbers.TryGetValue((row.PositionId, "work_sell"), out var native) &&
-            native.ContractId == original.Identity.ContractId && native.Identity.SystemId == row.SystemId &&
-            original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, row.PositionId, "system_id"), out var system) &&
-            system.MatchesNative(row.SystemId) &&
-            SqlFinancialGraphCommand.SupportsSummaryWork(original, row.PositionId, "work_sell"));
+        selection.All(row => row is { Kind: "pos", HasKids: false, IsTransport: false,
+                SupplierMixed: false, SupplierGroupKey: null } &&
+            row.MemberIds is [var id] && id == row.PositionId &&
+            SqlFinancialGraphCommand.TryGetSummaryWorkClearEvidence(original,
+                new(id, row.SystemId, row.Name, row.Unit), "work_sell", out _));
 
     // Both entry points recalculate work_sell from work_cost. They do not
     // maintain a second percentage field or silently transfer totals to the estimate.
