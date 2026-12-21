@@ -443,12 +443,12 @@ public sealed class SqlScopedFormulaPostJournalTests
         var command = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceKeyCommand.cs"));
         var physical = File.ReadAllText(Path.Combine(db, "SqlPurchasePriceWriteSql.cs"));
         Assert.Contains("SqlPurchasePriceKeyCommand { RequiresOwnedFormulaCreationJournalProof: true }", executor);
-        Assert.Contains("FixtureNonce, materialsSaleClear, formulaCreationHistory: true", command);
+        Assert.Contains("FixtureNonce, materialsPriceClear, formulaCreationHistory: true", command);
         Assert.Contains("directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof", command);
         var journal = physical.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
         var proof = physical.IndexOf("cmd.CommandText = terminalGroup is null ? replay + finalRead", StringComparison.Ordinal);
         Assert.True(journal >= 0 && proof > journal);
-        Assert.Contains("summarySameSaleGroup || directEstimateRoot", physical[..journal]);
+        Assert.Contains("summaryWorkDirect || directEstimateRoot", physical[..journal]);
         Assert.Contains("SqlPlainPositionRead.PlainOwnedRootReceiptEligibility", physical[..journal]);
         Assert.Contains("var exactPreimageFormula = directMaterialsPrice || directEstimateRoot", physical[..journal]);
         Assert.Contains("var verifyAreaRole = directEstimateRoot ||", physical[..journal]);

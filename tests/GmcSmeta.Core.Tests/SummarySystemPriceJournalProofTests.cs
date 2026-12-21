@@ -8,14 +8,14 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SummarySystemPriceJournalProofTests
 {
     static SqlScopedNumericCell Row(long id, double? native, bool formula,
-        SqlPositionNumericField field = SqlPositionNumericField.SalePrice, long system = 14)
+        SqlPositionNumericField field = SqlPositionNumericField.SalePrice, long system = 14, string name = "Фланец")
     {
         var b=(SqlNoteWriteBaseline)RuntimeHelpers.GetUninitializedObject(typeof(SqlNoteWriteBaseline));
         void Set(string name, object value)=>typeof(SqlNoteWriteBaseline)
             .GetField($"<{name}>k__BackingField", BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(b,value);
         Set(nameof(b.Schema32Fixture),true); Set(nameof(b.ProtocolEpoch),new Guid("11111111-2222-3333-4444-555555555555"));
         Set(nameof(b.ObjectId),13L); Set(nameof(b.ContractId),12L); Set(nameof(b.SystemId),system);
-        Set(nameof(b.PositionId),id); Set(nameof(b.Field),"note"); Set(nameof(b.Name),SqlWriteValue.From("Фланец"));
+        Set(nameof(b.PositionId),id); Set(nameof(b.Field),"note"); Set(nameof(b.Name),SqlWriteValue.From(name));
         Set(nameof(b.Unit),SqlWriteValue.From("шт")); Set(nameof(b.CatalogId),SqlWriteValue.From(null)); Set(nameof(b.Form),SqlWriteValue.From(""));
         var column = SqlPositionNumericPolicy.Column(field);
         var formulas = formula
@@ -90,7 +90,7 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("""Add("purchase_price", "Очистить закупочную цену материала", "Очистить закупочную цену материала");""", scoped);
         Assert.Contains("selection.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions", scoped);
         Assert.Contains("row.PositionId <= 0 || !ids.Add(row.PositionId)", scoped);
-        Assert.Contains("IsOrdinarySummaryWorkRow(row) && row.SystemId == system", scoped);
+        Assert.Contains("IsOrdinarySummaryWorkRow(row) &&", scoped);
         Assert.Contains("!originals.Numbers.TryGetValue((row.PositionId, field), out var number)", scoped);
         Assert.Contains("number.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false }", scoped);
         Assert.Contains("procurement?.GetValueOrDefault(row.PositionId) is not { IsProcurementAbsent: false }", scoped);
@@ -153,6 +153,63 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Contains("selection.Length > 1", source);
         Assert.Contains("SingleSummaryWorkSupplier", source);
         Assert.Contains("member.InvoiceFact.HasValue == row.IsFact", source);
+    }
+
+    [Theory]
+    [InlineData(SqlPositionNumericField.WorkCost, false)]
+    [InlineData(SqlPositionNumericField.WorkSell, true)]
+    [InlineData(SqlPositionNumericField.PurchasePrice, false)]
+    [InlineData(SqlPositionNumericField.SalePrice, true)]
+    public void CrossSystemClearUsesAllNameUnitGroupsButMutatesOnlySelectedIds(
+        SqlPositionNumericField field, bool requiresUnsigned)
+    {
+        SqlScopedNumericCell Native(long id, double? value, long system, string name, bool formula) =>
+            SqlPositionNumericPolicy.HasFormula(field) ? Row(id, value, formula, field, system, name) :
+                new(Row(id, null, false, system: system, name: name).Identity, field,
+                    SqlWriteValue.From(value), SqlWriteValue.From(null));
+
+        var selected = new[] { Native(15, 0d, 14, "Фланец", true), Native(16, 5.125, 23, "Отвод", true),
+            Native(17, null, 23, "Фланец", false) };
+        (string Name, string Unit)[] keys = [("Фланец", "шт"), ("Отвод", "шт")];
+        var group = SqlCostGroupOriginal.FromOwnedSummarySameSelection(selected, keys, [15, 16, 17, 18, 19]);
+        Assert.Equal(requiresUnsigned, group.RequiresUnsigned);
+        Assert.True(group.Matches(14, "Фланец", "шт", null));
+        Assert.True(group.Matches(23, "Отвод", "шт", null));
+        Assert.False(group.Matches(14, "Отвод", "м", null));
+        Assert.NotEqual(group.Evidence, SqlCostGroupOriginal.FromOwnedSummarySameSelection(
+            selected, keys, [15, 16, 17, 18, 20]).Evidence);
+        Assert.Equal(group.Evidence, SqlCostGroupOriginal.FromOwnedSummarySameSelection(
+            selected.Reverse().ToArray(), keys.Reverse(), [19, 17, 16, 15, 18]).Evidence);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummarySameSelection(selected, keys, [15, 17, 18, 19]));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlCostGroupOriginal.FromOwnedSummarySameSelection(
+            selected, [("Фланец", "шт")], [15, 16, 17, 18, 19]));
+
+        var session = Guid.NewGuid();
+        var column = SqlPositionNumericPolicy.Column(field);
+        var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(Guid.NewGuid().ToString("N"),
+            selected, Guid.NewGuid(), session, selected.ToDictionary(x => x.PositionId, _ => ""),
+            Guid.NewGuid(), group, requireInEstimate: true);
+        var prices = command.Intent.Changes.Where(x => x.Target.Field == column).ToArray();
+        Assert.Equal(new long[] { 15, 16, 17 }, prices.Select(x => x.Target.Id));
+        Assert.All(command.Intent.Changes, change => Assert.Contains(change.Target.Id, group.PositionIds));
+        Assert.All(prices, x => Assert.Equal(SqlWriteValue.From(field == SqlPositionNumericField.SalePrice ? 0d : (double?)null), x.Desired));
+        var undo = command.CreateInverse(session, Confirm(command), Guid.NewGuid());
+        Assert.Contains(group.Evidence, undo.Intent.Expectations);
+        Assert.Equal(selected.Select(x => x.Value), undo.Intent.Changes.Where(x => x.Target.Field == column).Select(x => x.Desired));
+        if (SqlPositionNumericPolicy.HasFormula(field))
+            Assert.Equal(selected.Select(x => x.FormulaEvidence), undo.Intent.Changes.Where(
+                x => x.Target.Field == SqlPositionNumericPolicy.FormulaTarget(field)).Select(x => x.Desired));
+    }
+
+    [Fact]
+    public void CrossSystemClearUsesTheUnfilteredNativeOwnerForMembershipAndExistingFifo()
+    {
+        var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        Assert.Contains("selection.Any(row => row.SystemId != system)", clear);
+        Assert.Contains("SummaryFullSameIds(data.Rows, groups)", clear);
+        Assert.Contains("FromOwnedSummarySameSelection(targets, groups", clear);
+        Assert.Contains("procurement?.GetValueOrDefault(row.PositionId) is not { IsProcurementAbsent: false }", clear);
+        Assert.Contains("ownerBeforeAdmission: Current", clear);
     }
 
     [Theory]

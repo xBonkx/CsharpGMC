@@ -53,15 +53,16 @@ public partial class EstimateView
         return (int)createdId;
     }
 
-    private bool CanStartScopedPositionInsert(EditableEstimateRow? row,bool component=false)
+    private bool CanStartScopedPositionInsert(EditableEstimateRow? row,bool component=false,IReadOnlyList<EditableEstimateRow>? selection=null)
     {
         if (_scopedReadNonce is null || _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) != true ||
             _estimate is not { } snapshot || row is null ||
             row.Source.SystemId<=0 ||
             _scopedStructureIdentity is not { Schema32Fixture:true,Kind:"kp",StageOf:null,AgreementId:null,BaseContractId:null,Form:"" } ||
             !ScopedStructureContextReady(snapshot) || !ScopedOrderViewReady ||
-            EstimateGrid.SelectedItems.Count!=1 || !ReferenceEquals(EstimateGrid.SelectedItem,row) ||
-            !CommandSelectionCurrent(new[] { row }))
+            (selection is null
+                ? EstimateGrid.SelectedItems.Count!=1 || !ReferenceEquals(EstimateGrid.SelectedItem,row) || !CommandSelectionCurrent(new[] { row })
+                : component || !selection.Contains(row) || !CommandSelectionCurrent(selection)))
             return false;
         if(_scopedPositionInsertOriginals is not { } originals || !originals.TryGetValue(row.Source.SystemId,out var original) ||
             original.Identity!=_scopedStructureIdentity ||

@@ -42,9 +42,10 @@ public sealed class SystemCopyTransactionSourceTests
             .Split("internal static void VerifyContractMap(", StringSplitOptions.None)[0];
         Assert.Contains("k.catalog_item_id,k.catalog_item_id,k.source_row,k.source_row", proof);
         Assert.Contains("s.catalog_item_id,d.catalog_item_id,s.source_row,d.source_row", proof);
-        Assert.Contains("var nativeColumns = wholeContract ?", physical);
-        Assert.Contains("var nativeOutput = wholeContract", physical);
-        Assert.DoesNotContain("qty_native", proof);
+        Assert.Contains("const string nativeColumns =", physical);
+        Assert.Contains("const string nativeOutput =", physical);
+        Assert.Contains("PositionNativeWitness", proof);
+        Assert.Contains("qty_native", SqlPositionCopy.PositionNativeWitness);
     }
 
     [Fact]
@@ -72,8 +73,8 @@ public sealed class SystemCopyTransactionSourceTests
         var writer = Source("GmcSmeta.Core", "Db/SqlServerSystemCopy.cs");
         Assert.Contains("var mappedPositions = new Dictionary<long, long>();", writer);
         Assert.Contains("var targetParent = subsection ? srcParent : null;", writer);
-        Assert.Contains("CopyMappedSection(conn, tx, sourceSystemId, newId, srcParent, targetParent, mappedPositions)", writer);
-        Assert.Contains("CopyMappedSection(conn, tx, subId, subCopy, sourceSystemId, newId, mappedPositions)", writer);
+        Assert.Contains("CopyMappedSection(conn, tx, sourceSystemId, newId, mappedPositions)", writer);
+        Assert.Contains("CopyMappedSection(conn, tx, subId, subCopy, mappedPositions)", writer);
         var dispatch = writer.IndexOf("var graph = CopyGraphInTransaction", StringComparison.Ordinal);
         var receipt = writer.IndexOf("DocumentWriteReceipt(conn, tx", StringComparison.Ordinal);
         var verify = writer.IndexOf("SqlPositionCopy.VerifySectionMap(", StringComparison.Ordinal);
@@ -104,6 +105,25 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("JOIN dbo.systems child ON child.parent_id=k.dst", physical);
         Assert.Contains("DATALENGTH(d.formulas),CONVERT(varbinary(max),d.formulas)", physical);
         Assert.Contains("AcceptMoveReceipt(result.Save)", Source("GmcSmeta.App", "EstimateView.SystemCopy.cs"));
+    }
+
+    [Fact]
+    public void SectionNamesAndAmountsAreProvedAgainstPhysicalOutputAfterAudit()
+    {
+        var copy = Source("GmcSmeta.Core", "Db/SqlServerSystemCopy.cs");
+        var insert = copy.Split("private static long InsertSystem(", 2)[1];
+        Assert.Contains("OUTPUT @source,INSERTED.id,@sourceParent,INSERTED.parent_id,", insert);
+        Assert.Contains("INTO #cross_copy_sections", insert);
+        Assert.Contains("SELECT dst FROM #cross_copy_sections WHERE src=@source", insert);
+        var positionCopy = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
+        var proof = positionCopy.Split("internal static void VerifySectionMap(", 2)[1]
+            .Split("internal static void VerifyContractMap(", 2)[0];
+        foreach (var column in new[] { "name", "heading", "source_num", "smr_amount" })
+        {
+            Assert.Contains($"CONVERT(varbinary(max),INSERTED.{column})", insert);
+            Assert.Contains($"DATALENGTH(k.dst_{column}),k.dst_{column}", proof);
+            Assert.Contains($"DATALENGTH(d.{column}),CONVERT(varbinary(max),d.{column})", proof);
+        }
     }
 
     [Theory]
@@ -186,7 +206,7 @@ public sealed class SystemCopyTransactionSourceTests
         Assert.Contains("SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId,", code);
         var physical = Source("GmcSmeta.Core", "Db/SqlPositionCopy.cs");
         Assert.Contains("!roots[parent].Outside", physical);
-        Assert.Contains("OUTPUT {source},inserted.id INTO @made(src,dst)", physical);
+        Assert.Contains("OUTPUT {source},inserted.id,{sourceSystem},inserted.system_id", physical);
         Assert.Contains("p.id={source} AND p.system_id={sourceSystem}", physical);
         Assert.Contains("expected.Remove(source)", physical);
         Assert.Contains("!made.TryAdd(source, target)", physical);

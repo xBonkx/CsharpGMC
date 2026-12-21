@@ -81,6 +81,26 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     }
 
     [Fact]
+    public void SpecialExtraDeletionCapturesReadOnlyGraphWithoutOpeningQuantityWriter()
+    {
+        var scoped = Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        Assert.Contains("quantityAdapter || extraAdapter && hasExistingExtra && sheet.Form.Length!=0", scoped);
+        Assert.Contains("if(graph is not null && quantityAdapter)", scoped);
+        Assert.Contains("else if(quantityAdapter && !hasFormula && manualSmr)", scoped);
+        Assert.Contains("if(quantityAdapter && graph is {Rows.Length:>0}", scoped);
+        Assert.Contains("quantityAdapter ? graph : null,fullRest", scoped);
+        Assert.Contains("!quantityAdapter && extraDeletion ? graph : null", scoped);
+        Assert.Contains("linkedDeletionTarget.HasValue ? _scopedInputs?.ExtraDeleteOnlyGraph : null", scoped);
+        Assert.Contains("(_scopedInputs?.ExtraDeleteOnlyGraph is null && ScopedExtraRowAvailable(row))", scoped);
+        Assert.Contains("graph.Header.Identity.GrossAdjustmentCents==extraGrossAdjustment", scoped);
+        Assert.Contains("graph is {SpecialWork:not null,Header.Identity.SpecialForm:not null}", scoped);
+        var editor = Read("GmcSmeta.App/ActsEditorView.xaml.cs");
+        Assert.Contains("remove.IsEnabled=CanExtraDelete();", editor);
+        Assert.Contains("ToolTipService.SetShowOnDisabled(remove,true);", editor);
+        Assert.Contains("DeleteScopedExtraAsync(hit,menuTarget,CanExtraDelete)", editor);
+    }
+
+    [Fact]
     public void ExtraMetadataEditSelectsTheModeSpecificGateAtBothEntrypointsAndAcrossTheModal()
     {
         var editor = Read("GmcSmeta.App/ActsEditorView.xaml.cs");
@@ -215,7 +235,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target)",method);
         Assert.Contains("ScopedExtraQuantityRowAvailable(scopedRow)",Read("GmcSmeta.App/ActsEditorView.xaml.cs"));
         Assert.Contains("!ScopedExtraQuantityRowAvailable(row) || !SameView() || CaptureScopedReadTarget()",method);
-        Assert.Contains("ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||",scoped);
+        Assert.Contains("(_scopedInputs?.ExtraDeleteOnlyGraph is null && ScopedExtraRowAvailable(row)) ||",scoped);
         Assert.Contains("FormulaGraph is {FullFormulaScope:true} graph",scoped);
         Assert.Contains("graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null :",scoped);
         Assert.Contains("graph.HasManualFinancialSettings || graph.AllowExtraFinancialMetadata",scoped);

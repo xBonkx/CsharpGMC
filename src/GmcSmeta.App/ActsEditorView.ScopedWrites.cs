@@ -20,7 +20,8 @@ public partial class ActsEditorView
         SqlActQuantityCommand.Original? FormulaGraph,SqlActQuantityCommand.FullRestOriginal? FullRest,
         SqlActSignatureCommand.Original? Signature,SqlActSignatureCommand.Original? Deletion,
         SqlActPropertiesCommand.Native? Properties,SqlActAdjustmentCommand.Original? Adjustment,bool ExtrasEnabled,bool ExtraDeletionEnabled,bool ExtraEditEnabled,
-        SqlActChargeOriginal? ExtraEditHeader,string? DeletionUnavailable,bool HasStoredFormula);
+        SqlActChargeOriginal? ExtraEditHeader,string? DeletionUnavailable,bool HasStoredFormula,
+        SqlActQuantityCommand.Original? ExtraDeleteOnlyGraph);
     private bool _scopedEditable;
     private ScopedActInputs? _scopedInputs;
     private readonly Guid _scopedSession=Guid.NewGuid();
@@ -75,7 +76,8 @@ public partial class ActsEditorView
     // The full special-form graph owns exact extra quantities, peer lines,
     // the financial header and terminal DS/charge proof. Do not
     // grant the narrow extra add/delete writer merely to edit a quantity.
-    private bool ScopedExtraQuantityRowAvailable(KsRowVm row) => ScopedExtraRowAvailable(row) ||
+    private bool ScopedExtraQuantityRowAvailable(KsRowVm row) =>
+        (_scopedInputs?.ExtraDeleteOnlyGraph is null && ScopedExtraRowAvailable(row)) ||
         ScopedExtraEditCanSubmit && row.OutOfKp && row.InAct && !row.IsSection &&
         _scopedInputs?.FormulaGraph is {FullFormulaScope:true} graph &&
         (graph.Header.Identity.SpecialForm is not null ? graph.SpecialWork is not null :
@@ -94,7 +96,9 @@ public partial class ActsEditorView
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         var expectedAgreementId = _scopedActAgreementId;
-        var displayedGraph=_scopedInputs?.FormulaGraph;
+        SqlActQuantityCommand.Original? DisplayedGraph()=>_scopedInputs?.FormulaGraph ??
+            (linkedDeletionTarget.HasValue ? _scopedInputs?.ExtraDeleteOnlyGraph : null);
+        var displayedGraph=DisplayedGraph();
         var displayedExtraHeader=protectedEditTarget.HasValue?_scopedInputs?.ExtraEditHeader:
             linkedDeletionTarget.HasValue && displayedGraph is {Header.Identity.GrossAdjustmentCents:not 0L}
                 ? displayedGraph.Header : null;
@@ -108,7 +112,7 @@ public partial class ActsEditorView
             allowDeletionChildStage:linkedDeletionTarget.HasValue && displayedGraph?.AllowChildStage==true);
         if(!Ready() || !IsCurrentReadCommand(target) || !ReferenceEquals(_sheet,sheet) ||
             expectedAgreementId != _scopedActAgreementId ||
-            !ReferenceEquals(_scopedInputs?.FormulaGraph,displayedGraph) ||
+            !ReferenceEquals(DisplayedGraph(),displayedGraph) ||
             protectedEditTarget.HasValue && !ReferenceEquals(_scopedInputs?.ExtraEditHeader,displayedExtraHeader))
             throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
         if (expectedAgreementId is long agreement && basis.Header.Identity.AgreementId != agreement)
@@ -218,7 +222,12 @@ public partial class ActsEditorView
         // adjusted special form. Full-rest separately requires an exact charge balance.
         var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!="pos" && hasExistingExtra;
         var manualSmr=SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,details.SmrMode);
-        if(!details.Signed && enabled.Contains(SqlActQuantityCommand.FixtureKind) && (manualSmr || details.SmrMode=="pos"))
+        var quantityAdapter=enabled.Contains(SqlActQuantityCommand.FixtureKind);
+        var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
+        // Special-form deletion needs the exact graph as read evidence even
+        // when this installation uses only the existing extra writer.
+        if(!details.Signed && (quantityAdapter || extraAdapter && hasExistingExtra && sheet.Form.Length!=0) &&
+            (manualSmr || details.SmrMode=="pos"))
         {
             var ids=sheet.Positions.Where(row=>!row.OutOfKp).Select(row=>row.PositionId).ToArray();
             if(ids.Length<=SqlActQuantityCommand.MaxFormulaRows &&
@@ -234,13 +243,13 @@ public partial class ActsEditorView
 
             // Reuse the full native capture for narrow plain edits. Larger
             // formula-free sheets keep the existing bounded batch capture.
-            if(graph is not null)
+            if(graph is not null && quantityAdapter)
             {
                 var otherByPosition=graph.OtherLines.ToLookup(other=>other.PositionId);
                 foreach(var row in graph.Rows)
                     quantities.Add(row.PositionId,new(graph.Header,[row],otherByPosition[row.PositionId].ToArray()));
             }
-            else if(!hasFormula && manualSmr)
+            else if(quantityAdapter && !hasFormula && manualSmr)
                 try
                 {
                     foreach(var basis in SqlActQuantityCommand.ReadPlainBatches(conn,tx,contractId,actId,ids,token,
@@ -254,7 +263,7 @@ public partial class ActsEditorView
                 catch(SqlWriteDependencyException) { /* unsupported header stays read-only */ }
         }
         SqlActQuantityCommand.FullRestOriginal? fullRest=null;
-        if(graph is {Rows.Length:>0} && enabled.Contains(SqlActChargeCommand.FixtureKind))
+        if(quantityAdapter && graph is {Rows.Length:>0} && enabled.Contains(SqlActChargeCommand.FixtureKind))
             try
             {
                 // The grouped metadata originals never enable individual charge inputs.
@@ -279,7 +288,6 @@ public partial class ActsEditorView
             catch(SqlWriteDependencyException) { /* unsupported financial shape */ }
         // No per-section SQL reads in the ordinary load. Capture the selected
         // section only when the corresponding modal command is requested.
-        var extraAdapter=!details.Signed && enabled.Contains(SqlActExtraCommand.FixtureKind);
         // Extended deletion needs the exact displayed financial and line
         // graph, not the header-only metadata edit capability. Add keeps
         // the original ordinary admission independently of deletion.
@@ -325,8 +333,9 @@ public partial class ActsEditorView
             }
             catch(SqlWriteDependencyException)
             { extras=extraDeletion=false; /* unsupported financial owner stays read-only */ }
-        return new(charges,quantities,graph,fullRest,signature,deletion,properties,adjustment,
-            extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader,deletionUnavailable,hasFormula);
+        return new(charges,quantities,quantityAdapter ? graph : null,fullRest,signature,deletion,properties,adjustment,
+            extras,extraDeletion,extras || extraEditHeader is not null,extraEditHeader,deletionUnavailable,hasFormula,
+            !quantityAdapter && extraDeletion ? graph : null);
     }
 
     private string ScopedDeleteUnavailableReason()

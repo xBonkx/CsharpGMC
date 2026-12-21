@@ -211,7 +211,7 @@ public sealed class RestComponentFormulaReadbackTests
         var retained = new SqlServerStages.RestRootOriginal("{}", default, null, Order: 19);
         Assert.Equal(19, retained.WithQuantityWrite().Order);
         Assert.False(retained.MatchesNative(retained with { Order = 7 }));
-        var existing = new SqlServerStages.RestComponentRefresh(3, 10d, 25, "{}", default, Order: -4);
+        var existing = new SqlServerStages.RestComponentRefresh(3, 10d, 25, "{}", default, Order: -4, AreaManual: null);
         Assert.True(existing.MatchesOrder(25, -4));
         Assert.False(existing.MatchesOrder(25, 7));
         Assert.False(existing.MatchesOrder(25, null));
@@ -220,6 +220,35 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False(pending.MatchesOrder(null, 0));
         Assert.True((pending with { DestinationId = 29 }).MatchesOrder(29, 0));
         Assert.False((pending with { DestinationId = 29 }).MatchesOrder(29, -4));
+    }
+
+    [Fact]
+    public void ResidualComponentManualAreaIsReadFromTheRightPhysicalRowBeforeAndAfterTheJournal()
+    {
+        const string relative = "src/GmcSmeta.Core/Db/SqlServerStages.RestReadback.cs";
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, relative))) root = root.Parent;
+        Assert.NotNull(root);
+        var source = File.ReadAllText(Path.Combine(root!.FullName, relative));
+        // Do not fall back to the source if the retained component's area is NULL.
+        Assert.Contains("CASE WHEN d.id IS NULL THEN src.area_manual ELSE d.area_manual END", source);
+        Assert.Contains("CASE WHEN d.id IS NULL THEN s.area_manual ELSE d.area_manual END", source);
+        Assert.Contains("expected.MatchesArea(areaManual)", source);
+        Assert.Contains("reader.IsDBNull(25) ? null : reader.GetDouble(25)", source);
+    }
+
+    [Fact]
+    public void ResidualComponentManualAreaPreservesNullAndExactFloat()
+    {
+        var retained = new SqlServerStages.RestComponentRefresh(3, 10d, 25, "{}", default, Order: 2, AreaManual: null);
+        Assert.True(retained.MatchesArea(null));
+        Assert.False(retained.MatchesArea(0d));
+        var pendingCopy = retained with { DestinationId = null, AreaManual = 2.5d };
+        var created = pendingCopy with { DestinationId = 29 };
+        Assert.True(created.MatchesArea(2.5d));
+        Assert.False(created.MatchesArea(Math.BitIncrement(2.5d)));
+        Assert.False(created.MatchesArea(null));
+        Assert.False((created with { AreaManual = 0d }).MatchesArea(BitConverter.Int64BitsToDouble(long.MinValue)));
     }
 
     [Fact]
@@ -270,7 +299,7 @@ public sealed class RestComponentFormulaReadbackTests
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(Math.BitIncrement(7d), 7d));
         Assert.False(SqlServerStages.MatchesNativeStageChildQuantity(null, 0d));
 
-        var component = new SqlServerStages.RestComponentRefresh(10, 7d, 25, "{\"price\":\"=2*3\"}", default, Order: 0);
+        var component = new SqlServerStages.RestComponentRefresh(10, 7d, 25, "{\"price\":\"=2*3\"}", default, Order: 0, AreaManual: null);
         Assert.True(component.Matches(10, 7d, 25, component.Formula));
         Assert.False(component.Matches(11, 7d, 25, component.Formula));
         Assert.False(component.Matches(10, Math.BitIncrement(7d), 25, component.Formula));

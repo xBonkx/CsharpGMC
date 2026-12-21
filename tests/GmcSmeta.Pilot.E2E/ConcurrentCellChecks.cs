@@ -312,7 +312,11 @@ internal static class ConcurrentCellChecks
                 {
                     "UPDATE p SET parent_id=" + originalPosition + " FROM dbo.positions p JOIN inserted a ON a.entity_id=p.system_id WHERE p.name=N'Original child';",
                     "UPDATE p SET formulas=N' ' FROM dbo.positions p JOIN inserted a ON a.entity_id=p.system_id WHERE p.name=N'Original child';",
-                    $"UPDATE dbo.systems SET [order]=[order]+999 WHERE contract_id={copyDoc} AND id={original};"
+                    $"UPDATE dbo.systems SET [order]=[order]+999 WHERE contract_id={copyDoc} AND id={original};",
+                    // The generated row alone or both images changing together must still refuse.
+                    "UPDATE p SET qty=42,price=99,note=N'bad' FROM dbo.positions p JOIN inserted a ON a.entity_id=p.system_id WHERE p.name=N'Original child';",
+                    $"UPDATE p SET extra_json=N'{{}} ' FROM dbo.positions p JOIN inserted a ON a.entity_id=p.system_id OR p.id={originalPosition} WHERE p.name=N'Original root';",
+                    "UPDATE d SET name=N'Unexpected',smr_amount=42 FROM dbo.systems d JOIN inserted a ON a.entity_id=d.id;"
                 })
                 {
                     Execute($"""
@@ -336,7 +340,7 @@ internal static class ConcurrentCellChecks
                             Scalar($"SELECT COUNT_BIG(*) FROM dbo.systems WHERE contract_id={copyDoc}") == systemCount &&
                             Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions p JOIN dbo.systems s ON s.id=p.system_id WHERE s.contract_id={copyDoc}") == positionCount &&
                             Scalar($"SELECT COUNT_BIG(*) FROM dbo.positions WHERE system_id={subsection} AND parent_id={originalPosition} AND DATALENGTH(formulas)=0") == 1,
-                            "S1 same-document copy rolls back tampered child, destination order, audit and revision");
+                            "S1 same-document copy rolls back tampered native payload, structure, audit and revision");
                         Require(Scalar($"SELECT [order] FROM dbo.systems WHERE id={original}") == originalOrder,
                             "S1 rejected copy restores the original section order");
                     }

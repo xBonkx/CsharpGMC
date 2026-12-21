@@ -187,7 +187,6 @@ public sealed class ContractCopyGraphSourceTests
         Assert.Contains("expected.Count != 0", copy);
 
         var code = Read("SqlPositionCopy.cs");
-        Assert.Contains("INSERT #cross_copy_sections(src,dst,src_parent,dst_parent) VALUES", code);
         var proof = code.Split("internal static void VerifyContractMap(")[1].Split("private static void CopyCore(")[0];
         var proofSection = proof[..proof.IndexOf("Contract copy section map changed", StringComparison.Ordinal)];
         Assert.Contains(binary ? $"DATALENGTH(k.{staged}),k.{staged}" : $"k.{staged}", proofSection);
@@ -210,7 +209,7 @@ public sealed class ContractCopyGraphSourceTests
     [InlineData("area_manual")]
     [InlineData("cost_note")]
     [InlineData("cost_color")]
-    public void WholeContractCopyBindsEachNativeFieldBeforeTriggers(string field)
+    public void BothCopyRoutesBindEachNativeFieldBeforeTriggers(string field)
     {
         var code = Read("SqlPositionCopy.cs");
         Assert.Contains($"CONVERT(varbinary(max),inserted.{field})", code);
@@ -220,7 +219,8 @@ public sealed class ContractCopyGraphSourceTests
         Assert.Contains($"CONVERT(varbinary(max),d.{field})", code);
         var section = code.Split("internal static void VerifySectionMap(")[1]
             .Split("internal static void VerifyContractMap(")[0];
-        Assert.DoesNotContain($"k.{field}_native", section);
+        Assert.Contains("PositionNativeWitness", section);
+        Assert.Contains($"k.{field}_native", SqlPositionCopy.PositionNativeWitness);
     }
 
     [Theory]
@@ -233,8 +233,7 @@ public sealed class ContractCopyGraphSourceTests
     [InlineData("work_cost", "sd", true)]
     public void TerminalNativeMoneyProjectionRejectsInjectedDrift(string field, string side, bool rejected)
     {
-        var code = Read("SqlPositionCopy.cs").Split("internal static void VerifyContractMap(")[1]
-            .Split("private static void CopyCore(")[0];
+        var code = SqlPositionCopy.PositionNativeWitness;
         var comparison = System.Text.RegularExpressions.Regex.Match(code,
             @"(?s)SELECT k\.qty_native,.*?CONVERT\(varbinary\(max\),d\.work_cost\)");
         Assert.True(comparison.Success, "Terminal proof does not compare the two rows with the saved pre-trigger bytes.");
@@ -288,16 +287,18 @@ public sealed class ContractCopyGraphSourceTests
         Assert.Contains("wholeContract: false, null,", copySection);
         var sectionProof = code.Split("internal static void VerifySectionMap(")[1]
             .Split("internal static void VerifyContractMap(")[0];
-        Assert.DoesNotContain("dst_extra", sectionProof);
+        Assert.Contains("PositionNativeWitness", sectionProof);
 
         var contractProof = code.Split("internal static void VerifyContractMap(")[1]
             .Split("private static void CopyCore(")[0];
-        Assert.Contains("CASE WHEN k.dst_extra_remapped=1 THEN k.src_extra ELSE k.dst_extra END", contractProof);
-        Assert.Contains("SELECT DATALENGTH(k.dst_extra),k.dst_extra", contractProof);
-        Assert.Contains("EXCEPT SELECT DATALENGTH(d.extra_json),CONVERT(varbinary(max),d.extra_json)", contractProof);
+        Assert.Contains("PositionNativeWitness", contractProof);
+        const string shared = SqlPositionCopy.PositionNativeWitness;
+        Assert.Contains("CASE WHEN k.dst_extra_remapped=1 THEN k.src_extra ELSE k.dst_extra END", shared);
+        Assert.Contains("SELECT DATALENGTH(k.dst_extra),k.dst_extra", shared);
+        Assert.Contains("EXCEPT SELECT DATALENGTH(d.extra_json),CONVERT(varbinary(max),d.extra_json)", shared);
 
         var batch = code.Split("private static void InsertBatch(")[1];
-        Assert.Contains("var extraColumns = wholeContract ?", batch);
+        Assert.Contains("const string extraColumns =", batch);
         Assert.Contains("dst_extra_remapped,dst_extra,src_extra", batch);
         Assert.Contains("var remapped = remapExtra(originalExtra)", batch);
         Assert.Contains("!string.Equals(originalExtra, remapped, StringComparison.Ordinal)", batch);
@@ -314,7 +315,7 @@ public sealed class ContractCopyGraphSourceTests
     public void WholeContractGraphChecksPhysicalOwnershipEdgesAndBothMembershipDirections()
     {
         var code = Read("SqlPositionCopy.cs");
-        Assert.Contains("cross is not null || wholeContract", code);
+        Assert.Contains("InsertBatch(connection, transaction, systems, chunk, made, remapExtra);", code);
         var proof = code.Split("internal static void VerifyContractMap(")[1]
             .Split("private static void CopyCore(")[0];
         Assert.Contains("SELECT @source,@target,k.src_parent,k.dst_parent", proof);

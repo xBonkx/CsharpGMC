@@ -648,14 +648,16 @@ public sealed class SqlCostGroupOriginal
         return result;
     }
 
-    // The toolbar may select several full "same" groups, including singleton
-    // groups. Reuse the same key-set evidence and single membership scan.
+    // The toolbar and clear menu can select several "same" groups, including
+    // singleton groups. The complete native membership is one shared witness.
     internal static SqlCostGroupOriginal FromOwnedSummarySameSelection(IReadOnlyList<SqlScopedNumericCell> rows,
         IEnumerable<(string Name, string Unit)> groups, IEnumerable<long>? fullGroupIds = null)
     {
         if (rows.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            rows.Any(row => row.Field != SqlPositionNumericField.WorkSell))
-            throw new ArgumentException("Exact bounded Summary markup selection required.");
+            rows[0].Field is not (SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell or
+                SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) ||
+            rows.Any(row => row.Field != rows[0].Field))
+            throw new ArgumentException("Exact bounded Summary price selection required.");
         var keys = groups.Take(rows.Count + 1).Select(key => MaterialsMerge.IdentityKey(key.Name, key.Unit))
             .OrderBy(key => key.Name, StringComparer.Ordinal).ThenBy(key => key.Unit, StringComparer.Ordinal).ToArray();
         if (keys.Length == 0 || keys.Length > rows.Count || keys.Distinct().Count() != keys.Length ||
@@ -668,6 +670,7 @@ public sealed class SqlCostGroupOriginal
         var ids = rows.Select(row => row.PositionId).Order().ToArray();
         var result = new SqlCostGroupOriginal(rows[0].ContractId, SqlCostGroupMode.Same, null,
             null, null, null, ids, selectedMaterialKeys: keys, selectedGroupIds: ids, ownedSummary: true,
+            summaryUnsigned: SqlPositionNumericPolicy.RequiresUnsigned(rows[0].Field),
             fullSummaryIds: fullGroupIds, financialSelection: true)
         { ProtocolEpoch = rows[0].Identity.ProtocolEpoch };
         result.RequireOwnedTargets(rows);

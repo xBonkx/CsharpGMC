@@ -92,8 +92,7 @@ public partial class EstimateView
         if(picked.Count>1 && _estimate is { } source)
         {
             var selected=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-            ordinaryBundle=selected.All(r=>!r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.IsVirtual && !r.IsGroup && !r.IsTypeHeader) &&
-                EstimateClipboardProjection.IsOrdinaryRootBundle(selected.Select(r=>r.Id).ToArray(),picked.Count,source.Positions,source.NativePositionOrders);
+            ordinaryBundle=IsOrdinaryClipboardBundle(selected,picked.Count,source);
         }
         // Prepare the Windows payload without disturbing the current token/rows.
         string exported;

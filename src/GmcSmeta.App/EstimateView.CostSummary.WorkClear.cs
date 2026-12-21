@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -75,6 +76,7 @@ public partial class EstimateView
             !selection.Any(row => ReferenceEquals(row, hit)) || hit.SystemId <= 0) return;
 
         var system = hit.SystemId;
+        var acrossSystems = selection.Any(row => row.SystemId != system);
         var session = _scopedSession;
         var contract = _contractId;
         var filter = _summaryTransportFilterVersion;
@@ -106,7 +108,7 @@ public partial class EstimateView
 
             bool RowMatches(SummaryRow row, SqlScopedNumericCell cell) =>
                 SummaryWorkClearIdentityMatches(row, cell) && (supplier is null
-                    ? IsOrdinarySummaryWorkRow(row) && row.SystemId == system &&
+                    ? IsOrdinarySummaryWorkRow(row) &&
                         procurement?.GetValueOrDefault(row.PositionId) is not { IsProcurementAbsent: false }
                     : SingleSummaryWorkSupplier(row, column!) == supplier &&
                         supplierMembers!.TryGetValue(row.PositionId, out var member) && member.InvoiceFact.HasValue == row.IsFact);
@@ -132,6 +134,15 @@ public partial class EstimateView
             {
                 if (supplier is not null && supplierMembers is not null)
                     return SqlCostGroupOriginal.FromOwnedSummarySupplierWorkCost(targets, supplier, supplierMembers);
+                if (acrossSystems)
+                {
+                    // Capture complete same-name/unit membership from the
+                    // unfiltered projection, not just the visible rows.
+                    var groups = targets.Select(cell => MaterialsMerge.IdentityKey(
+                        cell.Identity.Name.Value as string, cell.Identity.Unit.Value as string)).Distinct().ToArray();
+                    return SqlCostGroupOriginal.FromOwnedSummarySameSelection(targets, groups,
+                        SummaryFullSameIds(data.Rows, groups));
+                }
                 var fullGroupIds = data.Rows.Where(record => record.SystemId == system).Select(record => record.Id);
                 return SqlCostGroupOriginal.FromOwnedSummary(targets, SqlCostGroupMode.System,
                     systemId: system, fullGroupIds: fullGroupIds);

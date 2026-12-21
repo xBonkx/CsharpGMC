@@ -311,13 +311,15 @@ public sealed class SqlScopedPurchasePriceTests
         var app = Read("GmcSmeta.App/EstimateView.Materials.cs");
         Assert.Equal(1, app.Split("clearSalePrice: field == \"price\"", StringSplitOptions.None).Length - 1);
         Assert.Contains("ClearMaterialsAsync", app);
-        Assert.Contains("clearMaterialsSalePrice: clearSalePrice", app);
+        Assert.Contains("clearMaterialsPrice: clearSalePrice", app);
         var command = Read("GmcSmeta.Core/Db/SqlPurchasePriceKeyCommand.cs");
-        Assert.Contains("materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice", command);
-        Assert.Contains("Field, displayGroup, FixtureNonce, materialsSaleClear);", command);
-        Assert.Contains("materialsSaleClear: materialsSaleClear);", command);
+        Assert.Contains("materialsPriceClear || Field == SqlPositionNumericField.PurchasePrice", command);
+        Assert.Contains("Field, displayGroup, FixtureNonce, materialsPriceClear);", command);
+        Assert.Contains("materialsPriceClear: materialsPriceClear);", command);
         var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
-        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleClear", writer);
+        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsPriceClear", writer);
+        Assert.Contains("materialsPriceClear && terminalGroup is null)", writer);
+        Assert.Contains(".Append(SqlPlainPositionRead.PlainOwnedRootReceiptEligibility)", writer);
         var journal = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
         Assert.True(journal >= 0);
         Assert.Contains("terminalGroup is null ? replay + finalRead", writer[journal..]);
@@ -338,7 +340,7 @@ public sealed class SqlScopedPurchasePriceTests
         Assert.Contains("displayGroup?.RequireCurrent(connection, transaction);", command);
         Assert.Contains("RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null", command);
         var writer = Read("SqlPurchasePriceWriteSql.cs");
-        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsSaleClear || materialsSaleGroup", writer);
+        Assert.Contains("verifyUnchangedMaterialsPurchase || materialsPriceClear || materialsSaleGroup", writer);
         var journal = writer.IndexOf("SqlWriteReceiptStore.Record(connection, transaction, intent, receipt)", StringComparison.Ordinal);
         Assert.True(journal >= 0);
         Assert.Contains("finalRead + terminalGroup!.BindCurrent(cmd)", writer[journal..]);
@@ -357,7 +359,7 @@ public sealed class SqlScopedPurchasePriceTests
         var command = Read("SqlPurchasePriceKeyCommand.cs");
         Assert.Contains("FixtureNonce is not null && (Field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&", command);
         Assert.Contains("displayGroup?.Mode == SqlCostGroupMode.EstimateCatalog", command);
-        Assert.Contains("Field, displayGroup, FixtureNonce, materialsSaleClear);", command);
+        Assert.Contains("Field, displayGroup, FixtureNonce, materialsPriceClear);", command);
         Assert.Contains("SqlPurchasePriceKeyCommand { RequiresOwnedEstimatePriceLikeJournalProof: true }", Read("SqlWriteExecutor.cs"));
         var writer = Read("SqlPurchasePriceWriteSql.cs");
         Assert.Contains("var estimatePriceLike = (field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) &&", writer);

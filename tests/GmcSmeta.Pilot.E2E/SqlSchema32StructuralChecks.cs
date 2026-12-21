@@ -1853,7 +1853,7 @@ internal static partial class SqlSchema32StructuralChecks
                 SELECT (SELECT c.id,c.smr_amount,c.transport_amount,c.pnr_amount
                     FROM dbo.contracts c WHERE c.id IN(@full,@stage,@rest)
                     ORDER BY c.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS amounts,
-                    (SELECT p.id,p.qty,p.formulas,p.parent_id,p.stage_src,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost
+                    (SELECT p.id,p.qty,p.formulas,p.parent_id,p.stage_src,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,p.area_manual
                     FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                     WHERE sy.contract_id IN(@full,@stage,@rest)
                     ORDER BY p.id FOR JSON PATH, INCLUDE_NULL_VALUES) AS positions,
@@ -1871,7 +1871,8 @@ internal static partial class SqlSchema32StructuralChecks
         // Use the existing lifecycle callback to simulate late financial
         // drift after rest and parent money DML, in a rollback-only owned
         // transaction. A valid JSON formula is not enough: it must be exact.
-        foreach (var (field, child) in new[] { ("formulas", false), ("purchase_price", false), ("work_sell", false), ("work_cost", true) })
+        foreach (var (field, child) in new[] { ("formulas", false), ("purchase_price", false), ("work_sell", false), ("work_cost", true),
+            ("area_manual", true) })
         {
             var beforeFault = AllocationRollbackEvidence();
             var reached = false;
@@ -1902,7 +1903,7 @@ internal static partial class SqlSchema32StructuralChecks
                             });
                     }
                     catch (InvalidDataException ex) when (ex.Message ==
-                        (child ? "Изменился исходный состав, формула или цена комплектующего остатка." :
+                        (child ? "Изменились состав, формула, расценки или площадь комплектующего остатка." :
                             "Изменились исходные формулы или расценки корня остатка."))
                     { refused=true; }
                     Check(reached && refused,"Rest final financial witness accepted late drift.");

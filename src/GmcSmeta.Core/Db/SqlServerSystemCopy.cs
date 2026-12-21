@@ -160,16 +160,16 @@ public static class SqlServerSystemCopy
         var mappedPositions = new Dictionary<long, long>();
         SqlPositionCopy.BeginCrossDocumentMap(conn, tx);
         var targetParent = subsection ? srcParent : null;
-        var newId = InsertSystem(conn, tx, targetContractId, targetParent, newName, 0, srcSmr);
+        var newId = InsertSystem(conn, tx, sourceSystemId, srcParent, targetContractId, targetParent, newName, srcSmr);
         var mappedSections = new Dictionary<long, long> { [sourceSystemId] = newId };
-        SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId, srcParent, targetParent, mappedPositions);
+        SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId, mappedPositions);
         var newChildren = new List<long>();
         foreach (var (subId, _, subName, subSmr, _) in children)
         {
-            var subCopy = InsertSystem(conn, tx, targetContractId, newId, subName, 0, subSmr);
+            var subCopy = InsertSystem(conn, tx, subId, sourceSystemId, targetContractId, newId, subName, subSmr);
             mappedSections.Add(subId, subCopy);
             newChildren.Add(subCopy);
-            SqlPositionCopy.CopyMappedSection(conn, tx, subId, subCopy, sourceSystemId, newId, mappedPositions);
+            SqlPositionCopy.CopyMappedSection(conn, tx, subId, subCopy, mappedPositions);
         }
         var order = SystemCopySource.InsertCopyOrder(existing, same ? sourceSystemId : null,
             newId, newChildren, subsection);
@@ -248,16 +248,24 @@ public static class SqlServerSystemCopy
         return list;
     }
 
-    private static long InsertSystem(SqlConnection conn, SqlTransaction tx, long contractId,
-        long? parentId, string name, int order, decimal? smrAmount)
+    private static long InsertSystem(SqlConnection conn, SqlTransaction tx, long source, long? sourceParent,
+        long contractId, long? parentId, string name, decimal? smrAmount)
     {
-        using var insert = new SqlCommand(
-            "INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num) " +
-            "OUTPUT INSERTED.id VALUES (@cid,@parent,@name,@order,@smr,N'',N'')", conn, tx);
-        insert.Parameters.AddWithValue("@cid", contractId);
-        insert.Parameters.AddWithValue("@parent", parentId is null ? DBNull.Value : parentId.Value);
+        using var insert = new SqlCommand("""
+            SET NOCOUNT ON;
+            INSERT dbo.systems (contract_id,parent_id,name,[order],smr_amount,heading,source_num)
+            OUTPUT @source,INSERTED.id,@sourceParent,INSERTED.parent_id,
+                CONVERT(varbinary(max),INSERTED.name),CONVERT(varbinary(max),INSERTED.heading),
+                CONVERT(varbinary(max),INSERTED.source_num),CONVERT(varbinary(max),INSERTED.smr_amount)
+            INTO #cross_copy_sections(src,dst,src_parent,dst_parent,dst_name,dst_heading,dst_source_num,dst_smr_amount)
+            VALUES (@cid,@parent,@name,0,@smr,N'',N'');
+            SELECT dst FROM #cross_copy_sections WHERE src=@source;
+            """, conn, tx);
+        insert.Parameters.Add("@source", SqlDbType.BigInt).Value = source;
+        insert.Parameters.Add("@sourceParent", SqlDbType.BigInt).Value = (object?)sourceParent ?? DBNull.Value;
+        insert.Parameters.Add("@cid", SqlDbType.BigInt).Value = contractId;
+        insert.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)parentId ?? DBNull.Value;
         insert.Parameters.AddWithValue("@name", name);
-        insert.Parameters.AddWithValue("@order", order);
         insert.Parameters.AddWithValue("@smr", smrAmount is null ? DBNull.Value : (object)(double)smrAmount.Value);
         return SqlInteger.RequireInt64(insert.ExecuteScalar());
     }

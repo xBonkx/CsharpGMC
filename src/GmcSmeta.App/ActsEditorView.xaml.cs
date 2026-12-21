@@ -1181,7 +1181,8 @@ public partial class ActsEditorView : UserControl
                     "=" + string.Join("+", selectedRefs.Select(id => $"@{id}")));
         }
 
-        if ((CanExtra() || CanExtraDelete()) && !hit.IsSection && hit.OutOfKp && hit.InAct)
+        var showExtraDelete = menuTarget.ScopedNonce is not null;
+        if ((CanExtra() || showExtraDelete) && !hit.IsSection && hit.OutOfKp && hit.InAct)
         {
             menu.Items.Add(new Separator());
             if(CanExtra())
@@ -1195,9 +1196,19 @@ public partial class ActsEditorView : UserControl
                 menu.Items.Add(edit);
                 AddExtraMoveCommands(menu, hit, menuActId, menuRevision, CanExtra);
             }
-            if(CanExtraDelete())
+            if(showExtraDelete)
             {
                 var remove=ContextMenuIcons.Create("Удалить доппозицию","X",danger:true);
+                remove.IsEnabled=CanExtraDelete();
+                if(!remove.IsEnabled)
+                {
+                    ToolTipService.SetShowOnDisabled(remove,true);
+                    remove.ToolTip=_signed ? "Подписанный акт защищён от изменения." :
+                        _details?.ContractLocked==true ? "Договор заблокирован." :
+                        _scopedInputs?.ExtraDeletionEnabled!=true
+                            ? "Не удалось подтвердить состав строк и сумм для удаления."
+                            : "Завершите ввод или обновите КС-2.";
+                }
                 remove.Click+=async (_,_)=>await DeleteScopedExtraAsync(hit,menuTarget,CanExtraDelete);
                 menu.Items.Add(remove);
             }

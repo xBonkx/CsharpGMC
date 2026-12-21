@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -20,7 +21,7 @@ public sealed class ContractCopyTerminalMetadataTests
     [InlineData("cost_color", "s", true)]
     public void TerminalProofRejectsNativeDriftOnEitherRow(string field, string side, bool refused)
     {
-        var proof = TerminalSql();
+        const string proof = SqlPositionCopy.PositionNativeWitness;
         var comparison = Regex.Match(proof,
             @"(?s)SELECT DATALENGTH\(k\.num_native\).*?CONVERT\(varbinary\(max\),d\.cost_color\)");
         Assert.True(comparison.Success, "Terminal metadata must be compared to immutable pre-trigger output on both rows.");
@@ -68,7 +69,7 @@ public sealed class ContractCopyTerminalMetadataTests
     public void TerminalAreaMetadataPreservesOrdinaryBytesAndOnlyTheExactRemap(bool remapped,
         string? nativeSource, string? actualSource, string? actualTarget, bool refused)
     {
-        var proof = TerminalSql();
+        const string proof = SqlPositionCopy.PositionNativeWitness;
         var target = Regex.Match(proof,
             @"(?s)SELECT DATALENGTH\(k\.dst_extra\),k\.dst_extra\s+EXCEPT SELECT DATALENGTH\(d\.extra_json\),CONVERT\(varbinary\(max\),d\.extra_json\)");
         var source = Regex.Match(proof,
@@ -86,13 +87,6 @@ public sealed class ContractCopyTerminalMetadataTests
         cmd.Parameters.AddWithValue("@actualSrc", BytesOrNull(actualSource));
         cmd.Parameters.AddWithValue("@actualDst", BytesOrNull(actualTarget));
         Assert.Equal(refused ? 1L : 0L, (long)cmd.ExecuteScalar()!);
-    }
-
-    private static string TerminalSql()
-    {
-        var path = Path.Combine(AppResourceSource.AppDirectory(), "..", "GmcSmeta.Core", "Db", "SqlPositionCopy.cs");
-        return File.ReadAllText(path).Split("internal static void VerifyContractMap(")[1]
-            .Split("private static void CopyCore(")[0];
     }
 
     // Only the native byte conversion is pre-applied. The correlated SELECT /

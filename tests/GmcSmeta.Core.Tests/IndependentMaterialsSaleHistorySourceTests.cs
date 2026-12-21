@@ -18,8 +18,9 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
         Assert.Contains("CaptureMaterialsSaleHistoryOwner(undo, previous)", router);
         Assert.Contains("ownerBeforeAdmission: numericOwner ?? identityOwner", router);
         var feed = Read("EstimateView.ScopedMaterialsFeed.cs");
-        var gate = feed[feed.IndexOf("private bool IsVisibleMaterialsSaleHistory(")..feed.IndexOf("private bool CanPollScopedMaterials()")];
+        var gate = feed[feed.IndexOf("private bool IsVisibleMaterialsSaleHistory(")..feed.IndexOf("private bool CanPollScopedMaterials(")];
         Assert.Contains("IsDirectMaterialsSalePrice: true", gate);
+        Assert.Contains("IsExplicitMaterialsPriceClear: true", gate);
         Assert.Contains("_materialsRevision.Length != 0 && _materialsRevision == _serverRevision", gate);
         Assert.Contains("cursor.IsCompletedContinuationOf(_scopedCursor)", gate);
         Assert.Contains("number.MatchesOwnedReadback(receipt, cells.Numbers)", gate);
@@ -95,32 +96,55 @@ public sealed class IndependentMaterialsSaleHistorySourceTests
     }
 
     [Theory]
-    [InlineData(33)]
-    [InlineData(2500)]
-    public void ExplicitMaterialsClearIsOneAtomicPriceAndFormulaReceipt(int count)
+    [InlineData(33, SqlPositionNumericField.SalePrice)]
+    [InlineData(33, SqlPositionNumericField.PurchasePrice)]
+    [InlineData(2500, SqlPositionNumericField.SalePrice)]
+    [InlineData(2500, SqlPositionNumericField.PurchasePrice)]
+    public void ExplicitMaterialsClearIsOneAtomicPriceAndFormulaReceipt(int count, SqlPositionNumericField field)
     {
         var epoch = Guid.NewGuid();
         var session = Guid.NewGuid();
         var rows = Enumerable.Range(1, count).Select(i => new SqlScopedNumericCell(OrdinaryRoot(epoch, i),
-            SqlPositionNumericField.SalePrice, SqlWriteValue.From(i % 3 == 0 ? null : i % 3 == 1 ? 0d : 12.5d),
+            field, SqlWriteValue.From(i % 3 == 0 ? null : i % 3 == 1 ? 0d : 12.5d),
             SqlWriteValue.From(i % 3 == 2 ? "\"25/2\"" : null))).ToArray();
+        var column = SqlPositionNumericPolicy.Column(field);
+        var sale = field == SqlPositionNumericField.SalePrice;
         var command = SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(epoch.ToString("N"), rows,
-            Guid.NewGuid(), session, rows.ToDictionary(r => r.PositionId, _ => "0"), Guid.NewGuid(),
-            requireInEstimate: true, clearMaterialsSalePrice: true);
+            Guid.NewGuid(), session, rows.ToDictionary(r => r.PositionId, _ => sale ? "0" : ""), Guid.NewGuid(),
+            requireInEstimate: true, clearMaterialsPrice: true);
         Assert.True(command.IsOwnedFinancialSelection && command.RequiresOwnedMaterialsJournalProof);
+        Assert.True(command.IsExplicitMaterialsPriceClear);
         Assert.NotNull(command.Intent.AtomicGroupId);
         Assert.Equal(count * 2, command.Intent.Changes.Count);
         Assert.All(command.Intent.Changes, change =>
         {
-            Assert.True(change.Target.Field is "formula_price" or "price");
-            Assert.Equal(change.Target.Field == "formula_price" || change.Target.Id % 3 == 0
+            Assert.True(change.Target.Field == "formula_" + column || change.Target.Field == column);
+            Assert.Equal(change.Target.Field != column || !sale || change.Target.Id % 3 == 0
                 ? null : (object)0d, change.Desired.Value);
         });
-        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
-            new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        Assert.DoesNotContain(command.Intent.Expectations, x => x.Target.Entity == SqlWriteEntity.Procurement);
+        static SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand cmd) => new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent, cmd.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
+        var result = Confirm(command);
         var undo = command.CreateInverse(session, result, Guid.NewGuid());
-        Assert.True(undo.RequiresOwnedMaterialsJournalProof);
+        Assert.True(undo.IsExplicitMaterialsPriceClear && undo.RequiresOwnedMaterialsJournalProof);
+        Assert.Equal(command.Intent.AtomicGroupId, undo.Intent.AtomicGroupId);
         Assert.Equal(command.Intent.Changes.Select(c => (c.Target, c.Expected)), undo.Intent.Changes.Select(c => (c.Target, c.Desired)));
+        var redo = undo.CreateInverse(session, Confirm(undo), Guid.NewGuid());
+        Assert.Equal(command.Intent.Changes.ToArray(), redo.Intent.Changes.ToArray());
+    }
+
+    [Theory]
+    [InlineData(33, "0")]
+    [InlineData(2501, "")]
+    public void LargeMaterialsPlanClearDoesNotAcceptNonEmptyInputsOrTruncatedSelections(int count, string input)
+    {
+        var epoch = Guid.NewGuid();
+        var rows = Enumerable.Range(1, count).Select(i => new SqlScopedNumericCell(OrdinaryRoot(epoch, i),
+            SqlPositionNumericField.PurchasePrice, SqlWriteValue.From(12.5d), SqlWriteValue.From(null))).ToArray();
+        Assert.Throws<ArgumentException>(() => SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(epoch.ToString("N"), rows,
+            Guid.NewGuid(), Guid.NewGuid(), rows.ToDictionary(r => r.PositionId, _ => input), Guid.NewGuid(),
+            requireInEstimate: true, clearMaterialsPrice: true));
     }
 
     [Fact]

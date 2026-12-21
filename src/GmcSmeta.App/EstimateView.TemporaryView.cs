@@ -165,9 +165,7 @@ public partial class EstimateView
             if (document?.Locked == true)
                 return "Смета подписана и заблокирована.";
             if (_scopedReadNonce is not null)
-                return nSel > 1
-                    ? "Массовое дублирование пока недоступно.\nВыберите одну позицию без комплектующих."
-                    : "В S-01 доступна копия одной обычной позиции без комплектующих в подходящем разделе.";
+                return ScopedDuplicateDisabledHint;
             if (!canWrite)
                 return "Дождитесь сохранения или обновления сметы.";
             return "Выберите обычные позиции или комплектующие без заголовков и групп.";
@@ -293,13 +291,8 @@ public partial class EstimateView
         }
         if (realSelected && selected is { IsSystem: false })
         {
-            bool ScopedDuplicateReady()
-            {
-                if (_scopedReadNonce is null || !positionsOnly || selection.Length != 1 ||
-                    !ReferenceEquals(selected, selection[0])) return false;
-                var picked = BuildClipboardFromSelection();
-                return picked.Count == 1 && CanStartScopedDuplicateRoot(selected, picked[0]);
-            }
+            bool ScopedDuplicateReady() => _scopedReadNonce is not null && positionsOnly &&
+                TryPlanScopedDuplicate(selection) is not null;
             var scopedDuplicateReady = _scopedReadNonce is not null && ScopedDuplicateReady();
             var duplicate = Add(nSel > 1 ? $"Дублировать выделенные ({nSel})" : "Копия строки",
                 () => Duplicate_Click(this, new RoutedEventArgs()),

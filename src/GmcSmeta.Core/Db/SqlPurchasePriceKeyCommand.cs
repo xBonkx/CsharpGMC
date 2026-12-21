@@ -29,7 +29,9 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly string[] details;
     private readonly SqlCostGroupOriginal? displayGroup;
     private readonly bool markup;
-    private readonly bool materialsSaleClear;
+    private readonly bool materialsPriceClear;
+    internal bool IsExplicitMaterialsPriceClear =>
+        materialsPriceClear && displayGroup is null && Intent.AtomicGroupId is not null;
     private readonly bool directMaterialsPrice;
     private readonly SqlClipboardPriceTargets? clipboardTargets;
     internal bool RequiresOwnedClipboardPriceJournalProof => clipboardTargets is not null;
@@ -47,13 +49,13 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     }
 
     private SqlPurchasePriceKeyCommand(Basis[] originals, SqlWriteIntent intent, SqlPositionNumericField field,
-        SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsSaleClear = false,
+        SqlCostGroupOriginal? displayGroup = null, string? fixtureNonce = null, bool materialsPriceClear = false,
         bool formulaCreationHistory = false, bool formulaCreationFromEstimateEditor = false, bool? areaClearJournalHistory = null,
         bool directMaterialsPrice = false, SqlClipboardPriceTargets? clipboardTargets = null)
     {
         this.clipboardTargets = clipboardTargets;
         FixtureNonce = fixtureNonce;
-        this.materialsSaleClear = materialsSaleClear;
+        this.materialsPriceClear = materialsPriceClear;
         this.displayGroup = displayGroup;
         markup = originals[0].MarkupCost is not null;
         Field = field;
@@ -65,7 +67,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             throw new ArgumentException("Exact owned clipboard price evidence required.");
         var directOwnedRoot = fixtureNonce is not null &&
             originals.Length == 1 && originals[0].Identity is { ParentId: null, ComponentNumeric: false } &&
-            intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear;
+            intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsPriceClear;
         if (directMaterialsPrice && (!directOwnedRoot || !RequiresInEstimate ||
             field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice)))
             throw new ArgumentException("Exact owned ordinary Materials root price required.");
@@ -77,7 +79,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         // history. Preserve each field's existing parent eligibility.
         var directOwnedComponent = fixtureNonce is not null &&
             originals.Length == 1 && originals[0].Identity is { ParentId: not null, ComponentNumeric: true } &&
-            intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsSaleClear;
+            intent.AtomicGroupId is null && displayGroup is null && !markup && !materialsPriceClear;
         var directOwnedComponentFormula = directOwnedComponent &&
             field is (SqlPositionNumericField.Quantity or SqlPositionNumericField.PurchasePrice);
         // The EstimateSame editor writes arithmetic for the entire displayed
@@ -86,7 +88,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             field is (SqlPositionNumericField.WorkPrice or SqlPositionNumericField.SalePrice or SqlPositionNumericField.PurchasePrice) &&
             intent.AtomicGroupId is not null && displayGroup is { Mode: SqlCostGroupMode.EstimateSame, IsOwnedEstimateColor: false } &&
             originals.Length >= 2 && originals.All(o => o.Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false }) &&
-            !markup && !materialsSaleClear;
+            !markup && !materialsPriceClear;
         bool EditsFormula(int i) => Changes(i).Formula is { } formula &&
             (formula.Expected.Value is not null || formula.Desired.Value is string and not "null");
         RequiresOwnedFormulaCreationJournalProof = RequiresInEstimate &&
@@ -206,13 +208,13 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Only the captured logical scalar/key survives publication; no raw map
     // reconstruction or fresh SQL rebase on a second edit.
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogical(string nonce, SqlScopedNumericCell original,
-        Guid operation, Guid session, string input, bool requireInEstimate = false, bool clearMaterialsSalePrice = false,
+        Guid operation, Guid session, string input, bool requireInEstimate = false, bool clearMaterialsPrice = false,
         bool formulaCreationFromEstimateEditor = false)
     {
         ArgumentNullException.ThrowIfNull(original);
         return BuildOwnedLogical(nonce, [original], operation, session,
             new Dictionary<long, string> { [original.PositionId] = input }, null, requireInEstimate: requireInEstimate,
-            clearMaterialsSalePrice: clearMaterialsSalePrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
+            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedMaterialsRootPrice(string nonce, SqlScopedNumericCell original,
@@ -232,12 +234,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal static SqlPurchasePriceKeyCommand CreateOwnedLogicalGroup(string nonce,
         IEnumerable<SqlScopedNumericCell> originals, Guid operation, Guid session,
         IReadOnlyDictionary<long, string> inputs, Guid atomicGroupId, SqlCostGroupOriginal? displayGroup = null,
-        bool requireInEstimate = false, bool clearMaterialsSalePrice = false, bool formulaCreationFromEstimateEditor = false)
+        bool requireInEstimate = false, bool clearMaterialsPrice = false, bool formulaCreationFromEstimateEditor = false)
     {
         ArgumentNullException.ThrowIfNull(originals);
         return BuildOwnedLogical(nonce, originals.Take(MaxOwnedPositions + 1).ToArray(),
             operation, session, inputs, atomicGroupId, displayGroup: displayGroup, requireInEstimate: requireInEstimate,
-            clearMaterialsSalePrice: clearMaterialsSalePrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
+            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
     }
 
     internal static SqlPurchasePriceKeyCommand CreateOwnedClipboardSalePrices(string nonce,
@@ -488,7 +490,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private static SqlPurchasePriceKeyCommand BuildOwnedLogical(string nonce, SqlScopedNumericCell[] rows,
         Guid operation, Guid session, IReadOnlyDictionary<long, string> inputs, Guid? group, bool mixedPart = false,
         SqlCostGroupOriginal? displayGroup = null, bool keepUnspecified = false, bool requireInEstimate = false,
-        bool clearMaterialsSalePrice = false, bool formulaCreationFromEstimateEditor = false, bool directMaterialsPrice = false,
+        bool clearMaterialsPrice = false, bool formulaCreationFromEstimateEditor = false, bool directMaterialsPrice = false,
         SqlProcurementFieldOriginal? materialFact = null, SqlClipboardPriceTargets? clipboardTargets = null)
     {
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty)
@@ -511,14 +513,21 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             if (group is null || mixedPart) throw new ArgumentException("Explicit displayed group required.");
             displayGroup.RequireOwnedTargets(rows);
         }
-        if (clearMaterialsSalePrice && (rows[0].Field != SqlPositionNumericField.SalePrice ||
-            !requireInEstimate || mixedPart || keepUnspecified || displayGroup is { IsOwnedMaterials: false } ||
-            inputs.Values.Any(value => value != "0")))
-            throw new ArgumentException("Exact owned Materials sale-price clear required.");
+        if (clearMaterialsPrice && (!requireInEstimate || mixedPart || keepUnspecified ||
+            (rows[0].Field switch
+            {
+                SqlPositionNumericField.SalePrice => displayGroup is { IsOwnedMaterials: false } || inputs.Values.Any(value => value != "0"),
+                SqlPositionNumericField.PurchasePrice => displayGroup is not null || group is null ||
+                    rows.Length <= SqlPurchasePriceWriteCommand.MaxPositions || rows.Length > SqlFeedSnapshot.MaxLargeRows ||
+                    rows.Any(row => row.Identity is not { ParentId: null, ComponentNumeric: false }) ||
+                    inputs.Values.Any(value => value.Length != 0),
+                _ => true
+            })))
+            throw new ArgumentException("Exact owned Materials price clear required.");
         var basis = rows.OrderBy(o => o.PositionId)
             .Select(o => new Basis(o.Identity, o.Value, o.FormulaEvidence, null)).ToArray();
         return Build(basis, rows[0].Field, operation, session, inputs, group, displayGroup, null, nonce, keepUnspecified, requireInEstimate,
-            clearMaterialsSalePrice: clearMaterialsSalePrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor,
+            clearMaterialsPrice: clearMaterialsPrice, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor,
             directMaterialsPrice: directMaterialsPrice, materialFact: materialFact, clipboardTargets: clipboardTargets);
     }
 
@@ -607,7 +616,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private static SqlPurchasePriceKeyCommand Build(Basis[] originals, SqlPositionNumericField field,
         Guid operationId, Guid session, IReadOnlyDictionary<long, string>? inputs, Guid? group,
         SqlCostGroupOriginal? displayGroup, decimal? markupPercent, string? fixtureNonce = null, bool keepUnspecified = false, bool requireInEstimate = false,
-        SqlProcurementFieldOriginal? materialFact = null, bool clearMaterialsSalePrice = false,
+        SqlProcurementFieldOriginal? materialFact = null, bool clearMaterialsPrice = false,
         bool formulaCreationFromEstimateEditor = false, SqlScopedNumericCell? materialPlan = null, bool directMaterialsPrice = false,
         SqlClipboardPriceTargets? clipboardTargets = null)
     {
@@ -624,7 +633,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             foreach (var original in originals)
             {
                 var formula = original.Formula;
-                var desired = clearMaterialsSalePrice ? PrepareMaterialsSaleClear(original.Price, formula) :
+                var desired = clearMaterialsPrice && field == SqlPositionNumericField.SalePrice
+                    ? PrepareMaterialsSaleClear(original.Price, formula) :
                     markupPercent is decimal percent
                     ? (Value: SqlPositionNumericPolicy.PrepareMarkup(original.Price, original.MarkupCost!, percent), Formula: formula)
                     : keepUnspecified && !inputs!.ContainsKey(original.Identity.PositionId)
@@ -655,7 +665,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var intent = new SqlWriteIntent(operationId, session,
             fixtureNonce is not null ? FixtureKind : markupPercent is null ? SqlPositionNumericPolicy.Kind(field) : MarkupKind, PreparedChanges(),
             dependencies.Distinct(), group, originals[0].Identity.ProtocolEpoch);
-        return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsSalePrice,
+        return new(originals, intent, field, displayGroup, fixtureNonce, clearMaterialsPrice,
             formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor, directMaterialsPrice: directMaterialsPrice,
             clipboardTargets: clipboardTargets);
     }
@@ -708,15 +718,15 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         var inverse = step.CreateInverse(operationId,
             FixtureNonce is not null ? FixtureKind : markup ? MarkupHistoryKind : SqlPositionNumericPolicy.Kind(Field, history: true));
         if (RequiresOwnedFormulaCreationJournalProof)
-            return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsSaleClear, formulaCreationHistory: true);
+            return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsPriceClear, formulaCreationHistory: true);
         if (Field == SqlPositionNumericField.ManualArea)
-            return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsSaleClear,
+            return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsPriceClear,
                 areaClearJournalHistory: RequiresOwnedAreaClearJournalProof);
         if (directMaterialsPrice)
             return new(advanced, inverse, Field, fixtureNonce: FixtureNonce, directMaterialsPrice: true);
         if (clipboardTargets is not null)
             return new(advanced, inverse, Field, fixtureNonce: FixtureNonce, clipboardTargets: clipboardTargets);
-        return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsSaleClear);
+        return new(advanced, inverse, Field, displayGroup, FixtureNonce, materialsPriceClear);
     }
 
     private Basis[] AdvanceBasis(SqlWriteReceipt receipt)
@@ -764,7 +774,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         e.Target.Field == "out_of_kp" && Equals(e.Expected.Value, false));
 
     internal bool RequiresOwnedMaterialsJournalProof =>
-        materialsSaleClear || Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true || MaterialPlan is not null ||
+        materialsPriceClear || Field == SqlPositionNumericField.PurchasePrice && displayGroup?.IsOwnedMaterials == true || MaterialPlan is not null ||
         HasMaterialFactMarkupDependency || directMaterialsPrice ||
         IsOwnedMaterialsSaleGroup;
 
@@ -787,7 +797,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool RequiresOwnedSummaryWorkJournalProof =>
         FixtureNonce is not null && Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell &&
         RequiresInEstimate && Intent.AtomicGroupId is null && displayGroup is null &&
-        !markup && !materialsSaleClear && originals.Length == 1 &&
+        !markup && !materialsPriceClear && originals.Length == 1 &&
         originals[0].Identity is { Schema32Fixture: true, ParentId: null, ComponentNumeric: false };
 
     internal bool RequiresOwnedFormulaCreationJournalProof { get; }
@@ -801,7 +811,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 ? throw new InvalidOperationException("Exact scoped price group requires terminal journal proof.")
                 : RequiresOwnedFormulaCreationJournalProof || RequiresOwnedAreaClearJournalProof
                     ? throw new InvalidOperationException("Exact scoped formula or manual area write requires terminal journal proof.")
-                    : materialsSaleClear || MaterialPlan is not null || IsOwnedMaterialsSaleGroup || HasMaterialFactMarkupDependency || directMaterialsPrice
+                    : materialsPriceClear || MaterialPlan is not null || IsOwnedMaterialsSaleGroup || HasMaterialFactMarkupDependency || directMaterialsPrice
                         ? throw new InvalidOperationException("Exact Materials price requires terminal journal proof.")
                         : ApplyCore(connection, transaction, intent, record: false);
 
@@ -884,6 +894,6 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
                 RequiresOwnedMaterialsJournalProof || IsOwnedSummarySupplierWorkCost ? displayGroup : null, recordTerminalGroup: record,
             directFormulaJournalProof: RequiresOwnedFormulaCreationJournalProof,
             directAreaClearJournalProof: RequiresOwnedAreaClearJournalProof, directMaterialsPrice: directMaterialsPrice,
-            clipboardTargets: clipboardTargets, materialsSaleClear: materialsSaleClear);
+            clipboardTargets: clipboardTargets, materialsPriceClear: materialsPriceClear);
     }
 }

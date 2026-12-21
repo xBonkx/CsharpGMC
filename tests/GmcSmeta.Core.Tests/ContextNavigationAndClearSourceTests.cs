@@ -89,9 +89,10 @@ public sealed class ContextNavigationAndClearSourceTests
     {
         var code = Source("EstimateView.Materials.cs");
         var gate = code[code.IndexOf("private MaterialsRow[]? ScopedMaterialsSelection(")..code.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync(")];
-        Assert.Contains("\"price\" => SqlFeedSnapshot.MaxLargeRows", gate);
+        Assert.Contains("\"price\" or \"purchase_price\" => SqlFeedSnapshot.MaxLargeRows", gate);
         Assert.Contains("rows.Length != ids.Length", gate);
         Assert.Contains("row.IsSub || row.IsGroup || row.IsSystemHeader || row.IsWork", gate);
+        Assert.Contains("NativeProcurementId: null, Fact: null", gate);
         Assert.Contains("targets.SetEquals(ids)", gate);
         var submit = code[code.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync(")..code.IndexOf("private static ScopedCells? ReadScopedMaterialsCells(")];
         Assert.Contains("RunScopedPalettePreparationAsync", submit);

@@ -107,7 +107,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
         Assert.Contains("var adjustedExtraGraph=grossAdjustment!=0 && details.SmrMode!=\"pos\" && hasExistingExtra",scoped);
         Assert.Contains("expectedGrossAdjustmentCents:details.SmrMode==\"pos\" || adjustedExtraGraph ? grossAdjustment : 0L",scoped);
-        Assert.Contains("if(graph is {Rows.Length:>0} && enabled.Contains(SqlActChargeCommand.FixtureKind))",scoped);
+        Assert.Contains("if(quantityAdapter && graph is {Rows.Length:>0} && enabled.Contains(SqlActChargeCommand.FixtureKind))",scoped);
         Assert.DoesNotContain("charges.Count>0 && !adjustedExtraGraph",scoped);
         Assert.Contains("SqlActQuantityCommand.CaptureFullRest(graph,totals,acts,charges.Values)",scoped);
         Assert.Contains("if(graph.AllowExtraFinancialMetadata && graph.Header.Identity.SectionJson.Length==0)",scoped);
@@ -142,7 +142,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("wholeContractScope || RequiresTerminalGraph",apply);
         // R04 mixed deletion shares this terminal graph without requiring
         // special-form DS evidence for an ordinary act.
-        Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||",quantity);
+        Assert.Contains("internal bool RequiresTerminalGraph=>approvedOverrun is not null || IsStructural || RequiresSpecialWorkProof || RequiresManualExtraProof ||",quantity);
         Assert.Contains("internal bool AllowExtraFinancialMetadata { get; init; }",quantity);
         Assert.Contains("allowExtraFinancialMetadata:displayedGraph.AllowExtraFinancialMetadata",quantity);
         Assert.Contains("catch(SqlWriteDependencyException) when(tryExtraFinancialMetadata && !allowExtraFinancialMetadata && !allowChildStage)",quantity);
@@ -195,7 +195,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         Assert.Contains("SqlActExtraCommand.BuildFormulaPlan(",quantity);
         Assert.Contains("if(allowEmpty && original.Header.Identity.SectionJson.Length!=0 &&",quantity);
         Assert.Contains("plannedExtras?.Edits.Any(edit=>edit.AfterLine is null)==true",quantity);
-        Assert.Contains("internal bool RequiresTerminalGraph=>IsStructural || RequiresSpecialWorkProof",quantity);
+        Assert.Contains("internal bool RequiresTerminalGraph=>approvedOverrun is not null || IsStructural || RequiresSpecialWorkProof",quantity);
     }
 
     [Fact]

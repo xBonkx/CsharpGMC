@@ -98,6 +98,25 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void DuplicateAfterLastChosenRootMovesOnlyTailAndUndoRestoresIt()
+    {
+        var section=Section();
+        var later=new SqlSectionOrderOriginal.Entry(14,null,3,null,false);
+        section=section with {Members=[..section.Members!,later]};
+        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardBatch(Nonce,section,[Source,Source with {Price=3}],
+            [23,23],13,Guid.NewGuid(),Session);
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="root_creation_after" && e.Expected.MatchesNative(13L));
+        var order=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.Equal(14L,order.Target.Id);
+        Assert.True(order.Expected.MatchesNative(3)); Assert.True(order.Desired.MatchesNative(5));
+        var receipt=new SqlWriteReceipt(forward.Intent,forward.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)))
+            { GeneratedIdentity=SqlWriteGeneratedIds.Encode(forward.Intent,Nonce,[82,51]) };
+        var undo=forward.CreateUndo(Session,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid(),82);
+        var reversal=Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.Equal(order.Desired,reversal.Expected); Assert.Equal(order.Expected,reversal.Desired);
+    }
+
+    [Fact]
     public void TheActualClipboardUsesTheCopySqlAndProtectedRootHistory()
     {
         var ui=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
@@ -147,12 +166,19 @@ public sealed class SqlClipboardRootInsertTests
         var shared=route.IndexOf("private async Task InsertScopedClipboardRootAsync",paste,StringComparison.Ordinal);
         Assert.True(duplicateRoute>=0 && paste>duplicateRoute && shared>paste);
         var duplicateBody=route[duplicateRoute..paste];
-        Assert.Contains("var picked=BuildClipboardFromSelection();",duplicateBody);
-        Assert.Contains("CanStartScopedDuplicateRoot(anchor,picked[0])",duplicateBody);
-        Assert.Contains("await InsertScopedClipboardRootAsync(anchor,picked[0],\"Копия строки\");",duplicateBody);
+
+        Assert.Contains("TryPlanScopedDuplicate(selected)",duplicateBody);
+        Assert.Contains("await InsertScopedClipboardRootAsync(anchor,picked[0]",duplicateBody);
+        Assert.Contains("duplicateSelectionCurrent:SelectionCurrent",duplicateBody);
+        Assert.Contains("!SelectionCurrent()",duplicateBody);
         Assert.DoesNotContain("SetDataObject",duplicateBody);
         Assert.DoesNotContain("Clipboard.Set",duplicateBody);
         Assert.DoesNotContain("ClipboardRows",duplicateBody);
+        var plan=route[route.IndexOf("private (EditableEstimateRow Anchor",StringComparison.Ordinal)..duplicateRoute];
+        Assert.Contains("BuildClipboardFromSelection()",plan);
+        Assert.Contains("var last=_rows.LastOrDefault(members.Contains);",plan);
+        Assert.Contains("IsOrdinaryClipboardBundle(selected,picked.Length,source)",plan);
+        Assert.Contains("CanStartScopedPositionInsert(last,selection:selected)",plan);
         var pasteBody=route[paste..shared];
         Assert.Contains("InsertScopedClipboardRootAsync(anchor,row,\"Вставка строки из буфера\")",pasteBody);
         var sharedBody=route[shared..];
@@ -162,8 +188,8 @@ public sealed class SqlClipboardRootInsertTests
         Assert.Contains("row.Children is not { Count:>0 }",route);
 
         var menu=AppResourceSource.ReadSource("EstimateView.TemporaryView.cs");
-        Assert.Contains("var picked = BuildClipboardFromSelection();",menu);
-        Assert.Contains("CanStartScopedDuplicateRoot(selected, picked[0])",menu);
+        Assert.Contains("TryPlanScopedDuplicate(selection) is not null",menu);
+        Assert.DoesNotContain("Массовое дублирование пока недоступно.",menu);
         Assert.Contains("_scopedReadNonce is null ? canWrite && positionsOnly : scopedDuplicateReady",menu);
         Assert.Contains("writeGuard: _scopedReadNonce is null ? null : ScopedDuplicateReady",menu);
         var hotkey=AppResourceSource.ReadSource("EstimateView.Undo.cs");

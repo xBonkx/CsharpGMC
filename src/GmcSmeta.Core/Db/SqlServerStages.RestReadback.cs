@@ -35,7 +35,8 @@ public static partial class SqlServerStages
                 CASE WHEN d.id IS NULL THEN src.work_price ELSE d.work_price END,
                 CASE WHEN d.id IS NULL THEN src.work_sell ELSE d.work_sell END,
                 CASE WHEN d.id IS NULL THEN src.work_cost ELSE d.work_cost END,
-                CASE WHEN d.id IS NULL THEN src.[order] ELSE d.[order] END
+                CASE WHEN d.id IS NULL THEN src.[order] ELSE d.[order] END,
+                CASE WHEN d.id IS NULL THEN src.area_manual ELSE d.area_manual END
             FROM dbo.positions src
             JOIN dbo.positions root ON root.id=src.parent_id
             JOIN dbo.systems rootSys ON rootSys.id=root.system_id
@@ -83,7 +84,8 @@ public static partial class SqlServerStages
             if (reader.GetInt32(6) != 1 || !components.TryAdd(source,
                 new(root, reader.IsDBNull(2) ? null : reader.GetDouble(2), destination,
                     reader.IsDBNull(formulaColumn) ? null : reader.GetString(formulaColumn),
-                    ReadRestComponentRates(reader, 7), reader.GetInt32(12))))
+                    ReadRestComponentRates(reader, 7), reader.GetInt32(12),
+                    reader.IsDBNull(13) ? null : reader.GetDouble(13))))
                 throw new SqlWriteDependencyException("Неоднозначный исходный состав комплектующих остатка.");
         }
         // A root without components still has its own non-quantity formula
@@ -137,8 +139,9 @@ public static partial class SqlServerStages
             items[source] = component with { DestinationId = destination };
         }
         internal bool Matches(long source, long root, double? qty, long? destination,
-            string? formula, string? sourceFormula, RestComponentRates rates, bool confirm, int? order) =>
-            items.TryGetValue(source, out var expected) && expected.Rates.MatchesNative(rates) && expected.MatchesOrder(destination, order) &&
+            string? formula, string? sourceFormula, RestComponentRates rates, bool confirm, int? order, double? areaManual) =>
+            items.TryGetValue(source, out var expected) && expected.Rates.MatchesNative(rates) &&
+            expected.MatchesOrder(destination, order) && expected.MatchesArea(areaManual) &&
             (confirm ? expected.Matches(root, qty, destination, formula) :
                 expected.MatchesBeforeRepair(root, qty, destination, formula, sourceFormula));
     }
@@ -191,7 +194,7 @@ public static partial class SqlServerStages
                     CASE WHEN d.id IS NULL THEN s.work_price ELSE d.work_price END,
                     CASE WHEN d.id IS NULL THEN s.work_sell ELSE d.work_sell END,
                     CASE WHEN d.id IS NULL THEN s.work_cost ELSE d.work_cost END,p.purchase_price,p.work_sell,p.work_cost,p.area_manual,
-                    p.[order],d.[order]
+                    p.[order],d.[order],CASE WHEN d.id IS NULL THEN s.area_manual ELSE d.area_manual END
                 FROM dbo.positions p JOIN dbo.systems ps ON ps.id=p.system_id
                 LEFT JOIN dbo.positions s ON s.parent_id=p.stage_src AND s.out_of_kp=0
                 LEFT JOIN dbo.systems ss ON ss.id=s.system_id
@@ -265,8 +268,9 @@ public static partial class SqlServerStages
                 var formula = reader.IsDBNull(7) ? null : reader.GetString(7);
                 var sourceFormula = reader.IsDBNull(13) ? null : reader.GetString(13);
                 if (!componentPlan.Matches(childSource, source, sourceQuantity, destinationId, formula, sourceFormula,
-                    ReadRestComponentRates(reader, 14), confirm, reader.IsDBNull(24) ? null : reader.GetInt32(24)))
-                    throw new InvalidDataException("Изменился исходный состав, формула или цена комплектующего остатка.");
+                    ReadRestComponentRates(reader, 14), confirm, reader.IsDBNull(24) ? null : reader.GetInt32(24),
+                    reader.IsDBNull(25) ? null : reader.GetDouble(25)))
+                    throw new InvalidDataException("Изменились состав, формула, расценки или площадь комплектующего остатка.");
                 // Same native FLOAT as both component DML paths; a decimal
                 // round-trip would hide drift below the displayed precision.
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) ||
@@ -312,8 +316,9 @@ public static partial class SqlServerStages
     }
 
     internal readonly record struct RestComponentRefresh(long RootSource, double? SourceQuantity,
-        long? DestinationId, string? Formula, RestComponentRates Rates, int Order)
+        long? DestinationId, string? Formula, RestComponentRates Rates, int Order, double? AreaManual)
     {
+        internal bool MatchesArea(double? observed) => SameNullableRestInput(observed, AreaManual);
         internal bool MatchesOrder(long? destination, int? order) => destination is null ? order is null : order == Order;
 
         internal bool Matches(long rootSource, double? sourceQuantity, long? destinationId, string? formula) =>

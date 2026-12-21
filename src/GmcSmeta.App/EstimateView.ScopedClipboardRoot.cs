@@ -91,8 +91,30 @@ public partial class EstimateView
         ClipboardRows.Count is >0 and <=PastedPositions.MaxRows && (ClipboardRows.Count==1 || ClipboardOrdinaryBundle) && ClipboardRows.All(r=>r.Children is not {Count:>0}) &&
         CanStartScopedClipboardInsert(anchor,ClipboardRows[0]);
 
-    private bool CanStartScopedDuplicateRoot(EditableEstimateRow? anchor, CopiedRow? row) =>
-        CanStartScopedClipboardInsert(anchor,row);
+    private static bool IsOrdinaryClipboardBundle(EditableEstimateRow[] selected,int copiedCount,EstimateDocument source) =>
+        selected.All(r=>!r.IsSystem && !r.IsSub && !r.IsAreaSummary && !r.IsVirtual && !r.IsGroup && !r.IsTypeHeader) &&
+        EstimateClipboardProjection.IsOrdinaryRootBundle(selected.Select(r=>r.Id).ToArray(),copiedCount,source.Positions,source.NativePositionOrders);
+
+    private (EditableEstimateRow Anchor,CopiedRow[] Rows)? TryPlanScopedDuplicate(EditableEstimateRow[] selected)
+    {
+        if (_estimate is not {Locked:false} source || !CommandSelectionCurrent(selected) ||
+            selected.Length>PastedPositions.MaxRows || EstimateGrid.CurrentItem is not EditableEstimateRow current ||
+            !selected.Contains(current)) return null;
+        var picked=BuildClipboardFromSelection().ToArray();
+        if (selected.Length==1)
+            return picked.Length==1 && CanStartScopedClipboardInsert(selected[0],picked[0]) ? (selected[0],picked) : null;
+
+        if (!IsOrdinaryClipboardBundle(selected,picked.Length,source) || picked.Any(r=>r.Children is {Count:>0}))
+            return null;
+        var members=selected.ToHashSet(ReferenceEqualityComparer.Instance);
+        // Same destination as legacy Ctrl+D: after the last selected row
+        // in document order, not after the last click or the menu hit.
+        var last=_rows.LastOrDefault(members.Contains);
+        if (last is null || !CanStartScopedPositionInsert(last,selection:selected) ||
+            _scopedPositionInsertOriginals?.TryGetValue(last.Source.SystemId,out var section)!=true ||
+            !section.RequiresProtectedIdentity) return null;
+        return (last,picked);
+    }
 
     private async Task DuplicateScopedRootAsync()
     {
@@ -100,36 +122,38 @@ public partial class EstimateView
             _scopedCursor is not { IsPartial:false } || _scopedPositionInsertOriginals is null) return;
         var visit=_scopedEstimateVisit;
         var selected=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-        var anchor=EstimateGrid.SelectedItem as EditableEstimateRow;
-        var source=anchor?.Source;
-        if (selected.Length!=1 || anchor is null || !ReferenceEquals(selected[0],anchor))
-        {
-            SetStatus("В S-01 доступна копия одной обычной строки без комплектующих.",true);
-            return;
-        }
+        var primary=EstimateGrid.SelectedItem;
+        var current=EstimateGrid.CurrentItem;
+        bool SelectionCurrent() => ReferenceEquals(snapshot,_estimate) && nonce==_scopedReadNonce &&
+            visit==_scopedEstimateVisit && ReferenceEquals(EstimateGrid.SelectedItem,primary) &&
+            ReferenceEquals(EstimateGrid.CurrentItem,current) && CommandSelectionCurrent(selected);
+        if (!SelectionCurrent()) return;
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
-        if (!ReferenceEquals(snapshot,_estimate) || nonce!=_scopedReadNonce || visit!=_scopedEstimateVisit ||
-            !ReferenceEquals(EstimateGrid.SelectedItem,anchor) || EstimateGrid.SelectedItems.Count!=1 ||
-            !ReferenceEquals(anchor.Source,source) || !CommandSelectionCurrent([anchor]))
+        if (!SelectionCurrent())
         {
-            SetStatus("Смета или выделение изменились. Повторите копирование строки.",true);
+            SetStatus("Смета или выделение изменились. Повторите копирование.",true);
             return;
         }
-        var picked=BuildClipboardFromSelection();
-        if (picked.Count!=1 || !CanStartScopedDuplicateRoot(anchor,picked[0]))
+        if (TryPlanScopedDuplicate(selected) is not { } plan)
         {
-            SetStatus("В S-01 доступна копия одной обычной строки без комплектующих в подходящем разделе.",true);
+            SetStatus(ScopedDuplicateDisabledHint,true);
             return;
         }
-        // The same insertion core is used by Ctrl+V; duplicate never writes
-        // the OS clipboard or replaces the internal copied-row set.
-        await InsertScopedClipboardRootAsync(anchor,picked[0],"Копия строки");
+        var (anchor,picked)=plan;
+        // Duplicate uses the same durable writer as paste without reading,
+        // writing, or replacing either clipboard.
+        await InsertScopedClipboardRootAsync(anchor,picked[0],picked.Length==1 ? "Копия строки" : $"Копия строк: {picked.Length}",
+            picked.Length==1 ? null : picked,duplicateSelectionCurrent:SelectionCurrent);
     }
+
+    private const string ScopedDuplicateDisabledHint =
+        "Выберите обычные позиции без комплектующих и заголовков. Если смета обновляется, дождитесь загрузки.";
 
     private Task PasteScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row) =>
         InsertScopedClipboardRootAsync(anchor,row,"Вставка строки из буфера");
 
-    private async Task InsertScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row, string caption, CopiedRow[]? bundle=null,uint? sequence=null)
+    private async Task InsertScopedClipboardRootAsync(EditableEstimateRow anchor, CopiedRow row, string caption, CopiedRow[]? bundle=null,uint? sequence=null,
+        Func<bool>? duplicateSelectionCurrent=null)
     {
         if (_estimate is not { } snapshot || _scopedReadNonce is not { } nonce ||
             _scopedCursor is not { IsPartial:false } cursor || _scopedPositionInsertOriginals is not { } originals ||
@@ -145,8 +169,9 @@ public partial class EstimateView
             visit==_scopedEstimateVisit && _scopedReadNonce==nonce && _scopedSession==owner && _sqlConnectionString==cs &&
             ReferenceEquals(window,Window.GetWindow(this)) && _scopedStructureIdentity==section.Identity &&
             _scopedCursor?.IsCompletedContinuationOf(cursor)==true && ReferenceEquals(anchor.Source,source) &&
-            ReferenceEquals(EstimateGrid.CurrentItem,anchor) && ReferenceEquals(EstimateGrid.SelectedItem,anchor) &&
-            EstimateGrid.SelectedItems.Count==1 && CommandSelectionCurrent([anchor]);
+            (duplicateSelectionCurrent?.Invoke() ?? (ReferenceEquals(EstimateGrid.CurrentItem,anchor) &&
+                ReferenceEquals(EstimateGrid.SelectedItem,anchor) && EstimateGrid.SelectedItems.Count==1 &&
+                CommandSelectionCurrent([anchor])));
         bool BeforeAdmission() => SameOwner() && (sequence is null || sequence==ClipboardSequenceAtCopy && sequence==ClipboardMenuMetadata.Sequence) && !snapshot.Locked && !_serverConflict &&
             _publishedEstimateRevision==_serverRevision && _visibleEstimateMode=="estimate" && !_inlineStagesOn &&
             EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
