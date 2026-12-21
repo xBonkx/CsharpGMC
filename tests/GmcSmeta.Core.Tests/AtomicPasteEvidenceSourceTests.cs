@@ -40,7 +40,7 @@ public sealed class AtomicPasteEvidenceSourceTests
         Assert.Contains(".SequenceEqual(targets, ReferenceEqualityComparer.Instance)", paste);
         var confirm = paste.IndexOf("MessageBox.Show", StringComparison.Ordinal);
         var guard = paste.IndexOf("scopedNonce != _scopedReadNonce || !OwnerCurrent()", StringComparison.Ordinal);
-        var scopedDispatch = paste.IndexOf("PrepareScopedNumeric(field, inputs)", StringComparison.Ordinal);
+        var scopedDispatch = paste.IndexOf("PrepareScopedNumeric(field, inputs, scopedOriginals!, scopedNonce!, session)", StringComparison.Ordinal);
         Assert.True(confirm >= 0 && confirm < guard && guard < scopedDispatch);
         var gate = paste.IndexOf("await _writeLock.WaitWithoutBaselineAsync()", StringComparison.Ordinal);
         var legacyGuard = paste.IndexOf("!OwnerCurrent() || !CommandWriteCurrent(snapshot, revision) || !TargetsCurrent()", StringComparison.Ordinal);

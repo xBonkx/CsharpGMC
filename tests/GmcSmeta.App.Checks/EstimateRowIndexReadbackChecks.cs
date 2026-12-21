@@ -22,10 +22,27 @@ internal static class EstimateRowIndexReadbackChecks
             var areas = index.AreaSummaryIds;
             _ = index.SectionName(7, "?");
 
+            if (count == 2500)
+            {
+                rows[1].PublishStagePresentation(1, ["2", "0"], false);
+                rows[1].PriceText = "999";
+                rows[1].Note = "cancelled";
+            }
             rows[0].Name = "Optimistic";
             var equal = EstimateRowViewIndex.Reconcile(rows, sources.Select(s => s with { }).ToArray(), true);
             if (!ReferenceEquals(equal, rows) || equal[0].Name != "П1" || !index.TryAdvance(equal))
                 throw new Exception("Equal readback should reuse list and restore optimistic text.");
+
+            if (count == 2500)
+            {
+                var stageRow = equal[1];
+                if (!ReferenceEquals(stageRow, rows[1]) || stageRow.PriceText == "999" || stageRow.Note != "" ||
+                    !stageRow.HasStagePresentation(1) || stageRow.HasStagePresentation(2))
+                    throw new Exception("Stage reuse retained input or lost version ownership.");
+                stageRow.PublishStagePresentation(2, ["3", "-1"], true);
+                if (!stageRow.HasStagePresentation(2) || !stageRow.StageOverrun || stageRow.StageDisplay[0] != "3")
+                    throw new Exception("A reused row did not accept the next allocation.");
+            }
 
             var changed = sources.ToArray();
             changed[0] = changed[0] with { Name = "П2" };

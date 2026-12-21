@@ -174,8 +174,24 @@ public partial class EstimateView
             EndEstimateFormulaEdit();
             if (_scopedReadNonce is not null && !_inlineStageColumns.Contains(e.Column))
             {
+                // CellEditEnding precedes WPF rollback. Only reset a clean,
+                // published model whose editor cannot update the source again.
+                if (e.EditAction == DataGridEditAction.Cancel && !_refreshing && !_detached &&
+                    !_serverConflict && !HasUnsettledCacheWrites && _scopedCellBurst is null &&
+                    _publishedEstimateRevision.Length != 0 && _publishedEstimateRevision == _serverRevision &&
+                    e.Row.Item is EditableEstimateRow { IsSystem: false, IsVirtual: false } cancelled &&
+                    Field(e.Column) is ("price" or "qty" or "purchase_price" or "work_price" or "note" or "basis") &&
+                    _rows.Contains(cancelled) &&
+                    GridEditInteraction.FindTextEditor(e.EditingElement) is { } box &&
+                    ReferenceEquals(box.DataContext, cancelled) &&
+                    box.GetBindingExpression(TextBox.TextProperty) is { } binding &&
+                    cancelled.TryReuseAuthoritative(cancelled.Source))
+                {
+                    binding.UpdateTarget(); // LostFocus must not write the discarded text back.
+                    return;
+                }
                 _publishedEstimateRevision = "";
-                RequestRefresh(); // discard possible transient TwoWay binding values
+                RequestRefresh(); // uncertain owner or a pending preview needs authoritative readback
             }
             return;
         }

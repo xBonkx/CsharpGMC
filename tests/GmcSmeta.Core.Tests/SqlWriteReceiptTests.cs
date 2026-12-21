@@ -6,6 +6,57 @@ public sealed class SqlWriteReceiptTests
 {
     private static SqlWriteIntent Intent(object? before = null, object? after = null) =>
         new(Guid.NewGuid(), Guid.NewGuid(), "cell", [new(new(SqlWriteEntity.Position, 1, "note"), SqlWriteValue.From(before), SqlWriteValue.From(after))]);
+    [Fact]
+    public void Audit2500CellWindowRequiresEveryReceiptAndRejectsChangedFormula()
+    {
+        var epoch = Guid.NewGuid();
+        var basis = new SqlWriteFeedCursor(epoch, 10, 1, 7);
+        var end = new SqlWriteFeedCursor(epoch, 13, 1, 7);
+        var session = Guid.NewGuid();
+        SqlWriteReceipt Make(string field) => Actual(new SqlWriteIntent(Guid.NewGuid(), session, "cell",
+            [new(new(SqlWriteEntity.Position, 42, field), SqlWriteValue.From(1d), SqlWriteValue.From(2d))],
+            protocolEpoch: epoch));
+        SqlWriteNotification Event(SqlWriteReceipt r, long version) => SqlWriteNotificationCodec.Decode(
+            SqlWriteNotificationCodec.Encode(r, epoch), r.OperationId, session, epoch, r.RequestFingerprint, version);
+        foreach (var field in new[] { "qty", "purchase_price", "work_price", "note" })
+        {
+            var first = Make("price");
+            var second = Make(field);
+            var page = new SqlWriteFeedPage(end, [Event(first, 11), Event(second, 12)]);
+            Assert.True(page.ProvesCellWrites(basis, [second, first]));
+            Assert.False(page.ProvesCellWrites(basis, [first]));
+            Assert.False(page.ProvesCellWrites(basis, [first, first]));
+            Assert.False(page.ProvesCellWrites(basis, [first, Make(field)]));
+        }
+        var formula = Make("formula_price");
+        Assert.False(new SqlWriteFeedPage(end, [Event(formula, 11)]).ProvesCellWrites(basis, [formula]));
+    }
+
+    [Fact]
+    public void OwnPriceRequiresCompleteMatchingWindow()
+    {
+        var epoch = Guid.NewGuid();
+        var basis = new SqlWriteFeedCursor(epoch, 10, 1, 7);
+        var end = new SqlWriteFeedCursor(epoch, 11, 1, 7);
+        var target = new SqlWriteTarget(SqlWriteEntity.Position, 42, "price");
+        var receipt = Actual(new SqlWriteIntent(Guid.NewGuid(), Guid.NewGuid(), "cell",
+            [new(new(SqlWriteEntity.Position, 42, "formula_price"), SqlWriteValue.From(null), SqlWriteValue.From(null)),
+             new(target, SqlWriteValue.From(1d), SqlWriteValue.From(2d))], protocolEpoch: epoch));
+        SqlWriteNotification Event(Guid op, SqlWriteTarget address) =>
+            new(op, receipt.ClientSessionId, epoch, receipt.RequestFingerprint, 11, [address]);
+        var own = Event(receipt.OperationId, target);
+        var peer = Event(Guid.NewGuid(), target);
+        bool Eligible(SqlWriteFeedPage page) => page.ProvesCellWrites(basis, [receipt]);
+        Assert.True(Eligible(new(end, [own])));
+        Assert.False(Eligible(new(end, [peer])));
+        Assert.False(Eligible(new(end, [own, peer])));
+        Assert.False(Eligible(new(end, [])));
+        Assert.False(Eligible(new(end, [own], more: true)));
+        Assert.False(Eligible(new(end, [own], reason: "retention")));
+        Assert.False(Eligible(new(basis, [own])));
+        Assert.False(Eligible(new(end, [Event(receipt.OperationId, new(SqlWriteEntity.Position, 43, "price"))])));
+    }
+
     private static SqlWriteReceipt Actual(SqlWriteIntent intent) => new(intent,
         intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
 

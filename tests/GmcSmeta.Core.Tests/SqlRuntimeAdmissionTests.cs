@@ -7,6 +7,19 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class SqlRuntimeAdmissionTests
 {
+    [Fact]
+    public void Audit2500RuntimeIdentityPrecedesLockAndJournalWithoutRequiringCurrentEpoch()
+    {
+        using var command = new Microsoft.Data.SqlClient.SqlCommand("SELECT 123;");
+        var deployment = Guid.NewGuid().ToString("N");
+        SqlRuntimeAdmission.PrependWriterIdentity(command, deployment);
+        Assert.StartsWith("IF CASE WHEN (", command.CommandText);
+        Assert.Contains(SqlRuntimeSecurity.IdentityPredicate, command.CommandText);
+        Assert.DoesNotContain(SqlRuntimeSecurity.ActiveDeploymentPredicate, command.CommandText);
+        Assert.EndsWith("SELECT 123;", command.CommandText);
+        Assert.Equal(deployment, command.Parameters["@nonce"].Value);
+    }
+
     private const string Deployment = "abcdef1234567890abcdef1234567890";
     private const string Epoch = "1234567890abcdef1234567890abcdef";
     private const string Target = "Server=tcp:reviewed-server,1433;Database=GmcSmetaPilot_Cutover_Office;Integrated Security=true;Encrypt=true;TrustServerCertificate=false";

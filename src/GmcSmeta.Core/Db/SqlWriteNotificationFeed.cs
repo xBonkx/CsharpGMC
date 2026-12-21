@@ -75,6 +75,27 @@ public sealed record SqlWriteFeedPage
     public bool RequiresResync { get; }
     public string? Reason { get; }
 
+    // Every visible change must belong to this editor's confirmed receipts.
+    // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
+    internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts)
+    {
+        if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
+            receipts.Count == 0 || Notifications.Count != receipts.Count) return false;
+        var pending = new Dictionary<Guid, SqlWriteReceipt>();
+        foreach (var receipt in receipts)
+            if (!pending.TryAdd(receipt.OperationId, receipt)) return false;
+        foreach (var change in Notifications)
+        {
+            if (!ContainsNotificationAfter(basis, change) || !pending.Remove(change.OperationId, out var receipt) ||
+                change.ClientSessionId != receipt.ClientSessionId || change.RequestFingerprint != receipt.RequestFingerprint ||
+                change.Targets.Count == 0 || change.Targets.Any(t => t.Entity != SqlWriteEntity.Position ||
+                    t.Field is not ("price" or "qty" or "purchase_price" or "work_price" or "note")) ||
+                !receipt.Changes.Where(c => !c.Before.Equals(c.After)).Select(c => c.Target).SequenceEqual(change.Targets))
+                return false;
+        }
+        return true;
+    }
+
     internal bool HasValidContinuationFrom(SqlWriteFeedCursor basis) =>
         !RequiresResync && MoreInWindow == Cursor.IsPartial && Cursor.IsPageContinuationOf(basis);
 

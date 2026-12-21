@@ -343,8 +343,6 @@ public static class SqlWriteExecutor
             conn = schema32FixtureNonce is null ? SqlServerDatabase.Open(connectionString) :
                 SqlWriteClientAdmission.OpenOwnedFixtureTransport(connectionString, schema32FixtureNonce);
             tx = conn.BeginTransaction(kpCopy is null ? IsolationLevel.ReadCommitted : IsolationLevel.Serializable);
-            if (schema32FixtureNonce is not null)
-                SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, schema32FixtureNonce);
             var prior = SqlWritePreparation.Read(conn, tx, plan, intent, admitMissing: !reconciling,
                 requiredKinds: requiredKinds, schema32FixtureNonce: schema32FixtureNonce, kpCopy: kpCopy,
                 noMatchingTerminalObserved: () => priorOutcomeUnknown = false);

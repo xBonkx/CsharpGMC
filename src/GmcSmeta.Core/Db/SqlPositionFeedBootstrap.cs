@@ -87,7 +87,10 @@ internal static class SqlFeedSnapshot
 
 
     internal sealed record OwnedProjectionCheckpoint(SqlWriteFeedCursor Cursor,
-        IReadOnlySet<string> EnabledKinds, bool Unchanged, bool HistoryLost);
+        IReadOnlySet<string> EnabledKinds, bool Unchanged, bool HistoryLost)
+    {
+        internal SqlWriteFeedPage? Window { get; init; }
+    }
 
     // Reuse the same coherent bootstrap for owners which can prove that an
     // entire feed window leaves their displayed projection unchanged. Never
@@ -117,7 +120,7 @@ internal static class SqlFeedSnapshot
                 return new(page.Cursor, enabled, !historyLost && enabled.SetEquals(probeKinds) &&
                     (SqlWriteNotificationFeed.CanReuseUnchangedProjection(probeCursor, page, SqlTrashForgetCommand.IsTrashOnlyTarget) ||
                         canReuseWindow?.Invoke(page) == true),
-                    historyLost);
+                    historyLost) { Window = page };
             }
         }
         var cursor = CaptureSchema32ReadCursor(conn, tx, token, recoveryBasis, out var minimum);

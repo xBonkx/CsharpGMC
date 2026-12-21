@@ -326,7 +326,7 @@ public partial class EstimateView : UserControl
         List<EditableEstimateRow> nextRows;
         using (StartupTrace.Measure("estimate_ui_row_reconcile"))
             nextRows = initialRows is not null && previousRows.Count == 0
-                ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, !_inlineStagesOn);
+                ? initialRows : EstimateRowViewIndex.Reconcile(previousRows, est.Rows, allowReuse: true);
         if (initialProjection is not null && ReferenceEquals(initialProjection.Index.Rows, nextRows))
             _rowViewIndex = initialProjection.Index;
         else if (_rowViewIndex is { } index &&
@@ -1086,7 +1086,7 @@ public partial class EstimateView : UserControl
             var moving = moveReadback || _moveReadbackPending;
             var bulk = bulkReadback || _bulkInsertPreview is not null;
             if (deleteReadback || _deletePreview is not null || moving || bulk) _estimateMeasuredMinimums = null;
-            if ((moving || bulk || (_inlineStagesOn && !deleteReadback && _deletePreview is null) ||
+            if ((moving || bulk ||
                 (!EstimateGridRowUpdates.TryReplace(EstimateGrid, visible, allowSortKeyChange: deleteReadback) &&
                 (_deletePreview is null || !EstimateGridRowUpdates.TryRemove(EstimateGrid, visible)))) &&
                 !EstimateGridRowUpdates.PublishFull(EstimateGrid, visible, preserveViewport: true,
@@ -1240,6 +1240,7 @@ public partial class EstimateView : UserControl
                 token.ThrowIfCancellationRequested();
                 var scopedDisplayed = _scopedCursor;
                 var scopedObserved = _scopedFeedCursor;
+                var cellReadback = scopedNonce is null ? null : CaptureCellReadback();
                 var attachFloor = _scopedAttachFloor;
                 var loaded = prefetchedScoped ?? await Task.Run(async () =>
                 {
@@ -1248,7 +1249,8 @@ public partial class EstimateView : UserControl
                     if (scopedNonce is not null)
                         return await ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor,
                             scopedProbeKinds, reusableRevision, requiredDisplayed: scopedDisplayed,
-                            requiredObserved: scopedObserved, attachFloor: attachFloor).ConfigureAwait(false);
+                            requiredObserved: scopedObserved, attachFloor: attachFloor,
+                            sparse: cellReadback).ConfigureAwait(false);
                     StartupTrace.Mark("estimate_sql_slot_wait_begin");
                     using (StartupTrace.MeasureElapsed("estimate_sql_slot_wait"))
                         await ReloadSqlSlots.WaitAsync(token).ConfigureAwait(false);

@@ -43,6 +43,42 @@ public sealed class EstimateSparseReadbackTests : IDisposable
     }
 
     [Fact]
+    public void Audit2500SparseMatchesFullAfterNumericAndNoteChanges()
+    {
+        Database.Exec(_conn, $"""
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2494)
+            INSERT INTO positions(system_id,num,basis,name,unit,qty,price,note,extra_json,"order",out_of_kp,formulas,cost_note,cost_color)
+            SELECT system_id,num,basis,'Строка '||i,unit,qty,price,note,extra_json,100+i,0,formulas,cost_note,cost_color
+            FROM positions CROSS JOIN n WHERE id={_top};
+            """);
+        var before = EstimateReader.Load(_conn, _contract);
+        Assert.Equal(2500, before.PositionsInOrder.Count);
+        RowWriter.Update(_conn, "positions", _top, new Dictionary<string, object?>
+            { ["price"] = 110d, ["qty"] = 4d, ["purchase_price"] = 8d, ["work_price"] = 2d });
+        RowWriter.Update(_conn, "positions", _otherSystemRow, new Dictionary<string, object?> { ["note"] = "готово" });
+        var edited = EstimateReader.ReadSparse(_conn, _contract, before, [_top, _otherSystemRow]);
+        Assert.NotNull(edited);
+        AssertDocumentsEqual(EstimateReader.Load(_conn, _contract), edited);
+        Assert.Equal(2498, before.PositionsInOrder.Zip(edited.PositionsInOrder).Count(p => ReferenceEquals(p.First, p.Second)));
+    }
+
+    [Fact]
+    public void SinglePriceRefreshUpdatesNestedAmountsAndPreservesUnrelatedRows()
+    {
+        var before = EstimateReader.Load(_conn, _contract);
+        RowWriter.Update(_conn, "positions", _otherSystemRow, new Dictionary<string, object?> { ["price"] = 32.125d });
+        var sparse = EstimateReader.ReadSparse(_conn, _contract, before, [_otherSystemRow]);
+        Assert.NotNull(sparse);
+        AssertDocumentsEqual(EstimateReader.Load(_conn, _contract), sparse);
+        Assert.Equal(128.50m, sparse.PositionsInOrder.Single(r => r.Id == _otherSystemRow).Amount);
+        foreach (var id in new[] { _system, _sub })
+            Assert.Equal(before.Rows.Single(r => r.IsSystem && r.SystemId == id).Amount + 8.50m,
+                sparse.Rows.Single(r => r.IsSystem && r.SystemId == id).Amount);
+        Assert.Same(before.PositionsInOrder.Single(r => r.Id == _top),
+            sparse.PositionsInOrder.Single(r => r.Id == _top));
+    }
+
+    [Fact]
     public void SparseMatchesFullReloadAfterSingleCellEdits()
     {
         var before = EstimateReader.Load(_conn, _contract);

@@ -219,14 +219,16 @@ public sealed class SqlServerNumericPasteTests
         var writer = Read("GmcSmeta.Core/Db/SqlPurchasePriceWriteSql.cs");
         var journal = writer.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal);
         Assert.True(journal >= 0);
-        Assert.Contains("summarySaleGroup || clipboardPrice || materialPlan", writer[..journal]);
+        Assert.Contains("summarySaleGroup || summaryWorkDirect || clipboardPrice || materialPlan", writer[..journal]);
         Assert.Contains("p.system_id,sy.contract_id,c.object_id", writer[..journal]);
         Assert.Contains("PlainOwnedRootReceiptEligibility", writer[..journal]);
         Assert.Contains("clipboardTargets!.RequireCurrent(actualClipboard)", writer[journal..]);
         Assert.Contains("!witness.Matches(reader, 4, afterMap)", writer[journal..]);
         var ui = Read("GmcSmeta.App/EstimateView.Work.cs");
         Assert.Contains("!financial && field == \"price\" && edits.Length >= 2", ui);
-        Assert.Contains("clipboardPrice ? PrepareScopedClipboardPrices(edits) : PrepareScopedNumeric(field, inputs)", ui);
+        Assert.Contains("await Task.Run(() => clipboardPrice", ui);
+        Assert.Contains("PrepareScopedClipboardPrices(edits, scopedOriginals!, scopedNonce!, session)", ui);
+        Assert.Contains("PrepareScopedNumeric(field, inputs, scopedOriginals!, scopedNonce!, session)", ui);
         Assert.Contains("ownerBeforeAdmission: RangeCurrent", ui);
     }
 
@@ -240,7 +242,7 @@ public sealed class SqlServerNumericPasteTests
         var cells = Read("EstimateView.ScopedCells.cs");
         var publication = cells.IndexOf("private bool ClipboardPriceHistoryPublished(", StringComparison.Ordinal);
         var capture = cells.IndexOf("private Func<bool> CaptureClipboardPriceHistoryOwner(", StringComparison.Ordinal);
-        var end = cells.IndexOf("private SqlWritePreparedCommand PrepareScopedNumeric(", StringComparison.Ordinal);
+        var end = cells.IndexOf("private static SqlWritePreparedCommand PrepareScopedNumeric(", StringComparison.Ordinal);
         Assert.True(publication >= 0 && publication < capture && capture < end);
         Assert.Contains("number.MatchesOwnedReadback(step.Result.Receipt!, cells.Numbers)", cells[publication..capture]);
         Assert.Contains("SqlWriteReceipt.IsConfirmed(", cells[publication..capture]);
@@ -290,7 +292,9 @@ public sealed class SqlServerNumericPasteTests
         Assert.Contains("if (!RangeCurrent())", checks);
         Assert.Contains("ownerBeforeAdmission: RangeCurrent", ui[submit..ui.IndexOf(';', submit)]);
         var dispatch = Read("EstimateView.ScopedDiscount.cs");
-        var status = dispatch.IndexOf("SetStatus($\"Сохранение… ({pending})", StringComparison.Ordinal);
+        var handoff = dispatch.IndexOf("var reloadScheduled = _reloadTimer.IsEnabled;", StringComparison.Ordinal);
+        var status = dispatch.IndexOf("SyncTotalsEditAvailability();", handoff, StringComparison.Ordinal);
+        Assert.Contains("await DispatchScopedEstimateAsync(", dispatch[status..]);
         var probe = dispatch.IndexOf("ownerBeforeAdmission?.Invoke()", status, StringComparison.Ordinal);
         var ticket = dispatch.IndexOf("_scopedOrder.Reserve()", probe, StringComparison.Ordinal);
         Assert.True(status >= 0 && status < probe && probe < ticket);

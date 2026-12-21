@@ -46,6 +46,15 @@ internal static class SqlWritePreparation
         }
         command.CommandText += " END; ";
         command.CommandText += "SELECT 1 AS preparation_completed;";
+        if (schema32FixtureNonce is not null)
+        {
+            if (SqlRuntimeAdmission.Active)
+            {
+                SqlRuntimeAdmission.ValidateIdentityOwner(connection, transaction, schema32FixtureNonce);
+                SqlRuntimeAdmission.PrependWriterIdentity(command, schema32FixtureNonce);
+            }
+            else SqlWriteClientAdmission.RequireOwnedFixture(connection, transaction, schema32FixtureNonce);
+        }
         // The journal receipt can be a large LOB; consume all result sets in order.
         using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
         SqlWriteScopeLocks.ReadAcquisition(reader, 0, prefixCount, plan.RequestLimit);

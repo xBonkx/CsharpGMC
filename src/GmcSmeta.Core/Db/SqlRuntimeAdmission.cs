@@ -51,10 +51,7 @@ internal static class SqlRuntimeAdmission
     internal static void RequireIdentity(SqlConnection conn, SqlTransaction tx, string deployment,
         CancellationToken token)
     {
-        RequireDeployment(deployment);
-        SqlWriteClientAdmission.RequireScopedPilot(conn);
-        if (!ReferenceEquals(tx.Connection, conn)) throw new InvalidOperationException("Caller transaction required.");
-        SqlWriteClientAdmission.RequireOwnedFixtureIsolation(tx.IsolationLevel);
+        ValidateIdentityOwner(conn, tx, deployment);
         token.ThrowIfCancellationRequested();
         using var cmd = new SqlCommand { Connection = conn, Transaction = tx, CommandTimeout = 5 };
         // Confirmed journal evidence can still be recovered if live epoch has
@@ -63,6 +60,23 @@ internal static class SqlRuntimeAdmission
         using var cancel = SqlReadCancellation.Register(cmd, token);
         if (!Equals(cmd.ExecuteScalar(), 1)) throw new InvalidOperationException("S-01 runtime admission rejected.");
         token.ThrowIfCancellationRequested();
+    }
+
+    internal static void ValidateIdentityOwner(SqlConnection conn, SqlTransaction tx, string deployment)
+    {
+        RequireDeployment(deployment);
+        SqlWriteClientAdmission.RequireScopedPilot(conn);
+        if (!ReferenceEquals(tx.Connection, conn)) throw new InvalidOperationException("Caller transaction required.");
+        SqlWriteClientAdmission.RequireOwnedFixtureIsolation(tx.IsolationLevel);
+    }
+
+    // Before even the operation lock. An old receipt is still recoverable after
+    // an epoch change. AppendWriteAdmission guards a missing operation separately.
+    internal static void PrependWriterIdentity(SqlCommand command, string deployment)
+    {
+        command.CommandText = "IF CASE WHEN (" + SqlRuntimeSecurity.IdentityPredicate +
+            ") THEN 1 ELSE 0 END<>1 THROW 51006,'Runtime identity mismatch',1; " + command.CommandText;
+        command.Parameters.Add("@nonce", SqlDbType.NVarChar, 40).Value = deployment;
     }
 
     internal static void BindIdentity(SqlCommand cmd, string deployment, bool snapshot, SqlWriteFeedCursor? launch)

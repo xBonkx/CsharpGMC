@@ -70,10 +70,11 @@ public sealed class EstimateEditorPolicyTests
         var proof=Source("EstimateView.ScopedDiscount.cs");
         var burst=proof[proof.IndexOf("private bool VerifyScopedFinancialReadback",StringComparison.Ordinal)..];
         var clear=burst.IndexOf("_scopedCellReadbacks.Clear();",StringComparison.Ordinal);
-        Assert.Contains("burstCells.MatchesEstimateTextReceipt(burstText, cell.Receipt)",burst[..clear]);
+        Assert.Contains("burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)",burst[..clear]);
+        Assert.Contains("IsDirectEstimateTextReadback: true } text => MatchesEstimateTextReceipt(text, receipt)", Source("EstimateView.ScopedCells.cs"));
         Assert.Contains("loaded.Cells?.MatchesEstimateTextReceipt(text, pending.Receipt) == true",burst[clear..]);
         Assert.Contains("loaded.MaterialNoteReadbackOperation == pending.Command.Intent.OperationId",burst);
-        Assert.Contains("cell.Receipt.Changes.All(burstCells.Matches)",burst);
+        Assert.Contains("receipt.Changes.All(Matches)", Source("EstimateView.ScopedCells.cs"));
     }
 
     [Fact]
@@ -100,7 +101,7 @@ public sealed class EstimateEditorPolicyTests
     {
         var grid = Source("EstimateView.Cells.cs");
         Assert.Contains("return CanEditScopedCell(row, field)", grid);
-        var scoped = grid.IndexOf("!TrySubmitScopedCell(row, field, input)", StringComparison.Ordinal);
+        var scoped = grid.IndexOf("!TrySubmitScopedCell(row, field, input,", StringComparison.Ordinal);
         Assert.True(scoped >= 0 && scoped < grid.IndexOf("QueueGroupSave(row, field, input)", StringComparison.Ordinal));
         var owner = Source("EstimateView.ScopedCells.cs");
         Assert.Contains("SqlPositionFeedProjection.Read", owner);
@@ -110,7 +111,7 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("estimate.Locked && field != \"purchase_price\"", owner);
         Assert.Contains("requireInEstimate: true", owner);
         Assert.Contains("if (_serverConflict) RunRequestedRefreshNow();", owner);
-        Assert.Contains("originals.AdditionalText[(row.Id, field)]", owner);
+        Assert.Contains("originals!.AdditionalText[(row.Id, field)]", owner);
         Assert.Contains("SqlSchema32NoteCommand.CreateEstimateColor", owner);
         Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds, CanApply)", Source("EstimateView.TemporaryView.cs"));
         Assert.Contains("requireUnsignedColor: true", owner);
@@ -123,7 +124,7 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup", owner);
         Assert.Contains("SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey)", owner);
         Assert.Contains("SqlPurchasePriceKeyCommand.CreateOwnedLogicalPriceLike", owner);
-        Assert.Contains("await SaveScopedPriceLikeAsync(sourceId, field, expectedPlan, snapshot)", grid);
+        Assert.Contains("await SaveScopedPriceLikeAsync(sourceId, field, expectedPlan, snapshot, selectionCurrent)", grid);
         Assert.Contains("ScopedPriceLikeReady(preview, field)", Source("EstimateView.TemporaryView.cs"));
         Assert.Contains("CanPasteScopedNumber", Source("EstimateView.Undo.cs"));
         Assert.Contains("ScopedPasteReady()", Source("EstimateView.TemporaryView.cs"));
@@ -134,7 +135,8 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("ReferenceEquals(scopedCursor, _scopedCursor)", paste);
         Assert.Contains("ReferenceEquals(scopedOriginals, _scopedCells)", paste);
         Assert.Contains("await SubmitScopedCellAsync(prepared", paste);
-        Assert.True(paste.IndexOf("var prepared = PrepareScopedNumeric(field, inputs)", StringComparison.Ordinal) <
+        var prepare = paste.IndexOf("PrepareScopedNumeric(field, inputs, scopedOriginals!, scopedNonce!, session)", StringComparison.Ordinal);
+        Assert.True(prepare >= 0 && prepare <
             paste.IndexOf("SqlServerDatabase.SaveNumericPasteAtomic(", StringComparison.Ordinal));
         Assert.Contains("SubmitScopedEstimateAsync(prepared", owner);
         Assert.DoesNotContain("new ContractCellSaveQueue", owner);
@@ -161,8 +163,9 @@ public sealed class EstimateEditorPolicyTests
         // Keep only the latest confirmed logical cell, not two independent
         // scalar/formula values that could match a different row identity.
         Assert.Contains("_scopedCellReadbacks[receipt.Changes[0].Target] = (prepared.Adapter, receipt);", financial);
-        Assert.Contains("burstNumber.MatchesOwnedReadback(cell.Receipt, burstCells.Numbers)", financial);
-        Assert.Contains("cell.Receipt.Changes.All(burstCells.Matches)", financial);
+        Assert.Contains("burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)", financial);
+        Assert.Contains("number.MatchesOwnedReadback(receipt, Numbers)", owner);
+        Assert.Contains("receipt.Changes.All(Matches)", owner);
         Assert.DoesNotContain("_scopedCellReadbacks[change.Target] = change", financial);
         Assert.Contains("pending.CellBurst", financial);
         Assert.Contains("GetOrCreateScopedQueue", financial);
@@ -196,11 +199,11 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("noteIds.Where(id => !notes.ContainsKey(id)).Chunk(SqlNoteWriteBaseline.MaxRefreshPositions)", owner);
         Assert.Contains("estimateScalarOnly: true, allowIneligible: true", owner);
         Assert.Contains("note.ProtocolEpoch != expectedEpoch", owner);
-        Assert.Contains("(row.IsSub && field is not (\"note\" or \"area_manual\" or \"basis\"))", owner);
+        Assert.Contains("(row.IsSub && field is not (\"note\" or \"area_manual\" or \"basis\" or \"qty\" or \"purchase_price\"))", owner);
         Assert.Contains("(row.IsAreaSummary && field is not (\"note\" or \"basis\"))", owner);
         // Additional note originals must enter only the note dictionary;
         // the wider customer-note scope cannot authorize a price or formula.
-        var noteOnly = owner.IndexOf("if (noteAdmitted)\n", StringComparison.Ordinal);
+        var noteOnly = owner.IndexOf("if (noteAdmitted)", StringComparison.Ordinal);
         var endNote = owner.IndexOf("if (includeEstimateBasis && noteAdmitted)", noteOnly, StringComparison.Ordinal);
         Assert.True(noteOnly >= 0 && endNote > noteOnly);
         Assert.Contains("notes.Add(note.PositionId, note)", owner[noteOnly..endNote]);
@@ -223,7 +226,7 @@ public sealed class EstimateEditorPolicyTests
         Assert.Contains("foreach (var id in colorIds) additionalText.Remove((id, \"cost_color\"));", owner);
         Assert.Contains("noteOnly ? Array.Empty<long>()", owner);
         Assert.Contains("noteOnly ? SqlPositionFeedFields.Note", owner);
-        Assert.Contains("(!_inlineStagesOn || field == \"note\" && ScopedInlineNoteReady)", owner);
+        Assert.Contains("(!_inlineStagesOn || field is (\"note\" or \"basis\") && ScopedInlineNoteReady)", owner);
         Assert.Contains("ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null)", owner);
         Assert.Contains("ScopedInlineNoteReady && _scopedCells is { } originals", owner);
         Assert.Contains("prepared.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true }) &&", financial);

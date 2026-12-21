@@ -104,7 +104,7 @@ public partial class EstimateView
     private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token,
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "",
         SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null,
-        SqlWriteFeedCursor? attachFloor = null)
+        SqlWriteFeedCursor? attachFloor = null, CellReadback? sparse = null)
     {
         var pendingReadback = _scopedConfirmedReadback;
         var pending = pendingReadback?.Command;
@@ -124,9 +124,14 @@ public partial class EstimateView
             var mayReuse = pending is null && stageReadbacks.Length == 0 && !hasCellReadbacks &&
                 !string.IsNullOrEmpty(publishedRevision) && probeCursor is not null &&
                 ReferenceEquals(probeCursor, cachedBasis) && probeKinds is not null;
+            var checkCells = sparse is not null && stageReadbacks.Length == 0 &&
+                probeKinds is not null && requiredDisplayed is not null &&
+                // Idle polling may replace the cursor instance at the same version.
+                requiredDisplayed.IsCompletedContinuationOf(recoveryBasis);
             var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, ct,
-                displayed: mayReuse ? null : recoveryBasis,
-                probeCursor: mayReuse ? probeCursor : null, probeKinds: mayReuse ? probeKinds : null,
+                displayed: mayReuse || checkCells ? null : recoveryBasis,
+                probeCursor: checkCells ? requiredDisplayed : mayReuse ? probeCursor : null,
+                probeKinds: mayReuse || checkCells ? probeKinds : null,
                 retainedDisplayed: requiredDisplayed);
             var cursor = checkpoint.Cursor;
             // A full read (including a fallback after lost feed history) must
@@ -138,10 +143,22 @@ public partial class EstimateView
                 (requiredObserved is not null && !cursor.IsCompletedContinuationOf(requiredObserved)))
                 throw new SqlWriteDependencyException("Изменилось поколение истории S-01. Повторно откройте документ.");
             var enabled = checkpoint.EnabledKinds;
-            if (checkpoint.Unchanged)
+            if (mayReuse && checkpoint.Unchanged)
                 return new EstimateLoad(null, publishedRevision, null, null, null, null, null,
                     cursor, EnabledKinds: enabled);
-            var document = EstimateReader.LoadSqlAsync(conn, _contractId, ct, tx, includeDiscount: true, captureNativeSectionOrders: true)
+            EstimateDocument? document = null;
+            ScopedCells? sparseCells = null;
+            if (checkCells && sparse is not null && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
+                checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Writes.Select(w => w.Receipt).ToArray()) == true)
+            {
+                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids);
+                if (sparseCells is not null)
+                    document = EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
+                        .GetAwaiter().GetResult();
+                if (document is null) sparseCells = null;
+                else StartupTrace.Mark("estimate_scoped_cells_sparse");
+            }
+            document ??= EstimateReader.LoadSqlAsync(conn, _contractId, ct, tx, includeDiscount: true, captureNativeSectionOrders: true)
                 .GetAwaiter().GetResult();
             var metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)
                 ?? throw new InvalidOperationException("Документ удалён или недоступен.");
@@ -213,7 +230,7 @@ public partial class EstimateView
                 try { excelAppend = SqlExcelAppendCommand.ReadOriginal(conn, tx, _contractId, ct); }
                 catch (SqlWriteDependencyException) { /* wider import graphs remain unadmitted */ }
             var cells = (metadata.Kind is "kp" or "main" or "dop") && !metadata.StageRest
-                ? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
+                ? sparseCells ?? ReadScopedCells(conn, tx, nonce, _contractId, document, ct,
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note" ||
                         c.Target.Field == "cost_color" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true,
                     expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
@@ -1162,11 +1179,7 @@ public partial class EstimateView
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
                 loaded.Cells is { } burstCells && _scopedCellReadbacks.Values.All(cell =>
-                    cell.Adapter is SqlPurchasePriceKeyCommand burstNumber
-                        ? burstNumber.MatchesOwnedReadback(cell.Receipt, burstCells.Numbers)
-                        : cell.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } burstText
-                        ? burstCells.MatchesEstimateTextReceipt(burstText, cell.Receipt)
-                        : cell.Receipt.Changes.All(burstCells.Matches));
+                    burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)

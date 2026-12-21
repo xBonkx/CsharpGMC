@@ -204,7 +204,8 @@ public sealed class EstimateDocumentActionsSourceTests
         Assert.Contains("baseline.MatchesDocument(plan.DocumentBaseline)", afterPreview);
         Assert.Contains("if (!PreviewCurrent() || plan.ContractId != _contractId || !sameDocument)", afterPreview);
         var mutation = spec[write..];
-        Assert.Matches(@"expected => expected == revision\s*\? SqlServerExcelExistingUpdate\.Apply\(connection, path, plan, CancellationToken\.None\)", mutation);
+        Assert.Matches(@"expected => expected == revision\s*\? ApplyAndReconcile\(\)\s*: throw", mutation);
+        Assert.Matches(@"SqlServerDatabase.SaveResult ApplyAndReconcile\(\)\s*\{\s*try \{ return SqlServerExcelExistingUpdate\.Apply\(connection, path, plan, CancellationToken\.None\);", mutation);
         Assert.Contains("TargetCurrent,", mutation);
         Assert.Contains("invalidateLocalHistory: true", mutation);
     }
@@ -222,7 +223,10 @@ public sealed class EstimateDocumentActionsSourceTests
         var reload = source[source.IndexOf("private async Task ReloadDocumentAsync(", StringComparison.Ordinal)..
             source.IndexOf("private void EstimateView_Unloaded(", StringComparison.Ordinal)];
         Assert.Contains("if (_detached && !HasUnsettledCacheWrites)", reload);
-        Assert.Contains("_scopedCells = loaded.Cells;\n                    ResetScopedQueue();", reload.Replace("\r\n", "\n"));
+        var publishCells = reload.IndexOf("_scopedCells = loaded.Cells;", StringComparison.Ordinal);
+        var reset = reload.IndexOf("ResetScopedQueue();", StringComparison.Ordinal);
+        Assert.True(publishCells >= 0 && reset > publishCells);
+        Assert.Contains("_scopedIdentityCursor = loaded.ScopedCursor;", reload[publishCells..reset]);
     }
 
     [Fact]

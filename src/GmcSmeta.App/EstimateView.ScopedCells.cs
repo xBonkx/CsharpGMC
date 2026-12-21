@@ -21,6 +21,13 @@ public partial class EstimateView
             return current is not null && text.MatchesEstimateTextReadback(receipt, current);
         }
 
+        internal bool MatchesReceipt(ISqlWriteAdapter adapter, SqlWriteReceipt receipt) => adapter switch
+        {
+            SqlPurchasePriceKeyCommand number => number.MatchesOwnedReadback(receipt, Numbers),
+            SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } text => MatchesEstimateTextReceipt(text, receipt),
+            _ => receipt.Changes.All(Matches)
+        };
+
         internal bool Matches(SqlWriteAppliedChange change)
         {
             var target = change.Target;
@@ -65,6 +72,75 @@ public partial class EstimateView
     }
 
     private ScopedCellBurst? _scopedCellBurst;
+
+    private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
+        (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes);
+
+    // Freeze the displayed owner before leaving the dispatcher. Group edits,
+    // paste and cost tabs use the single-command receipt rather than a burst.
+    private CellReadback? CaptureCellReadback()
+    {
+        if (_inlineStagesOn || _serverConflict || _saveError is not null || _scopedUnresolved is not null ||
+            _publishedEstimateRevision.Length == 0 || _publishedEstimateRevision != _serverRevision ||
+            _estimate is not { } document || _scopedCells is not { } cells || _scopedCursor is not { } cursor)
+            return null;
+        if (_scopedConfirmedReadback is { Command.Adapter: SqlPurchasePriceKeyCommand number } single &&
+            single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch && _scopedCellReadbacks.Count == 0)
+            return new(document, cells, [(number, single.Receipt)]);
+        if (_scopedCellBurst is not { Running: false } burst || _scopedConfirmedReadback is not null ||
+            _scopedCellReadbacks.Count == 0 || _scopedCellReadbacks.Count != burst.Accepted.Count ||
+            _scopedCellReadbackEpoch != cursor.ProtocolEpoch || !ReferenceEquals(burst.Document, document) ||
+            !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
+            burst.Connection != _sqlConnectionString) return null;
+        return new(document, cells, _scopedCellReadbacks.Values.ToArray());
+    }
+
+    private ScopedCells? ReadCellOriginals(SqlConnection conn, SqlTransaction tx, string nonce,
+        CellReadback basis, Guid epoch, CancellationToken token, out HashSet<long> ids)
+    {
+        ids = [];
+        var fields = (SqlPositionFeedFields)0;
+        foreach (var (adapter, receipt) in basis.Writes)
+        {
+            token.ThrowIfCancellationRequested();
+            var field = adapter switch
+            {
+                SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.Column(number.Field),
+                SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } => "note",
+                _ => ""
+            };
+            if (field is not ("price" or "qty" or "purchase_price" or "work_price" or "note")) return null;
+            fields |= SqlPositionFeedProjection.GroupFor(field);
+            foreach (var change in receipt.Changes)
+            {
+                var target = change.Target;
+                if (target.Entity != SqlWriteEntity.Position ||
+                    target.Field != field && target.Field != "formula_" + field ||
+                    !(field == "note" ? basis.Cells.Notes.ContainsKey(target.Id) :
+                        basis.Cells.Numbers.ContainsKey((target.Id, field)))) return null;
+                ids.Add(target.Id);
+            }
+        }
+        if (ids.Count == 0 || ids.Count > SqlFeedSnapshot.MaxLargeRows) return null;
+        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch);
+        if (fresh is null || !basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))) return null;
+        return basis.Cells with
+        {
+            Notes = Overlay(basis.Cells.Notes, fresh.Notes),
+            Numbers = Overlay(basis.Cells.Numbers, fresh.Numbers)
+        };
+
+        // A combined read must never grant a new editable field.
+        static IReadOnlyDictionary<K,V> Overlay<K,V>(IReadOnlyDictionary<K,V> source,
+            IReadOnlyDictionary<K,V> changes) where K : notnull
+        {
+            if (changes.Count == 0) return source;
+            var result = new Dictionary<K,V>(source);
+            foreach (var (key, value) in changes)
+                if (source.ContainsKey(key)) result[key] = value;
+            return result;
+        }
+    }
 
     private static bool IsScopedBurstField(string? field) =>
         field is "note" or "basis" or "qty" or "price" or "purchase_price" or "work_price";
@@ -693,12 +769,11 @@ public partial class EstimateView
         !(field == "qty" && NeedsFinancialEditorGraph([row.Id], field)) &&
         field is ("qty" or "price" or "purchase_price" or "work_price") && CanEditScopedCell(row, field);
 
-    private SqlWritePreparedCommand PrepareScopedClipboardPrices(IReadOnlyList<NumericPasteEdit> edits)
+    private static SqlWritePreparedCommand PrepareScopedClipboardPrices(IReadOnlyList<NumericPasteEdit> edits,
+        ScopedCells originals, string nonce, Guid session)
     {
-        if (_scopedCells is not { } originals || _scopedReadNonce is not { } nonce)
-            throw new SqlWriteDependencyException("Недоступен точный пакет цен КП.");
         var command = SqlPurchasePriceKeyCommand.CreateOwnedClipboardSalePrices(nonce,
-            edits.Select(edit => originals.Numbers[(edit.PositionId, "price")]), Guid.NewGuid(), _scopedSession,
+            edits.Select(edit => originals.Numbers[(edit.PositionId, "price")]), Guid.NewGuid(), session,
             edits.ToDictionary(edit => edit.PositionId, edit => edit.Value), Guid.NewGuid());
         return SqlWriteExecutor.Prepare(command.Intent, command);
     }
@@ -747,24 +822,17 @@ public partial class EstimateView
             ClipboardPriceHistoryPublished(step);
     }
 
-    private SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
-        string? groupKey = null, bool formulaCreationFromEstimateEditor = false)
+    private static SqlWritePreparedCommand PrepareScopedNumeric(string field, IReadOnlyDictionary<long, string> inputs,
+        ScopedCells originals, string nonce, Guid session, string? groupKey = null, bool formulaCreationFromEstimateEditor = false)
     {
-        if (NeedsFinancialGraph(inputs.Keys, field))
-        {
-            var financial = SqlFinancialGraphCommand.CreateCells(_scopedEstimateFinancial!.Original, field,
-                inputs, Guid.NewGuid(), _scopedSession);
-            return SqlWriteExecutor.Prepare(financial.Intent, financial);
-        }
-        if (_scopedCells is not { } originals || _scopedReadNonce is not { } nonce ||
-            inputs.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)
+        if (inputs.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)
             throw new SqlWriteDependencyException("Недоступен точный атомарный пакет S-01.");
         var rows = inputs.Keys.Select(id => originals.Numbers[(id, field)]).ToArray();
         var operation = Guid.NewGuid();
         var command = rows.Length == 1 && groupKey is null
-            ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, inputs[rows[0].PositionId],
+            ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, session, inputs[rows[0].PositionId],
                 requireInEstimate: true, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor)
-            : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, _scopedSession,
+            : SqlPurchasePriceKeyCommand.CreateOwnedLogicalGroup(nonce, rows, operation, session,
                 inputs, Guid.NewGuid(), groupKey is null ? null : SqlCostGroupOriginal.FromOwnedEstimate(rows, groupKey),
                 requireInEstimate: true, formulaCreationFromEstimateEditor: formulaCreationFromEstimateEditor);
         return SqlWriteExecutor.Prepare(command.Intent, command);
@@ -828,9 +896,10 @@ public partial class EstimateView
                 _ = SubmitIdentityInputAsync(row, field, input, ownerBeforeAdmission);
                 return true;
             }
-            if (NeedsFinancialEditorGraph(ids, field))
+            var ordinaryGroup = row.IsGroup && !NeedsFinancialGraph(ids, field);
+            if (row.IsGroup || NeedsFinancialEditorGraph(ids, field))
             {
-                _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission);
+                _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission, ordinaryGroup);
                 return true;
             }
             SqlWritePreparedCommand prepared;
@@ -850,14 +919,11 @@ public partial class EstimateView
             else
             {
                 prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input),
-                    row.IsGroup ? row.GroupKey : null, formulaCreationFromEstimateEditor: true);
+                    originals!, nonce, _scopedSession, formulaCreationFromEstimateEditor: true);
             }
             if (prepared.Adapter is not SqlFinancialGraphCommand && !row.IsGroup && IsScopedBurstField(field))
                 return AcceptScopedCellBurst(row, field, input, prepared);
-            if (row.IsGroup && IsScopedGroupPreviewPrice(field))
-                _ = SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, ownerBeforeAdmission);
-            else
-                _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission);
+            _ = SubmitScopedCellAsync(prepared, ids, row.Source.Name, field, input, ownerBeforeAdmission);
             return true;
         }
         catch (Exception ex) { SetStatus(ex.Message, true); return false; }

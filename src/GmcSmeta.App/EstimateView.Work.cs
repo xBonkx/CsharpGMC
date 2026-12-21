@@ -172,7 +172,9 @@ public partial class EstimateView
                             Guid.NewGuid(), session, nullActPriceIsZero: false);
                         return SqlWriteExecutor.Prepare(command.Intent, command);
                     })
-                    : clipboardPrice ? PrepareScopedClipboardPrices(edits) : PrepareScopedNumeric(field, inputs);
+                    : await Task.Run(() => clipboardPrice
+                        ? PrepareScopedClipboardPrices(edits, scopedOriginals!, scopedNonce!, session)
+                        : PrepareScopedNumeric(field, inputs, scopedOriginals!, scopedNonce!, session));
                 // The shared handoff changes status before taking its FIFO ticket.
                 // Recheck the approved range there, without requiring an idle writer.
                 bool RangeCurrent() => OwnerCurrent() && TargetsCurrent() && visit == _scopedEstimateVisit &&

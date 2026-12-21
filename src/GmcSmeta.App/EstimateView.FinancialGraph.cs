@@ -82,8 +82,10 @@ public partial class EstimateView
     }
 
     private async Task SubmitFinancialInputAsync(EditableEstimateRow row, string field, string input,
-        IReadOnlyList<long> ids, Func<bool>? ownerBeforeAdmission)
+        IReadOnlyList<long> ids, Func<bool>? ownerBeforeAdmission, bool ordinaryGroup)
     {
+        var cells = _scopedCells;
+        var key = row.GroupKey;
         var basis = _scopedEstimateFinancial;
         var document = _estimate;
         var cursor = _scopedCursor;
@@ -93,7 +95,7 @@ public partial class EstimateView
         var recovery = _cellRecovery.Begin(ids, field, input, row.Source.Name);
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
-        var groupWork = row.IsGroup && field == "work_price";
+        var groupWork = ordinaryGroup || row.IsGroup && field == "work_price";
         var metadata = _doc;
         var visit = _scopedEstimateVisit;
         var stageVisit = _inlineStagesVersion;
@@ -101,18 +103,23 @@ public partial class EstimateView
             ReferenceEquals(cursor, _scopedCursor) && session == _scopedSession && nonce == _scopedReadNonce &&
             connection == _sqlConnectionString && !_detached && document is not null &&
             ReferenceEquals(metadata, _doc) && visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion;
-        bool Current() => OwnerCurrent() && CanEditFinancialCell(row, field) && (ownerBeforeAdmission?.Invoke() ?? true);
+        bool Current() => OwnerCurrent() && (ordinaryGroup
+            ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key && row.GroupMemberIds.SequenceEqual(ids) &&
+                CanEditScopedCell(row, field)
+            : CanEditFinancialCell(row, field)) && (ownerBeforeAdmission?.Invoke() ?? true);
         // Dispatch has already counted our write; only the idle editor checks above may require zero pending.
         bool HandoffCurrent() => OwnerCurrent() && ScopedIdentityHandoffReady() &&
             IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible && _visibleEstimateMode == "estimate" &&
             !_inlineStagesOn && _publishedEstimateRevision == _serverRevision &&
-            FinancialBasisCurrent(basis, cursor) && _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
+            (ordinaryGroup ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key : FinancialBasisCurrent(basis, cursor)) &&
+            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
             (row.IsGroup ? EstimateGrid.Items.Contains(row) && row.GroupMemberIds.SequenceEqual(ids)
                 : _rows.Contains(row) && ids.Count == 1 && row.Id == ids[0]) &&
             (ownerBeforeAdmission?.Invoke() ?? true);
         try
         {
-            if (basis is null || !Current()) throw new SqlWriteDependencyException("Изменился исходный редактор цены.");
+            if ((ordinaryGroup ? cells is null || nonce is null : basis is null) || !Current())
+                throw new SqlWriteDependencyException("Изменился исходный редактор цены.");
             _scopedWritePending = true;
             preparing = true;
             if (!groupWork)
@@ -121,12 +128,14 @@ public partial class EstimateView
                 if (OwnerCurrent()) pricePreview = BeginScopedPricePreview(row, field, input);
             }
             else SyncTotalsEditAvailability();
-            var inputs = ids.ToDictionary(id => id, _ => input);
             var prepared = await Task.Run(() =>
             {
+                var inputs = ids.ToDictionary(id => id, _ => input);
+                if (ordinaryGroup)
+                    return PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true);
                 var command = field == "qty"
-                    ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis.Original, ids.Single(), input, Guid.NewGuid(), session)
-                    : SqlFinancialGraphCommand.CreateCells(basis.Original, field, inputs, Guid.NewGuid(), session);
+                    ? SqlFinancialGraphCommand.CreateEstimateRootQuantity(basis!.Original, ids.Single(), input, Guid.NewGuid(), session)
+                    : SqlFinancialGraphCommand.CreateCells(basis!.Original, field, inputs, Guid.NewGuid(), session);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             _scopedWritePending = false;

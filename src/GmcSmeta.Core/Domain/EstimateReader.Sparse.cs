@@ -53,7 +53,8 @@ public static partial class EstimateReader
     /// reload (структура сдвинулась, позиция исчезла или итоги недоступны).
     /// </summary>
     public static async Task<EstimateDocument?> ReadSparseSqlAsync(SqlConnection conn, int contractId,
-        EstimateDocument current, IReadOnlyCollection<long> positionIds, CancellationToken token = default)
+        EstimateDocument current, IReadOnlyCollection<long> positionIds, CancellationToken token = default,
+        SqlTransaction? schema32Snapshot = null)
     {
         token.ThrowIfCancellationRequested();
         var ids = NormalizeSparseIds(contractId, current, positionIds);
@@ -62,11 +63,13 @@ public static partial class EstimateReader
         foreach (var chunk in ids.Chunk(SparseChunkSize))
         {
             using var cmd = CreateSparseCommand(conn, contractId, chunk);
+            cmd.Transaction = schema32Snapshot;
             using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             while (await r.ReadAsync(token).ConfigureAwait(false))
                 fresh[SqlInteger.ReadInt32(r, 0)] = ReadPositionCurrent(r);
         }
-        var (totals, rules) = Totals.ReadOneWithRules(conn, contractId, token);
+        var (totals, rules) = Totals.ReadOneWithRules(conn, contractId, token,
+            schema32Snapshot, rehearsalSchema: schema32Snapshot is null ? null : 32);
         if (totals is null) return null;
         return TryBuildSparse(current, fresh, totals, rules, ids.Count, token);
     }
