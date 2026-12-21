@@ -150,4 +150,30 @@ public sealed class EstimateFormulaProjectionSourceTests
         Assert.Contains("Color.FromArgb(30, color.R, color.G, color.B)", code);
         Assert.Contains("new Pen(ink, 2)", code);
     }
+    [Fact]
+    public void SameNumberInAnotherFormatReturnsBeforeTheScopedWriterOnlyForItsExactOriginal()
+    {
+        var formulas = AppResourceSource.ReadSource("EstimateView.Formulas.cs");
+        var gate = formulas.Split("private bool SameScopedPlainNumber", 2)[1]
+            .Split("private bool ResolveEstimateFormulaEdit", 2)[0];
+        Assert.Contains("IsGroup: false, IsSub: false, IsAreaSummary: false", gate);
+        Assert.Contains("!_inlineStagesOn", gate);
+        Assert.Contains("Owner: SqlScopedNumericCell number", gate);
+        Assert.Contains("number.FormulaEvidence.Value is null", gate);
+        Assert.Contains("number.Value.Value is double native", gate);
+        Assert.Contains("string.Equals(edit.InitialInput, nativeInput, StringComparison.Ordinal)", gate);
+        Assert.Contains("NumberText.SamePlainLiteral(nativeInput, edit.Editor.Text)", gate);
+        var resolve = formulas.Split("private bool ResolveEstimateFormulaEdit", 2)[1];
+        var original = resolve.IndexOf("!original.SameOwner(current)", StringComparison.Ordinal);
+        var unchanged = resolve.IndexOf("unchanged = pinned.PreserveUntouched", StringComparison.Ordinal);
+        var numeric = resolve.IndexOf("SameScopedPlainNumber(pinned)", StringComparison.Ordinal);
+        Assert.True(original >= 0 && unchanged > original && numeric > unchanged);
+        var cells = AppResourceSource.ReadSource("EstimateView.Cells.cs");
+        var early = cells.IndexOf("if (formulaUnchanged)", StringComparison.Ordinal);
+        var submit = cells.IndexOf("TrySubmitScopedCell(row, field, input,", StringComparison.Ordinal);
+        Assert.True(early >= 0 && submit > early);
+        Assert.Contains("EndEstimateFormulaEdit();", cells[early..submit]);
+        Assert.Contains("return;", cells[early..submit]);
+    }
+
 }

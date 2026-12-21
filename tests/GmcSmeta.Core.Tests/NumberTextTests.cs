@@ -45,6 +45,24 @@ public sealed class NumberTextTests
         Assert.Equal(expected, NumberText.FormulaText(text));
 
     [Theory]
+    [InlineData("12.34", "12,3400", true)]
+    [InlineData("1234", "1 234,00", true)]
+    [InlineData("0", "0,00", true)]
+    [InlineData("", "0", false)]
+    [InlineData("0", "", false)]
+    [InlineData("0", "-0,00", false)]
+    [InlineData("10", "1,00", false)]
+    [InlineData("12.34", "12,3400000000000001", false)]
+    [InlineData("1", "1.00000000000000000000000000001", false)]
+    [InlineData("0.30000000000000004", "0,3", false)]
+    [InlineData("12", "=12", false)]
+    [InlineData("12", "6+6", false)]
+    [InlineData("12000", "12e3", false)]
+    [InlineData("1", "1.000000000000000000000000000000000000000000000", false)]
+    public void SamePlainLiteralNeverRoundsOrTreatsBlankOrFormulaAsNumeric(string shown, string input, bool expected) =>
+        Assert.Equal(expected, NumberText.SamePlainLiteral(shown, input));
+
+    [Theory]
     [InlineData(0d, "0")]
     [InlineData(5d, "5")]
     [InlineData(1.5d, "1,5")]

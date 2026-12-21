@@ -10,12 +10,14 @@ public sealed class MaterialsPrewarmSourceTests
             prewarm.IndexOf("private bool CanPrewarmMaterials", StringComparison.Ordinal)];
         // The publication tail calls this while its own read is still active: only stable facts
         // are checked here and the settled gate in the idle callback, never synchronously.
-        Assert.Contains("if (_materialsPrewarmScheduled || !_isKp || _detached || _scopedReadNonce is null) return;", schedule);
+        Assert.Contains("if (_materialsPrewarmScheduled || !_isKp || _detached || _scopedReadNonce is null ||", schedule);
         var hop = schedule.IndexOf("Dispatcher.InvokeAsync(", StringComparison.Ordinal);
         Assert.True(hop >= 0 && schedule[..hop].IndexOf("CanPrewarmMaterials", StringComparison.Ordinal) < 0,
             "The settled gate must not be evaluated at the schedule point");
         // The idle callback re-checks: user input always wins over the preparation.
-        Assert.Contains("if (CanPrewarmMaterials) _ = LoadMaterialsAsync(prewarm: true);", schedule);
+        Assert.Contains("if (!CanPrewarmMaterials || _scopedCursor is not { } current) return;", schedule);
+        Assert.True(schedule.IndexOf("_materialsPrewarmEpoch = current.ProtocolEpoch;", StringComparison.Ordinal) >
+            schedule.IndexOf("if (!CanPrewarmMaterials", StringComparison.Ordinal));
         Assert.Contains("}, DispatcherPriority.ApplicationIdle);", schedule);
         Assert.Equal(1, prewarm.Split("LoadMaterialsAsync").Length - 1);
 
@@ -37,6 +39,23 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("!EstimateTablePanel.IsVisible || panel.Visibility != Visibility.Collapsed) return;", layout);
         Assert.Contains("panel.Visibility = Visibility.Hidden;", layout);
         Assert.DoesNotContain("UpdateLayout(", layout);
+    }
+
+    [Fact]
+    public void ReadbackRevisionDoesNotScheduleAnotherHiddenReadButForegroundCanRefresh()
+    {
+        var prewarm = Source("EstimateView.Materials.Prewarm.cs");
+        var idle = prewarm.IndexOf("Dispatcher.InvokeAsync(", StringComparison.Ordinal);
+        Assert.Contains("!NeedsMaterialsPrewarm(owner.ProtocolEpoch)) return;", prewarm[..idle]);
+        Assert.Contains("_materialsPrewarmEpoch != epoch", prewarm);
+        Assert.Contains("shown.ProtocolEpoch != epoch", prewarm);
+        var load = Source("EstimateView.Materials.cs");
+        Assert.DoesNotContain("NeedsMaterialsPrewarm", load);
+        Assert.Contains("_materialsRevision == _serverRevision && _materialsPendingOrder", load);
+        Assert.Contains("!ReferenceEquals(displayed, _estimate) || !ReferenceEquals(owner, _scopedCursor)", load);
+        var check = File("tests/GmcSmeta.App.Checks/MaterialsPrewarmChecks.cs");
+        Assert.Contains("A new revision in the same epoch must not even schedule a hidden refresh", check);
+        Assert.Contains("A visible open still reads fresh Materials after a new revision", check);
     }
 
     [Fact]
@@ -72,7 +91,7 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Equal(1, load.Split("RunOwnedSchema32Async").Length - 1);
         Assert.Equal(1, load.Split("ReadScopedMaterialsSnapshot(").Length - 1);
         var idle = load.IndexOf("await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);", StringComparison.Ordinal);
-        var publish = load.IndexOf("pricePreviewReadback, prewarm);", StringComparison.Ordinal);
+        var publish = load.IndexOf("PublishScopedMaterialsSnapshot(scoped, prepared, expected,", StringComparison.Ordinal);
         Assert.True(idle >= 0 && publish > idle);
         var guard = load.IndexOf("bool ScopedLoadInvalid() =>", StringComparison.Ordinal);
         Assert.True(guard >= 0 && guard < idle);
@@ -84,15 +103,17 @@ public sealed class MaterialsPrewarmSourceTests
         Assert.Contains("if (prewarm && _visibleEstimateMode == \"estimate\") LayoutPreparedMaterials();", tail);
 
         var feed = Source("EstimateView.ScopedMaterialsFeed.cs");
-        Assert.Contains("long pricePreviewReadback = 0, bool prewarm = false)", feed);
+        Assert.Contains("long pricePreviewReadback = 0, bool prewarm = false", feed);
         Assert.Contains("(_visibleEstimateMode == \"materials\" || prewarm && _visibleEstimateMode == \"estimate\") &&", feed);
 
         var view = Source("EstimateView.xaml.cs");
-        // Two schedule points only: the settled publication of an estimate and the return to its tab.
-        Assert.Equal(2, view.Split("ScheduleMaterialsPrewarm();").Length - 1);
+        // Natural wake points only: publication, return to the estimate,
+        // or completion of its editor when the first idle was blocked.
+        Assert.Equal(3, view.Split("ScheduleMaterialsPrewarm();").Length - 1);
+        Assert.Contains("if (ReferenceEquals(grid, EstimateGrid)) ScheduleMaterialsPrewarm();", view);
         var modeSwitch = view.IndexOf("if (_visibleEstimateMode == \"estimate\") ScheduleMaterialsPrewarm();", StringComparison.Ordinal);
         var published = view.LastIndexOf("ScheduleMaterialsPrewarm();", StringComparison.Ordinal);
-        Assert.True(modeSwitch >= 0 && published > modeSwitch, "The publication tail is the second schedule point");
+        Assert.True(modeSwitch >= 0 && published > modeSwitch, "The publication tail schedules after the mode switch");
         Assert.Contains("ScheduleCellRecoveryReport();", view[(published - 160)..published]);
         Assert.Contains("UpdateUndoButtons();", view[(published - 80)..published]);
         // Leaving the tab still collapses it; the hidden layout is never shown by the mode switch.

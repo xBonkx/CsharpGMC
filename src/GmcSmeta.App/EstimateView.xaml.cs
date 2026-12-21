@@ -197,7 +197,11 @@ public partial class EstimateView : UserControl
         foreach (var grid in new[] { EstimateGrid, MaterialsGrid, SummaryGrid, TotalsGrid })
         {
             if (grid is null) continue;
-            grid.RowEditEnding += (_, _) => _reloadTimer.Wake();
+            grid.RowEditEnding += (_, _) =>
+            {
+                _reloadTimer.Wake();
+                if (ReferenceEquals(grid, EstimateGrid)) ScheduleMaterialsPrewarm();
+            };
             grid.LostKeyboardFocus += (_, _) => _reloadTimer.Wake();
         }
         InitializeScopedEstimateFeed();
@@ -834,7 +838,7 @@ public partial class EstimateView : UserControl
         if (_visibleEstimateMode == "summary" && _estimate is not null) _ = LoadCostSummaryAsync();
         if (_visibleEstimateMode == "totals" && _estimate is not null) _ = LoadCostTotalsAsync();
         if (_visibleEstimateMode == "materials") _ = LoadMaterialsAsync();
-        // Возврат к смете достраивает устаревшую подготовку «Материалов».
+        // Возврат к смете даёт шанс запустить ещё не начатый прогрев.
         if (_visibleEstimateMode == "estimate") ScheduleMaterialsPrewarm();
         // The "Итоги" page does not reset the user's independent
         // bottom-footer visibility preference (kp_editor.toggle_totals).

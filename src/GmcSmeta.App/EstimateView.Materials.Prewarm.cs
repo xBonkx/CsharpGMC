@@ -10,17 +10,27 @@ public partial class EstimateView
     // Snapshot и та же проекция строк, что при явном открытии, публикуются в скрытую вкладку.
     // WPF готовит её разметку обычным циклом; клик проверяет журнал (PollScopedMaterialsAsync).
     private bool _materialsPrewarmScheduled;
+    // The view already owns one fixed document and connection. Revisions
+    // change on every edit, but only a new protocol epoch can restart prewarm.
+    private Guid? _materialsPrewarmEpoch;
+
+    private bool NeedsMaterialsPrewarm(Guid epoch) => _materialsPrewarmEpoch != epoch &&
+        (_materialsFeedBasis is not { IsPartial: false } shown || shown.ProtocolEpoch != epoch);
 
     private void ScheduleMaterialsPrewarm()
     {
         // Вызывается из хвоста публикации, пока чтение сметы ещё считается активным:
         // здесь — только устойчивые признаки, условие «смета осела» — при простое.
-        if (_materialsPrewarmScheduled || !_isKp || _detached || _scopedReadNonce is null) return;
+        if (_materialsPrewarmScheduled || !_isKp || _detached || _scopedReadNonce is null ||
+            _visibleEstimateMode != "estimate" || _scopedCursor is not { IsPartial: false } owner ||
+            !NeedsMaterialsPrewarm(owner.ProtocolEpoch)) return;
         _materialsPrewarmScheduled = true;
         _ = Dispatcher.InvokeAsync(() =>
         {
             _materialsPrewarmScheduled = false;
-            if (CanPrewarmMaterials) _ = LoadMaterialsAsync(prewarm: true);
+            if (!CanPrewarmMaterials || _scopedCursor is not { } current) return;
+            _materialsPrewarmEpoch = current.ProtocolEpoch;
+            _ = LoadMaterialsAsync(prewarm: true);
         }, DispatcherPriority.ApplicationIdle);
     }
 
@@ -29,7 +39,8 @@ public partial class EstimateView
     private bool CanPrewarmMaterials =>
         _isKp && !_detached && IsLoaded && IsVisible && _scopedReadNonce is not null &&
         _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible &&
-        _scopedCursor is { IsPartial: false } && !_inlineStagesOn &&
+        _estimate is not null && _scopedCursor is { IsPartial: false } owner &&
+        NeedsMaterialsPrewarm(owner.ProtocolEpoch) && !_inlineStagesOn &&
         !_materialsLoading && !_materialsBusy && _costTabSavingMode is null &&
         !_reloadTimer.IsEnabled && !_refreshing && !_reloadAfterAttach && !_serverConflict &&
         Volatile.Read(ref _pendingWrites) == 0 && !_saveAwaitingReadback && !_cellSaveQueue.Blocked &&

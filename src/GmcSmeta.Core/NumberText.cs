@@ -41,6 +41,19 @@ public static class NumberText
         return value;
     }
 
+    // Compare plain digits, not parsed decimal/double values that could
+    // round a real edit away. Preserve sign, integer digits and SQL NULL text.
+    internal static bool SamePlainLiteral(string displayed, string input)
+    {
+        if (input.Length > MaxNormalizedLength || input.Contains('=')) return false;
+        var normalized = Normalize(input.Trim());
+        return Plain.IsMatch(displayed) && Plain.IsMatch(normalized) &&
+            WithoutFractionZeros(displayed).SequenceEqual(WithoutFractionZeros(normalized));
+
+        static ReadOnlySpan<char> WithoutFractionZeros(string text) => text.Contains('.')
+            ? text.AsSpan().TrimEnd('0').TrimEnd('.') : text.AsSpan();
+    }
+
     /// <summary>Формула для повторного показа в ячейке: «4+5» → «=4+5»; обычное число → null.</summary>
     public static string? FormulaText(string? text)
     {

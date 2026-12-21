@@ -15,12 +15,13 @@ public sealed class EstimateContextSelectionSourceTests
     public void KpColorSubmenuUsesTheSameExactGuardAsPaletteCommands()
     {
         var menu = Source("EstimateView.TemporaryView.cs");
-        Assert.Contains("colors.IsEnabled = FillEstimateColorItems(colors.Items, document, revision, selection, SelectionCurrent);", menu);
+        Assert.Contains("colors.IsEnabled = FillEstimateColorItems(colors.Items, document, revision, selection, colorIds, SelectionCurrent);", menu);
         Assert.DoesNotContain("colors.IsEnabled = canWrite", menu);
         var guardStart = menu.IndexOf("private bool FillEstimateColorItems(", StringComparison.Ordinal);
         Assert.True(guardStart >= 0);
         var guard = menu[guardStart..menu.IndexOf("private void EstimateColor_Click(", guardStart, StringComparison.Ordinal)];
-        Assert.Contains("selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids)", guard);
+        Assert.Contains("selectionCurrent() &&", guard);
+        Assert.Contains("bool Current() => ViewCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);", guard);
         Assert.Contains("var nonce = _scopedReadNonce;", guard);
         Assert.Contains("nonce == _scopedReadNonce", guard);
         Assert.Contains("ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)", guard);
@@ -51,7 +52,23 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("GroupKeys().SequenceEqual(groupKeys) && SystemIds().SequenceEqual(systemIds)", guard);
         Assert.Contains("await SaveScopedColorAsync(snapshot, ids, color, groupKeys, systemIds, CanApply)", guard);
         Assert.Contains("}, CanApply);", guard);
-        Assert.Contains("return CanApply();", guard);
+        Assert.Contains("return ViewCurrent() && CanWriteColor();", guard);
+    }
+
+    [Fact]
+    public void ColorMenuResolvesTargetsOnceOnOpenButAgainBeforeWriting()
+    {
+        var source = Source("EstimateView.TemporaryView.cs");
+        var fillStart = source.IndexOf("private bool FillEstimateColorItems(", StringComparison.Ordinal);
+        var toolbarStart = source.IndexOf("private void EstimateColor_Click(", fillStart, StringComparison.Ordinal);
+        var fill = source[fillStart..toolbarStart];
+        Assert.Contains("EstimateColorIds(document, selection) is { Length: > 0 } colorIds", source[..fillStart]);
+        Assert.Contains("var selectedIds = EstimateColorIds(snapshot, selection);", source[toolbarStart..]);
+        Assert.Contains("FillEstimateColorItems(menu.Items, snapshot, revision, selection, selectedIds, SelectionCurrent);",
+            source[toolbarStart..]);
+        Assert.DoesNotContain("var ids = EstimateColorIds", fill);
+        Assert.Contains("bool CanApply() => Current() && CanWriteColor();", fill);
+        Assert.Contains("return ViewCurrent() && CanWriteColor();", fill);
     }
 
     [Fact]

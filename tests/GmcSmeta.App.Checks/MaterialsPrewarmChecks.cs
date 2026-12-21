@@ -136,9 +136,19 @@ internal static class MaterialsPrewarmChecks
             Require(Version() == version, "A legacy editor must not prepare the Materials tab");
 
             type.GetField("_scopedReadNonce", Private)!.SetValue(page, "0123456789abcdef0123456789abcdef");
-            type.GetField("_scopedCursor", Private)!.SetValue(page, new SqlWriteFeedCursor(Guid.NewGuid(), 1, 1, 1));
+            var epoch = Guid.NewGuid();
+            void SetCursor(Guid current, int version) =>
+                type.GetField("_scopedCursor", Private)!.SetValue(page, new SqlWriteFeedCursor(current, version, 1, 1));
+            SetCursor(epoch, 1);
             var gate = type.GetProperty("CanPrewarmMaterials", Private)!;
             Require((bool)gate.GetValue(page)!, "A settled scoped estimate must allow the preparation");
+
+            // A temporary block at idle does not consume the first preparation.
+            SetFlag("_serverConflict", true);
+            Call("ScheduleMaterialsPrewarm");
+            Settle(page);
+            Require(Version() == version, "A server conflict must not consume the prewarm");
+            SetFlag("_serverConflict", false);
 
             // The publication tail schedules while its own read is still counted as active.
             SetFlag("_refreshing", true);
@@ -149,14 +159,22 @@ internal static class MaterialsPrewarmChecks
             Require(Version() == version + 1 && Settled(), "The preparation scheduled by a publication must start once the estimate settles");
 
             version = Version();
+            SetCursor(epoch, 2);
+            type.GetField("_materialsRevision", Private)!.SetValue(page, "rev-before-edit");
+            type.GetField("_serverRevision", Private)!.SetValue(page, "rev-after-edit");
             Call("ScheduleMaterialsPrewarm");
             Call("ScheduleMaterialsPrewarm");
+            Require(!Flag("_materialsPrewarmScheduled"), "A new revision in the same epoch must not even schedule a hidden refresh");
             Settle(page);
-            Require(Version() == version + 1, "Repeated requests must not stack preparations");
+            Require(Version() == version, "A new revision must not start another hidden read");
+            page.RetentionCostMode("materials");
+            Settle(page);
+            Require(Version() == version + 1, "A visible open still reads fresh Materials after a new revision");
 
-            // Another tab is opened without its own read (no estimate): a publication there
-            // prepares nothing, the return to the estimate prepares the stale tab.
+            // A genuinely new epoch can still get its first prewarm, but
+            // only while the estimate is visible.
             version = Version();
+            SetCursor(Guid.NewGuid(), 1);
             type.GetField("_estimate", Private)!.SetValue(page, null);
             page.RetentionCostMode("summary");
             type.GetField("_estimate", Private)!.SetValue(page, document);
@@ -165,26 +183,22 @@ internal static class MaterialsPrewarmChecks
             Require(Version() == version, "Another tab must not prepare the Materials rows");
             page.RetentionCostMode("estimate");
             Settle(page);
-            Require(Version() == version + 1, "Returning to the estimate must prepare the stale tab");
+            Require(Version() == version + 1, "Returning to the estimate can first prewarm a new epoch");
 
+            // The last published foreground snapshot is not fresh after an
+            // edit; it still means there is no need to reopen a hidden tab.
             version = Version();
-            SetFlag("_serverConflict", true);
+            var alreadyOpened = Guid.NewGuid();
+            SetCursor(alreadyOpened, 2);
+            type.GetField("_materialsFeedBasis", Private)!.SetValue(page, new SqlWriteFeedCursor(alreadyOpened, 1, 1, 1));
             Call("ScheduleMaterialsPrewarm");
+            Require(!Flag("_materialsPrewarmScheduled"), "A foreground snapshot in the current epoch skips hidden scheduling");
             Settle(page);
-            Require(Version() == version, "A server conflict must not prepare the tab");
-            SetFlag("_serverConflict", false);
-
-            // A prepared tab is current: no second read for it.
-            type.GetField("_scopedMaterialsCursor", Private)!.SetValue(page, type.GetField("_scopedCursor", Private)!.GetValue(page));
-            type.GetField("_serverRevision", Private)!.SetValue(page, "rev-1");
-            type.GetField("_materialsRevision", Private)!.SetValue(page, "rev-1");
-            Call("ScheduleMaterialsPrewarm");
-            Settle(page);
-            Require(Version() == version, "A prepared tab must not be read again");
+            Require(Version() == version, "An already opened tab refreshes on its next visible open only");
 
             Console.WriteLine($"PASS Materials prewarm: hidden layout of {realized} of {rows.Count} rows keeps the estimate frame; " +
                 $"the open keeps their containers and realizes {opened - realized} more for its taller frame; " +
-                "a publication schedules, its read, another tab, a conflict and a prepared tab do not prepare; no SQL");
+                "first preparation survives a blocked idle callback; revised Materials refresh only on open; no SQL");
         }
         finally
         {

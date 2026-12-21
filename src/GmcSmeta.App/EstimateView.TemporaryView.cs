@@ -381,10 +381,10 @@ public partial class EstimateView
             }, _scopedReadNonce is null ? canWrite && singleReal : AreaRowReady(),
                 glyph: "Undo", writeGuard: _scopedReadNonce is null ? null : AreaRowReady);
         }
-        if (document is not null && EstimateColorIds(document, selection).Length > 0)
+        if (document is not null && EstimateColorIds(document, selection) is { Length: > 0 } colorIds)
         {
             var colors = ContextMenuIcons.Create("Цвет строки", "Edit");
-            colors.IsEnabled = FillEstimateColorItems(colors.Items, document, revision, selection, SelectionCurrent);
+            colors.IsEnabled = FillEstimateColorItems(colors.Items, document, revision, selection, colorIds, SelectionCurrent);
             menu.Items.Add(colors);
         }
         menu.Items.Add(new Separator());
@@ -567,9 +567,8 @@ public partial class EstimateView
     }
 
     private bool FillEstimateColorItems(ItemCollection items, EstimateDocument snapshot, string revision,
-        EditableEstimateRow[] selection, Func<bool> selectionCurrent)
+        EditableEstimateRow[] selection, long[] ids, Func<bool> selectionCurrent)
     {
-        var ids = EstimateColorIds(snapshot, selection);
         var connection = _sqlConnectionString;
         var contract = _contractId;
         var nonce = _scopedReadNonce;
@@ -583,19 +582,21 @@ public partial class EstimateView
             .Select(row => (long)row.Source.SystemId).Distinct().Order().ToArray();
         var groupKeys = GroupKeys();
         var systemIds = SystemIds();
-        bool Current() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
+        bool ViewCurrent() => !_detached && !_doc.IsStage && ReferenceEquals(snapshot, _estimate) &&
             contract == _contractId && connection == _sqlConnectionString && revision == _serverRevision &&
             nonce == _scopedReadNonce && inlineStages == _inlineStagesOn &&
             ReferenceEquals(stageSnapshot, _inlineStagesOn ? _inlineStagesData : null) &&
             (nonce is null || ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(originals, _scopedCells)) &&
-            selectionCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids) &&
+            selectionCurrent() &&
             GroupKeys().SequenceEqual(groupKeys) && SystemIds().SequenceEqual(systemIds);
-        bool CanApply() => ids.Length > 0 && Current() &&
+        bool Current() => ViewCurrent() && EstimateColorIds(snapshot, selection).SequenceEqual(ids);
+        bool CanWriteColor() => ids.Length > 0 &&
             (nonce is not null
                 ? groupKeys.Length + systemIds.Length <= SqlNoteWriteBatchAdapter.MaxEstimateColorPositions &&
                     EstimateWriteStateCurrent() && !GridEditInteraction.HasActiveCellEditor(EstimateGrid) &&
                     ScopedColorReady(snapshot, ids)
                 : CanAppendImport(revision) && !HasUnsettledCacheWrites);
+        bool CanApply() => Current() && CanWriteColor();
         FillRowColorItems(items, async color =>
         {
             if (!CanApply())
@@ -624,7 +625,9 @@ public partial class EstimateView
                 return result.WriteReceipt ?? new SqlServerDatabase.SaveResult(true, null, result.Revision);
             }, color.Length == 0 ? "Цвет снят" : "Цвет строк сохранён", Current);
         }, CanApply);
-        return CanApply();
+        // The caller resolved these targets on this same synchronous opening.
+        // Every click and asynchronous handoff still rechecks the full selection.
+        return ViewCurrent() && CanWriteColor();
     }
 
     private void EstimateColor_Click(object sender, RoutedEventArgs e)
@@ -649,7 +652,7 @@ public partial class EstimateView
             .SequenceEqual(selection, ReferenceEqualityComparer.Instance) &&
             selection.All(row => EstimateGrid.Items.Contains(row));
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-        FillEstimateColorItems(menu.Items, snapshot, revision, selection, SelectionCurrent);
+        FillEstimateColorItems(menu.Items, snapshot, revision, selection, selectedIds, SelectionCurrent);
         menu.IsOpen = true;
     }
 

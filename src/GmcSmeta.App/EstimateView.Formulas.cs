@@ -339,6 +339,17 @@ public partial class EstimateView
         }), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
+    private bool SameScopedPlainNumber(ScopedFormulaEdit edit) =>
+        !_inlineStagesOn && _estimate is { MoneyFromStages: false } &&
+        _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+        edit.Row is { IsVirtual: false, IsGroup: false, IsSub: false, IsAreaSummary: false, Source.ParentPositionId: null } &&
+        edit.Originals is [{ Owner: SqlScopedNumericCell number, InputText: var nativeInput }] &&
+        number.Identity is { ParentId: null, StageSourceId: null, ComponentNumeric: false } &&
+        number.FormulaEvidence.Value is null &&
+        number.Value.Value is double native && native >= 0d && native <= (double)NumberText.MaxNumber &&
+        string.Equals(edit.InitialInput, nativeInput, StringComparison.Ordinal) &&
+        NumberText.SamePlainLiteral(nativeInput, edit.Editor.Text);
+
     private bool ResolveEstimateFormulaEdit(DataGridCellEditEndingEventArgs e, out bool unchanged, out string? scopedInput)
     {
         unchanged = false;
@@ -376,7 +387,8 @@ public partial class EstimateView
             // A plain literal or empty replacement is a real clear, but merely
             // opening a native value (including explicit JSON null) is not.
             unchanged = pinned.PreserveUntouched &&
-                string.Equals(pinned.Editor.Text, pinned.InitialInput, StringComparison.Ordinal);
+                (string.Equals(pinned.Editor.Text, pinned.InitialInput, StringComparison.Ordinal) ||
+                 SameScopedPlainNumber(pinned));
             if (unchanged)
             {
                 // CellEditEnding precedes WPF's binding commit. Restore the
