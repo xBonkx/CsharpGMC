@@ -441,7 +441,7 @@ public static partial class SqlServerProcurement
         // their exact invoice and audit metadata in the same native hash.
         if(invoiceWrites is not null && (!preserveOthersOnly || invoiceWrites.Count==0 ||
             !invoiceWrites.IsSubsetOf(ids)) || pairedInvoiceWrites is not null &&
-            (invoiceWrites is null || field!=SqlProcurementField.OrderRef || pairedInvoiceWrites.Count==0 ||
+            (invoiceWrites is null || !CanPairSheetInvoice(field) || pairedInvoiceWrites.Count==0 ||
                 !pairedInvoiceWrites.IsSubsetOf(ids)))
             throw new SqlWriteDependencyException("Недопустимый состав изменений счетов.");
         if(field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate or SqlProcurementField.Note or

@@ -167,7 +167,7 @@ public partial class ProcurementPane
                 if (IsCurrent()) SetStatus("Предпросмотр завершён. SQL не изменён.");
                 return;
             }
-            if (!ConfirmOwnedInvoiceApply(sheet, preview, command.Field, command.HasOrderAndInvoice) || !IsCurrent()) return;
+            if (!ConfirmOwnedInvoiceApply(sheet, preview, command.Field, command.HasPairedInvoice) || !IsCurrent()) return;
             if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis))
                 SetStatus("Контекст закупок изменился. Импорт не отправлен.");
         }
@@ -178,14 +178,15 @@ public partial class ProcurementPane
         finally { _ownedSheetPreviewBusy = false; }
     }
 
-    private bool ConfirmOwnedInvoiceApply(string sheet, SqlServerProcurement.OwnedSheetPlan preview, SqlProcurementField field, bool orderAndInvoice)
+    private bool ConfirmOwnedInvoiceApply(string sheet, SqlServerProcurement.OwnedSheetPlan preview, SqlProcurementField field, bool pairedInvoice)
     {
         var (title,emptyValues,applyText)=field switch
         {
-            SqlProcurementField.OrderRef when orderAndInvoice => ("Импорт заказов и счетов","пустые номера заказов и счетов","Заполнить номера"),
+            SqlProcurementField.OrderRef when pairedInvoice => ("Импорт заказов и счетов","пустые номера заказов и счетов","Заполнить номера"),
             SqlProcurementField.OrderRef => ("Импорт номеров заявок / заказов","пустые номера заявок / заказов","Заполнить номера"),
             SqlProcurementField.Stage => ("Импорт статусов закупки","пустые статусы закупки","Заполнить статусы"),
             SqlProcurementField.Supplier => ("Импорт поставщика","пустые поля «Поставщик»","Назначить поставщика"),
+            SqlProcurementField.DueDate when pairedInvoice => ("Импорт сроков поставки и счетов","пустые сроки поставки и номера счетов","Заполнить реквизиты"),
             SqlProcurementField.DueDate => ("Импорт сроков поставки","пустые сроки поставки","Заполнить сроки"),
             SqlProcurementField.Replacement => ("Импорт замен","пустые поля «Замена»","Заполнить замены"),
             SqlProcurementField.Note => ("Импорт примечаний","пустые примечания","Заполнить примечания"),
@@ -224,7 +225,7 @@ public partial class ProcurementPane
         panel.Children.Add(footer);
         var review=new TextBox
         {
-            Text=FormatOwnedInvoiceReview(preview, field, orderAndInvoice), IsReadOnly=true, TextWrapping=TextWrapping.Wrap,
+            Text=FormatOwnedInvoiceReview(preview, field, pairedInvoice), IsReadOnly=true, TextWrapping=TextWrapping.Wrap,
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto
         };
         panel.Children.Add(review);
@@ -235,10 +236,10 @@ public partial class ProcurementPane
     }
 
     internal static string FormatOwnedInvoiceReview(SqlServerProcurement.OwnedSheetPlan preview,
-        SqlProcurementField field=SqlProcurementField.InvoiceRef, bool orderAndInvoice=false)
+        SqlProcurementField field=SqlProcurementField.InvoiceRef, bool pairedInvoice=false)
     {
-        var pair=orderAndInvoice ? SqlServerProcurement.ReviewOrderAndInvoice(preview) : null;
-        var inputs=pair?.Orders ?? SqlServerProcurement.RequireOwnedSheetFillInputs(preview,field);
+        var pair=pairedInvoice ? SqlServerProcurement.ReviewPairedInvoice(preview,field) : null;
+        var inputs=pair?.Primary ?? SqlServerProcurement.RequireOwnedSheetFillInputs(preview,field);
         // Keep each workbook row on its own review line; show embedded
         // controls and bidi markers explicitly rather than hiding/reordering text.
         static string Visible(string value)=>string.Concat(value.Select(ch=>ch switch
@@ -269,10 +270,10 @@ public partial class ProcurementPane
             var hasFill=inputs.TryGetValue(id,out var fill);
             if(pair is { } refs)
             {
-                var order=hasFill ? $"заказ \"{Visible(fill!)}\"" : "";
+                var primary=hasFill ? $"{(field==SqlProcurementField.DueDate ? "срок поставки" : "заказ")} \"{Visible(fill!)}\"" : "";
                 var invoice=refs.Invoices.TryGetValue(id,out var number) ? $"счёт \"{Visible(number)}\"" : "";
-                if(order.Length!=0 || invoice.Length!=0)
-                    return prefix+order+(order.Length!=0 && invoice.Length!=0 ? ", " : "")+invoice;
+                if(primary.Length!=0 || invoice.Length!=0)
+                    return prefix+primary+(primary.Length!=0 && invoice.Length!=0 ? ", " : "")+invoice;
             }
             return prefix+(hasFill
                 ? $"\"{Visible(field==SqlProcurementField.Stage ? SqlServerProcurement.StatusLabel(fill!) : fill!)}\""

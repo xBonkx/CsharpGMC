@@ -24,8 +24,14 @@ public partial class EstimateView
                 || string.IsNullOrWhiteSpace(row.Name) || row.Name.Length>255))
             return false;
         var ids=selection.Select(row=>(long)row.Id).ToHashSet();
-        return ids.Count==selection.Count && !orders.Values.Any(r=>r.ParentId is { } parent && ids.Contains(parent)
-            || r.StageSource is { } stage && ids.Contains(stage));
+        var members=orders.Where(p=>ids.Contains(p.Key) || p.Value.ParentId is int parent && ids.Contains(parent)).ToArray();
+        if(ids.Count!=selection.Count || members.Length<ids.Count || !SqlPositionToSectionCommand.FitsMemberScope(original,ids.Count,members.Length) ||
+            members.Any(p=>p.Value.SystemId!=sourceSystem || p.Value.Order is null || p.Value.Outside!=false || p.Value.StageSource is not null))
+            return false;
+        var memberIds=members.Select(p=>(long)p.Key).ToHashSet();
+        return !orders.Any(p=>!memberIds.Contains(p.Key) && p.Value.ParentId is int parent && memberIds.Contains(parent)
+            || p.Value.StageSource is long stage && memberIds.Contains(stage)) &&
+            !current.Rows.Any(p=>p.IsAreaSummary && memberIds.Contains(p.Id));
     }
 
     private async Task PromoteScopedPositionAsync()
@@ -52,6 +58,7 @@ public partial class EstimateView
         var label=selected.Length==1 ? "Превратить в раздел" : "Превратить в разделы";
         var question=selected.Length==1 ? $"Создать раздел «{selected[0].Name}» и перенести в него выбранную позицию?" :
             $"Создать отдельный раздел для каждой выбранной позиции ({selected.Length})?";
+        question+=" Если есть комплектующие, они станут отдельными строками в новом разделе.";
         if(MessageBox.Show(window,question,label,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes ||
             !BeforeAdmission()) return;
         try

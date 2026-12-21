@@ -83,7 +83,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     // Keep every original per-row lock. Reserve five shared owner/directory keys;
     // a created root needs up to four keys, a reassigned root up to seven.
     internal static bool FitsCreationScope(int existing, int missing) =>
-        existing is >= 0 and <= SqlProcurementFieldCommand.MaxPositions && missing > 0 &&
+        existing >= 0 && missing > 0 &&
         7L * existing + 4L * missing + 5 <= SqlWriteScopeLocks.MaxDomainRequests;
 
     private static SqlMaterialSupplierCreateCommand CreateBatchCore(string nonce, SqlMaterialSupplierAbsence[] selection,

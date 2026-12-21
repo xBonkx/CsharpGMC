@@ -104,6 +104,8 @@ public sealed class ScopedSummarySupplierSelectionTests
     [InlineData(0, 248)]
     [InlineData(32, 192)]
     [InlineData(1, 200)]
+    [InlineData(70, 125)]
+    [InlineData(141, 1)]
     public void WideMaterialsFirstAssignmentKeepsOneReceiptAndItsOwnInverse(int changed, int created)
     {
         const string nonce = "abcdef0123456789abcdef0123456789";
@@ -116,7 +118,7 @@ public sealed class ScopedSummarySupplierSelectionTests
         SqlMaterialSupplierCreateCommand Make(SqlMaterialSupplierAbsence[] targets) => changed == 0
             ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, targets, choice, Guid.NewGuid(), session)
             : SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing,
-                targets.Select(r => (r, (long?)null)).ToArray(), choice, choice.Name, Guid.NewGuid(), session);
+                targets.Select(r => (r, (long?)null)).ToArray(), choice, choice.Name, Guid.NewGuid(), session, wideMaterials: true);
         var command = Make(absent);
         _ = SqlWriteExecutor.Prepare(command.Intent, command);
         Assert.Equal(created + changed, command.Intent.Changes.Count);
@@ -132,6 +134,9 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.Equal(changed, undo.Intent.Changes.Count(c => c.Target.Field == "material_supplier_reassignment" && Equals(c.Desired.Value, "Прежний")));
         if (changed != 1)
             Assert.Throws<SqlWriteDependencyException>(() => Make([.. absent, absent[^1] with { PositionId = 9999 }]));
+        if (changed > 32)
+            Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing,
+                absent.Select(r => (r, (long?)null)).ToArray(), choice, choice.Name, Guid.NewGuid(), session));
     }
 
     [Fact]

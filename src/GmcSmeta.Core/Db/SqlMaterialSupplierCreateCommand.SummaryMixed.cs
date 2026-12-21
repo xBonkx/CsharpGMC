@@ -8,11 +8,11 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
 
     internal static SqlMaterialSupplierCreateCommand AssignSummaryMixed(string nonce,
         SqlProcurementFieldOriginal[] current, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] absent,
-        SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session)
+        SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session, bool wideMaterials = false)
     {
         proposedName = RequireName(proposedName);
         if (current.Length < 1 || !FitsCreationScope(current.Length, absent.Length) ||
-            !CanReassign(current) || current.Any(row => row.Identity.ParentId is not null ||
+            !CanReassign(current, wideMaterials) || current.Any(row => row.Identity.ParentId is not null ||
                 row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string) ||
             current.Select(row => row.PositionId).Concat(absent.Select(row => row.Original.PositionId)).Distinct().Count()
                 != current.Length + absent.Length)

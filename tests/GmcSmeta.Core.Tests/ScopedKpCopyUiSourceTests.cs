@@ -49,6 +49,33 @@ public sealed class ScopedKpCopyUiSourceTests
     }
 
     [Fact]
+    public void UnopenedTreeCopyWaitsForAdmissionAndTheSelectedEstimateRead()
+    {
+        var shell = AppResourceSource.ReadSource("MainWindow.xaml.cs");
+        var menu = shell.Split("var copy = ContextMenuIcons.Create", 2)[1]
+            .Split("menu.Items.Add(copy);", 2)[0];
+        Assert.Contains("BindOwnedKpCopyFromTree(menu, copy, doc, menuNonce, ValidDocumentTarget)", menu);
+
+        var source = AppResourceSource.ReadSource("MainWindow.KpCopy.cs");
+        var prepare = source.Split("private bool CanPrepareOwnedKpCopyFromTree(", 2)[1]
+            .Split("private bool KpCopyShellCurrent(", 2)[0];
+        Assert.Contains("_openDocumentId != doc.Id", prepare);
+        Assert.Contains("OrdinaryCopyKp(doc)", prepare);
+        Assert.Contains("CanStartDocumentMutation(doc)", prepare);
+        Assert.Contains("EnabledKinds.Contains(SqlKpCopyCommand.FixtureKind)", prepare);
+        Assert.Contains("SqlWriteGeneratedIds.IsFixtureColumnInstalled", prepare);
+        var probe = prepare.IndexOf("EnabledKinds.Contains", StringComparison.Ordinal);
+        var enable = prepare.IndexOf("item.IsEnabled = true;", StringComparison.Ordinal);
+        var open = prepare.IndexOf("OpenEstimate(doc.Id);", StringComparison.Ordinal);
+        var completed = prepare.IndexOf("view.RunAfterOwnedEstimateRead", StringComparison.Ordinal);
+        var run = prepare.IndexOf("RunOwnedKpCopyAsync(doc, nonce)", StringComparison.Ordinal);
+        Assert.True(probe >= 0 && probe < enable && enable < open && open < completed && completed < run);
+        Assert.Contains("ReferenceEquals(NavigationTree.SelectedItem, node)", prepare);
+        Assert.Contains("CanOfferOwnedKpCopy(doc)", prepare[completed..run]);
+        Assert.DoesNotContain("ExecutePrepared", prepare);
+    }
+
+    [Fact]
     public void ExactSourceAndVisitSurviveTheFormAndPublicationDoesNotReplayPendingCopy()
     {
         var source=AppResourceSource.ReadSource("MainWindow.KpCopy.cs");

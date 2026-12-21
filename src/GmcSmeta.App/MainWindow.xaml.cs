@@ -1544,6 +1544,8 @@ public partial class MainWindow : Window
                     else if (ValidDocumentTarget() && CanOfferOwnedKpCopy(doc))
                         _ = RunOwnedKpCopyAsync(doc, menuNonce);
                 };
+                if (menuNonce is not null && !copy.IsEnabled && CanPrepareOwnedKpCopyFromTree(doc))
+                    BindOwnedKpCopyFromTree(menu, copy, doc, menuNonce, ValidDocumentTarget);
                 menu.Items.Add(copy);
                 if (menuNonce is not null && CanOfferOwnedKpCopyUndo(doc))
                 {

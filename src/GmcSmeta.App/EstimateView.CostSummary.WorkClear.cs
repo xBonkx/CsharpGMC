@@ -43,6 +43,13 @@ public partial class EstimateView
         ScopedSummaryLegalMainPrice && _summaryMode == "kp" &&
         row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
 
+    private bool IsScopedSummaryNumberedMainSystemHeading(SummaryRow row) =>
+        _summaryMode == "kp" && ScopedSummaryUnfiltered &&
+        _doc is { Kind: "main", IsStage: false, StageRest: false, IsKpArchived: false } &&
+        _estimate is { Locked: false, MoneyFromStages: false } &&
+        FinancialBasisCurrent(_scopedSummaryNumberedPlan, _scopedSummaryCursor) &&
+        row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
+
     private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
@@ -128,7 +135,8 @@ public partial class EstimateView
         var legalMainSystem = IsScopedSummaryLegalMainSystemHeading(hit);
         var kpSystem = IsScopedSummarySystemHeading(hit);
         var sameGroup = IsScopedSummarySamePriceGroup(hit, allowMain: true);
-        var groupedPlan = legalMainSystem || kpSystem || sameGroup;
+        var numberedSystem = IsScopedSummaryNumberedMainSystemHeading(hit);
+        var groupedPlan = legalMainSystem || kpSystem || sameGroup || numberedSystem;
         if ((!groupedPlan && (_summaryMode != "kp" || hit.Kind != "pos")) ||
             (groupedPlan && (selection.Length != 1 ||
                 hit.MemberIds.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)) ||
@@ -155,8 +163,8 @@ public partial class EstimateView
         var main = document.Kind == "main";
         if (main && _scopedSummaryNumberedPlan is { } numbered && FinancialBasisCurrent(numbered, cursor))
         {
-            if (!groupedPlan && selection.Length == 1 &&
-                (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost"))))
+            if (numberedSystem || (!groupedPlan && selection.Length == 1 &&
+                (!SummaryCellAllowed(hit, "m_ucost") || string.IsNullOrWhiteSpace(SummaryInlineText(hit, "m_ucost")))))
                 AddFinancialPlanClear(purchase, numbered);
             return;
         }
@@ -348,11 +356,13 @@ public partial class EstimateView
                 targets[i] = new(target, record.NativeProcurementId);
                 hasValue |= price.Value is not null || formula.Value is not null;
             }
-            if (!hasValue) return;
+            if (!hasValue || numberedSystem &&
+                !SqlFinancialGraphCommand.MatchesNumberedMainSummaryPlanSystem(basis.Original, system, ids)) return;
             var item = new MenuItem { Header = $"{caption} ({targets.Length})" };
             SqlWritePreparedCommand Prepare()
             {
-                var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(basis.Original, targets, Guid.NewGuid(), session);
+                var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(basis.Original, targets, Guid.NewGuid(), session,
+                    numberedSystem: numberedSystem ? system : null);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
             item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),
@@ -362,7 +372,8 @@ public partial class EstimateView
                     FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
                     (groupIds is null
                         ? !selection.Where((row, i) => row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any()
-                        : (sameGroup ? IsScopedSummarySamePriceGroup(hit, allowMain: true) :
+                        : (numberedSystem ? IsScopedSummaryNumberedMainSystemHeading(hit) :
+                            sameGroup ? IsScopedSummarySamePriceGroup(hit, allowMain: true) :
                             main ? IsScopedSummaryLegalMainSystemHeading(hit) : IsScopedSummarySystemHeading(hit)) &&
                             hit.SystemId == system && hit.Name == groupName && hit.Unit == groupUnit &&
                             groupIds.AsSpan().SequenceEqual(hit.MemberIds)));

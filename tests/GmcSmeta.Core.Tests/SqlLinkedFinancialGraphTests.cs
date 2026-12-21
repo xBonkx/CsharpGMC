@@ -839,11 +839,34 @@ public sealed class SqlLinkedFinancialGraphTests
         Assert.True(undo.RequiresSummaryClearFactProof);
         Assert.Throws<SqlWriteDependencyException>(() => Clear(original, first, second));
         Assert.Throws<SqlWriteDependencyException>(() => Clear(original with { EstimateCells = false }, first));
+
+        SqlFinancialGraphCommand ClearSystem(SqlFinancialGraphOriginal graph, long heading,
+            params SqlFinancialGraphCommand.SummaryPlanClearTarget[] selected) =>
+            SqlFinancialGraphCommand.CreateSummaryPlanClear(graph, selected, Guid.NewGuid(), session, numberedSystem: heading);
+        var group = ClearSystem(original, system, second, first);
+        var groupPrepared = SqlWriteExecutor.Prepare(group.Intent, group);
+        Assert.Equal(4, groupPrepared.Intent.Changes.Count);
+        Assert.Equal(new long[] { 1, 2 }, groupPrepared.Intent.Changes.Where(change => change.Target.Field == "purchase_price")
+            .Select(change => change.Target.Id));
+        Assert.All(groupPrepared.Intent.Changes, change => Assert.Equal(SqlWriteEntity.Position, change.Target.Entity));
+        Assert.Equal(cells[new(SqlWriteEntity.ActLine, 15, "price")], group.ExpectedGraph.Cells[new(SqlWriteEntity.ActLine, 15, "price")]);
+        Assert.Contains(group.Intent.Expectations,
+            e => e.Target == new SqlWriteTarget(SqlWriteEntity.Position, 2, "material_plan_procurement_id") && e.Expected.Value is null);
+        var groupReceipt = new SqlWriteReceipt(group.Intent, group.Intent.Changes
+            .Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var groupUndo = group.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, groupReceipt), Guid.NewGuid());
+        Assert.True(groupUndo.RequiresSummaryClearFactProof);
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, groupUndo.ExpectedGraph));
+        Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(original, system, first)); // filtered-out native row
+        Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(original, system + 1, first, second));
+        Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(original with { EstimateCells = false }, system, first, second));
         foreach (var inadmissible in new[] { identity with { Locked = true }, identity with { AgreementVersion = null },
             identity with { StageOf = 21L }, identity with { Kind = "dop", BaseContractId = 21L } })
             Assert.Throws<SqlWriteDependencyException>(() => Clear(original with { Identity = inadmissible }, first));
         Put(SqlWriteEntity.Position, 2, "parent_id", 1L);
-        Assert.Throws<SqlWriteDependencyException>(() => Clear(original with { Graph = new(owner, cells) }, first));
+        var withChild = original with { Graph = new(owner, cells) };
+        Assert.Throws<SqlWriteDependencyException>(() => Clear(withChild, first));
+        Assert.Throws<SqlWriteDependencyException>(() => ClearSystem(withChild, system, first, second));
     }
 
     [Theory]

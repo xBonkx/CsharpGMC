@@ -14,6 +14,7 @@ public sealed class MaterialsMixedSupplierSourceTests
         Assert.Contains("!ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey)", snapshot);
         Assert.Contains("MatchesScopedMaterialsMarkup(source.Id, markup)", snapshot);
         Assert.Contains("native.Sale.Identity.CatalogId.Value", snapshot);
+        Assert.Contains("CanReassign(previous, wideMaterials: true)", snapshot);
 
         var submit = route[route.IndexOf("if (mixed is { } assignment)", StringComparison.Ordinal)..
             route.IndexOf("if (first is not null && dialog.Value", StringComparison.Ordinal)];
@@ -25,6 +26,7 @@ public sealed class MaterialsMixedSupplierSourceTests
         Assert.Contains("var name = choice?.Name ?? input;", submit);
         Assert.Contains("AssignSummaryMixed(nonce, assignment.Existing,", submit);
         Assert.Contains("assignment.Missing, choice, name", submit);
+        Assert.Contains("wideMaterials: true", submit);
         Assert.Contains("ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup)", submit);
         Assert.Contains("_materialsRevision == _serverRevision && ReferenceEquals(owner, _scopedCursor)", submit);
         Assert.Contains("ReferenceEquals(basis.Cursor, _scopedMaterialsCursor)", submit);

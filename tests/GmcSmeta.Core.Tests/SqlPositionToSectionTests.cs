@@ -92,6 +92,32 @@ public sealed class SqlPositionToSectionTests
     }
 
     [Fact]
+    public void PromotionFlattensOnlyItsDirectComponentsAndUndoRestoresTheExactParent()
+    {
+        var owner=new SqlSectionIdentity(1,2,Guid.NewGuid(),"","kp",8,null,null,"",null,null,null,false,true);
+        var sections=new SqlSectionCreateCommand.Original(owner,new("kp","1","2026-12-21","КП"),[new(11,null,0,"Первый")]);
+        var root=new SqlPositionTransferOriginal.Row(43,11,null,4,null,false);
+        var child=new SqlPositionTransferOriginal.Row(44,11,43,9,null,false);
+        var unrelated=new SqlPositionTransferOriginal.Row(45,11,null,10,null,false);
+        SqlPositionToSectionCommand.Pick pick=new(root,[SqlWriteValue.From("Родитель")]);
+        var images=new Dictionary<long,SqlWriteValue[]>{{44,[SqlWriteValue.From("Комплектующее")]}};
+        var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();var operation=Guid.NewGuid();
+        SqlPositionToSectionCommand Create(params SqlPositionTransferOriginal.Row[] rows)=>
+            new(nonce,sections,rows,[pick],operation,session,componentImages:images);
+        var command=Create(root,child,unrelated);
+        Assert.Equal(new[]{root with {SystemId=55},child with {SystemId=55,ParentId=null},unrelated},command.ExpectedRows([55]));
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Id==44 && e.Target.Field=="promotion_value_0" && e.Expected.MatchesNative("Комплектующее"));
+        SqlWriteExecutionResult result=new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+                {GeneratedIdentity=SqlWriteGeneratedIds.Encode(command.Intent,nonce,[55])});
+        var undo=command.CreateInverse(session,result,Guid.NewGuid(),[55]);
+        Assert.Equal(new[]{root,child,unrelated},undo.ExpectedRows(null));
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(root,child with {SystemId=12},unrelated));
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(root,child,unrelated with {ParentId=44}));
+        Assert.Throws<SqlWriteDependencyException>(()=>Create(root,child,unrelated with {StageSource=44}));
+    }
+
+    [Fact]
     public void ActualMenuRoutesCreateAndMoveThroughOneJournalAndExactReadback()
     {
         var cells=AppResourceSource.ReadSource("EstimateView.Cells.cs");
@@ -109,10 +135,12 @@ public sealed class SqlPositionToSectionTests
         var proof=sql.IndexOf("RequireTerminal(conn,tx,receipt.GeneratedIdentity,default)",StringComparison.Ordinal);
         Assert.True(create>=0 && create<journal && journal<proof);
         Assert.Contains("RestoreBatch(conn,tx,own);",sql);
-        Assert.Contains("IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position promotion'",sql);
-        Assert.Contains("IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position restore'",sql);
+        Assert.Contains("IF @@ROWCOUNT<>@memberCount THROW 51007,'Incomplete position promotion'",sql);
+        Assert.Contains("IF @@ROWCOUNT<>@memberCount THROW 51007,'Incomplete position restore'",sql);
         Assert.Contains("HAVING COUNT_BIG(l.entity_id)<>1",sql);
-        Assert.Contains("child.parent_id=p.id OR child.stage_src=p.id",sql);
+        Assert.Contains("e.position_id=child.id AND e.parent_id=p.id AND e.system_id=child.system_id",sql);
+        Assert.Contains("child.stage_src=p.id",sql);
+        Assert.Contains("parent_id=v.parent_id FROM dbo.positions",sql);
         Assert.Contains("SqlKpCopyUndoSql.IsSystemSchemaEligible(conn,tx,token)",sql);
         Assert.Contains("SqlWriteProtocolAdmission.CompleteGuardCoveragePredicate",sql);
         var terminal=sql.IndexOf("private long[] RequireTerminal",StringComparison.Ordinal);

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -51,6 +52,74 @@ public partial class MainWindow
     }
 
     internal bool CanOfferOwnedKpCopy(DocRow doc) => OwnedKpCopyUnavailableReason(doc) is null;
+
+    private bool CanPrepareOwnedKpCopyFromTree(DocRow doc) =>
+        !_startupClosed && !_objectCardTransitionPending && !HasKpCopyToSettle &&
+        CurrentMode == NavigationMode.Kp && _openDocumentId != doc.Id &&
+        _sqlConnectionString is not null && ScopedShellNonce is not null &&
+        ScopedShellCursor is { IsPartial: false } && OrdinaryCopyKp(doc) &&
+        PageHost.Content is not EstimateView { CanTransferDocument: false } &&
+        DocumentLocallyCurrent(doc) && CanStartDocumentMutation(doc) &&
+        _objects.Any(o => o.Id == doc.ObjectId && !o.Archived);
+
+    private void BindOwnedKpCopyFromTree(ContextMenu menu, MenuItem item, DocRow doc, string nonce,
+        Func<bool> targetCurrent)
+    {
+        SqlWriteFeedCursor? admission = null;
+        var originVisit = _estimateOpenGeneration;
+        var originalSelection = _treeSelectionVersion;
+        bool OriginalCurrent() => originVisit == _estimateOpenGeneration && originalSelection == _treeSelectionVersion &&
+            nonce == ScopedShellNonce && targetCurrent() && CanPrepareOwnedKpCopyFromTree(doc);
+        menu.Opened += async (_, _) =>
+        {
+            admission = null;
+            if (!OriginalCurrent() || _sqlConnectionString is not { } connection ||
+                ScopedShellCursor is not { } shown) return;
+            using var cancellation = new CancellationTokenSource();
+            void LostMenu(object sender, RoutedEventArgs args) => cancellation.Cancel();
+            menu.Closed += LostMenu;
+            try
+            {
+                var ready = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, token) =>
+                {
+                    var checkpoint = SqlFeedSnapshot.CaptureOwnedProjectionCheckpoint(conn, tx, token, displayed: shown);
+                    return checkpoint.Cursor.IsCompletedContinuationOf(shown) &&
+                        checkpoint.EnabledKinds.Contains(SqlKpCopyCommand.FixtureKind) &&
+                        SqlWriteGeneratedIds.IsFixtureColumnInstalled(conn, tx, token) ? checkpoint.Cursor : null;
+                }, cancellation.Token);
+                if (ready is null || cancellation.IsCancellationRequested || !menu.IsOpen || !OriginalCurrent() ||
+                    !ready.IsCompletedContinuationOf(ScopedShellCursor)) return;
+                // Keep the displayed shell floor; the probe may have observed a
+                // newer completed checkpoint that the tree has not published yet.
+                admission = shown;
+                item.ToolTip = null;
+                item.IsEnabled = true;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception ex) { LogError(ex); }
+            finally { menu.Closed -= LostMenu; }
+        };
+        item.Click += (_, _) =>
+        {
+            if (admission is not { } shown || !OriginalCurrent() || _sqlConnectionString is not { } connection ||
+                !(ScopedShellCursor?.IsCompletedContinuationOf(shown) == true)) return;
+            OpenEstimate(doc.Id);
+            if (!targetCurrent() || PageHost.Content is not EstimateView view ||
+                !_documentNodes.TryGetValue(doc.Id, out var node) ||
+                !ReferenceEquals(NavigationTree.SelectedItem, node)) return;
+            var visit = _estimateOpenGeneration;
+            var selection = _treeSelectionVersion;
+            view.RunAfterOwnedEstimateRead(doc, connection, nonce, () =>
+            {
+                if (visit != _estimateOpenGeneration || selection != _treeSelectionVersion || !targetCurrent() ||
+                    !ReferenceEquals(NavigationTree.SelectedItem, node) ||
+                    ScopedShellCursor?.IsCompletedContinuationOf(shown) != true) return Task.CompletedTask;
+                if (CanOfferOwnedKpCopy(doc)) return RunOwnedKpCopyAsync(doc, nonce);
+                StatusText.Text = OwnedKpCopyUnavailableReason(doc);
+                return Task.CompletedTask;
+            }, showEstimateTab: false);
+        };
+    }
 
     private bool KpCopyShellCurrent(KpCopyOrigin origin) =>
         !_startupClosed && ReferenceEquals(origin.Server, _serverConn) &&

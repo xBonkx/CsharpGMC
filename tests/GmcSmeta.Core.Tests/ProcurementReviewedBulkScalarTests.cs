@@ -36,62 +36,88 @@ public sealed class ProcurementReviewedBulkScalarTests
     [InlineData("conflicting-invoice")]
     [InlineData("no-id")]
     [InlineData("linked")]
-    public void PairedSheetNumbersNeedExactFieldTargetsAndOneConfirmedUndo(string shape)
+    [InlineData("due-same-rows")]
+    [InlineData("due-disjoint")]
+    [InlineData("due-overlap")]
+    [InlineData("due-existing-untouched")]
+    [InlineData("due-another-field")]
+    [InlineData("due-conflicting-date")]
+    [InlineData("due-conflicting-invoice")]
+    [InlineData("due-no-id")]
+    [InlineData("due-linked")]
+    public void PairedSheetNeedsExactFieldTargetsAndOneConfirmedUndo(string shape)
     {
         const string nonce="abcdef0123456789abcdef0123456789";
         var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var op=Guid.NewGuid(); var group=Guid.NewGuid();
+        var isDue=shape.StartsWith("due-",StringComparison.Ordinal);
+        if(isDue) shape=shape[4..];
+        var primary=isDue ? SqlProcurementField.DueDate : SqlProcurementField.OrderRef;
+        var proposedDue=new DateTime(2026,12,24,17,30,0);
         var target=new SqlServerProcurement.SheetCandidate(1,"С","А","шт",1,shape=="linked",null,"","ordered",
             shape=="conflicting-order" ? "ручной" : "",shape is "conflicting-invoice" or "existing-untouched" ? "счёт вручную" : "",
-            null,null,"","") { NativeSource="buy" };
-        var row=new SqlServerProcurement.SheetRow(1,"С","А","шт",1,"","","Z-10",
-            shape is "disjoint" or "existing-untouched" ? "" : "IN-20",null,null,"",shape=="another-field" ? "новое" : "");
-        var other=row with { PositionId=shape=="no-id" ? null : 2,Name="Б",OrderRef="",
+            null,shape=="conflicting-date" ? proposedDue.AddDays(-1).Date : null,"","") { NativeSource="buy" };
+        var row=new SqlServerProcurement.SheetRow(1,"С","А","шт",1,"","",isDue ? "" : "Z-10",
+            shape is "disjoint" or "existing-untouched" ? "" : "IN-20",null,isDue ? proposedDue : null,"",shape=="another-field" ? "новое" : "");
+        var other=row with { PositionId=shape=="no-id" ? null : 2,Name="Б",OrderRef="",DueDate=null,
             InvoiceRef=shape is "disjoint" or "overlap" or "existing-untouched" ? "IN-30" : "" };
-        var targets=new[]{target,target with { Id=2,Name="Б",Linked=false,OrderRef=shape=="existing-untouched" ? "заказ вручную" : "",InvoiceRef="" }};
+        var targets=new[]{target,target with { Id=2,Name="Б",Linked=false,OrderRef=shape=="existing-untouched" ? "заказ вручную" : "",
+            InvoiceRef="",DueDate=isDue && shape=="existing-untouched" ? proposedDue.AddDays(1).Date : null }};
         var rows=new[]{row,other};
         var plan=new SqlServerProcurement.OwnedSheetPlan(17,null!,rows,SqlServerProcurement.PlanSheet(rows,targets,false),
             targets,[],new string('A',64));
         if(shape=="conflicting-invoice")
         {
             // No invoice is fillable: the combined reviewer declines this route.
-            // The real order-only fallback must still reject the unprojected conflict.
+            // The real single-field fallback must still reject the unprojected conflict.
             Assert.Contains(plan.Decisions, decision=>decision.State=="BLOCKED");
-            Assert.Null(SqlServerProcurement.ReviewOrderAndInvoice(plan));
+            Assert.Null(SqlServerProcurement.ReviewPairedInvoice(plan,primary));
             Assert.Throws<SqlWriteDependencyException>(()=>
-                SqlServerProcurement.RequireOwnedSheetFillInputs(plan,SqlProcurementField.OrderRef));
+                SqlServerProcurement.RequireOwnedSheetFillInputs(plan,primary));
+            return;
+        }
+        if(shape=="conflicting-date")
+        {
+            // With an already-set different date the classifier tries invoice,
+            // but its unprojected review must refuse the whole workbook.
+            Assert.Equal(SqlProcurementField.InvoiceRef,SqlServerProcurement.ClassifyOwnedSheetFill(plan));
+            Assert.Throws<SqlWriteDependencyException>(()=>
+                SqlServerProcurement.RequireOwnedSheetFillInputs(plan,SqlProcurementField.InvoiceRef));
             return;
         }
         if(shape is not ("same-rows" or "disjoint" or "overlap" or "existing-untouched"))
         {
-            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerProcurement.ReviewOrderAndInvoice(plan));
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerProcurement.ReviewPairedInvoice(plan,primary));
             return;
         }
-        var (orders,invoices)=SqlServerProcurement.ReviewOrderAndInvoice(plan)!.Value;
-        Assert.Equal("Z-10",orders[1]);
+        var (primaryInputs,invoices)=SqlServerProcurement.ReviewPairedInvoice(plan,primary)!.Value;
+        Assert.Equal(isDue ? "24.12.2026" : "Z-10",Assert.Single(primaryInputs).Value);
         var invoiceIds=shape switch { "same-rows" => new long[]{1}, "overlap" => new long[]{1,2}, _ => new long[]{2} };
         Assert.Equal(invoiceIds,invoices.Keys);
         Assert.All(invoices,entry=>Assert.Equal(entry.Key==1 ? "IN-20" : "IN-30",entry.Value));
         SqlProcurementFieldCommand Part(SqlProcurementField field,IReadOnlyDictionary<long,string> inputs)
         {
             var originals=inputs.Keys.Select(id=>new SqlProcurementFieldOriginal(
-                Original(epoch,id,SqlProcurementField.DueDate).Identity,10000+id,field,SqlWriteValue.From(""),
+                Original(epoch,id,SqlProcurementField.DueDate).Identity,10000+id,field,SqlWriteValue.From(field==SqlProcurementField.DueDate ? null : ""),
                 field==SqlProcurementField.OrderRef ? SqlWriteValue.From("ordered") : null));
             return SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,originals,op,session,inputs,default,group,
                 preserveSheetOrderStage:field==SqlProcurementField.OrderRef);
         }
-        var cmd=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,Part(SqlProcurementField.OrderRef,orders),orders,
+        var cmd=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,Part(primary,primaryInputs),primaryInputs,
             Part(SqlProcurementField.InvoiceRef,invoices));
         static SqlWriteExecutionResult Confirm(SqlWriteIntent i)=>new(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(i,i.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
         Assert.Equal(invoiceIds.Append(1L).Distinct().Order(),cmd.PositionIds.Order());
-        var expected=invoiceIds.Select(id=>(10000+id,"invoice_ref")).Append((10001L,"order_ref")).Append((10001L,"stage"));
+        var expected=invoiceIds.Select(id=>(10000+id,"invoice_ref"))
+            .Append((10001L,isDue ? "due_date" : "order_ref"));
+        if(!isDue) expected=expected.Append((10001L,"stage"));
+        else Assert.Equal(proposedDue.Date,cmd.Intent.Changes.Single(c=>c.Target.Field=="due_date").Desired.Value);
         Assert.Equal(expected.Order(),cmd.Intent.Changes.Select(c=>(c.Target.Id,c.Target.Field)).Order());
         var ack=Confirm(cmd.Intent);
         Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
         Assert.Equal(1+invoiceIds.Length,cmd.AdvanceConfirmed(session,ack).Count);
         var undo=cmd.CreateInverse(session,ack,Guid.NewGuid());
         var redo=undo.CreateInverse(session,Confirm(undo.Intent),Guid.NewGuid());
-        Assert.All(undo.Intent.Changes,c=>Assert.Equal(c.Target.Field=="stage" ? "ordered" : "",c.Desired.Value));
+        Assert.All(undo.Intent.Changes,c=>Assert.Equal(c.Target.Field=="due_date" ? null : c.Target.Field=="stage" ? "ordered" : "",c.Desired.Value));
         Assert.Equal(cmd.Intent.Changes,redo.Intent.Changes.ToArray());
     }
 

@@ -19,16 +19,26 @@ internal sealed partial class SqlFinancialGraphCommand
         original.Identity.AnnexNumber.Length == 0 && HasSummaryMainPriceIdentity(original);
 
     // Only the existing exact estimate-cell reader admits a numbered legal MAIN.
-    // Reuse it for one planned purchase; do not extend other Summary price routes.
+    // Do not extend its other Summary price routes.
     internal static bool SupportsSummaryNumberedMainPlanClear(SqlFinancialGraphOriginal original) =>
         original.EstimateCells && original.Identity.AnnexNumber.Length is > 0 and <= 200 &&
         HasSummaryMainPriceIdentity(original);
 
+    internal static bool MatchesNumberedMainSummaryPlanSystem(SqlFinancialGraphOriginal original, long system,
+        IReadOnlySet<long> ids) =>
+        system > 0 && ids.Count > 0 && SupportsSummaryNumberedMainPlanClear(original) &&
+        original.Graph.Cells.TryGetValue(new(SqlWriteEntity.System, system, "contract_id"), out var owner) &&
+        owner.MatchesNative(original.Identity.ContractId) &&
+        // No filtered or partly supported system. All native rows must be present
+        // and pass the ordinary-row/fact checks, not just the visible subset.
+        ids.SetEquals(original.Graph.Cells.Where(cell =>
+            cell.Key is { Entity: SqlWriteEntity.Position, Field: "system_id" } && cell.Value.MatchesNative(system))
+            .Select(cell => cell.Key.Id));
+
     internal static SqlFinancialGraphCommand CreateSummaryPlanClear(SqlFinancialGraphOriginal original,
-        IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session)
+        IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session, long? numberedSystem = null)
     {
         if (selection.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-            original.IsNumberedMain && selection.Count != 1 ||
             selection.Select(target => target.Row.Position).Distinct().Count() != selection.Count ||
             selection.Where(target => target.ProcurementId.HasValue)
                 .Select(target => target.ProcurementId).Distinct().Count() != selection.Count(target => target.ProcurementId.HasValue) ||
@@ -37,6 +47,9 @@ internal sealed partial class SqlFinancialGraphCommand
             throw new SqlWriteDependencyException("Недоступен исходный состав выбранных закупочных цен Сводной.");
         var targets = selection.OrderBy(target => target.Row.Position).ToArray();
         var ids = targets.Select(target => target.Row.Position).ToHashSet();
+        if (numberedSystem is long system ? !MatchesNumberedMainSummaryPlanSystem(original, system, ids)
+            : original.IsNumberedMain && ids.Count != 1)
+            throw new SqlWriteDependencyException("Изменился полный состав системы номерного приложения.");
         if (original.Graph.Cells.Any(cell => cell.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } &&
             cell.Value.Value is long parent && ids.Contains(parent)))
             throw new SqlWriteDependencyException("Очистка закупочной цены требует обычных строк без комплектующих.");

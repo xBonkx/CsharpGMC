@@ -468,7 +468,7 @@ public partial class EstimateView
         }
         var previous = existing.ToArray();
         return remaining.Count == 0 && SqlMaterialSupplierCreateCommand.FitsCreationScope(previous.Length, missing.Count) &&
-            SqlMaterialSupplierCreateCommand.CanReassign(previous)
+            SqlMaterialSupplierCreateCommand.CanReassign(previous, wideMaterials: true)
             ? (previous, missing.ToArray(), markup) : null;
     }
 
@@ -551,7 +551,7 @@ public partial class EstimateView
                     ReferenceEquals(assignment.Markup, _scopedMaterialsMarkup) &&
                     GridSelectionScope.Rows(MaterialsGrid).SequenceEqual(selection, ReferenceEqualityComparer.Instance);
                 var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
-                    assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession);
+                    assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true);
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                     "Поставщик материалов", "supplier", name, recoveryPositions: ids, ownerBeforeAdmission: OwnerCurrent);
                 return;
