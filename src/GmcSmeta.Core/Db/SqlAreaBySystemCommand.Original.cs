@@ -146,17 +146,22 @@ internal sealed partial class SqlAreaBySystemCommand
             return new(new UndoSnapshot(Image.ContractId, tables), Image.Context);
         }
 
-        internal CellWriteBaseline ProjectExpanded(IReadOnlyList<long> summaries, int selected)
+        internal CellWriteBaseline ProjectExpanded(IReadOnlyList<long> summaries, int selected) =>
+            ProjectExpanded(summaries, [selected]);
+
+        internal CellWriteBaseline ProjectExpanded(IReadOnlyList<long> summaries, IReadOnlyCollection<int> expanded)
         {
-            if (selected < 0 || selected >= Groups.Count)
+            if (expanded.Distinct().Count() != expanded.Count || expanded.Any(index => index < 0 || index >= Groups.Count))
                 throw new InvalidDataException("Нет исходной группы выбранной сводной строки м².");
-            var collapsed = ProjectCollapsed(summaries).Snapshot;
-            if (Groups.Count == 1) return Image;
-            var originalIds = Groups[selected].Rows.Select(child => child.Id).ToHashSet();
+            var collapsed = ProjectCollapsed(summaries);
+            if (expanded.Count == 0) return collapsed;
+            if (expanded.Count == Groups.Count) return Image;
+            var summaryIds = expanded.Select(index => summaries[index]).ToHashSet();
+            var originalIds = expanded.SelectMany(index => Groups[index].Rows).Select(child => child.Id).ToHashSet();
             var restored = Image.Snapshot.Rows("positions").Where(row => originalIds.Contains(SqlInteger.RequireInt64(row["id"])))
                 .ToDictionary(row => SqlInteger.RequireInt64(row["id"]));
-            var tables = collapsed.TableNames.ToDictionary(key => key, key => collapsed.Rows(key).ToList());
-            tables["positions"] = tables["positions"].Where(row => SqlInteger.RequireInt64(row["id"]) != summaries[selected])
+            var tables = collapsed.Snapshot.TableNames.ToDictionary(key => key, key => collapsed.Snapshot.Rows(key).ToList());
+            tables["positions"] = tables["positions"].Where(row => !summaryIds.Contains(SqlInteger.RequireInt64(row["id"])))
                 .Select(row => restored.TryGetValue(SqlInteger.RequireInt64(row["id"]), out var original)
                     ? new Dictionary<string, object?>(original, StringComparer.Ordinal) : row).ToList();
             return new(new UndoSnapshot(Image.ContractId, tables), Image.Context);

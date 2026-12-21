@@ -1,3 +1,4 @@
+using System.Windows;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -6,10 +7,10 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private const string ScopedExcelTablePasteHint =
-        "Для таблицы Excel выберите одну обычную строку в открытом КП. Для числового столбца выберите доступную ячейку с числом.";
+        "Для таблицы Excel выберите заголовок раздела или одну обычную строку в открытом КП. Для числового столбца выберите доступную ячейку с числом.";
 
     private bool CanStartScopedExcelTablePaste(EditableEstimateRow? anchor) =>
-        anchor is { IsVirtual: false, IsSystem: false, IsSub: false, IsAreaSummary: false,
+        anchor is { IsVirtual: false, IsSub: false, IsAreaSummary: false,
             IsGroup: false, IsTypeHeader: false, Source.OutOfKp: false } &&
         ReferenceEquals(EstimateGrid.CurrentItem, anchor) && CanStartScopedPositionInsert(anchor) &&
         _scopedPositionInsertOriginals?.TryGetValue(anchor.Source.SystemId, out var section) == true &&
@@ -19,7 +20,8 @@ public partial class EstimateView
         EstimateDocument snapshot, EditableEstimateRow? anchor)
     {
         if (anchor is null || _scopedReadNonce is not { } nonce ||
-            _scopedPositionInsertOriginals?.TryGetValue(anchor.Source.SystemId, out var section) != true ||
+            _scopedPositionInsertOriginals is not { } originals ||
+            !originals.TryGetValue(anchor.Source.SystemId, out var section) ||
             _scopedCursor is not { IsPartial: false } cursor)
         {
             SetStatus(ScopedExcelTablePasteHint, true);
@@ -28,10 +30,23 @@ public partial class EstimateView
         var anchorRow = anchor.Source;
         var visit = _scopedEstimateVisit;
         var owner = _scopedSession;
-        bool Current() => expectedSequence != 0 && expectedSequence == ClipboardMenuMetadata.Sequence &&
+        var connection = _sqlConnectionString;
+        var window = Window.GetWindow(this);
+        long? after = anchor.IsSystem ? null : anchor.Id;
+        // Submit itself marks a pending write before it checks the owner.
+        // Recheck target and snapshot here, not the initial idle-queue guard.
+        bool BeforeAdmission() => !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+            expectedSequence != 0 && expectedSequence == ClipboardMenuMetadata.Sequence &&
             ReferenceEquals(snapshot, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
-            ReferenceEquals(anchorRow, anchor.Source) && _scopedReadNonce == nonce &&
-            _scopedEstimateVisit == visit && _scopedSession == owner && CanStartScopedExcelTablePaste(anchor);
+            ReferenceEquals(originals, _scopedPositionInsertOriginals) && ReferenceEquals(window, Window.GetWindow(this)) &&
+            ReferenceEquals(anchorRow, anchor.Source) && _scopedReadNonce == nonce && _sqlConnectionString == connection &&
+            _scopedEstimateVisit == visit && _scopedSession == owner && _scopedStructureIdentity == section.Identity &&
+            ReferenceEquals(EstimateGrid.CurrentItem, anchor) && ReferenceEquals(EstimateGrid.SelectedItem, anchor) &&
+            CommandSelectionCurrent([anchor]) && !snapshot.Locked && !_serverConflict &&
+            _publishedEstimateRevision == _serverRevision && _visibleEstimateMode == "estimate" && !_inlineStagesOn &&
+            EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true;
+        bool Current() => BeforeAdmission() && CanStartScopedExcelTablePaste(anchor);
         if (!Current()) { SetStatus(ScopedExcelTablePasteHint, true); return; }
 
         try
@@ -48,24 +63,31 @@ public partial class EstimateView
                 SetStatus("КП или буфер изменились. Скопируйте таблицу и повторите вставку.", true);
                 return;
             }
-            if (!(copies.Length == 1
-                ? SqlRootPositionInsertCommand.SupportsClipboardRoot(section, copies[0], anchor.Id)
-                : SqlRootPositionInsertCommand.SupportsClipboardBatch(section, copies, anchor.Id)))
+            if (!await Task.Run(() => SqlRootPositionInsertCommand.SupportsExcelClipboardTable(section, copies, after)))
             {
                 SetStatus("Таблица не помещается в одну операцию или порядок раздела изменился.", true);
                 return;
             }
-            if (!ConfirmExcelPaste(table, section.Name, $"Из буфера обмена, после строки «{anchorRow.Name}»")) return;
+            if (!Current()) return;
+            var destination = anchor.IsSystem ? "в конец раздела" : $"после строки «{anchorRow.Name}»";
+            if (!ConfirmExcelPaste(table, section.Name, $"Из буфера обмена, {destination}")) return;
             if (!Current())
             {
                 SetStatus("КП или буфер изменились после предпросмотра. Вставка отменена.", true);
                 return;
             }
 
-            // Shared owned insert preserves both prices and notes, writes one
-            // protected packet, and uses the existing own-only Undo/Redo.
-            await InsertScopedClipboardRootAsync(anchor, copies[0], $"Вставка строк из Excel: {copies.Length}",
-                copies.Length == 1 ? null : copies, duplicateSelectionCurrent: Current);
+            var catalog = await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(connection, nonce, copies, cursor);
+            if (!Current()) return;
+            var prepared = await Task.Run(() =>
+            {
+                var command = SqlRootPositionInsertCommand.CreateOwnedExcelClipboardTable(nonce, section, copies,
+                    catalog, after, Guid.NewGuid(), owner);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            if (!Current()) return;
+            await SubmitScopedEstimateAsync(prepared, $"Вставка строк из Excel: {copies.Length}",
+                "root_position_creation", copies[0].Name, ownerBeforeAdmission: BeforeAdmission);
         }
         catch (Exception ex) { if (Current()) SetStatus("Вставка Excel: " + ex.Message, true); }
     }

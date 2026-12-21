@@ -112,7 +112,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         CreateOwnedClipboardGraph(nonce,section,roots,catalog,anchor,operation,owner);
 
     private static SqlRootPositionInsertCommand CreateOwnedClipboardGraph(string nonce,Original section,IReadOnlyList<CopiedRow> roots,
-        IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner)
+        IReadOnlyList<long> catalog,long anchor,Guid operation,Guid owner,ClipboardSource[]? clipboardSources=null)
     {
         if (!Guid.TryParseExact(nonce,"N",out _) || !SupportsClipboardFamiliesTarget(section,roots,anchor) ||
             catalog.Count!=roots.Sum(r=>1+(r.Children?.Count??0)) || catalog.Any(id=>id<=0))
@@ -121,7 +121,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         // native proof use its exact flattened parent and child ordinals.
         var frozen=roots.Select(row=>row with {Children=row.Children is { } parts?Array.AsReadOnly(parts.ToArray()):null}).ToArray();
         return new(nonce,section with {Members=Array.AsReadOnly(Members(section).ToArray())},operation,owner,
-            afterId:anchor,batch:FlattenClipboardFamilies(frozen).Select((r,i)=>new ClipboardRoot(r.Row,catalog[i],r.Parent)).ToArray());
+            afterId:anchor,batch:FlattenClipboardFamilies(frozen).Select((r,i)=>new ClipboardRoot(r.Row,catalog[i],r.Parent)).ToArray(),
+            clipboardSources:clipboardSources);
     }
 
     private long? ExpectedClipboardParent(IReadOnlyList<long> ids,int ordinal) =>
@@ -178,6 +179,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,false),original) ||
                 reverse is { } redo && ReadBatchRemoved(conn,tx,redo.ConfirmedIdentity,default)[0]!=redo.PositionId)
                 throw new SqlWriteDependencyException("Порядок раздела или исходный пакет повтора изменился.");
+            RequireClipboardSourceFamilies(conn,tx);
             var rows=batch!.Select(c=>c.Row).ToArray();
             if(!ReadBatchCatalog(conn,tx,rows,true,default).SequenceEqual(batch!.Select(c=>c.CatalogId)))
                 throw new SqlWriteDependencyException("Связь со справочником изменилась. Вставка отменена.");

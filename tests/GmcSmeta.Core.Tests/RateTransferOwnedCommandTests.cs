@@ -326,4 +326,47 @@ public sealed class RateTransferOwnedCommandTests
         Assert.Null(Assert.Single(undo.Intent.Changes).Desired.Value);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RateBatchRequiresEverySelectedPairAndUndoesEveryFieldFromOneOwnReceipt(bool work)
+    {
+        var baseline = Example();
+        var first = baseline.Rows[22];
+        var second = first with { Id = 23, Price = 52d, WorkCost = 30d, WorkSell = null };
+        var firstDonor = baseline.Rows[11];
+        var secondDonor = firstDonor with { Id = 12, Price = 120d, WorkCost = 15d, WorkSell = 16d };
+        var data = new TransferData(
+            baseline.Data.Source with { Rows = [baseline.Data.Source.Rows[0], Row(12, [15, 16, 40, 120]) with { Name = "Задвижка" }] },
+            baseline.Data.Target with { Rows = [baseline.Data.Target.Rows[0], Row(23, [30, null, 41, 52]) with { Name = "Задвижка" }] },
+            []);
+        SqlServerRateTransfer.OwnedOriginal Observe(SqlServerRateTransfer.NativeRateRow a, SqlServerRateTransfer.NativeRateRow b) =>
+            new(baseline.Nonce, baseline.Epoch, data, true, [firstDonor, secondDonor, a, b], 101, 101);
+        var original = Observe(first, second);
+        var selection = new SqlServerRateTransfer.OwnedOriginal.RateSelection[]
+        {
+            new(11, 22, work ? [(RateFields.WorkCost, 5m), (RateFields.WorkSell, 6m)] : [(RateFields.Price, 100m)]),
+            new(12, 23, work ? [(RateFields.WorkCost, 15m), (RateFields.WorkSell, 16m)] : [(RateFields.Price, 120m)])
+        };
+        var session = Guid.NewGuid();
+        SqlServerRateTransfer.OwnedCommand Prepare(SqlServerRateTransfer.OwnedOriginal.RateSelection[] selected) =>
+            original.PrepareBatch(selected, work, new HashSet<int>(), true, Guid.NewGuid(), session, manualChoice: null);
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare([selection[0], selection[1] with { RecipientId = 22 }]));
+        Assert.Throws<SqlWriteDependencyException>(() => Prepare([selection[0], selection[1] with { Reviewed = [] }]));
+        var cmd = Prepare(selection);
+        cmd.RequireCurrent(original);
+        Assert.Throws<SqlWriteDependencyException>(() => cmd.RequireCurrent(Observe(first, second with { WorkCost = 31d })));
+        Assert.Equal(work ? 4 : 2, cmd.Intent.Changes.Count);
+        var afterFirst = work ? first with { WorkCost = 5d, WorkSell = 6d } : first with { Price = 100d };
+        var afterSecond = work ? second with { WorkCost = 15d, WorkSell = 16d } : second with { Price = 120d };
+        Assert.Throws<SqlWriteDependencyException>(() => cmd.RequireResult(original, Observe(afterFirst, second)));
+        var confirmation = new SqlWriteReceipt(cmd.Intent, cmd.RequireResult(original, Observe(afterFirst, afterSecond)));
+        Assert.False(cmd.MatchesTargetReadbackRows(confirmation, new Dictionary<long, SqlServerRateTransfer.NativeRateRow> { [22] = afterFirst }));
+        Assert.True(cmd.MatchesTargetReadbackRows(confirmation, new Dictionary<long, SqlServerRateTransfer.NativeRateRow> { [22] = afterFirst, [23] = afterSecond }));
+        var result = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied, confirmation);
+        var undo = cmd.CreateInverse(Guid.NewGuid(), session, result);
+        undo.RequireCurrent(Observe(afterFirst, afterSecond));
+        Assert.Equal(cmd.Intent.Changes.Select(c => c.Expected), undo.Intent.Changes.Select(c => c.Desired));
+    }
+
 }

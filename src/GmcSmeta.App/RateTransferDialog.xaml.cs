@@ -93,10 +93,11 @@ public partial class RateTransferDialog : Window
         if (_owned is not null)
         {
             AllObjects.Visibility = MaterialsCheck.Visibility = Visibility.Collapsed;
+            PreviewGrid.SelectionMode = DataGridSelectionMode.Extended;
             SmrCheck.IsChecked = false;
             SmrCheck.Content = "Вместо цены клиента: расценки СМР";
             OverwriteCheck.Content = "Предлагать замену цены клиента";
-            ApplyButton.Content = "Скопировать цену выбранной строки";
+            ApplyButton.Content = "Скопировать цену выбранных строк";
         }
         if (loadLegacy) LoadDocs();
         FillSources();
@@ -203,7 +204,7 @@ public partial class RateTransferDialog : Window
             _allowZero.Clear();
             var work = SmrCheck.IsChecked == true;
             OverwriteCheck.Content = work ? "Предлагать замену расценок СМР" : "Предлагать замену цены клиента";
-            ApplyButton.Content = work ? "Скопировать расценки выбранной строки" : "Скопировать цену выбранной строки";
+            ApplyButton.Content = work ? "Скопировать расценки выбранных строк" : "Скопировать цену выбранных строк";
             RefreshRows(); // Matching only: reuse the same native source and destination snapshot.
         }
         else Invalidate();
@@ -342,7 +343,7 @@ public partial class RateTransferDialog : Window
             var all = _rows;
             var offered = _owned is null
                 ? $"К переносу цен: {count}, поставщиков: {_rows.Count(r => r.SupplierChange is not null)}"
-                : $"Подходящих строк: {all.Count(r => r.HasChanges && !_excluded.Contains(r.Source.Id) && !OwnedPairUnavailable(r))}. Сохраняется только выбранная строка.";
+                : $"Подходящих строк: {all.Count(r => r.HasChanges && !_excluded.Contains(r.Source.Id) && !OwnedPairUnavailable(r))}. Выделите строки с Ctrl или Shift, сохранятся только они.";
             InfoText.Text =
                 $"Точных совпадений: {all.Count(r => r.Exact)} · {offered} · " +
                 $"Уже с ценами: {all.Count(r => r.Status == "Уже есть расценки")} · " +
@@ -382,21 +383,29 @@ public partial class RateTransferDialog : Window
         row is { Target: { } target } && (row.Exact ||
             _manual.TryGetValue(row.Source.Id, out var picked) && picked == target.Id);
 
+    private TransferRow[] OwnedSelection() => PreviewGrid.SelectedItems.OfType<RatePreviewRow>().Select(item => item.Row).ToArray();
+
+    private bool OwnedRowReady(TransferRow row) =>
+        !_excluded.Contains(row.Source.Id) && !OwnedPairUnavailable(row) && OwnedTargetReviewed(row) && row.Changes.Length > 0;
+
     private void PreviewSelection_Changed(object sender, SelectionChangedEventArgs e) => UpdateReviewActions();
 
     private void UpdateReviewActions()
     {
         if (ChooseButton is null || ZeroButton is null) return;
         var row = SelectedRow();
-        var canReview = _data is not null && row is not null && !_excluded.Contains(row.Source.Id);
+        var canReview = _data is not null && row is not null && !_excluded.Contains(row.Source.Id) &&
+            (_owned is null || PreviewGrid.SelectedItems.Count == 1);
         ChooseButton.IsEnabled = canReview && (_owned is null ||
             _ownedOriginal?.HasOwnedOrdinaryRateDonor(row!.Source.Id) == true);
         var pairUnavailable = OwnedPairUnavailable(row);
         ZeroButton.IsEnabled = canReview && !pairUnavailable && row!.ZeroReview &&
             (_owned is null || OwnedTargetReviewed(row));
-        if (_owned is not null)
-            ApplyButton.IsEnabled = canReview && !pairUnavailable && OwnedTargetReviewed(row) &&
-                row is { Changes.Length: > 0 };
+        if (_owned is not null && _data is not null)
+            ApplyButton.IsEnabled = PreviewGrid.SelectedItems.Count > 0 &&
+                PreviewGrid.SelectedItems.OfType<RatePreviewRow>().All(item => OwnedRowReady(item.Row));
+        else if (_owned is not null)
+            ApplyButton.IsEnabled = false;
     }
 
     /// <summary>Ручной выбор: среди совместимых строк сметы — по поиску, с сохранением пары.</summary>
@@ -491,7 +500,11 @@ public partial class RateTransferDialog : Window
             (_owned is null ? string.IsNullOrWhiteSpace(_revision) : _ownedOriginal is null)) return;
         if (_owned is { } owned)
         {
-            if (_ownedOriginal is { } reviewed) await ApplyOwnedSelectionAsync(owned, reviewed);
+            if (_ownedOriginal is { } reviewed)
+            {
+                if (PreviewGrid.SelectedItems.Count > 1) await ApplyOwnedBatchAsync(owned, reviewed);
+                else await ApplyOwnedSelectionAsync(owned, reviewed);
+            }
             return;
         }
         var revision = _revision;
@@ -586,8 +599,64 @@ public partial class RateTransferDialog : Window
                 Guid.NewGuid(), owned.Session, replaceConfirmed: replaceFilled, reviewed: row.Changes, manualChoice: manual));
     }
 
+    private async Task ApplyOwnedBatchAsync(OwnedSession owned, SqlServerRateTransfer.OwnedOriginal reviewed)
+    {
+        var selection = OwnedSelection();
+        var generation = _previewGeneration;
+        var sourceId = reviewed.Data.Source.Id;
+        var work = SmrCheck.IsChecked == true;
+        var overwrite = OverwriteCheck.IsChecked == true;
+        KeyValuePair<int, int>? manual = _manual.Count == 1 ? _manual.Single() : null;
+        if (selection.Length < 2 || selection.Length != PreviewGrid.SelectedItems.Count ||
+            !owned.Ready() || !owned.SourceCurrent(sourceId) ||
+            selection.Any(row => !OwnedRowReady(row))) return;
+        bool SelectionCurrent() => OwnedSelection().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
+        var zero = new HashSet<int>();
+        var replaced = 0;
+        var chosen = new List<SqlServerRateTransfer.OwnedOriginal.RateSelection>(selection.Length);
+        foreach (var row in selection)
+        {
+            var target = row.Target!;
+            var native = reviewed.Rows[target.Id];
+            foreach (var (field, _) in row.Changes)
+            {
+                double? previous = field switch
+                {
+                    RateFields.WorkCost => native.WorkCost,
+                    RateFields.WorkSell => native.WorkSell,
+                    _ => native.Price
+                };
+                if (previous is null) continue;
+                if (field == RateFields.Price && previous == 0d)
+                {
+                    if (!overwrite && !_allowZero.Contains(row.Source.Id)) return;
+                    zero.Add(row.Source.Id);
+                }
+                else if (!overwrite) return;
+                replaced++;
+            }
+            chosen.Add(new(row.Source.Id, target.Id, row.Changes));
+        }
+        var values = selection.Sum(row => row.Changes.Length);
+        if (MessageBox.Show(this,
+                $"Из: {reviewed.Data.Source.Title}\nВ: {reviewed.Data.Target.Title}\n" +
+                $"Выделено строк: {chosen.Count}. Цен: {values}, из них замен: {replaced}.\n" +
+                "Перенести весь выделенный набор одной операцией?",
+                "Подтвердить перенос расценок", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!owned.Ready() || !owned.SourceCurrent(sourceId) || generation != _previewGeneration ||
+            !ReferenceEquals(_ownedOriginal, reviewed) || !SelectionCurrent())
+        {
+            InfoText.Text = "Предпросмотр или выделение изменились. Повторите проверку.";
+            return;
+        }
+        await SubmitOwnedAsync(owned, reviewed, generation, selection[0], () =>
+            reviewed.PrepareBatch(chosen, work, zero, overwrite, Guid.NewGuid(), owned.Session, manual),
+            SelectionCurrent);
+    }
+
     private async Task SubmitOwnedAsync(OwnedSession owned, SqlServerRateTransfer.OwnedOriginal reviewed,
-        int generation, TransferRow row, Func<SqlServerRateTransfer.OwnedCommand> prepare)
+        int generation, TransferRow row, Func<SqlServerRateTransfer.OwnedCommand> prepare, Func<bool>? selectionCurrent = null)
     {
         _applying = true;
         IsEnabled = false;
@@ -599,7 +668,7 @@ public partial class RateTransferDialog : Window
             var command = await Task.Run(prepare);
             if (!owned.Ready() || !owned.SourceCurrent(reviewed.Data.Source.Id) ||
                 generation != _previewGeneration || !ReferenceEquals(_ownedOriginal, reviewed) ||
-                !ReferenceEquals(SelectedRow(), row))
+                !(selectionCurrent?.Invoke() ?? ReferenceEquals(SelectedRow(), row)))
             {
                 InfoText.Text = "Изменились КП или предпросмотр. Перенос не отправлен.";
                 return;

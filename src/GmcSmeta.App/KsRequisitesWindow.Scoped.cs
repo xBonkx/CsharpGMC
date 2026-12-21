@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App;
@@ -28,44 +29,55 @@ public partial class KsRequisitesWindow
         result => Bind(command.CreateInverse(_session, result, Guid.NewGuid())),
         (result, snapshot) => command.MatchesReadback(_session, result, snapshot.SignerEditable));
 
-    private (bool SitePart, bool Signer) DirtyOwnedFields() => _loaded is { } original
-        ? (Edited(SitePartBox.Text, original.SitePart), Edited(CustNameBox.Text, original.CustomerName))
-        : (false, false);
+    private (TextBox Box, SqlKsCustomerSignerCommand.Field Field, string Original)[] SignerFields() =>
+    [
+        (CustNameBox, SqlKsCustomerSignerCommand.Field.Name, _loaded?.CustomerName ?? CustNameBox.Text),
+        (CustPostBox, SqlKsCustomerSignerCommand.Field.Position, _loaded?.CustomerPosition ?? CustPostBox.Text),
+        (CustOrgBox, SqlKsCustomerSignerCommand.Field.Organization, _loaded?.CustomerOrganization ?? CustOrgBox.Text)
+    ];
 
     private static bool Edited(string text, string original) => text != original && text.Trim() != original;
+    private bool SitePartDirty => _loaded is { } original && Edited(SitePartBox.Text, original.SitePart);
 
     private void UpdateOwnedButtons()
     {
         if (_owned is null || _closed) return;
-        var (sitePartDirty, signerDirty) = DirtyOwnedFields();
+        var fields = SignerFields();
+        var changed = fields.Where(f => Edited(f.Box.Text, f.Original)).ToArray();
+        var siteDirty = SitePartDirty;
         var locked = _saving || _attempt is not null;
-        SitePartBox.IsReadOnly = locked || _editable is null || signerDirty;
-        CustNameBox.IsReadOnly = locked || _signerEditable is null || sitePartDirty;
+        SitePartBox.IsReadOnly = locked || _editable is null || changed.Length != 0;
+        foreach (var (box, field, _) in fields)
+            box.IsReadOnly = locked || _signerEditable?.Get(field) is null || siteDirty ||
+                changed.Any(change => change.Field != field);
         SaveButton.Visibility = _attempt is not null || _editable is not null || _signerEditable is not null
             ? Visibility.Visible : Visibility.Collapsed;
         SaveButton.Content = _attempt is null ? "Сохранить" : "Сверить запись";
         SaveButton.IsEnabled = !_saving && (_attempt is not null ||
-            (sitePartDirty && !signerDirty && _editable is not null) ||
-            (signerDirty && !sitePartDirty && _signerEditable is not null));
+            (siteDirty && changed.Length == 0 && _editable is not null) ||
+            (!siteDirty && changed.Length == 1 && _signerEditable?.Get(changed[0].Field) is not null));
         UndoSitePartButton.Visibility = _last is null ? Visibility.Collapsed : Visibility.Visible;
         UndoSitePartButton.Content = _last?.IsUndo == true ? "Повторить правку" : "Отменить правку";
-        UndoSitePartButton.IsEnabled = !locked && !sitePartDirty && !signerDirty && _last is { } last &&
+        UndoSitePartButton.IsEnabled = !locked && !siteDirty && changed.Length == 0 && _last is { } last &&
             (last.Command.IsSigner ? _signerEditable is not null : _editable is not null);
     }
 
     private Command? PrepareOwnedEdit(OwnedRead owned, bool invert)
     {
-        var (sitePartDirty, signerDirty) = DirtyOwnedFields();
-        if (sitePartDirty && signerDirty)
+        var changed = SignerFields().Where(f => Edited(f.Box.Text, f.Original)).ToArray();
+        var siteDirty = SitePartDirty;
+        var dirtyCount = changed.Length + (siteDirty ? 1 : 0);
+        if (dirtyCount > 1)
             throw new SqlWriteDependencyException("Изменения реквизитов сохраняются по одному полю.");
         if (invert)
-            return _last is { Confirmed: { } confirmed } last && !sitePartDirty && !signerDirty
+            return _last is { Confirmed: { } confirmed } last && dirtyCount == 0
                 ? last.Command.Invert(confirmed) : null;
-        if (sitePartDirty && _editable is { } siteBasis &&
+        if (siteDirty && _editable is { } siteBasis &&
             SqlKsSitePartCommand.Create(owned.Nonce, siteBasis, SitePartBox.Text.Trim(), Guid.NewGuid(), _session) is { } site)
             return Bind(site);
-        if (signerDirty && _signerEditable is { } signerBasis &&
-            SqlKsCustomerSignerCommand.Create(owned.Nonce, signerBasis, CustNameBox.Text.Trim(), Guid.NewGuid(), _session) is { } signer)
+        if (changed is [var change] && _signerEditable is { } signerBasis &&
+            SqlKsCustomerSignerCommand.Create(owned.Nonce, signerBasis, change.Box.Text.Trim(), Guid.NewGuid(), _session,
+                change.Field) is { } signer)
             return Bind(signer);
         return null;
     }

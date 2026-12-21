@@ -22,7 +22,7 @@ public static partial class SqlServerDatabase
     };
 
     internal static void ExpandOwnAreaBySystemInTransaction(SqlConnection conn, SqlTransaction tx,
-        SqlAreaBySystemCommand.Original original, IReadOnlyList<long> summaries, int? onlyGroup = null)
+        SqlAreaBySystemCommand.Original original, IReadOnlyList<long> summaries, int? onlyGroup, bool clearMode)
     {
         var originals = original.Image.Snapshot.Rows("positions").ToDictionary(r => SqlInteger.RequireInt64(r["id"]));
         var count = 0;
@@ -42,7 +42,7 @@ public static partial class SqlServerDatabase
         // The children never left their own sections or changed [order].
         // No renumber or synthetic section cleanup is part of this inverse.
         // An untouched sibling still needs the original sys/sys_rect mode.
-        if (onlyGroup is null && !SetAreaMode(conn, tx, original.Identity.ContractId, ""))
+        if (clearMode && !SetAreaMode(conn, tx, original.Identity.ContractId, ""))
             throw new DBConcurrencyException("Режим м² изменился во время собственной отмены.");
         AreaLog(conn, tx, original.Identity.ContractId, original.Identity.ObjectId,
             $"{original.Title}: м² развёрнуто обратно — {count} строк");

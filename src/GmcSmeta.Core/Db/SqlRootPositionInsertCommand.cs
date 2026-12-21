@@ -26,9 +26,9 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     }
 
     private SqlRootPositionInsertCommand(string nonce,Original original,Guid operation,Guid session,Reverse? reverse=null,
-        long? afterId=null,long? parentPositionId=null,SqlCatalogRootInsert? catalog=null,ClipboardRoot? clipboard=null,ClipboardRoot[]? batch=null)
+        long? afterId=null,long? parentPositionId=null,SqlCatalogRootInsert? catalog=null,ClipboardRoot? clipboard=null,ClipboardRoot[]? batch=null,ClipboardSource[]? clipboardSources=null)
     {
-        FixtureNonce=nonce; this.original=original; this.reverse=reverse; this.catalog=catalog; this.clipboard=clipboard; this.batch=batch;
+        FixtureNonce=nonce; this.original=original; this.reverse=reverse; this.catalog=catalog; this.clipboard=clipboard; this.batch=batch; this.clipboardSources=clipboardSources;
         this.afterId=afterId; this.parentPositionId=parentPositionId;
         var members=Members(original);
         SqlSectionOrderOriginal.RequireTree(members,SqlPositionOrderOriginal.MaxPositions,minEntries:0);
@@ -68,7 +68,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                 new(new(SqlWriteEntity.System,original.SystemId,"name"),SqlWriteValue.From(original.Name)),
                 new(new(SqlWriteEntity.System,original.SystemId,"root_creation_after"),SqlWriteValue.From(afterId)),
                 new(new(SqlWriteEntity.System,original.SystemId,"root_creation_parent"),SqlWriteValue.From(parentPositionId))
-            ]).Concat(reverseEvidence).Concat(protectedEvidence).Concat(CatalogDependencies()).Concat(ClipboardDependencies()).Concat(members.SelectMany(e=>new SqlWriteExpectation[] {
+            ]).Concat(reverseEvidence).Concat(protectedEvidence).Concat(CatalogDependencies()).Concat(ClipboardDependencies()).Concat(ClipboardSourceDependencies()).Concat(members.SelectMany(e=>new SqlWriteExpectation[] {
                 new(new(SqlWriteEntity.Position,e.Id,"system_id"),SqlWriteValue.From(original.SystemId)),
                 new(new(SqlWriteEntity.Position,e.Id,"parent_id"),SqlWriteValue.From(e.ParentId)),
                 new(new(SqlWriteEntity.Position,e.Id,"stage_src"),SqlWriteValue.From(e.StageSource)),
@@ -78,7 +78,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         scope=new(original.Identity.IdentityScopes().Concat([
             new(new(SqlWriteEntity.Contract,original.Identity.ContractId,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive),
-            new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)]).Concat(CatalogScopes()).Concat(ClipboardScopes()));
+            new(new(SqlWriteEntity.System,original.SystemId,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared)]).Concat(CatalogScopes()).Concat(ClipboardScopes()).Concat(ClipboardSourceScopes()));
     }
 
     internal static Task<Original> CaptureOwnedSchema32Async(string cs,string nonce,long contract,long system,

@@ -3,10 +3,10 @@ namespace GmcSmeta.Core.Tests;
 public sealed class RateTransferOwnedUiSourceTests
 {
     [Fact]
-    public void ScopedMenuNamesOnlyOneRowAndRequiresTheRegisteredOptionalKind()
+    public void ScopedMenuNamesRateCopyAndRequiresTheRegisteredOptionalKind()
     {
         var menu = AppResourceSource.ReadSource("EstimateView.DocumentActions.cs");
-        Assert.Contains("Скопировать расценки одной строки…", menu);
+        Assert.Contains("Скопировать расценки…", menu);
         Assert.Contains("Current() && CanOpenScopedRateTransfer()", menu);
         var route = AppResourceSource.ReadSource("EstimateView.ScopedRateTransfer.cs");
         Assert.Contains("SqlWriteProtocolAdmission.IsFixture32Kind(SqlServerRateTransfer.OwnedCommand.FixtureKind)", route);
@@ -55,7 +55,7 @@ public sealed class RateTransferOwnedUiSourceTests
         Assert.Contains("OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status", dialog);
         Assert.Contains("selected.ZeroReview && !OwnedPairUnavailable(selected)", dialog);
         Assert.Contains("ZeroButton.IsEnabled = canReview && !pairUnavailable", dialog);
-        Assert.Contains("ApplyButton.IsEnabled = canReview && !pairUnavailable", dialog);
+        Assert.Contains("All(item => OwnedRowReady(item.Row))", dialog);
         Assert.Contains("WriteAttempted || !ApplyButton.IsEnabled", dialog);
         Assert.Contains("OwnedPairUnavailable(row) || _excluded.Contains(row.Source.Id)", dialog);
     }

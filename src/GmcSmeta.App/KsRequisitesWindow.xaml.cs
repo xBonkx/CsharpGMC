@@ -43,6 +43,8 @@ public partial class KsRequisitesWindow : Window
         CustNameBox.MaxLength = SqlKsCustomerSignerCommand.MaxNameLength;
         SitePartBox.TextChanged += (_, _) => UpdateOwnedButtons();
         CustNameBox.TextChanged += (_, _) => UpdateOwnedButtons();
+        CustPostBox.TextChanged += (_, _) => UpdateOwnedButtons();
+        CustOrgBox.TextChanged += (_, _) => UpdateOwnedButtons();
         ReferenceWindowOperation.ProtectOwnerCloseWhile(this, () => _saving || _attempt is { Confirmed: null });
         RequisitesNote.Text = "Печатные данные выбранного договора. Значения можно выделить и скопировать.";
     }
@@ -154,16 +156,22 @@ public partial class KsRequisitesWindow : Window
         _signerEditable = signerEditable;
         RequisitesFields.IsEnabled = true;
         const string part = "Часть объекта относится только к этому приложению и не печатается в текущих шаблонах КС.";
-        const string signer = "ФИО подписанта заказчика используется при печати КС по договору, а не только в одном акте.";
+        const string signer = "Реквизиты подписанта заказчика относятся ко всему договору, а не только к одному акту.";
         RequisitesNote.Text = (editable is not null, signerEditable is not null) switch
         {
             (true, true) => signer + " " + part + " Сохраняйте по одному полю.",
-            (false, true) => signer,
-            (true, false) => part + " ФИО подписанта доступно только для просмотра.",
+            (false, true) => signer + " Сохраняйте по одному полю.",
+            (true, false) => part + " Реквизиты подписанта доступны только для просмотра.",
             _ => "Значения можно выделить и скопировать."
         };
         var signerExplanation = signerEditable is null ? SignerReadOnlyText(signerStatus) : null;
-        CustNameBox.ToolTip = signerExplanation;
+        foreach (var (box, field, _) in SignerFields())
+        {
+            var value = signerEditable?.Get(field);
+            box.MaxLength = value?.MaxLength ?? 0;
+            box.ToolTip = value is not null ? null : signerExplanation ??
+                "SQL Server не подтвердил структуру этого поля для записи.";
+        }
         StatusText.Text = editable is null && signerEditable is null
             ? "Только просмотр. " + signerExplanation : string.Empty;
         UpdateOwnedButtons();
@@ -172,14 +180,14 @@ public partial class KsRequisitesWindow : Window
     private static string SignerReadOnlyText(SqlKsCustomerSignerCommand.ReadOnlyReason reason) => reason switch
     {
         SqlKsCustomerSignerCommand.ReadOnlyReason.AdapterNotEnabled =>
-            "Сохранение ФИО подписанта в этой установке не настроено.",
+            "Сохранение реквизитов подписанта в этой установке не настроено.",
         SqlKsCustomerSignerCommand.ReadOnlyReason.DocumentIndexNotProved =>
-            "Для сохранения ФИО нужен индекс документов по договору. SQL Server его не подтвердил.",
+            "Для сохранения реквизитов подписанта нужен индекс документов по договору. SQL Server его не подтвердил.",
         SqlKsCustomerSignerCommand.ReadOnlyReason.ActIndexNotProved =>
-            "Для сохранения ФИО нужен индекс актов по документу. SQL Server его не подтвердил.",
+            "Для сохранения реквизитов подписанта нужен индекс актов по документу. SQL Server его не подтвердил.",
         SqlKsCustomerSignerCommand.ReadOnlyReason.ContractNotEligible =>
-            "Редактирование ФИО возможно в открытом основном договоре без приложений и подписанных КС.",
-        _ => "SQL Server не подтвердил структуру базы для безопасного сохранения ФИО."
+            "Редактирование реквизитов подписанта возможно в открытом основном договоре без приложений и подписанных КС.",
+        _ => "SQL Server не подтвердил структуру базы для безопасного сохранения реквизитов подписанта."
     };
 
     private async void Save_Click(object sender, RoutedEventArgs e)

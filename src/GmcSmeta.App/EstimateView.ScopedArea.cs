@@ -222,7 +222,7 @@ public partial class EstimateView
 
     private bool CanExpandOwnScopedAreaRow(EstimateDocument snapshot, long summaryId)
     {
-        if (!CanExpandOwnScopedArea(snapshot) ||
+        if (!ReferenceEquals(snapshot, _estimate) || !ScopedHistoryReady(undo: true) ||
             _scopedUndo[^1] is not { Command.Adapter: SqlAreaBySystemCommand command } previous) return false;
         try { return command.HasOwnSummary(previous.Result, _scopedSession, summaryId); }
         catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return false; }
@@ -230,9 +230,9 @@ public partial class EstimateView
 
     private async Task ExpandOwnScopedAreaAsync(long? summaryId = null, Func<bool>? selectionCurrent = null)
     {
-        if (_estimate is not { } snapshot || !CanExpandOwnScopedArea(snapshot) ||
-            _scopedPublishedArea is not { } area ||
-            (summaryId is long selected && !CanExpandOwnScopedAreaRow(snapshot, selected))) return;
+        if (_estimate is not { } snapshot || _scopedPublishedArea is not { } area ||
+            !(summaryId is long selected ? CanExpandOwnScopedAreaRow(snapshot, selected) :
+                CanExpandOwnScopedArea(snapshot))) return;
         var previous = _scopedUndo[^1];
         var owner = CaptureScopedAreaOwner(area, snapshot);
         bool Handoff() => owner() && selectionCurrent?.Invoke() != false && OwnAreaHistoryStepCurrent(true, previous);

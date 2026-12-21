@@ -364,4 +364,31 @@ public sealed class SqlAreaBySystemTests
             { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
     }
 
+    [Fact]
+    public void TwoOwnGroupsCanBeExpandedInSequenceWithoutTouchingOtherRows()
+    {
+        var basis = Basis();
+        var owner = Guid.NewGuid();
+        long[] ids = [30, 31];
+        var collapse = SqlAreaBySystemCommand.Prepare(Nonce, basis, Guid.NewGuid(), owner);
+        var first = collapse.PrepareOwnExpand(Ack(collapse, ids), Guid.NewGuid(), owner, ids[0]);
+        Assert.True(first.HasOwnSummary(Ack(first), owner, ids[1]));
+        Assert.False(first.HasOwnSummary(Ack(first), owner, ids[0]));
+        Assert.Throws<SqlWriteDependencyException>(() => first.PrepareOwnExpand(Ack(first), Guid.NewGuid(), owner, ids[0]));
+        var second = first.PrepareOwnExpand(Ack(first), Guid.NewGuid(), owner, ids[1]);
+        Assert.True(second.MatchesReadback(new(basis.Identity, basis.Image), Ack(second)));
+
+        var undoSecond = second.PrepareOwnRedo(Ack(second), Guid.NewGuid(), owner);
+        long[] replaced = [30, 38];
+        Assert.True(undoSecond.MatchesReadback(new(basis.Identity, basis.ProjectExpanded(replaced, 0)), Ack(undoSecond, replaced)));
+        Assert.False(undoSecond.MatchesReadback(new(basis.Identity, basis.ProjectCollapsed(replaced)), Ack(undoSecond, replaced)));
+        var redoSecond = undoSecond.PrepareOwnExpand(Ack(undoSecond, replaced), Guid.NewGuid(), owner);
+        Assert.True(redoSecond.MatchesReadback(new(basis.Identity, basis.Image), Ack(redoSecond)));
+
+        static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, long[]? generated = null) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
+                command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
+            { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
+    }
+
 }

@@ -269,7 +269,7 @@ public partial class EstimateView
                 _estimate?.Locked == false && allReal && selection.All(row => !row.IsAreaSummary), "Ctrl+C", write: false, needsAnchor: false, glyph: "Copy");
         if (clipboardPreview.Kind == ClipboardMenuKind.ExternalHint)
         {
-            var pasteExternal = Add(_scopedReadNonce is null ? "Вставить из Excel" : "Вставить столбец чисел", PasteAtTarget,
+            var pasteExternal = Add("Вставить из Excel", PasteAtTarget,
                 PasteReady(), "Ctrl+V", glyph: "Download", writeGuard: _scopedReadNonce is null ? null : ScopedPasteReady);
             AddScopedPasteHint(pasteExternal);
             if (realSelected && rootsOnly && !selected!.IsSystem)

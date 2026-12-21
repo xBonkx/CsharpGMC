@@ -1,3 +1,4 @@
+using System.Reflection;
 using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.Core.Tests;
@@ -13,8 +14,11 @@ public sealed class KsCustomerSignerWriteTests
         var db = Path.Combine(dir.FullName, "src", "GmcSmeta.Core", "Db");
         Assert.Contains("SignerEditable", File.ReadAllText(Path.Combine(db, "SqlServerKsRequisites.cs")));
         var command = File.ReadAllText(Path.Combine(db, "SqlKsCustomerSignerCommand.cs"));
-        var mutation = command.IndexOf("UPDATE dbo.agreements SET cust_name=@desired", StringComparison.Ordinal);
+        var mutation = command.IndexOf("UPDATE dbo.agreements SET {column}=@desired", StringComparison.Ordinal);
         Assert.True(mutation >= 0);
+        Assert.Contains("DATALENGTH({column})=DATALENGTH(@original)", command);
+        Assert.Contains("CONVERT(varbinary(4000),{column})=CONVERT(varbinary(4000),@original)", command);
+        Assert.Contains("expectedLegalValues[nativeOrdinal] = change.Desired", command);
         Assert.DoesNotContain("UPDATE dbo.objects", command);
         Assert.DoesNotContain("UPDATE dbo.contracts", command);
         Assert.Contains("peer.agreement_id=a.id AND peer.id<>c.id", command);
@@ -53,6 +57,48 @@ public sealed class KsCustomerSignerWriteTests
             SqlKsCustomerSignerCommand.Create(Nonce, before, new string('я', 256), Guid.NewGuid(), Session));
         Assert.Throws<SqlWriteDependencyException>(() =>
             SqlKsCustomerSignerCommand.Create(Nonce, before with { AgreementId = 0 }, "Иванов", Guid.NewGuid(), Session));
+    }
+
+    [Theory]
+    [InlineData(true, "cust_post", "Директор ")]
+    [InlineData(false, "cust_org", "ООО Пример ")]
+    public void PrintedFieldClearsAndReversesOnlyItsExactNativeValue(bool position, string column, string native)
+    {
+        var before = Draft() with { Position = new("Директор ", 255), Organization = new("ООО Пример ", 2000) };
+        var field = position ? SqlKsCustomerSignerCommand.Field.Position : SqlKsCustomerSignerCommand.Field.Organization;
+        var cmd = SqlKsCustomerSignerCommand.Create(Nonce, before, "", Guid.NewGuid(), Session, field)!;
+        var change = Assert.Single(cmd.Intent.Changes);
+        Assert.Equal(new SqlWriteTarget(SqlWriteEntity.Agreement, 9, column), change.Target);
+        Assert.Equal(native, change.Expected.Value);
+        Assert.Equal("", change.Desired.Value);
+        Assert.Null(SqlKsCustomerSignerCommand.Create(Nonce, before, native, Guid.NewGuid(), Session, field));
+
+        // Stand in for the adapter's terminal SQL readback; never use a same-text peer rowversion as the inverse basis.
+        var terminal = before.With(field, "") with { LegalVersion = "000000000000001B" };
+        typeof(SqlKsCustomerSignerCommand).GetField("witnessed", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(cmd, terminal);
+        var receipt = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(cmd.Intent, [new(change.Target, change.Expected, change.Desired)]));
+        Assert.True(cmd.MatchesReadback(Session, receipt, terminal));
+        Assert.False(cmd.MatchesReadback(Session, receipt, terminal with { LegalVersion = "000000000000001C" }));
+        Assert.False(cmd.MatchesReadback(Session, receipt, terminal with { CustomerName = "Коллега" }));
+        Assert.Throws<InvalidOperationException>(() => cmd.CreateInverse(Guid.NewGuid(), receipt, Guid.NewGuid()));
+        var undo = Assert.Single(cmd.CreateInverse(Session, receipt, Guid.NewGuid()).Intent.Changes);
+        Assert.Equal(change.Target, undo.Target);
+        Assert.Equal("", undo.Expected.Value);
+        Assert.Equal(native, undo.Desired.Value);
+    }
+
+    [Fact]
+    public void MissingOrUnreviewedFieldsAndOversizedInputCannotUseTheSignerAdapter()
+    {
+        var before = Draft() with { Position = new("Директор", 255) };
+        Assert.Throws<SqlWriteDependencyException>(() => SqlKsCustomerSignerCommand.Create(Nonce, before,
+            "ООО А", Guid.NewGuid(), Session, SqlKsCustomerSignerCommand.Field.Organization));
+        Assert.Throws<ArgumentException>(() => SqlKsCustomerSignerCommand.Create(Nonce, before,
+            new string('я', 256), Guid.NewGuid(), Session, SqlKsCustomerSignerCommand.Field.Position));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SqlKsCustomerSignerCommand.Create(Nonce, before,
+            "?", Guid.NewGuid(), Session, (SqlKsCustomerSignerCommand.Field)42));
     }
 
     [Fact]

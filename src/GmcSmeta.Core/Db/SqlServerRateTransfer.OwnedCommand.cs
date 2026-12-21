@@ -44,31 +44,43 @@ public static partial class SqlServerRateTransfer
             Rows.TryGetValue(recipientId, out var recipient) && recipient.Owner == Data.Target.Id &&
             recipient.Parent is null && recipient.StageSource is null;
 
+        internal sealed record RateSelection(int DonorId, int RecipientId,
+            IReadOnlyList<(int Field, decimal Amount)>? Reviewed);
+
         internal OwnedCommand PrepareSingleCustomerPrice(int donorId, int recipientId, bool zeroConfirmed,
             Guid operation, Guid session, bool replaceConfirmed = false,
             IReadOnlyList<(int Field, decimal Amount)>? reviewed = null, KeyValuePair<int, int>? manualChoice = null) =>
-            PrepareRates(donorId, recipientId, [RateFields.Price], zeroConfirmed, replaceConfirmed, operation, session, reviewed, manualChoice);
+            PrepareRates([new(donorId, recipientId, reviewed)], [RateFields.Price],
+                zeroConfirmed ? new HashSet<int> { donorId } : null, replaceConfirmed, operation, session, manualChoice);
 
         internal OwnedCommand PrepareSingleWorkRates(int donorId, int recipientId,
             IReadOnlyList<(int Field, decimal Amount)> reviewed, bool replaceConfirmed, Guid operation, Guid session,
             KeyValuePair<int, int>? manualChoice = null) =>
-            PrepareRates(donorId, recipientId, [RateFields.WorkCost, RateFields.WorkSell],
-                false, replaceConfirmed, operation, session, reviewed, manualChoice);
+            PrepareRates([new(donorId, recipientId, reviewed)], [RateFields.WorkCost, RateFields.WorkSell],
+                null, replaceConfirmed, operation, session, manualChoice);
 
-        private OwnedCommand PrepareRates(int donorId, int recipientId, int[] fields, bool zeroConfirmed,
-            bool replaceConfirmed, Guid operation, Guid session, IReadOnlyList<(int Field, decimal Amount)>? reviewed,
-            KeyValuePair<int, int>? manualChoice)
+        internal OwnedCommand PrepareBatch(IReadOnlyList<RateSelection> selection, bool work, IReadOnlySet<int> zeroConfirmed,
+            bool replaceConfirmed, Guid operation, Guid session, KeyValuePair<int, int>? manualChoice)
         {
-            if (!HasOwnedOrdinaryRatePair(donorId, recipientId))
-                throw new SqlWriteDependencyException("Перенос возможен только между обычными строками двух КП одного объекта.");
-            var donor = Rows[donorId];
-            var recipient = Rows[recipientId];
+            if (selection.Count < 2 || selection.Any(s => s.Reviewed is not { Count: > 0 }))
+                throw new SqlWriteDependencyException("Нужен полный предпросмотр выбранных строк.");
+            return PrepareRates(selection, work ? [RateFields.WorkCost, RateFields.WorkSell] : [RateFields.Price],
+                work ? null : zeroConfirmed, replaceConfirmed, operation, session, manualChoice);
+        }
+
+        private OwnedCommand PrepareRates(IReadOnlyList<RateSelection> selection, int[] fields, IReadOnlySet<int>? zeroConfirmed,
+            bool replaceConfirmed, Guid operation, Guid session, KeyValuePair<int, int>? manualChoice)
+        {
+            if (selection.Count is < 1 or > MaxReadRows || selection.Select(s => s.DonorId).Distinct().Count() != selection.Count ||
+                selection.Select(s => s.RecipientId).Distinct().Count() != selection.Count ||
+                selection.Any(s => !HasOwnedOrdinaryRatePair(s.DonorId, s.RecipientId)))
+                throw new SqlWriteDependencyException("Перенос возможен только для разных обычных строк двух КП одного объекта.");
             Dictionary<int, int>? manual = null;
             if (manualChoice is { } choice)
             {
                 var source = Data.Source.Rows.SingleOrDefault(r => r.Id == choice.Key);
                 var target = Data.Target.Rows.SingleOrDefault(r => r.Id == choice.Value);
-                if (reviewed is null || !HasOwnedOrdinaryRatePair(choice.Key, choice.Value) ||
+                if (selection.Any(s => s.Reviewed is null) || !HasOwnedOrdinaryRatePair(choice.Key, choice.Value) ||
                     source is null || target is null || !RateTransfer.Compatible(source, target))
                     throw new SqlWriteDependencyException("Ручная пара больше не подходит. Выберите строку заново.");
                 manual = new() { [choice.Key] = choice.Value };
@@ -76,25 +88,31 @@ public static partial class SqlServerRateTransfer
             // Re-evaluate the exact manual choice on the whole match set;
             // hiding another claimant cannot authorize a different recipient.
             var pairs = RateTransfer.MakePreview(Data, fields, overwrite: replaceConfirmed, manual: manual,
-                allowZero: zeroConfirmed ? new HashSet<int> { donorId } : null);
-            var explicitlySelected = manualChoice is { } selected && selected.Key == donorId && selected.Value == recipientId;
-            if (pairs.SingleOrDefault(r => r.Source.Id == donorId) is not
-                { Target.Id: var matched, HasChanges: true } pair || matched != recipientId ||
-                pair.Exact == explicitlySelected || reviewed is not null && !pair.Changes.SequenceEqual(reviewed))
-                throw new SqlWriteDependencyException("Нет точного совпадения с предпросмотром. Проверьте связи строки и режим НДС.");
-
-            var changes = new List<SqlWriteChange>(pair.Changes.Length);
-            foreach (var (field, amount) in pair.Changes)
+                allowZero: zeroConfirmed).ToDictionary(r => r.Source.Id);
+            var changes = new List<SqlWriteChange>(selection.Count);
+            foreach (var (donorId, recipientId, reviewed) in selection)
             {
-                var column = ColumnOfRate(field);
-                var previous = recipient.Value(column) as double?;
-                if (previous is double old &&
-                        (!double.IsFinite(old) || (field == RateFields.Price && old == 0d ? !zeroConfirmed : !replaceConfirmed)) ||
-                    donor.Value(column) is not double rate || !double.IsFinite(rate) || rate != (double)amount ||
-                    field == RateFields.Price && rate <= 0d || field == RateFields.WorkSell && rate < 0d ||
-                    !HasNoRateFormula(donor, column) || !HasNoRateFormula(recipient, column))
-                    throw new SqlWriteDependencyException("Расценки должны совпадать с предпросмотром и не иметь формул; замену заполненных значений нужно подтвердить.");
-                changes.Add(new(new(SqlWriteEntity.Position, recipientId, column), SqlWriteValue.From(previous), SqlWriteValue.From(rate)));
+                var explicitlySelected = manualChoice is { } selected && selected.Key == donorId && selected.Value == recipientId;
+                if (pairs.GetValueOrDefault(donorId) is not { Target.Id: var matched, HasChanges: true } pair ||
+                    matched != recipientId || pair.Exact == explicitlySelected ||
+                    reviewed is not null && !pair.Changes.SequenceEqual(reviewed))
+                    throw new SqlWriteDependencyException("Не все выбранные строки совпали с предпросмотром. Перенос всего набора отклонён.");
+
+                var donor = Rows[donorId];
+                var recipient = Rows[recipientId];
+                foreach (var (field, amount) in pair.Changes)
+                {
+                    var column = ColumnOfRate(field);
+                    var previous = recipient.Value(column) as double?;
+                    if (previous is double old &&
+                            (!double.IsFinite(old) ||
+                             (field == RateFields.Price && old == 0d ? zeroConfirmed?.Contains(donorId) != true : !replaceConfirmed)) ||
+                        donor.Value(column) is not double rate || !double.IsFinite(rate) || rate != (double)amount ||
+                        field == RateFields.Price && rate <= 0d || field == RateFields.WorkSell && rate < 0d ||
+                        !HasNoRateFormula(donor, column) || !HasNoRateFormula(recipient, column))
+                        throw new SqlWriteDependencyException("В наборе есть неподтверждённое значение или формула. Ничего не перенесено.");
+                    changes.Add(new(new(SqlWriteEntity.Position, recipientId, column), SqlWriteValue.From(previous), SqlWriteValue.From(rate)));
+                }
             }
             // Identity of the complete reviewed original, not only the values being replaced.
             var proof = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
@@ -119,8 +137,7 @@ public static partial class SqlServerRateTransfer
         private static readonly string[] NativeFields =
             ["work_cost", "work_sell", "purchase_price", "price", "formulas", "supplier_id", "updated_at", "updated_by"];
         private readonly OwnedOriginal original;
-        private readonly long position;
-        private readonly IReadOnlyDictionary<string, SqlWriteChange> changes;
+        private readonly IReadOnlyDictionary<long, Dictionary<string, SqlWriteChange>> positions;
         private readonly bool history;
         private readonly SqlWriteScopePlan scopes;
         internal string FixtureNonce => original.Nonce;
@@ -131,28 +148,28 @@ public static partial class SqlServerRateTransfer
         internal OwnedCommand(OwnedOriginal original, SqlWriteIntent intent, bool history)
         {
             this.original = original;
-            if (intent.Changes.Count is < 1 or > 2)
-                throw InvalidTarget();
-            position = intent.Changes[0].Target.Id;
-            if (!original.Rows.TryGetValue(position, out var row) || row.Owner != original.Data.Target.Id ||
-                intent.Changes.Any(c => c.Target.Entity != SqlWriteEntity.Position || c.Target.Id != position) ||
-                !(intent.Changes is [{ Target.Field: "price" }] ||
+            if (intent.Changes.Count == 0 ||
+                intent.Changes.Any(c => c.Target.Entity != SqlWriteEntity.Position ||
+                    !original.Rows.TryGetValue(c.Target.Id, out var row) || row.Owner != original.Data.Target.Id) ||
+                !(intent.Changes.All(c => c.Target.Field == "price") ||
                     intent.Changes.All(c => c.Target.Field is "work_cost" or "work_sell")))
-                throw InvalidTarget();
-            changes = intent.Changes.ToDictionary(c => c.Target.Field);
+                throw new SqlWriteDependencyException("Выберите либо цену клиента, либо расценки СМР для всего набора строк.");
+            // The six shared contract keys and the standard executor keys
+            // also count. Do not silently split the user's selected batch.
+            if (6 + intent.Changes.Count + intent.Changes.Count(c => c.Target.Field == "price") >
+                SqlWriteScopeLocks.MaxDomainRequests)
+                throw new SqlWriteDependencyException("Слишком много строк для одного переноса. Уменьшите выделение; ничего не записано.");
+            positions = intent.Changes.GroupBy(c => c.Target.Id).ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Target.Field));
             this.history = history;
             Intent = intent;
             scopes = new(new[] { original.Data.Source.Id, original.Data.Target.Id }.SelectMany(id =>
                     new[] { SqlWriteScopeRole.Identity, SqlWriteScopeRole.State, SqlWriteScopeRole.Structure }.Select(role =>
                         new SqlWriteScopeRequest(new(SqlWriteEntity.Contract, id, role), SqlWriteLockMode.Shared)))
-                .Concat(changes.Values.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive)))
-                .Concat(changes.ContainsKey("price") ? [SqlPlainPositionRead.FieldScope(
-                    new(SqlWriteEntity.Position, position, "formula_price"), SqlWriteLockMode.Shared)] : []));
+                .Concat(intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target, SqlWriteLockMode.Exclusive)))
+                .Concat(intent.Changes.Where(c => c.Target.Field == "price").Select(c => SqlPlainPositionRead.FieldScope(
+                    new(SqlWriteEntity.Position, c.Target.Id, "formula_price"), SqlWriteLockMode.Shared))));
             _ = scopes.WithExecutorPrefix(intent.OperationId); // reject oversized atomics, never split a reviewed operation
         }
-
-        private static SqlWriteDependencyException InvalidTarget() =>
-            new("Перенос допускает одну позицию: цену клиента или расценки СМР.");
 
         internal OwnedCommand CreateInverse(Guid operation, Guid session, SqlWriteExecutionResult result) =>
             new(original, SqlWriteUndoStep.FromConfirmed(session, Intent, result).CreateInverse(operation, Kind),
@@ -185,11 +202,13 @@ public static partial class SqlServerRateTransfer
                 current.SourceCompany != original.SourceCompany || current.TargetCompany != original.TargetCompany ||
                 !history && (!current.Data.Equals(original.Data) || !SameNative(original.Rows, current.Rows)))
                 throw new SqlWriteDependencyException("КП изменились после предпросмотра. Сначала сверьте перенос.");
-            if (!current.Data.Target.Rows.Any(r => r.Id == position) || !current.Rows.TryGetValue(position, out var native) ||
-                !SameCoordinates(original.Rows[position], native) ||
-                changes.ContainsKey("price") && current.Data.ProtectedPrices.Contains(checked((int)position)) ||
-                changes.Values.Any(c => !HasNoRateFormula(native, c.Target.Field) || !c.Expected.MatchesNative(native.Value(c.Target.Field))))
-                throw new SqlWriteDependencyException("Строка или цена изменились. Перенос отклонён.");
+            var currentTargets = current.Data.Target.Rows.Select(r => (long)r.Id).ToHashSet();
+            foreach (var (position, changes) in positions)
+                if (!currentTargets.Contains(position) || !current.Rows.TryGetValue(position, out var native) ||
+                    !SameCoordinates(original.Rows[position], native) ||
+                    changes.ContainsKey("price") && current.Data.ProtectedPrices.Contains(checked((int)position)) ||
+                    changes.Values.Any(c => !HasNoRateFormula(native, c.Target.Field) || !c.Expected.MatchesNative(native.Value(c.Target.Field))))
+                    throw new SqlWriteDependencyException("Строка или цена изменились. Перенос всего набора отклонён.");
         }
 
         private static bool SameNative(IReadOnlyDictionary<long, NativeRateRow> before, IReadOnlyDictionary<long, NativeRateRow> after) =>
@@ -220,7 +239,7 @@ public static partial class SqlServerRateTransfer
                 audit.Parameters.Add("@object", SqlDbType.BigInt).Value = original.TargetObject;
                 audit.Parameters.Add("@details", SqlDbType.NVarChar, -1).Value =
                     (history ? "История переноса расценок" : "Перенос расценок") +
-                    $" · {original.Data.Source.Title} · 1 поз.";
+                    $" · {original.Data.Source.Title} · {positions.Count} поз.";
                 audit.ExecuteNonQuery();
             }
             var applied = RequireResult(current, ReadCurrent(conn, tx));
@@ -242,19 +261,26 @@ public static partial class SqlServerRateTransfer
                 throw new SqlWriteDependencyException("Проверка результата переноса не пройдена: изменилась структура КП.");
             foreach (var (id, old) in before.Rows)
             {
+                var changes = positions.GetValueOrDefault(id);
                 if (!after.Rows.TryGetValue(id, out var row) || !SameCoordinates(old, row) ||
-                    NativeFields.Any(field => !(id == position && changes.TryGetValue(field, out var change)
+                    NativeFields.Any(field => !(changes?.TryGetValue(field, out var change) == true
                         ? change.Desired : SqlWriteValue.From(old.Value(field))).MatchesNative(row.Value(field))))
                     throw new SqlWriteDependencyException("Проверка результата переноса не пройдена: изменилось другое значение.");
             }
-            return changes.Values.Select(c => new SqlWriteAppliedChange(c.Target,
-                SqlWriteValue.From(before.Rows[position].Value(c.Target.Field)),
-                SqlWriteValue.From(after.Rows[position].Value(c.Target.Field)))).ToArray();
+            return Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target,
+                SqlWriteValue.From(before.Rows[c.Target.Id].Value(c.Target.Field)),
+                SqlWriteValue.From(after.Rows[c.Target.Id].Value(c.Target.Field)))).ToArray();
         }
 
         private void UpdateRates(SqlConnection conn, SqlTransaction tx)
         {
-            // Fields come only from the closed constructor allowlist, values are bound.
+            if (positions.Count > 1)
+            {
+                UpdateRateBatch(conn, tx);
+                return;
+            }
+            var (position, changes) = positions.Single();
+            // The one-row command keeps its existing direct write path.
             var assignments = string.Join(",", changes.Keys.Select(field => $"{field}=@{field}"));
             using var cmd = new SqlCommand($"""
                 UPDATE p WITH (ROWLOCK) SET {assignments} FROM dbo.positions p

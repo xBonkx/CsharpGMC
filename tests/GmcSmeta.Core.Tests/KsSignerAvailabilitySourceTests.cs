@@ -17,7 +17,7 @@ public sealed class KsSignerAvailabilitySourceTests
         Assert.Contains("ReadOnlyReason.ContractNotEligible", capture);
         Assert.Contains("SqlKsSitePartCommand.UnsupportedEditProjection", capture);
         var dialog = Source("src/GmcSmeta.App/KsRequisitesWindow.xaml.cs");
-        Assert.Contains("CustNameBox.ToolTip", dialog);
+        Assert.Contains("box.ToolTip = value is not null ? null : signerExplanation", dialog);
         Assert.Contains("PublishOwned(values, cursor, editable, signerEditable, signerStatus);", dialog);
         Assert.Contains("PublishOwned(values, cursor, editable, signerEditable, signerStatus);",
             Source("src/GmcSmeta.App/KsRequisitesWindow.Scoped.cs"));

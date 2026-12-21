@@ -247,7 +247,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (summaryFirstName is not null)
         {
             evidence.Add(new(Position("summary_first_supplier_name"), SqlWriteValue.From(summaryFirstName)));
-            evidence.Add(new(Position("catalog_id"), SqlWriteValue.From(summaryCatalogId)));
+            if (!IsSummaryMixed)
+                evidence.Add(new(Position("catalog_id"), SqlWriteValue.From(summaryCatalogId)));
         }
         if (previous is { } history)
         {
@@ -279,7 +280,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 delete ? priorSupplier : assignment));
             // The protected header already binds the canonical request. Preserve
             // the one-row fingerprint; bind each pairing for a batch, not two sets.
-            if (rows.Length > 1)
+            if (rows.Length > 1 || IsSummaryMixed)
                 evidence.Add(new(Field("material_procurement_id"), SqlWriteValue.From(target.ProcurementId)));
             if (target == reassignment) continue;
             if (summaryLeaves)
@@ -295,7 +296,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             evidence.Add(new(new(SqlWriteEntity.System, id.SystemId, "contract_id"), SqlWriteValue.From(target.ContractId)));
             evidence.Add(new(new(SqlWriteEntity.Procurement, target.ProcurementId, "supplier_id"), target.Value));
         }
-        foreach (var target in createTargets.Skip(1))
+        foreach (var target in createTargets.Skip(IsSummaryMixed ? 0 : 1))
         {
             SqlWriteTarget Field(string key) => new(SqlWriteEntity.Position, target.PositionId, key);
             changes.Add(new(Field("material_supplier_creation"), delete ? assignment : old, delete ? old : assignment));
@@ -369,7 +370,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             scopes.Add(SqlPlainPositionRead.FieldScope(new(SqlWriteEntity.Procurement, target.ProcurementId, "supplier_id"),
                 SqlWriteLockMode.Exclusive));
         }
-        foreach (var target in createTargets.Skip(1))
+        foreach (var target in createTargets.Skip(IsSummaryMixed ? 0 : 1))
         {
             scopes.Add(Scope(SqlWriteEntity.System, target.SystemId, SqlWriteScopeRole.Structure));
             scopes.Add(Scope(SqlWriteEntity.Position, target.PositionId, SqlWriteScopeRole.Structure));
@@ -390,6 +391,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (tx.IsolationLevel != IsolationLevel.ReadCommitted)
             throw new InvalidOperationException("Expected scoped writer transaction.");
         if (procurementAssignment) return ApplyProcurementAssignment(conn, tx, intent);
+        if (IsSummaryMixed) return ApplySummaryMixed(conn, tx, intent);
         if (reassignment is { } row) return ApplyReassignment(conn, tx, intent, row);
         if (createTargets.Length > 1) return ApplyCreateBatch(conn, tx, intent);
         var prior = previous is { } history ? ReadProtectedProof(conn, tx, history, default) : null;
@@ -451,6 +453,26 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             throw new SqlWriteDependencyException("Изменились позиция, поставщик или назначение закупок.");
         // Undo/Redo must keep the original physical directory ID, never resolve the typed name again.
         var supplier = known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
+        var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
+        if (summaryFirstName is not null)
+            SqlServerCostSummary.LogSupplierAssignments(conn, tx, createTargets.Select(row => row.PositionId).ToArray(),
+                delete ? "" : summaryFirstName);
+        else if (delete)
+            SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, true);
+        else
+            SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, original.ContractId, supplier.Name, proofs.Length);
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+        { GeneratedIdentity = EncodeBatchProof(proofs) };
+        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+        if (!ReadNativeBatch(conn, tx, delete ? null : proofs, default, supplier) ||
+            !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
+            throw new SqlWriteDependencyException("После журнала изменились закупки или подтверждение назначения.");
+        return receipt;
+    }
+
+    private CreatedProof[] WriteCreatedBatch(SqlConnection conn, SqlTransaction tx,
+        SqlServerSuppliers.Identity supplier, CreatedProof[]? prior)
+    {
         using var write = new SqlCommand("", conn, tx);
         var positions = string.Join(",", Enumerable.Range(0, createTargets.Length).Select(i => $"@position{i}"));
         BindCreateBatch(write, supplier);
@@ -466,8 +488,6 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 "IF @@ROWCOUNT<>@count THROW 51006,'Exact own procurement rows required',1;";
             write.ExecuteNonQuery();
             proofs = prior;
-            if (summaryFirstName is null)
-                SqlServerCostOperations.LogMaterialSupplierChange(conn, tx, original.ContractId, supplier.Name, true);
         }
         else
         {
@@ -487,19 +507,8 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
                 }
                 if (reader.Read() || reader.NextResult()) throw new InvalidDataException("Есть лишние созданные закупки.");
             }
-            if (summaryFirstName is null)
-                SqlServerCostOperations.LogMaterialSupplierAssignment(conn, tx, original.ContractId, supplier.Name, proofs.Length);
         }
-        if (summaryFirstName is not null)
-            SqlServerCostSummary.LogSupplierAssignments(conn, tx, createTargets.Select(row => row.PositionId).ToArray(),
-                delete ? "" : summaryFirstName);
-        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
-        { GeneratedIdentity = EncodeBatchProof(proofs) };
-        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
-        if (!ReadNativeBatch(conn, tx, delete ? null : proofs, default, supplier) ||
-            !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
-            throw new SqlWriteDependencyException("После журнала изменились закупки или подтверждение назначения.");
-        return receipt;
+        return proofs;
     }
 
     private void BindCreateBatch(SqlCommand cmd, SqlServerSuppliers.Identity? supplier)
@@ -517,7 +526,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     internal byte[] EncodeBatchProof(CreatedProof[] proofs)
     {
-        if (proofs.Length < 2 || proofs.Length != createTargets.Length)
+        if (proofs.Length < (IsSummaryMixed ? 1 : 2) || proofs.Length != createTargets.Length)
             throw new InvalidDataException("Нет полного подтверждения закупок.");
         var payload = new byte[BatchProofBytes];
         SqlWriteGeneratedIds.Encode(Intent, FixtureNonce, proofs.Select(p => p.Id).ToArray()).CopyTo(payload, 0);
@@ -573,17 +582,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         var changed = from.Zip(to).Count(pair => pair.First != pair.Second);
         if (changed != 0)
         {
-            using var cmd = new SqlCommand(ReassignmentSql(rows.Length), conn, tx);
-            BindPairs(cmd);
-            cmd.Parameters.Add("@count", SqlDbType.Int).Value = changed;
-            cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = original.ContractId;
-            for (var i = 0; i < rows.Length; i++)
-            {
-                cmd.Parameters.Add($"@before{i}", SqlDbType.BigInt).Value = (object?)from[i]?.Id ?? DBNull.Value;
-                cmd.Parameters.Add($"@after{i}", SqlDbType.BigInt).Value = (object?)to[i]?.Id ?? DBNull.Value;
-            }
-            cmd.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value = summaryLeaves ? ChangeLog.CurrentUser : Environment.UserName;
-            cmd.ExecuteNonQuery();
+            WriteReassignedBatch(conn, tx, from, to, changed);
             if (summaryLeaves && rows.Length == 1)
                 SqlServerCostSummary.LogSupplierAssignment(conn, tx, row.PositionId, delete ? old[0]?.Name ?? "" : requestedName!);
             else if (summaryLeaves)
@@ -609,6 +608,22 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             !MatchesReassignment(conn, tx, to) || ReadProtectedProof(conn, tx, new(intent), default) != proof)
             throw new SqlWriteDependencyException("После журнала назначение поставщика изменилось.");
         return receipt;
+    }
+
+    private void WriteReassignedBatch(SqlConnection conn, SqlTransaction tx,
+        SqlServerSuppliers.Identity?[] from, SqlServerSuppliers.Identity?[] to, int changed)
+    {
+        using var cmd = new SqlCommand(ReassignmentSql(rows.Length), conn, tx);
+        BindPairs(cmd);
+        cmd.Parameters.Add("@count", SqlDbType.Int).Value = changed;
+        cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = original.ContractId;
+        for (var i = 0; i < rows.Length; i++)
+        {
+            cmd.Parameters.Add($"@before{i}", SqlDbType.BigInt).Value = (object?)from[i]?.Id ?? DBNull.Value;
+            cmd.Parameters.Add($"@after{i}", SqlDbType.BigInt).Value = (object?)to[i]?.Id ?? DBNull.Value;
+        }
+        cmd.Parameters.Add("@user", SqlDbType.NVarChar, TouchNameLimit).Value = summaryLeaves ? ChangeLog.CurrentUser : Environment.UserName;
+        cmd.ExecuteNonQuery();
     }
 
     private void RequireSummaryLeaf(SqlConnection conn, SqlTransaction tx, CancellationToken token)
@@ -711,6 +726,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
         if (contract != original.ContractId) return null;
+        if (IsSummaryMixed)
+        {
+            var mixed = ReadBatchProof(conn, tx, new(Intent), token);
+            return MatchesSummaryMixedResult(conn, tx, mixed, token)
+                ? Intent.Changes.ToDictionary(c => c.Target, c => c.Desired) : null;
+        }
         if (createTargets.Length > 1)
         {
             var proofs = ReadBatchProof(conn, tx, new(Intent), token);

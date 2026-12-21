@@ -19,6 +19,67 @@ public sealed class SqlClipboardRootInsertTests
     }
 
     [Fact]
+    public void CrossSectionDuplicateBindsSourceFamiliesAndWritesOnlyTheLastChosenSection()
+    {
+        var owner=Section();
+        var target=owner with { Members=[..owner.Members!,new(15,null,3,null,false)] };
+        var foreign=target with { SystemId=9, Name="Другой раздел",
+            Members=[new(21,null,0,null,false),new(22,21,1,null,false),new(23,null,2,null,false)] };
+        var sections=new Dictionary<long,SqlRootPositionInsertCommand.Original> { [3]=target,[9]=foreign };
+        SqlRootPositionInsertCommand.ClipboardDuplicateRoot[] roots=[new(21,9),new(23,9),new(13,3)];
+        CopiedRow[] rows=[Source with { Children=[new("Деталь","м",1m,"")] },Source,Source];
+        var displayed=new[] {(21,22)}.ToLookup(x=>x.Item1,x=>x.Item2);
+        Assert.True(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,rows,roots,13,displayed));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,rows,roots,23,displayed));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,rows,roots,13,
+            new[] {(21,12)}.ToLookup(x=>x.Item1,x=>x.Item2)));
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,[Source,Source,Source],roots,13));
+        sections[9]=foreign with { Members=[..foreign.Members!,new(24,22,3,null,false)] };
+        Assert.False(SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(target,sections,rows,roots,13,displayed));
+        sections[9]=foreign;
+        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardCrossSectionDuplicate(Nonce,target,sections,rows,roots,
+            [23,29,25,26],13,Guid.NewGuid(),Session);
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Id==22 && e.Target.Field=="clipboard_source_parent" && e.Expected.MatchesNative(21L));
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Id==23 && e.Target.Field=="clipboard_source_ordinal" && e.Expected.MatchesNative(1));
+        Assert.Contains(forward.Intent.Expectations,e=>e.Target.Field=="clipboard_parent_ordinal_1" && e.Expected.MatchesNative(0));
+        Assert.Contains(new SqlWriteScopeRequest(new(SqlWriteEntity.System,9,SqlWriteScopeRole.Structure),SqlWriteLockMode.Shared),
+            SqlWriteExecutor.Prepare(forward.Intent,forward).DomainScope.Requests);
+        var order=Assert.Single(forward.Intent.Changes,c=>c.Target.Field=="order");
+        Assert.Equal(15L,order.Target.Id); Assert.True(order.Desired.MatchesNative(7));
+        SqlWriteExecutionResult Confirm(SqlRootPositionInsertCommand c,byte[]? ids)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))) { GeneratedIdentity=ids });
+        var receipt=Confirm(forward,SqlWriteGeneratedIds.Encode(forward.Intent,Nonce,[81,75,43,38]));
+        Assert.Throws<InvalidDataException>(()=>forward.CreateUndo(Session,receipt,Guid.NewGuid(),75));
+        var undo=forward.CreateUndo(Session,receipt,Guid.NewGuid(),81);
+        Assert.DoesNotContain(undo.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_source_",StringComparison.Ordinal));
+        Assert.Equal(order.Expected,Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="order").Desired);
+        Assert.False(undo.CreateRedo(Session,Confirm(undo,null),Guid.NewGuid()).RemovesRoot);
+    }
+
+    [Fact]
+    public void CrossSectionDuplicateStillSupportsOnlyPlainRowsAndDoesNotInventNestedHierarchy()
+    {
+        var target=Section();
+        var foreign=target with { SystemId=9, Members=[new(21,null,0,null,false)] };
+        var sections=new Dictionary<long,SqlRootPositionInsertCommand.Original> { [3]=target,[9]=foreign };
+        SqlRootPositionInsertCommand.ClipboardDuplicateRoot[] roots=[new(21,9),new(13,3)];
+        var forward=SqlRootPositionInsertCommand.CreateOwnedClipboardCrossSectionDuplicate(Nonce,target,sections,[Source,Source],roots,
+            [23,23],13,Guid.NewGuid(),Session);
+        Assert.True(forward.IsClipboardInsert);
+        Assert.DoesNotContain(forward.Intent.Expectations,e=>e.Target.Field.StartsWith("clipboard_parent_ordinal",StringComparison.Ordinal));
+        var legacy=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerPositions.cs");
+        Assert.Contains("if (ordered.Count != positions.Count)",legacy);
+        var legacyInsert=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlServerPositions.Insert.cs");
+        Assert.Contains("positions[parentRow].Parent is not null",legacyInsert);
+        var forest=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlRootPositionInsertCommand.Clipboard.Batch.cs");
+        Assert.True(forest.IndexOf("RequireClipboardSourceFamilies(conn,tx)",StringComparison.Ordinal) <
+            forest.IndexOf("ids=SqlServerDatabase.InsertCopiedRootsInScopedTransaction",StringComparison.Ordinal));
+        var ui=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs");
+        Assert.Contains("duplicateCrossRoots:crossRoots",ui);
+        Assert.Contains("CreateOwnedClipboardCrossSectionDuplicate(nonce,section,originals,bundle,duplicateCrossRoots",ui);
+    }
+
+    [Fact]
     public void PasteForestUnderOrdinaryDestinationBindsDistinctParentsAndWholeAtomicUndo()
     {
         CopiedRow Family(string name)=>Source with {Name=name,Children=[new("Общая деталь","м",1m,"")]};

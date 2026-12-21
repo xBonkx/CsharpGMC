@@ -1,0 +1,80 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+public static partial class SqlServerRateTransfer
+{
+    internal sealed partial class OwnedCommand
+    {
+        private void UpdateRateBatch(SqlConnection conn, SqlTransaction tx)
+        {
+            // Different work selections may change only one of the two prices.
+            // Keep the UPDATE column mask exact; a trigger must not see an
+            // untouched price as written, and both prices on one row move together.
+            using var rows = new DataTable();
+            rows.Columns.Add("id", typeof(long));
+            rows.Columns.Add("mask", typeof(byte));
+            rows.Columns.Add("price", typeof(double));
+            rows.Columns.Add("work_cost", typeof(double));
+            rows.Columns.Add("work_sell", typeof(double));
+            var counts = new int[5];
+            foreach (var (position, changes) in positions)
+            {
+                var price = changes.GetValueOrDefault("price");
+                var cost = changes.GetValueOrDefault("work_cost");
+                var sell = changes.GetValueOrDefault("work_sell");
+                var mask = (cost is null ? 0 : 1) | (sell is null ? 0 : 2) | (price is null ? 0 : 4);
+                counts[mask]++;
+                rows.Rows.Add(position, (byte)mask, price?.Desired.Value ?? DBNull.Value,
+                    cost?.Desired.Value ?? DBNull.Value, sell?.Desired.Value ?? DBNull.Value);
+            }
+            using (var stage = new SqlCommand("""
+                CREATE TABLE #gmc_owned_rate_batch(id bigint PRIMARY KEY,mask tinyint NOT NULL,
+                    price float NULL,work_cost float NULL,work_sell float NULL);
+                """, conn, tx))
+                stage.ExecuteNonQuery();
+            using (var copy = new SqlBulkCopy(conn, SqlBulkCopyOptions.KeepNulls | SqlBulkCopyOptions.CheckConstraints, tx)
+                { DestinationTableName = "#gmc_owned_rate_batch" })
+            {
+                foreach (DataColumn column in rows.Columns) copy.ColumnMappings.Add(column.ColumnName, column.ColumnName);
+                copy.WriteToServer(rows);
+            }
+
+            // At most four fixed, set-based UPDATE shapes in one command and
+            // one executor transaction. No branch can commit a partial set.
+            using var write = new SqlCommand("""
+                IF @cost>0 BEGIN
+                    UPDATE p WITH (ROWLOCK) SET work_cost=v.work_cost FROM dbo.positions p
+                    JOIN dbo.systems sy WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON sy.id=p.system_id
+                    JOIN #gmc_owned_rate_batch v ON v.id=p.id AND v.mask=1 WHERE sy.contract_id=@contract;
+                    IF @@ROWCOUNT<>@cost THROW 51007,N'Неполный набор себестоимости СМР',1;
+                END;
+                IF @sell>0 BEGIN
+                    UPDATE p WITH (ROWLOCK) SET work_sell=v.work_sell FROM dbo.positions p
+                    JOIN dbo.systems sy WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON sy.id=p.system_id
+                    JOIN #gmc_owned_rate_batch v ON v.id=p.id AND v.mask=2 WHERE sy.contract_id=@contract;
+                    IF @@ROWCOUNT<>@sell THROW 51007,N'Неполный набор цен СМР',1;
+                END;
+                IF @both>0 BEGIN
+                    UPDATE p WITH (ROWLOCK) SET work_cost=v.work_cost,work_sell=v.work_sell FROM dbo.positions p
+                    JOIN dbo.systems sy WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON sy.id=p.system_id
+                    JOIN #gmc_owned_rate_batch v ON v.id=p.id AND v.mask=3 WHERE sy.contract_id=@contract;
+                    IF @@ROWCOUNT<>@both THROW 51007,N'Неполный набор расценок СМР',1;
+                END;
+                IF @price>0 BEGIN
+                    UPDATE p WITH (ROWLOCK) SET price=v.price FROM dbo.positions p
+                    JOIN dbo.systems sy WITH (ROWLOCK,HOLDLOCK,FORCESEEK) ON sy.id=p.system_id
+                    JOIN #gmc_owned_rate_batch v ON v.id=p.id AND v.mask=4 WHERE sy.contract_id=@contract;
+                    IF @@ROWCOUNT<>@price THROW 51007,N'Неполный набор клиентских цен',1;
+                END;
+                """, conn, tx);
+            write.Parameters.Add("@contract", SqlDbType.BigInt).Value = original.Data.Target.Id;
+            write.Parameters.Add("@cost", SqlDbType.Int).Value = counts[1];
+            write.Parameters.Add("@sell", SqlDbType.Int).Value = counts[2];
+            write.Parameters.Add("@both", SqlDbType.Int).Value = counts[3];
+            write.Parameters.Add("@price", SqlDbType.Int).Value = counts[4];
+            write.ExecuteNonQuery();
+        }
+    }
+}

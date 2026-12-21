@@ -68,7 +68,7 @@ public static class SqlServerKsRequisites
                 : null;
             var (signer, signerStatus) = kinds.Contains(SqlKsCustomerSignerCommand.FixtureKind)
                 ? SqlKsCustomerSignerCommand.Capture(conn, tx, cursor.ProtocolEpoch, contractId, expectedObjectId,
-                    expectedAgreementId, data.CustomerName, ct)
+                    expectedAgreementId, data, ct)
                 : (null, SqlKsCustomerSignerCommand.ReadOnlyReason.AdapterNotEnabled);
             return (data, cursor, editable, signer, signerStatus);
         },token);

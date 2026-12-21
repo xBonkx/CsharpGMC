@@ -3,16 +3,47 @@ using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
 
-// KS prints read the legal-card signer live. Write only this column, and
-// only after proving the whole affected legal scope has no signed acts.
+// KS prints read the legal-card signer live. Write only the selected
+// printed field after proving the whole affected legal scope has no signed acts.
 internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_ks_customer_signer";
     internal const int MaxNameLength = 255;
     private const int NativeMaxNameLength = 2000;
+    internal enum Field { Name, Position, Organization }
+    internal sealed record TextField(string Value, int MaxLength);
     internal sealed record Basis(Guid Epoch, long DocumentId, long ObjectId, long AgreementId,
-        string? Number, string? AnnexNumber, string LegalVersion, string CustomerName);
+        string? Number, string? AnnexNumber, string LegalVersion, string CustomerName,
+        TextField? Position = null, TextField? Organization = null)
+    {
+        internal TextField? Get(Field field) => field switch
+        {
+            Field.Name => new(CustomerName, MaxNameLength),
+            Field.Position => Position,
+            Field.Organization => Organization,
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+
+        internal Basis With(Field field, string value) => field switch
+        {
+            Field.Name => this with { CustomerName = value },
+            Field.Position => this with { Position = Position! with { Value = value } },
+            Field.Organization => this with { Organization = Organization! with { Value = value } },
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+    }
+
     private sealed record Native(Basis Basis, IReadOnlyList<SqlWriteValue> LegalValues);
+    private sealed record Shape(ReadOnlyReason Reason, int? PositionWidth, int? OrganizationWidth);
+
+    // All identifiers used in dynamic SQL come from this closed map, never from a control or caller-supplied SQL.
+    private static (string Column, int NativeOrdinal, string Label) Address(Field field) => field switch
+    {
+        Field.Name => ("cust_name", 13, "ФИО подписанта заказчика"),
+        Field.Position => ("cust_post", 12, "должность подписанта заказчика"),
+        Field.Organization => ("cust_org", 11, "организация подписанта заказчика"),
+        _ => throw new ArgumentOutOfRangeException(nameof(field))
+    };
 
     internal enum ReadOnlyReason
     {
@@ -20,35 +51,43 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     }
 
     private readonly Basis original;
+    private readonly Field field;
     private Basis? witnessed;
     public string Kind => FixtureKind;
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
 
-    private SqlKsCustomerSignerCommand(string nonce, Basis basis, string wanted, Guid operation, Guid session)
+    private SqlKsCustomerSignerCommand(string nonce, Basis basis, Field field, string wanted, Guid operation, Guid session)
     {
         if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) ||
             basis.Epoch == Guid.Empty || basis.DocumentId <= 0 || basis.ObjectId <= 0 || basis.AgreementId <= 0 ||
-            !IsVersion(basis.LegalVersion) || basis.CustomerName is not { Length: <= NativeMaxNameLength })
+            !IsVersion(basis.LegalVersion) || basis.Get(field)?.Value is not { Length: <= NativeMaxNameLength } originalText)
             throw new SqlWriteDependencyException("Не подтверждён юридический договор для реквизитов КС.");
         FixtureNonce = nonce;
         original = basis;
-        var target = new SqlWriteTarget(SqlWriteEntity.Agreement, basis.AgreementId, "cust_name");
+        this.field = field;
+        var target = new SqlWriteTarget(SqlWriteEntity.Agreement, basis.AgreementId, Address(field).Column);
+        // Keep the existing owner evidence shape for deployed journal/admission entries.
+        var owner = new { basis.Epoch, basis.DocumentId, basis.ObjectId, basis.AgreementId,
+            basis.Number, basis.AnnexNumber, basis.LegalVersion, CustomerName = "" };
         Intent = new(operation, session, FixtureKind,
-            [new(target, SqlWriteValue.From(basis.CustomerName), SqlWriteValue.From(wanted))],
+            [new(target, SqlWriteValue.From(originalText), SqlWriteValue.From(wanted))],
             [new(new(SqlWriteEntity.Agreement, basis.AgreementId, "ks_customer_signer_owner"),
-                SqlWriteValue.From(SqlActSignatureCommand.Digest(basis with { CustomerName = "" })))],
+                SqlWriteValue.From(SqlActSignatureCommand.Digest(owner)))],
             protocolEpoch: basis.Epoch);
     }
 
     private static bool IsVersion(string value) =>
         value is { Length: 16 } && value.All(ch => ch is >= '0' and <= '9' or >= 'A' and <= 'F');
 
-    internal static SqlKsCustomerSignerCommand? Create(string nonce, Basis basis, string wanted, Guid operation, Guid session)
+    internal static SqlKsCustomerSignerCommand? Create(string nonce, Basis basis, string wanted, Guid operation, Guid session,
+        Field field = Field.Name)
     {
         ArgumentNullException.ThrowIfNull(wanted);
-        if (wanted.Length > MaxNameLength) throw new ArgumentException("ФИО подписанта: не более 255 символов.");
-        return basis.CustomerName == wanted ? null : new(nonce, basis, wanted, operation, session);
+        var value = basis.Get(field) ?? throw new SqlWriteDependencyException("Не подтверждено поле подписанта КС.");
+        if (wanted.Length > value.MaxLength)
+            throw new ArgumentException($"Поле «{Address(field).Label}»: не более {value.MaxLength} символов.");
+        return value.Value == wanted ? null : new(nonce, basis, field, wanted, operation, session);
     }
 
     // Only the SQL adapter can witness the produced rowversion. A journal
@@ -62,12 +101,12 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     internal SqlKsCustomerSignerCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
     {
         var change = SqlWriteReceipt.RequireConfirmed(session, Intent, result).Changes.Single();
-        if (operation == Intent.OperationId || witnessed is not { } exact || exact.CustomerName != (string?)change.After.Value)
+        if (operation == Intent.OperationId || witnessed is not { } exact || exact.Get(field)?.Value != (string?)change.After.Value)
             throw new InvalidOperationException("Нет точного подтверждённого изменения подписанта для отмены.");
         // The inverse must CAS against the rowversion produced by this write,
         // not the old token or a fresh peer-provided baseline. Restore the exact
         // old native value, which can exceed the current UI entry limit.
-        return new(FixtureNonce, exact, (string)change.Before.Value!, operation, session);
+        return new(FixtureNonce, exact, field, (string)change.Before.Value!, operation, session);
     }
 
     private void RequireExact(SqlWriteIntent intent)
@@ -90,14 +129,16 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         throw new InvalidOperationException("Customer signer editing requires terminal proof after journal.");
 
     internal static (Basis? Editable, ReadOnlyReason Reason) Capture(SqlConnection conn, SqlTransaction tx,
-        Guid epoch, long document, long obj, long agreement, string displayed, CancellationToken token)
+        Guid epoch, long document, long obj, long agreement, SqlServerKsRequisites.Values displayed, CancellationToken token)
     {
         var shape = ReviewShape(conn, tx, token);
-        if (shape != ReadOnlyReason.None) return (null, shape);
+        if (shape.Reason != ReadOnlyReason.None) return (null, shape.Reason);
         try
         {
-            var basis = Read(conn, tx, epoch, document, obj, agreement, false, token)?.Basis;
-            return basis is not null && basis.CustomerName == displayed
+            var basis = Read(conn, tx, epoch, document, obj, agreement, shape, false, token)?.Basis;
+            return basis is not null && basis.CustomerName == displayed.CustomerName &&
+                (basis.Position is null || basis.Position.Value == displayed.CustomerPosition) &&
+                (basis.Organization is null || basis.Organization.Value == displayed.CustomerOrganization)
                 ? (basis, ReadOnlyReason.None) : (null, ReadOnlyReason.ContractNotEligible);
         }
         catch (SqlException error) when (!token.IsCancellationRequested && error.Errors.Count > 0 &&
@@ -109,7 +150,7 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         }
     }
 
-    private static ReadOnlyReason ReviewShape(SqlConnection conn, SqlTransaction tx, CancellationToken token)
+    private static Shape ReviewShape(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         // One result from the same existing catalog check. No extra SQL
         // statement or probing elsewhere to explain an unavailable edit.
@@ -122,11 +163,13 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
                 WHERE i.type IN (1,2) AND i.is_disabled=0 AND i.is_hypothetical=0
                   AND i.has_filter=0 AND i.allow_row_locks=1 AND c.is_computed=0
                   AND c.system_type_id=c.user_type_id AND c.system_type_id=TYPE_ID(N'bigint')
-            )
-            SELECT CASE WHEN NOT EXISTS(
-                SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U') AND name=N'cust_name'
+            ), reviewed_signer_fields AS (
+                SELECT name, CONVERT(int,max_length)/2 AS width FROM sys.columns
+                WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U') AND name IN (N'cust_name',N'cust_post',N'cust_org')
                   AND system_type_id=TYPE_ID(N'nvarchar') AND user_type_id=system_type_id
-                  AND max_length IN (510,4000) AND is_nullable=0 AND is_computed=0)
+                  AND max_length IN (510,4000) AND is_nullable=0 AND is_computed=0
+            )
+            SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM reviewed_signer_fields WHERE name=N'cust_name')
               OR NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.agreements',N'U')
                   AND name=N'row_version' AND system_type_id=TYPE_ID(N'timestamp') AND user_type_id=system_type_id
                   AND max_length=8 AND is_nullable=0)
@@ -137,24 +180,34 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
               WHEN NOT EXISTS (SELECT 1 FROM reviewed_leading_keys
                   WHERE object_id=OBJECT_ID(N'dbo.acts',N'U') AND name=N'contract_id')
               THEN {(int)ReadOnlyReason.ActIndexNotProved}
-              ELSE {(int)ReadOnlyReason.None} END;
+              ELSE {(int)ReadOnlyReason.None} END,
+              (SELECT width FROM reviewed_signer_fields WHERE name=N'cust_post'),
+              (SELECT width FROM reviewed_signer_fields WHERE name=N'cust_org');
             """, conn, tx);
-        return (ReadOnlyReason)SqlInteger.RequireInt32(SqlReadCancellation.Scalar(cmd, token));
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        if (!r.Read()) return new(ReadOnlyReason.UnreviewedSqlShape, null, null);
+        var shape = new Shape((ReadOnlyReason)r.GetInt32(0), r.IsDBNull(1) ? null : r.GetInt32(1),
+            r.IsDBNull(2) ? null : r.GetInt32(2));
+        if (r.Read() || r.NextResult()) throw new DBConcurrencyException("Неоднозначная структура полей подписанта.");
+        return shape;
     }
 
     private static Native? Read(SqlConnection conn, SqlTransaction tx, Guid epoch, long document, long obj, long agreement,
-        bool write, CancellationToken token = default)
+        Shape shape, bool write, CancellationToken token = default)
     {
         var update = write ? " WITH(UPDLOCK,HOLDLOCK)" : "";
         var shared = write ? " WITH(HOLDLOCK)" : "";
         var range = write ? " WITH(FORCESEEK,HOLDLOCK)" : " WITH(FORCESEEK)";
         var archive = write ? SqlServerWorkspace.KpArchiveExistsForContractSql : SqlServerWorkspace.KpArchiveExistsInSnapshotSql;
         var collateral = write ? "," + SqlEmptyObjectAgreementCreate.NativeColumns : "";
+        var position = shape.PositionWidth is null ? "NULL" : "a.cust_post";
+        var organization = shape.OrganizationWidth is null ? "NULL" : "a.cust_org";
         // The first complete scope is the standalone ordinary MAIN. Refuse
         // siblings rather than assume that a partial/filtered display lists
         // every derived or attached legal record which the signer would affect.
         using var cmd = new SqlCommand($$"""
-            SELECT c.number,c.annex_number,CONVERT(varchar(16),a.row_version,2),a.cust_name{{collateral}}
+            SELECT c.number,c.annex_number,CONVERT(varchar(16),a.row_version,2),a.cust_name,{{position}},{{organization}}{{collateral}}
             FROM dbo.agreements a{{update}}
             JOIN dbo.objects o{{shared}} ON o.id=a.object_id AND o.archived=0
             JOIN dbo.contracts c{{shared}} ON c.id=@doc AND c.agreement_id=a.id AND c.object_id=o.id
@@ -171,8 +224,10 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
         using var r = SqlReadCancellation.ExecuteReader(cmd, token);
         if (!r.Read()) return null;
         var basis = new Basis(epoch, document, obj, agreement, r.IsDBNull(0) ? null : r.GetString(0),
-            r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2), r.GetString(3));
-        var values = write ? SqlEmptyObjectAgreementCreate.ReadNativeValues(r, 4) : [];
+            r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2), r.GetString(3),
+            shape.PositionWidth is { } p ? new(r.GetString(4), p) : null,
+            shape.OrganizationWidth is { } o ? new(r.GetString(5), o) : null);
+        var values = write ? SqlEmptyObjectAgreementCreate.ReadNativeValues(r, 6) : [];
         if (r.Read() || r.NextResult()) throw new DBConcurrencyException("Неоднозначный договор для подписанта.");
         return new(basis, values);
     }
@@ -188,22 +243,24 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
     {
         RequireExact(intent);
         witnessed = null;
-        Native? Current() => Read(conn, tx, original.Epoch, original.DocumentId, original.ObjectId, original.AgreementId, true);
-        if (ReviewShape(conn, tx, default) != ReadOnlyReason.None || Current() is not { } before || before.Basis != original)
+        var shape = ReviewShape(conn, tx, default);
+        Native? Current() => Read(conn, tx, original.Epoch, original.DocumentId, original.ObjectId, original.AgreementId, shape, true);
+        if (shape.Reason != ReadOnlyReason.None || Current() is not { } before || before.Basis != original)
             throw new SqlWriteDependencyException("Подписант, договор или статус КС изменились. Откройте окно заново.");
         var change = intent.Changes.Single();
-        using var cmd = new SqlCommand("""
+        var (column, nativeOrdinal, label) = Address(field);
+        using var cmd = new SqlCommand($"""
             DECLARE @written table(version binary(8) NOT NULL);
-            UPDATE dbo.agreements SET cust_name=@desired
+            UPDATE dbo.agreements SET {column}=@desired
             OUTPUT inserted.row_version INTO @written(version)
             WHERE id=@agreement AND object_id=@object AND archived=0 AND row_version=@oldVersion
-              AND DATALENGTH(cust_name)=DATALENGTH(@original)
-              AND CONVERT(varbinary(4000),cust_name)=CONVERT(varbinary(4000),@original);
+              AND DATALENGTH({column})=DATALENGTH(@original)
+              AND CONVERT(varbinary(4000),{column})=CONVERT(varbinary(4000),@original);
             SELECT CONVERT(varchar(16), version, 2) FROM @written;
             """, conn, tx);
         Bind(cmd, original.DocumentId, original.ObjectId, original.AgreementId);
         cmd.Parameters.Add("@oldVersion", SqlDbType.Binary, 8).Value = Convert.FromHexString(original.LegalVersion);
-        cmd.Parameters.Add("@original", SqlDbType.NVarChar, NativeMaxNameLength).Value = original.CustomerName;
+        cmd.Parameters.Add("@original", SqlDbType.NVarChar, NativeMaxNameLength).Value = original.Get(field)!.Value;
         cmd.Parameters.Add("@desired", SqlDbType.NVarChar, NativeMaxNameLength).Value = change.Desired.Value!;
         string newVersion;
         using (var written = cmd.ExecuteReader())
@@ -213,15 +270,15 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
                 throw new DBConcurrencyException("Запись подписанта не подтверждена.");
             newVersion = version;
         }
-        var audit = SqlServerWorkspace.LogKsCustomerSigner(conn, tx, original.DocumentId, original.ObjectId);
-        var receipt = new SqlWriteReceipt(intent, [new(change.Target, SqlWriteValue.From(before.Basis.CustomerName), change.Desired)]);
+        var audit = SqlServerWorkspace.LogKsCustomerSigner(conn, tx, original.DocumentId, original.ObjectId, label);
+        var receipt = new SqlWriteReceipt(intent, [new(change.Target, SqlWriteValue.From(before.Basis.Get(field)!.Value), change.Desired)]);
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
 
-        var expected = original with { CustomerName = (string)change.Desired.Value!, LegalVersion = newVersion };
+        var expected = original.With(field, (string)change.Desired.Value!) with { LegalVersion = newVersion };
         // Prove all unchanged legal-card fields after journal as well as the
         // same exact owner/absence assumptions. Never derive success from OUTPUT.
         var expectedLegalValues = before.LegalValues.ToArray();
-        expectedLegalValues[13] = change.Desired; // cust_name in SqlEmptyObjectAgreementCreate.NativeColumns
+        expectedLegalValues[nativeOrdinal] = change.Desired; // Address uses SqlEmptyObjectAgreementCreate.NativeColumns order.
         var after = Current();
         if (after is null || after.Basis != expected || !after.LegalValues.SequenceEqual(expectedLegalValues))
             throw new DBConcurrencyException("После сохранения изменились подписант или договор.");
@@ -238,7 +295,7 @@ internal sealed class SqlKsCustomerSignerCommand : ISqlWriteAdapter
 
 public static partial class SqlServerWorkspace
 {
-    internal static WorkspaceAuditEvidence LogKsCustomerSigner(SqlConnection conn, SqlTransaction tx, long doc, long obj) =>
-        Log(conn, tx, "object", obj, "ks_requisites", "Обновлено ФИО подписанта заказчика для КС-2 / КС-3",
+    internal static WorkspaceAuditEvidence LogKsCustomerSigner(SqlConnection conn, SqlTransaction tx, long doc, long obj, string field) =>
+        Log(conn, tx, "object", obj, "ks_requisites", "Обновлено поле «" + field + "» для КС-2 / КС-3",
             doc, obj, captureExact: true) ?? throw new DBConcurrencyException("Не получена запись аудита.");
 }

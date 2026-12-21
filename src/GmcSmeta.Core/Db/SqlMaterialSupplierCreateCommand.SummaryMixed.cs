@@ -1,0 +1,85 @@
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+internal sealed partial class SqlMaterialSupplierCreateCommand
+{
+    private bool IsSummaryMixed => summaryLeaves && rows.Length != 0 && createTargets.Length != 0;
+
+    internal static SqlMaterialSupplierCreateCommand AssignSummaryMixed(string nonce,
+        SqlProcurementFieldOriginal[] current, (SqlMaterialSupplierAbsence Original, long? CatalogId)[] absent,
+        SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session)
+    {
+        proposedName = RequireName(proposedName);
+        if (current.Length < 1 || absent.Length < 1 ||
+            (long)current.Length + absent.Length > SqlProcurementFieldCommand.MaxPositions ||
+            !CanReassign(current) || current.Any(row => row.Identity.ParentId is not null ||
+                row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string) ||
+            current.Select(row => row.PositionId).Concat(absent.Select(row => row.Original.PositionId)).Distinct().Count()
+                != current.Length + absent.Length)
+            throw new SqlWriteDependencyException("Недоступен полный состав закупок выделенных строк.");
+        var existing = current.OrderBy(row => row.PositionId).ToArray();
+        var first = existing[0];
+        var identity = first.Identity;
+        var owner = new SqlMaterialSupplierAbsence(first.ContractId, first.PositionId, first.ProtocolEpoch,
+            identity.SystemId, identity.ObjectId, null, (string)identity.Name.Value!, (string)identity.Unit.Value!,
+            first.DocumentLocked, first.DocumentLockedBy, first.DocumentLockedAt) { OrdinaryRootForm = (string)identity.Form.Value! };
+        RequireOriginal(nonce, owner);
+        if (choice is not null && (choice.ProtocolEpoch != owner.ProtocolEpoch ||
+                !string.Equals(choice.Name, proposedName, StringComparison.Ordinal)) ||
+            absent.Any(row => row.CatalogId is <= 0 ||
+                row.Original.ContractId != owner.ContractId || row.Original.ObjectId != owner.ObjectId ||
+                row.Original.ProtocolEpoch != owner.ProtocolEpoch || row.Original.Locked ||
+                row.Original.OrdinaryRootForm != owner.OrdinaryRootForm))
+            throw new SqlWriteDependencyException("Поставщик или владелец закупок изменились.");
+        var missing = absent.Select(row => row.Original).OrderBy(row => row.PositionId).ToArray();
+        foreach (var target in missing) RequireOriginal(nonce, target);
+
+        return new(nonce, owner, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name),
+            choice is null ? proposedName : null, operation, session, null, false,
+            targets: existing, creation: missing, summaryLeaves: true, summaryFirstName: proposedName,
+            summaryBatchCatalogIds: absent.ToDictionary(row => row.Original.PositionId, row => row.CatalogId));
+    }
+
+    private SqlWriteReceipt ApplySummaryMixed(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        var prior = previous is { } history ? ReadBatchProof(conn, tx, history, default) : null;
+        var known = prior?[0].Supplier ?? selected;
+        var old = rows.Select(OldSupplier).ToArray();
+        RequireSummaryLeaf(conn, tx, default);
+        if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
+            throw new SqlWriteDependencyException("Позиции или наличие закупок изменились.");
+        var from = delete ? AssignedToAll(prior![0].Supplier) : old;
+        if (!MatchesReassignment(conn, tx, from))
+            throw new SqlWriteDependencyException("Принадлежность закупки или поставщик изменились.");
+        var untouched = ReadReassignmentNative(conn, tx);
+        var supplier = known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
+        RequireDirectory(conn, tx, old, supplier);
+        var to = delete ? old : AssignedToAll(supplier);
+        var changed = Enumerable.Range(0, rows.Length).Where(i => from[i] != to[i]).ToArray();
+        if (changed.Length > 0) WriteReassignedBatch(conn, tx, from, to, changed.Length);
+        var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
+
+        SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx,
+            [.. changed.Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : summaryFirstName!)),
+             .. createTargets.Select(row => (row.PositionId, delete ? "" : summaryFirstName!))]);
+        var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
+        { GeneratedIdentity = EncodeBatchProof(proofs) };
+        SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
+        if (!untouched.SequenceEqual(ReadReassignmentNative(conn, tx)) ||
+            !MatchesSummaryMixedResult(conn, tx, proofs, default) ||
+            !proofs.SequenceEqual(ReadBatchProof(conn, tx, new(intent), default)))
+            throw new SqlWriteDependencyException("После журнала изменились строки закупок или подтверждение назначения.");
+        return receipt;
+    }
+
+    private bool MatchesSummaryMixedResult(SqlConnection conn, SqlTransaction tx, CreatedProof[] proofs, CancellationToken token)
+    {
+        RequireSummaryLeaf(conn, tx, token);
+        var supplier = proofs[0].Supplier;
+        var old = rows.Select(OldSupplier).ToArray();
+        RequireDirectory(conn, tx, old, supplier);
+        return MatchesReassignment(conn, tx, delete ? old : AssignedToAll(supplier)) &&
+            ReadNativeBatch(conn, tx, delete ? null : proofs, token, supplier);
+    }
+}

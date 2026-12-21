@@ -33,9 +33,9 @@ public sealed class ScopedSummarySupplierSelectionTests
     public void FirstSelectionRequiresAllAbsencesAndMakesOneAtomicUiSubmission()
     {
         var route = AppResourceSource.ReadSource("EstimateView.CostSummary.Supplier.cs");
-        Assert.Contains("result[0].SelectedOriginal.IsProcurementAbsent != original.IsProcurementAbsent", route);
+        Assert.Contains("result.Any(target => target.SelectedOriginal.IsProcurementAbsent)", route);
         Assert.Contains("result.Length > SqlProcurementFieldCommand.MaxPositions", route);
-        Assert.Contains("if (firstAssignment && input.Length == 0) return;", route);
+        Assert.Contains("if ((firstAssignment || mixedAssignment) && input.Length == 0) return;", route);
         Assert.Contains("!target.SelectedOriginal.MatchesAbsence(row, cursor.ProtocolEpoch, contract, target.Id)", route);
         Assert.Contains("SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce,", route);
         var writer = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.cs");
@@ -45,6 +45,76 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.Contains("ReadNativeBatch(conn, tx, delete ? prior : null", batch);
         Assert.True(batch.IndexOf("SqlWriteReceiptStore.Record(", StringComparison.Ordinal) <
             batch.IndexOf("ReadNativeBatch(conn, tx, delete ? null : proofs", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    public void MixedSupplierOwnUndoBindsExistingAndCreatedPhysicalRows(bool known, int missingCount)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var operation = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var existing = new[] { Original(epoch, 2, null, "shop"), Original(epoch, 3, 13, "buy") };
+        var first = new SqlMaterialSupplierAbsence(1, 4, epoch, 11, 9, null, "Фланец", "шт",
+            false, null, null) { OrdinaryRootForm = "kp" };
+        var second = first with { PositionId = 5, SystemId = 12, Name = "Отвод" };
+        (SqlMaterialSupplierAbsence Original, long? CatalogId)[] absent = missingCount == 1
+            ? [(first, 77L)] : [(second, null), (first, 77L)];
+        var choice = known ? new SqlSupplierChoice(55, "Новый", epoch) : null;
+        var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing.Reverse().ToArray(),
+            absent, choice, " Новый ", operation, owner);
+        Assert.Equal(2 + missingCount, command.Intent.Changes.Count);
+        Assert.Equal(existing.Select(row => row.PositionId), command.Intent.Changes.Where(x =>
+            x.Target.Field == "material_supplier_reassignment").Select(x => x.Target.Id));
+        Assert.Equal(absent.Select(row => row.Original.PositionId).Order(), command.Intent.Changes.Where(x =>
+            x.Target.Field == "material_supplier_creation").Select(x => x.Target.Id));
+        foreach (var row in existing)
+        {
+            Assert.Contains(command.Intent.Expectations, x => x.Target.Id == row.PositionId &&
+                x.Target.Field == "material_procurement_id" && Equals(x.Expected.Value, row.ProcurementId));
+            Assert.Contains(command.Intent.Expectations, x => x.Target.Id == row.PositionId &&
+                x.Target.Field == "summary_supplier_source" && x.Expected.Equals(row.Companion));
+        }
+        foreach (var row in absent)
+            Assert.Contains(command.Intent.Expectations, x => x.Target.Id == row.Original.PositionId &&
+                x.Target.Field == "catalog_id" && Equals(x.Expected.Value, row.CatalogId));
+        _ = SqlWriteExecutor.Prepare(command.Intent, command);
+        var proofs = Enumerable.Range(0, missingCount).Select(i =>
+            new SqlMaterialSupplierCreateCommand.CreatedProof(101 + i, new DateTime(123456 + i), "operator", new(55, "Новый"))).ToArray();
+        var payload = command.EncodeBatchProof(proofs);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(x =>
+            new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))) { GeneratedIdentity = payload };
+        var undo = command.CreateInverse(owner, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        _ = SqlWriteExecutor.Prepare(undo.Intent, undo);
+        Assert.Equal(proofs, undo.DecodeBatchProof(payload, new(command.Intent)));
+        Assert.All(undo.Intent.Changes.Where(x => x.Target.Field == "material_supplier_creation"),
+            x => Assert.Null(x.Desired.Value));
+        Assert.Equal(new object?[] { null, "Прежний" }, undo.Intent.Changes.Where(x =>
+            x.Target.Field == "material_supplier_reassignment").Select(x => x.Desired.Value));
+        Assert.Throws<SqlWriteDependencyException>(() => SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing,
+            [(first with { PositionId = 2 }, 77L)], choice, "Новый", operation, owner));
+        var different = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing,
+            absent.Select(row => (row.Original, row.CatalogId is null ? 88L : (long?)null)).ToArray(), choice, "Новый", operation, owner);
+        Assert.Throws<InvalidDataException>(() => undo.DecodeBatchProof(payload, new(different.Intent)));
+    }
+
+    [Fact]
+    public void SummaryMixedAssignmentNeverQueuesTwoIndependentWrites()
+    {
+        var route = AppResourceSource.ReadSource("EstimateView.CostSummary.Supplier.cs");
+        Assert.Contains("AssignSummaryMixed(nonce, ReadExisting().ToArray()", route);
+        Assert.Contains("!target.SelectedOriginal.MatchesAbsence", route);
+        Assert.Contains("!target.SelectedOriginal.Matches(row, cursor.ProtocolEpoch", route);
+        var core = AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlMaterialSupplierCreateCommand.SummaryMixed.cs");
+        var apply = core[core.IndexOf("private SqlWriteReceipt ApplySummaryMixed", StringComparison.Ordinal)..];
+        Assert.Contains("ReadNativeBatch(conn, tx, delete ? prior : null", apply);
+        Assert.Contains("WriteReassignedBatch(conn, tx, from, to, changed.Length)", apply);
+        Assert.Contains("WriteCreatedBatch(conn, tx, supplier, prior)", apply);
+        Assert.Single(apply.Split("SqlWriteReceiptStore.Record(").Skip(1));
+        Assert.Contains("!MatchesSummaryMixedResult(conn, tx, proofs, default)", apply);
+        Assert.DoesNotContain("ExecuteAsync", apply);
     }
 
     [Theory]

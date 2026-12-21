@@ -86,27 +86,40 @@ internal static class KsRequisitesSpacingChecks
             var field = Named<TextBox>(window, "SitePartBox");
             var signer = Named<TextBox>(window, "CustNameBox");
             var position = Named<TextBox>(window, "CustPostBox");
+            var company = Named<TextBox>(window, "CustOrgBox");
+            var reason = SqlKsCustomerSignerCommand.ReadOnlyReason.None;
             var save = Named<Button>(window, "SaveButton");
-            publish.Invoke(window, [values, cursor, null, null]);
+            publish.Invoke(window, [values, cursor, null, null, reason]);
             Require(field.IsReadOnly && signer.IsReadOnly && save.Visibility == Visibility.Collapsed, "Unadmitted requisites became writable.");
-            publish.Invoke(window, [values, cursor, siteBasis, null]);
+            publish.Invoke(window, [values, cursor, siteBasis, null, reason]);
             Require(!field.IsReadOnly && signer.IsReadOnly && save.Visibility == Visibility.Visible && !save.IsEnabled, "An unchanged or shared field is writable.");
             field.Text = "Цех";
             Require(save.IsEnabled, "Changing the admitted site part did not enable Save.");
             field.Text = "Часть";
             Require(!save.IsEnabled, "Restoring the original value left Save enabled.");
-            publish.Invoke(window, [values, cursor, null, signerBasis]);
+            publish.Invoke(window, [values, cursor, null, signerBasis, reason]);
             Require(field.IsReadOnly && !signer.IsReadOnly && position.IsReadOnly && !save.IsEnabled,
                 "The signer admission did not stay independent of the site part and other requisites.");
             signer.Text = "";
             Require(save.IsEnabled, "Clearing the admitted signer did not enable Save.");
-            publish.Invoke(window, [values, cursor, siteBasis, signerBasis]);
+            publish.Invoke(window, [values, cursor, siteBasis, signerBasis, reason]);
             signer.Text = "Петров";
             Require(field.IsReadOnly && !signer.IsReadOnly && save.IsEnabled, "A signer edit did not lock the competing field.");
             field.Text = "Цех"; // Programmatic assignment still cannot make both eligible to save.
             Require(!save.IsEnabled, "Two changed fields were offered as one write.");
             signer.Text = "Иванов";
             Require(!field.IsReadOnly && signer.IsReadOnly && save.IsEnabled, "A site-part edit did not lock the competing field.");
+            publish.Invoke(window, [values, cursor, siteBasis, signerBasis with
+            { Position = new("", 255), Organization = new("", 2000) }, reason]);
+            Require(!position.IsReadOnly && !company.IsReadOnly && !save.IsEnabled, "Printed fields were not independently enabled.");
+            position.Text = "Директор";
+            Require(company.IsReadOnly && signer.IsReadOnly && field.IsReadOnly && save.IsEnabled,
+                "A printed position could not be saved separately.");
+            position.Text = "";
+            company.Text = "ООО Пример";
+            Require(position.IsReadOnly && !company.IsReadOnly && save.IsEnabled && company.MaxLength == 2000,
+                "The organization did not use its proved native width.");
+
         }
         finally { window.Close(); }
     }

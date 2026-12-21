@@ -21,7 +21,14 @@ public static partial class SqlServerRateTransfer
             cmd.Parameters.Add("@contract", SqlDbType.BigInt).Value = contract;
             cmd.Parameters.Add("@object", SqlDbType.BigInt).Value = original.TargetObject;
             cmd.Parameters.Add("@company", SqlDbType.BigInt).Value = (object?)original.TargetCompany ?? DBNull.Value;
-            cmd.Parameters.Add("@position", SqlDbType.BigInt).Value = position;
+            // The scope budget already bounds this indexed ID list below 2100 SQL parameters.
+            var targetParameters = new List<string>(positions.Count);
+            foreach (var position in positions.Keys)
+            {
+                var name = "@pos" + targetParameters.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                targetParameters.Add(name);
+                cmd.Parameters.Add(name, SqlDbType.BigInt).Value = position;
+            }
             cmd.CommandText = """
                 SELECT p.id,p.work_cost,p.work_sell,p.purchase_price,p.price,p.formulas,pr.id,pr.supplier_id,
                     pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src
@@ -32,7 +39,7 @@ public static partial class SqlServerRateTransfer
                 WHERE sy.contract_id=@contract AND ISNULL(c.locked,0)=0
                     AND (c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL))
                     AND
-                """ + " " + OwnedOrdinaryRateDocumentPredicate(hold: false) + " AND p.id=@position;";
+                """ + " " + OwnedOrdinaryRateDocumentPredicate(hold: false) + " AND p.id IN (" + string.Join(",", targetParameters) + ");";
             var rows = new Dictionary<long, NativeRateRow>();
             using var cancel = SqlReadCancellation.Register(cmd, token);
             using var r = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -52,14 +59,16 @@ public static partial class SqlServerRateTransfer
 
         internal bool MatchesTargetReadbackRows(SqlWriteReceipt receipt, IReadOnlyDictionary<long, NativeRateRow> rows)
         {
-            if (receipt.Changes.Count != changes.Count || !rows.TryGetValue(position, out var row) ||
-                !SameCoordinates(original.Rows[position], row)) return false;
+            if (receipt.Changes.Count != Intent.Changes.Count || rows.Count != positions.Count ||
+                positions.Keys.Any(id => !rows.TryGetValue(id, out var row) || !SameCoordinates(original.Rows[id], row)))
+                return false;
             try
             {
-                return receipt.Changes.All(written => changes.TryGetValue(written.Target.Field, out var change) &&
-                    written.Target == change.Target && written.Before.Equals(change.Expected) &&
-                    written.After.Equals(change.Desired) && written.After.MatchesNative(row.Value(written.Target.Field)) &&
-                    HasNoRateFormula(row, written.Target.Field));
+                return receipt.Changes.All(written => positions.TryGetValue(written.Target.Id, out var changes) &&
+                    changes.TryGetValue(written.Target.Field, out var change) && written.Target == change.Target &&
+                    written.Before.Equals(change.Expected) && written.After.Equals(change.Desired) &&
+                    written.After.MatchesNative(rows[written.Target.Id].Value(written.Target.Field)) &&
+                    HasNoRateFormula(rows[written.Target.Id], written.Target.Field));
             }
             catch (InvalidDataException) { return false; }
         }

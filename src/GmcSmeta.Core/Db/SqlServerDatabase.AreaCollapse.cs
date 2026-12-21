@@ -68,7 +68,8 @@ public static partial class SqlServerDatabase
     internal static AreaTransformResult CollapseAreaInTransaction(SqlConnection conn, SqlTransaction tx,
         long contractId, bool wholeContract, string revision, long objectId, string title,
         bool rectangularOnly = false, SqlExcelAreaWitness? excelWitness = null,
-        CancellationToken cancellationToken = default, Action<long>? onCreatedSummary = null)
+        CancellationToken cancellationToken = default, Action<long>? onCreatedSummary = null,
+        IReadOnlySet<long>? onlySourceIds = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var rows = ReadCollapsePositions(conn, tx, contractId, excelWitness is not null, out var orders);
@@ -85,7 +86,8 @@ public static partial class SqlServerDatabase
                 return AreaTransformResult.Fail(
                     "Для смены режима сначала разверните существующие строки м².", revision);
         }
-        var plan = AreaCollapsePlan.Build(rows, wholeContract, rectangularOnly);
+        var plan = AreaCollapsePlan.Build(onlySourceIds is null ? rows :
+            rows.Where(row => onlySourceIds.Contains(row.Id)).ToArray(), wholeContract, rectangularOnly);
         var modeChanged = SetAreaMode(conn, tx, contractId, modeName);
         if (plan.Groups.Count == 0)
             return new AreaTransformResult(true, 0, 0, plan.Excluded, plan.NoArea, null, revision)
