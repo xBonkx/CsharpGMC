@@ -12,10 +12,12 @@ public partial class ActsEditorView
         shown.ScopedNonce == target.Nonce && shown.ConnectionString == target.Connection &&
         shown.ScopedCursor?.IsCompletedContinuationOf(target.ReadFloor) == true;
 
-    internal Task EditOwnedTreeActAsync(AllContractActsWindow.OwnedReadOnlyActTarget target, Func<bool> workspaceCurrent)
+    internal Task EditOwnedTreeActAsync(AllContractActsWindow.OwnedReadOnlyActTarget target, string expectedForm,
+        Func<bool> workspaceCurrent)
     {
         if (!workspaceCurrent() || !MatchesOwnedTreeActTarget(target)) return Task.CompletedTask;
-        if (_sheet is not { Form: "" } || !ScopedPropertiesCanSubmit || _scopedInputs?.Properties is not { } native ||
+        if (_sheet?.Form != expectedForm || !ScopedPropertiesCanSubmit || _scopedInputs?.Properties is not { } native ||
+            native.Identity.Form != expectedForm ||
             native.Identity.From != target.Act.PeriodFrom || native.Identity.To != target.Act.PeriodTo)
         {
             SetStatus("Реквизиты КС-2 изменились или недоступны. Обновите список актов.", true);

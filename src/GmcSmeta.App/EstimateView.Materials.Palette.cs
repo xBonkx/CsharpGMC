@@ -55,23 +55,33 @@ public partial class EstimateView
     private (MaterialsPalette Palette, MaterialsRow[] Rows, SqlNoteWriteBaseline[] Originals)?
         CaptureMaterialsPaletteSelection(long[] ids)
     {
-        if (ids.Length != 1 || _estimate is not { Locked: false } document ||
+        if (ids.Length is < 1 or > SqlFeedSnapshot.MaxLargeRows || _estimate is not { Locked: false } document ||
             !ScopedEstimateReady(document) || !ScopedInlineNoteReady ||
             _scopedMaterialsPalette is not { } palette || !MaterialsPaletteCurrent(palette) ||
             _materialsData is not { Locked: false })
             return null;
         var rows = GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>().ToArray();
-        if (rows.Length != 1 || rows[0] is not { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false,
-            Source: { ParentId: null, IsAreaSummary: false, Work: false } source } row ||
-            !GridSelectionScope.IsCurrentRow(MaterialsGrid, row) || row.PositionId != ids[0] || source.Id != ids[0] ||
-            !_materialsById.TryGetValue(source.Id, out var shown) || !ReferenceEquals(source, shown) ||
-            !palette.Originals.TryGetValue(source.Id, out var native) ||
-            native.ContractId != _contractId || native.SystemId != source.SystemId ||
-            !string.Equals(native.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) ||
-            !string.Equals(native.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) ||
-            !string.Equals(native.OriginalNote.Value as string ?? "", source.CostColor, StringComparison.Ordinal))
-            return null;
-        return (palette, rows, [native]);
+        // This bridge uses only explicit rows. Never expand a group/header or
+        // combine the two different original shapes in one color command.
+        if (rows.Length != ids.Length) return null;
+        var remaining = ids.ToHashSet();
+        var originals = new SqlNoteWriteBaseline[rows.Length];
+        for (var i = 0; i < rows.Length; i++)
+        {
+            if (rows[i] is not { IsGroup: false, IsSub: false, IsSystemHeader: false, IsWork: false,
+                    Source: { ParentId: null, IsAreaSummary: false, Work: false } source } row ||
+                row.PositionId != source.Id || !remaining.Remove(source.Id) ||
+                !_materialsById.TryGetValue(source.Id, out var shown) || !ReferenceEquals(source, shown) ||
+                !palette.Originals.TryGetValue(source.Id, out var native) ||
+                native.ContractId != _contractId || native.ProtocolEpoch != palette.Cursor.ProtocolEpoch ||
+                native.SystemId != source.SystemId ||
+                !string.Equals(native.Name.Value as string ?? "", source.Name, StringComparison.Ordinal) ||
+                !string.Equals(native.Unit.Value as string ?? "", source.Unit, StringComparison.Ordinal) ||
+                !string.Equals(native.OriginalNote.Value as string ?? "", source.CostColor, StringComparison.Ordinal))
+                return null;
+            originals[i] = native;
+        }
+        return remaining.Count == 0 ? (palette, rows, originals) : null;
     }
 
     private bool MaterialsPaletteCurrent(MaterialsPalette palette) =>
@@ -93,13 +103,17 @@ public partial class EstimateView
         var contract = _contractId;
         var visit = _materialsFeedVisit;
         var load = _materialsLoadVersion;
+        var order = _materialsOrderVersion;
+        var owner = _scopedCursor;
+        var observed = _materialsFeedObserved;
         var grid = MaterialsGrid;
         var items = grid.ItemsSource;
         var snapshot = _materialsData;
         var session = _scopedSession;
         bool OwnerCurrent() => MaterialsPaletteCurrent(selected.Palette) && contract == _contractId &&
             nonce == _scopedReadNonce && connection == _sqlConnectionString && session == _scopedSession &&
-            visit == _materialsFeedVisit && load == _materialsLoadVersion &&
+            visit == _materialsFeedVisit && load == _materialsLoadVersion && order == _materialsOrderVersion &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
             ReferenceEquals(snapshot, _materialsData) &&
             ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(items, grid.ItemsSource) &&
             ContextMenuTarget.MenuScopeCurrent<MaterialsRow>(grid, selected.Rows, null);
@@ -111,7 +125,7 @@ public partial class EstimateView
                     Guid.NewGuid(), session, color, Guid.NewGuid(), [], []);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }, OwnerCurrent, prepared => SubmitScopedCellAsync(prepared, ids, "Цвет материалов",
-                "cost_color", color, ownerBeforeAdmission: OwnerCurrent));
+                "cost_color", color, ownerBeforeAdmission: OwnerCurrent), progress: null);
         }
         catch (Exception ex)
         {

@@ -14,6 +14,64 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Theory]
+    [InlineData("  Заказано  ","ordered")]
+    [InlineData("Заявка в цех","shop_queued")]
+    [InlineData("В изготовлении","shop_work")]
+    [InlineData("Счет","invoice")]
+    [InlineData("На складе",null)]
+    [InlineData("Выдано",null)]
+    [InlineData("Не заказано",null)]
+    [InlineData("неизвестный",null)]
+    public void StageOnlySheetUsesLegacyNamesButRejectsUnsupportedNativeStates(string input,string? expected)
+    {
+        var plan=Plan();
+        var rows=new[]{plan.Rows[0] with { InvoiceRef="", Stage=input },
+            plan.Rows[0] with { PositionId=12, Name="Peer", InvoiceRef="", Stage="Оплачено" }};
+        var targets=new[]{plan.Targets[0] with { NativeSource="buy" },
+            plan.Targets[0] with { Id=12,Name="Peer",Stage="paid",NativeSource="buy" }};
+        plan=plan with { Rows=rows, Targets=targets, Decisions=PlanSheet(rows,targets,false) };
+        Assert.Equal(SqlProcurementField.Stage,ClassifyOwnedSheetFill(plan));
+        if(expected is null)
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(plan,SqlProcurementField.Stage));
+        else
+        {
+            var change=Assert.Single(RequireOwnedSheetFillInputs(plan,SqlProcurementField.Stage));
+            Assert.Equal(11L,change.Key);
+            Assert.Equal(expected,change.Value);
+        }
+    }
+
+    [Theory]
+    [InlineData("mixed")]
+    [InlineData("stock-link")]
+    [InlineData("missing-id")]
+    [InlineData("manual")]
+    [InlineData("bad-source")]
+    [InlineData("whitespace")]
+    [InlineData("source-drift")]
+    [InlineData("timed-date")]
+    public void StageOnlySheetRejectsAnyUnprovedOrCollateralChanges(string shape)
+    {
+        var plan=Plan();
+        var row=plan.Rows[0] with { InvoiceRef="", Stage="Заказано" };
+        var target=plan.Targets[0] with { NativeSource="buy" };
+        if(shape=="mixed") row=row with { Note="Новая заметка" };
+        if(shape=="stock-link") target=target with { Linked=true };
+        if(shape=="missing-id") row=row with { PositionId=null };
+        if(shape=="manual") target=target with { Stage="paid" };
+        if(shape=="bad-source") target=target with { NativeSource=null };
+        if(shape=="whitespace") target=target with { Stage="  " }; // Legacy only plans an empty, not whitespace-only, stage.
+        if(shape=="source-drift")
+        {
+            row=row with { Supplier="Цех второй" };
+            target=target with { Supplier="Цех второй" };
+        }
+        if(shape=="timed-date") target=target with { DueDate=new DateTime(2026,12,21,10,5,0) };
+        plan=plan with { Rows=[row], Targets=[target], Decisions=PlanSheet([row],[target],false) };
+        Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(plan,SqlProcurementField.Stage));
+    }
+
+    [Theory]
     [InlineData("fill")]
     [InlineData("manual")]
     [InlineData("mixed")]

@@ -79,8 +79,9 @@ public partial class ContractActsWorkspace
             if (!CurrentHost()) return;
             RightHost.IsEnabled = true;
             if (!CurrentHost()) return;
-            if (command.Action == AllContractActsWindow.ActAction.Properties)
-                await EmbeddedEditor.EditOwnedTreeActAsync(target, CurrentHost);
+            if (command.Action == AllContractActsWindow.ActAction.Properties &&
+                command.Scope.Documents.SingleOrDefault(d => d.Id == target.Act.ContractId) is { } source)
+                await EmbeddedEditor.EditOwnedTreeActAsync(target, source.Form, CurrentHost);
             else if (command.Action == AllContractActsWindow.ActAction.Delete)
                 await EmbeddedEditor.DeleteOwnedTreeActAsync(target, CurrentHost);
         }

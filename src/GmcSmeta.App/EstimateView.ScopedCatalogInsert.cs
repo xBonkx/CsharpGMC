@@ -29,12 +29,21 @@ public partial class EstimateView
         var anchor=EstimateGrid.SelectedItem as EditableEstimateRow;
         var source=anchor?.Source;
         var originals=_scopedPositionInsertOriginals;
+        // A selected component denotes the parent family, not a component
+        // insertion: the legacy command adds ordinary rows after that family.
+        var parentId=source?.ParentPositionId;
+        var placement = parentId is int parent && source is not null
+            ? _rows.FirstOrDefault(row => row.Id == parent && row.Source.SystemId == source.SystemId &&
+                !row.IsSystem && !row.IsSub && !row.Source.OutOfKp && IsRealCommandRow(row))
+            : anchor;
+        var placementSource=placement?.Source;
+        long? after=placement is { IsSystem:false } ? placement.Id : null;
         SqlRootPositionInsertCommand.Original? section=null;
-        if (anchor is { IsVirtual:false } && (anchor.IsSystem || anchor is { IsSub:false, IsAreaSummary:false } && !anchor.Source.OutOfKp) &&
+        if (placement is not null && anchor is { IsVirtual:false, IsAreaSummary:false } && !anchor.Source.OutOfKp &&
             CanStartScopedPositionInsert(anchor) && originals?.TryGetValue(anchor.Source.SystemId,out var candidate)==true &&
-            candidate.RequiresProtectedIdentity)
+            candidate.RequiresProtectedIdentity &&
+            (after is null || candidate.Members?.Any(row => row.Id == after && row.ParentId is null && row.Outside == false) == true))
             section=candidate;
-        long? after=anchor is { IsSystem:false } ? anchor.Id : null;
 
         bool Current() => CanOpenScopedCatalogFromEstimate() && ReferenceEquals(Window.GetWindow(this),shell) &&
             visit==_scopedEstimateVisit && nonce==_scopedReadNonce && connection==_sqlConnectionString &&
@@ -42,7 +51,9 @@ public partial class EstimateView
             _scopedCursor is { IsPartial:false } live && live.IsCompletedContinuationOf(displayed);
         bool SameInsertOwner() => Current() && section is not null && anchor is not null &&
             ReferenceEquals(estimate,_estimate) && ReferenceEquals(originals,_scopedPositionInsertOriginals) &&
-            ReferenceEquals(source,anchor.Source) && session==_scopedSession && _scopedStructureIdentity==section.Identity &&
+            ReferenceEquals(source,anchor.Source) && placement is not null && ReferenceEquals(placementSource,placement.Source) &&
+            (ReferenceEquals(anchor,placement) || IsRealCommandRow(placement)) &&
+            session==_scopedSession && _scopedStructureIdentity==section.Identity &&
             ReferenceEquals(EstimateGrid.SelectedItem,anchor) && ReferenceEquals(EstimateGrid.CurrentItem,anchor) &&
             EstimateGrid.SelectedItems.Count==1 && CommandSelectionCurrent([anchor]);
         bool BeforeAdmission() => SameInsertOwner() && IsEnabled && IsVisible &&
@@ -104,7 +115,8 @@ public partial class EstimateView
                 return $"{pick.Name}: {choices[i].Qty:G} {pick.Unit}. Цена: {price}; закупка: {purchase}.";
             }));
             if(picks.Length>8) preview+=$"\nЕщё позиций: {picks.Length-8}.";
-            if(MessageBox.Show(shell,$"Добавить позиций: {picks.Length}\nРаздел: {caption}\n\n{preview}",
+            var targetPlacement=after is null ? "В конец раздела" : $"После позиции «{placement!.Name}» со всеми её комплектующими";
+            if(MessageBox.Show(shell,$"Добавить позиций: {picks.Length}\nРаздел: {caption}\n{targetPlacement}\n\n{preview}",
                 "Из справочника",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
                 return;
             if(!BeforeAdmission() || !CanStartScopedPositionInsert(anchor)) return;

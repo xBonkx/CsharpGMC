@@ -73,6 +73,31 @@ public sealed class SqlCatalogRootInsertTests
     }
 
     [Fact]
+    public void CatalogAfterSelectedComponentUsesItsRootAndPreservesTheExistingFamilyOrder()
+    {
+        var (section,pick)=Sample(null);
+        section=section with { Members=[new(10,null,0,Outside:false),new(11,10,1,Outside:false),
+            new(20,null,2,Outside:false)] };
+        var chosen=new[] { (pick,2m),(pick with { CatalogId=92,Name="Other",Key="other" },3m) };
+        var nonce=Guid.NewGuid().ToString("N"); var session=Guid.NewGuid();
+        var command=SqlRootPositionInsertCommand.CreateOwnedCatalogBatch(nonce,section,chosen,Guid.NewGuid(),session,10);
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="root_creation_after" && e.Expected.MatchesNative(10L));
+        Assert.Contains(command.Intent.Expectations,e=>e.Target.Field=="root_creation_parent" && e.Expected.Value is null);
+        var order=Assert.Single(command.Intent.Changes.Where(c=>c.Target.Field=="order"));
+        Assert.Equal(20L,order.Target.Id);
+        Assert.True(order.Expected.MatchesNative(2));
+        Assert.True(order.Desired.MatchesNative(4));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlRootPositionInsertCommand.CreateOwnedCatalogBatch(
+            nonce,section,chosen,Guid.NewGuid(),session,11));
+        var route=AppResourceSource.ReadSource("EstimateView.ScopedCatalogInsert.cs");
+        Assert.Contains("var parentId=source?.ParentPositionId;",route);
+        Assert.Contains("row.Source.SystemId == source.SystemId",route);
+        Assert.Contains("!row.IsSystem && !row.IsSub && !row.Source.OutOfKp && IsRealCommandRow(row)",route);
+        Assert.Contains("ReferenceEquals(placementSource,placement.Source)",route);
+        Assert.Contains("ReferenceEquals(EstimateGrid.SelectedItem,anchor)",route);
+    }
+
+    [Fact]
     public void DisplayedOfferDistinguishesTheExactDonorMissingPurchaseAndNativeRate()
     {
         var (_, pick) = Sample(null);

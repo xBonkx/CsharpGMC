@@ -183,6 +183,7 @@ public partial class ProcurementPane
         var (title,emptyValues,applyText)=field switch
         {
             SqlProcurementField.OrderRef => ("Импорт номеров заявок","пустые номера заявок","Заполнить номера заявок"),
+            SqlProcurementField.Stage => ("Импорт статусов закупки","пустые статусы закупки","Заполнить статусы"),
             SqlProcurementField.DueDate => ("Импорт сроков поставки","пустые сроки поставки","Заполнить сроки"),
             SqlProcurementField.Replacement => ("Импорт замен","пустые поля «Замена»","Заполнить замены"),
             SqlProcurementField.Note => ("Импорт примечаний","пустые примечания","Заполнить примечания"),
@@ -201,7 +202,10 @@ public partial class ProcurementPane
         var panel=new DockPanel { Margin=LayoutSpacing.Get("LayoutCompactDialogInset") };
         var intro=new TextBlock
         {
-            Text=$"Лист: {sheet}. Заполнить только {emptyValues} одним пакетом? Другие поля не меняются.",
+            Text=$"Лист: {sheet}. Заполнить только {emptyValues} одним пакетом? " +
+                (field==SqlProcurementField.Stage
+                    ? "Для цехового статуса источник поставки станет «Цех». Движения не создаются."
+                    : "Другие поля не меняются."),
             TextWrapping=TextWrapping.Wrap, Margin=LayoutSpacing.Get("LayoutCompactSectionGap")
         };
         DockPanel.SetDock(intro,Dock.Top);
@@ -245,6 +249,7 @@ public partial class ProcurementPane
         {
             SqlProcurementField.DueDate => targets[id].DueDate?.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture) ?? "",
             SqlProcurementField.OrderRef => targets[id].OrderRef,
+            SqlProcurementField.Stage => targets[id].Stage,
             SqlProcurementField.Note => targets[id].Note,
             SqlProcurementField.Replacement => targets[id].Replacement,
             SqlProcurementField.FactCost => targets[id].CostPrice?.ToString(CultureInfo.InvariantCulture) ?? "",
@@ -252,7 +257,7 @@ public partial class ProcurementPane
         };
         return string.Join(Environment.NewLine,preview.Decisions.Select(d=>
             inputs.TryGetValue(d.PositionId!.Value,out var fill)
-                ? $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(fill)}\""
+                ? $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(field==SqlProcurementField.Stage ? SqlServerProcurement.StatusLabel(fill) : fill)}\""
                 : $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: без изменений (\"{Visible(Existing(d.PositionId.Value))}\")"));
     }
 

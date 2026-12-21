@@ -54,6 +54,21 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
     }
 
     [Fact]
+    public void ContractTreeOpensOnlyTheCurrentOwnedLegalCard()
+    {
+        var menu = Source("MainWindow.xaml.cs").Split("private void NavigationTree_ContextMenuOpening(")[1];
+        var branch = menu.Split("if (menuNonce is not null && menuMode == NavigationMode.Contracts)")[1]
+            .Split("AddObjectCommand(menuMode ==")[0];
+        Assert.Contains("ScopedShellCursor is { IsPartial: false }", branch);
+        Assert.Contains("CanOpenOwnedObjectLegalCard(obj)", branch);
+        Assert.Contains("_objectHeaderPending is null", branch);
+        Assert.Contains("if (CanOpenLegalCard(obj)) OpenAgreementCard(obj)", branch);
+        Assert.Contains("CanOpenLegalCard(selected), ownedHeader: true", branch);
+        Assert.DoesNotContain("NewContractFlow", branch);
+        Assert.DoesNotContain("RunOwnedEmptyKpAsync", branch);
+    }
+
+    [Fact]
     public void PendingCreationUsesJournalRecoveryAndExactAuthoritativeCard()
     {
         var modal=Source("AgreementCardView.OwnedLegalCreate.cs");

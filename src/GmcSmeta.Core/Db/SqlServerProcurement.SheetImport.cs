@@ -441,9 +441,11 @@ public static partial class SqlServerProcurement
             !invoiceWrites.IsSubsetOf(ids)))
             throw new SqlWriteDependencyException("Недопустимый состав изменений счетов.");
         if(field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate or SqlProcurementField.Note or
-            SqlProcurementField.Replacement or SqlProcurementField.FactCost or SqlProcurementField.OrderRef) ||
+            SqlProcurementField.Replacement or SqlProcurementField.FactCost or SqlProcurementField.OrderRef or SqlProcurementField.Stage) ||
             requiredLegacyFillParity is not null && (requiredLegacyFillParity.Count==0 || !requiredLegacyFillParity.IsSubsetOf(ids)))
             throw new SqlWriteDependencyException("Недопустимый состав проверяемых полей импорта.");
+        var stage = preserveOthersOnly && field==SqlProcurementField.Stage ? "NULL AS stage" : "pr.stage";
+        var source = preserveOthersOnly && field==SqlProcurementField.Stage ? "NULL AS source" : "pr.source";
         var order = preserveOthersOnly && field==SqlProcurementField.OrderRef ? "NULL AS order_ref" : "pr.order_ref";
         var invoice = preserveOthersOnly && field==SqlProcurementField.InvoiceRef ? "NULL AS invoice_ref" : "pr.invoice_ref";
         var due = preserveOthersOnly && field==SqlProcurementField.DueDate ? "NULL AS due_date" : "pr.due_date";
@@ -462,7 +464,12 @@ public static partial class SqlServerProcurement
             var written=string.Join(",",invoiceWrites.OrderBy(id=>id).Select(id=>
                 id.ToString(CultureInfo.InvariantCulture)));
             var mask="CASE WHEN p.id IN ("+written+") THEN NULL ELSE pr.";
-            if(field==SqlProcurementField.OrderRef) order=mask+"order_ref END AS order_ref";
+            if(field==SqlProcurementField.Stage)
+            {
+                stage=mask+"stage END AS stage";
+                source=mask+"source END AS source";
+            }
+            else if(field==SqlProcurementField.OrderRef) order=mask+"order_ref END AS order_ref";
             else if(field==SqlProcurementField.InvoiceRef) invoice=mask+"invoice_ref END AS invoice_ref";
             else if(field==SqlProcurementField.DueDate) due=mask+"due_date END AS due_date";
             else if(field==SqlProcurementField.FactCost) cost="CASE WHEN p.id IN ("+written+") THEN NULL ELSE CONVERT(binary(8),pr.cost_price) END AS cost_price";
@@ -484,10 +491,10 @@ public static partial class SqlServerProcurement
                 SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp,sy.name AS system_name,
                     p.name,p.unit,CONVERT(binary(8),p.qty) AS qty,
                     CONVERT(binary(8),p.purchase_price) AS purchase_price,
-                    pr.id AS procurement_id,pr.position_id,pr.supplier_id,sup.name AS supplier_name,pr.stage,
-            """ + order + "," + invoice + "," + cost + "," + due + "," + replacement + "," + note + "," + """
+                    pr.id AS procurement_id,pr.position_id,pr.supplier_id,sup.name AS supplier_name,
+            """ + stage + "," + order + "," + invoice + "," + cost + "," + due + "," + replacement + "," + note + "," + source + "," + """
 
-                    pr.source,pr.paid_date,pr.responsible,pr.direct_to_site,pr.buy_name,
+                    pr.paid_date,pr.responsible,pr.direct_to_site,pr.buy_name,
             """ + modified + " " + """
 
                 FROM dbo.positions p

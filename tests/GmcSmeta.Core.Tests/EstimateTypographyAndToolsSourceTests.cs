@@ -86,12 +86,29 @@ public sealed class EstimateTypographyAndToolsSourceTests
         Assert.Contains("_scopedPositionInsertOriginals is { Count: > 0 }", toolbar);
         Assert.Contains("_scopedSystemCreateOriginal is not null", toolbar);
         Assert.Contains("AddRowButton.IsEnabled = enabled || scopedRow;", toolbar);
-        Assert.Contains("AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem;", toolbar);
-        Assert.Contains("CatalogAddButton.IsEnabled = enabled;", toolbar);
+        Assert.Contains("AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem || scopedExcel;", toolbar);
+        Assert.Contains("CatalogAddButton.IsEnabled = enabled || visible && scopedCatalog && ScopedCatalogBrowseOwnerReady();", toolbar);
         Assert.Contains("scopedGuard: () => CanStartScopedPositionInsert(row)", code);
         Assert.Contains("scopedGuard: CanStartScopedSystemCreate", code);
         Assert.Contains("visit == _scopedEstimateVisit", code.Split("private void AddOptions_Click", StringSplitOptions.None)[1]
             .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0]);
+    }
+
+    [Fact]
+    public void AddToolbarCanOpenTheAlreadyAdmittedExcelImportWithoutEitherManualInsertKind()
+    {
+        var code = Source("EstimateView.xaml.cs");
+        var toolbar = code.Split("var scopedExcel =", StringSplitOptions.None)[1]
+            .Split("AddRowButton.IsEnabled", StringSplitOptions.None)[0];
+        Assert.Contains("excel.Identity == _scopedStructureIdentity", toolbar);
+        Assert.Contains("SqlExcelAppendCommand.FixtureKind", toolbar);
+        Assert.DoesNotContain("scopedRow", toolbar);
+        Assert.DoesNotContain("scopedSystem", toolbar);
+        var menu = code.Split("private void AddOptions_Click", StringSplitOptions.None)[1]
+            .Split("private void EstimateSearch_TextChanged", StringSplitOptions.None)[0];
+        Assert.Contains("nonce == _scopedReadNonce", menu);
+        Assert.Contains("""Add("Загрузить строки из файла Excel…", ImportFile_Click""", menu);
+        Assert.Contains("scopedGuard: () => CanStartScopedExcelAppend(snapshot)", menu);
     }
 
     [Fact]

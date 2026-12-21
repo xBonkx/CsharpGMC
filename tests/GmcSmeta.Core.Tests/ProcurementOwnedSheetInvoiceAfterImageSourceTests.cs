@@ -69,6 +69,8 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.Contains("CASE WHEN p.id IN (",proof);
         Assert.Contains("invoice_ref END AS invoice_ref",proof);
         Assert.Contains("order_ref END AS order_ref",proof);
+        Assert.Contains("stage=mask+\"stage END AS stage\"",proof);
+        Assert.Contains("source=mask+\"source END AS source\"",proof);
         Assert.Contains("THEN NULL ELSE CONVERT(binary(8),pr.cost_price) END AS cost_price",proof);
         Assert.Contains("CAST(NULL AS binary(8)) AS cost_price",proof);
         Assert.Contains("CONVERT(binary(8),p.purchase_price) AS purchase_price",proof);

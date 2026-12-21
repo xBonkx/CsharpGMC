@@ -66,6 +66,18 @@ internal static class ProcurementSheetImportPlacementChecks
         }
         catch(FormatException) { }
         sheet.Cell(4,7).Value="Номер счёта";
+        sheet.Cell(4,8).Value="Статус закупки";
+        sheet.Cell(6,7).Value="";
+        sheet.Cell(9,7).Value="";
+        sheet.Cell(6,8).Value="Заявка в цех";
+        sheet.Cell(9,8).Value="Оплачено";
+        var stages=ProcurementPane.ParseProcurementSheet(sheet);
+        var stageTargets=new[]{targets[0] with { NativeSource="buy" }, targets[1] with { Stage="paid",NativeSource="buy" }};
+        var stagePlan=exact with { Rows=stages, Targets=stageTargets,
+            Decisions=SqlServerProcurement.PlanSheet(stages,stageTargets,false) };
+        if(!ProcurementPane.FormatOwnedInvoiceReview(stagePlan,SqlProcurementField.Stage)
+            .Contains("Строка 6, ID 101: \"Заявка в цех\""))
+            throw new InvalidOperationException("Stage import must show the original position and readable stage.");
         sheet.Cell(4,8).Value="Примечание";
         sheet.Cell(6,7).Value="";
         sheet.Cell(9,7).Value="";

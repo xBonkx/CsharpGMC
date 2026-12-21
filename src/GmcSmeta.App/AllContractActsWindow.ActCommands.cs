@@ -27,8 +27,8 @@ public partial class AllContractActsWindow
         var kind = command.Action switch
         {
             ActAction.Delete => SqlActLifecycleCommand.FixtureKind,
-            ActAction.Properties when command.Scope.Documents.Any(d => d.Id == target.Act.ContractId &&
-                d.Form.Length == 0) => SqlActPropertiesCommand.FixtureKind,
+            ActAction.Properties when command.Scope.Documents.Any(d => d.Id == target.Act.ContractId) =>
+                SqlActPropertiesCommand.FixtureKind,
             _ => null
         };
         return !_closed && !_loading && !IsMutating && _confirmedGroupReadback is null &&

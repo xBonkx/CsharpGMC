@@ -31,7 +31,8 @@ public sealed class OwnedKs2TreeDeletionSourceTests
         var owned = menu[..menu.IndexOf("private void ShowActActionsMenu(", StringComparison.Ordinal)];
         Assert.Contains("Add(ActAction.Properties, \"Свойства акта…\"", owned);
         Assert.Contains("SqlActPropertiesCommand.FixtureKind", owned);
-        Assert.Contains("d.Form.Length == 0", owned);
+        Assert.Contains("command.Scope.Documents.Any(d => d.Id == target.Act.ContractId)", owned);
+        Assert.DoesNotContain("d.Form.Length == 0", owned);
         Assert.Contains("target.Act.ContractId == _contractId && !target.Act.Signed", owned);
         Assert.Contains("ReferenceEquals(target.Cursor, _scopedCursor)", owned);
         var workspace = Source("ContractActsWorkspace.Commands.cs");
@@ -41,7 +42,11 @@ public sealed class OwnedKs2TreeDeletionSourceTests
         Assert.True(bind >= 0 && recheck > bind && use > recheck);
         Assert.Contains("target.AgreementId", workspace[bind..recheck]);
         var route = Source("ActsEditorView.TreeCommands.cs");
+        Assert.Contains("EditOwnedTreeActAsync(target, source.Form, CurrentHost)", workspace);
         Assert.Contains("MatchesOwnedTreeActTarget(target)", route);
+        Assert.Contains("_sheet?.Form != expectedForm", route);
+        Assert.Contains("native.Identity.Form != expectedForm", route);
+        Assert.Contains("!ScopedPropertiesCanSubmit", route);
         Assert.Contains("OpenScopedPropertiesAsync(workspaceCurrent)", route);
         var editor = Source("ActsEditorView.xaml.cs");
         var properties = editor.Split("private async Task OpenScopedPropertiesAsync(", StringSplitOptions.None)[1]

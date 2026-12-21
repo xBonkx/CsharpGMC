@@ -845,6 +845,7 @@ public partial class EstimateView : UserControl
         var row = EstimateGrid.SelectedItem as EditableEstimateRow;
         var selected = EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
         var revision = _serverRevision;
+        var nonce = _scopedReadNonce;
         var visit = _scopedEstimateVisit;
         bool Current() => ReferenceEquals(snapshot, _estimate) && CanAppendImport(revision) &&
             !HasUnsettledCacheWrites && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
@@ -862,7 +863,7 @@ public partial class EstimateView : UserControl
         }
         void Add(string title, RoutedEventHandler handler, bool available = true, string shortcut = "", string glyph = "RowPlus", Func<bool>? scopedGuard = null)
         {
-            bool Ready() => available && (_scopedReadNonce is null || scopedGuard is null ? Current() :
+            bool Ready() => available && nonce == _scopedReadNonce && (nonce is null || scopedGuard is null ? Current() :
                 visit == _scopedEstimateVisit && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(row, EstimateGrid.SelectedItem) &&
                 EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().SequenceEqual(selected, ReferenceEqualityComparer.Instance) && scopedGuard());
             var item = ContextMenuIcons.Create(title, glyph, Ready(), shortcut);
@@ -1786,8 +1787,13 @@ public partial class EstimateView : UserControl
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind) == true;
         var scopedSystem = scoped && _scopedSystemCreateOriginal is not null &&
             _scopedFeedKinds?.Contains(SqlSectionCreateCommand.FixtureKind) == true;
+        // File import has its own existing capability. Do not hide its menu
+        // just because neither hand-written rows nor system creation is admitted.
+        var scopedExcel = scoped && !_doc.IsStage &&
+            _scopedExcelAppendOriginal is { } excel && excel.Identity == _scopedStructureIdentity &&
+            _scopedFeedKinds?.Contains(SqlExcelAppendCommand.FixtureKind) == true;
         AddRowButton.IsEnabled = enabled || scopedRow;
-        AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem;
+        AddOptionsButton.IsEnabled = enabled || scopedRow || scopedSystem || scopedExcel;
         var scopedCatalog = _scopedReadNonce is not null;
         CatalogAddButton.IsEnabled = enabled || visible && scopedCatalog && ScopedCatalogBrowseOwnerReady();
         CatalogAddButton.Content = scopedCatalog && !HasScopedCatalogInsertCapability ? "Справочник (просмотр)" : "Из справочника";

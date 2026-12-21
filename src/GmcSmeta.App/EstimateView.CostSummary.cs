@@ -978,10 +978,12 @@ public partial class EstimateView
     private void SummaryUpdateTransferButton()
     {
         if (SummaryTransferSmrButton is not { } button) return;
-        var pilot = SummaryPilotWritable();
-        button.IsEnabled = pilot && _estimate is { Locked: false } estimate &&
-            (_scopedReadNonce is null ? SummaryWriteReady && !_summaryCellWorkerActive : ScopedSummaryTransferReady(estimate));
-        button.ToolTip = !pilot
+        var scoped = _scopedReadNonce is not null;
+        // S-01 already admitted this target and captured its exact transfer original.
+        var supported = scoped || SummaryPilotWritable();
+        button.IsEnabled = supported && _estimate is { Locked: false } estimate &&
+            (scoped ? ScopedSummaryTransferReady(estimate) : SummaryWriteReady && !_summaryCellWorkerActive);
+        button.ToolTip = !supported
             ? "Запись разрешена только в тестовой базе GmcSmetaPilot_*."
             : _estimate?.Locked != false
                 ? "Смета подписана и заблокирована."
@@ -2324,7 +2326,7 @@ public partial class EstimateView
 
     internal async void SummaryTransferSmr_Click(object sender, RoutedEventArgs e)
     {
-        if (!SummaryPilotWritable())
+        if (_scopedReadNonce is null && !SummaryPilotWritable())
         {
             SetStatus("Перенос СМР доступен только в тестовой базе GmcSmetaPilot_*.", true);
             SummaryUpdateTransferButton();

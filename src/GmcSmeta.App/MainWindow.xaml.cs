@@ -1369,12 +1369,25 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return; // This branch contains only archived KP, not the whole active folder.
             }
-            AddObjectCommand(menuMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj =>
+            if (menuNonce is not null && menuMode == NavigationMode.Contracts)
             {
-                if (menuNonce is { } nonce)
-                    _ = RunOwnedEmptyKpAsync(obj, nonce, fromTree: true);
-                else NewContractFlow(obj.Id);
-            }, "FilePlus", !selected.Archived, ownedEmptyKp: true);
+                // In Contracts, "Добавить документ…" could only invoke a KP-only route.
+                // Keep the same admitted legal card as the object page button.
+                bool CanOpenLegalCard(ObjectRow obj) => ScopedShellCursor is { IsPartial: false } &&
+                    !_objectHeaderBusy && _objectHeaderPending is null && _ownedPageRenameDraft is null &&
+                    CanOpenOwnedObjectLegalCard(obj);
+                AddObjectCommand("Юридический договор…", obj =>
+                {
+                    if (CanOpenLegalCard(obj)) OpenAgreementCard(obj);
+                }, "File", CanOpenLegalCard(selected), ownedHeader: true);
+            }
+            else
+                AddObjectCommand(menuMode == NavigationMode.Kp ? "Новое КП…" : "Добавить документ…", obj =>
+                {
+                    if (menuNonce is { } nonce)
+                        _ = RunOwnedEmptyKpAsync(obj, nonce, fromTree: true);
+                    else NewContractFlow(obj.Id);
+                }, "FilePlus", !selected.Archived, ownedEmptyKp: true);
             AddObjectCommand("Импорт КП в эту папку…", obj => _ = ImportExcelForObjectAsync(obj.Id), "Upload", !selected.Archived, ownedHeader:true);
             menu.Items.Add(new Separator());
             AddObjectCommand("Переименовать", RenameObject, "Edit", !selected.Archived, "F2", ownedHeader:true);

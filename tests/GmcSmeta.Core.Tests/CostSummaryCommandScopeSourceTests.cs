@@ -321,7 +321,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         Assert.True(end > start);
         var transfer = source[start..end];
         Assert.Contains("SummaryTransferConfirmDialog.Confirm", transfer);
-        Assert.Contains("SummaryPilotWritable()", transfer);
+        Assert.Contains("if (_scopedReadNonce is null && !SummaryPilotWritable())", transfer);
         Assert.Contains("if (!SummaryWriteReady || _summaryCellWorkerActive)", transfer);
         Assert.Contains("if (!SummarySnapshotReady || _summaryCellWorkerActive ||", transfer);
         Assert.Contains("Данные сводной изменились во время подтверждения", transfer);
