@@ -741,7 +741,7 @@ public sealed class MaterialsSupplierActionSourceTests
         // without a procurement row in any view, but never to displayed groups,
         // components or mixed absent/existing rows through this batch route.
         Assert.Contains("var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&", owned);
-        Assert.Contains("ids.Length is > 1 and <= SqlProcurementFieldCommand.MaxPositions &&", owned);
+        Assert.Contains("ids.Length > 1 && SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) &&", owned);
         Assert.Contains("selection.All(row => !row.IsGroup && !row.IsSub) &&", owned);
         Assert.Contains("item is { ParentId: null, OrdinaryRootForm: not null }", owned);
         Assert.DoesNotContain("_materialsMode == \"kp\" && ids.Length is > 1", owned);

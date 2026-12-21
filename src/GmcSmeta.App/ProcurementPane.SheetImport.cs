@@ -167,7 +167,7 @@ public partial class ProcurementPane
                 if (IsCurrent()) SetStatus("Предпросмотр завершён. SQL не изменён.");
                 return;
             }
-            if (!ConfirmOwnedInvoiceApply(sheet, preview, command.Field) || !IsCurrent()) return;
+            if (!ConfirmOwnedInvoiceApply(sheet, preview, command.Field, command.HasOrderAndInvoice) || !IsCurrent()) return;
             if (!SubmitScopedBuyPrepared(SqlWriteExecutor.Prepare(command.Intent, command), basis))
                 SetStatus("Контекст закупок изменился. Импорт не отправлен.");
         }
@@ -178,10 +178,11 @@ public partial class ProcurementPane
         finally { _ownedSheetPreviewBusy = false; }
     }
 
-    private bool ConfirmOwnedInvoiceApply(string sheet, SqlServerProcurement.OwnedSheetPlan preview, SqlProcurementField field)
+    private bool ConfirmOwnedInvoiceApply(string sheet, SqlServerProcurement.OwnedSheetPlan preview, SqlProcurementField field, bool orderAndInvoice)
     {
         var (title,emptyValues,applyText)=field switch
         {
+            SqlProcurementField.OrderRef when orderAndInvoice => ("Импорт заказов и счетов","номера заказа и счёта","Заполнить оба номера"),
             SqlProcurementField.OrderRef => ("Импорт номеров заявок / заказов","пустые номера заявок / заказов","Заполнить номера"),
             SqlProcurementField.Stage => ("Импорт статусов закупки","пустые статусы закупки","Заполнить статусы"),
             SqlProcurementField.Supplier => ("Импорт поставщика","пустые поля «Поставщик»","Назначить поставщика"),
@@ -223,7 +224,7 @@ public partial class ProcurementPane
         panel.Children.Add(footer);
         var review=new TextBox
         {
-            Text=FormatOwnedInvoiceReview(preview, field), IsReadOnly=true, TextWrapping=TextWrapping.Wrap,
+            Text=FormatOwnedInvoiceReview(preview, field, orderAndInvoice), IsReadOnly=true, TextWrapping=TextWrapping.Wrap,
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto
         };
         panel.Children.Add(review);
@@ -234,9 +235,10 @@ public partial class ProcurementPane
     }
 
     internal static string FormatOwnedInvoiceReview(SqlServerProcurement.OwnedSheetPlan preview,
-        SqlProcurementField field=SqlProcurementField.InvoiceRef)
+        SqlProcurementField field=SqlProcurementField.InvoiceRef, bool orderAndInvoice=false)
     {
-        var inputs=SqlServerProcurement.RequireOwnedSheetFillInputs(preview,field);
+        var pair=orderAndInvoice ? SqlServerProcurement.ReviewOrderAndInvoice(preview) : null;
+        var inputs=pair?.Orders ?? SqlServerProcurement.RequireOwnedSheetFillInputs(preview,field);
         // Keep each workbook row on its own review line; show embedded
         // controls and bidi markers explicitly rather than hiding/reordering text.
         static string Visible(string value)=>string.Concat(value.Select(ch=>ch switch
@@ -262,7 +264,7 @@ public partial class ProcurementPane
         };
         return string.Join(Environment.NewLine,preview.Decisions.Select(d=>
             inputs.TryGetValue(d.PositionId!.Value,out var fill)
-                ? $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(field==SqlProcurementField.Stage ? SqlServerProcurement.StatusLabel(fill) : fill)}\""
+                ? pair is { } refs ? $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: заказ \"{Visible(fill)}\", счёт \"{Visible(refs.Invoices[d.PositionId.Value])}\"" : $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: \"{Visible(field==SqlProcurementField.Stage ? SqlServerProcurement.StatusLabel(fill) : fill)}\""
                 : $"Строка {d.WorkbookRow(preview.Rows)}, ID {d.PositionId}: без изменений (\"{Visible(Existing(d.PositionId.Value))}\")"));
     }
 

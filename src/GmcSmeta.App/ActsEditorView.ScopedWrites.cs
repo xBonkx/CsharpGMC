@@ -342,7 +342,7 @@ public partial class ActsEditorView
         SqlActChargeOriginal? extraEditHeader=null;
         (long PositionId,SqlActChargeOriginal Header)? specialEmptyDelete=null;
         var specialEmptyCandidate=graph is null && extraAdapter && sheet.Form.Length!=0 && extraGrossAdjustment==0 &&
-            ordinaryExtraScope && details.SmrMode=="pos" && !hasFormula &&
+            ordinaryExtraScope && (details.SmrMode=="pos" || manualSmr && details.Smr==0m) && !hasFormula &&
             sheet.Positions.Where(IsSavedEmptyExtra).Take(2).ToArray() is [var candidate] &&
             sheet.Positions.Any(p=>p.SystemId==candidate.SystemId && !p.OutOfKp && p.LineId>0 &&
                 p.LineQty>0m && p.LinePrice>0m) ? candidate : null;

@@ -125,6 +125,15 @@ internal static class WindowFitChecks
         yield return ("ContractDialog", () => new ContractDialog(
             "Объект", Array.Empty<(long, string, string)>(), Array.Empty<CompanyInfo>(),
             new[] { new ObjectTag("", "—") }, "kp"));
+        yield return ("ContractPropertiesWithoutForm", () =>
+        {
+            var info = new ContractInfo(1, 2, "kp", "1", "21.12.2026", "КП", null, null, 0,
+                "", "", false, null, "sum", 0, 0, 0, "", 0, null, "", "");
+            var dialog = new ContractDialog("Объект", info, [], [], [], false);
+            Require(dialog.TagCombo.SelectedItem?.ToString() == "— обычный",
+                "Свойства документа: пустая форма открывается как обычная.");
+            return dialog;
+        });
     }
 
     private static void AuditCapPolicy()

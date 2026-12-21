@@ -80,11 +80,17 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             selection.ToDictionary(row => row.Original.PositionId, row => row.CatalogId));
     }
 
+    // Keep every original per-row lock. Reserve five shared owner/directory keys;
+    // a created root needs up to four keys, a reassigned root up to seven.
+    internal static bool FitsCreationScope(int existing, int missing) =>
+        existing is >= 0 and <= SqlProcurementFieldCommand.MaxPositions && missing > 0 &&
+        7L * existing + 4L * missing + 5 <= SqlWriteScopeLocks.MaxDomainRequests;
+
     private static SqlMaterialSupplierCreateCommand CreateBatchCore(string nonce, SqlMaterialSupplierAbsence[] selection,
         SqlSupplierChoice? choice, string? name, Guid operation, Guid session, string? summaryName = null,
         IReadOnlyDictionary<long, long?>? summaryCatalogs = null)
     {
-        if (selection.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions)
+        if (selection.Length < 2 || !FitsCreationScope(0, selection.Length))
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
         var targets = selection.OrderBy(row => row.PositionId).ToArray();
         var first = targets[0];
@@ -511,12 +517,12 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return proofs;
     }
 
-    private void BindCreateBatch(SqlCommand cmd, SqlServerSuppliers.Identity? supplier)
+    private void BindCreateBatch(SqlCommand cmd, SqlServerSuppliers.Identity? supplier, int offset = 0, int? count = null)
     {
         cmd.Parameters.Add("@cid", SqlDbType.BigInt).Value = original.ContractId;
         cmd.Parameters.Add("@supplier", SqlDbType.BigInt).Value = (object?)supplier?.Id ?? DBNull.Value;
-        for (var i = 0; i < createTargets.Length; i++)
-            cmd.Parameters.Add($"@position{i}", SqlDbType.BigInt).Value = createTargets[i].PositionId;
+        for (var i = 0; i < (count ?? createTargets.Length); i++)
+            cmd.Parameters.Add($"@position{i}", SqlDbType.BigInt).Value = createTargets[offset + i].PositionId;
     }
 
     private const int TouchBytes = sizeof(long) + sizeof(int) + TouchNameLimit * sizeof(ushort);
@@ -879,26 +885,40 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     {
         var template = NativeSql(tx.IsolationLevel == IsolationLevel.ReadCommitted, supplier is not null,
             summaryFirst: summaryBatchCatalogIds is not null);
-        var sql = string.Concat(Enumerable.Range(0, createTargets.Length).Select(i => template
+        // Bound each SQL batch (two native result sets per row); all chunks stay
+        // inside the same transaction before and after the single journal receipt.
+        for (var start = 0; start < createTargets.Length; start += SqlProcurementFieldCommand.MaxPositions)
+        {
+            var count = Math.Min(SqlProcurementFieldCommand.MaxPositions, createTargets.Length - start);
+            if (!ReadNativeChunk(conn, tx, proofs, token, supplier, requireKeyShape && start == 0, template, start, count))
+                return false;
+        }
+        return true;
+    }
+
+    private bool ReadNativeChunk(SqlConnection conn, SqlTransaction tx, CreatedProof[]? proofs, CancellationToken token,
+        SqlServerSuppliers.Identity? supplier, bool requireKeyShape, string template, int start, int count)
+    {
+        var sql = string.Concat(Enumerable.Range(0, count).Select(i => template
             .Replace("@position", $"@position{i}", StringComparison.Ordinal)
             .Replace("@bytes", $"@bytes{i}", StringComparison.Ordinal)
             .Replace("@catalog", $"@catalog{i}", StringComparison.Ordinal)));
         using var cmd = new SqlCommand((requireKeyShape ? UniquePositionKeySql : "") + sql, conn, tx);
-        BindCreateBatch(cmd, supplier);
+        BindCreateBatch(cmd, supplier, start, count);
         cmd.Parameters.Add("@metaBytes", SqlDbType.BigInt).Value = 2L * SqlWriteBinaryCodec.MaxTextLength;
-        for (var i = 0; i < createTargets.Length; i++)
+        for (var i = 0; i < count; i++)
         {
-            cmd.Parameters.Add($"@bytes{i}", SqlDbType.BigInt).Value = 2L * createTargets[i].Name.Length;
+            cmd.Parameters.Add($"@bytes{i}", SqlDbType.BigInt).Value = 2L * createTargets[start + i].Name.Length;
             if (summaryBatchCatalogIds is not null)
                 cmd.Parameters.Add($"@catalog{i}", SqlDbType.BigInt).Value =
-                    (object?)summaryBatchCatalogIds[createTargets[i].PositionId] ?? DBNull.Value;
+                    (object?)summaryBatchCatalogIds[createTargets[start + i].PositionId] ?? DBNull.Value;
         }
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        for (var i = 0; i < createTargets.Length; i++)
+        for (var i = 0; i < count; i++)
         {
-            if (!ReadNativeResults(reader, createTargets[i], proofs?[i], supplier) ||
-                reader.NextResult() != (i < createTargets.Length - 1)) return false;
+            if (!ReadNativeResults(reader, createTargets[start + i], proofs?[start + i], supplier) ||
+                reader.NextResult() != (i < count - 1)) return false;
         }
         return true;
     }

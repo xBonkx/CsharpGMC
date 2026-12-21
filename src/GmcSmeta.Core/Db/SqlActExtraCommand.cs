@@ -403,12 +403,14 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
     }
 
     internal static bool CanDeleteSpecialEmpty(SqlActChargeOriginal header) =>
-        header.Identity is { SpecialForm:not null, SmrMode:"pos", Signed:false, GrossAdjustmentCents:0,
+        header.Identity is { SpecialForm:not null, Signed:false, GrossAdjustmentCents:0,
             SectionJson.Length:0, ManualTotalCents:-1, SmrBySystem:false, DiscountOverride:false,
             Discount:0d, ContractDiscount:0d } && header.Field==SqlActChargeField.Pnr &&
         header.ExtraFinancialStorageDigest is null && header.NativeRequisites is {Length:3} &&
         header.Value.Equals(SqlWriteValue.From(0d)) &&
-        header.UnselectedAmounts is [var transport, _] && transport.Equals(SqlWriteValue.From(0d));
+        header.UnselectedAmounts is [var transport, var smr] && transport.MatchesNative(0d) &&
+        (header.Identity.SmrMode=="pos" ||
+            SqlActChargeOriginal.SupportsMode(SqlActChargeField.Smr,header.Identity.SmrMode) && smr.MatchesNative(0d));
 
     internal static bool SameSpecialEmptyHeader(SqlActChargeOriginal expected,SqlActChargeOriginal actual) =>
         CanDeleteSpecialEmpty(expected) && CanDeleteSpecialEmpty(actual) && expected.ActId==actual.ActId &&
@@ -433,7 +435,8 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
             original.Lines.Any(line=>line.Formula.Contains('@')))
             throw new SqlWriteDependencyException("Нулевая доппозиция не подтверждена как своя строка без зависимостей.");
         if(original.Header.Identity.Form.Length!=0 &&
-            (!CanDeleteSpecialEmpty(original.Header) || original.SpecialRequisites is null ||
+            (!CanDeleteSpecialEmpty(original.Header) || !original.Header.UnselectedAmounts[1].MatchesNative(original.Smr) ||
+                original.SpecialRequisites is null ||
                 !original.Positions.Any(p=>p.Root && !p.Extra && p.SystemId==position.SystemId &&
                     original.Lines.Any(line=>line.PositionId==p.Id && line.Qty>0d && line.Price>0d))))
             throw new SqlWriteDependencyException("Не подтверждены реквизиты или неизменная оплачиваемая часть особой формы.");

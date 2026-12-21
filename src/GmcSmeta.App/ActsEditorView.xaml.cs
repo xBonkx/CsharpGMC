@@ -1180,7 +1180,9 @@ public partial class ActsEditorView : UserControl
             GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(menuRows);
         bool CanExecute() => menuTarget.ScopedNonce is null && CanRead() && !_signed && !_contractLocked;
         bool CanExtra() => CanRead() && CanOpenExtraEdit(hit);
-        bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() && ScopedExtraRowAvailable(hit);
+        bool CanExtraDelete() => menuTarget.ScopedNonce is not null && CanRead() &&
+            (ScopedExtraRowAvailable(hit) ||
+                menuRows is [var selected] && ReferenceEquals(selected,hit) && CanDeleteSavedEmptyExtra(hit));
         var rest = ContextMenuIcons.Create("Закрыть выделенное", "Check");
         bool CanFill() => menuTarget.ScopedNonce is null ? CanExecute() && menuRows.Length > 0 :
             CanRead() && CanFillScopedSelection(menuRows);

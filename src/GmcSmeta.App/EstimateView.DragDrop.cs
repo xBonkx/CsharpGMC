@@ -364,7 +364,7 @@ public partial class EstimateView
         {
             if (index.FindSection((int)draggingId) is not { } movingSection ||
                 movingSection.ParentSystemId != rootSystemId &&
-                (data.ScopedSnapshot is not null && (!ScopedSubsectionReparentReady || !IsDragPilot()) ||
+                (data.ScopedSnapshot is not null && !ScopedSubsectionReparentReady ||
                     _inlineStagesOn || _doc.IsStage || data.Preview?.MoneyFromStages == true))
                 return false;
             long? after = null;
@@ -539,9 +539,8 @@ public partial class EstimateView
                 selected[0].Source.SystemId != source.Ids[0] ||
                 source.Kind is not (DragKind.RootSystem or DragKind.Subsection)) return;
             long? parent = source.Kind == DragKind.Subsection ? destination.SystemId : null;
-            // Keep reparenting Pilot-only; the ordinary gesture only changes sibling order.
             allowReparent = selected[0].ParentSystemId != parent &&
-                source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady && IsDragPilot();
+                source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady;
             step = EstimateMovePreview.TryPlanSectionPlacement(snapshot, source.Ids[0], parent,
                 destination.AfterId, allowReparent: allowReparent);
         }
@@ -550,7 +549,8 @@ public partial class EstimateView
         if (step is not null && (!step.ChangesMoneyOwner || allowReparent))
             await ApplyScopedOrderAsync(snapshot, selected, step.Preview,
                 ownerBeforeAdmission: () => OwnerCurrent() && (source.Kind == DragKind.Rows
-                    ? ScopedPositionOrderAdmitted : _scopedFeedKinds?.Contains(SqlSectionOrderCommand.FixtureKind) == true));
+                    ? ScopedPositionOrderAdmitted : _scopedFeedKinds?.Contains(SqlSectionOrderCommand.FixtureKind) == true),
+                moneyPending: step.ChangesMoneyOwner, target: destination.SystemId);
     }
 
     private void QueueDragPlacement(EstimateDocument preview, DragPayload source, DragDestination destination)

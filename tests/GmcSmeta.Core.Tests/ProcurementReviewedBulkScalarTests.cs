@@ -27,6 +27,56 @@ public sealed class ProcurementReviewedBulkScalarTests
     }
 
     [Theory]
+    [InlineData("same-rows")]
+    [InlineData("another-field")]
+    [InlineData("conflicting-order")]
+    [InlineData("different-cohorts")]
+    [InlineData("no-id")]
+    [InlineData("linked")]
+    public void PairedSheetNumbersNeedSameExactRowsAndOneConfirmedUndo(string shape)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var epoch=Guid.NewGuid(); var session=Guid.NewGuid(); var op=Guid.NewGuid(); var group=Guid.NewGuid();
+        var target=new SqlServerProcurement.SheetCandidate(1,"С","А","шт",1,shape=="linked",null,"","ordered",
+            shape=="conflicting-order" ? "ручной" : "","",null,null,"","") { NativeSource="buy" };
+        var row=new SqlServerProcurement.SheetRow(1,"С","А","шт",1,"","","Z-10","IN-20",null,null,"",
+            shape=="another-field" ? "новое" : "");
+        var other=row with { PositionId=shape=="no-id" ? null : 2,Name="Б",OrderRef="",InvoiceRef=shape=="different-cohorts" ? "IN-30" : "" };
+        var targets=new[]{target,target with { Id=2,Name="Б",Linked=false }};
+        var rows=new[]{row,other};
+        var plan=new SqlServerProcurement.OwnedSheetPlan(17,null!,rows,SqlServerProcurement.PlanSheet(rows,targets,false),
+            targets,[],new string('A',64));
+        if(shape!="same-rows")
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>SqlServerProcurement.ReviewOrderAndInvoice(plan));
+            return;
+        }
+        var (orders,invoices)=SqlServerProcurement.ReviewOrderAndInvoice(plan)!.Value;
+        Assert.Equal("Z-10",Assert.Single(orders).Value);
+        Assert.Equal("IN-20",Assert.Single(invoices).Value);
+        var identity=Original(epoch,1,SqlProcurementField.DueDate).Identity;
+        SqlProcurementFieldCommand Part(SqlProcurementField field,IReadOnlyDictionary<long,string> inputs)
+        {
+            var original=new SqlProcurementFieldOriginal(identity,10001,field,SqlWriteValue.From(""),
+                field==SqlProcurementField.OrderRef ? SqlWriteValue.From("ordered") : null);
+            return SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,[original],op,session,inputs,default,group,
+                preserveSheetOrderStage:field==SqlProcurementField.OrderRef);
+        }
+        var cmd=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,Part(SqlProcurementField.OrderRef,orders),orders,
+            Part(SqlProcurementField.InvoiceRef,invoices));
+        static SqlWriteExecutionResult Confirm(SqlWriteIntent i)=>new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(i,i.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        Assert.Equal(new[]{"invoice_ref","order_ref","stage"},cmd.Intent.Changes.Select(c=>c.Target.Field));
+        var ack=Confirm(cmd.Intent);
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),ack,Guid.NewGuid()));
+        Assert.Equal(2,cmd.AdvanceConfirmed(session,ack).Count);
+        var undo=cmd.CreateInverse(session,ack,Guid.NewGuid());
+        var redo=undo.CreateInverse(session,Confirm(undo.Intent),Guid.NewGuid());
+        Assert.Equal(new[]{"","","ordered"},undo.Intent.Changes.Select(c=>(string)c.Desired.Value!));
+        Assert.Equal(cmd.Intent.Changes,redo.Intent.Changes.ToArray());
+    }
+
+    [Theory]
     [InlineData("Поставщик A","buy")]
     [InlineData("Цех № 1","shop")]
     public void SheetSupplierReceiptPreservesStageAndUndoRestoresNullAndExactSource(string name,string source)

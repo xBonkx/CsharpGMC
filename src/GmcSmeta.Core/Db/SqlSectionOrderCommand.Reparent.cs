@@ -8,7 +8,7 @@ internal sealed partial class SqlSectionOrderCommand
 {
     internal static SqlSectionOrderCommand CreateSubsectionMoveOwnedSchema32(string nonce,
         SqlSectionOrderOriginal original, Guid operation, Guid session, Guid group,
-        long subsection, long parent, long? after)
+        long subsection, long parent, long? after, IReadOnlyList<SqlSectionOrderOriginal.Entry> displayedMembers)
     {
         RequireReparentIdentity(original);
         if (!Guid.TryParseExact(nonce, "N", out _) || group == Guid.Empty ||
@@ -24,8 +24,11 @@ internal sealed partial class SqlSectionOrderCommand
             SqlWriteValue.From(e.Order), SqlWriteValue.From(orders[e.Id])))
             .Append(new(new(SqlWriteEntity.System, subsection, "parent_id"),
                 SqlWriteValue.From(moving.ParentId), SqlWriteValue.From(parent)));
+        var members = SqlSectionOrderOriginal.CaptureBoundedTree(displayedMembers, SqlPositionOrderOriginal.MaxPositions, minEntries: 0);
+        var witness = new SqlWriteExpectation(new(SqlWriteEntity.System, subsection, "reparent_members"),
+            SqlWriteValue.From(SqlActSignatureCommand.Digest(members)));
         return new(nonce, original, new(operation, session, FixtureKind, changes,
-            original.Dependencies(), group, original.ProtocolEpoch));
+            original.Dependencies().Append(witness), group, original.ProtocolEpoch));
     }
 
     // The mouse gesture is KP-only. Linked KP uses the same exact structural
@@ -67,6 +70,7 @@ internal sealed partial class SqlSectionOrderCommand
             { ParentId = e.Id == moving.Id ? newParent : e.ParentId, Order = next[e.Id] }).ToArray();
         SqlSectionOrderOriginal.RequireTree(projected);
         RequireNoReparentLinks(conn, tx, moving.Id);
+        RequireReparentMembership(conn, tx, moving.Id);
         using (var update = new SqlCommand("""
             UPDATE dbo.systems SET parent_id=@next
             WHERE id=@id AND contract_id=@contract AND parent_id=@old;
@@ -102,6 +106,22 @@ internal sealed partial class SqlSectionOrderCommand
         if (current.Identity != original.Identity || !current.Entries.SequenceEqual(projected))
             throw new DBConcurrencyException("Exact section hierarchy readback failed.");
         return new(intent, ordered.Changes.Append(new(parent.Target, parent.Expected, parent.Desired)));
+    }
+
+    private void RequireReparentMembership(SqlConnection conn, SqlTransaction tx, long subsection)
+    {
+        using var cmd = new SqlCommand("""
+            SELECT TOP(@limit) id,parent_id,[order],stage_src,out_of_kp FROM dbo.positions WITH (UPDLOCK,HOLDLOCK)
+            WHERE system_id=@section ORDER BY id;
+            """, conn, tx);
+        cmd.Parameters.Add("@section", SqlDbType.BigInt).Value = subsection;
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = SqlPositionOrderOriginal.MaxPositions + 1;
+        using var reader = cmd.ExecuteReader();
+        var rows = SqlPositionOrderOriginal.ReadMembers(reader, default);
+        var target = new SqlWriteTarget(SqlWriteEntity.System, subsection, "reparent_members");
+        var expected = Intent.Expectations.Single(e => e.Target == target).Expected;
+        if (reader.NextResult() || !expected.Equals(SqlWriteValue.From(SqlActSignatureCommand.Digest(rows))))
+            throw new SqlWriteDependencyException("Состав подраздела изменился. Обновите смету.");
     }
 
     private void RequireNoReparentLinks(SqlConnection conn, SqlTransaction tx, long subsection)

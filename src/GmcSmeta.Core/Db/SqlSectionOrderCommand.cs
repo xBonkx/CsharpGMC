@@ -56,10 +56,10 @@ internal sealed class SqlSectionOrderOriginal
 
     // All structural owners retain at most one excess entry as evidence
     // of an incomplete admission, before sorting/materializing the tree.
-    internal static IReadOnlyList<Entry> CaptureBoundedTree(IEnumerable<Entry> entries, int maxEntries = MaxSections)
+    internal static IReadOnlyList<Entry> CaptureBoundedTree(IEnumerable<Entry> entries, int maxEntries = MaxSections, int minEntries = 2)
     {
         var captured = entries.Take(maxEntries + 1).OrderBy(e => e.Id).ToArray();
-        RequireTree(captured, maxEntries);
+        RequireTree(captured, maxEntries, minEntries);
         return Array.AsReadOnly(captured);
     }
 
@@ -492,6 +492,11 @@ internal sealed partial class SqlSectionOrderCommand : ISqlWriteAdapter
             if(intent.Changes.Any(c=>c.Target.Field=="parent_id") &&
                 SqlSectionOrderOriginal.ReadOwnedIdentity(conn,tx,original.ContractId)!=original.Identity)
                 throw new SqlWriteDependencyException("Section reparent owner changed after the journal.");
+            if(intent.Changes.SingleOrDefault(c=>c.Target.Field=="parent_id") is { } parent)
+            {
+                RequireNoReparentLinks(conn,tx,parent.Target.Id);
+                RequireReparentMembership(conn,tx,parent.Target.Id);
+            }
         }
         return receipt;
     }

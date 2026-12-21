@@ -445,7 +445,7 @@ public partial class EstimateView
         if (_materialsMode != "kp" || basis is not { Locked: false, CanCreateSupplierRow: true, Directory: not null } ||
             _doc is not { Kind: "kp", IsStage: false, StageRest: false } ||
             _estimate is not { Locked: false, MoneyFromStages: false } ||
-            ids.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions || selection.Length != ids.Length ||
+            ids.Length < 2 || !SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) || selection.Length != ids.Length ||
             !ids.Any(basis.Originals.ContainsKey) || !ids.Any(basis.Absent.ContainsKey) ||
             _scopedMaterialsMarkup is not { } markup || !ReferenceEquals(markup.Cursor, basis.Cursor))
             return null;
@@ -467,7 +467,8 @@ public partial class EstimateView
             else return null;
         }
         var previous = existing.ToArray();
-        return remaining.Count == 0 && missing.Count > 0 && SqlMaterialSupplierCreateCommand.CanReassign(previous)
+        return remaining.Count == 0 && SqlMaterialSupplierCreateCommand.FitsCreationScope(previous.Length, missing.Count) &&
+            SqlMaterialSupplierCreateCommand.CanReassign(previous)
             ? (previous, missing.ToArray(), markup) : null;
     }
 
@@ -488,7 +489,7 @@ public partial class EstimateView
         // Selected absent independent roots may get one supplier in any view.
         // Displayed groups and components stay with their narrower routes.
         var firstBatch = basis.CanCreateSupplierRow && !basis.Locked && basis.Directory is not null &&
-            ids.Length is > 1 and <= SqlProcurementFieldCommand.MaxPositions &&
+            ids.Length > 1 && SqlMaterialSupplierCreateCommand.FitsCreationScope(0, ids.Length) &&
             selection.All(row => !row.IsGroup && !row.IsSub) &&
             ids.All(id => basis.Absent.TryGetValue(id, out var item) &&
                 item is { ParentId: null, OrdinaryRootForm: not null })

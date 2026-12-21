@@ -19,17 +19,17 @@ internal sealed class SqlPositionOrderOriginal
     internal Guid ProtocolEpoch=>Identity.ProtocolEpoch;
 
     private SqlPositionOrderOriginal(SqlSectionIdentity identity,long systemId,long? systemParent,long? systemStageSource,
-        IEnumerable<SqlSectionOrderOriginal.Entry> entries)
+        IEnumerable<SqlSectionOrderOriginal.Entry> entries, int minEntries = 2)
     {
         Identity=identity; SystemId=systemId; SystemParent=systemParent; SystemStageSource=systemStageSource;
-        Entries=SqlSectionOrderOriginal.CaptureBoundedTree(entries,MaxPositions);
+        Entries=SqlSectionOrderOriginal.CaptureBoundedTree(entries,MaxPositions,minEntries);
     }
 
     // The full native tree is taken from the same authoritative Snapshot as
     // the visible positions and contract identity. Never adopt later SQL order
     // values just because their displayed sibling order happens to match.
     internal static SqlPositionOrderOriginal FromDisplayed(SqlSectionIdentity identity,
-        EstimateDocument document, int systemId)
+        EstimateDocument document, int systemId, int minEntries = 2)
     {
         if (!identity.Schema32Fixture || identity.ContractId != document.ContractId ||
             identity.Locked || document.Locked ||
@@ -44,9 +44,9 @@ internal sealed class SqlPositionOrderOriginal
             .Select(p => p.Value.Order is int order
                 ? new SqlSectionOrderOriginal.Entry(p.Key, p.Value.ParentId, order, p.Value.StageSource, p.Value.Outside)
                 : throw new SqlWriteDependencyException("Exact native position order is unavailable."));
-        var original = new SqlPositionOrderOriginal(identity, systemId, section.ParentSystemId, source, entries);
+        var original = new SqlPositionOrderOriginal(identity, systemId, section.ParentSystemId, source, entries, minEntries);
         if (!SqlSectionOrderOriginal.MatchesDisplayedTree(original.Entries,
-            displayed.Select(r => ((long)r.Id, (long?)r.ParentPositionId)), MaxPositions))
+            displayed.Select(r => ((long)r.Id, (long?)r.ParentPositionId)), MaxPositions, minEntries))
             throw new SqlWriteDependencyException("Displayed position membership or order is incomplete.");
         return original;
     }
@@ -81,6 +81,14 @@ internal sealed class SqlPositionOrderOriginal
         var parent=reader.IsDBNull(0)?(long?)null:SqlInteger.ReadInt64(reader,0);
         var source=reader.IsDBNull(1)?(long?)null:SqlInteger.ReadInt64(reader,1);
         if(reader.Read() || !reader.NextResult()) throw new SqlWriteDependencyException("Ambiguous section.");
+        var entries=ReadMembers(reader,token);
+        if(reader.NextResult()) throw new InvalidDataException("Unexpected position order result.");
+        token.ThrowIfCancellationRequested();
+        return new(identity,systemId,parent,source,entries);
+    }
+
+    internal static IReadOnlyList<SqlSectionOrderOriginal.Entry> ReadMembers(SqlDataReader reader, CancellationToken token)
+    {
         var entries=new List<SqlSectionOrderOriginal.Entry>(Math.Min(256,MaxPositions));
         while(reader.Read())
         {
@@ -91,9 +99,7 @@ internal sealed class SqlPositionOrderOriginal
                 reader.IsDBNull(4)?null:SqlFlag.Read(reader,4)));
             if(entries.Count>MaxPositions) throw new SqlWriteDependencyException("Position order exceeds bounded scope.");
         }
-        if(reader.NextResult()) throw new InvalidDataException("Unexpected position order result.");
-        token.ThrowIfCancellationRequested();
-        return new(identity,systemId,parent,source,entries);
+        return entries;
     }
 
     internal IEnumerable<SqlWriteExpectation> Dependencies()

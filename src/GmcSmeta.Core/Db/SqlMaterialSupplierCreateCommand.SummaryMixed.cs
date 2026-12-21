@@ -11,8 +11,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session)
     {
         proposedName = RequireName(proposedName);
-        if (current.Length < 1 || absent.Length < 1 ||
-            (long)current.Length + absent.Length > SqlProcurementFieldCommand.MaxPositions ||
+        if (current.Length < 1 || !FitsCreationScope(current.Length, absent.Length) ||
             !CanReassign(current) || current.Any(row => row.Identity.ParentId is not null ||
                 row.LegalBase is not null || row.LegalOutOfKp == true || row.Companion?.Value is not string) ||
             current.Select(row => row.PositionId).Concat(absent.Select(row => row.Original.PositionId)).Distinct().Count()
@@ -60,9 +59,10 @@ internal sealed partial class SqlMaterialSupplierCreateCommand
         if (changed.Length > 0) WriteReassignedBatch(conn, tx, from, to, changed.Length);
         var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
 
-        SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx,
-            [.. changed.Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : summaryFirstName!)),
-             .. createTargets.Select(row => (row.PositionId, delete ? "" : summaryFirstName!))]);
+        foreach (var part in changed.Select(i => (rows[i].PositionId, delete ? old[i]?.Name ?? "" : summaryFirstName!))
+            .Concat(createTargets.Select(row => (row.PositionId, delete ? "" : summaryFirstName!)))
+            .Chunk(SqlProcurementFieldCommand.MaxPositions))
+            SqlServerCostSummary.LogSupplierAssignmentChanges(conn, tx, part);
         var receipt = new SqlWriteReceipt(intent, intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)))
         { GeneratedIdentity = EncodeBatchProof(proofs) };
         SqlWriteReceiptStore.Record(conn, tx, intent, receipt);

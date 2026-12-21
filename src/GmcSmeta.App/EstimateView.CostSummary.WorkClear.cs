@@ -30,15 +30,17 @@ public partial class EstimateView
         _summaryMode == "kp" && ScopedSummaryPlainPriceKp &&
         row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
 
-    private bool IsScopedSummarySamePriceGroup(SummaryRow row) =>
-        _summaryMode == "same" && ScopedSummaryPlainPriceKp &&
+    private bool IsScopedSummarySamePriceGroup(SummaryRow row, bool allowMain = false) =>
+        _summaryMode == "same" && (ScopedSummaryPlainPriceKp || allowMain && ScopedSummaryLegalMainPrice) &&
         row is { Kind: "pos", IsTransport: false, SupplierGroupKey: null };
 
-    private bool IsScopedSummaryLegalMainSystemHeading(SummaryRow row) =>
-        _scopedReadNonce is not null && _summaryMode == "kp" &&
+    private bool ScopedSummaryLegalMainPrice => _scopedReadNonce is not null &&
         _doc is { Kind: "main", IsStage: false, StageRest: false, IsKpArchived: false } &&
         _estimate is { Locked: false, MoneyFromStages: false } &&
-        _scopedSummaryFinancial?.LegalMainSummaryPriceProven == true &&
+        _scopedSummaryFinancial?.LegalMainSummaryPriceProven == true;
+
+    private bool IsScopedSummaryLegalMainSystemHeading(SummaryRow row) =>
+        ScopedSummaryLegalMainPrice && _summaryMode == "kp" &&
         row is { Kind: "system", SystemId: > 0, IsTransport: false, SupplierGroupKey: null };
 
     private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
@@ -124,8 +126,11 @@ public partial class EstimateView
         Func<bool> menuOwnerCurrent)
     {
         var legalMainSystem = IsScopedSummaryLegalMainSystemHeading(hit);
-        if (_summaryMode != "kp" || (!legalMainSystem && hit.Kind != "pos") ||
-            (legalMainSystem && (selection.Length != 1 ||
+        var kpSystem = IsScopedSummarySystemHeading(hit);
+        var sameGroup = IsScopedSummarySamePriceGroup(hit, allowMain: true);
+        var groupedPlan = legalMainSystem || kpSystem || sameGroup;
+        if ((!groupedPlan && (_summaryMode != "kp" || hit.Kind != "pos")) ||
+            (groupedPlan && (selection.Length != 1 ||
                 hit.MemberIds.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions)) ||
             _doc is not { Kind: "kp" or "main", IsStage: false, StageRest: false, IsKpArchived: false } document ||
             _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
@@ -148,11 +153,15 @@ public partial class EstimateView
         // Otherwise the same exact graph route is also valid for one row.
         const string purchase = "Очистить закупочную цену материала";
         var main = document.Kind == "main";
+        if (groupedPlan)
+        {
+            AddFinancialPlanClear(purchase);
+            return; // the other group actions have their own admissions
+        }
         if (main)
         {
             if (_scopedSummaryFinancial?.LegalMainSummaryPriceProven != true) return;
             AddFinancialPlanClear(purchase);
-            if (legalMainSystem) return;
             AddFinancialSaleClear("Очистить цену материала для клиента");
         }
         else if (selection.Length > 1)
@@ -292,11 +301,26 @@ public partial class EstimateView
             if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
                 document.Kind != basis.Original.Identity.Kind ||
                 document.Kind == "main" && !basis.LegalMainSummaryPriceProven) return;
+            var groupIds = groupedPlan ? hit.MemberIds.ToArray() : null;
+            var groupName = hit.Name;
+            var groupUnit = hit.Unit;
+            var priceKey = sameGroup ? MaterialsMerge.IdentityKey(groupName, groupUnit) : default;
+            bool InGroup(CostSummaryRow record) => sameGroup
+                ? MaterialsMerge.IdentityKey(record.Name, record.Unit) == priceKey : record.SystemId == system;
+            // Keep the existing KP group rule for filtered-out rows as well. The writer
+            // changes only the frozen visible members, never the entire native group.
+            if (groupedPlan && !main)
+            {
+                var hasPurchase = false;
+                foreach (var record in data.Rows)
+                {
+                    if (!InGroup(record)) continue;
+                    if (record is not { ProcurementIdentityKnown: true, Fact: false, Kids: false }) return;
+                    hasPurchase |= record.NativeProcurementId.HasValue;
+                }
+                if (!hasPurchase) return; // the plain numeric group already supplies this action
+            }
             var displayed = data.Rows.ToLookup(row => row.Id);
-            // The MAIN graph checks the full system inside the transaction;
-            // this subset identifies precisely the members shown under the heading.
-            var groupIds = legalMainSystem ? hit.MemberIds.ToArray() : null;
-            var systemName = hit.Name;
             var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[groupIds?.Length ?? selection.Length];
             var ids = new HashSet<long>();
             var hasValue = false;
@@ -309,7 +333,7 @@ public partial class EstimateView
                 SqlFinancialGraphCommand.SummarySaleTarget target = groupIds is null
                     ? new(row.PositionId, row.SystemId, row.Name, row.Unit)
                     : new(record.Id, record.SystemId, record.Name, record.Unit);
-                if ((groupIds is null ? !MatchesFinancialRow(row, target) : record.SystemId != system) ||
+                if ((groupIds is null ? !MatchesFinancialRow(row, target) : !InGroup(record)) ||
                     row.IsFact || !ids.Add(target.Position) ||
                     !SqlFinancialGraphCommand.TryGetSummaryMaterialClearEvidence(basis.Original, target,
                         "purchase_price", out var price, out var formula)) return;
@@ -324,13 +348,15 @@ public partial class EstimateView
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
             item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),
-                "purchase_price", caption, groupIds is null ? caption : $"{caption} в системе «{systemName}»",
+                "purchase_price", caption, groupIds is null ? caption : $"{caption} в группе «{groupName}»",
                 Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
                     FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
                     (groupIds is null
                         ? !selection.Where((row, i) => row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any()
-                        : IsScopedSummaryLegalMainSystemHeading(hit) && hit.SystemId == system &&
-                            hit.Name == systemName && groupIds.AsSpan().SequenceEqual(hit.MemberIds)));
+                        : (sameGroup ? IsScopedSummarySamePriceGroup(hit, allowMain: true) :
+                            main ? IsScopedSummaryLegalMainSystemHeading(hit) : IsScopedSummarySystemHeading(hit)) &&
+                            hit.SystemId == system && hit.Name == groupName && hit.Unit == groupUnit &&
+                            groupIds.AsSpan().SequenceEqual(hit.MemberIds)));
             menu.Items.Add(item);
         }
 

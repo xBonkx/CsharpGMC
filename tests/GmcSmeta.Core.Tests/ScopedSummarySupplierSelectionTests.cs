@@ -100,6 +100,40 @@ public sealed class ScopedSummarySupplierSelectionTests
         Assert.Throws<InvalidDataException>(() => undo.DecodeBatchProof(payload, new(different.Intent)));
     }
 
+    [Theory]
+    [InlineData(0, 248)]
+    [InlineData(32, 192)]
+    [InlineData(1, 200)]
+    public void WideMaterialsFirstAssignmentKeepsOneReceiptAndItsOwnInverse(int changed, int created)
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var choice = new SqlSupplierChoice(55, "Новый", epoch);
+        var existing = Enumerable.Range(1, changed).Select(i => Original(epoch, i, 13, "buy")).ToArray();
+        var absent = Enumerable.Range(1, created).Select(i => new SqlMaterialSupplierAbsence(1,
+            500 + i, epoch, 900 + i, 9, null, "Фланец", "шт", false, null, null) { OrdinaryRootForm = "kp" }).ToArray();
+        SqlMaterialSupplierCreateCommand Make(SqlMaterialSupplierAbsence[] targets) => changed == 0
+            ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, targets, choice, Guid.NewGuid(), session)
+            : SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, existing,
+                targets.Select(r => (r, (long?)null)).ToArray(), choice, choice.Name, Guid.NewGuid(), session);
+        var command = Make(absent);
+        _ = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.Equal(created + changed, command.Intent.Changes.Count);
+        var proofs = absent.Select(r => new SqlMaterialSupplierCreateCommand.CreatedProof(2000 + r.PositionId,
+            new DateTime(123456), "ПТО", new(choice.Id, choice.Name))).ToArray();
+        var payload = command.EncodeBatchProof(proofs);
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(x =>
+            new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired))) { GeneratedIdentity = payload };
+        var undo = command.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        _ = SqlWriteExecutor.Prepare(undo.Intent, undo);
+        Assert.Equal(proofs, undo.DecodeBatchProof(payload, new(command.Intent)));
+        Assert.Equal(created, undo.Intent.Changes.Count(c => c.Target.Field == "material_supplier_creation" && c.Desired.Value is null));
+        Assert.Equal(changed, undo.Intent.Changes.Count(c => c.Target.Field == "material_supplier_reassignment" && Equals(c.Desired.Value, "Прежний")));
+        if (changed != 1)
+            Assert.Throws<SqlWriteDependencyException>(() => Make([.. absent, absent[^1] with { PositionId = 9999 }]));
+    }
+
     [Fact]
     public void SummaryMixedAssignmentNeverQueuesTwoIndependentWrites()
     {

@@ -272,16 +272,16 @@ internal static class SqlSchema32SectionOrderChecks
         var linkedBasis=Capture(linkedContract);
         // Reject direct factory requests too: UI never offers these targets.
         Refuse<SqlWriteDependencyException>(()=>SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(
-            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedSub,linkedSub,null));
+            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedSub,linkedSub,null,[]));
         Refuse<SqlWriteDependencyException>(()=>SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(
-            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedSub,long.MaxValue,null));
+            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedSub,long.MaxValue,null,[]));
         Refuse<InvalidOperationException>(()=>SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(
-            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedRoot,linkedTarget,null));
+            nonce,linkedBasis,Guid.NewGuid(),session,Guid.NewGuid(),linkedRoot,linkedTarget,null,[]));
         Check(Capture(linkedContract).Entries.SequenceEqual(linkedBasis.Entries),
             "Invalid reparent factory changed the original hierarchy.");
-        SqlSectionOrderCommand Reparent(SqlSectionOrderOriginal basis,Guid owner)=>
+        SqlSectionOrderCommand Reparent(SqlSectionOrderOriginal basis,Guid owner,params SqlSectionOrderOriginal.Entry[] displayed)=>
             SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(nonce,basis,Guid.NewGuid(),
-                owner,Guid.NewGuid(),linkedSub,linkedTarget,null);
+                owner,Guid.NewGuid(),linkedSub,linkedTarget,null,displayed);
         var reparent=Reparent(linkedBasis,session);
         var staleReparent=Reparent(linkedBasis,peer);
         var agreementFence=new SqlWriteScopePlan([
@@ -345,7 +345,7 @@ internal static class SqlSchema32SectionOrderChecks
             tx.Commit();
         }
         var protectedBasis=Capture(linkedContract);
-        var protectedReparent=Reparent(protectedBasis,session);
+        var protectedReparent=Reparent(protectedBasis,session,new SqlSectionOrderOriginal.Entry(linkedPosition,null,0,null,false));
         Check(Execute(protectedReparent).State==SqlWriteExecutionState.Rejected &&
             Capture(linkedContract).Entries.SequenceEqual(protectedBasis.Entries),
             "Reparent admitted a subsection with linked procurement.");
@@ -391,7 +391,7 @@ internal static class SqlSchema32SectionOrderChecks
             tx.Commit();
         }
         var crossBasis=Capture(linkedContract);
-        var inbound=Reparent(crossBasis,session);
+        var inbound=Reparent(crossBasis,session,new SqlSectionOrderOriginal.Entry(localRoot,null,0,null,false));
         Check(Execute(inbound).State==SqlWriteExecutionState.Rejected &&
             Capture(linkedContract).SameScope(crossBasis),
             "Reparent admitted a component attached from another section.");
@@ -410,7 +410,7 @@ internal static class SqlSchema32SectionOrderChecks
             reverse.ExecuteNonQuery();
             tx.Commit();
         }
-        var outbound=Reparent(Capture(linkedContract),session);
+        var outbound=Reparent(Capture(linkedContract),session,new SqlSectionOrderOriginal.Entry(localRoot,null,0,null,false));
         Check(Execute(outbound).State==SqlWriteExecutionState.Rejected &&
             Capture(linkedContract).SameScope(crossBasis),
             "Reparent admitted a component attached to another section.");

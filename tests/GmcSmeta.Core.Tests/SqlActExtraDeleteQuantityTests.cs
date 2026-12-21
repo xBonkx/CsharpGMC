@@ -162,19 +162,23 @@ public sealed class SqlActExtraDeleteQuantityTests
             position.Id,0m,Guid.NewGuid(),session));
     }
 
-    [Fact]
-    public void SpecialEmptyPrivateExtraNeedsExactDsAndAnUnchangedPayableForm()
+    [Theory]
+    [InlineData("pos")]
+    [InlineData("sum")]
+    [InlineData("percent")]
+    [InlineData("systems")]
+    public void SpecialEmptyPrivateExtraNeedsExactDsAndAnUnchangedPayableForm(string smrMode)
     {
         const System.Reflection.BindingFlags access = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
         var date = new DateTime(2026,12,16);
         var form = SqlActChargeOriginal.RequireSpecialForm("dns",9,"dns","{}",20d,true);
         var scope = new SqlActChargeOriginal.Scope(Guid.NewGuid(),1,2,3,"v1","C","dns",
-            "1",date,date,date,"pos","main",null,"",null,false,SpecialForm:form);
-        SqlActChargeOriginal Header(SqlActChargeOriginal.Scope identity, bool haveDs, double transport = 0d)
+            "1",date,date,date,smrMode,"main",null,"",null,false,SpecialForm:form);
+        SqlActChargeOriginal Header(SqlActChargeOriginal.Scope identity, bool haveDs, double transport = 0d, double? smr = 0d)
         {
             var h = (SqlActChargeOriginal)typeof(SqlActChargeOriginal).GetConstructors(access).Single()
                 .Invoke([identity,4L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),true,
-                    new[] {SqlWriteValue.From(transport),SqlWriteValue.From(0d)},null,null]);
+                    new[] {SqlWriteValue.From(transport),SqlWriteValue.From(smr)},null,null]);
             if(haveDs) typeof(SqlActChargeOriginal).GetProperty("NativeRequisites",access)!
                 .SetValue(h,new byte[]?[] { null, [], [65,0] });
             return h;
@@ -190,7 +194,17 @@ public sealed class SqlActExtraDeleteQuantityTests
         SqlActExtraCommand Delete(SqlActExtraCommand.Original value) =>
             SqlActExtraCommand.Delete(Guid.NewGuid().ToString("N"),value,empty.Id,Guid.NewGuid(),Guid.NewGuid());
 
-        Assert.True(Delete(original).IsDeletion);
+        var command=Delete(original);
+        Assert.True(command.IsDeletion);
+        Assert.False(command.SupportsStructuralHistory);
+        Assert.Equal(smrMode=="pos",command.Intent.Changes.Any(c=>c.Target.Field=="smr_amount"));
+        if(smrMode!="pos")
+        {
+            foreach(var amount in new double?[]{null, -0d, 0.001d, 12.34d})
+                Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,true,smr:amount)}));
+            Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Smr=1d}));
+            Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope with {SmrMode="unknown"},true)}));
+        }
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Header=Header(scope,false)}));
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {SpecialRequisites=null}));
         Assert.Throws<SqlWriteDependencyException>(()=>Delete(original with {Positions=[empty],Lines=[zero]}));
@@ -208,6 +222,10 @@ public sealed class SqlActExtraDeleteQuantityTests
         Assert.Contains("scopedSelection is [var empty]", route);
         Assert.Contains("SequenceEqual(scopedSelection)", route);
         Assert.Contains("await DeleteScopedExtraAsync(empty,scopedTarget,SameEmptySelection);", route);
+        var menu = ui.Split("bool CanExtraDelete()", StringSplitOptions.None)[1].Split("var rest =", StringSplitOptions.None)[0];
+        Assert.Contains("CanRead()", menu);
+        Assert.Contains("ScopedExtraRowAvailable(hit) ||", menu);
+        Assert.Contains("menuRows is [var selected] && ReferenceEquals(selected,hit) && CanDeleteSavedEmptyExtra(hit)",menu);
         var scoped = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
         var delete = scoped.Split("private async Task DeleteScopedExtraAsync(", StringSplitOptions.None)[1]
             .Split("private static ScopedActInputs ReadScopedActInputs", StringSplitOptions.None)[0];

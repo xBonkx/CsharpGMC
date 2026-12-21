@@ -51,6 +51,8 @@ public sealed class SqlSectionOrderTerminalTests
         Assert.Contains("!original.Advance(receipt).SameScope(confirmed)", core);
         Assert.Contains("!current.Collateral!.SequenceEqual(confirmed.Collateral!)", core);
         Assert.Contains("Section reparent owner changed after the journal.", core[terminal..]);
+        Assert.Contains("RequireNoReparentLinks(conn,tx,parent.Target.Id)",core[terminal..]);
+        Assert.Contains("RequireReparentMembership(conn,tx,parent.Target.Id)",core[terminal..]);
         var executor = Source("SqlWriteExecutor.cs");
         var dispatch = executor.IndexOf("sectionOrder.ApplyAndRecordOwned(conn, tx, intent)", StringComparison.Ordinal);
         Assert.True(dispatch >= 0 && dispatch < executor.IndexOf("var receipt = adapter.Apply(", StringComparison.Ordinal));
@@ -86,6 +88,46 @@ public sealed class SqlSectionOrderTerminalTests
         Assert.NotEqual(before, Read(7, "Вентиляция ", double.Epsilon, "", null));
         Assert.NotEqual(before, Read(7, "Вентиляция ", 0d, null, null));
         Assert.NotEqual(before, Read(7, "Вентиляция ", 0d, "", ""));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ReparentPinsDisplayedSubsectionMembershipAcrossItsOwnInverse(int count)
+    {
+        const int from=2,to=3,sub=12;
+        var owner=new SqlSectionIdentity(1,1,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var rows=new List<GmcSmeta.Core.Domain.EstimateRow>();
+        foreach(var id in new[]{from,sub,to})
+        {
+            rows.Add(new(GmcSmeta.Core.Domain.RowKind.System,id==sub?1:0,rows.Count,id,false,"","Раздел","",0,0,0,null,false,"")
+                { SystemId=id, ParentSystemId=id==sub?from:null });
+            if(id==sub) for(var j=0;j<count;j++)
+                rows.Add(new(GmcSmeta.Core.Domain.RowKind.Position,2,rows.Count,100+j,false,"","Строка","шт",1,1,1,null,false,""){ SystemId=sub });
+        }
+        var positions=rows.Where(r=>!r.IsSystem).ToArray();
+        var doc=new GmcSmeta.Core.Domain.EstimateDocument(1,"","","","","",22,false,false,"",3,count,rows,positions,
+            new(1,"kp","",22,0,0,0,0,0,count)) {
+            NativeSectionOrders=new Dictionary<int,int?>{[from]=0,[sub]=1,[to]=2},
+            NativeSectionSources=new Dictionary<int,long?>{[from]=null,[sub]=null,[to]=null},
+            NativePositionOrders=positions.ToDictionary(r=>r.Id,r=>(sub,(int?)null,(int?)r.SortKey,(long?)null,(bool?)false))
+        };
+        var tree=SqlSectionOrderOriginal.FromDisplayed(owner,doc);
+        var members=SqlPositionOrderOriginal.FromDisplayed(owner,doc,sub,minEntries:0).Entries;
+        if(count<2) Assert.Throws<SqlWriteDependencyException>(()=>SqlPositionOrderOriginal.FromDisplayed(owner,doc,sub));
+        var session=Guid.NewGuid();
+        var command=SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(Guid.NewGuid().ToString("N"),tree,
+            Guid.NewGuid(),session,Guid.NewGuid(),sub,to,null,members);
+        var receipt=new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var result=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var undo=command.CreateInverse(session,result,Guid.NewGuid());
+        var proof=command.Intent.Expectations.Single(x=>x.Target.Field=="reparent_members");
+        Assert.Equal(proof,undo.Intent.Expectations.Single(x=>x.Target==proof.Target));
+        Assert.Equal(SqlWriteValue.From(SqlActSignatureCommand.Digest(members)),proof.Expected);
+        var peer=members.Append(new(999,null,99)).ToArray();
+        Assert.NotEqual(SqlWriteValue.From(SqlActSignatureCommand.Digest(peer)),proof.Expected);
+        Assert.Throws<InvalidOperationException>(()=>command.CreateInverse(Guid.NewGuid(),result,Guid.NewGuid()));
     }
 
     private static string Source(string name, [CallerFilePath] string test = "") =>

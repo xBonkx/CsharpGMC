@@ -245,7 +245,7 @@ public partial class EstimateView
     }
 
     private async Task ApplyScopedOrderAsync(EstimateDocument snapshot, EditableEstimateRow[] selection,
-        EstimateDocument preview, Func<bool>? ownerBeforeAdmission = null)
+        EstimateDocument preview, Func<bool>? ownerBeforeAdmission = null, bool moneyPending = false, long target = 0)
     {
         if (!ScopedStructureReady(snapshot, selection, reorder: true) || ownerBeforeAdmission?.Invoke() == false) return;
         var nonce = _scopedReadNonce!;
@@ -274,9 +274,12 @@ public partial class EstimateView
                     var siblings = Sections(preview).Where(e => e.ParentId == parent).Select(e => e.Id).ToArray();
                     var at = Array.IndexOf(siblings, (long)row.Source.SystemId);
                     if (at < 0) throw new SqlWriteDependencyException("Целевой подраздел отсутствует.");
-                    command = SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(nonce, original,
-                        Guid.NewGuid(), _scopedSession, Guid.NewGuid(), row.Source.SystemId, parent,
-                        at == 0 ? null : siblings[at - 1]);
+                    var subsection = row.Source.SystemId;
+                    var session = _scopedSession;
+                    command = await Task.Run(() => SqlSectionOrderCommand.CreateSubsectionMoveOwnedSchema32(nonce, original,
+                        Guid.NewGuid(), session, Guid.NewGuid(), subsection, parent,
+                        at == 0 ? null : siblings[at - 1], SqlPositionOrderOriginal.FromDisplayed(original.Identity,
+                            snapshot, subsection, minEntries: 0).Entries));
                 }
                 prepared = SqlWriteExecutor.Prepare(command.Intent, command);
             }
@@ -300,7 +303,7 @@ public partial class EstimateView
             }
             if (!ScopedStructureReady(snapshot, selection, reorder: true) || ownerBeforeAdmission?.Invoke() == false)
                 throw new SqlWriteDependencyException("Выделение или смета изменились.");
-            var display = ScopedMoveDisplay(snapshot, preview);
+            var display = ScopedMoveDisplay(snapshot, preview, moneyPending, target);
             await SubmitScopedEstimateAsync(prepared, "Перестановка", "order",
                 string.Join(", ", selection.Select(r => r.Name)),
                 ownerBeforeAdmission: ownerBeforeAdmission, cellOutcome: display.Complete, displayAccepted: display.Begin);

@@ -427,7 +427,7 @@ public static partial class SqlServerProcurement
     private static string ReadOwnedSheetNativeProof(SqlConnection conn, SqlTransaction tx,
         int contractId, IReadOnlySet<long> ids, CancellationToken token, bool preserveOthersOnly = false,
         IReadOnlySet<long>? invoiceWrites = null, SqlProcurementField field = SqlProcurementField.InvoiceRef,
-        IReadOnlySet<long>? requiredLegacyFillParity = null)
+        IReadOnlySet<long>? requiredLegacyFillParity = null, bool orderAndInvoice = false)
     {
         if (ids.Count == 0) return "";
         if (ids.Count > MaxOwnedSheetRows || ids.Any(id => id <= 0))
@@ -449,7 +449,7 @@ public static partial class SqlServerProcurement
         var supplier = skipSupplier ? "NULL AS supplier_id,NULL AS supplier_name" : "pr.supplier_id,sup.name AS supplier_name";
         var source = preserveOthersOnly && field is (SqlProcurementField.Stage or SqlProcurementField.Supplier) ? "NULL AS source" : "pr.source";
         var order = preserveOthersOnly && field==SqlProcurementField.OrderRef ? "NULL AS order_ref" : "pr.order_ref";
-        var invoice = preserveOthersOnly && field==SqlProcurementField.InvoiceRef ? "NULL AS invoice_ref" : "pr.invoice_ref";
+        var invoice = preserveOthersOnly && (field==SqlProcurementField.InvoiceRef || orderAndInvoice) ? "NULL AS invoice_ref" : "pr.invoice_ref";
         var due = preserveOthersOnly && field==SqlProcurementField.DueDate ? "NULL AS due_date" : "pr.due_date";
         var cost = preserveOthersOnly && field==SqlProcurementField.FactCost ?
             "CAST(NULL AS binary(8)) AS cost_price" : "CONVERT(binary(8),pr.cost_price) AS cost_price";
@@ -476,7 +476,11 @@ public static partial class SqlServerProcurement
                 supplier=mask+"supplier_id END AS supplier_id,CASE WHEN p.id IN ("+written+") THEN NULL ELSE sup.name END AS supplier_name";
                 source=mask+"source END AS source";
             }
-            else if(field==SqlProcurementField.OrderRef) order=mask+"order_ref END AS order_ref";
+            else if(field==SqlProcurementField.OrderRef)
+            {
+                order=mask+"order_ref END AS order_ref";
+                if(orderAndInvoice) invoice=mask+"invoice_ref END AS invoice_ref";
+            }
             else if(field==SqlProcurementField.InvoiceRef) invoice=mask+"invoice_ref END AS invoice_ref";
             else if(field==SqlProcurementField.DueDate) due=mask+"due_date END AS due_date";
             else if(field==SqlProcurementField.FactCost) cost="CASE WHEN p.id IN ("+written+") THEN NULL ELSE CONVERT(binary(8),pr.cost_price) END AS cost_price";

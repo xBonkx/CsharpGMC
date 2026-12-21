@@ -42,22 +42,25 @@ public sealed class EstimateDragMarkerSourceTests
     }
 
     [Fact]
-    public void OrdinaryScopedSubsectionDragStaysUnderItsOwnParent()
+    public void OrdinaryScopedSubsectionDragUsesItsOwnReparentCommandAndShowsMoneyAsPending()
     {
         var drag = AppResourceSource.ReadSource("EstimateView.DragDrop.cs");
         var target = drag.Split("if (data.Kind == DragKind.Subsection)", 2)[1]
             .Split("// Python:", 2)[0];
         Assert.Contains("movingSection.ParentSystemId != rootSystemId &&", target);
-        Assert.Contains("data.ScopedSnapshot is not null && (!ScopedSubsectionReparentReady || !IsDragPilot())", target);
+        Assert.Contains("data.ScopedSnapshot is not null && !ScopedSubsectionReparentReady", target);
         Assert.Contains("x.ParentSystemId == rootSystemId", target);
 
         var drop = drag.Split("private async Task DropScopedOrderAsync(", 2)[1]
             .Split("private void QueueDragPlacement(", 2)[0];
         Assert.Contains("selected[0].ParentSystemId != parent &&", drop);
-        Assert.Contains("source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady && IsDragPilot()", drop);
+        Assert.Contains("source.Kind == DragKind.Subsection && ScopedSubsectionReparentReady;", drop);
         Assert.Contains("TryPlanSectionPlacement(snapshot, source.Ids[0], parent,", drop);
         Assert.Contains("destination.AfterId, allowReparent: allowReparent)", drop);
         Assert.Contains("!step.ChangesMoneyOwner || allowReparent", drop);
+        Assert.DoesNotContain("IsDragPilot()", target + drop);
+        Assert.Contains("moneyPending: step.ChangesMoneyOwner", drop);
+        Assert.Contains("ScopedMoveDisplay(snapshot, preview, moneyPending", AppResourceSource.ReadSource("EstimateView.ScopedStructure.cs"));
     }
 
     [Fact]

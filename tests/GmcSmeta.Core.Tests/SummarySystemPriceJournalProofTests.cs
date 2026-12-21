@@ -266,15 +266,29 @@ public sealed class SummarySystemPriceJournalProofTests
         var source = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
         Assert.Contains("var legalMainSystem = IsScopedSummaryLegalMainSystemHeading(hit)", source);
         Assert.Contains("selection.Length != 1", source);
-        Assert.Contains("if (legalMainSystem) return;", source);
+        Assert.Contains("if (groupedPlan)", source);
         var start = source.IndexOf("void AddFinancialPlanClear", StringComparison.Ordinal);
         var fallback = source[start..source.IndexOf("void AddFinancialSaleClear", start, StringComparison.Ordinal)];
-        Assert.Contains("legalMainSystem ? hit.MemberIds.ToArray() : null", fallback);
-        Assert.Contains("record.SystemId != system", fallback);
+        Assert.Contains("groupedPlan ? hit.MemberIds.ToArray() : null", fallback);
+        Assert.Contains("record.SystemId == system", fallback);
         Assert.Contains("ProcurementIdentityKnown: true, Fact: false, Kids: false", fallback);
         Assert.Contains("groupIds.AsSpan().SequenceEqual(hit.MemberIds)", fallback);
         Assert.Contains("CreateSummaryPlanClear(basis.Original, targets", fallback);
         Assert.Contains("ReferenceEquals(basis, _scopedSummaryFinancial)", fallback);
+    }
+
+    [Fact]
+    public void PurchasedGroupClearUsesOnlyTheFrozenSystemOrSameNameAndUnitSelection()
+    {
+        var source = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        Assert.Contains("var groupedPlan = legalMainSystem || kpSystem || sameGroup", source);
+        Assert.Contains("if (groupedPlan)", source);
+        Assert.Contains("record.SystemId == system", source);
+        Assert.Contains("MaterialsMerge.IdentityKey(record.Name, record.Unit) == priceKey", source);
+        Assert.Contains("if (!InGroup(record)) continue;", source);
+        Assert.Contains("if (!hasPurchase) return;", source);
+        Assert.Contains("groupIds.AsSpan().SequenceEqual(hit.MemberIds)", source);
+        Assert.Contains("hit.Unit == groupUnit", source);
     }
 
     [Fact]

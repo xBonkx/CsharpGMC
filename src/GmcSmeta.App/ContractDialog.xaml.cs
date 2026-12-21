@@ -166,6 +166,7 @@ public partial class ContractDialog : Window
     private void FillTags(IReadOnlyList<ObjectTag> tags, string current)
     {
         var items = tags.Select(t => new TagItem(t.Key, t.Caption)).ToList();
+        if (items.Count == 0) items.Add(new(current, current.Length == 0 ? "— обычный" : current));
         TagCombo.ItemsSource = items;
         TagCombo.SelectedItem = items.FirstOrDefault(t => t.Key == (current ?? "")) ?? items[0];
     }

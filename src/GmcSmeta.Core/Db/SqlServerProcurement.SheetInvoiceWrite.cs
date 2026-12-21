@@ -13,6 +13,8 @@ public static partial class SqlServerProcurement
         private readonly OwnedSheetPlan? displayed;
         private readonly int contractId;
         private readonly SqlProcurementFieldCommand writer;
+        private readonly SqlProcurementFieldCommand? pairedInvoice;
+        internal bool HasOrderAndInvoice => pairedInvoice is not null;
         private readonly HashSet<long> ids;
         private readonly HashSet<long> reviewedIds;
         internal const string FixtureKind="fixture32_procurement_excel_invoice";
@@ -24,13 +26,14 @@ public static partial class SqlServerProcurement
         internal SqlProcurementField Field=>writer.Field;
 
         internal OwnedSheetInvoiceWrite(string nonce,OwnedSheetPlan displayed,SqlProcurementFieldCommand writer,
-            IReadOnlyDictionary<long,string> inputs)
-            : this(nonce,displayed,writer,displayed.NativeTargetProof)
+            IReadOnlyDictionary<long,string> inputs,SqlProcurementFieldCommand? pairedInvoice=null)
+            : this(nonce,displayed,writer,displayed.NativeTargetProof,pairedInvoice)
         {
             if(!ids.SetEquals(inputs.Keys)) throw new SqlWriteDependencyException("Изменился состав счетов импорта.");
         }
 
-        private OwnedSheetInvoiceWrite(string nonce,OwnedSheetPlan? displayed,SqlProcurementFieldCommand writer,string provenance)
+        private OwnedSheetInvoiceWrite(string nonce,OwnedSheetPlan? displayed,SqlProcurementFieldCommand writer,string provenance,
+            SqlProcurementFieldCommand? pairedInvoice=null)
         {
             FixtureNonce=nonce;
             this.displayed=displayed;
@@ -43,18 +46,25 @@ public static partial class SqlServerProcurement
                 c.Target.Field=="stage" && !c.Expected.Equals(c.Desired)))
                 throw new SqlWriteDependencyException("Импорт номеров заявок не должен менять статус.");
             ids=writer.PositionIds.ToHashSet();
+            this.pairedInvoice=pairedInvoice;
+            if(pairedInvoice is { } second && (Field!=SqlProcurementField.OrderRef ||
+                second.Field!=SqlProcurementField.InvoiceRef || !writer.ReadbackKeys().SequenceEqual(second.ReadbackKeys()) ||
+                second.ContractId!=contractId || second.FixtureNonce!=nonce || writer.FixtureNonce!=nonce ||
+                second.Intent.OperationId!=writer.Intent.OperationId || second.Intent.ClientSessionId!=writer.Intent.ClientSessionId ||
+                second.Intent.ProtocolEpoch!=writer.Intent.ProtocolEpoch || second.Intent.AtomicGroupId!=writer.Intent.AtomicGroupId))
+                throw new SqlWriteDependencyException("Для заказа и счёта требуется один состав строк и одна операция.");
             // Undo owns only actual invoice writes. The forward operation
             // also witnesses the untouched rows from the reviewed sheet.
             reviewedIds=displayed is null ? ids : displayed.Targets.Select(row=>row.Id).ToHashSet();
             // The exact sheet witness is part of the outer immutable request.
             // Matching field writes cannot replay a different reviewed preimage.
             var inner=writer.Intent;
-            Intent=new(inner.OperationId,inner.ClientSessionId,FixtureKind,inner.Changes,
-                inner.Expectations.Append(new SqlWriteExpectation(
+            Intent=new(inner.OperationId,inner.ClientSessionId,FixtureKind,inner.Changes.Concat(pairedInvoice?.Intent.Changes.AsEnumerable() ?? []),
+                inner.Expectations.Concat(pairedInvoice?.Intent.Expectations.AsEnumerable() ?? []).Append(new SqlWriteExpectation(
                     new(SqlWriteEntity.Contract,contractId,"excel_invoice_source"),
                     SqlWriteValue.From(provenance))),
                 inner.AtomicGroupId,inner.ProtocolEpoch);
-            Scope=new(writer.PrepareScope(inner).Requests.Append(
+            Scope=new(writer.PrepareScope(inner).Requests.Concat(pairedInvoice?.PrepareScope(pairedInvoice.Intent).Requests.AsEnumerable() ?? []).Append(
                 new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,contractId,
                     SqlWriteScopeRole.State),SqlWriteLockMode.Exclusive)));
             SqlWriteScopeLocks.RequireDomainBudget(Scope);
@@ -87,7 +97,15 @@ public static partial class SqlServerProcurement
                     requiredLegacyFillParity:ids);
                 RequireSameInvoiceSheet(preview,latest);
             }
-            writer.Validate(conn,tx,writer.Intent);
+            try
+            {
+                writer.Validate(conn,tx,writer.Intent);
+                pairedInvoice?.Validate(conn,tx,pairedInvoice.Intent);
+            }
+            catch(SqlWriteConflictException conflict) when(HasOrderAndInvoice)
+            {
+                throw new SqlWriteConflictException(conflict.Conflict with { Isolated=false });
+            }
         }
 
         public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) =>
@@ -102,14 +120,16 @@ public static partial class SqlServerProcurement
             RequireIntent(intent);
             CancellationToken token=default;
             var protectedBefore=ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token,
-                preserveOthersOnly:true,invoiceWrites:ids,field:Field,
+                preserveOthersOnly:true,invoiceWrites:ids,field:Field,orderAndInvoice:HasOrderAndInvoice,
                 requiredLegacyFillParity:displayed is not null ? ids : null);
             var applied=writer.Apply(conn,tx,writer.Intent);
-            var receipt=new SqlWriteReceipt(Intent,applied.Changes);
+            var secondary=pairedInvoice?.Apply(conn,tx,pairedInvoice.Intent);
+            var receipt=new SqlWriteReceipt(Intent,applied.Changes.Concat(secondary?.Changes.AsEnumerable() ?? []));
             if(recordReceipt) SqlWriteReceiptStore.Record(conn,tx,Intent,receipt);
             // OUTPUT precedes triggers. In the executor the SAME existing proof
             // runs after business audit AND journal INSERT, before the sole COMMIT.
             // A journal-side mutation therefore rolls back with the receipt.
+            if(pairedInvoice is not null) pairedInvoice.VerifyTerminalOwnedFields(conn,tx);
             if(Field==SqlProcurementField.Supplier)
                 writer.VerifyTerminalOwnedFields(conn,tx);
             else
@@ -123,24 +143,30 @@ public static partial class SqlServerProcurement
                     throw new InvalidDataException("Сохранённые реквизиты отличаются от операции импорта.");
             }
             if(!string.Equals(protectedBefore,ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token,
-                    preserveOthersOnly:true,invoiceWrites:ids,field:Field),StringComparison.Ordinal))
+                    preserveOthersOnly:true,invoiceWrites:ids,field:Field,orderAndInvoice:HasOrderAndInvoice),StringComparison.Ordinal))
                 throw new InvalidDataException("Сохранённые реквизиты или соседние поля отличаются от операции импорта.");
             return receipt;
         }
 
-        private SqlWriteExecutionResult ConfirmInner(Guid owner,SqlWriteExecutionResult result)
+        private SqlWriteExecutionResult ConfirmInner(Guid owner,SqlWriteExecutionResult result,SqlProcurementFieldCommand part)
         {
             var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
             return new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
-                new SqlWriteReceipt(writer.Intent,receipt.Changes),result.AlreadyRecorded);
+                new SqlWriteReceipt(part.Intent,HasOrderAndInvoice ?
+                    receipt.Changes.Where(c=>SqlWriteReceipt.FindTarget(part.Intent,c.Target)>=0) : receipt.Changes),result.AlreadyRecorded);
         }
 
         internal IReadOnlyList<SqlProcurementFieldOriginal> AdvanceConfirmed(Guid owner,SqlWriteExecutionResult result) =>
-            writer.AdvanceConfirmed(owner,ConfirmInner(owner,result));
+            pairedInvoice is null ? writer.AdvanceConfirmed(owner,ConfirmInner(owner,result,writer)) :
+                writer.AdvanceConfirmed(owner,ConfirmInner(owner,result,writer)).Concat(
+                    pairedInvoice.AdvanceConfirmed(owner,ConfirmInner(owner,result,pairedInvoice))).ToArray();
 
         internal OwnedSheetInvoiceWrite CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
         {
-            var inverse=writer.CreateInverse(owner,ConfirmInner(owner,result),operation);
+            var inverse=writer.CreateInverse(owner,ConfirmInner(owner,result,writer),operation);
+            if(pairedInvoice is not null)
+                return new(FixtureNonce,null,inverse,Intent.RequestFingerprint,
+                    pairedInvoice.CreateInverse(owner,ConfirmInner(owner,result,pairedInvoice),operation));
             return new(FixtureNonce,null,inverse,Intent.RequestFingerprint);
         }
     }
@@ -172,7 +198,8 @@ public static partial class SqlServerProcurement
             Suppliers=Array.AsReadOnly(displayed.Suppliers.Take(2).ToArray())
         };
         var field=ClassifyOwnedSheetFill(displayed);
-        var inputs=RequireOwnedSheetFillInputs(displayed,field);
+        var pair=field==SqlProcurementField.OrderRef ? ReviewOrderAndInvoice(displayed) : null;
+        var inputs=pair?.Orders ?? RequireOwnedSheetFillInputs(displayed,field);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             var cursor=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed.Cursor);
@@ -203,7 +230,17 @@ public static partial class SqlServerProcurement
                 ? PrepareSheetSupplier(conn,tx,ct,nonce,displayed,originals,operation,session,group)
                 : SqlProcurementFieldCommand.CreateOwnedSchema32Group(
                     nonce,originals,operation,session,inputs,default,group,preserveSheetOrderStage:field==SqlProcurementField.OrderRef);
-            var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
+            SqlProcurementFieldCommand? pairedInvoice=null;
+            if(pair is { } refs)
+            {
+                var invoiceOriginals=ReadSheetWriteOriginals(conn,tx,displayed.ContractId,inputs.Keys,SqlProcurementField.InvoiceRef);
+                if(invoiceOriginals.Count!=inputs.Count || invoiceOriginals.Any(o=>o.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch ||
+                    o.Value.Value is not string native || native.Length!=0))
+                    throw new SqlWriteDependencyException("Номер счёта уже изменился.");
+                pairedInvoice=SqlProcurementFieldCommand.CreateOwnedSchema32Group(nonce,invoiceOriginals,
+                    operation,session,refs.Invoices,default,group);
+            }
+            var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs,pairedInvoice);
             var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
                 expectedInvoiceTargets:displayed.Targets.Select(row=>row.Id).ToHashSet(),
                 requiredLegacyFillParity:inputs.Keys.ToHashSet());
@@ -364,6 +401,33 @@ public static partial class SqlServerProcurement
                     return SqlProcurementField.Stage;
         }
         return plan.Suppliers.Count>0 ? SqlProcurementField.Supplier : SqlProcurementField.InvoiceRef;
+    }
+
+    // Two distinct workbook columns, same cohort of blank order/invoice pairs.
+    // Reuse both scalar reviewers by projecting away only the other proposed fill;
+    // the full, unprojected displayed sheet is still revalidated in the transaction.
+    internal static (Dictionary<long,string> Orders,Dictionary<long,string> Invoices)? ReviewOrderAndInvoice(OwnedSheetPlan plan)
+    {
+        var targets=plan.Targets.ToDictionary(t=>t.Id);
+        if(!plan.Rows.Any(r=>r.PositionId is long id && targets.TryGetValue(id,out var t) &&
+            !string.IsNullOrWhiteSpace(r.InvoiceRef) && string.IsNullOrWhiteSpace(t.InvoiceRef))) return null;
+        if(plan.Rows.Count is <1 or >32 || plan.Rows.Any(r=>r.PositionId is null) ||
+            !plan.Decisions.SequenceEqual(PlanSheet(plan.Rows,plan.Targets,false)))
+            throw new SqlWriteDependencyException("Проверьте точные строки и реквизиты листа.");
+        OwnedSheetPlan Without(bool order)
+        {
+            var rows=plan.Rows.Select(r=>order ? r with { OrderRef="" } : r with { InvoiceRef="" }).ToArray();
+            return plan with { Rows=rows,Decisions=PlanSheet(rows,plan.Targets,false) };
+        }
+        var orders=RequireOwnedSheetSingleFillInputs(Without(false),SqlProcurementField.OrderRef);
+        var invoices=RequireOwnedInvoiceInputs(Without(true));
+        var ids=orders.Keys.ToHashSet();
+        if(!ids.SetEquals(invoices.Keys) ||
+            !ids.SetEquals(plan.Decisions.Where(d=>d.State=="READY").Select(d=>d.PositionId!.Value)) ||
+            orders.Keys.Any(id=>targets[id].OrderRef!="" || targets[id].InvoiceRef!="") ||
+            plan.Decisions.Any(d=>d.State is not ("READY" or "UNCHANGED")))
+            throw new SqlWriteDependencyException("Заполнить оба номера можно только у одних и тех же строк с пустыми реквизитами.");
+        return (orders,invoices);
     }
 
     internal static Dictionary<long,string> RequireOwnedSheetFillInputs(OwnedSheetPlan plan, SqlProcurementField field) => field switch
