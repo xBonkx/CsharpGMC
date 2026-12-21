@@ -667,7 +667,7 @@ public partial class EstimateView
             GridSelectionScope.Rows(MaterialsGrid, column)).OfType<MaterialsRow>().ToArray();
         // A merged row keeps its whole-group proof. An explicit multi-clear never expands groups or headers.
         if (rows.Length == 0 || field == "cost_price" && rows.Length != 1 &&
-            (rows.Length != ids.Length || rows.Any(r => r.IsGroup || r.IsSub || r.IsSystemHeader || r.IsWork) ||
+            (rows.Length != ids.Length || rows.Any(r => r.IsGroup || r.IsSystemHeader || r.IsWork || r.IsSub != rows[0].IsSub) ||
              _scopedMaterialsInvoiceFact is not { } facts || ids.Any(id => !facts.Originals.TryGetValue(id, out var fact) ||
                  fact.DocumentLocked || fact.LegalOutOfKp == true)))
             return null;

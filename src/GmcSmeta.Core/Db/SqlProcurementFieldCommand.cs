@@ -131,9 +131,9 @@ public sealed class SqlProcurementFieldCommand : ISqlWriteAdapter
         SqlProcurementFieldOriginal[] rows, Guid operation, Guid session)
     {
         RequireNonce(nonce);
-        if (rows.Length is < 2 or > MaxPositions || rows.Any(row => !IsMaterialInvoiceFactOriginal(row) ||
-                row.DocumentLocked || row.LegalOutOfKp == true))
-            throw new SqlWriteDependencyException("Выберите отдельные позиции неподписанного КП с существующей закупкой.");
+        if (rows.Length is < 2 or > MaxPositions || rows.Any(row => row.DocumentLocked || row.LegalOutOfKp == true) ||
+            !rows.All(IsMaterialInvoiceFactOriginal) && !rows.All(IsMaterialComponentInvoiceFactOriginal))
+            throw new SqlWriteDependencyException("Выберите либо отдельные позиции, либо комплектующие неподписанного КП с существующей закупкой.");
         return CreateCore(rows.ToArray(), operation, session, rows.ToDictionary(o => o.PositionId, _ => ""),
             default, Guid.NewGuid(), fixtureNonce: nonce, materialInvoiceFact: true);
     }

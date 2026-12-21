@@ -24,6 +24,7 @@ public partial class AgreementCardView : UserControl
     private bool _ownedModalClosed;
     private bool _canEditObjectFolderTag;
     private bool _editObjectFolderTagRequested;
+    private (DocRow Document, SqlWriteFeedCursor Floor)? _editOwnedApplicationRequested;
     private long _cardVisit;
     private bool CardVisitCurrent(long visit) => _cardVisit == visit &&
         (_scopedNonce is null ? LegacyCardCurrent() : IsLoaded && !_ownedModalClosed);
@@ -51,18 +52,17 @@ public partial class AgreementCardView : UserControl
         Loaded += LoadOnce;
         if (_scopedNonce is not null)
         {
-            // The approved result already contains these documents. Keep the
-            // read-only grid interactive, without constructing its legacy writer button.
             SourceGrid.Columns.Remove(EditSourceDocumentColumn);
-            SourceDocumentHint.Text = "У ДС собственные номер и дата.";
+            SourceDocumentHint.Text = "Здесь можно изменить название и примечание неподписанного приложения.";
             Loaded += (_, _) => UpdatePdfRecovery();
         }
+        else SourceGrid.Columns.Remove(EditOwnedApplicationColumn);
         Unloaded += (_, _) => ++_cardVisit;
     }
 
     // Isolated fixture entry until the ordinary card writer/startup is ported.
     // The existing card is hosted modally so navigation cannot discard a pending PDF.
-    internal static bool ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId,
+    internal static (bool FolderAndTag, (DocRow Document, SqlWriteFeedCursor Floor)? Application) ShowOwnedPdfCard(Window owner, string connection, string nonce, int objectId, long? legalId,
         SqlWriteFeedCursor? displayed, Func<SqlWriteFeedCursor?> shellFloor, bool canEditObjectFolderTag)
     {
         var page = new AgreementCardView(connection, objectId, legalId, nonce, displayed, shellFloor: shellFloor)
@@ -93,7 +93,7 @@ public partial class AgreementCardView : UserControl
         };
         page.BackRequested += host.Close;
         host.ShowDialog();
-        return page._editObjectFolderTagRequested;
+        return (page._editObjectFolderTagRequested, page._editOwnedApplicationRequested);
     }
 
     private async void LoadOnce(object sender, RoutedEventArgs e)
@@ -365,6 +365,24 @@ public partial class AgreementCardView : UserControl
             return;
         }
         EditDocumentRequested?.Invoke(source.Document);
+    }
+
+    private void EditOwnedApplication_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scopedNonce is null || !CardVisitCurrent(_cardVisit) || _loadingCard || HasPendingOwnedCardOutcome ||
+            _snapshot is not { RequiresLegalSelection: false, SelectedLegal: { } legal, ScopedCursor: { IsPartial: false } shown } snapshot ||
+            sender is not Button { DataContext: SqlServerWorkspace.AgreementCardDocument { CanEditOwnedApplication: true } source } ||
+            !snapshot.Documents.Any(document => ReferenceEquals(document, source)) || source.Document.ObjectId != legal.ObjectId ||
+            !Equals(LegalSelector.SelectedValue, legal.Id) || source.Document.LegalIdentity?.AgreementId != legal.Id ||
+            _scopedShellFloor?.Invoke() is not { IsPartial: false } floor || !shown.IsCompletedContinuationOf(floor))
+            return;
+        if (_ownedLegalCreateDraft || HasUnsavedOwnedSubject(snapshot))
+        {
+            StatusText.Text = "Сначала сохраните или отмените правки договора.";
+            return;
+        }
+        _editOwnedApplicationRequested = (source.Document, shown);
+        BackRequested?.Invoke();
     }
 
     private void Back_Click(object sender, RoutedEventArgs e)

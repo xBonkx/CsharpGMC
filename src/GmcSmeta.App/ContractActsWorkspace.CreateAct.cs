@@ -9,6 +9,10 @@ public partial class ContractActsWorkspace
     private bool _creatingAct;
 
     private long _creationSourceGeneration;
+    private bool CanCreateActFromSavedGroup =>
+        _publishedGroupReport is { CanLeaveForOwnedGroupMutation: true } report &&
+        ReferenceEquals(EditorGroupHost.Content, report) && report.SourceDocumentId == _contractId;
+
 
     private void ActSource_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -40,25 +44,37 @@ public partial class ContractActsWorkspace
         var hostDocumentId = _contractId;
         var nonce = _ownedKs2Nonce;
         var editorCursor = EmbeddedEditor.ScopedReadCursor;
+        var visit = _groupPresentationVersion;
+        var presentation = EditorGroupHost.Content;
+        bool PresentationCurrent() => visit == _groupPresentationVersion &&
+            ReferenceEquals(presentation, EditorGroupHost.Content) &&
+            (presentation is null || CanCreateActFromSavedGroup);
         bool StillCurrent() => ReferenceEquals(_allActs, overview) && _contractId == hostDocumentId &&
             _connectionString == connectionString && IsLoaded && IsVisible && ActsPage.IsVisible &&
             _creationSourceGeneration == sourceGeneration && ReferenceEquals(ActSourceCombo.SelectedItem,source) &&
             overview.IsCurrentCreationTarget(target) && _ownedKs2Nonce==nonce &&
             (nonce is null ? target.Cursor is null :
-                target.Document.Id==hostDocumentId && target.Cursor is { } treeCursor &&
+                PresentationCurrent() && target.Document.Id==hostDocumentId && target.Cursor is { } treeCursor &&
                 editorCursor is { IsPartial:false } &&
                 ReferenceEquals(editorCursor,EmbeddedEditor.ScopedReadCursor) &&
                 (treeCursor.IsCompletedContinuationOf(editorCursor) || editorCursor.IsCompletedContinuationOf(treeCursor)));
+        if (!EmbeddedEditor.CanOfferCreateActFor(source.Id, CanCreateActFromSavedGroup)) return;
         if (!StillCurrent() || !EmbeddedEditor.TryCommitWorkspaceNavigation() || !StillCurrent()) return;
 
         _creatingAct = true;
-        ClearPendingGroup();
-        CloseEditorGroupReport(refresh: false);
-        UpdateTreeCommandState();
         try
         {
+            ClearPendingGroup();
+            if (nonce is not null && !StillCurrent()) return;
+            visit = ++_groupPresentationVersion;
+            CloseEditorGroupReport(visit, refresh: false);
+            presentation = null;
+            UpdateTreeCommandState();
             if (nonce is not null)
+            {
+                if (!StillCurrent() || !EmbeddedEditor.CanOfferCreateActFor(source.Id)) return;
                 await EmbeddedEditor.CreateScopedWorkspaceActAsync(StillCurrent,target.Scope);
+            }
             else
                 await EmbeddedEditor.CreateWorkspaceActAsync(connectionString, checked((int)target.Document.Id),
                     target.Document.Label, target.Scope.Revision!, StillCurrent, target.Scope);

@@ -14,6 +14,48 @@ public sealed class ProcurementOwnedSheetInvoiceScopeTests
     }
 
     [Theory]
+    [InlineData("ordinary")]
+    [InlineData("workshop")]
+    [InlineData("linked")]
+    [InlineData("existing")]
+    [InlineData("dangling")]
+    [InlineData("missing-id")]
+    [InlineData("unknown-supplier")]
+    [InlineData("multiple-suppliers")]
+    [InlineData("other-field")]
+    [InlineData("source-drift")]
+    public void SupplierOnlySheetFillsOneExactExistingSupplierWithoutReplacingAnyManualValue(string shape)
+    {
+        var plan=Plan();
+        var name=shape=="workshop" ? "Цех № 1" : "Поставщик А";
+        var row=plan.Rows[0] with { InvoiceRef="", Supplier="  "+name+"  " };
+        var peer=row with { PositionId=12, Name="Peer", Supplier="Старый" };
+        var target=plan.Targets[0] with { NativeSource="buy" };
+        var peerTarget=target with { Id=12, Name="Peer", Supplier="СТАРЫЙ", SupplierId=99 };
+        (string Name,long Id)[] suppliers=[(name,44)];
+        if(shape=="linked") target=target with { Linked=true };
+        if(shape=="existing") target=target with { Supplier="Ручной",SupplierId=73 };
+        if(shape=="dangling") target=target with { SupplierId=73 };
+        if(shape=="missing-id") row=row with { PositionId=null };
+        if(shape=="unknown-supplier") suppliers=[];
+        if(shape=="multiple-suppliers") suppliers=[(name,44),("Другой",45)];
+        if(shape=="other-field") row=row with { CostPrice=3m };
+        if(shape=="source-drift") target=target with { NativeSource="shop" };
+        var rows=new[]{row,peer};
+        var targets=new[]{target,peerTarget};
+        plan=plan with { Rows=rows,Targets=targets,Suppliers=suppliers,Decisions=PlanSheet(rows,targets,false) };
+        if(shape is not ("ordinary" or "workshop"))
+        {
+            Assert.Throws<SqlWriteDependencyException>(()=>RequireOwnedSheetFillInputs(plan,SqlProcurementField.Supplier));
+            return;
+        }
+        Assert.Equal(SqlProcurementField.Supplier,ClassifyOwnedSheetFill(plan));
+        var input=Assert.Single(RequireOwnedSheetFillInputs(plan,SqlProcurementField.Supplier));
+        Assert.Equal(11L,input.Key);
+        Assert.Equal(name,input.Value);
+    }
+
+    [Theory]
     [InlineData("  Заказано  ","ordered")]
     [InlineData("Заявка в цех","shop_queued")]
     [InlineData("В изготовлении","shop_work")]

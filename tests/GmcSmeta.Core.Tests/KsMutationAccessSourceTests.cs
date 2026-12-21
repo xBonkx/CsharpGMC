@@ -108,7 +108,7 @@ public sealed class KsMutationAccessSourceTests
         var create = Source("ActsEditorView.CreateAct.cs");
         Assert.Contains("if (!CanCreateAct || !IsVisible || !stillCurrent() || _revision != expectedRevision)", create);
         Assert.Contains("documentId == _contractId ? CanCreateAct : CanNavigateWorkspace", create);
-        Assert.Contains("EmbeddedEditor.CanOfferCreateActFor(source.Id)", Source("ContractActsWorkspace.xaml.cs"));
+        Assert.Contains("EmbeddedEditor.CanOfferCreateActFor(source.Id, CanCreateActFromSavedGroup)", Source("ContractActsWorkspace.xaml.cs"));
         Assert.Contains("x:Name=\"NewActButton\" IsEnabled=\"False\"", Source("ContractActsWorkspace.xaml"));
     }
 
@@ -147,10 +147,12 @@ public sealed class KsMutationAccessSourceTests
         Assert.Contains("CreateActPanel.Visibility = acts ? Visibility.Visible : Visibility.Collapsed;",host);
         Assert.Contains("var acts = ActsPage.Visibility == Visibility.Visible;",host);
         Assert.Contains("NewActButton.IsEnabled = ready && ActSourceCombo.SelectedItem",host);
-        Assert.Contains("EmbeddedEditor.CanOfferCreateActFor(source.Id) && _allActs?.CaptureCreationTarget(source.Id) is not null",host);
+
+        Assert.Contains("EmbeddedEditor.CanOfferCreateActFor(source.Id, CanCreateActFromSavedGroup)",host);
+        Assert.Contains("_allActs?.CaptureCreationTarget(source.Id) is not null",host);
 
         var editor=Source("ActsEditorView.CreateAct.cs");
-        Assert.Contains("documentId==_contractId && ScopedCreateCanSubmit",editor);
+        Assert.Contains("documentId==_contractId && (ScopedCreateCanSubmit",editor);
         Assert.Contains("!ScopedCreateCanSubmit || !stillCurrent()",editor);
         Assert.Contains("if(period is null || !CurrentTarget()) return;",editor);
         Assert.Contains("ScopedCommandReady && _scopedCreationEnabled",Source("ActsEditorView.ScopedWrites.cs"));
@@ -164,6 +166,24 @@ public sealed class KsMutationAccessSourceTests
         var owner=Source("Db/SqlActChargeCommand.cs","GmcSmeta.Core");
         Assert.Contains("c.stage_of IS NULL AND c.stage_rest=0",owner);
         Assert.Contains("DATALENGTH(c.form)=0",owner);
+    }
+
+    [Fact]
+    public void SavedGroupCanRevealTheOwnEditorForCreationButCannotWriteFromTheReport()
+    {
+        var route = Source("ContractActsWorkspace.CreateAct.cs");
+        Assert.Contains("CanLeaveForOwnedGroupMutation: true", route);
+        Assert.Contains("ReferenceEquals(EditorGroupHost.Content, report) && report.SourceDocumentId == _contractId", route);
+        Assert.Contains("visit == _groupPresentationVersion &&", route);
+        Assert.Contains("ReferenceEquals(presentation, EditorGroupHost.Content)", route);
+        Assert.Contains("PresentationCurrent() && target.Document.Id==hostDocumentId", route);
+        var close = route.IndexOf("CloseEditorGroupReport(visit, refresh: false)", StringComparison.Ordinal);
+        var visible = route.IndexOf("!StillCurrent() || !EmbeddedEditor.CanOfferCreateActFor(source.Id)) return;",
+            StringComparison.Ordinal);
+        var write = route.IndexOf("await EmbeddedEditor.CreateScopedWorkspaceActAsync", StringComparison.Ordinal);
+        Assert.True(close >= 0 && visible > close && write > visible);
+        Assert.Contains("IsSavedGroup &&", Source("KsGroupReportWindow.xaml.cs"));
+        Assert.Contains("!_closed && !_exportInProgress && IsLoaded && IsVisible", Source("KsGroupReportWindow.xaml.cs"));
     }
 
     [Fact]

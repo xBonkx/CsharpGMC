@@ -72,6 +72,21 @@ public sealed class SummarySystemPriceJournalProofTests
     }
 
     [Fact]
+    public void SingleKpWorkClearFallbackRequiresExactUngroupedProcurementWithoutSupplier()
+    {
+        var clear = AppResourceSource.ReadSource("EstimateView.CostSummary.WorkClear.cs");
+        var fallback = clear[clear.IndexOf("void AddWorkClear(", StringComparison.Ordinal)..
+            clear.IndexOf("bool Add(string field, string caption, string prompt)", StringComparison.Ordinal)];
+        Assert.Contains("var singleKp = !main && selection.Length == 1;", fallback);
+        Assert.Contains("SupplierId: null, SupplierName: null", fallback);
+        Assert.Contains("witness.ProcurementId == record.NativeProcurementId", fallback);
+        Assert.Contains("cost && (row.IsFact || !record.ProcurementIdentityKnown || record.Fact)", fallback);
+        Assert.Contains("new(target, cost ? record.NativeProcurementId : null)", fallback);
+        Assert.Contains("TryGetSummaryWorkClearEvidence", fallback);
+        Assert.Contains("MatchesSingleProcurement", fallback);
+    }
+
+    [Fact]
     public void SummaryMenuMassMaterialClearUsesTheExistingFullSelectionRoute()
     {
         var entry = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");

@@ -5,8 +5,11 @@ namespace GmcSmeta.App;
 
 public partial class ActsEditorView
 {
-    internal bool CanOfferCreateActFor(long documentId) => documentId > 0 &&
-        (_scopedReadNonce is not null ? documentId==_contractId && ScopedCreateCanSubmit :
+    // A saved report can cover the verified editor without invalidating its
+    // creation evidence. Only the toolbar offer may ignore that visibility.
+    internal bool CanOfferCreateActFor(long documentId, bool restoreEditor = false) => documentId > 0 &&
+        (_scopedReadNonce is not null ? documentId==_contractId && (ScopedCreateCanSubmit ||
+            restoreEditor && ScopedCommandContextReady && _scopedCreationEnabled) :
             documentId == _contractId ? CanCreateAct : CanNavigateWorkspace);
 
     // Navigate the existing editor to the selected source. Its normal load

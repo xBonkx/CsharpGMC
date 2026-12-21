@@ -28,7 +28,8 @@ public sealed class ScopedKsQuantityBackgroundSourceTests
     {
         var source = AppResourceSource.ReadSource("ActsEditorView.ScopedWrites.cs");
         var workspace = AppResourceSource.ReadSource("ActsEditorView.xaml.cs");
-        Assert.Contains("ScopedCommandReady => _scopedFormulaQuantityPreparation is null", source);
+        Assert.Contains("ScopedCommandReady => IsVisible && ScopedCommandContextReady", source);
+        Assert.Contains("ScopedCommandContextReady => _scopedFormulaQuantityPreparation is null", source);
         Assert.Equal(2, workspace.Split("_scopedExtraQuantityPreparing || _scopedFormulaQuantityPreparation is not null",
             StringSplitOptions.None).Length - 1);
     }

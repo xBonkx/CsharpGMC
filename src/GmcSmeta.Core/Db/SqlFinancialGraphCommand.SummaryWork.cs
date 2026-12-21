@@ -62,8 +62,7 @@ internal sealed partial class SqlFinancialGraphCommand
         IReadOnlyList<SummaryPlanClearTarget> selection, string field, Guid operation, Guid session)
     {
         var main = SupportsSummaryLegalMainPriceClear(original);
-        if (field is not ("work_cost" or "work_sell") || selection.Count < (main ? 1 : 2) ||
-            selection.Count > WorkPriceBatchPolicy.MaxBatchRows ||
+        if (field is not ("work_cost" or "work_sell") || selection.Count is < 1 or > WorkPriceBatchPolicy.MaxBatchRows ||
             selection.Select(target => target.Row.Position).Distinct().Count() != selection.Count ||
             selection.Where(target => target.ProcurementId.HasValue)
                 .Select(target => target.ProcurementId).Distinct().Count() != selection.Count(target => target.ProcurementId.HasValue))

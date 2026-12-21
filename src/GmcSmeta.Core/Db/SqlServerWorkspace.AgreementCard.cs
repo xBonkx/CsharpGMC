@@ -31,6 +31,9 @@ public static partial class SqlServerWorkspace
         public string Number => Document.Number;
         public string Date => Document.Date;
         public bool CanEdit => !Document.Locked && !Document.IsStage;
+        public bool CanEditOwnedApplication => CanEdit && Document is
+            { Kind: "main", BaseContractId: null, StageRest: false,
+              LegalIdentity: { ActiveCard: true, AgreementId: > 0 } };
     }
 
     public static AgreementCardSnapshot ReadAgreementCard(string connectionString, int objectId, long? legalId = null)

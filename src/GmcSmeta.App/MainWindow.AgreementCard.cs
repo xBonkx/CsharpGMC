@@ -36,10 +36,20 @@ public partial class MainWindow
             SqlWriteFeedCursor? LiveFloor() => DocumentFileRouteCurrent(route) && ReferenceEquals(pageAtOpen, PageHost.Content) &&
                 _objects.Any(current => Equals(current, target)) ? ScopedShellCursor : null;
             if (LiveFloor() is null) return;
-            var editFolderAndTag = AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId,
+            var action = AgreementCardView.ShowOwnedPdfCard(this, connection, nonce, target.Id, legalId,
                 route.Cursor, LiveFloor, canEditObjectFolderTag: CanOpenOwnedObjectLegalCard(target));
-            if (editFolderAndTag && LiveFloor() is not null && CanOpenOwnedObjectLegalCard(target))
+            if (action.FolderAndTag && LiveFloor() is not null && CanOpenOwnedObjectLegalCard(target))
                 _ = OpenOwnedObjectHeaderAsync(target.Id, nonce, folderAndTagOnly: true);
+            else if (action.Application is { } application && LiveFloor() is { } live &&
+                application.Floor.IsCompletedContinuationOf(live) && application.Document.ObjectId == target.Id &&
+                DocumentLocallyCurrent(application.Document) && CanStartDocumentMutation(application.Document))
+            {
+                var document = application.Document;
+                OpenEstimate(document.Id);
+                if (PageHost.Content is EstimateView editor && IsCurrentEstimatePage(document.Id, document.ObjectId, editor))
+                    editor.RequestAgreementHeaderEdit(document, connection, nonce, application.Floor,
+                        () => ScopedShellCursor);
+            }
             return;
         }
         if (!SqlWritesEnabled) return;

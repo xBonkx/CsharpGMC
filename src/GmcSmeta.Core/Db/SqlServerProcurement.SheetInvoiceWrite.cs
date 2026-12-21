@@ -37,7 +37,7 @@ public static partial class SqlServerProcurement
             this.writer=writer;
             contractId=checked((int)writer.ContractId);
             if(Field is not (SqlProcurementField.InvoiceRef or SqlProcurementField.DueDate or SqlProcurementField.Note or
-                SqlProcurementField.Replacement or SqlProcurementField.FactCost or SqlProcurementField.OrderRef or SqlProcurementField.Stage))
+                SqlProcurementField.Replacement or SqlProcurementField.FactCost or SqlProcurementField.OrderRef or SqlProcurementField.Stage or SqlProcurementField.Supplier))
                 throw new SqlWriteDependencyException("Недопустимое поле импорта.");
             if (Field==SqlProcurementField.OrderRef && writer.Intent.Changes.Any(c=>
                 c.Target.Field=="stage" && !c.Expected.Equals(c.Desired)))
@@ -110,13 +110,19 @@ public static partial class SqlServerProcurement
             // OUTPUT precedes triggers. In the executor the SAME existing proof
             // runs after business audit AND journal INSERT, before the sole COMMIT.
             // A journal-side mutation therefore rolls back with the receipt.
-            var values=ReadSheetWriteOriginals(conn,tx,contractId,ids,Field);
-            if(values.Count!=ids.Count || values.Any(row=>row.ProtocolEpoch!=Intent.ProtocolEpoch) ||
-                !MatchesInvoiceAfterImage(writer.Intent,values.SelectMany(row=>row.Dependencies().Append(
-                    new SqlWriteExpectation(row.Target(SqlProcurementFieldPolicy.Column(Field)),row.Value))
-                    .Concat(row.Companion is { } companion ? [new SqlWriteExpectation(
-                        row.Target(SqlProcurementFieldPolicy.CompanionColumn(Field)!),companion)] : []))) ||
-                !string.Equals(protectedBefore,ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token,
+            if(Field==SqlProcurementField.Supplier)
+                writer.VerifyTerminalOwnedFields(conn,tx);
+            else
+            {
+                var values=ReadSheetWriteOriginals(conn,tx,contractId,ids,Field);
+                if(values.Count!=ids.Count || values.Any(row=>row.ProtocolEpoch!=Intent.ProtocolEpoch) ||
+                    !MatchesInvoiceAfterImage(writer.Intent,values.SelectMany(row=>row.Dependencies().Append(
+                        new SqlWriteExpectation(row.Target(SqlProcurementFieldPolicy.Column(Field)),row.Value))
+                        .Concat(row.Companion is { } companion ? [new SqlWriteExpectation(
+                            row.Target(SqlProcurementFieldPolicy.CompanionColumn(Field)!),companion)] : []))))
+                    throw new InvalidDataException("Сохранённые реквизиты отличаются от операции импорта.");
+            }
+            if(!string.Equals(protectedBefore,ReadOwnedSheetNativeProof(conn,tx,contractId,reviewedIds,token,
                     preserveOthersOnly:true,invoiceWrites:ids,field:Field),StringComparison.Ordinal))
                 throw new InvalidDataException("Сохранённые реквизиты или соседние поля отличаются от операции импорта.");
             return receipt;
@@ -163,7 +169,7 @@ public static partial class SqlServerProcurement
             Rows=Array.AsReadOnly(displayed.Rows.Take(MaxOwnedSheetInvoiceRows+1).ToArray()),
             Decisions=Array.AsReadOnly(displayed.Decisions.Take(MaxOwnedSheetInvoiceRows+1).ToArray()),
             Targets=Array.AsReadOnly(displayed.Targets.Take(MaxOwnedSheetInvoiceRows+1).ToArray()),
-            Suppliers=Array.AsReadOnly(displayed.Suppliers.Take(1).ToArray())
+            Suppliers=Array.AsReadOnly(displayed.Suppliers.Take(2).ToArray())
         };
         var field=ClassifyOwnedSheetFill(displayed);
         var inputs=RequireOwnedSheetFillInputs(displayed,field);
@@ -175,7 +181,7 @@ public static partial class SqlServerProcurement
             // also serves read-only preview and does not imply write admission.
             var originals=ReadSheetWriteOriginals(conn,tx,displayed.ContractId,inputs.Keys,field);
             if(originals.Count!=inputs.Count || originals.Any(o=>o.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch ||
-                (field is SqlProcurementField.DueDate or SqlProcurementField.FactCost ? o.Value.Value is not null :
+                (field is SqlProcurementField.DueDate or SqlProcurementField.FactCost or SqlProcurementField.Supplier ? o.Value.Value is not null :
                     o.Value.Value is not string rawText || (field==SqlProcurementField.Stage
                         ? rawText.Length!=0 : !string.IsNullOrWhiteSpace(rawText))) ||
                 ((field is SqlProcurementField.Note or SqlProcurementField.Replacement or SqlProcurementField.FactCost) &&
@@ -188,12 +194,15 @@ public static partial class SqlServerProcurement
                     SqlProcurementField.FactCost => "Нужны существующие строки самостоятельного КП без закупочной цены.",
                     SqlProcurementField.OrderRef => "Нужны существующие закупочные строки с пустым номером заявки.",
                     SqlProcurementField.Stage => "Нужны существующие закупочные строки с пустым статусом.",
+                    SqlProcurementField.Supplier => "Нужны существующие закупочные строки без поставщика.",
                     _ => "Нужны существующие закупочные строки с пустым счётом."
                 });
             // Blank text may include whitespace, as in PlanSheet. Keep the
             // exact SQL original for CAS, the receipt and inverse; NULL is not text.
-            var command=SqlProcurementFieldCommand.CreateOwnedSchema32Group(
-                nonce,originals,operation,session,inputs,default,group,preserveSheetOrderStage:field==SqlProcurementField.OrderRef);
+            var command=field==SqlProcurementField.Supplier
+                ? PrepareSheetSupplier(conn,tx,ct,nonce,displayed,originals,operation,session,group)
+                : SqlProcurementFieldCommand.CreateOwnedSchema32Group(
+                    nonce,originals,operation,session,inputs,default,group,preserveSheetOrderStage:field==SqlProcurementField.OrderRef);
             var prepared=new OwnedSheetInvoiceWrite(nonce,displayed,command,inputs);
             var latest=CaptureOwnedSheetPlan(conn,tx,displayed.ContractId,cursor,displayed.Rows,ct,
                 expectedInvoiceTargets:displayed.Targets.Select(row=>row.Id).ToHashSet(),
@@ -201,6 +210,17 @@ public static partial class SqlServerProcurement
             RequireSameInvoiceSheet(displayed,latest);
             return prepared;
         },token);
+    }
+
+    private static SqlProcurementFieldCommand PrepareSheetSupplier(SqlConnection conn,SqlTransaction tx,CancellationToken token,
+        string nonce,OwnedSheetPlan displayed,IReadOnlyList<SqlProcurementFieldOriginal> originals,
+        Guid operation,Guid session,Guid group)
+    {
+        var named=displayed.Suppliers.Single();
+        var supplier=SqlSupplierChoice.Capture(conn,tx,named.Id,token);
+        if(supplier.Name!=named.Name || supplier.ProtocolEpoch!=displayed.Cursor.ProtocolEpoch)
+            throw new SqlWriteDependencyException("Укажите точное имя поставщика из справочника.");
+        return SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,originals,operation,session,supplier,group);
     }
 
     // Owned procurement now publishes a legal identity even for a standalone КП.
@@ -224,7 +244,7 @@ public static partial class SqlServerProcurement
         cmd.Parameters.Add("@sheet",SqlDbType.NVarChar,64).Value=OwnedSheetInvoiceWrite.FixtureKind;
         cmd.Parameters.Add("@field",SqlDbType.NVarChar,64).Value=SqlProcurementFieldCommand.FixtureKind;
         if(!Equals(SqlReadCancellation.Scalar(cmd,token),2L))
-            throw new SqlWriteDependencyException("Запись счетов из Excel не допущена; доступен только предпросмотр.");
+            throw new SqlWriteDependencyException("Запись закупок из Excel не допущена; доступен только предпросмотр.");
     }
 
     // Same row bound as preview and the shared owned procurement writer.
@@ -343,14 +363,14 @@ public static partial class SqlServerProcurement
                 if(!string.IsNullOrWhiteSpace(plan.Rows[i].Stage) && plan.Decisions[i].PositionId is long id && blanks.Contains(id))
                     return SqlProcurementField.Stage;
         }
-        return SqlProcurementField.InvoiceRef;
+        return plan.Suppliers.Count>0 ? SqlProcurementField.Supplier : SqlProcurementField.InvoiceRef;
     }
 
     internal static Dictionary<long,string> RequireOwnedSheetFillInputs(OwnedSheetPlan plan, SqlProcurementField field) => field switch
     {
         SqlProcurementField.InvoiceRef => RequireOwnedInvoiceInputs(plan),
         SqlProcurementField.DueDate or SqlProcurementField.Note or SqlProcurementField.Replacement or
-            SqlProcurementField.FactCost or SqlProcurementField.OrderRef or SqlProcurementField.Stage => RequireOwnedSheetSingleFillInputs(plan,field),
+            SqlProcurementField.FactCost or SqlProcurementField.OrderRef or SqlProcurementField.Stage or SqlProcurementField.Supplier => RequireOwnedSheetSingleFillInputs(plan,field),
         _ => throw new SqlWriteDependencyException("Недопустимое поле импорта.")
     };
 
@@ -364,6 +384,7 @@ public static partial class SqlServerProcurement
         var cost=field==SqlProcurementField.FactCost;
         var order=field==SqlProcurementField.OrderRef;
         var stageOnly=field==SqlProcurementField.Stage;
+        var supplier=field==SqlProcurementField.Supplier;
         var label=field switch
         {
             SqlProcurementField.Note => "примечаний",
@@ -371,21 +392,24 @@ public static partial class SqlServerProcurement
             SqlProcurementField.FactCost => "закупочных цен",
             SqlProcurementField.OrderRef => "номеров заявок",
             SqlProcurementField.Stage => "статусов закупки",
+            SqlProcurementField.Supplier => "поставщиков",
             _ => "сроков поставки"
         };
         // Only a homogeneous independently locked cohort; larger or mixed
         // sheets stay preview-only, with their original planner decisions.
         const int maxRows=32;
         if(plan.Rows.Count is <1 or >maxRows || plan.Decisions.Count!=plan.Rows.Count ||
-            plan.Targets.Count!=plan.Rows.Count || plan.Suppliers.Count!=0 ||
+            plan.Targets.Count!=plan.Rows.Count ||
             plan.ContractId<=0 || plan.NativeTargetProof.Length!=64 ||
             !plan.NativeTargetProof.All(Uri.IsHexDigit))
             throw new SqlWriteDependencyException($"Импорт {label} доступен для листа до 32 точных строк.");
+        if(plan.Suppliers.Count!=(supplier ? 1 : 0))
+            throw new SqlWriteDependencyException("Для заполнения поставщика в листе нужен один существующий поставщик; смешанные изменения не применяются.");
         var targets=plan.Targets.ToDictionary(row=>row.Id);
         var full=PlanSheet(plan.Rows,plan.Targets,contractLocked:false);
         var other=PlanSheet(plan.Rows.Select(row=>note ? row with { Note="" } :
                 order ? row with { OrderRef="" } : replacement ? row with { Replacement="" } : cost ? row with { CostPrice=null } :
-                    stageOnly ? row with { Stage="" } : row with { DueDate=null }).ToArray(),
+                    stageOnly ? row with { Stage="" } : supplier ? row with { Supplier="" } : row with { DueDate=null }).ToArray(),
             plan.Targets,contractLocked:false);
         var inputs=new Dictionary<long,string>();
         for(var i=0;i<plan.Rows.Count;i++)
@@ -393,13 +417,15 @@ public static partial class SqlServerProcurement
             var row=plan.Rows[i];
             var preview=plan.Decisions[i];
             if(preview.RowNumber!=i+2 || preview.PositionId is not long id || id<=0 ||
-                !targets.TryGetValue(id,out var target) || target.Linked || ((replacement || cost || order || stageOnly) && row.PositionId!=id) ||
+                !targets.TryGetValue(id,out var target) || target.Linked || ((replacement || cost || order || stageOnly || supplier) && row.PositionId!=id) ||
                 full[i].PositionId!=id || full[i].State!=preview.State ||
                 other[i].PositionId!=id || other[i].State!="UNCHANGED")
                 throw new SqlWriteDependencyException("Лист меняет другие поля закупки или содержит неоднозначные строки.");
             if(preview.State=="UNCHANGED") continue;
             if(preview.State!="READY" || (note
                 ? string.IsNullOrWhiteSpace(row.Note) || !string.IsNullOrWhiteSpace(target.Note)
+                : supplier ? target.SupplierId is not null || !string.IsNullOrWhiteSpace(target.Supplier) ||
+                    row.Supplier.Trim()!=plan.Suppliers[0].Name
                 : stageOnly ? string.IsNullOrWhiteSpace(row.Stage) || target.Stage.Length!=0
                 : order ? string.IsNullOrWhiteSpace(row.OrderRef) || !string.IsNullOrWhiteSpace(target.OrderRef)
                 : replacement ? string.IsNullOrWhiteSpace(row.Replacement) || !string.IsNullOrWhiteSpace(target.Replacement)
@@ -412,12 +438,22 @@ public static partial class SqlServerProcurement
             if((!stageOnly && stage!=target.Stage) || (!order && FillSheetText(target.OrderRef,row.OrderRef)!=target.OrderRef) ||
                 FillSheetText(target.InvoiceRef,row.InvoiceRef)!=target.InvoiceRef ||
                 (!replacement && FillSheetText(target.Replacement,row.Replacement)!=target.Replacement) ||
-                ((replacement || cost || order || stageOnly) && target.DueDate?.Date!=target.DueDate) ||
+                ((replacement || cost || order || stageOnly || supplier) && target.DueDate?.Date!=target.DueDate) ||
                 (!note && FillSheetText(target.Note,row.Note)!=target.Note) ||
-                !stageOnly && SheetSource(stage,row.Supplier)=="shop" && target.NativeSource!="shop")
+                !stageOnly && !supplier && SheetSource(stage,row.Supplier)=="shop" && target.NativeSource!="shop")
                 throw new SqlWriteDependencyException("Прежний импорт изменил бы соседние поля; доступен только предпросмотр.");
             if(stageOnly) RequireOwnedSheetStage(stage,row.Supplier,target.NativeSource);
-            inputs.Add(id,stageOnly ? stage : order ? FillSheetText(target.OrderRef,row.OrderRef) : note ? FillSheetText(target.Note,row.Note) :
+            if(supplier)
+            {
+                var native=target.NativeSource;
+                var choice=plan.Suppliers[0];
+                if(native is not ("buy" or "shop") ||
+                    !SqlProcurementFieldPolicy.DesiredCompanion(SqlProcurementField.Supplier,SqlWriteValue.From(native),
+                        SqlWriteValue.From(choice.Id),choice.Name).Equals(
+                            SqlWriteValue.From(SheetSource(stage,row.Supplier)=="shop" ? "shop" : native)))
+                    throw new SqlWriteDependencyException("Назначение меняло бы источник иначе, чем прежний импорт; доступен только предпросмотр.");
+            }
+            inputs.Add(id,supplier ? plan.Suppliers[0].Name : stageOnly ? stage : order ? FillSheetText(target.OrderRef,row.OrderRef) : note ? FillSheetText(target.Note,row.Note) :
                 replacement ? FillSheetText(target.Replacement,row.Replacement) :
                 cost ? row.CostPrice!.Value.ToString(CultureInfo.InvariantCulture) :
                 row.DueDate!.Value.Date.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture));

@@ -829,10 +829,13 @@ public sealed class SqlLinkedFinancialGraphTests
         var command = SqlFinancialGraphCommand.CreateSummaryWorkClear(original, selection, field, Guid.NewGuid(), session);
         Assert.True(command.IsSummaryWorkClear);
         Assert.Equal(main, command.Original.EstimateCells);
+        var single = SqlFinancialGraphCommand.CreateSummaryWorkClear(original, [selection[0]], field, Guid.NewGuid(), session);
+        var only = Assert.Single(single.Intent.Changes);
+        Assert.Equal(selection[0].Row.Position, only.Target.Id);
+        Assert.Null(only.Desired.Value);
+        Assert.Equal(field == "work_cost", single.RequiresSummaryClearFactProof);
         if (main)
         {
-            var single = SqlFinancialGraphCommand.CreateSummaryWorkClear(original, [selection[0]], field, Guid.NewGuid(), session);
-            Assert.Single(single.Intent.Changes);
             Assert.False(SqlFinancialGraphCommand.SupportsSummaryWork(original, selection[0].Row.Position, field)); // inline is independent
             foreach (var invalid in new[] { identity with { AgreementVersion = null }, identity with { AgreementId = null },
                 identity with { Locked = true }, identity with { Kind = "dop" }, identity with { AnnexNumber = "1" },

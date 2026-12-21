@@ -56,6 +56,11 @@
             <Button Content="Изменить…" Style="{StaticResource PythonToolbarButton}" IsEnabled="{Binding CanEdit}" Click="EditDocument_Click" Padding="6,2"/>
            </DataTemplate></DataGridTemplateColumn.CellTemplate>
           </DataGridTemplateColumn>
+          <DataGridTemplateColumn x:Name="EditOwnedApplicationColumn" local:TableColumnMenu.MenuTitle="Действия" Header="" Width="Auto">
+           <DataGridTemplateColumn.CellTemplate><DataTemplate>
+            <Button Content="Название и примечание…" Style="{StaticResource PythonToolbarButton}" IsEnabled="{Binding CanEditOwnedApplication}" Click="EditOwnedApplication_Click" Padding="6,2"/>
+           </DataTemplate></DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
          </DataGrid.Columns>
         </DataGrid>
        </StackPanel>

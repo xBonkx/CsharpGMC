@@ -78,6 +78,18 @@ internal static class ProcurementSheetImportPlacementChecks
         if(!ProcurementPane.FormatOwnedInvoiceReview(stagePlan,SqlProcurementField.Stage)
             .Contains("Строка 6, ID 101: \"Заявка в цех\""))
             throw new InvalidOperationException("Stage import must show the original position and readable stage.");
+        sheet.Cell(4,8).Value="Поставщик";
+        sheet.Cell(6,8).Value="Поставщик А";
+        sheet.Cell(9,8).Value="Ручной поставщик";
+        var suppliers=ProcurementPane.ParseProcurementSheet(sheet);
+        var supplierTargets=new[]{targets[0] with { NativeSource="buy" },
+            targets[1] with { Supplier=" РУЧНОЙ ПОСТАВЩИК ", SupplierId=99, NativeSource="buy" }};
+        var supplierPlan=exact with { Rows=suppliers,Targets=supplierTargets,Suppliers=[("Поставщик А",42)],
+            Decisions=SqlServerProcurement.PlanSheet(suppliers,supplierTargets,false) };
+        if(!ProcurementPane.FormatOwnedInvoiceReview(supplierPlan,SqlProcurementField.Supplier).Split(Environment.NewLine)
+            .SequenceEqual(new[]{"Строка 6, ID 101: \"Поставщик А\"",
+                "Строка 9, ID 102: без изменений (\" РУЧНОЙ ПОСТАВЩИК \")"}))
+            throw new InvalidOperationException("Supplier confirmation must preserve the proposed and manual names.");
         sheet.Cell(4,8).Value="Примечание";
         sheet.Cell(6,7).Value="";
         sheet.Cell(9,7).Value="";

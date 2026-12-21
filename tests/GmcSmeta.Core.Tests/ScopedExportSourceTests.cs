@@ -120,6 +120,25 @@ public sealed class ScopedExportSourceTests
         Assert.DoesNotContain("Task.Run", staged[lastCheck..]);
     }
 
+    [Theory]
+    [InlineData("Excel", "false")]
+    [InlineData("PDF", "true")]
+    public void VatLineInEditorUsesTheSameCustomerFormatAsTheTreeAndKeepsTheScopedSaveGuard(
+        string format, string pdf)
+    {
+        var header = Source("EstimateView.Header.cs");
+        var editor = header[header.IndexOf("private void ExportExcelPdf_Click", StringComparison.Ordinal)..
+            header.IndexOf("private void CopyContract_Click", StringComparison.Ordinal)];
+        var guarded = editor.Split("if (_isKp && nonce is not null)", 2)[1].Split("Item(\"Excel — закуп-розница", 2)[0];
+        Assert.Contains($"""Item("{format} — КП с выделением НДС", pdf: {pdf}, vatLine: true);""", guarded);
+        var tree = Source("MainWindow.xaml.cs");
+        Assert.Contains($"""AddKpExport("КП — {format}, с выделением НДС", pdf: {pdf}, vatLine: true);""", tree);
+        Assert.Contains("bool internalPrices = false, bool positional = false, bool vatLine = false", editor);
+        Assert.Contains("pdf: pdf, vatLine: vatLine, expectedRevision: nonce is null ? revision : null", editor);
+        Assert.Contains("CanTransferDocument && ReferenceEquals(snapshot, _estimate) && ReferenceEquals(document, _doc)", editor);
+        Assert.Contains("editorOwnerCurrent: nonce is null ? null : Current", editor);
+    }
+
     [Fact]
     public void LegacyExportBatchesAdmissionWithBothRevisionReads()
     {

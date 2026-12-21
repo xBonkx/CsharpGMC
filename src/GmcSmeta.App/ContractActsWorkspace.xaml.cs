@@ -231,7 +231,9 @@ public partial class ContractActsWorkspace : UserControl
             EmbeddedEditor.CanNavigateWorkspace;
         ActSourceCombo.IsEnabled = ready && ActSourceCombo.Items.Count > 0;
         NewActButton.IsEnabled = ready && ActSourceCombo.SelectedItem is SqlServerKsContractScope.Document source &&
-            EmbeddedEditor.CanOfferCreateActFor(source.Id) && _allActs?.CaptureCreationTarget(source.Id) is not null;
+            (_ownedKs2Nonce is null || EditorGroupHost.Content is null || CanCreateActFromSavedGroup) &&
+            EmbeddedEditor.CanOfferCreateActFor(source.Id, CanCreateActFromSavedGroup) &&
+            _allActs?.CaptureCreationTarget(source.Id) is not null;
         RightHost.IsEnabled = !_creatingAct && !_treeCommandPending && _allActs?.IsMutating != true;
         if (SettingsButton is not null) SettingsButton.IsEnabled = CanOpenSettings;
     }

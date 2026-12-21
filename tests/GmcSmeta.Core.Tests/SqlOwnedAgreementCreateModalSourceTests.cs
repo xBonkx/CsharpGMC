@@ -85,6 +85,28 @@ public sealed class SqlOwnedAgreementCreateModalSourceTests
     }
 
     [Fact]
+    public void ApplicationActionHandsTheSelectedLegalDocumentToTheExistingEstimateEditor()
+    {
+        var card = Source("AgreementCardView.xaml.cs");
+        Assert.Contains("SourceGrid.Columns.Remove(EditSourceDocumentColumn);", card);
+        var action = card.Split("private void EditOwnedApplication_Click(")[1].Split("private void Back_Click(")[0];
+        Assert.Contains("CanEditOwnedApplication: true", action);
+        Assert.Contains("HasPendingOwnedCardOutcome", action);
+        Assert.Contains("source.Document.LegalIdentity?.AgreementId != legal.Id", action);
+        Assert.Contains("shown.IsCompletedContinuationOf(floor)", action);
+        Assert.Contains("HasUnsavedOwnedSubject(snapshot)", action);
+        var shell = Source("MainWindow.AgreementCard.cs");
+        Assert.Contains("DocumentLocallyCurrent(application.Document)", shell);
+        Assert.Contains("editor.RequestAgreementHeaderEdit(document, connection, nonce, application.Floor", shell);
+        var editor = Source("EstimateView.ScopedContractHeader.cs");
+        Assert.Contains("if (_reloadCancellation is not null) _agreementHeaderAfterRead = OpenWhenRead;", editor);
+        Assert.Contains("visit != _scopedEstimateVisit", editor);
+        Assert.Contains("var edit = CaptureTreeHeaderEdit(target, connection, nonce,", editor);
+        var reload = Source("EstimateView.xaml.cs");
+        Assert.Contains("if (openAgreementHeader is not null && !token.IsCancellationRequested)", reload);
+    }
+
+    [Fact]
     public void PendingCreationUsesJournalRecoveryAndExactAuthoritativeCard()
     {
         var modal=Source("AgreementCardView.OwnedLegalCreate.cs");

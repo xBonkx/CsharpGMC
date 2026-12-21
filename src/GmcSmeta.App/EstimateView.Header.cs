@@ -311,7 +311,7 @@ public partial class EstimateView
             return;
         }
         var menu = new ContextMenu { PlacementTarget = sender as Button, Placement = PlacementMode.Bottom };
-        void Item(string header, bool pdf, bool internalPrices = false, bool positional = false)
+        void Item(string header, bool pdf, bool internalPrices = false, bool positional = false, bool vatLine = false)
         {
             var item = new MenuItem { Header = header,
                 IsEnabled = !positional || !TransferConfirmed() && snapshot.SmrMode == "pos" };
@@ -319,13 +319,18 @@ public partial class EstimateView
             {
                 if (!Current()) { SetStatus("Смета изменилась. Откройте меню экспорта снова.", true); return; }
                 main.ExportKpDocument(document, internalPrices: internalPrices, positional: positional,
-                    pdf: pdf, expectedRevision: nonce is null ? revision : null,
+                    pdf: pdf, vatLine: vatLine, expectedRevision: nonce is null ? revision : null,
                     editorOwnerCurrent: nonce is null ? null : Current);
             };
             menu.Items.Add(item);
         }
         Item("Excel — КП для заказчика", pdf: false);
         Item("PDF — КП для заказчика", pdf: true);
+        if (_isKp && nonce is not null)
+        {
+            Item("Excel — КП с выделением НДС", pdf: false, vatLine: true);
+            Item("PDF — КП с выделением НДС", pdf: true, vatLine: true);
+        }
         Item("Excel — закуп-розница (для нас)", pdf: false, internalPrices: true);
         Item("Excel — по позициям (СМР «по поз.»)", pdf: false, positional: true);
         menu.IsOpen = true;

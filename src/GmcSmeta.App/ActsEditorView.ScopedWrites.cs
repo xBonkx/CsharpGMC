@@ -48,12 +48,13 @@ public partial class ActsEditorView
     private readonly List<Window> _scopedWriteCloseOwners=new();
     internal Task? ScopedWriteCompletion { get; private set; }
 
-    private bool ScopedCommandReady => _scopedFormulaQuantityPreparation is null && _scopedEditable && _scopedReadNonce is not null &&
+    private bool ScopedCommandReady => IsVisible && ScopedCommandContextReady;
+    private bool ScopedCommandContextReady => _scopedFormulaQuantityPreparation is null && _scopedEditable && _scopedReadNonce is not null &&
         ScopedReadCursor is { IsPartial:false } cursor && _scopedActFeedCursor is { IsPartial:false } observed &&
         observed.IsCompletedContinuationOf(cursor) &&
         (_scopedActLaunchCursor is null || cursor.IsCompletedContinuationOf(_scopedActLaunchCursor)) &&
         _scopedHistoryReadback is null && _scopedPending is null && (_scopedQueue?.PendingCount ?? 0)==0 &&
-        IsLoaded && IsVisible && !_building && !_loadingAct && !_actLoadRequired && !_loadFailed &&
+        IsLoaded && !_building && !_loadingAct && !_actLoadRequired && !_loadFailed &&
         !ActWritePending && !_exportInProgress;
     private bool ScopedCanSubmit => ScopedCommandReady && _scopedInputs is not null && !_signed;
     private bool ScopedSignatureCanSubmit => ScopedCommandReady && _scopedInputs?.Signature is not null;

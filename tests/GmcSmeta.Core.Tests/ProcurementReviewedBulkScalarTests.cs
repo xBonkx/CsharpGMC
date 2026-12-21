@@ -27,6 +27,38 @@ public sealed class ProcurementReviewedBulkScalarTests
     }
 
     [Theory]
+    [InlineData("Поставщик A","buy")]
+    [InlineData("Цех № 1","shop")]
+    public void SheetSupplierReceiptPreservesStageAndUndoRestoresNullAndExactSource(string name,string source)
+    {
+        const string nonce="abcdef0123456789abcdef0123456789";
+        var session=Guid.NewGuid();
+        var identity=Original(Guid.NewGuid(),1,SqlProcurementField.DueDate).Identity;
+        var original=new SqlProcurementFieldOriginal(identity,10001,SqlProcurementField.Supplier,
+            SqlWriteValue.From(null),SqlWriteValue.From("buy"));
+        var supplier=new SqlSupplierChoice(42,name,identity.ProtocolEpoch);
+        var target=new SqlServerProcurement.SheetCandidate(1,"С","А","шт",1,false,null,"","ordered","","",null,null,"","")
+        { NativeSource="buy" };
+        var row=new SqlServerProcurement.SheetRow(1,"С","А","шт",1,name,"","","",null,null,"","");
+        var plan=new SqlServerProcurement.OwnedSheetPlan(17,null!,[row],
+            SqlServerProcurement.PlanSheet([row],[target],false),[target],[(name,42)],new string('A',64));
+        var inputs=SqlServerProcurement.RequireOwnedSheetFillInputs(plan,SqlProcurementField.Supplier);
+        var writer=SqlProcurementFieldCommand.AssignOwnedSchema32Supplier(nonce,[original],Guid.NewGuid(),
+            session,supplier,Guid.NewGuid());
+        var sheet=new SqlServerProcurement.OwnedSheetInvoiceWrite(nonce,plan,writer,inputs);
+        Assert.Equal(new[]{"source","supplier_id"},sheet.Intent.Changes.Select(c=>c.Target.Field));
+        var receipt=new SqlWriteReceipt(sheet.Intent,sheet.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var ack=new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,receipt);
+        var actual=Assert.Single(sheet.AdvanceConfirmed(session,ack));
+        Assert.Equal(42L,actual.Value.Value);
+        Assert.Equal(name,actual.SupplierName);
+        Assert.Equal(source,actual.Companion!.Value);
+        var undo=sheet.CreateInverse(session,ack,Guid.NewGuid());
+        Assert.Null(Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="supplier_id").Desired.Value);
+        Assert.Equal("buy",Assert.Single(undo.Intent.Changes,c=>c.Target.Field=="source").Desired.Value);
+    }
+
+    [Theory]
     [InlineData("Заказано","ordered","buy")]
     [InlineData("Заявка в цех","shop_queued","shop")]
     public void SheetStageReceiptProvesSourceAndInverseRestoresIt(string excel,string stage,string source)

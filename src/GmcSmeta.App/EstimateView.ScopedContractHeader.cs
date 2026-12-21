@@ -9,6 +9,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private bool _scopedContractHeaderOpening;
+    private Action? _agreementHeaderAfterRead;
     private (string Connection, string Nonce, Guid Session, long Id, string Name, string Note, long? CompanyId, string? VatText, long? BasisCompany, long BasisVatBits, string? DateText, string? BasisDate, string? NumberText, string? BasisNumber, ContractHeaderCommand.ApplicationCard? Card, string? BasisName, string? BasisNote)? _scopedContractHeaderDraft;
 
     // The properties belong to the document header, not to an active
@@ -80,6 +81,32 @@ public partial class EstimateView
             _scopedFeedCursor?.IsCompletedContinuationOf(floor) == true && CanStartScopedContractHeader(snapshot);
         if (!TreeTargetCurrent()) return null;
         return () => TreeTargetCurrent() ? EditScopedContractHeaderAsync(snapshot) : Task.CompletedTask;
+    }
+
+    internal void RequestAgreementHeaderEdit(DocRow target, string connection, string nonce,
+        SqlWriteFeedCursor shown, Func<SqlWriteFeedCursor?> shellFloor)
+    {
+        if (!IsLinkedApplicationHeader(target) || !MatchesDocumentMetadata(target)) return;
+        // A newly attached editor may still be loading. Do not start a second SQL read.
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_detached || !IsLoaded || !IsVisible || _sqlConnectionString != connection ||
+                _scopedReadNonce != nonce || !MatchesDocumentMetadata(target) ||
+                Window.GetWindow(this) is not MainWindow main || !main.IsCurrentEstimatePage(target.Id, target.ObjectId, this))
+                return;
+            ContractEstimateTab.IsChecked = true;
+            var visit = _scopedEstimateVisit;
+            async void OpenWhenRead()
+            {
+                if (visit != _scopedEstimateVisit || !main.IsCurrentEstimatePage(target.Id, target.ObjectId, this)) return;
+                var edit = CaptureTreeHeaderEdit(target, connection, nonce,
+                    () => shellFloor() is { } live && _scopedFeedCursor?.IsCompletedContinuationOf(shown) == true ? live : null);
+                if (edit is not null) await edit();
+                else ShowScopedHeaderIssue(ScopedHeaderUnavailableReason());
+            }
+            if (_reloadCancellation is not null) _agreementHeaderAfterRead = OpenWhenRead;
+            else OpenWhenRead();
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private async Task EditScopedContractHeaderAsync(EstimateDocument snapshot)

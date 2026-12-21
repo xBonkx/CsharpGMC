@@ -184,6 +184,7 @@ public partial class ProcurementPane
         {
             SqlProcurementField.OrderRef => ("Импорт номеров заявок","пустые номера заявок","Заполнить номера заявок"),
             SqlProcurementField.Stage => ("Импорт статусов закупки","пустые статусы закупки","Заполнить статусы"),
+            SqlProcurementField.Supplier => ("Импорт поставщика","пустые поля «Поставщик»","Назначить поставщика"),
             SqlProcurementField.DueDate => ("Импорт сроков поставки","пустые сроки поставки","Заполнить сроки"),
             SqlProcurementField.Replacement => ("Импорт замен","пустые поля «Замена»","Заполнить замены"),
             SqlProcurementField.Note => ("Импорт примечаний","пустые примечания","Заполнить примечания"),
@@ -203,9 +204,12 @@ public partial class ProcurementPane
         var intro=new TextBlock
         {
             Text=$"Лист: {sheet}. Заполнить только {emptyValues} одним пакетом? " +
-                (field==SqlProcurementField.Stage
-                    ? "Для цехового статуса источник поставки станет «Цех». Движения не создаются."
-                    : "Другие поля не меняются."),
+                (field switch
+                {
+                    SqlProcurementField.Stage => "Для цехового статуса источник поставки станет «Цех». Движения не создаются.",
+                    SqlProcurementField.Supplier => "Используется существующий поставщик; источник сохраняет правила прежнего импорта. Статус не меняется.",
+                    _ => "Другие поля не меняются."
+                }),
             TextWrapping=TextWrapping.Wrap, Margin=LayoutSpacing.Get("LayoutCompactSectionGap")
         };
         DockPanel.SetDock(intro,Dock.Top);
@@ -250,6 +254,7 @@ public partial class ProcurementPane
             SqlProcurementField.DueDate => targets[id].DueDate?.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture) ?? "",
             SqlProcurementField.OrderRef => targets[id].OrderRef,
             SqlProcurementField.Stage => targets[id].Stage,
+            SqlProcurementField.Supplier => targets[id].Supplier,
             SqlProcurementField.Note => targets[id].Note,
             SqlProcurementField.Replacement => targets[id].Replacement,
             SqlProcurementField.FactCost => targets[id].CostPrice?.ToString(CultureInfo.InvariantCulture) ?? "",

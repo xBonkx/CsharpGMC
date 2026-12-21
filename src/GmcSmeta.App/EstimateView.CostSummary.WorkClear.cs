@@ -106,11 +106,19 @@ public partial class EstimateView
 
         void AddWorkClear(string field, string caption, string prompt)
         {
-            if ((!main && (Add(field, caption, prompt) || selection.Length < 2)) ||
+            var singleKp = !main && selection.Length == 1;
+            if ((!main && Add(field, caption, prompt)) ||
                 selection.Length > WorkPriceBatchPolicy.MaxBatchRows ||
                 _scopedSummaryFinancial is not { } basis || basis.Original.Identity.Kind != document.Kind ||
                 !FinancialBasisCurrent(basis, cursor)) return;
 
+            // The one-row fallback is only for a separate, supplierless purchase.
+            // Named suppliers retain their existing single/group proof.
+            static bool Supplierless(SummaryRow row) => row is { SupplierRaw.Length: 0, SupplierMixed: false };
+            bool MatchesSingleProcurement(SummaryRow row, CostSummaryRow record) =>
+                Supplierless(row) && record is { Supplier.Length: 0, ProcurementIdentityKnown: true, NativeProcurementId: > 0 } &&
+                procurement?.GetValueOrDefault(record.Id) is { IsProcurementAbsent: false, SupplierId: null, SupplierName: null } witness &&
+                witness.ProcurementId == record.NativeProcurementId && witness.NativeInvoiceFact.HasValue == record.Fact;
             var displayed = data.Rows.ToLookup(row => row.Id);
             var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[selection.Length];
             var ids = new HashSet<long>();
@@ -123,6 +131,7 @@ public partial class EstimateView
                 var visible = displayed[target.Position].Take(2).ToArray();
                 if (!MatchesFinancialRow(row, target) || !ids.Add(target.Position) ||
                     visible is not [{ Kids: false } record] ||
+                    singleKp && !MatchesSingleProcurement(row, record) ||
                     cost && (row.IsFact || !record.ProcurementIdentityKnown || record.Fact) ||
                     !SqlFinancialGraphCommand.TryGetSummaryWorkClearEvidence(basis.Original, target, field, out var native))
                     return; // discard the entire selection, never skip an ineligible row
@@ -131,7 +140,7 @@ public partial class EstimateView
             }
             if (!hasValue) return;
 
-            var item = new MenuItem { Header = $"{caption} ({targets.Length})" };
+            var item = new MenuItem { Header = targets.Length == 1 ? caption : $"{caption} ({targets.Length})" };
             SqlWritePreparedCommand Prepare()
             {
                 var command = SqlFinancialGraphCommand.CreateSummaryWorkClear(basis.Original, targets, field, Guid.NewGuid(), session);
@@ -140,7 +149,8 @@ public partial class EstimateView
             item.Click += async (_, _) => await ClearAsync(targets.Select(target => target.Row.Position).ToArray(),
                 field, caption, prompt, Prepare, () => ReferenceEquals(basis, _scopedSummaryFinancial) &&
                     FinancialBasisCurrent(basis, _scopedSummaryCursor) &&
-                    !selection.Where((row, i) => cost && row.IsFact || !MatchesFinancialRow(row, targets[i].Row)).Any());
+                    !selection.Where((row, i) => cost && row.IsFact ||
+                        singleKp && !Supplierless(row) || !MatchesFinancialRow(row, targets[i].Row)).Any());
             menu.Items.Add(item);
         }
 

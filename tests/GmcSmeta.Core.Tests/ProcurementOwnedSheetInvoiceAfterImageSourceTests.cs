@@ -32,10 +32,12 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         var apply = source[applyAt..end];
         var nestedWrite = apply.IndexOf("writer.Apply(conn,tx,writer.Intent)", StringComparison.Ordinal);
         var native = apply.IndexOf("ReadSheetWriteOriginals(conn,tx,contractId,ids,Field)", StringComparison.Ordinal);
+        var supplierProof = apply.IndexOf("writer.VerifyTerminalOwnedFields(conn,tx);", StringComparison.Ordinal);
         var exact = apply.IndexOf("MatchesInvoiceAfterImage(writer.Intent,", StringComparison.Ordinal);
         var journal = apply.IndexOf("SqlWriteReceiptStore.Record(conn,tx,Intent,receipt)", StringComparison.Ordinal);
         var receipt = apply.IndexOf("return receipt;", StringComparison.Ordinal);
         Assert.True(nestedWrite >= 0 && journal > nestedWrite && native > journal && exact > native && receipt > exact);
+        Assert.True(supplierProof > journal && supplierProof < receipt);
         Assert.Single(apply.Split("ReadSheetWriteOriginals(", StringSplitOptions.None).Skip(1));
         Assert.Contains("row.Dependencies().Append", apply);
         Assert.Contains("row.ProtocolEpoch!=Intent.ProtocolEpoch", apply);
@@ -71,6 +73,8 @@ public sealed class ProcurementOwnedSheetInvoiceAfterImageSourceTests
         Assert.Contains("order_ref END AS order_ref",proof);
         Assert.Contains("stage=mask+\"stage END AS stage\"",proof);
         Assert.Contains("source=mask+\"source END AS source\"",proof);
+        Assert.Contains("supplier_id END AS supplier_id,CASE WHEN p.id IN (",proof);
+        Assert.Contains("THEN NULL ELSE sup.name END AS supplier_name",proof);
         Assert.Contains("THEN NULL ELSE CONVERT(binary(8),pr.cost_price) END AS cost_price",proof);
         Assert.Contains("CAST(NULL AS binary(8)) AS cost_price",proof);
         Assert.Contains("CONVERT(binary(8),p.purchase_price) AS purchase_price",proof);

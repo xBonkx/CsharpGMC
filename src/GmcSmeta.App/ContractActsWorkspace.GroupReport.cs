@@ -117,8 +117,9 @@ public partial class ContractActsWorkspace
                 ? new PendingGroup(overview, selection) : null;
             _publishedGroupReport = report;
             report.IsEmbeddedInstalled = true;
-            published = true;
-            return true;
+            UpdateTreeCommandState();
+            published = StillInstalled() && IsPublished();
+            return published;
         }
         finally
         {
@@ -161,6 +162,8 @@ public partial class ContractActsWorkspace
         EditorGroupHost.Visibility = Visibility.Collapsed;
         if (!OwnsEmptyHost()) return;
         EmbeddedEditor.Visibility = Visibility.Visible;
+        if (!OwnsEmptyHost()) return;
+        UpdateTreeCommandState();
         if (!OwnsEmptyHost()) return;
         ApplyModeBarLayout();
         if (refresh && OwnsEmptyHost() && GroupVisitCurrent(visit, overview))
