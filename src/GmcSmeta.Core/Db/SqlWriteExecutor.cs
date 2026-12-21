@@ -261,6 +261,12 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(tag.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlCarActiveCommand car)
                 return (SqlWriteJournalResult.Recorded(car.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerShipments.OwnedShipmentCreate shipmentCreate)
+                return (SqlWriteJournalResult.Recorded(shipmentCreate.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerShipments.OwnedShipmentDelete shipmentDelete)
+                return (SqlWriteJournalResult.Recorded(shipmentDelete.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlServerShipments.OwnedShipmentHeader shipmentHeader)
+                return (SqlWriteJournalResult.Recorded(shipmentHeader.ApplyAndRecord(conn, tx, intent)), false);
             var receipt = adapter.Apply(conn, tx, intent);
             SqlWriteReceiptStore.Record(conn, tx, intent, receipt);
             if (adapter is SqlStageRenameCommand stageRename)

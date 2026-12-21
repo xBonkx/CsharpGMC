@@ -8,7 +8,7 @@ public enum SqlWriteEntity
     // Values are part of the v1 durable encoding; append new entries without renumbering existing ones.
     Object = 0, Contract = 1, System = 2, Position = 3, Act = 4, ActLine = 5,
     Procurement = 6, Supplier = 7, CatalogItem = 8, Agreement = 9, Attachment = 10, Trash = 11, Tag = 12,
-    Car = 13
+    Car = 13, Shipment = 14
 }
 
 public sealed record SqlWriteTarget

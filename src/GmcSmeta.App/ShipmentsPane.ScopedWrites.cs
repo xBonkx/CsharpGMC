@@ -1,0 +1,295 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using GmcSmeta.Core.Db;
+
+namespace GmcSmeta.App;
+
+public partial class ShipmentsPane
+{
+    private readonly Guid _scopedShipmentSession = Guid.NewGuid();
+    private sealed record ScopedShipmentPending(SqlWritePreparedCommand Command, SqlWriteFeedCursor BasisCursor,
+        long TargetShipmentId, string SuccessMessage, SqlWriteExecutionResult? Result = null, bool JournalRecovery = false);
+    private ScopedShipmentPending? _pendingScopedShipment;
+
+    private static bool ScopedKindEnabled(ObjectSnapshot obj, string kind) =>
+        obj.EnabledKinds?.Contains(kind) == true;
+
+    private bool ScopedKindEnabled(string kind) => _scopedNonce is not null && _objectSnapshot is { } obj &&
+        ScopedKindEnabled(obj, kind);
+
+    private bool CanStartScopedWrite => _scopedNonce is not null && IsLoaded && IsVisible && IsEnabled &&
+        !_building && !_quantityBusy && !_shipmentExportBusy && !_needsReloadAfterAttach &&
+        _pendingScopedShipment is null && _shipmentReadback is null &&
+        _objectSnapshot is { Cursor: { IsPartial: false }, EnabledKinds: not null } &&
+        _objectSnapshot.Day == DateTime.Today;
+
+    private bool ScopedCanCreate => _scopedNonce is not null &&
+        ScopedKindEnabled(SqlServerShipments.OwnedShipmentCreate.FixtureKind);
+
+    private bool ScopedHeaderEditable() => _scopedNonce is not null &&
+        ScopedKindEnabled(SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
+        Current is { } current && (!current.Fixed || IsEditingFixed);
+
+    private void ApplyScopedShipmentPermissions(SqlServerShipments.ShipmentInfo current, ObjectSnapshot obj)
+    {
+        if (_scopedNonce is null) return;
+        var header = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
+            (!current.Fixed || IsEditingFixed);
+        NumberBox.IsEnabled = DateBox.IsEnabled = SaveHeaderButton.IsEnabled = header;
+        RecipientBox.IsEnabled = IssuedByBox.IsEnabled = header;
+        EditFixedButton.Visibility = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentHeader.FixtureKind) &&
+            current.Fixed && !IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
+        FinishFixedButton.Visibility = IsEditingFixed ? Visibility.Visible : Visibility.Collapsed;
+        DeleteShipmentButton.IsEnabled = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentDelete.FixtureKind) &&
+            !current.Fixed;
+        // S-01 №20 covers only create/delete/header. Rows, quantities and fixation stay legacy-only.
+        AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = false;
+        QtyColumn.IsReadOnly = true;
+        FixedCheck.IsEnabled = false;
+    }
+
+    private void RefreshScopedShipmentPermissions()
+    {
+        if (_scopedNonce is null || _objectSnapshot is not { } obj) return;
+        NewShipmentButton.IsEnabled = ScopedKindEnabled(obj, SqlServerShipments.OwnedShipmentCreate.FixtureKind);
+        if (Current is { } current)
+            ApplyScopedShipmentPermissions(current, obj);
+        else
+        {
+            NumberBox.IsEnabled = DateBox.IsEnabled = RecipientBox.IsEnabled = IssuedByBox.IsEnabled =
+                SaveHeaderButton.IsEnabled = DeleteShipmentButton.IsEnabled = false;
+            AddRowsButton.IsEnabled = StockRowsButton.IsEnabled = RemoveRowsButton.IsEnabled = false;
+            QtyColumn.IsReadOnly = true;
+            FixedCheck.IsEnabled = false;
+            EditFixedButton.Visibility = FinishFixedButton.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private bool ScopedVisitCurrent(long attachment, long load, SqlWriteFeedCursor basis, long selectionGeneration) =>
+        IsLoaded && IsVisible && ReadAdmissionCurrent && !_building && _quantityBusy &&
+        attachment == _attachmentGeneration && load == _loadGeneration &&
+        selectionGeneration == _shipmentSelectionGeneration && ReferenceEquals(_objectSnapshot?.Cursor, basis);
+
+    private async Task RunScopedShipmentPrepareAsync(Func<Task<SqlWritePreparedCommand>> prepare,
+        long targetShipmentId, string successMessage)
+    {
+        if (!CanStartScopedWrite || _scopedNonce is not { } nonce ||
+            _objectSnapshot is not { Cursor: { IsPartial: false } cursor } basis ||
+            basis.Day != DateTime.Today || _pendingScopedShipment is not null) return;
+        var attachment = _attachmentGeneration;
+        var load = _loadGeneration;
+        var visit = _receiptVisibilityGeneration;
+        var selection = _shipmentSelectionGeneration;
+        _quantityBusy = true;
+        IsEnabled = false;
+        _shipmentSnapshotMayReuse = false;
+        CancelScopedShipmentPoll();
+        SetStatus("Сохранение…");
+        try
+        {
+            var prepared = await prepare();
+            if (!ScopedVisitCurrent(attachment, load, cursor, selection) || _pendingScopedShipment is not null) return;
+            var pending = new ScopedShipmentPending(prepared, cursor, targetShipmentId, successMessage);
+            _pendingScopedShipment = pending;
+            _needsReloadAfterAttach = true;
+            await CompleteScopedShipmentPendingAsync(pending, nonce);
+        }
+        catch (Exception ex)
+        {
+            if (_pendingScopedShipment is null)
+            {
+                _needsReloadAfterAttach = false;
+                SetStatus(ex.Message);
+            }
+        }
+        finally
+        {
+            _building = false;
+            _quantityBusy = false;
+            IsEnabled = ReadAdmissionCurrent;
+            if (attachment != _attachmentGeneration ||
+                visit != _receiptVisibilityGeneration && _shipmentReadback is not null)
+                ResumeShipmentReadIfNeeded();
+        }
+    }
+
+    private async Task CreateScopedShipmentAsync()
+    {
+        if (!CanStartScopedWrite || !RequireSavedHeader() || !ScopedCanCreate ||
+            _scopedNonce is not { } nonce ||
+            _objectSnapshot is not { Cursor: { IsPartial: false } cursor } ||
+            _objectSnapshot.Day != DateTime.Today) return;
+        var originalShipments = _shipments.ToArray();
+        var operation = Guid.NewGuid();
+        await RunScopedShipmentPrepareAsync(async () =>
+        {
+            var command = await SqlServerShipments.PrepareOwnedShipmentCreateAsync(_connectionString, nonce,
+                _objectId, cursor, originalShipments, operation, _scopedShipmentSession);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }, 0, "Ведомость создана.");
+    }
+
+    private async Task DeleteScopedShipmentAsync()
+    {
+        if (!CanStartScopedWrite || !RequireSavedHeader() || Current is not { Fixed: false } current ||
+            !ScopedKindEnabled(SqlServerShipments.OwnedShipmentDelete.FixtureKind) ||
+            _scopedNonce is not { } nonce ||
+            _objectSnapshot is not { Cursor: { IsPartial: false } cursor } ||
+            _objectSnapshot.Day != DateTime.Today) return;
+        if (!Ask("Удаление ведомости",
+            $"Удалить черновик {SqlServerShipments.TitleOf(current.Number)} от {current.Date:dd.MM.yyyy}?\n" +
+            $"Строк в ведомости: {current.Lines}. Смета и складские движения не изменятся.\n" +
+            "Восстановление черновика не предусмотрено.")) return;
+        if (!CanStartScopedWrite || Current is not { } selected || !Equals(selected, current)) return;
+        var operation = Guid.NewGuid();
+        await RunScopedShipmentPrepareAsync(async () =>
+        {
+            var command = await SqlServerShipments.PrepareOwnedShipmentDeleteAsync(_connectionString, nonce,
+                _objectId, cursor, current, operation, _scopedShipmentSession);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }, current.Id, "Ведомость удалена.");
+    }
+
+    private async Task SaveScopedHeaderAsync()
+    {
+        if (!CanStartScopedWrite || !ScopedHeaderEditable() || Current is not { } current || !HeaderDirty()) return;
+        var number = NumberBox.Text.Trim();
+        var recipient = RecipientBox.Text.Trim();
+        var issuedBy = IssuedByBox.Text.Trim();
+        if (number.Length == 0 || DateBox.SelectedDate is not { } date)
+        {
+            SetStatus("Укажите номер и корректную дату ведомости.");
+            return;
+        }
+        if (!ScopedKindEnabled(SqlServerShipments.OwnedShipmentHeader.FixtureKind) ||
+            _scopedNonce is not { } nonce ||
+            _objectSnapshot is not { Cursor: { IsPartial: false } cursor } ||
+            _objectSnapshot.Day != DateTime.Today) return;
+        var scope = current.Fixed ? CaptureWholeShipmentScope(current) :
+            new SqlServerShipments.RowWriteScope(_objectId, current, Array.Empty<SqlServerShipments.RowWriteEvidence>());
+        if (scope is null)
+        {
+            SetStatus("Нет полного снимка состава ведомости. Обновите данные.");
+            return;
+        }
+        var operation = Guid.NewGuid();
+        await RunScopedShipmentPrepareAsync(async () =>
+        {
+            var command = await SqlServerShipments.PrepareOwnedShipmentHeaderAsync(_connectionString, nonce,
+                _objectId, cursor, current, scope, number, date, recipient, issuedBy,
+                operation, _scopedShipmentSession);
+            return SqlWriteExecutor.Prepare(command.Intent, command);
+        }, current.Id, "Реквизиты сохранены.");
+    }
+
+    private async Task CompleteScopedShipmentPendingAsync(ScopedShipmentPending pending, string nonce)
+    {
+        var session = _scopedShipmentSession;
+        var intent = pending.Command.Intent;
+        var result = pending.Result;
+        if (result is null)
+        {
+            SetStatus("Сохранение…");
+            result = await Task.Run(() => SqlWriteExecutor.ExecutePrepared(_connectionString, pending.Command));
+            if (!SqlWriteReceipt.IsConfirmed(session, intent, result) &&
+                !SqlWriteReceipt.IsConfirmedNonApplication(session, intent, result, journalOnly: false))
+            {
+                pending = pending with { JournalRecovery = true };
+                _pendingScopedShipment = pending;
+                result = await Task.Run(() => SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, intent));
+            }
+        }
+        if (SqlWriteReceipt.IsConfirmed(session, intent, result))
+        {
+            var confirmed = pending with { Result = result };
+            _pendingScopedShipment = confirmed;
+            long? createdId = confirmed.Command.Adapter is SqlServerShipments.OwnedShipmentCreate create
+                ? create.ConfirmedId(session, result) : null;
+            var target = createdId ?? confirmed.TargetShipmentId;
+            if (target <= 0) target = _shipmentId;
+            _shipmentReadback = new ShipmentReadback(target, confirmed.SuccessMessage,
+                Committed: true, MustMatchTarget: createdId.HasValue);
+            SetStatus("SQL-запись подтверждена. Сверка ведомости…");
+            if (IsLoaded) await ReloadAsync(preserveStatus: true);
+            return;
+        }
+        if (SqlWriteReceipt.IsConfirmedNonApplication(session, intent, result, journalOnly: true))
+        {
+            _pendingScopedShipment = null;
+            if (IsLoaded) await ReloadAsync(preserveStatus: true);
+            SetStatus("Запись не выполнена: операция отклонена или данные уже изменены. Обновите ведомость.");
+            return;
+        }
+        _pendingScopedShipment = pending with { JournalRecovery = true };
+        SetStatus("Исход записи неизвестен. Не повторяйте запись; нажмите «Обновить» для сверки.");
+    }
+
+    private async Task RecoverScopedShipmentPendingAsync(ScopedShipmentPending pending)
+    {
+        if (_scopedNonce is not { } nonce || _quantityBusy || _building || HasShipmentGridEdit()) return;
+        var attachment = _attachmentGeneration;
+        var visit = _receiptVisibilityGeneration;
+        _quantityBusy = true;
+        IsEnabled = false;
+        CancelScopedShipmentPoll();
+        try
+        {
+            SetStatus("Сверка записи ведомости…");
+            var result = pending.Result ?? await Task.Run(() =>
+                SqlWriteExecutor.ReconcileOwnedSchema32(_connectionString, nonce, pending.Command.Intent));
+            if (!ReferenceEquals(pending, _pendingScopedShipment)) return;
+            var updated = pending with { Result = result, JournalRecovery = true };
+            if (SqlWriteReceipt.IsConfirmed(_scopedShipmentSession, pending.Command.Intent, result))
+            {
+                _pendingScopedShipment = updated;
+                long? createdId = pending.Command.Adapter is SqlServerShipments.OwnedShipmentCreate create
+                    ? create.ConfirmedId(_scopedShipmentSession, result) : null;
+                var target = createdId ?? updated.TargetShipmentId;
+                if (target <= 0) target = _shipmentId;
+                _shipmentReadback = new ShipmentReadback(target, pending.SuccessMessage,
+                    Committed: true, MustMatchTarget: createdId.HasValue);
+                await ReloadAsync(preserveStatus: true);
+            }
+            else if (SqlWriteReceipt.IsConfirmedNonApplication(_scopedShipmentSession, pending.Command.Intent, result,
+                journalOnly: true))
+            {
+                _pendingScopedShipment = null;
+                await ReloadAsync(preserveStatus: true);
+                SetStatus("Запись не выполнена: операция отклонена или данные уже изменены. Обновите ведомость.");
+            }
+            else
+            {
+                _pendingScopedShipment = updated;
+                SetStatus("Исход записи не подтверждён. Не повторяйте запись.");
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Сверка не выполнена: " + ex.Message);
+        }
+        finally
+        {
+            _building = false;
+            _quantityBusy = false;
+            IsEnabled = ReadAdmissionCurrent;
+            if (attachment != _attachmentGeneration ||
+                visit != _receiptVisibilityGeneration && _shipmentReadback is not null)
+                ResumeShipmentReadIfNeeded();
+        }
+    }
+
+    private bool VerifyScopedShipmentReadback(ScopedShipmentPending pending, ShipmentSnapshot snapshot)
+    {
+        var result = pending.Result ?? throw new InvalidOperationException("Нет квитанции записи ведомости.");
+        var adapter = pending.Command.Adapter;
+        if (adapter is SqlServerShipments.OwnedShipmentCreate create)
+            return create.MatchesReadback(snapshot.Object.Shipments, _scopedShipmentSession, result);
+        if (adapter is SqlServerShipments.OwnedShipmentDelete delete)
+            return delete.MatchesReadback(snapshot.Object.Shipments, _scopedShipmentSession, result);
+        if (adapter is SqlServerShipments.OwnedShipmentHeader header)
+            return header.MatchesReadback(snapshot.Object.Shipments, _scopedShipmentSession, result);
+        return false;
+    }
+}

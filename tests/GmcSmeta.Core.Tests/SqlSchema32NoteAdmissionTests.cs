@@ -289,6 +289,9 @@ public sealed class SqlSchema32NoteAdmissionTests
     [InlineData(SqlAgreementPdfRegisterCommand.FixtureKind)]
     [InlineData(SqlTagUpdateCommand.FixtureKind)]
     [InlineData(SqlCarActiveCommand.FixtureKind)]
+    [InlineData(SqlServerShipments.OwnedShipmentCreate.FixtureKind)]
+    [InlineData(SqlServerShipments.OwnedShipmentDelete.FixtureKind)]
+    [InlineData(SqlServerShipments.OwnedShipmentHeader.FixtureKind)]
     public void Schema32FinancialKindsRequireOwnedTransportAndExactAdapters(string kind)
     {
         var intent = Intent(kind);

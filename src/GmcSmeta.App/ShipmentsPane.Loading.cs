@@ -40,7 +40,7 @@ public partial class ShipmentsPane
         IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy && !_shipmentExportBusy &&
         Window.GetWindow(this) is { IsActive: true } && !System.Windows.Interop.ComponentDispatcher.IsThreadModal &&
         Mouse.LeftButton == MouseButtonState.Released && !HasHeaderDraft() &&
-        !HasShipmentGridEdit();
+        _pendingScopedShipment is null && !HasShipmentGridEdit();
 
     private void StartScopedShipmentTimer()
     {
@@ -466,7 +466,18 @@ public partial class ShipmentsPane
                     SetStatus("Результат операции не подтверждён: " + readback.Message +
                         ". Проверьте данные и нажмите «Обновить», чтобы подтвердить сверку.");
                 else if (readback.MustMatchTarget && snapshot.ShipmentId != readback.ShipmentId)
+                {
+                    _pendingScopedShipment = null;
                     SetStatus("SQL-запись подтверждена, но созданная ведомость не найдена. Обновите данные, не повторяйте запись.");
+                }
+                else if (_pendingScopedShipment is { Result: not null } scopedPending)
+                {
+                    var matched = VerifyScopedShipmentReadback(scopedPending, snapshot);
+                    _pendingScopedShipment = null;
+                    _shipmentReadback = null;
+                    SetStatus(matched ? readback.Message :
+                        "SQL-запись подтверждена, но обратное чтение не подтвердило изменения. Не повторяйте запись.");
+                }
                 else
                 {
                     _shipmentReadback = null;
@@ -583,8 +594,10 @@ public partial class ShipmentsPane
             if (Current is not null)
                 ApplyShipment(snapshot, snapshot.ShipmentId == targetId ? gridState : null, CurrentBind);
             else
-                ClearShipment(_scopedNonce is null ? "Ведомостей пока нет — создайте «+ Ведомость»." :
-                    "Ведомостей пока нет. Создание в S-01 ещё не подключено.", CurrentBind);
+                ClearShipment(_scopedNonce is null || ScopedKindEnabled(snapshot.Object,
+                    SqlServerShipments.OwnedShipmentCreate.FixtureKind)
+                    ? "Ведомостей пока нет — создайте «+ Ведомость»."
+                    : "Ведомостей пока нет. Создание в S-01 не допущено.", CurrentBind);
         }
         // WPF selection and binding can synchronously retire this visit.
         // Never admit the old projection or advance its journal in that case.
@@ -592,6 +605,7 @@ public partial class ShipmentsPane
         NewShipmentButton.IsEnabled = _snapshotCanWrite;
         if (!CurrentBind()) return false;
         _objectSnapshot = snapshot.Object;
+        if (_scopedNonce is not null) RefreshScopedShipmentPermissions();
         if (!snapshot.ReusePublished) _scopedPublishedPrintLines = snapshot.PrintLines;
         if (snapshot.Object.Cursor is { } cursor) _scopedShipmentCursor = cursor;
         _revision = snapshot.Object.Revision;

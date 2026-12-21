@@ -51,7 +51,7 @@ public sealed class SqlFixtureAdapterManifestTests
         var sortedPrior = System.Text.Encoding.UTF8.GetBytes(string.Join("\n", prior.Order(StringComparer.Ordinal)));
         Assert.Equal("b9a9f12a925b9e6b6aab9aa6627b89e6f3b9efd3d8c6d4734f5442c865889ec8",
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sortedPrior)));
-        Assert.Equal(67, command.Parameters.Count); // 44 keys, one count, twenty-two named extensions.
+        Assert.Equal(72, command.Parameters.Count); // 44 keys, one count, twenty-seven named extensions.
         Assert.Equal("fixture32_ks_customer_signer", command.Parameters["@manifestKsCustomerSignerKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestKsCustomerSignerKind)", sql);
         Assert.Equal(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind, command.Parameters["@manifestKpApplicationKind"].Value);
@@ -83,6 +83,12 @@ public sealed class SqlFixtureAdapterManifestTests
         Assert.Equal(SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind, command.Parameters["@manifestObjectArchiveKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestObjectArchiveKind)", sql);
         Assert.Contains("expected(kind) EXCEPT SELECT DATALENGTH(kind),CONVERT(varbinary(128),kind)", sql);
+        Assert.Equal(SqlServerShipments.OwnedShipmentCreate.FixtureKind, command.Parameters["@manifestShipmentCreateKind"].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestShipmentCreateKind)", sql);
+        Assert.Equal(SqlServerShipments.OwnedShipmentDelete.FixtureKind, command.Parameters["@manifestShipmentDeleteKind"].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestShipmentDeleteKind)", sql);
+        Assert.Equal(SqlServerShipments.OwnedShipmentHeader.FixtureKind, command.Parameters["@manifestShipmentHeaderKind"].Value);
+        Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestShipmentHeaderKind)", sql);
         Assert.Equal(SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind, command.Parameters["@manifestObjectCreateKind"].Value);
         Assert.Contains("CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@manifestObjectCreateKind)", sql);
         Assert.DoesNotContain(SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind, prior);

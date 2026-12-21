@@ -470,60 +470,9 @@ public static partial class SqlServerShipments
                 throw new DBConcurrencyException("Список ведомостей объекта изменился. Перечитайте данные.");
         }
 
-        string objectName, lastRecipient = "", lastIssuedBy = "";
-        using (var read = new SqlCommand(
-            "SELECT name FROM dbo.objects WITH (UPDLOCK,HOLDLOCK) WHERE id=@id AND ISNULL(archived,0)=0", conn, tx))
-        {
-            read.Parameters.AddWithValue("@id", objectId);
-            var value = read.ExecuteScalar();
-            if (value is null or DBNull) throw new InvalidOperationException("Действующий объект не найден.");
-            objectName = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
-        }
-        using (var last = new SqlCommand(
-            "SELECT TOP(1) recipient,issued_by FROM dbo.shipments WHERE object_id=@id ORDER BY id DESC", conn, tx))
-        {
-            last.Parameters.AddWithValue("@id", objectId);
-            using var r = last.ExecuteReader();
-            if (r.Read())
-            {
-                lastRecipient = r.IsDBNull(0) ? "" : r.GetString(0);
-                lastIssuedBy = r.IsDBNull(1) ? "" : r.GetString(1);
-            }
-        }
-        int nextNumber = 1;
-        using (var nums = new SqlCommand(
-            "SELECT number FROM dbo.shipments WHERE object_id=@id", conn, tx))
-        {
-            nums.Parameters.AddWithValue("@id", objectId);
-            using var r = nums.ExecuteReader();
-            while (r.Read())
-            {
-                var raw = r.GetString(0).Trim('№', ' ');
-                if (int.TryParse(raw, out var n) && n >= nextNumber) nextNumber = n + 1;
-            }
-        }
-        long shipmentId;
-        using (var insert = new SqlCommand(
-            "INSERT dbo.shipments (object_id,number,[date],recipient,issued_by,note,fixed,fixed_by) " +
-            "OUTPUT INSERTED.id VALUES (@obj,@number,SYSDATETIME(),@recipient,@issuedBy,N'',0,N'')", conn, tx))
-        {
-            insert.Parameters.AddWithValue("@obj", objectId);
-            insert.Parameters.AddWithValue("@number", nextNumber.ToString(CultureInfo.InvariantCulture));
-            insert.Parameters.AddWithValue("@recipient", lastRecipient);
-            insert.Parameters.AddWithValue("@issuedBy", lastIssuedBy);
-            shipmentId = SqlInteger.RequireInt64(insert.ExecuteScalar());
-        }
-        using (var log = new SqlCommand(
-            "INSERT INTO dbo.change_log (ts,[user],entity,entity_id,action,details,object_id) " +
-            "VALUES (@ts,@user,N'shipment',@id,N'create',@details,@object)", conn, tx))
-        {
-            log.Parameters.AddWithValue("@ts", DateTime.Now);
-            log.Parameters.AddWithValue("@user", ChangeLog.CurrentUser);
-            log.Parameters.AddWithValue("@id", shipmentId);
-            log.Parameters.AddWithValue("@details", $"{objectName}: Ведомость № {nextNumber}");
-            log.Parameters.AddWithValue("@object", objectId);
-            log.ExecuteNonQuery();
-        }
+        var state = ReadCreateState(conn, tx, objectId, locked: true) ??
+            throw new InvalidOperationException("Действующий объект не найден.");
+        var shipmentId = InsertShipmentCore(conn, tx, objectId, state);
         SqlServerWorkspace.BumpRevision(conn, tx);
         tx.Commit();
         return shipmentId;

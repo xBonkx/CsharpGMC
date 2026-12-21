@@ -218,7 +218,7 @@ public partial class ShipmentsPane : UserControl
     private bool CanStartRead => ReadAdmissionCurrent && IsLoaded && IsVisible && IsEnabled && !_building && !_quantityBusy &&
         !_needsReloadAfterAttach && HasPublishedShipment;
     internal bool HasCacheActivity => _shipmentReadback is not null || _quantityBusy || _building || HasHeaderDraft() ||
-        HasShipmentGridEdit();
+        HasShipmentGridEdit() || _pendingScopedShipment is not null;
 
     public void RefreshFromSqlServer()
     {
@@ -346,12 +346,14 @@ public partial class ShipmentsPane : UserControl
         if (!CurrentBind()) return;
         UpdateShipmentSteps(current, scopedBindCurrent);
         if (!CurrentBind()) return;
-        FooterText.Text = _scopedNonce is not null ? "Просмотр ведомости S-01. Изменение выдачи ещё не подключено." :
+        FooterText.Text = _scopedNonce is not null ? "S-01: доступны создание, удаление и изменение реквизитов ведомости." :
             !_snapshotCanWrite ? "Объект или база доступны только для чтения." : IsEditingFixed
             ? "Изменяете выданную ведомость — правки сразу проводятся в закупках."
             : current.Fixed
             ? "Ведомость выдана. Нажмите «Изменить» для правок или снимите отметку для отмены выдачи."
             : "Заполните количества; «Ведомость выдана» проведёт движения по каждой строке.";
+        if (_scopedNonce is not null)
+            ApplyScopedShipmentPermissions(current, snapshot.Object);
     }
 
     private static ShipmentPreviewRow BuildPreviewRow(SqlServerShipments.IssuableRow row,
@@ -482,6 +484,11 @@ public partial class ShipmentsPane : UserControl
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
         if (_quantityBusy || _building || HasShipmentGridEdit()) return;
+        if (_scopedNonce is not null && _pendingScopedShipment is { } scopedPending)
+        {
+            await RecoverScopedShipmentPendingAsync(scopedPending);
+            return;
+        }
         if (HeaderDirty() && !Ask("Обновление", "Отбросить несохранённые реквизиты?")) return;
         var readback = _shipmentReadback;
         var attachment = _attachmentGeneration;
@@ -521,6 +528,7 @@ public partial class ShipmentsPane : UserControl
 
     private async void NewShipment_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedNonce is not null) { await CreateScopedShipmentAsync(); return; }
         if (!CanStartWrite || !RequireSavedHeader()) return;
         var revision = ServerRevision();
         var originalShipments = _shipments.ToArray();
@@ -534,7 +542,8 @@ public partial class ShipmentsPane : UserControl
 
     private void ShipmentMore_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button button || !CanStartWrite || Current is not { } current) return;
+        if (sender is not Button button || Current is not { } current ||
+            !(CanStartWrite || CanStartScopedWrite && ScopedKindEnabled(SqlServerShipments.OwnedShipmentDelete.FixtureKind))) return;
         var id = current.Id;
         var revision = ServerRevision();
         var attachment = _attachmentGeneration;
@@ -554,8 +563,9 @@ public partial class ShipmentsPane : UserControl
         ToolTipService.SetShowOnDisabled(delete, true);
         delete.Click += (_, _) =>
         {
-            if (CanStartWrite && Current is { Fixed: false } selected &&
-                selected.Id == id && ServerRevision() == revision &&
+            if ((CanStartWrite || CanStartScopedWrite && ScopedKindEnabled(
+                    SqlServerShipments.OwnedShipmentDelete.FixtureKind)) &&
+                Current is { Fixed: false } selected && selected.Id == id && ServerRevision() == revision &&
                 attachment == _attachmentGeneration && load == _loadGeneration && Equals(selected, current))
                 DeleteShipment_Click(sender, new RoutedEventArgs());
             else
@@ -567,6 +577,7 @@ public partial class ShipmentsPane : UserControl
 
     private async void DeleteShipment_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedNonce is not null) { await DeleteScopedShipmentAsync(); return; }
         if (!CanStartWrite || !RequireSavedHeader() || Current is not { Fixed: false } current) return;
         var revision = ServerRevision();
         var scope = CaptureWholeShipmentScope(current);
@@ -604,6 +615,7 @@ public partial class ShipmentsPane : UserControl
 
     private async void SaveHeader_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedNonce is not null) { await SaveScopedHeaderAsync(); return; }
         if (!CanStartWrite || !IsEditable || Current is not { } current || !HeaderDirty()) return;
         var number = NumberBox.Text.Trim();
         var recipient = RecipientBox.Text.Trim();
@@ -623,6 +635,17 @@ public partial class ShipmentsPane : UserControl
 
     private async void EditFixed_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedNonce is not null)
+        {
+            if (!CanStartScopedWrite || Current is not { Fixed: true } scopedFixed ||
+                !ScopedKindEnabled(SqlServerShipments.OwnedShipmentHeader.FixtureKind)) return;
+            if (!Ask("Изменить выданную ведомость", "Изменения сразу отразятся в складских движениях. Продолжить?")) return;
+            if (!CanStartScopedWrite || Current is not { } selected || !Equals(selected, scopedFixed)) return;
+            _editingFixedId = scopedFixed.Id;
+            _requestedRowFilter = 0;
+            await ReloadAsync(reuseObject: true, requiredReadback: false);
+            return;
+        }
         if (!CanStartWrite || Current is not { Fixed: true } current) return;
         var revision = _revision;
         var attachment = _attachmentGeneration;
@@ -637,6 +660,13 @@ public partial class ShipmentsPane : UserControl
 
     private async void FinishFixed_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedNonce is not null)
+        {
+            if (!CanStartScopedWrite || !IsEditingFixed || !RequireSavedHeader()) return;
+            _editingFixedId = 0;
+            await ReloadAsync(reuseObject: true, requiredReadback: false);
+            return;
+        }
         if (!CanStartWrite || !IsEditingFixed || !RequireSavedHeader()) return;
         _editingFixedId = 0;
         await ReloadAsync(reuseObject: true, requiredReadback: false);
@@ -649,6 +679,13 @@ public partial class ShipmentsPane : UserControl
     private async void Fixed_Changed(object sender, RoutedEventArgs e)
     {
         if (_building || Current is not { } current) return;
+        if (_scopedNonce is not null)
+        {
+            _building = true;
+            try { FixedCheck.IsChecked = current.Fixed; }
+            finally { _building = false; }
+            return;
+        }
         var fix = FixedCheck.IsChecked == true;
         if (fix == current.Fixed) return;
         // Checkbox represents persisted state, including on cancellation or a failed write.
