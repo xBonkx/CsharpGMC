@@ -23,6 +23,25 @@ public sealed class ShipmentSearchQueryTests
     }
 
     [Fact]
+    public void EquivalentShortQueriesReusePreparedTermsWithoutAllocations()
+    {
+        var search = new ShipmentSearchQuery();
+        string[] queries = ["ПВ-1 труба", "труба  ПВ-1", "ТРУБА\tпв-1 труба"];
+        for (var i = 0; i < 300; i++)
+            search.Matches(queries[i % queries.Length], "Труба", "ПВ-1");
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var matches = 0;
+        for (var i = 0; i < 2500; i++)
+            if (search.Matches(queries[i % queries.Length], "Труба", "ПВ-1")) matches++;
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(2500, matches);
+        Assert.Equal(0L, allocated);
+        Assert.False(search.Matches("ПВ-1 клапан", "Труба", "ПВ-1"));
+    }
+
+    [Fact]
     public void FieldsAndCurrentQueryAreNotCachedAsOldRowValues()
     {
         var search = new ShipmentSearchQuery();

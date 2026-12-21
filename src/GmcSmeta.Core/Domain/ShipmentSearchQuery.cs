@@ -12,7 +12,8 @@ public sealed class ShipmentSearchQuery
         query ??= "";
         if (!string.Equals(_text, query, StringComparison.Ordinal))
         {
-            _words = GridSearchQuery.Words(query);
+            if (!GridSearchQuery.EquivalentQueries(_text, query))
+                _words = GridSearchQuery.Words(query);
             _text = query;
         }
         return GridSearchQuery.MatchesAll(_words, name, systemLabel);
