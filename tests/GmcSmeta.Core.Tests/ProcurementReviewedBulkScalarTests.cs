@@ -489,6 +489,33 @@ public sealed class ProcurementReviewedBulkScalarTests
         Assert.DoesNotContain("_clearInvoice.IsChecked = true", dialog);
     }
 
+    [Fact]
+    public void F4OffersMultiRowRequestNumberClearOnlyForTheReviewedSelection()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App", "ProcurementOrderDialog.cs"))) root = root.Parent;
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var pane = File.ReadAllText(Path.Combine(app, "ProcurementPane.Requests.cs"));
+        var start = pane.IndexOf("private void OpenScopedBuyOrder", StringComparison.Ordinal);
+        var end = pane.IndexOf("private async void ProcurementOrder_Click", start, StringComparison.Ordinal);
+        var order = pane[start..end];
+        var enable = order.IndexOf("dialog.AllowReviewedOrderClear(selected.Length)", StringComparison.Ordinal);
+        var show = order.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
+        Assert.True(enable > order.IndexOf("if (!Current()", StringComparison.Ordinal) && enable < show);
+        Assert.Contains("originals[SqlProcurementField.OrderRef].Any", order[..enable]);
+        Assert.Contains("if (!Current())", order[show..]);
+        Assert.Contains("dialog.OrderRef", order[show..]);
+        Assert.DoesNotContain("AllowReviewedOrderClear", pane[end..]);
+        var dialog = File.ReadAllText(Path.Combine(app, "ProcurementOrderDialog.cs"));
+        Assert.Contains("OrderRef => _clearOrder.IsChecked == true ? string.Empty :", dialog);
+        Assert.Contains("_single || !string.IsNullOrWhiteSpace(_order.Text) ? _order.Text.Trim() : null", dialog);
+        Assert.Contains("if (_single || selectedCount < 2) return;", dialog);
+        Assert.Contains("_clearOrder.Checked += (_, _) => _order.IsEnabled = false", dialog);
+        Assert.Contains("_clearOrder.Unchecked += (_, _) => _order.IsEnabled = true", dialog);
+        Assert.Contains("Очистку номера заявки / заказа выполните отдельно от других правок.", dialog);
+        Assert.DoesNotContain("_clearOrder.IsChecked = true", dialog);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -524,6 +551,25 @@ public sealed class ProcurementReviewedBulkScalarTests
             nonce, Guid.NewGuid(), session, Guid.NewGuid(), originals, false, null, null,
             null, null, null, clear, null, paid);
         Assert.Null(PaymentOnly(false));
+        var clearOrder = Assert.IsType<SqlProcurementFieldCommand>(SqlMixedCellWriteCommand.CreateOwnedOrder(
+            nonce, Guid.NewGuid(), session, Guid.NewGuid(), originals, false, null, null,
+            "", null, null, false, null, paid)!.Adapter);
+        Assert.NotNull(clearOrder.Intent.AtomicGroupId);
+        Assert.Equal(ids.Select(id=>10000+id),
+            clearOrder.Intent.Changes.Where(c=>c.Target.Field=="order_ref").Select(c=>c.Target.Id));
+        Assert.Equal(ids.Length, clearOrder.Intent.Changes.Count(c=>!c.Desired.Equals(c.Expected)));
+        Assert.DoesNotContain(clearOrder.Intent.Changes,c=>c.Target.Field is not ("order_ref" or "stage"));
+        Assert.All(clearOrder.Intent.Changes.Where(c=>!c.Desired.Equals(c.Expected)), c =>
+        {
+            Assert.Equal("order_ref", c.Target.Field);
+            Assert.Equal(SqlWriteValue.From(""), c.Desired);
+        });
+        Assert.All(clearOrder.Intent.Changes.Where(c=>c.Target.Field=="stage"),c=>Assert.Equal(c.Expected,c.Desired));
+        var orderReceipt = new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(clearOrder.Intent,clearOrder.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+        var undoOrder = clearOrder.CreateInverse(session,orderReceipt,Guid.NewGuid());
+        Assert.Equal(new[]{"A  ","Z"},undoOrder.Intent.Changes.Where(c=>c.Target.Field=="order_ref").Select(c=>(string)c.Desired.Value!));
+        Assert.Throws<InvalidOperationException>(()=>clearOrder.CreateInverse(Guid.NewGuid(),orderReceipt,Guid.NewGuid()));
         var clearInvoice = Assert.IsType<SqlProcurementFieldCommand>(SqlMixedCellWriteCommand.CreateOwnedOrder(
             nonce, Guid.NewGuid(), session, Guid.NewGuid(), originals, false, null, null,
             null, "", null, false, null, paid)!.Adapter);

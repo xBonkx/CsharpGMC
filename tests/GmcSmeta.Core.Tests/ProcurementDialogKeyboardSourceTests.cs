@@ -23,7 +23,7 @@ public sealed class ProcurementDialogKeyboardSourceTests
     [Theory]
     [InlineData("ProcurementExtraDialog.cs", "_name", 4, 5, "save")]
     [InlineData("ProcurementMovementDialog.cs", "_document", 5, 6, "save")]
-    [InlineData("ProcurementOrderDialog.cs", "_source", 8, 9, "save")]
+    [InlineData("ProcurementOrderDialog.cs", "_source", 10, 11, "save")]
     [InlineData("ProcurementRequestDialog.cs", "_supplier", 9, 10, "_make")]
     public void WriteDialogsRequireExplicitActionAndFocusAnInput(
         string file, string initial, int actionIndex, int cancelIndex, string action)

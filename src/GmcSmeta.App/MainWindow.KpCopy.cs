@@ -148,7 +148,7 @@ public partial class MainWindow
         finally { _kpCopyBusy = false; }
     }
 
-    private bool CanOfferOwnedKpCopyUndo(DocRow doc) =>
+    internal bool CanOfferOwnedKpCopyUndo(DocRow doc) =>
         !HasKpCopyToSettle && _kpCopyUndo is { } own &&
         own.TargetId == doc.Id && own.Origin.Folder.Id == doc.ObjectId &&
         KpCopyCapabilityCurrent(doc) && OrdinaryCopyKp(doc) && !doc.Locked &&
@@ -159,7 +159,7 @@ public partial class MainWindow
         _kpCopyPending is { IsUndo: true } pending && pending.Origin.Source.Id == documentId &&
         pending.Origin.Route.Nonce == ScopedShellNonce && pending.Origin.Route.Connection == _sqlConnectionString;
 
-    private async Task RunOwnedKpCopyUndoAsync(DocRow doc)
+    internal async Task RunOwnedKpCopyUndoAsync(DocRow doc)
     {
         if (!CanOfferOwnedKpCopyUndo(doc) || _kpCopyUndo is not { } own ||
             _sqlConnectionString is not { } connection || _serverConn is not { } server ||

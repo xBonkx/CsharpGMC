@@ -16,6 +16,24 @@ public sealed class EmptyDopTrashUiSourceTests
     }
 
     [Fact]
+    public void ObjectCardDeleteIsDisabledUntilTheSamePairedProbeForItsExactDocument()
+    {
+        var shell = Source("MainWindow.xaml.cs");
+        var card = shell.Split("private void DocumentCard_ContextMenuOpening(")[1]
+            .Split("private void BindOwnedEmptyDopTrash(")[0];
+        Assert.Contains("CanOfferOwnedEmptyDopTrash(target)", card);
+        Assert.Contains("DocumentFileRouteCurrent(dopRoute)", card);
+        Assert.Contains("button.IsLoaded && mode == CurrentMode && CardDocumentCurrent(target)", card);
+        Assert.Contains("ContextMenuIcons.Create(\"Удалить допсоглашение…\", \"Trash\", false, danger: true)", card);
+        Assert.Contains("BindOwnedEmptyDopTrash(menu, delete, target,", card);
+        var shared = shell.Split("private void BindOwnedEmptyDopTrash(")[1].Split("private sealed record DocumentFileRoute")[0];
+        Assert.Contains("EnableProbedEmptyDopTrashAsync(delete, doc", shared);
+        Assert.Contains("menu.IsOpen && targetCurrent()", shared);
+        Assert.Contains("if (!delete.IsEnabled) return;", shared);
+        Assert.Contains("if (targetCurrent()) _ = RunOwnedEmptyDopTrashAsync(doc);", shared);
+    }
+
+    [Fact]
     public void ForwardDopUsesSameQueueAndReadbackAndNeverEntersLegacyDiscard()
     {
         var flow = Source("MainWindow.EmptyKpTrash.cs");

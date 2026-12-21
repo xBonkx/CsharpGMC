@@ -24,6 +24,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly string? _scopedNonce;
     private readonly Func<SqlWriteFeedCursor>? _scopedReadFloor;
     private readonly long? _scopedExpectedAgreementId;
+    private readonly bool _historyInspection;
     private long _visibilityGeneration;
     private bool _initialReadStarted;
     internal bool IsScopedReadOnly => _scopedRead is not null;
@@ -52,7 +53,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     internal Func<SqlServerKsPrintData.Package, Button?, bool>? TryOwnedGroupActions { private get; set; }
     internal void RefreshOwnedGroupActions() => UpdateCardCommands();
     internal bool CanLeaveForOwnedGroupMutation => IsScopedReadOnly && IsEmbeddedInstalled && IsSavedGroup &&
-        !_closed && !_exportInProgress && IsLoaded && IsVisible;
+        !_historyInspection && !_closed && !_exportInProgress && IsLoaded && IsVisible;
     internal bool CanUseOwnedGroupActions => CanLeaveForOwnedGroupMutation &&
         _package is { } package && TryOwnedGroupActions?.Invoke(package, null) == true;
     internal string? ExpectedRevision => _expectedRevision;
@@ -72,7 +73,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     internal static KsGroupReportWindow CreateOwnedSchema32(string cs,string nonce,SqlWriteFeedCursor cursor,
         long contractId,string key,IReadOnlyList<long>? selectedActIds=null,SqlServerActs.ActInfo? member=null,
         Func<SqlWriteFeedCursor?>? liveCursor=null, long? expectedAgreementId=null,
-        IReadOnlyList<SqlServerActs.ActInfo>? requiredSignedHistory=null)
+        IReadOnlyList<SqlServerActs.ActInfo>? requiredHistory=null)
     {
         SqlWriteClientAdmission.RequireOwnedFixtureTarget(cs,nonce);
         ArgumentNullException.ThrowIfNull(cursor);
@@ -81,6 +82,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 !string.Equals(KsWorkspaceProjection.GroupKey(member),key,StringComparison.Ordinal)))
             throw new ArgumentException("Exact scoped group target required.");
         var selected=selectedActIds?.ToArray();
+        var history=requiredHistory?.ToArray();
         SqlWriteFeedCursor ReadFloor()
         {
             var live = liveCursor is null ? cursor : liveCursor();
@@ -97,18 +99,19 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                 : await SqlServerKsPrintData.ReadOwnedGroupAsync(cs,nonce,floor,contractId,key,selected,token);
             if (expectedAgreementId is long agreement && package.Scope.LegalAgreementId != agreement)
                 throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
-            if (requiredSignedHistory is not null &&
-                (!package.Report.Acts.SequenceEqual(requiredSignedHistory) || package.Report.Acts.Any(a => !a.Signed)))
-                throw new SqlWriteDependencyException("Изменился состав подписанной КС-3. Обновите список актов.");
+            // ActInfo equality includes the signed flag of each exact member.
+            if (history is not null && !package.Report.Acts.SequenceEqual(history))
+                throw new SqlWriteDependencyException("Изменился состав предыдущей КС-3. Обновите список актов.");
             return package;
-        },nonce,ReadFloor,expectedAgreementId);
+        },nonce,ReadFloor,expectedAgreementId,historyInspection:history is not null);
     }
 
     private KsGroupReportWindow(string connectionString,long contractId,string groupKey,string? expectedRevision,
         IReadOnlyList<long>? selectedActIds,long? memberActId,
         Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? scopedRead,string? scopedNonce=null,
-        Func<SqlWriteFeedCursor>? scopedReadFloor=null, long? scopedExpectedAgreementId=null)
+        Func<SqlWriteFeedCursor>? scopedReadFloor=null, long? scopedExpectedAgreementId=null, bool historyInspection=false)
     {
+        _historyInspection=historyInspection;
         _scopedExpectedAgreementId=scopedExpectedAgreementId;
         _scopedRead=scopedRead;
         _scopedNonce=scopedNonce;
@@ -474,7 +477,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             !package.Report.Previous.Any(row => ReferenceEquals(row, previous))) return;
         e.Handled = true;
         if (!open(package, previous) && !_closed)
-            StatusText.Text = "Не удалось открыть предыдущую подписанную КС-3. Обновите список.";
+            StatusText.Text = "Не удалось открыть предыдущую КС-3. Обновите список.";
     }
 
     private void History_Changed(object sender, RoutedEventArgs e)
@@ -524,7 +527,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
                     catch (SqlWriteDependencyException) { return null; }
                 }
 
-                var openOwnedFill = IsSavedGroup && IsEmbeddedInstalled &&
+                var openOwnedFill = !_historyInspection && IsSavedGroup && IsEmbeddedInstalled &&
                     _scopedNonce is { } nonce && _scopedExpectedAgreementId is long agreement &&
                     printPackage.Report.Acts is [{ Signed: false }]
                     ? await KsExportRequisitesDialog.PrepareOwnedFillAsync(this, _connectionString, nonce,

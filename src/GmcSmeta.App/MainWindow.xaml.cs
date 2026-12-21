@@ -974,7 +974,30 @@ public partial class MainWindow : Window
                 : System.Windows.Controls.Primitives.PlacementMode.MousePoint };
         var mode = CurrentMode;
         AddDocumentFileMenu(menu, target, () => button.IsLoaded && mode == CurrentMode && CardDocumentCurrent(target));
+        if (CanOfferOwnedEmptyDopTrash(target) && _sqlConnectionString is { } connection &&
+            CaptureDocumentFileRoute(connection) is { Nonce: not null } dopRoute)
+        {
+            menu.Items.Add(new Separator());
+            var delete = ContextMenuIcons.Create("Удалить допсоглашение…", "Trash", false, danger: true);
+            delete.ToolTip = ScopedDocumentDeleteUnavailable;
+            ToolTipService.SetShowOnDisabled(delete, true);
+            BindOwnedEmptyDopTrash(menu, delete, target, () => button.IsLoaded && mode == CurrentMode &&
+                CardDocumentCurrent(target) && DocumentFileRouteCurrent(dopRoute));
+            menu.Items.Add(delete);
+        }
         menu.IsOpen = true;
+    }
+
+    private void BindOwnedEmptyDopTrash(ContextMenu menu, MenuItem delete, DocRow doc, Func<bool> targetCurrent)
+    {
+        menu.Opened += async (_, _) => await EnableProbedEmptyDopTrashAsync(delete, doc,
+            () => menu.IsOpen && targetCurrent());
+        delete.Click += (_, _) =>
+        {
+            if (!delete.IsEnabled) return;
+            if (targetCurrent()) _ = RunOwnedEmptyDopTrashAsync(doc);
+            else StatusText.Text = "Документ изменился. Обновите список и откройте меню снова.";
+        };
     }
 
     private sealed record DocumentFileRoute(string Connection, EstimateView? ScopedOwner, string? Nonce,
@@ -1672,14 +1695,7 @@ public partial class MainWindow : Window
                 }
                 if (menuNonce is null) delete.Click += (_, _) => RunDocumentWrite(() => DeleteSqlServerContractFlow(doc));
                 else if (doc.Kind == "dop")
-                {
-                    menu.Opened += async (_, _) => await EnableProbedEmptyDopTrashAsync(delete, doc,
-                        () => menu.IsOpen && ValidDocumentTarget());
-                    delete.Click += (_, _) =>
-                    {
-                        if (delete.IsEnabled) RunDocumentCommand(() => _ = RunOwnedEmptyDopTrashAsync(doc));
-                    };
-                }
+                    BindOwnedEmptyDopTrash(menu, delete, doc, ValidDocumentTarget);
                 menu.Items.Add(delete);
             }
         }

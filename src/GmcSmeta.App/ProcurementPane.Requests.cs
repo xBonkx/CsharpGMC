@@ -298,6 +298,8 @@ public partial class ProcurementPane
                 SqlSupplierChoice.ReadDirectoryPageOwnedSchema32Async(_connectionString, nonce, observed, search, after, token), Current)
             : new ProcurementOrderDialog(selected, ScopedSupplierNames(basis));
         dialog.AllowReviewedPaymentClear(selected.Length);
+        if (originals[SqlProcurementField.OrderRef].Any(row => row.Value.Value is string { Length: > 0 }))
+            dialog.AllowReviewedOrderClear(selected.Length);
         dialog.AllowReviewedInvoiceClear(selected.Length);
         dialog.Owner = owner;
         if (dialog.ShowDialog() != true) return;

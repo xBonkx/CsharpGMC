@@ -107,6 +107,12 @@ public partial class EstimateView
             disabledReason: _scopedReadNonce is null
                 ? () => "Откройте обычное КП без незавершённых правок. Для копирования нужен допуск на этом подключении."
                 : () => main.OwnedKpCopyUnavailableReason(document) ?? "Документ или выбор изменились. Откройте меню снова.");
+        var copyUndoNonce = _scopedReadNonce;
+        var copyUndoVisit = _scopedEstimateVisit;
+        bool UndoCopyCurrent() => kp && copyUndoNonce is not null && copyUndoNonce == _scopedReadNonce &&
+            copyUndoVisit == _scopedEstimateVisit && Settled() && main.CanOfferOwnedKpCopyUndo(document);
+        if (UndoCopyCurrent())
+            Add("Отменить создание этой копии КП…", (_, _) => _ = main.RunOwnedKpCopyUndoAsync(document), "Undo", UndoCopyCurrent);
         Add("Создать КП из остатка…", CopyContract_Click, "Duplicate",
             () => Settled() && main.CanCopyStageRest(_contractId, _objectId), _doc.StageRest && _isKp);
         Add(_scopedReadNonce is null ? "Оформить как приложение (закупки, выдача, КС)…" :

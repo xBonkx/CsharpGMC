@@ -671,6 +671,7 @@ public partial class EstimateView
              _scopedMaterialsInvoiceFact is not { } facts || ids.Any(id => !facts.Originals.TryGetValue(id, out var fact) ||
                  fact.DocumentLocked || fact.LegalOutOfKp == true)))
             return null;
+        if (field == "purchase_price" && CaptureMaterialsPlanClear(ids, rows) is not null) return rows;
         var largePrices = field is ("price" or "purchase_price") && ids.Length > SqlPurchasePriceWriteCommand.MaxPositions;
         if (largePrices && (rows.Length != ids.Length || rows.Any(row =>
                 row.IsSub || row.IsGroup || row.IsSystemHeader || row.IsWork ||
@@ -701,6 +702,22 @@ public partial class EstimateView
                 ids.All(id => ScopedMaterialsSupplierAlreadyAbsent(supplierBasis, id)))
             {
                 await SubmitScopedMaterialSupplierAbsentClearAsync(supplierBasis, ids);
+                return;
+            }
+            if (field == "purchase_price" && input.Length == 0 && ownerBeforeAdmission is not null &&
+                CaptureMaterialsPlanClear(ids, selection) is { } plan)
+            {
+                var parent = _scopedCursor;
+                var session = _scopedSession;
+                bool Current() => ReferenceEquals(parent, _scopedCursor) &&
+                    ReferenceEquals(plan.Financial, _scopedMaterialsFinancial) &&
+                    ReferenceEquals(plan.Markup, _scopedMaterialsMarkup) && ownerBeforeAdmission();
+                await RunScopedPalettePreparationAsync(() =>
+                {
+                    var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(plan.Financial.Original,
+                        plan.Targets, Guid.NewGuid(), session);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }, Current, cmd => SubmitScopedCellAsync(cmd, ids, caption, field, input, Current), progress: null);
                 return;
             }
             if ((clearSalePrice || field == "purchase_price" && input.Length == 0) &&

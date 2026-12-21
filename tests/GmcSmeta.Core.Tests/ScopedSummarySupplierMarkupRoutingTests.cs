@@ -67,6 +67,28 @@ public sealed class ScopedSummarySupplierMarkupRoutingTests
         Assert.DoesNotContain("CreateSummaryMarkup(", helper);
     }
 
+    [Fact]
+    public void SupplierHeadingCanClearDifferentOrZeroWorkPricesThroughItsOwnRateWriter()
+    {
+        var source = Source("EstimateView.CostSummary.cs");
+        var menu = Between(source, "internal void SummaryGrid_ContextMenuOpening", "private long[] SummarySupplierIds");
+        Assert.Contains("!IsScopedSummarySupplierHeading(hit)", menu);
+        var clear = Between(Source("EstimateView.CostSummary.WorkClear.cs"),
+            "private bool IsScopedSummarySupplierHeading", "private void AddScopedSummaryWorkClearItems");
+        Assert.Contains("_summaryMode == \"sup\"", clear);
+        Assert.Contains("SupplierGroupKey.Length: > 0", clear);
+        Assert.Contains("selection.Length != 1 || !ReferenceEquals(selection[0], hit)", clear);
+        Assert.Contains("supplierHeading || SingleSummaryWorkSupplier(hit, \"w_ucost\") is not null", clear);
+        Assert.Contains("number.Value.Value is not null", clear);
+        Assert.Contains("ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals)", clear);
+        Assert.Contains("filter == _summaryTransportFilterVersion", clear);
+        Assert.Contains("ReferenceEquals(items, SummaryGrid.ItemsSource)", clear);
+        Assert.Contains("ScopedSummaryInlineAdmissionCurrent(edit)", clear);
+        Assert.Contains("!Ready()) return;", clear);
+        Assert.Contains("await SubmitScopedSummarySinglePriceAsync(edit, string.Empty,", clear);
+        Assert.Contains("SummaryRatePlan(edit) : null, Current", clear);
+    }
+
     private static string Between(string text, string first, string next)
     {
         var start = text.IndexOf(first, StringComparison.Ordinal);

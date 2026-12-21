@@ -18,19 +18,31 @@ public partial class EstimateView
         string.Equals(row.Name, original.Identity.Name.Value as string ?? "", StringComparison.Ordinal) &&
         string.Equals(row.Unit, original.Identity.Unit.Value as string ?? "", StringComparison.Ordinal);
 
+    private bool IsScopedSummarySupplierHeading(SummaryRow row) =>
+        _scopedReadNonce is not null && _summaryMode == "sup" &&
+        row is { Kind: "system", IsTransport: false, SupplierGroupKey.Length: > 0 };
+
     private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
-        if (_summaryMode != "kp" || selection.Length != 1 || !ReferenceEquals(selection[0], hit) ||
-            hit is not { Kind: "pos", HasKids: false, IsTransport: false, PositionId: > 0 } ||
-            hit.MemberIds is not [var id] || id != hit.PositionId ||
+        var supplierHeading = IsScopedSummarySupplierHeading(hit);
+        if (selection.Length != 1 || !ReferenceEquals(selection[0], hit) ||
+            (!supplierHeading && (_summaryMode != "kp" ||
+                hit is not { Kind: "pos", HasKids: false, IsTransport: false, PositionId: > 0 } ||
+                hit.MemberIds is not [var id] || id != hit.PositionId)) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             _scopedCursor is not { IsPartial: false } owner || _summaryFeedObserved is not { IsPartial: false } observed ||
             !observed.IsCompletedContinuationOf(cursor) || Window.GetWindow(this) is not { } window) return;
 
-        if (!hit.IsFact) Add("m_ucost", "Очистить закупочную цену материала");
-        Add("m_uprice", "Очистить цену материала для клиента");
-        if (SingleSummaryWorkSupplier(hit, "w_ucost") is not null)
+        var filter = _summaryTransportFilterVersion;
+        var items = SummaryGrid.ItemsSource;
+        var name = hit.Name;
+        if (!supplierHeading)
+        {
+            if (!hit.IsFact) Add("m_ucost", "Очистить закупочную цену материала");
+            Add("m_uprice", "Очистить цену материала для клиента");
+        }
+        if (supplierHeading || SingleSummaryWorkSupplier(hit, "w_ucost") is not null)
         {
             Add("w_ucost", "Очистить закуп СМР");
             Add("w_usell", "Очистить розницу СМР");
@@ -38,21 +50,30 @@ public partial class EstimateView
 
         void Add(string field, string caption)
         {
-            if (string.IsNullOrWhiteSpace(SummaryInlineText(hit, field)) || !SummaryCellAllowed(hit, field) ||
+            if ((!supplierHeading && string.IsNullOrWhiteSpace(SummaryInlineText(hit, field))) || !SummaryCellAllowed(hit, field) ||
                 SummaryGrid.Columns.FirstOrDefault(c => SummaryColumnKey(c) == field) is not { } column ||
                 CaptureSummaryEdit(hit, column, nonce, cursor, owner, observed) is not { } edit) return;
 
-            if (field is "w_ucost" or "w_usell" &&
-                (edit.SingleSaleBasis is not null || edit.SingleWorkSupplier is null ||
-                 edit.NumericOriginals is null || ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals) is null)) return;
+            if (field is "w_ucost" or "w_usell")
+            {
+                if (edit.SingleSaleBasis is not null || (!supplierHeading && edit.SingleWorkSupplier is null) ||
+                    edit.NumericOriginals is not { } originals ||
+                    ScopedSummarySupplierWorkMembers(hit, field, edit.NumericOriginals) is null) return;
+                // A blank aggregate may represent several different prices, not SQL NULL.
+                if (supplierHeading && !edit.MemberIds.Any(memberId => originals.Numbers.TryGetValue(
+                        (memberId, ScopedSummaryNumericField(field)!), out var number) && number.Value.Value is not null)) return;
+            }
             bool Current() => menuOwnerCurrent() && window.IsLoaded && window.IsVisible &&
                 ReferenceEquals(window, Window.GetWindow(this)) && !HasGridEdit(SummaryGrid) &&
+                (!supplierHeading || filter == _summaryTransportFilterVersion &&
+                    ReferenceEquals(items, SummaryGrid.ItemsSource) && hit.Name == name) &&
                 ContextMenuTarget.MenuScopeCurrent(SummaryGrid, selection, hit);
             bool Ready() => Current() && SummaryCellAllowed(hit, field) && ScopedSummaryInlineAdmissionCurrent(edit);
-            var item = new MenuItem { Header = caption };
+            var item = new MenuItem { Header = supplierHeading ? $"{caption} ({edit.MemberIds.Length})" : caption };
             item.Click += async (_, _) =>
             {
-                if (!Ready() || MessageBox.Show(window, $"{caption} для «{hit.Name}»?", caption,
+                var target = supplierHeading ? $"«{name}», позиций в текущем виде: {edit.MemberIds.Length}" : $"«{hit.Name}»";
+                if (!Ready() || MessageBox.Show(window, $"{caption} для {target}?", caption,
                     MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes ||
                     !Ready()) return;
                 await SubmitScopedSummarySinglePriceAsync(edit, string.Empty,

@@ -117,6 +117,22 @@ public sealed class ScopedKpCopyUiSourceTests
     }
 
     [Fact]
+    public void OpenEstimateOffersTheSameOwnCopyUndoOnlyWhileItsMenuOwnerIsCurrent()
+    {
+        var editor = AppResourceSource.ReadSource("EstimateView.DocumentActions.cs");
+        Assert.Contains("bool UndoCopyCurrent()", editor);
+        var undo = editor.Split("bool UndoCopyCurrent()", 2)[1]
+            .Split("Add(\"Создать КП из остатка…\"", 2)[0];
+        Assert.Contains("kp && copyUndoNonce is not null && copyUndoNonce == _scopedReadNonce", undo);
+        Assert.Contains("copyUndoVisit == _scopedEstimateVisit && Settled() && main.CanOfferOwnedKpCopyUndo(document)", undo);
+        Assert.Contains("if (UndoCopyCurrent())", undo);
+        Assert.Contains("Add(\"Отменить создание этой копии КП…\"", undo);
+        Assert.Contains("main.RunOwnedKpCopyUndoAsync(document), \"Undo\", UndoCopyCurrent", undo);
+        Assert.DoesNotContain("DeleteContract_Click", undo);
+        Assert.Contains("if (!item.IsEnabled || !allowed())", editor);
+    }
+
+    [Fact]
     public void PendingOwnUndoCannotReopenTheTargetOrResubmitOnF5()
     {
         var shell=AppResourceSource.ReadSource("MainWindow.SqlServer.cs");

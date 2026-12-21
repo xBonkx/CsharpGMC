@@ -1910,7 +1910,8 @@ public partial class EstimateView
             (nonce is null || session == _scopedSession && ReferenceEquals(owner, _scopedCursor) &&
                 ReferenceEquals(cursor, _scopedSummaryCursor) && ReferenceEquals(originals, _scopedSummaryNumbers));
         var supplierMarkup = CreateScopedSummarySupplierMarkupMenuItem(selection, hit, MenuOwnerCurrent);
-        if (ids.Count == 0 && supplierIds.Length == 0 && supplierBatch is null && supplierMarkup is null)
+        if (ids.Count == 0 && supplierIds.Length == 0 && supplierBatch is null && supplierMarkup is null &&
+            !IsScopedSummarySupplierHeading(hit))
         {
             e.Handled = true;
             return;
