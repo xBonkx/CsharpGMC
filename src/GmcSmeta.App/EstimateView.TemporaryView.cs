@@ -176,7 +176,7 @@ public partial class EstimateView
             if (document?.Locked == true)
                 return "Смета подписана и заблокирована.";
             if (_scopedReadNonce is not null)
-                return "В S-01 превращение позиций в раздел пока недоступно.";
+                return "В S-01 выберите одну обычную позицию без комплектующих в корневом разделе.";
             if (!canWrite)
                 return "Дождитесь сохранения или обновления сметы.";
             return "Превратить в раздел можно только верхние позиции одной системы.";
@@ -275,7 +275,10 @@ public partial class EstimateView
             if (realSelected && rootsOnly && !selected!.IsSystem)
                 Add(nSel > 1 ? $"Заменить выделенные ({nSel}) строками из Excel"
                         : "Заменить эту строку строками из Excel",
-                    async () => await ReplaceRowsAsync(clipboardPreview), canWrite, "Ctrl+Shift+V", needsAnchor: false, glyph: "Copy");
+                    async () => await ReplaceRowsAsync(clipboardPreview),
+                    _scopedReadNonce is null ? canWrite : CanStartScopedExcelReplacement(selection),
+                    "Ctrl+Shift+V", needsAnchor: false, glyph: "Copy",
+                    writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedExcelReplacement(selection));
         }
         else if (clipboardPreview.Kind == ClipboardMenuKind.InternalHint && ClipboardRows.Count > 0)
         {
@@ -312,8 +315,10 @@ public partial class EstimateView
                 Add("Сделать обычной строкой", () => _ = IndentSelectedAsync(false),
                     IndentReady(false), "Ctrl+[", glyph: "Outdent", writeGuard: () => IndentReady(false));
             var toSections = Add("Превратить в раздел", () => ToSections_Click(this, new RoutedEventArgs()),
-                canWrite && rootsOnly && selection.All(row => row.Source.SystemId == selected.Source.SystemId),
-                needsAnchor: false, glyph: "Layers");
+                _scopedReadNonce is not null ? CanStartScopedPositionToSection(selection) :
+                    canWrite && rootsOnly && selection.All(row => row.Source.SystemId == selected.Source.SystemId),
+                needsAnchor: false, glyph: "Layers",
+                writeGuard: _scopedReadNonce is null ? null : () => CanStartScopedPositionToSection(selection));
             ExplainDisabled(toSections, ToSectionsDisabledReason);
             Add("Перенести в другую систему…", () => MoveSection_Click(this, new RoutedEventArgs()),
                 _scopedReadNonce is not null ? CanStartScopedPositionTransfer(selection) : canWrite && positionsOnly && CanPlaceEstimateRows,

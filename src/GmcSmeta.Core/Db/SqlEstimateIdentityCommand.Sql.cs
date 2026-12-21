@@ -15,6 +15,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         Require(intent);
+        if (IsExcelReplacement) return ApplyExcelReplacementAndRecord(conn, tx, intent);
         if (excelQuantity is not null) return ApplyExcelQuantityAndRecord(conn, tx, intent);
         using (var slot = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql, conn, tx)) slot.ExecuteNonQuery();
         var prior = previous is { } history ? ReadProof(conn, tx, history, default) : null;
@@ -97,7 +98,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             });
             cmd.CommandText = "SELECT p.id,p.system_id,p.parent_id,p.stage_src,p.out_of_kp," +
                 "p.name,p.unit,p.catalog_item_id,p.qty,p.area_manual,p.extra_json,p.formulas," +
-                "(SELECT sy.contract_id FROM dbo.positions src JOIN dbo.systems sy ON sy.id=src.system_id WHERE src.id=p.stage_src) FROM dbo.positions p" +
+                "(SELECT sy.contract_id FROM dbo.positions src JOIN dbo.systems sy ON sy.id=src.system_id WHERE src.id=p.stage_src)" +
+                (IsExcelReplacement ? ",p.price,p.purchase_price,p.[order]" : "") + " FROM dbo.positions p" +
                 (writing ? " WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "") +
                 " JOIN dbo.systems targetSystem" + (writing ? " WITH(HOLDLOCK,FORCESEEK)" : "") +
                 " ON targetSystem.id=p.system_id WHERE targetSystem.contract_id=@owner AND p.id IN (" + string.Join(",", names) + ") ORDER BY p.id;";
@@ -107,6 +109,11 @@ internal sealed partial class SqlEstimateIdentityCommand
             while (reader.Read())
             {
                 var actual = SqlEstimateIdentityOriginal.ReadRow(reader, budget);
+                if (IsExcelReplacement)
+                {
+                    SqlWriteValue Native(int ordinal) => SqlWriteValue.From(reader.IsDBNull(ordinal)?null:reader.GetValue(ordinal));
+                    actual=actual with {Price=Native(13),Purchase=Native(14),Order=Native(15)};
+                }
                 if (index >= chunk.Length || actual.Id != chunk[index++]) throw new SqlWriteDependencyException("Изменён состав правки КП.");
                 var row = expected[actual.Id];
                 if (EvidenceFields(actual.Id).Any(f => !Value(actual, f).Equals(
@@ -249,6 +256,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         {
             var proof = ReadProof(conn, tx, new(Intent), token);
             RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
+            if (IsExcelReplacement)
+            {
+                if (proof.Any(pair => !after[pair.Key].Catalog.MatchesNative(pair.Value.After))) return null;
+                _ = ReadExcelReplacementLeafEvidence(conn, tx, token, pin:false);
+            }
             if (IsExcelQuantityBatch)
             {
                 RequireExcelQuantityTargets(conn, tx, token);
@@ -256,8 +268,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (IsExcelQuantityBatch) { return null; }
-        catch (SqlException error) when (IsExcelQuantityBatch && error.Number is 51007 or 8622)
+        catch (SqlWriteDependencyException) when (IsExcelQuantityBatch || IsExcelReplacement) { return null; }
+        catch (SqlException error) when ((IsExcelQuantityBatch || IsExcelReplacement) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let
             // canonical readback retire this history rather than retrying SQL.

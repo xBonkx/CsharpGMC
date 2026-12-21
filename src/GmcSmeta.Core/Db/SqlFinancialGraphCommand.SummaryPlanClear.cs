@@ -10,15 +10,31 @@ internal sealed partial class SqlFinancialGraphCommand
     internal bool IsSummaryPlanClear => !IsSummaryWorkClear && summaryPlanClear is not null;
     internal bool RequiresSummaryClearFactProof => summaryPlanClear is not null;
 
+    internal static bool SupportsSummaryLegalMainPlanClear(SqlFinancialGraphOriginal original) =>
+        original.Identity is { Kind: "main", Locked: false, StageOf: null, BaseContractId: null,
+            AnnexNumber.Length: 0, AgreementId: > 0, AgreementVersion.Length: 16,
+            Number.Length: > 0, Schema32Fixture: true } owner && original.Graph.OwnerId == owner.ContractId;
+
     internal static SqlFinancialGraphCommand CreateSummaryPlanClear(SqlFinancialGraphOriginal original,
         IReadOnlyList<SummaryPlanClearTarget> selection, Guid operation, Guid session)
     {
         if (selection.Count is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
             selection.Select(target => target.Row.Position).Distinct().Count() != selection.Count ||
-            selection.Any(target => target.ProcurementId is <= 0 ||
+            selection.Where(target => target.ProcurementId.HasValue)
+                .Select(target => target.ProcurementId).Distinct().Count() != selection.Count(target => target.ProcurementId.HasValue) ||
+            selection.Any(target => target.Row.Position <= 0 || target.Row.System <= 0 || target.ProcurementId is <= 0 ||
                 !TryGetSummaryMaterialClearEvidence(original, target.Row, "purchase_price", out _, out _)))
             throw new SqlWriteDependencyException("Недоступен исходный состав выбранных закупочных цен Сводной.");
         var targets = selection.OrderBy(target => target.Row.Position).ToArray();
+        var ids = targets.Select(target => target.Row.Position).ToHashSet();
+        if (original.Graph.Cells.Any(cell => cell.Key is { Entity: SqlWriteEntity.Position, Field: "parent_id" } &&
+            cell.Value.Value is long parent && ids.Contains(parent)))
+            throw new SqlWriteDependencyException("Очистка закупочной цены требует обычных строк без комплектующих.");
+
+        // MAIN must prove the same relational identity as the estimate readback.
+        // ApplyAndRecord rechecks it before writing and after the journal insert.
+        if (SupportsSummaryLegalMainPlanClear(original))
+            original = original with { EstimateCells = true };
         return CreateCellsCore(original, "purchase_price",
             targets.ToDictionary(target => target.Row.Position, _ => string.Empty),
             operation, session, nullActPriceIsZero: true, summaryPlan: targets);

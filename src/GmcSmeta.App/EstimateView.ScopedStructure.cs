@@ -368,6 +368,8 @@ public partial class EstimateView
             }
             if (pending.Adapter is SqlProcurementFieldCommand procurement)
                 return procurement.ReadRequestReceiptValues(conn, tx, contractId, ct);
+            if (pending.Adapter is SqlPositionToSectionCommand promote && promote.Intent.ProtocolEpoch==cursor.ProtocolEpoch)
+                return promote.ReadReceiptValues(conn,tx,expectedGenerated,ct);
             if (pending.Adapter is SqlPositionTransferCommand transfer)
                 return transfer.ReadReceiptValues(conn, tx, ct);
             if (pending.Adapter is SqlExcelAppendCommand excel)

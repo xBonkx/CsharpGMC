@@ -11,7 +11,12 @@ internal sealed class SqlEstimateIdentityOriginal
 {
     internal sealed record Row(long Id, long System, long? Parent, long? StageSource,
         bool? Outside, SqlWriteValue Name, SqlWriteValue Unit, SqlWriteValue Catalog,
-        SqlWriteValue Quantity, SqlWriteValue Manual, SqlWriteValue Extra, SqlWriteValue Formulas, long? SourceOwner = null);
+        SqlWriteValue Quantity, SqlWriteValue Manual, SqlWriteValue Extra, SqlWriteValue Formulas, long? SourceOwner = null)
+    {
+        internal SqlWriteValue Price { get; init; } = SqlWriteValue.From(null);
+        internal SqlWriteValue Purchase { get; init; } = SqlWriteValue.From(null);
+        internal SqlWriteValue Order { get; init; } = SqlWriteValue.From(null);
+    }
     internal bool EstimateCells { get; init; }
     internal string Nonce { get; }
     internal SqlSectionIdentity Owner { get; }

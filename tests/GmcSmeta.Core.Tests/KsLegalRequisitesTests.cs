@@ -310,17 +310,9 @@ public sealed class KsLegalRequisitesTests
     {
         var seed = Fixture();
         var cursor = new SqlWriteFeedCursor(Guid.NewGuid(), 12, 0, 3);
-        var act = seed.Report.Acts[0] with { ContractId = 1 };
-        var scope = seed.Scope with
-        {
-            SelectedDocumentId = 1, LegalAgreementId = 101, Documents = [seed.Scope.Documents[0]], Acts = [act]
-        };
-        var own = seed with
-        {
-            Scope = scope, Report = KsGroupReport.CalculateSingle(scope, act.Id),
-            ReadCursor = cursor, ReadKinds = new HashSet<string> { SqlKsCustomerSignerCommand.FixtureKind },
-            LegalAgreements = PrintAgreements(seed)
-        };
+        var own = OwnedSingleExport(cursor);
+        var act = own.Report.Acts[0];
+        var scope = own.Scope;
         long? Target(SqlServerKsPrintData.Package package) =>
             KsExportRequisitesAudit.OwnedSignerFillObject([package], 1, 101, cursor);
         Assert.Equal(10, Target(own));
@@ -346,6 +338,45 @@ public sealed class KsLegalRequisitesTests
         Assert.True(KsExportRequisitesAudit.CanFillOwnedSigner(exact, shown, shown));
         Assert.False(KsExportRequisitesAudit.CanFillOwnedSigner(exact, shown, shown with { CustomerPosition = "Директор" }));
         Assert.False(KsExportRequisitesAudit.CanFillOwnedSigner(exact with { ObjectId = 11 }, shown, shown));
+    }
+
+    [Fact]
+    public void Ks3ReloadAcceptsFilledRequisitesOnlyInAFreshExactSingleActReport()
+    {
+        var epoch = Guid.NewGuid();
+        var shown = OwnedSingleExport(new(epoch, 10, 0, 3));
+        var editFloor = new SqlWriteFeedCursor(epoch, 12, 0, 3);
+        var current = shown with { ReadCursor = new(epoch, 13, 0, 3),
+            Requisites = shown.Requisites with { CustomerName = "Иванов" } };
+        bool CanReload(SqlServerKsPrintData.Package candidate) =>
+            KsExportRequisitesAudit.CanRefreshOwnedSingleActAfterSignerEdit(shown, candidate, editFloor);
+        Assert.True(CanReload(current));
+        Assert.False(CanReload(shown));
+        Assert.False(CanReload(current with { ReadCursor = new(epoch, 11, 0, 3) }));
+        Assert.False(CanReload(current with { ReadCursor = new(Guid.NewGuid(), 13, 0, 3) }));
+        Assert.False(CanReload(current with { Report = current.Report with { Key = "Другая группа" } }));
+        Assert.False(CanReload(current with { Scope = current.Scope with { LegalAgreementId = 102 } }));
+        var act = current.Report.Acts[0];
+        Assert.False(CanReload(current with { Report = current.Report with { Acts = [act with { Id = 22 }] } }));
+        Assert.False(CanReload(current with { Report = current.Report with { Acts = [act, act with { Id = 22 }] } }));
+        Assert.False(CanReload(current with { Report = current.Report with { Acts = [act with { Signed = true }] } }));
+        Assert.False(CanReload(current with { Scope = current.Scope with { Documents = Fixture().Scope.Documents } }));
+    }
+
+    private static SqlServerKsPrintData.Package OwnedSingleExport(SqlWriteFeedCursor cursor)
+    {
+        var seed = Fixture();
+        var act = seed.Report.Acts[0] with { ContractId = 1 };
+        var scope = seed.Scope with
+        {
+            SelectedDocumentId = 1, LegalAgreementId = 101, Documents = [seed.Scope.Documents[0]], Acts = [act]
+        };
+        return seed with
+        {
+            Scope = scope, Report = KsGroupReport.CalculateSingle(scope, act.Id),
+            ReadCursor = cursor, ReadKinds = new HashSet<string> { SqlKsCustomerSignerCommand.FixtureKind },
+            LegalAgreements = PrintAgreements(seed)
+        };
     }
 
     private static Dictionary<long, KsLegalRequisites.Agreement> PrintAgreements(SqlServerKsPrintData.Package p) =>

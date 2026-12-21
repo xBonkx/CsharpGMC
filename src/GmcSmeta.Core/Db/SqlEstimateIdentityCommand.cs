@@ -26,6 +26,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     internal string? ForwardQuantityInput { get; private init; }
     private readonly SqlWriteGeneratedIds.RequestIdentity? previous;
     private readonly ScopedExcelQuantityBatchEvidence? excelQuantity;
+    private bool IsExcelReplacement => this.field == ExcelReplaceKind;
 
     private SqlEstimateIdentityCommand(SqlEstimateIdentityOriginal original, string field, long[] selected,
         IReadOnlyDictionary<long, Row> before, IReadOnlyDictionary<long, Row> after, string? groupKey,
@@ -63,6 +64,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     private static SqlWriteValue Value(Row row, string field) => field switch
     {
         "name" => row.Name, "unit" => row.Unit, "catalog_item_id" => row.Catalog,
+        "price" => row.Price, "purchase_price" => row.Purchase, "order" => row.Order,
         "qty" => row.Quantity, "area_manual" => row.Manual, "extra_json" => row.Extra,
         "formulas" => row.Formulas,
         "formula_qty" => SqlFormulaKeyEvidence.Read(row.Formulas, "qty"),
@@ -74,6 +76,12 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
 
     private IEnumerable<string> OwnedFields(long id)
     {
+        if (IsExcelReplacement)
+        {
+            foreach (var column in ExcelReplaceFields)
+                if (!Value(before[id], column).Equals(Value(after[id], column))) yield return column;
+            yield break;
+        }
         if (excelQuantity is not null)
         {
             yield return "qty";
@@ -89,6 +97,13 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     {
         foreach (var f in new[] { "system_id", "parent_id", "stage_src", "stage_source_owner", "out_of_kp", "name", "unit", "extra_json" })
             yield return f;
+        if (IsExcelReplacement)
+        {
+            foreach (var field in ExcelReplaceFields) if (field is not ("name" or "unit")) yield return field;
+            yield return "order";
+            yield return "area_manual";
+            yield break;
+        }
         if (excelQuantity is not null)
         {
             yield return "catalog_item_id";
@@ -219,7 +234,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
             new(SqlWriteEntity.Contract, original.Owner.ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive) } : [];
         var formulaLocks = field == "qty" ? selected.Select(id =>
             SqlPlainPositionRead.FieldScope(Target(id, "formulas"), SqlWriteLockMode.Exclusive)) : [];
-        return new(original.Owner.IdentityScopes(exclusiveContract: excelQuantity is not null).Concat(fields).Concat(membership).Concat(formulaLocks).Concat(
+        return new(original.Owner.IdentityScopes(exclusiveContract: excelQuantity is not null || IsExcelReplacement).Concat(fields)
+            .Concat(IsExcelReplacement ? ExcelReplacementCatalogScopes() : []).Concat(membership).Concat(formulaLocks).Concat(
             before.Keys.SelectMany(id => new[] { SqlWriteScopeRole.State, SqlWriteScopeRole.Identity, SqlWriteScopeRole.Structure, SqlWriteScopeRole.Membership }
                 .Select(role => new SqlWriteScopeRequest(new(SqlWriteEntity.Position, id, role),
                     selectedIds.Contains(id) && field is ("name" or "unit") && role is (SqlWriteScopeRole.Identity or SqlWriteScopeRole.Membership)

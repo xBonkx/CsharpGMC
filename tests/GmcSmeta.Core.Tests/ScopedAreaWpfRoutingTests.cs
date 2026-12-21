@@ -85,6 +85,17 @@ public sealed class ScopedAreaWpfRoutingTests
     }
 
     [Fact]
+    public void ExpandAllUsesSeparateRemainingActionOnlyAfterASelectiveExpansion()
+    {
+        var route = ReadApp("EstimateView.ScopedArea.cs");
+        Assert.Contains("command.HasOwnUnexpandedGroups(previous.Result, _scopedSession)", route);
+        Assert.Contains("if (summaryId is null && previous.Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false })", route);
+        Assert.Contains("await TryRunScopedAreaHistoryAsync(true, previous, owner);", route);
+        Assert.Contains(".PrepareOwnExpand(previous.Result, Guid.NewGuid(), session, summaryId);", route);
+        Assert.Contains("Разворачивание оставшихся групп м²", route);
+    }
+
+    [Fact]
     public void ScopedHistoryHydratesOnlyItsMatchingConfirmedStep()
     {
         var route = ReadApp("EstimateView.ScopedArea.cs");

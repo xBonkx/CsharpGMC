@@ -471,4 +471,35 @@ public sealed class SqlAreaBySystemTests
         ["id"] = id, ["name"] = Area.AllSystems, ["contract_id"] = 1L, ["parent_id"] = null, ["stage_sys_src"] = null,
     };
 
+    [Fact]
+    public void OwnAreaExpandsAllRemainingGroupsInOneOperationAndUndoPreservesEarlierExpansion()
+    {
+        var seed = Basis();
+        var tables = seed.Image.Snapshot.TableNames.ToDictionary(key => key, key => seed.Image.Snapshot.Rows(key).ToList());
+        tables["positions"].Add(Row(20, 11, 6, "Воздуховод 200x100 b=0.7", 1d));
+        var original = new SqlAreaBySystemCommand.Original(seed.Identity, new(new UndoSnapshot(1, tables), seed.Image.Context));
+        Assert.Equal(3, original.Groups.Count);
+        var owner = Guid.NewGuid();
+        var forward = SqlAreaBySystemCommand.Prepare(Nonce, original, Guid.NewGuid(), owner);
+        var one = forward.PrepareOwnExpand(Ack(forward, [30, 31, 32]), Guid.NewGuid(), owner, 30);
+        Assert.True(one.HasOwnUnexpandedGroups(Ack(one), owner));
+        var all = one.PrepareOwnExpand(Ack(one), Guid.NewGuid(), owner);
+        Assert.False(all.HasOwnUnexpandedGroups(Ack(all), owner));
+        Assert.Equal("m2_mode", Assert.Single(all.Intent.Changes).Target.Field);
+        Assert.Equal("", Assert.Single(all.Intent.Changes).Desired.Value);
+        Assert.True(all.MatchesReadback(new(original.Identity, original.Image), Ack(all)));
+        Assert.Throws<InvalidOperationException>(() => all.PrepareOwnExpand(Ack(all), Guid.NewGuid(), owner));
+        var undo = all.PrepareOwnRedo(Ack(all), Guid.NewGuid(), owner);
+        long[] recreated = [30, 41, 42];
+        Assert.True(undo.MatchesReadback(new(original.Identity, original.ProjectExpanded(recreated, 0)), Ack(undo, recreated)));
+        Assert.False(undo.MatchesReadback(new(original.Identity, original.ProjectCollapsed(recreated)), Ack(undo, recreated)));
+        var redo = undo.PrepareOwnExpand(Ack(undo, recreated), Guid.NewGuid(), owner);
+        Assert.True(redo.MatchesReadback(new(original.Identity, original.Image), Ack(redo)));
+
+        static SqlWriteExecutionResult Ack(SqlAreaBySystemCommand command, long[]? generated = null) =>
+            new(SqlWriteExecutionState.ConfirmedApplied, new SqlWriteReceipt(command.Intent,
+                command.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target, x.Expected, x.Desired)))
+            { GeneratedIdentity = generated is null ? null : SqlWriteGeneratedIds.Encode(command.Intent, Nonce, generated) });
+    }
+
 }

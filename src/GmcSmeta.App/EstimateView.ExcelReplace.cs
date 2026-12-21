@@ -1,0 +1,84 @@
+using System.Windows;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    private bool CanStartScopedExcelReplacement(IReadOnlyList<EditableEstimateRow> selection) =>
+        _estimate is { } snapshot && ScopedStructureContextReady(snapshot) && ScopedOrderViewReady &&
+        !HasNestedCacheActivity && CommandSelectionCurrent(selection) &&
+        _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true &&
+        _scopedEstimateIdentity is { } original && original.Owner.ProtocolEpoch==_scopedCursor?.ProtocolEpoch &&
+        FinancialBasisCurrent(_scopedEstimateFinancial,_scopedCursor) &&
+        selection.All(row=>!row.IsSystem && !row.IsSub && !row.Source.OutOfKp) &&
+        SqlEstimateIdentityCommand.SupportsExcelReplacement(original,selection.Select(row=>(long)row.Id).ToArray());
+
+    private async Task ReplaceScopedExcelRowsAsync(ClipboardMenuAvailability? menu)
+    {
+        if (_estimate is not { NativePositionOrders: { } orders } snapshot ||
+            _scopedCursor is not { IsPartial:false } cursor || _scopedReadNonce is not { } nonce ||
+            _scopedEstimateIdentity is not { } original || _scopedEstimateFinancial is not { } financial) return;
+        var selected=EstimateGrid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+        var primary=EstimateGrid.SelectedItem;
+        var visit=_scopedEstimateVisit;
+        var owner=_scopedSession;
+        var connection=_sqlConnectionString;
+        var window=Window.GetWindow(this);
+        var sequence=ClipboardMenuMetadata.Sequence;
+        bool BeforeAdmission() => !_detached && IsLoaded && IsVisible && IsEnabled && EstimateTablePanel.IsVisible &&
+            sequence!=0 && sequence==ClipboardMenuMetadata.Sequence && ReferenceEquals(snapshot,_estimate) &&
+            ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(original,_scopedEstimateIdentity) &&
+            ReferenceEquals(financial,_scopedEstimateFinancial) && ReferenceEquals(window,Window.GetWindow(this)) &&
+            _scopedReadNonce==nonce && _scopedSession==owner && _scopedEstimateVisit==visit && _sqlConnectionString==connection &&
+            ReferenceEquals(primary,EstimateGrid.SelectedItem) && CommandSelectionCurrent(selected) &&
+            !snapshot.Locked && !_serverConflict && _publishedEstimateRevision==_serverRevision &&
+            _visibleEstimateMode=="estimate" && !_inlineStagesOn && EstimateWriteStateCurrent() &&
+            ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
+            _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind)==true;
+        bool Current() => BeforeAdmission() && ScopedEstimateReady(snapshot);
+        if (!GridEditInteraction.TryCommitEditor(EstimateGrid) || !Current() || !CanStartScopedExcelReplacement(selected))
+        {
+            SetStatus("Выберите отдельные обычные строки одного раздела в загруженной смете.",true);
+            return;
+        }
+        if(!TryReadRowsClipboard(menu,"замену",out var clipboard)) return;
+        var (text,token)=clipboard;
+        if(!EstimateClipboardPolicy.IsExternalText(ClipboardIsOurs,ClipboardTextAtCopy,text,ClipboardTokenAtCopy,token) ||
+            menu is { } shown && !shown.AcceptsActual(false,!string.IsNullOrWhiteSpace(text)) || !Current())
+        {
+            SetStatus("Скопируйте таблицу из Excel и повторите замену.",true);
+            return;
+        }
+        try
+        {
+            var table=await Task.Run(()=>PastedPositions.Parse(text!));
+            if(!Current()) return;
+            if(table.Count!=selected.Length)
+            {
+                SetStatus("Для замены выделите столько же строк, сколько скопировано в Excel. Ничего не изменено.",true);
+                return;
+            }
+            var selection=selected.ToHashSet(ReferenceEqualityComparer.Instance);
+            var ordered=_rows.Where(selection.Contains).ToArray();
+            if(ordered.Length!=table.Count || ordered.Any(row=>!orders.TryGetValue(row.Id,out var native) ||
+                native.Order is null || native.SystemId!=row.Source.SystemId))
+                throw new SqlWriteDependencyException("Изменился порядок выбранных строк.");
+            var dialog=new ReplaceDialog(ordered.Select(row=>new ReplaceDialog.ReplaceRowData(row.Source.Name,row.Source.Unit,
+                    row.Source.Qty,row.Source.Price,row.Source.PurchasePrice,row.Source.Price!=0m)).ToArray(),
+                table.Select(row=>new ReplaceDialog.ReplaceRowData(row.Name,row.Unit,row.Qty,row.Price,row.PurchasePrice,
+                    row.Price!=0m)).ToArray(), []) {Owner=window};
+            if(dialog.ShowDialog()!=true || !Current()) return;
+            var choices=dialog.ComputeResult();
+            var updates=choices.Select((row,i)=>new SqlEstimateIdentityCommand.ExcelReplacement(
+                new(ordered[i].Id,row.Name,row.Unit,row.Qty,row.Price,row.PurchasePrice),orders[ordered[i].Id].Order!.Value)).ToArray();
+            var command=await SqlEstimateIdentityCommand.PrepareExcelReplacementAsync(connection,original,financial.Original,
+                updates,cursor,owner);
+            if(!Current()) return;
+            await SubmitScopedEstimateAsync(command,$"Замена строк из Excel: {updates.Length}","excel_replace",
+                "Замена из буфера обмена",ownerBeforeAdmission:BeforeAdmission);
+        }
+        catch(Exception error) { if(Current()) SetStatus("Замена из Excel: "+error.Message,true); }
+    }
+}

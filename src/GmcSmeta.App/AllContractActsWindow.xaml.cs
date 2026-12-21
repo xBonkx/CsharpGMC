@@ -568,7 +568,8 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                         RequiredOverviewCursor(cursor,_scopedOverviewFeedCursor,launch);
                 }
                 report=KsGroupReportWindow.CreateOwnedSchema32(_connectionString,nonce,cursor,
-                    sourceDocumentId??_contractId,key,member:member,liveCursor:CurrentReportFloor);
+                    sourceDocumentId??_contractId,key,member:member,liveCursor:CurrentReportFloor,
+                    expectedAgreementId:scope.LegalAgreementId);
                 // Only a saved card opened by this tree delegates actions back to the tree.
                 // Recheck the accepted package, launch floor and membership on menu activation too.
                 SqlServerKsPrintData.Package? checkedPackage = null;

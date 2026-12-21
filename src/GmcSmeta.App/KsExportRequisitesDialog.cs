@@ -69,7 +69,8 @@ internal sealed class KsExportRequisitesDialog : Window
 
     internal static async Task<Func<bool>?> PrepareOwnedFillAsync(FrameworkElement origin, string connection,
         string nonce, long documentId, long agreementId, IReadOnlyList<SqlServerKsPrintData.Package> packages,
-        Func<SqlWriteFeedCursor?> currentFloor, CancellationToken token)
+        Func<SqlWriteFeedCursor?> currentFloor, CancellationToken token,
+        Action<SqlWriteFeedCursor>? afterEditor = null)
     {
         var owner = Window.GetWindow(origin);
         if (owner is not { IsLoaded: true, IsVisible: true } || currentFloor() is not { } floor ||
@@ -104,6 +105,8 @@ internal sealed class KsExportRequisitesDialog : Window
                     return false;
                 }
                 dialog.ShowDialog();
+                if (dialog.ExportRefreshFloor is { } latest)
+                    afterEditor?.Invoke(latest);
                 return true;
             };
         }

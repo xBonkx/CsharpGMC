@@ -23,6 +23,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
     private readonly Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? _scopedRead;
     private readonly string? _scopedNonce;
     private readonly Func<SqlWriteFeedCursor>? _scopedReadFloor;
+    private readonly long? _scopedExpectedAgreementId;
     private long _visibilityGeneration;
     private bool _initialReadStarted;
     internal bool IsScopedReadOnly => _scopedRead is not null;
@@ -92,14 +93,15 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             if (expectedAgreementId is long agreement && package.Scope.LegalAgreementId != agreement)
                 throw new SqlWriteDependencyException("Изменилась юридическая принадлежность КС-2. Откройте договор заново.");
             return package;
-        },nonce,ReadFloor);
+        },nonce,ReadFloor,expectedAgreementId);
     }
 
     private KsGroupReportWindow(string connectionString,long contractId,string groupKey,string? expectedRevision,
         IReadOnlyList<long>? selectedActIds,long? memberActId,
         Func<CancellationToken,Task<SqlServerKsPrintData.Package>>? scopedRead,string? scopedNonce=null,
-        Func<SqlWriteFeedCursor>? scopedReadFloor=null)
+        Func<SqlWriteFeedCursor>? scopedReadFloor=null, long? scopedExpectedAgreementId=null)
     {
+        _scopedExpectedAgreementId=scopedExpectedAgreementId;
         _scopedRead=scopedRead;
         _scopedNonce=scopedNonce;
         _scopedReadFloor=scopedReadFloor;
@@ -134,7 +136,7 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         _ = ReadInitialReportAsync();
     }
 
-    private async Task ReadInitialReportAsync()
+    private async Task ReadInitialReportAsync((SqlServerKsPrintData.Package Original, SqlWriteFeedCursor Floor)? afterSignerEdit = null)
     {
         var token = _lifetime.Token;
         var visit = _visibilityGeneration;
@@ -157,6 +159,9 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
             if (!CurrentView()) return;
             if (IsScopedReadOnly && (package.ReadCursor is not { IsPartial:false } || package.ReadKinds is null))
                 throw new SqlWriteDependencyException("Нет полного снимка отчёта КС-3.");
+            if (afterSignerEdit is { } edit &&
+                !KsExportRequisitesAudit.CanRefreshOwnedSingleActAfterSignerEdit(edit.Original, package, edit.Floor))
+                throw new SqlWriteDependencyException("Изменился исходный акт, договор или снимок. Откройте КС-3 заново.");
             bool CanContinue()
             {
                 if (!CurrentView()) return false;
@@ -491,13 +496,48 @@ public partial class KsGroupReportWindow : UserControl, IDisposable
         try
         {
             if (!IsCurrent()) return;
-            if (printPackage is not null && !KsExportRequisitesDialog.Confirm(this, _connectionString,
-                new[] { printPackage }, () => IsCurrent() && IsLoaded && IsVisible &&
-                    ReferenceEquals(printPackage, _package),
-                allowFill:!IsScopedReadOnly))
+            if (printPackage is not null)
             {
-                if (!_closed) StatusText.Text = "Экспорт отменён. После заполнения реквизитов повторите выгрузку.";
-                return;
+                SqlWriteFeedCursor? editorFloor = null;
+                bool CurrentWarning() => IsCurrent() && IsLoaded && IsVisible &&
+                    ReferenceEquals(printPackage, _package);
+                SqlWriteFeedCursor? CurrentFillFloor()
+                {
+                    if (!CurrentWarning() || !IsEmbeddedInstalled) return null;
+                    try { return _scopedReadFloor?.Invoke(); }
+                    catch (SqlWriteDependencyException) { return null; }
+                }
+
+                var openOwnedFill = IsSavedGroup && IsEmbeddedInstalled &&
+                    _scopedNonce is { } nonce && _scopedExpectedAgreementId is long agreement &&
+                    printPackage.Report.Acts is [{ Signed: false }]
+                    ? await KsExportRequisitesDialog.PrepareOwnedFillAsync(this, _connectionString, nonce,
+                        _contractId, agreement, new[] { printPackage }, CurrentFillFloor, token,
+                        afterEditor: floor => editorFloor = floor) : null;
+                if (!IsCurrent()) return;
+                if (!KsExportRequisitesDialog.Confirm(this, _connectionString, new[] { printPackage },
+                    CurrentWarning, allowFill:!IsScopedReadOnly, openOwnedFill: openOwnedFill))
+                {
+                    if (editorFloor is { } floor && !_closed && ReferenceEquals(printPackage, _package))
+                    {
+                        // Retire only the package that opened this editor, even
+                        // if the report became hidden before the modal closed.
+                        var reloadHere = IsCurrent() && IsEmbeddedInstalled;
+                        InitialExport = null;
+                        _package = null;
+                        SetInitialProjectionVisibility(Visibility.Hidden);
+                        if (reloadHere && !_closed && IsLoaded && IsVisible && IsEmbeddedInstalled &&
+                            visit == _visibilityGeneration)
+                        {
+                            await ReadInitialReportAsync((printPackage, floor));
+                            if (!_closed && _package is not null && visit == _visibilityGeneration)
+                                StatusText.Text = "Реквизиты перечитаны. Запустите экспорт ещё раз.";
+                        }
+                        else if (!_closed) StatusText.Text = "Экспорт отменён. Откройте КС-3 заново.";
+                    }
+                    else if (!_closed) StatusText.Text = "Экспорт отменён. После заполнения реквизитов повторите выгрузку.";
+                    return;
+                }
             }
             if (!IsCurrent()) return;
             var invalid = Path.GetInvalidFileNameChars();

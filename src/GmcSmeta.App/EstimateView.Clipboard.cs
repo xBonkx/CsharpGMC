@@ -461,6 +461,11 @@ public partial class EstimateView
 
     private async Task ReplaceRowsAsync(ClipboardMenuAvailability? menuClipboard = null)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await ReplaceScopedExcelRowsAsync(menuClipboard);
+            return;
+        }
         if (_estimate?.Locked != false) return;
         if (!GridEditInteraction.TryCommitEditor(EstimateGrid)) return;
         var revision = _serverRevision;

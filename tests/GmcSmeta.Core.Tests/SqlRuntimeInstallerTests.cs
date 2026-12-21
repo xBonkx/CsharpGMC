@@ -50,7 +50,9 @@ public sealed class SqlRuntimeInstallerTests
     public void RuntimeInstallUsesTheClosedRegistryIncludingOptionalCreators()
     {
         var kinds=SqlWriteProtocolAdmission.RuntimeInstallKinds;
-        Assert.Equal(59,kinds.Length);
+        Assert.Equal(60,kinds.Length);
+        Assert.Contains(SqlPositionToSectionCommand.FixtureKind,kinds);
+        Assert.DoesNotContain(SqlPositionToSectionCommand.FixtureKind,SqlWriteProtocolAdmission.Fixture32Kinds);
         Assert.Contains(SqlSystemCopyCommand.FixtureKind,kinds);
         Assert.DoesNotContain(SqlSystemCopyCommand.FixtureKind, SqlWriteProtocolAdmission.Fixture32Kinds);
         Assert.Contains(SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind,kinds);

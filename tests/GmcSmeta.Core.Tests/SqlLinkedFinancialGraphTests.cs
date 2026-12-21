@@ -620,6 +620,85 @@ public sealed class SqlLinkedFinancialGraphTests
     }
 
     [Theory]
+    [InlineData("main", 1)]
+    [InlineData("main", 64)]
+    [InlineData("kp", 64)]
+    public void SummaryPlanClearUsesOneExactPackageInOrdinaryLegalMainAndLargeKp(string kind, int count)
+    {
+        const long contract = 10;
+        var main = kind == "main";
+        var cells = new Dictionary<SqlWriteTarget, SqlWriteValue>();
+        void Put(SqlWriteEntity entity, long id, string field, object? value) => cells[new(entity, id, field)] = SqlWriteValue.From(value);
+        void Row(long id, long system)
+        {
+            Put(SqlWriteEntity.Position, id, "system_id", system);
+            Put(SqlWriteEntity.Position, id, "name", $"Позиция {id}");
+            Put(SqlWriteEntity.Position, id, "unit", "шт");
+            Put(SqlWriteEntity.Position, id, "purchase_price", id == 1 ? 0d : id == 2 ? null : (object)12.75d);
+            Put(SqlWriteEntity.Position, id, "price", 99d);
+            Put(SqlWriteEntity.Position, id, "work_cost", 20d);
+            Put(SqlWriteEntity.Position, id, "formulas", id == 2
+                ? """{"price":"=99"}""" : """{ "purchase_price":"=17-17", "price":"=99" }""");
+            Put(SqlWriteEntity.Position, id, "parent_id", null);
+            Put(SqlWriteEntity.Position, id, "stage_src", null);
+            Put(SqlWriteEntity.Position, id, "out_of_kp", false);
+        }
+        Put(SqlWriteEntity.System, 100, "contract_id", contract);
+        Put(SqlWriteEntity.System, 200, "contract_id", contract);
+        for (long id = 1; id <= count + 1; id++) Row(id, id % 2 == 0 ? 100L : 200L);
+        Put(SqlWriteEntity.Act, 14, "smr_amount", 123d);
+        Put(SqlWriteEntity.ActLine, 15, "position_id", 1L);
+        Put(SqlWriteEntity.ActLine, 15, "price", 249d);
+        var identity = new SqlSectionIdentity(contract, 19, Guid.NewGuid(), "", kind,
+            main ? 8L : null, main ? 20L : null, null, "", main ? "00000000000000AA" : null,
+            main ? "Д-20" : null, null, false, true);
+        var original = new SqlFinancialGraphOriginal(Guid.NewGuid().ToString("N"), identity, new(contract, cells));
+        var selection = Enumerable.Range(1, count).Select(id =>
+            new SqlFinancialGraphCommand.SummaryPlanClearTarget(new(id, id % 2 == 0 ? 100L : 200L, $"Позиция {id}", "шт"),
+                id % 3 == 2 ? null : 3000L + id)).Reverse().ToArray();
+        var session = Guid.NewGuid();
+        var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(original, selection, Guid.NewGuid(), session);
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        Assert.True(command.IsSummaryPlanClear);
+        Assert.Equal(main, command.Original.EstimateCells);
+        Assert.Equal(2 * count, prepared.Intent.Changes.Count);
+        Assert.All(selection, target =>
+        {
+            Assert.Null(command.ExpectedGraph.Cells[new(SqlWriteEntity.Position, target.Row.Position, "purchase_price")].Value);
+            Assert.Equal("""{"price":"=99"}""", command.ExpectedGraph.Cells[new(SqlWriteEntity.Position, target.Row.Position, "formulas")].Value);
+        });
+        Assert.All(cells.Where(row => row.Key.Entity != SqlWriteEntity.Position || row.Key.Id > count ||
+            row.Key.Field is not ("purchase_price" or "formulas")),
+            row => Assert.Equal(row.Value, command.ExpectedGraph.Cells[row.Key]));
+        Assert.Contains(command.Intent.Expectations,
+            e => e.Target == new SqlWriteTarget(SqlWriteEntity.Procurement, 3001, "cost_price") && e.Expected.Value is null);
+
+        var receipt = new SqlWriteReceipt(command.Intent, command.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired)));
+        var inverse = command.CreateInverse(session, new(SqlWriteExecutionState.ConfirmedApplied, receipt), Guid.NewGuid());
+        Assert.True(SqlLinkedFinancialGraph.Same(original.Graph, inverse.ExpectedGraph));
+        Assert.Equal(main, inverse.Original.EstimateCells);
+        if (!main) return;
+
+        Assert.Contains(command.Intent.Expectations, e => e.Target is { Entity: SqlWriteEntity.Agreement, Id: 20, Field: "row_version" });
+        Assert.False(SqlFinancialGraphCommand.TryGetSummarySaleClearEvidence(original, selection[0].Row, out _, out _));
+        foreach (var inadmissible in new[]
+        {
+            identity with { AgreementId = null },
+            identity with { AgreementVersion = null },
+            identity with { AnnexNumber = "1" },
+            identity with { StageOf = 21L },
+            identity with { Locked = true },
+            identity with { Kind = "dop", BaseContractId = 21L }
+        })
+            Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateSummaryPlanClear(
+                original with { Identity = inadmissible }, selection, Guid.NewGuid(), session));
+
+        Put(SqlWriteEntity.Position, count + 1, "parent_id", 1L);
+        Assert.Throws<SqlWriteDependencyException>(() => SqlFinancialGraphCommand.CreateSummaryPlanClear(
+            original with { Graph = new(contract, cells) }, selection, Guid.NewGuid(), session));
+    }
+
+    [Theory]
     [InlineData("work_cost")]
     [InlineData("work_sell")]
     public void SummaryMixedWorkClearKeepsExactScalarsAndOneInverse(string field)

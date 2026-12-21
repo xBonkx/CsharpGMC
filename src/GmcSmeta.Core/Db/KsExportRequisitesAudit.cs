@@ -18,18 +18,35 @@ public static class KsExportRequisitesAudit
         foreach (var package in packages)
         {
             if (!ReferenceEquals(package.ReadCursor, cursor) || !ReferenceEquals(package.ReadKinds, first.ReadKinds) ||
-                package.Scope.SelectedDocumentId != documentId || package.Scope.LegalAgreementId != agreementId ||
-                package.Scope.Documents is not [{ Kind: "main", BaseContractId: null } document] ||
-                document.Id != documentId || document.ObjectId != objectId ||
-                package.Requisites != first.Requisites ||
-                !package.LegalAgreements.TryGetValue(documentId, out var agreement) || agreement.SourceId != agreementId ||
-                package.Scope.Acts.Any(a => a.ContractId != documentId || a.Signed) ||
-                package.Report.Acts.Count == 0 || package.Report.Acts.Any(a => a.ContractId != documentId || a.Signed))
+                package.Requisites != first.Requisites || !SameStandaloneSignerOwner(package, documentId, agreementId, objectId))
                 return null;
         }
-        var values = first.Requisites;
-        return HasMissingSigner(values) ? objectId : null;
+        return HasMissingSigner(first.Requisites) ? objectId : null;
     }
+
+    private static bool SameStandaloneSignerOwner(SqlServerKsPrintData.Package package,
+        long documentId, long agreementId, long objectId) =>
+        package.Scope.SelectedDocumentId == documentId && package.Scope.LegalAgreementId == agreementId &&
+        package.Scope.Documents is [{ Kind: "main", BaseContractId: null } document] &&
+        document.Id == documentId && document.ObjectId == objectId &&
+        package.Requisites.ObjectId == objectId &&
+        package.LegalAgreements.TryGetValue(documentId, out var agreement) && agreement.SourceId == agreementId &&
+        package.Scope.Acts.All(a => a.ContractId == documentId && !a.Signed) &&
+        package.Report.Acts.Count > 0 && package.Report.Acts.All(a => a.ContractId == documentId && !a.Signed);
+
+    // Re-read the same report, not a different result with the same group
+    // label. Corrected requisite values need not still be blank.
+    internal static bool CanRefreshOwnedSingleActAfterSignerEdit(SqlServerKsPrintData.Package original,
+        SqlServerKsPrintData.Package fresh, SqlWriteFeedCursor editFloor) =>
+        !ReferenceEquals(original, fresh) &&
+        original.ReadCursor is { } before && editFloor.IsCompletedContinuationOf(before) &&
+        fresh.ReadCursor is { } cursor && cursor.IsCompletedContinuationOf(editFloor) && fresh.ReadKinds is not null &&
+        original.Report.Key == fresh.Report.Key &&
+        original.Report.Acts is [{ Id: > 0, Signed: false } act] &&
+        fresh.Report.Acts is [{ Signed: false } next] && next.Id == act.Id &&
+        original.Scope.LegalAgreementId is long legal && legal > 0 && original.Requisites.ObjectId > 0 &&
+        SameStandaloneSignerOwner(original, act.ContractId, legal, original.Requisites.ObjectId) &&
+        SameStandaloneSignerOwner(fresh, act.ContractId, legal, original.Requisites.ObjectId);
 
     private static bool HasMissingSigner(SqlServerKsRequisites.Values values) =>
         string.IsNullOrWhiteSpace(values.CustomerName) || string.IsNullOrWhiteSpace(values.CustomerPosition) ||

@@ -18,19 +18,29 @@ internal static class SqlRuntimeObjectCreateUpgrade
                 ? (c, t) => SqlServerWorkspace.SqlKpApplicationCommand.ReviewedIndexes(c, t, default)
                 : (c, t) => SqlExcelCreateCommand.ReviewedLegalShape(c, t, default, ds: true));
 
+    internal static bool EnableSystemCopy(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch) =>
+        EnableKind(conn, tx, target, deployment, epoch, SqlSystemCopyCommand.FixtureKind,
+            (c, t) => HasExactGeneratedIdentitySlot(c, t) &&
+                SqlKpCopyUndoSql.IsSystemSchemaEligible(c, t, default));
+
     internal static bool EnableFirstReceipt(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
         string deployment, Guid epoch) =>
         EnableKind(conn, tx, target, deployment, epoch, SqlServerProcurement.OwnedFirstReceipt.FixtureKind,
+            (c, t) => HasExactGeneratedIdentitySlot(c, t) &&
+                SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(c, t),
             (c, t) =>
-            {
-                using var slot = new SqlCommand("SELECT CASE WHEN (" +
-                    SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate + ") THEN 1 ELSE 0 END;", c, t);
-                return Equals(slot.ExecuteScalar(), 1) && SqlServerProcurement.OwnedFirstReceipt.ReviewedShape(c, t);
-            }, (c, t) =>
             {
                 EnsureFirstReceiptIndex(c, t, movements: true);
                 EnsureFirstReceiptIndex(c, t, movements: false);
             });
+
+    private static bool HasExactGeneratedIdentitySlot(SqlConnection conn, SqlTransaction tx)
+    {
+        using var slot = new SqlCommand("SELECT CASE WHEN (" +
+            SqlWriteGeneratedIds.StandardGeneratedIdentitySlotPredicate + ") THEN 1 ELSE 0 END;", conn, tx);
+        return Equals(slot.ExecuteScalar(), 1);
+    }
 
     private static void EnsureFirstReceiptIndex(SqlConnection conn, SqlTransaction tx, bool movements)
     {

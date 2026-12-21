@@ -11,6 +11,7 @@ public partial class KsRequisitesWindow
     private SqlKsSitePartCommand.Basis? _editable;
     private SqlKsCustomerSignerCommand.Basis? _signerEditable;
     private SqlWriteFeedCursor? _displayed;
+    internal SqlWriteFeedCursor? ExportRefreshFloor => _displayed;
 
     private sealed record Command(ISqlWriteAdapter Adapter, SqlWriteIntent Intent, bool IsSigner,
         Func<SqlWriteExecutionResult, Command> Invert,

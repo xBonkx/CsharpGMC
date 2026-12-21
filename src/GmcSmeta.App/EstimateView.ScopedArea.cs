@@ -190,9 +190,13 @@ public partial class EstimateView
             SqlWriteReceipt.IsConfirmed(_scopedSession, step.Command.Intent, step.Result);
     }
 
-    private bool CanExpandOwnScopedArea(EstimateDocument snapshot) =>
-        ReferenceEquals(snapshot, _estimate) && ScopedHistoryReady(undo: true) &&
-        _scopedUndo[^1].Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false };
+    private bool CanExpandOwnScopedArea(EstimateDocument snapshot)
+    {
+        if (!ReferenceEquals(snapshot, _estimate) || !ScopedHistoryReady(undo: true) ||
+            _scopedUndo[^1] is not { Command.Adapter: SqlAreaBySystemCommand command } previous) return false;
+        try { return command.HasOwnUnexpandedGroups(previous.Result, _scopedSession); }
+        catch (Exception ex) when (AreaExpectedOwnerRefusal(ex)) { return false; }
+    }
 
     private static string ScopedAreaModeLabel(bool rectangularOnly, bool whole) =>
         (rectangularOnly ? "Только прямоугольные " : "") + (whole ? "на всё КП" : "по системам");
@@ -247,13 +251,13 @@ public partial class EstimateView
         var owner = CaptureScopedAreaOwner(area, snapshot);
         bool Handoff() => owner() && selectionCurrent?.Invoke() != false && OwnAreaHistoryStepCurrent(true, previous);
         if (!Handoff() || MessageBox.Show(Window.GetWindow(this),
-            summaryId is null ? "Вернуть исходные строки последнего собственного сворачивания? Чужие группы м² не удаляются." :
+            summaryId is null ? "Развернуть все оставшиеся строки последнего собственного сворачивания? Чужие группы м² не удаляются." :
                 "Развернуть только выбранную строку м²? Остальные группы и цены не изменятся.",
             "Развернуть м²", MessageBoxButton.YesNo, MessageBoxImage.Question,
             MessageBoxResult.No) != MessageBoxResult.Yes || !Handoff()) return;
         try
         {
-            if (summaryId is null)
+            if (summaryId is null && previous.Command.Adapter is SqlAreaBySystemCommand { IsExpansion: false })
             {
                 await TryRunScopedAreaHistoryAsync(true, previous, owner);
                 return;
@@ -266,7 +270,8 @@ public partial class EstimateView
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             if (session != _scopedSession || !Handoff() || !ScopedHistoryReady(true)) return;
-            await SubmitScopedEstimateAsync(prepared, "Разворачивание выбранной строки м²", "m2_mode",
+            await SubmitScopedEstimateAsync(prepared,
+                summaryId.HasValue ? "Разворачивание выбранной строки м²" : "Разворачивание оставшихся групп м²", "m2_mode",
                 "Исходные строки", ownerBeforeAdmission: Handoff);
         }
         catch (Exception ex) { if (owner()) SetStatus(ex.Message, true); }

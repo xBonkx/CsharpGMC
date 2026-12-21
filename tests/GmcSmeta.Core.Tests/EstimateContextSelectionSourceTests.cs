@@ -162,7 +162,7 @@ public sealed class EstimateContextSelectionSourceTests
         Assert.Contains("Выберите обычные позиции или комплектующие без заголовков и групп.", duplicate);
 
         var toSections = LocalFunction(menu, "string ToSectionsDisabledReason()");
-        Assert.Contains("В S-01 превращение позиций в раздел пока недоступно.", toSections);
+        Assert.Contains("В S-01 выберите одну обычную позицию без комплектующих в корневом разделе.", toSections);
         Assert.Contains("Превратить в раздел можно только верхние позиции одной системы.", toSections);
 
         var copySystem = LocalFunction(menu, "string CopySystemDisabledReason()");
@@ -174,7 +174,7 @@ public sealed class EstimateContextSelectionSourceTests
             "Смета подписана и заблокирована.",
             "Дождитесь сохранения или обновления сметы.",
             "Выберите обычные позиции или комплектующие без заголовков и групп.",
-            "В S-01 превращение позиций в раздел пока недоступно.",
+            "В S-01 выберите одну обычную позицию без комплектующих в корневом разделе.",
             "Превратить в раздел можно только верхние позиции одной системы.",
             "Копирование доступно в обычном КП для корневой системы без подразделов, комплектующих и м².",
             "Выберите одну систему или её позицию."

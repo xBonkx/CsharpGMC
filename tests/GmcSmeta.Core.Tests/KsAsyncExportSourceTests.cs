@@ -218,7 +218,9 @@ public sealed class KsAsyncExportSourceTests
         Assert.Contains("IsLoaded && IsVisible && ReferenceEquals(package, _package)", code);
         Assert.Contains("selectionGeneration == _actSelectionGeneration", code);
         Assert.Contains("ReferenceEquals(selectedAct, ActGrid.SelectedItem)", code);
-        Assert.Contains("new[] { printPackage }, () => IsCurrent() && IsLoaded && IsVisible", code);
+        Assert.Contains("bool CurrentWarning() => IsCurrent() && IsLoaded && IsVisible", code);
+        Assert.Contains("ReferenceEquals(printPackage, _package)", code);
+        Assert.Contains("CurrentWarning, allowFill:!IsScopedReadOnly, openOwnedFill: openOwnedFill", code);
         Assert.Contains("await Task.Run(() => ExportFilePublication.Stage(destination, render), token);", code);
         var check = code.IndexOf("if (!IsCurrent()) return;", code.IndexOf("ExportFilePublication.Stage(destination, render)", StringComparison.Ordinal), StringComparison.Ordinal);
         var publication = code.IndexOf("!await prepared.PublishIfProvenAsync(IsCurrent,", StringComparison.Ordinal);

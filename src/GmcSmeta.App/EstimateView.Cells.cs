@@ -430,6 +430,11 @@ public partial class EstimateView
     private async void ToSections_Click(object sender, RoutedEventArgs e)
     {
         if (_estimate?.Locked != false) return;
+        if (_scopedReadNonce is not null)
+        {
+            await PromoteScopedPositionAsync();
+            return;
+        }
         if (_serverConflict)
         {
             SetStatus("Сначала обнови смету: данные изменились.", true);

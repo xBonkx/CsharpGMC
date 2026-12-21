@@ -14,9 +14,10 @@ internal sealed partial class SqlFinancialGraphCommand
         string column, out SqlWriteValue price, out SqlWriteValue formula)
     {
         price = formula = SqlWriteValue.From(null);
-        if (original.Identity is not
-            { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null, Schema32Fixture: true } ||
-            original.Graph.OwnerId != original.Identity.ContractId) return false;
+        var ordinaryKp = original.Identity is
+            { Kind: "kp", Locked: false, StageOf: null, AgreementId: null, BaseContractId: null, Schema32Fixture: true };
+        if (original.Graph.OwnerId != original.Identity.ContractId ||
+            !ordinaryKp && (column != "purchase_price" || !SupportsSummaryLegalMainPlanClear(original))) return false;
         bool Exact(string field, object? value) =>
             original.Graph.Cells.TryGetValue(new(SqlWriteEntity.Position, target.Position, field), out var native) &&
             native.MatchesNative(value);

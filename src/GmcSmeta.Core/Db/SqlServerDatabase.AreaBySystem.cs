@@ -22,13 +22,12 @@ public static partial class SqlServerDatabase
     };
 
     internal static void ExpandOwnAreaBySystemInTransaction(SqlConnection conn, SqlTransaction tx,
-        SqlAreaBySystemCommand.Original original, IReadOnlyList<long> summaries, int? onlyGroup, bool clearMode)
+        SqlAreaBySystemCommand.Original original, IReadOnlyList<long> summaries, IReadOnlyList<int> affectedGroups, bool clearMode)
     {
         var originals = original.Image.Snapshot.Rows("positions").ToDictionary(r => SqlInteger.RequireInt64(r["id"]));
         var count = 0;
-        for (var index = 0; index < summaries.Count; index++)
+        foreach (var index in affectedGroups)
         {
-            if (onlyGroup is int selected && index != selected) continue;
             var group = original.Groups[index];
             var summary = summaries[index];
             foreach (var child in group.Rows)

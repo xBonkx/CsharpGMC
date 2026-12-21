@@ -65,7 +65,8 @@ public partial class EstimateView
     private void AddScopedSummaryWorkClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
-        if (_summaryMode != "kp" || _doc is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } ||
+        if (_summaryMode != "kp" ||
+            _doc is not { Kind: "kp" or "main", IsStage: false, StageRest: false, IsKpArchived: false } document ||
             _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _scopedReadNonce is not { } nonce || _scopedSummaryCursor is not { IsPartial: false } cursor ||
             _summaryFeedObserved is not { IsPartial: false } observed ||
@@ -85,6 +86,13 @@ public partial class EstimateView
         // A single row keeps the current direct menu if it is supported.
         // Otherwise the same exact graph route is also valid for one row.
         const string purchase = "Очистить закупочную цену материала";
+        if (document.Kind == "main")
+        {
+            // MAIN opts into this one menu only, never KP sale or work clearing.
+            if (_scopedSummaryFinancial?.LegalMainSummaryPlanProven == true)
+                AddFinancialPlanClear(purchase);
+            return;
+        }
         if (selection.Length > 1)
         {
             if (!Add("purchase_price", purchase, purchase)) AddFinancialPlanClear(purchase);
@@ -207,8 +215,10 @@ public partial class EstimateView
 
         void AddFinancialPlanClear(string caption)
         {
-            if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor)) return;
-            var displayed = data.Rows.ToDictionary(row => row.Id);
+            if (_scopedSummaryFinancial is not { } basis || !FinancialBasisCurrent(basis, cursor) ||
+                document.Kind != basis.Original.Identity.Kind ||
+                document.Kind == "main" && !basis.LegalMainSummaryPlanProven) return;
+            var displayed = data.Rows.ToLookup(row => row.Id);
             var targets = new SqlFinancialGraphCommand.SummaryPlanClearTarget[selection.Length];
             var ids = new HashSet<long>();
             var hasValue = false;
@@ -216,9 +226,9 @@ public partial class EstimateView
             {
                 var row = selection[i];
                 var target = new SqlFinancialGraphCommand.SummarySaleTarget(row.PositionId, row.SystemId, row.Name, row.Unit);
+                var visible = displayed[target.Position].Take(2).ToArray();
                 if (!MatchesFinancialRow(row, target) || row.IsFact || !ids.Add(target.Position) ||
-                    !displayed.TryGetValue(target.Position, out var record) || record is not
-                        { ProcurementIdentityKnown: true, Fact: false, Kids: false } ||
+                    visible is not [{ ProcurementIdentityKnown: true, Fact: false, Kids: false } record] ||
                     !SqlFinancialGraphCommand.TryGetSummaryMaterialClearEvidence(basis.Original, target,
                         "purchase_price", out var price, out var formula))
                     return; // a fact (including zero) or unknown procurement rejects the entire selection

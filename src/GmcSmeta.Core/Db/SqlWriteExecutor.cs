@@ -126,6 +126,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(financial.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlSectionCreateCommand creation)
                 return (SqlWriteJournalResult.Recorded(creation.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlPositionToSectionCommand promote)
+                return (SqlWriteJournalResult.Recorded(promote.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlRootPositionInsertCommand root)
                 return (SqlWriteJournalResult.Recorded(root.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlProcurementFieldCommand { IsMaterialInvoiceFact: true } fact)
