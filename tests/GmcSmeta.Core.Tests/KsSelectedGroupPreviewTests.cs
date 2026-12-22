@@ -49,6 +49,72 @@ public sealed class KsSelectedGroupPreviewTests
         }) { Revision = "v1" };
     }
 
+    private static SqlKsGroupCommand.Original Basis(SqlServerKsContractScope.Scope scope,string? order=null) =>
+        new(Guid.NewGuid(),7,"v1",scope,null,order,null,"digest");
+
+    private static SqlKsGroupCommand Command(SqlServerKsContractScope.Scope scope,
+        SqlServerKsExplicitGroups.GroupOperation op,string number,long[] ids,string? from=null,
+        bool rename=false,DateTime? date=null,Ks3Deductions? deductions=null,string? order=null) =>
+        SqlKsGroupCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),Basis(scope,order),
+            op,number,ids,Guid.NewGuid(),Guid.NewGuid(),from,rename,date,deductions);
+
+    [Fact]
+    public void DraftGroupMetadataAndMembersUsePreparedPostimageButDoNotChangeOriginalTree()
+    {
+        var scope=Scope() with {LegalAgreementId=7};
+        long[] ids=[109,110,111];
+        var merge=Command(scope,SqlServerKsExplicitGroups.GroupOperation.Merge,"9",ids,order:"{\"9\":[111,110,109]}");
+        var combined=Assert.Single(merge.PreparedDraft().Where(r=>r.Date!=null));
+        Assert.Equal(new[]{"11","10","9"},combined.ActNumbers);
+        Assert.Equal(new[]{"10","11"},merge.PreparedDraft().Where(r=>r.Date==null).Select(r=>r.Key).OrderBy(k=>k));
+        var grouped=scope.ExplicitGroups.Merge(scope,ids,"9").Apply(scope);
+        var date=scope.Acts[1].Date.AddDays(2);
+        var renamed=Command(grouped,SqlServerKsExplicitGroups.GroupOperation.Reassign,"19",ids,"9",true,date).PreparedDraft();
+        Assert.Equal(date,Assert.Single(renamed.Where(r=>r.Key=="19")).Date);
+        Assert.Null(Assert.Single(renamed.Where(r=>r.Key=="9")).Date);
+
+        var split=Command(grouped,SqlServerKsExplicitGroups.GroupOperation.Reassign,"20",[110],"9",date:date).PreparedDraft();
+        Assert.Equal(new[]{"9","11"},Assert.Single(split.Where(r=>r.Key=="9")).ActNumbers);
+        Assert.Equal(new[]{"10"},Assert.Single(split.Where(r=>r.Key=="20")).ActNumbers);
+        var dissolved=Command(grouped,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"9",ids).PreparedDraft();
+        Assert.Equal(new[]{"10","11","9"},dissolved.Select(r=>r.Key).OrderBy(x=>x));
+        Assert.All(dissolved,r=>Assert.Single(r.ActNumbers!));
+        Assert.All(scope.Acts,a=>Assert.Null(a.ExplicitKs3Group));
+        Assert.Equal(3,KsGroupReport.Calculate(grouped,"9").Acts.Count);
+        Assert.Throws<InvalidOperationException>(()=>Command(grouped,SqlServerKsExplicitGroups.GroupOperation.Dissolve,"9",[109,110]));
+    }
+
+    [Theory]
+    [InlineData(0,0)]
+    [InlineData(12,65)]
+    public void DraftDeductionsUseExactExistingCalculatorButConfirmedPaymentNeverChanges(int advance,int guarantee)
+    {
+        var s=Scope() with {LegalAgreementId=7};
+        var before=KsGroupReport.Calculate(s,"9");
+        var deductions=new Ks3Deductions(advance,guarantee);
+        var draft=Assert.Single(Command(s,SqlServerKsExplicitGroups.GroupOperation.Deductions,"9",[109],deductions:deductions).PreparedDraft());
+        Assert.Equal(deductions,draft.Deductions);
+        Assert.Equal(deductions.Payable(before.PeriodGross),draft.Payable);
+        Assert.Null(KsGroupReport.Calculate(s,"9").Deductions);
+        Assert.Throws<InvalidOperationException>(()=>Command(s,SqlServerKsExplicitGroups.GroupOperation.Deductions,"1",[101],deductions:deductions));
+    }
+
+    [Fact]
+    public void DraftInitialCostsUseFirstUnsignedReportWithoutMutatingPriorPeriods()
+    {
+        var seed=Scope();
+        var s=seed with {LegalAgreementId=7,Acts=seed.Acts.Where(a=>!a.Signed).ToArray()};
+        var first=KsWorkspaceProjection.Build(s.Acts)[0].Key;
+        var before=KsGroupReport.Calculate(s,first);
+        var cmd=SqlKsGroupCommand.CorrectInitialOwnedSchema32(Guid.NewGuid().ToString("N"),Basis(s),first,
+            before.SinceStartNet+23.47m,before.YearNet+12.89m,Guid.NewGuid(),Guid.NewGuid());
+        var draft=Assert.Single(cmd.PreparedDraft());
+        Assert.Equal(before.SinceStartNet+23.47m,draft.SinceStart);
+        Assert.Equal(before.YearNet+12.89m,draft.YearNet);
+        Assert.Null(draft.Payable);
+        Assert.Null(s.InitialCosts);
+    }
+
     [Fact]
     public void ExactThreeDraftActsAcrossAnnexesProduceOneReportWithoutRenumbering()
     {

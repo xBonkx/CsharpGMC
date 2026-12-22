@@ -62,7 +62,7 @@ public sealed class EstimateInitialProjectionTests
     public void OrdinaryColdKpMayPreviewBeforeWriteWitnessesButCannotPublishEditableRows()
     {
         var scoped = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
-        int data = scoped.IndexOf("document ??= EstimateReader.LoadSqlAsync", StringComparison.Ordinal);
+        int data = scoped.IndexOf("(document, metadata) = EstimateReader.ReadSqlDocumentAsync", StringComparison.Ordinal);
         int owner = scoped.IndexOf("Workspace.ReadDocumentMetadata", data, StringComparison.Ordinal);
         int preview = scoped.IndexOf("openingReady?.Invoke(document, metadata, cursor)", owner, StringComparison.Ordinal);
         int witness = scoped.IndexOf("SqlContractDiscountCommand.CaptureInSnapshot", owner, StringComparison.Ordinal);

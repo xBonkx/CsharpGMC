@@ -53,8 +53,8 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;", helper);
         Assert.Contains("if (!view.TotalsGrid.IsVisible) ClearTotalsPendingDisplay", pane);
         Assert.Contains("if (pendingDisplay is not null) ClearTotalsPendingDisplay(pendingDisplay);", pane);
-        Assert.Contains("""CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : (_pendingFigures ?? this).CostText""", helper);
-        Assert.Contains("""SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : (_pendingFigures ?? this).SellText""", helper);
+        Assert.Contains("""CostDisplay => _pendingCost ?? (_pendingFigures ?? this).CostText""", helper);
+        Assert.Contains("""SellDisplay => _pendingSell ?? (_pendingFigures ?? this).SellText""", helper);
     }
 
     [Fact]
@@ -148,34 +148,34 @@ public sealed class VisibleTotalsTransportSubmitTests
         var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
         var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
         var readback = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
-        Assert.Contains("!TotalsCostBurstOpen || e.Row.Item is not TotalsRow next || !TotalsCostBurstField", pane);
+        Assert.Contains("!TotalsArticleBurstOpen || e.Row.Item is not TotalsRow next || !TotalsArticleBurstField", pane);
         Assert.Contains("Accepted.Any(i => i.Field == TotalsField(row.Key, column))", helper);
         Assert.Contains("CostTabOwner = transport.OwnerCurrent", helper);
         Assert.Contains("return EnqueueScopedBurstInput(burst, transport.Original.ContractId", helper);
         Assert.Contains("preview = preview.PreviewLine(item.Row.Key", helper);
         Assert.Contains("batch.All(c => c.Outcome.HasValue)", helper);
-        Assert.Contains("article.MatchesIndependentCost(cell.Receipt, observed)", readback);
+        Assert.Contains("article.MatchesIndependentArticle(cell.Receipt, observed)", readback);
     }
 
     [Fact]
-    public void AllFiveIndependentCostsCanShareOriginalButCannotShareReceipts()
+    public void AllEightIndependentArticlesCanShareOriginalButCannotShareReceipts()
     {
         var epoch = Guid.NewGuid(); var owner = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
-        SqlTotalsArticleOriginal Capture(SqlWriteValue[] values, Guid? generation = null) =>
+        SqlTotalsArticleOriginal Capture(SqlWriteValue[] values, Guid? generation = null, bool locked = false, string mode = "sum") =>
             (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)
-                .Single().Invoke([10L, 20L, generation ?? epoch, SqlWriteValue.From(""), values, SqlWriteValue.From(false),
-                    SqlWriteValue.From("sum"), true, null, null, false, false, false, false]);
+                .Single().Invoke([10L, 20L, generation ?? epoch, SqlWriteValue.From(""), values, SqlWriteValue.From(locked),
+                    SqlWriteValue.From(mode), true, null, null, false, false, false, false]);
         var before = Enum.GetValues<SqlTotalsArticle>().Select(_ => SqlWriteValue.From(null)).ToArray();
         var original = Capture(before);
-        var selected = SqlTotalsArticlePolicy.Articles.Where(a => !SqlTotalsArticlePolicy.IsClient(a)).ToArray();
-        Assert.Equal(5, selected.Length);
+        var selected = SqlTotalsArticlePolicy.Articles.Where(a => a != SqlTotalsArticle.SmrPercent).ToArray();
+        Assert.Equal(8, selected.Length);
         var after = before.ToArray();
         var saved = selected.Select((article, i) =>
         {
             var command = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), owner,
                 new Dictionary<SqlTotalsArticle, decimal?> { [article] = i }); // first NULL -> zero
             var change = Assert.Single(command.Intent.Changes);
-            Assert.True(command.IsIndependentCost(change.Target.Field));
+            Assert.True(command.IsIndependentArticle(change.Target.Field));
             Assert.DoesNotContain(command.Intent.Expectations, e => e.Target != change.Target && selected.Any(a => original.Target(a) == e.Target));
             after[(int)article] = change.Desired;
             return (command, receipt: new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]));
@@ -183,20 +183,24 @@ public sealed class VisibleTotalsTransportSubmitTests
         var observed = Capture(after);
         foreach (var (command, receipt) in saved)
         {
-            Assert.True(command.MatchesIndependentCost(receipt, observed));
-            Assert.False(command.MatchesIndependentCost(receipt, Capture(after, Guid.NewGuid())));
-            Assert.False(command.MatchesIndependentCost(saved.First(s => s.command != command).receipt, observed));
+            Assert.True(command.MatchesIndependentArticle(receipt, observed));
+            Assert.False(command.MatchesIndependentArticle(receipt, Capture(after, Guid.NewGuid())));
+            Assert.False(command.MatchesIndependentArticle(saved.First(s => s.command != command).receipt, observed));
             var changed = Assert.Single(receipt.Changes);
             var inverse = command.CreateInverse(owner, new(SqlWriteExecutionState.ConfirmedApplied, receipt, alreadyRecorded: true), Guid.NewGuid());
             Assert.Equal(changed.After, Assert.Single(inverse.Intent.Changes).Expected);
             Assert.Equal(changed.Before, Assert.Single(inverse.Intent.Changes).Desired);
         }
         after[(int)selected[0]] = SqlWriteValue.From(null);
-        Assert.False(saved[0].command.MatchesIndependentCost(saved[0].receipt, Capture(after)));
-        Assert.True(saved[1].command.MatchesIndependentCost(saved[1].receipt, Capture(after)));
-        var sale = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), owner,
-            new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.TransportAmount] = 20 });
-        Assert.False(sale.IsIndependentCost("transport_amount"));
+        Assert.False(saved[0].command.MatchesIndependentArticle(saved[0].receipt, Capture(after)));
+        Assert.True(saved[1].command.MatchesIndependentArticle(saved[1].receipt, Capture(after)));
+        var sale = saved.Single(s => s.command.Intent.Changes[0].Target.Field == "transport_amount");
+        var smr = saved.Single(s => s.command.Intent.Changes[0].Target.Field == "smr_amount");
+        Assert.False(sale.command.MatchesIndependentArticle(sale.receipt, Capture(after, locked: true)));
+        Assert.False(smr.command.MatchesIndependentArticle(smr.receipt, Capture(after, mode: "percent")));
+        var percent = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, Capture(before, mode: "percent"), Guid.NewGuid(), owner,
+            new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.SmrPercent] = 20 });
+        Assert.False(percent.IsIndependentArticle("smr_percent"));
     }
 
     [Theory]

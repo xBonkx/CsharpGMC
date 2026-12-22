@@ -1,6 +1,7 @@
 using System.Windows;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.App;
 
@@ -88,8 +89,26 @@ public partial class EstimateView
             finally { _scopedSystemCreatePrompt = false; }
             if (!Current()) throw new SqlWriteDependencyException("Смета или выделение изменились.");
             var command = new SqlSectionCreateCommand(nonce, original, Guid.NewGuid(), owner, submittedName, anchor, subsection);
+            var display = ScopedInsertDisplay(OwnerBeforeAdmission, visible =>
+            {
+                var parent = checked((int?)command.CreatedParentId);
+                if (parent is int p && !visible.Any(r => r.IsSystem && !r.IsCollapsed && r.Source.SystemId == p)) return null;
+                var index = visible.Count;
+                if (command.FollowingSectionId is long next)
+                {
+                    var following = visible.FirstOrDefault(r => r.IsSystem && r.Source.SystemId == next);
+                    if (following is null) return null;
+                    index = visible.IndexOf(following);
+                }
+                var local = checked(_nextPendingInsertId--);
+                var draft = new EditableEstimateRow(new EstimateRow(RowKind.System,parent.HasValue ? 1 : 0,0,local,
+                    false,"",submittedName.Trim(),"",0,0,0,null,false,"") { SystemId = local, ParentSystemId = parent })
+                    { IsPendingInsert = true, DisplayNum = "…" };
+                return (index, draft);
+            });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                action, SqlSectionCreateCommand.CreationField, submittedName, ownerBeforeAdmission: OwnerBeforeAdmission);
+                action, SqlSectionCreateCommand.CreationField, submittedName, ownerBeforeAdmission: OwnerBeforeAdmission,
+                displayAccepted: display.Begin, cellOutcome: display.Settle);
         }
         catch (Exception ex)
         {

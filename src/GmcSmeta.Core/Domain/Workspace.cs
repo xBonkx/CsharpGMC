@@ -172,18 +172,28 @@ public static class Workspace
         if (contractId <= 0) throw new ArgumentOutOfRangeException(nameof(contractId));
         using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
+        AppendDocumentMetadataQuery(cmd, conn, contractId, transaction, token);
+        using var registration = SqlReadCancellation.Register(cmd, token);
+        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadSingleDocumentMetadata(reader, token);
+    }
+
+    // Same exact legal/header projection whether stand-alone or the last result of an estimate batch.
+    internal static void AppendDocumentMetadataQuery(DbCommand cmd, DbConnection conn, int contractId,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction, CancellationToken token)
+    {
         var legal = transaction is null ? LegalMetadataEnabled(conn, token) :
             SqlServerAgreements.Enabled((Microsoft.Data.SqlClient.SqlConnection)conn, transaction, token);
-        cmd.CommandText = DocumentQuery(null, contractId, legal, conn is Microsoft.Data.SqlClient.SqlConnection);
+        cmd.CommandText += (cmd.CommandText.Length == 0 ? "" : ";") + DocumentQuery(null, contractId, legal, conn is Microsoft.Data.SqlClient.SqlConnection);
         var parameter = cmd.CreateParameter();
         parameter.ParameterName = "@contract";
         parameter.DbType = System.Data.DbType.Int32;
         parameter.Value = contractId;
         cmd.Parameters.Add(parameter);
-        using var registration = SqlReadCancellation.Register(cmd, token);
-        using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
-        return ReadDocumentRows(reader, null, token).SingleOrDefault();
     }
+
+    internal static DocRow? ReadSingleDocumentMetadata(DbDataReader reader, CancellationToken token) =>
+        ReadDocumentRows(reader, null, token).SingleOrDefault();
 
     private static bool LegalMetadataEnabled(DbConnection conn, CancellationToken token = default) =>
         conn is Microsoft.Data.SqlClient.SqlConnection sql && SqlServerAgreements.Enabled(sql, token: token);

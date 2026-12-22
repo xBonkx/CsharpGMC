@@ -332,10 +332,10 @@ public partial class EstimateView
             }
             var targets = ids.ToHashSet();
             var physical = targets;
-            if (field == "supplier" && mode is ("sup" or "sup_same") && prepared.Adapter is SqlProcurementFieldCommand)
+            if (field == "supplier" && mode is ("sup" or "sup_same"))
             {
-                if (BeginMaterialSupplierTree(prepared, ids) is { } finish) settle = [finish];
-                return;
+                if (BeginMaterialSupplierTree(prepared, ids) is { } finish) { settle = [finish]; return; }
+                if (prepared.Adapter is SqlProcurementFieldCommand) return; // a typed new name may still have a text-only preview
             }
             var creation = field == "supplier" && prepared.Adapter is SqlMaterialSupplierCreateCommand;
             var procurement = !creation && field is ("cost_price" or "supplier");

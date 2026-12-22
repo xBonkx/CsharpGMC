@@ -87,9 +87,11 @@ public partial class EstimateView
             _publishedEstimateRevision.Length == 0 || _publishedEstimateRevision != _serverRevision ||
             _estimate is not { } document || _scopedCells is not { } cells || _scopedCursor is not { } cursor)
             return null;
-        if (_scopedConfirmedReadback is { Command.Adapter: SqlPurchasePriceKeyCommand number } single &&
-            single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch && _scopedCellReadbacks.Count == 0)
-            return new(document, cells, [(number, single.Receipt)]);
+        if (_scopedConfirmedReadback is { } single && single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch &&
+            _scopedCellReadbacks.Count == 0 && (single.Command.Adapter is SqlPurchasePriceKeyCommand ||
+                single.Command.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } note &&
+                note.Intent.Changes[0].Target.Field == "note"))
+            return new(document, cells, [(single.Command.Adapter, single.Receipt)]);
         if (_scopedCellBurst is not { Running: false } burst || _scopedConfirmedReadback is not null ||
             _scopedCellReadbacks.Count == 0 || _scopedCellReadbacks.Count != burst.Accepted.Count ||
             _scopedCellReadbackEpoch != cursor.ProtocolEpoch || !ReferenceEquals(burst.Document, document) ||

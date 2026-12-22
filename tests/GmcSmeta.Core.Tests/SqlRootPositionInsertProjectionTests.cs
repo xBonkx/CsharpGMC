@@ -43,6 +43,22 @@ public sealed class SqlRootPositionInsertProjectionTests
     }
 
     [Theory]
+    [InlineData(true, false, null, null)]
+    [InlineData(false, false, null, 53L)]
+    [InlineData(false, false, 51L, 51L)]
+    [InlineData(false, false, 52L, 51L)]
+    [InlineData(false, true, 51L, 53L)]
+    public void DraftUsesTheActualPlannedOrderNotMerelyTheClickedRow(bool empty, bool interleaved, long? after, long? predecessor)
+    {
+        var identity=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        var zero=SqlWriteValue.From(0);
+        var original=new SqlRootPositionInsertCommand.Original(identity,17,"Section","Estimate",zero,zero,zero,
+            Members:empty?[]:[new(51,null,0,null,false),new(52,51,interleaved?2:1,null,false),new(53,null,interleaved?1:2,null,false)]);
+        var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),original,Guid.NewGuid(),Guid.NewGuid(),after);
+        Assert.Equal(predecessor,command.RootBeforeInsertion);
+    }
+
+    [Theory]
     [InlineData(false, "exact", true)]
     [InlineData(true, "exact", true)]
     [InlineData(false, "contract", false)]

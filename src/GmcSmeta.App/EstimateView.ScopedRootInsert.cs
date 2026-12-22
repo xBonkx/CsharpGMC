@@ -115,9 +115,18 @@ public partial class EstimateView
                 EstimateGrid.SelectedItems.Count == 1 && ReferenceEquals(EstimateGrid.SelectedItem, row) && CommandSelectionCurrent([row]);
             var command=SqlRootPositionInsertCommand.CreateOwnedSchema32(nonce,original,Guid.NewGuid(),owner,after,parent);
             if (!component) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
+            var display = ScopedInsertDisplay(RootOwnerBeforeAdmission, visible =>
+            {
+                if (component && _ordinaryComponentsCollapsed ||
+                    visible.FirstOrDefault(r => r.IsSystem && r.Source.SystemId == source.SystemId) is not { IsCollapsed: false } section)
+                    return null;
+                var afterRoot = checked((int?)(component ? parent : command.RootBeforeInsertion));
+                var index = PendingInsertIndex(visible, source.SystemId, afterRoot);
+                return index < 0 ? null : (index, BlankInsertDraft(row, section, component, afterRoot));
+            });
             await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
                 component?"Добавление комплектующей":"Добавление позиции", "root_position_creation", row.Name,
-                ownerBeforeAdmission: component ? null : RootOwnerBeforeAdmission);
+                ownerBeforeAdmission: RootOwnerBeforeAdmission, displayAccepted: display.Begin, cellOutcome: display.Settle);
         }
         catch(Exception ex) { SetStatus(ex.Message,true); }
     }

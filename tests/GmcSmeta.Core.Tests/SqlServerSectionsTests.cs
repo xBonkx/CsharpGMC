@@ -95,6 +95,9 @@ public sealed class SqlServerSectionsTests
         SqlSectionCreateCommand Make(long? anchor, bool subsection) =>
             new(nonce, original, operation, session, "Новый", anchor, subsection);
         var child = Make(6, true);
+        Assert.Equal<long?>(7, child.FollowingSectionId);
+        Assert.Equal<long?>(8, Make(6, false).FollowingSectionId);
+        Assert.Null(Make(8, false).FollowingSectionId);
         Assert.Equal<long?>(5L, child.CreatedParentId);
         Assert.Null(Make(6, false).CreatedParentId);
         Assert.NotEqual(Make(6, false).Intent.RequestFingerprint, child.Intent.RequestFingerprint);

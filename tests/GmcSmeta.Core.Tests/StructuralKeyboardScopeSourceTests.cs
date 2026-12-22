@@ -214,7 +214,7 @@ public sealed class StructuralKeyboardScopeSourceTests
             .Split("private async Task<bool> TryRunScopedRootHistoryAsync")[0];
         var visit = route.IndexOf("var visit = _scopedEstimateVisit;", StringComparison.Ordinal);
         var commit = route.IndexOf("GridEditInteraction.TryCommitEditor", StringComparison.Ordinal);
-        var admit = route.IndexOf("ownerBeforeAdmission: component ? null : RootOwnerBeforeAdmission", StringComparison.Ordinal);
+        var admit = route.IndexOf("ownerBeforeAdmission: RootOwnerBeforeAdmission", StringComparison.Ordinal);
         Assert.True(visit >= 0 && visit < commit && commit < admit);
         var handoff = route.Split("bool RootOwnerBeforeAdmission()")[1].Split(';')[0];
         Assert.Contains("!TargetChanged()", handoff);

@@ -65,14 +65,7 @@ public partial class EstimateView
             row.Source.SystemId == anchor.Source.SystemId);
         if (section is null || section.IsCollapsed) return null;
         var rootId = anchor.IsSystem ? (int?)null : anchor.Source.ParentPositionId ?? anchor.Id;
-        var draft = new EditableEstimateRow(new EstimateRow(
-            RowKind.Position, section.Level + (component ? 2 : 1), anchor.SortKey,
-            checked(_nextPendingInsertId--), component, "", "", "шт", 1m, 0m, 0m, null, false, "")
-        {
-            SystemId = anchor.Source.SystemId,
-            ParentSystemId = section.Source.ParentSystemId,
-            ParentPositionId = component ? rootId : null
-        }) { IsPendingInsert = true, DisplayNum = "…" };
+        var draft = BlankInsertDraft(anchor, section, component, rootId);
 
         var pending = new PendingEstimateInsert(draft, rootId);
         var index = PendingInsertIndex(visible, pending.Row.Source.SystemId, pending.AfterRootId);
@@ -96,6 +89,41 @@ public partial class EstimateView
             EstimateGrid.BeginEdit();
         }), DispatcherPriority.Loaded);
         return pending;
+    }
+
+    private EditableEstimateRow BlankInsertDraft(EditableEstimateRow anchor, EditableEstimateRow section,
+        bool component, int? rootId) =>
+        new EditableEstimateRow(new EstimateRow(
+            RowKind.Position, section.Level + (component ? 2 : 1), anchor.SortKey,
+            checked(_nextPendingInsertId--), component, "", "", "шт", 1m, 0m, 0m, null, false, "")
+        {
+            SystemId = anchor.Source.SystemId,
+            ParentSystemId = section.Source.ParentSystemId,
+            ParentPositionId = component ? rootId : null
+        }) { IsPendingInsert = true, DisplayNum = "…" };
+
+    // S-01 visual only: never register the draft in legacy edit buffers, take focus, or infer its SQL identity.
+    private (Action Begin, Action<PendingCellOutcome> Settle) ScopedInsertDisplay(Func<bool> owner,
+        Func<ObservableCollection<EditableEstimateRow>, (int Index, EditableEstimateRow Row)?> project)
+    {
+        ObservableCollection<EditableEstimateRow>? shown = null;
+        EditableEstimateRow? draft = null;
+        void Begin()
+        {
+            if (!owner() || !CanShowPendingInsert || EstimateGrid.ItemsSource is not ObservableCollection<EditableEstimateRow> visible ||
+                project(visible) is not { } entry || !owner() || !ReferenceEquals(EstimateGrid.ItemsSource, visible)) return;
+            shown = visible;
+            draft = entry.Row;
+            visible.Insert(entry.Index, draft);
+        }
+        void Settle(PendingCellOutcome outcome)
+        {
+            // A confirmed draft is removed by the ordinary projection on readback. A lost
+            // ACK is never replayed; discard only our own presentation, not any native row.
+            if (outcome != PendingCellOutcome.Confirmed && draft is not null &&
+                ReferenceEquals(EstimateGrid.ItemsSource, shown)) shown?.Remove(draft);
+        }
+        return (Begin, Settle);
     }
 
     internal static int PendingInsertIndex(IEnumerable<EditableEstimateRow> visible,

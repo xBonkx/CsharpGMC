@@ -163,6 +163,29 @@ internal static class UiResponseChecks
         cell.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("PendingSupplier") { Source = displayOnly });
         Require(displayOnly is not EstimateView.MaterialsRow && cell.Text == "Другой",
             "Detached rows must support the real WPF binding without being accepted by editors.");
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var first = new SqlMaterialSupplierAbsence(2, 1, epoch, 8, 4, null, "A", "м", false, null, null) { OrdinaryRootForm = "kp" };
+        var second = first with { PositionId = 2 };
+        var choice = new SqlSupplierChoice(55, "Другой", epoch);
+        string? Known(SqlMaterialSupplierCreateCommand cmd, HashSet<long> ids, Func<long, bool> vacant) =>
+            EstimateView.KnownFirstSupplierTreeName(SqlWriteExecutor.Prepare(cmd.Intent, cmd), ids, vacant);
+        var single = SqlMaterialSupplierCreateCommand.Create(nonce, first, choice, Guid.NewGuid(), Guid.NewGuid());
+        var batch = SqlMaterialSupplierCreateCommand.CreateBatch(nonce, [first, second], choice, Guid.NewGuid(), Guid.NewGuid());
+        var free = SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, "ДРУГОЙ", Guid.NewGuid(), Guid.NewGuid());
+        Require(Known(single, [1], _ => true) == choice.Name && Known(batch, [2, 1], _ => true) == choice.Name,
+            "The first purchase and batch must use the exact supplier directory witness.");
+        Require(Known(batch, [1], _ => true) is null && Known(batch, [1, 2], id => id == 1) is null &&
+            Known(single, [2], _ => true) is null && Known(free, [1], _ => true) is null,
+            "A partial cohort, stale absence, wrong ID or free text was treated as a confirmed destination.");
+        var column = new DataGridTextColumn();
+        var original = new EstimateView.SupplierSelection([("p1", column)], ("p1", column), new(10, 0));
+        var projected = new EstimateView.SupplierSelection([], null, new(10, 0));
+        var late = new EstimateView.SupplierSelection([("p2", column)], ("p2", column), new(25, 0));
+        var unchanged = original.AfterRefusal(projected, projected with { Scroll = late.Scroll });
+        Require(unchanged.Current == original.Current && unchanged.Scroll == late.Scroll &&
+            ReferenceEquals(original.AfterRefusal(projected, late), late) && ReferenceEquals(original.AfterRefusal(late, projected), projected),
+            "Refusal must keep a later selection, deselection or scroll, restoring the old hidden anchor only if untouched.");
         var row = new EstimateView.MaterialsRow { Supplier = "Старый" };
         var edit = row.BeginSalePreview("Ввод", EstimateView.MaterialDisplayCell.SupplierRequest);
         Require(row.PendingSupplier == "Ввод …" && row.Supplier == "Старый", "Unconfirmed supplier text resembled a canonical name.");

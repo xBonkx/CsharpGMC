@@ -235,6 +235,13 @@ public static partial class EstimateReader
         Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
         Microsoft.Data.SqlClient.SqlTransaction? transaction = null, bool? includeDiscount = null,
         bool captureNativeSectionOrders = false)
+        => (await ReadSqlDocumentAsync(conn, contractId, token, transaction, includeDiscount,
+            captureNativeSectionOrders, withMetadata: false).ConfigureAwait(false)).Document;
+
+    internal static async Task<(EstimateDocument Document, DocRow? Metadata)> ReadSqlDocumentAsync(
+        Microsoft.Data.SqlClient.SqlConnection conn, int contractId, CancellationToken token,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction, bool? includeDiscount,
+        bool captureNativeSectionOrders, bool withMetadata)
     {
         token.ThrowIfCancellationRequested();
         using var sqlTiming = GmcSmeta.Core.StartupTrace.MeasureElapsed("estimate_sql_batch");
@@ -245,6 +252,11 @@ public static partial class EstimateReader
                 "smr_amount, source_num, stage_sys_src FROM systems", StringComparison.Ordinal)
                 .Replace("p.cost_color FROM positions", "p.cost_color, p.stage_src FROM positions", StringComparison.Ordinal);
         cmd.Transaction = transaction;
+        if (withMetadata)
+        {
+            if (transaction is null) throw new InvalidOperationException("Для реквизитов сметы требуется общий снимок.");
+            Workspace.AppendDocumentMetadataQuery(cmd, conn, contractId, transaction, token);
+        }
         using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
         if (!await r.ReadAsync(token).ConfigureAwait(false))
             throw new InvalidOperationException($"нет документа {contractId}");
@@ -262,11 +274,19 @@ public static partial class EstimateReader
         var positions = new List<PositionRow>();
         while (await r.ReadAsync(token).ConfigureAwait(false))
             positions.Add(ReadPositionCurrent(r));
+        DocRow? metadata = null;
+        if (withMetadata)
+        {
+            if (!await r.NextResultAsync(token).ConfigureAwait(false))
+                throw new InvalidOperationException("Батч сметы: нет реквизитов документа.");
+            using var registration = SqlReadCancellation.Register(cmd, token);
+            metadata = Workspace.ReadSingleDocumentMetadata(r, token);
+        }
         token.ThrowIfCancellationRequested();
         sqlTiming?.Dispose();
         GmcSmeta.Core.StartupTrace.Mark("estimate_sql_batch_end");
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_worker_dto_projection");
-        return BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders);
+        return (BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders), metadata);
     }
 
     private static DbCommand CreateLoadCommand(DbConnection conn, int contractId, bool? includeDiscount = null)
@@ -346,8 +366,12 @@ public static partial class EstimateReader
         // Сумма материалов системы: только её верхние позиции (подпозиции входят в цену родителя),
         // без «вне КП». Как System.material_sum в Python.
         var sumBySystem = new Dictionary<int, decimal>();
-        foreach (var (systemId, list) in bySystem)
+        var totals = CalculateTotals(head, rules, systems, positions, token, sumBySystem);
+        // Usually input and display order coincide: reuse the exact canonical subtotal.
+        // Preserve the previous decimal addition order for groups reordered after NULL normalization.
+        foreach (var systemId in needsSort)
         {
+            var list = bySystem[systemId];
             decimal sum = 0m;
             foreach (var p in list.Where(p => p.ParentId is null && !p.OutOfKp))
             {
@@ -423,7 +447,6 @@ public static partial class EstimateReader
         }
 
         token.ThrowIfCancellationRequested();
-        var totals = CalculateTotals(head, rules, systems, positions, token);
 
         return new EstimateDocument(
             contractId, head.Title, head.KindTitle, head.ObjectName, head.Company,

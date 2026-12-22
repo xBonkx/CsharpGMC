@@ -7,6 +7,11 @@ internal sealed partial class SqlRootPositionInsertCommand
 {
     private static IReadOnlyList<SqlSectionOrderOriginal.Entry> Members(Original source) => source.Members ?? [];
 
+    // The WPF display groups children under their root; native order can interleave families.
+    // Reuse the insertion slot already chosen by the writer, rather than guessing from the click.
+    internal long? RootBeforeInsertion => Members(original).Where(e => e.ParentId is null && e.Order < insertionOrder)
+        .MaxBy(e => (e.Order, e.Id))?.Id;
+
     private static bool SameOwner(Original current,Original expected) =>
         (current with { Members=null })==(expected with { Members=null });
 

@@ -42,6 +42,39 @@ public sealed class EstimateSparseReadbackTests : IDisposable
         LegacyDocuments.AddPosition(_conn, other, "Радиатор", "шт", 1m, 200m);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AppendedOpeningMetadataMatchesStandaloneAndDoesNotReplaceTheRows(bool present)
+    {
+        int contract = present ? _contract : int.MaxValue;
+        var expected = Workspace.ReadDocumentMetadata(_conn, contract);
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT @id";
+        cmd.Parameters.AddWithValue("@id", _contract);
+        Workspace.AppendDocumentMetadataQuery(cmd, _conn, contract, null, default);
+        using var reader = cmd.ExecuteReader();
+        Assert.True(reader.Read());
+        Assert.Equal(_contract, reader.GetInt32(0));
+        Assert.False(reader.Read());
+        Assert.True(reader.NextResult());
+        Assert.Equal(expected, Workspace.ReadSingleDocumentMetadata(reader, default));
+        Assert.False(reader.NextResult());
+    }
+
+    [Fact]
+    public void OpeningSectionReusesExactRoundedTopRowsIncludingSubsectionsOnlyOnce()
+    {
+        Database.Exec(_conn, $"UPDATE positions SET qty=1,price=1.005 WHERE id={_top}");
+        Database.Exec(_conn, $"UPDATE positions SET price=1000 WHERE id={_child}");
+        var document = EstimateReader.Load(_conn, _contract);
+        var headers = document.Rows.Where(r => r.IsSystem).ToDictionary(r => r.SystemId);
+        var root = Money.Round2(1.005m) + 500m + 120m;
+        Assert.Equal(120m, headers[(int)_sub].Amount);
+        Assert.Equal(root, headers[(int)_system].Amount);
+        Assert.Equal(root + 200m, document.Totals.Materials);
+    }
+
     [Fact]
     public void Audit2500SparseMatchesFullAfterNumericAndNoteChanges()
     {

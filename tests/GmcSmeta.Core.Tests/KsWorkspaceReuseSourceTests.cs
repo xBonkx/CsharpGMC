@@ -12,6 +12,25 @@ public sealed class KsWorkspaceReuseSourceTests
     }
 
     [Fact]
+    public void ScopedDraftIsPassiveAndCannotReplaceTreeOrPrintSnapshot()
+    {
+        var src=Source("AllContractActsWindow.ScopedWrites.cs");
+        var ui=src[src.IndexOf("private Action? ShowGroupDraft",StringComparison.Ordinal)..
+            src.IndexOf("private async Task RunGroupWriteAsync",StringComparison.Ordinal)];
+        Assert.Contains("ReferenceEquals(scope,_scope)",ui);
+        Assert.Contains("TreeActionsPanel.Children.Remove(panel)",ui);
+        Assert.Contains("Unloaded+=UnloadedDraft",ui);
+        Assert.Contains("IsVisibleChanged+=VisibilityChanged",ui);
+        Assert.DoesNotContain("ActsTree.ItemsSource=",ui);
+        Assert.DoesNotContain("ReportRequested",ui);
+        var enqueue=src.IndexOf("var receipt=queue.EnqueueScoped(",StringComparison.Ordinal);
+        var admitted=src.IndexOf("reservation.HasQueueAdmission",enqueue,StringComparison.Ordinal);
+        var draft=src.IndexOf("ShowGroupDraft(scope,owner,draft)",admitted,StringComparison.Ordinal);
+        Assert.InRange(draft,admitted,src.IndexOf("var ack=await receipt",draft,StringComparison.Ordinal));
+        Assert.Contains("if(_confirmedGroupReadback is null) dismissDraft?.Invoke()",src);
+    }
+
+    [Fact]
     public void RepeatedColdOverviewNotificationKeepsItsActiveLaunchRead()
     {
         var tree = Source("AllContractActsWindow.xaml.cs");
@@ -72,7 +91,7 @@ public sealed class KsWorkspaceReuseSourceTests
 
         var scoped = Source("AllContractActsWindow.ScopedWrites.cs");
         var attach = scoped.IndexOf("ReferenceWindowOperation.ProtectAncestorClose(owner,ProtectGroupWrite,includeWindow:true)", StringComparison.Ordinal);
-        var prepare = scoped.IndexOf("var (command,prepared)=await Task.Run(()=>", StringComparison.Ordinal);
+        var prepare = scoped.IndexOf("var (command,prepared,draft)=await Task.Run(()=>", StringComparison.Ordinal);
         var dispatch = scoped.IndexOf("_pendingScopedGroup=prepared;", StringComparison.Ordinal);
         Assert.True(attach >= 0 && prepare > attach && dispatch > prepare);
         Assert.Contains("Window.GetWindow(this) is not { } owner", scoped[..attach]);

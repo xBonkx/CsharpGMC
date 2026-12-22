@@ -511,19 +511,22 @@ public sealed partial class SqlTotalsArticleCommand : ISqlWriteAdapter
     internal bool MatchesReadbackOwner(SqlTotalsArticleOriginal observed) =>
         original.SameIdentity(observed);
 
-    internal bool IsIndependentCost(string field) =>
+    internal bool IsIndependentArticle(string field) =>
         FixtureNonce is not null && original is { LegalOwner: null, StageGroup: false, Locked.Value: false } &&
         Intent.AtomicGroupId is null && Intent.Changes is [var change] &&
-        SqlTotalsArticlePolicy.TryFind(field, out var article) && !SqlTotalsArticlePolicy.IsClient(article) &&
-        change.Target == original.Target(article) && field is
-            ("pnr_cost" or "transport_cost" or "consumables_cost" or "other_cost" or "reserve_cost");
+        SqlTotalsArticlePolicy.TryFind(field, out var article) && change.Target == original.Target(article) &&
+        (article is SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
+            SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount ||
+         article == SqlTotalsArticle.SmrAmount && original.SmrMode.Value is "sum");
 
-    internal bool MatchesIndependentCost(SqlWriteReceipt receipt, SqlTotalsArticleOriginal observed) =>
+    internal bool MatchesIndependentArticle(SqlWriteReceipt receipt, SqlTotalsArticleOriginal observed) =>
         receipt.OperationId == Intent.OperationId && receipt.ClientSessionId == Intent.ClientSessionId &&
         receipt.RequestFingerprint == Intent.RequestFingerprint && MatchesReadbackOwner(observed) &&
-        receipt.Changes is [var change] && IsIndependentCost(change.Target.Field) &&
+        receipt.Changes is [var change] && IsIndependentArticle(change.Target.Field) &&
         Intent.Changes[0].Expected.Equals(change.Before) && Intent.Changes[0].Desired.Equals(change.After) &&
         SqlTotalsArticlePolicy.TryFind(change.Target.Field, out var article) &&
+        (!SqlTotalsArticlePolicy.IsClient(article) || observed.Locked.Value is false) &&
+        (article != SqlTotalsArticle.SmrAmount || observed.SmrMode.Value is "sum") &&
         change.Target == observed.Target(article) && change.After.Equals(observed.Value(article));
 
     private SqlTotalsArticleCommand(SqlTotalsArticleOriginal original, SqlWriteIntent intent, string? fixtureNonce = null,

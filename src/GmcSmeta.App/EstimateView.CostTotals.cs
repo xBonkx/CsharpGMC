@@ -68,10 +68,10 @@ public partial class EstimateView
     private bool _totalsBindingIncomplete;
     private readonly SemaphoreSlim _totalsReadGate = new(1, 1);
     private bool TotalsSnapshotReady => _visibleEstimateMode == "totals" &&
-        !_totalsLoading && !_serverConflict && (_totalsPendingDisplay is null || TotalsCostBurstOpen) &&
+        !_totalsLoading && !_serverConflict && (_totalsPendingDisplay is null || TotalsArticleBurstOpen) &&
         !string.IsNullOrWhiteSpace(_totalsRevision) && _totalsRevision == _serverRevision &&
         (_scopedReadNonce is not null
-            ? _estimate is { } estimate && (ScopedEstimateReady(estimate) || TotalsCostBurstOpen) && _scopedTotalsGridOriginal is not null &&
+            ? _estimate is { } estimate && (ScopedEstimateReady(estimate) || TotalsArticleBurstOpen) && _scopedTotalsGridOriginal is not null &&
                 ReferenceEquals(_totalsFeedOwner, _scopedCursor)
             : ActiveEstimateWriter() && CostTabCanQueue("totals"));
     private bool _totalsLoading;
@@ -635,7 +635,7 @@ public partial class EstimateView
         // while its exact group is being prepared or read back.
         if (_totalsPendingDisplay is not null)
         {
-            if (!TotalsCostBurstOpen || e.Row.Item is not TotalsRow next || !TotalsCostBurstField(next, e.Column.SortMemberPath))
+            if (!TotalsArticleBurstOpen || e.Row.Item is not TotalsRow next || !TotalsArticleBurstField(next, e.Column.SortMemberPath))
             { e.Cancel = true; return; }
         }
         _totalsTransportInput = null;

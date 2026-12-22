@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 
@@ -27,6 +28,48 @@ public partial class AllContractActsWindow
         (_scopedOverviewFeedCursor is null || _scopedOverviewFeedCursor.IsCompletedContinuationOf(displayed)) &&
         _pendingScopedGroup is null && _confirmedGroupReadback is null;
 
+    private static string? GroupDraftText(SqlKsGroupCommand command)
+    {
+        static string Detail(SqlKsGroupCommand.DraftRow r)
+        {
+            var title=$"КС-3 № {r.Key}";
+            if(r.Date is not DateTime date) return title+": группы больше нет в новом составе";
+            var prefix=title+" от "+date.ToString("dd.MM.yyyy")+": ";
+            if(r.Deductions is { } d && r.Payable is decimal payable)
+                return prefix+$"аванс {Money.Format(d.Advance)} ₽; гарантия {Money.Format(d.Warranty)} ₽; к оплате {Money.Format(payable)} ₽";
+            if(r.SinceStart is decimal start && r.YearNet is decimal year)
+                return prefix+$"с начала работ {Money.Format(start)} ₽; за {date.Year} год {Money.Format(year)} ₽ (без НДС)";
+            return prefix+"КС-2 № "+string.Join(", ",r.ActNumbers!);
+        }
+        var rows=command.PreparedDraft();
+        return rows.Count==0 ? null : "Черновик · "+string.Join(Environment.NewLine,rows.Select(Detail));
+    }
+
+    private Action? ShowGroupDraft(SqlServerKsContractScope.Scope scope,Window owner,string text)
+    {
+        bool Current()=>_mutating && !_closed && IsVisible && ReferenceEquals(Window.GetWindow(this),owner) &&
+            ReferenceEquals(scope,_scope);
+        if(!Current()) return null;
+        var panel=new ScrollViewer {MaxHeight=104,Focusable=false,
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+            Content=new TextBlock {Text=text,TextWrapping=TextWrapping.Wrap,IsHitTestVisible=false,Focusable=false}};
+        void Clear()
+        {
+            StateChanged-=Check;
+            IsVisibleChanged-=VisibilityChanged;
+            Unloaded-=UnloadedDraft;
+            TreeActionsPanel.Children.Remove(panel);
+        }
+        void Check(object? sender,EventArgs e) { if(!Current()) Clear(); }
+        void VisibilityChanged(object sender,DependencyPropertyChangedEventArgs e)=>Check(sender,EventArgs.Empty);
+        void UnloadedDraft(object sender,RoutedEventArgs e)=>Clear();
+        TreeActionsPanel.Children.Add(panel);
+        StateChanged+=Check;
+        IsVisibleChanged+=VisibilityChanged;
+        Unloaded+=UnloadedDraft;
+        return Clear;
+    }
+
     // Existing tree mutation gate serializes dialogs and readback. Dispatch
     // through the common scoped FIFO; no new SQL worker or automatic replay.
     private async Task RunGroupWriteAsync(SqlServerKsContractScope.Scope scope,
@@ -49,12 +92,17 @@ public partial class AllContractActsWindow
         var observed=_scopedOverviewFeedCursor;
         _groupWriteOwner=owner;
         _groupAncestorCloseGuard=ReferenceWindowOperation.ProtectAncestorClose(owner,ProtectGroupWrite,includeWindow:true);
+        Action? dismissDraft=null;
         try
         {
-            var (command,prepared)=await Task.Run(()=>
+            var (command,prepared,draft)=await Task.Run(()=>
             {
                 var built=build(basis);
-                return (built,SqlWriteExecutor.Prepare(built.Intent,built));
+                var write=SqlWriteExecutor.Prepare(built.Intent,built);
+                string? draftText=null;
+                try { draftText=GroupDraftText(built); }
+                catch(Exception) { /* Display failure must not change validation or the write. */ }
+                return (built,write,draftText);
             });
             // Preparation can yield to navigation. Never dispatch against a detached
             // tree or a different window, basis or journal generation.
@@ -74,9 +122,13 @@ public partial class AllContractActsWindow
             {
                 reservation=_groupOrder.Reserve();
                 var receipt=queue.EnqueueScoped(prepared,reservation);
-                if(present is not null && reservation.HasQueueAdmission && (!receipt.IsCompleted ||
+                if(reservation.HasQueueAdmission && (!receipt.IsCompleted ||
                     receipt.IsCompletedSuccessfully && receipt.Result.Saved))
-                    try { present(command); }
+                    try
+                    {
+                        if(draft is not null) dismissDraft=ShowGroupDraft(scope,owner,draft);
+                        present?.Invoke(command);
+                    }
                     catch(Exception) { /* Optional display cannot lose an admitted receipt. */ }
                 var ack=await receipt;
                 result=ack.ScopedResult;
@@ -116,7 +168,11 @@ public partial class AllContractActsWindow
                 _pendingScopedGroup=null;
             throw new InvalidOperationException(failure ?? "Операция КС-3 не подтверждена.");
         }
-        finally { ReleaseGroupWriteOwner(); }
+        finally
+        {
+            if(_confirmedGroupReadback is null) dismissDraft?.Invoke(); // refused or uncertain: no speculative values
+            ReleaseGroupWriteOwner();
+        }
     }
 
     private void RememberConfirmedGroup(SqlKsGroupCommand command, SqlWriteExecutionResult result)

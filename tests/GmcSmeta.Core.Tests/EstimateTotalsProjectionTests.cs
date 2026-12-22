@@ -39,6 +39,28 @@ public sealed class EstimateTotalsProjectionTests
         Assert.False(shown.MatchesShownArticle("absent", "sell", before));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MixedOrdinaryKpInputsMatchFullNetVatAndPayableWithoutChangingOtherRows(bool vatTop)
+    {
+        using var tags = new DataTable(); tags.Columns.Add("key"); tags.Columns.Add("rules");
+        tags.Rows.Add("test", vatTop ? "{\"vat_top\":true}" : "{}");
+        using var reader = tags.CreateDataReader(); var rules = TagRules.Read(reader);
+        var c = new TotalsContract(15, "kp", "test", 20m, "sum", 11m, 0m, 10m, 7m, 3.5m);
+        CostTotalsData Full(TotalsContract contract, decimal transportCost)
+        {
+            var result = Totals.CalculateOne(rules, contract, [new(5, 23m)], [new(5, 3m, 25.225m, 1.53m, false, false)], 1);
+            return SqlServerCostTotals.ProjectTotals(new(12m, 0m, 4m, 0m, 0m, 0m, result.Materials, result.Smr),
+                result, 0, vatTop, false, true, 5m, contract.Pnr, transportCost, contract.Transport, 0m, 0m, 19m);
+        }
+        var shown = Full(c, 9.7m);
+        var combined = shown.PreviewLine("trans", "cost", 12.875m).PreviewLine("pnr", "sell", null)
+            .PreviewLine("trans", "sell", 23.125m).PreviewLine("smr", "sell", 52.135m);
+        Assert.True(combined.SameTotals(Full(c with { Pnr = 0m, Transport = 23.125m, SmrAmount = 52.135m }, 12.875m)));
+        Assert.True(shown.SameTotals(Full(c, 9.7m)));
+    }
+
     [Fact]
     public void PendingTransportPreservesOtherArticlesAndRecalculatesVatAndDiscount()
     {

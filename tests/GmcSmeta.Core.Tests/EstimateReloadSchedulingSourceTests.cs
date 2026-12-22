@@ -5,6 +5,20 @@ namespace GmcSmeta.Core.Tests;
 public sealed class EstimateReloadSchedulingSourceTests
 {
     [Fact]
+    public void OwnSingleEstimateNoteCanUseExistingExactSparseReadback()
+    {
+        var source = ReadApp("EstimateView.ScopedCells.cs");
+        var capture = source.Split("private CellReadback? CaptureCellReadback()")[1]
+            .Split("private ScopedCells? ReadCellOriginals")[0];
+        Assert.Contains("IsDirectEstimateTextReadback: true", capture);
+        Assert.Contains("note.Intent.Changes[0].Target.Field == \"note\"", capture);
+        Assert.Contains("single.Command.Intent.ProtocolEpoch == cursor.ProtocolEpoch", capture);
+        Assert.Contains("[(single.Command.Adapter, single.Receipt)]", capture);
+        Assert.Contains("basis.Cells.Notes.ContainsKey(target.Id)", source);
+        Assert.Contains("fresh.MatchesReceipt(w.Adapter, w.Receipt)", source);
+    }
+
+    [Fact]
     public void Audit2500ReusesStageRowsRestoresEscapeAndPreparesGroupsOffDispatcher()
     {
         var grid = ReadApp("EstimateView.xaml.cs");

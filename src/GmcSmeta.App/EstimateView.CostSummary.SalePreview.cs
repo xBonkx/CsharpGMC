@@ -142,7 +142,8 @@ public partial class EstimateView
         public string PreviewMarkupText => PreviewFields.TryGetValue(this, out var key) && key.Markup is { } markup &&
             SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null ? markup : MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
-        public SummaryMoneySource ShownMoney => new(QuantityPreviews.TryGetValue(this, out var qty) && qty.Current is { } edit &&
+        public SummaryMoneySource ShownMoney => new(SummaryAggregateLabels.TryGetValue(this, out var group) ? group :
+            QuantityPreviews.TryGetValue(this, out var qty) && qty.Current is { } edit &&
             SummaryQuantityMoney.TryGetValue(edit, out var amounts) ? amounts.Value ?? this :
             PreviewFields.TryGetValue(this, out var key) && SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null
                 ? key.Money?.Value ?? this : this);

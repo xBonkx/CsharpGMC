@@ -215,6 +215,7 @@ public partial class EstimateView
         _scopedSummaryArticles = null;
         _scopedSummaryTransfer = null;
         _costSummaryData = null;
+        ResetSummaryMoneyDrafts();
         _summaryPublishedAmounts = null;
         _summaryPublishedKpGroups = null;
         _summaryPublishedKpTemplateCount = 0;
@@ -491,6 +492,8 @@ public partial class EstimateView
     private void PublishSummaryProjection(SummaryProjectionInput input, SummaryProjection result, bool forceRebind, Func<bool, bool>? continuePublication = null)
     {
         if (continuePublication?.Invoke(true) == false) return;
+        ResetSummaryMoneyDrafts();
+        if (continuePublication?.Invoke(true) == false) return;
         _summaryDeferredRows = null;
         _summarySearchDirty = false;
         _summaryPublishedAmounts = result.AmountSnapshot;
@@ -507,6 +510,7 @@ public partial class EstimateView
         SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, input.Data, result.Amounts, result.Filtered,
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
             shownRows: result.Shown, totalRows: input.Data.Rows.Count);
+        if (_scopedReadNonce is not null && continuePublication?.Invoke(true) != false) _summaryAggregateBaseline = result with { Rows = [], KpGroups = null };
         SummaryUpdateTransferButton();
     }
 
@@ -786,15 +790,16 @@ public partial class EstimateView
     // Refresh only the filter caption and the currently open menu. No grid rebuild.
     private void SummaryUpdateMissingCounts(CostMissingPrice missingMask)
     {
+        var display = _summaryDisplayMissing ?? _summaryMissingIndex;
         var chosen = SummaryMissingSelected();
         // счётчики пропусков в меню (cost_summary_view._count_missing)
         foreach (var item in _summaryMissingItems)
         {
             var key = (string)item.Tag!;
-            var count = _summaryMissingIndex.CountAny(SummaryFlag(key));
+            var count = display.CountAny(SummaryFlag(key));
             item.Header = $"{SummaryMissingKinds.First(k => k.Key == key).Text}: {count}";
         }
-        int missingCount = _summaryMissingIndex.CountAny(missingMask);
+        int missingCount = display.CountAny(missingMask);
         if (SummaryMissingText is not null)
             SummaryMissingText.Text = chosen.Count == 1 && chosen.Contains("nocost")
                 ? $"Без закупочных цен: {missingCount}"
@@ -854,7 +859,7 @@ public partial class EstimateView
         {
             var item = new MenuItem
             {
-                Header = $"{text}: {_summaryMissingIndex.CountAny(SummaryFlag(key))}", IsCheckable = true, StaysOpenOnClick = true, Tag = key,
+                Header = $"{text}: {(_summaryDisplayMissing ?? _summaryMissingIndex).CountAny(SummaryFlag(key))}", IsCheckable = true, StaysOpenOnClick = true, Tag = key,
                 IsChecked = _summaryMissingChecked.Contains(key),
             };
             item.Click += (_, _) =>
@@ -1226,7 +1231,7 @@ public partial class EstimateView
             if (BeginSummaryDisplay(edit, edit.Field, text, money) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
-            return first.Cells[0];
+            return WithSummaryAggregate(first.Cells[0], prepared, money);
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
         var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: SummaryMoneyForDisplay(edit.Row, money));
@@ -1236,7 +1241,7 @@ public partial class EstimateView
             return null;
         }
         token.Cells.Add(complete);
-        return complete;
+        return WithSummaryAggregate(complete, prepared, money);
     }
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
@@ -1579,6 +1584,7 @@ public partial class EstimateView
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Сводная изменилась во время подготовки цены.");
             if (money.Count != 0) pricePreview = BeginScopedSummarySalePreview(edit, input, money) ?? pricePreview;
+            pricePreview = WithSummaryAggregate(pricePreview, prepared, money);
             await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
                 cellOutcome: pricePreview);
         }

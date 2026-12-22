@@ -25,8 +25,10 @@ public partial class EstimateView
         internal Action? RestoreTiles { get; set; }
         internal List<TotalsBatchCell>? Batch { get; init; }
     }
-    private sealed record TotalsBatchCell(TotalsRow Row, decimal? NativeDisplay)
+    private sealed record TotalsBatchCell(TotalsRow Row, string Column, decimal? Input)
     {
+        // Only the optional tile forecast reads this; conversion can overflow for an extreme SQL FLOAT.
+        internal decimal? NativeDisplay => Input is decimal n ? GmcSmeta.Core.Money.FromDouble((double)n) : null;
         internal PendingCellOutcome? Outcome { get; set; }
     }
 
@@ -84,10 +86,9 @@ public partial class EstimateView
         }
     }
 
-    // Internal costs on distinct lines of an ordinary unsigned КП have no
-    // dependency on each other's values. Customer amounts, modes and stage money
-    // retain the original one-command fence; even an ACK does not reopen a line.
-    private bool TotalsCostBurstField(TotalsRow row, string column) => column == "cost" &&
+    // Distinct native fields on an unsigned standalone КП can share the FIFO.
+    // Calculated/group values stay serial; even an ACK does not reopen the same field.
+    private bool TotalsArticleBurstField(TotalsRow row, string column) => (column is "cost" or "sell") &&
         _doc is { Kind: "kp", IsStage: false } && !_inlineStagesOn &&
         _estimate is { Locked: false, MoneyFromStages: false } && _scopedTotalsGridOriginal is
             { LegalOwner: null, StageGroup: false, Locked.Value: false } original &&
@@ -96,54 +97,52 @@ public partial class EstimateView
         _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
         _scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true;
 
-    private bool TotalsCostBurstOpen => _totalsPendingDisplay?.Batch is not null &&
+    private bool TotalsArticleBurstOpen => _totalsPendingDisplay?.Batch is not null &&
         _scopedCellBurst is { } burst && (burst.Running || _saveAwaitingReadback) &&
         burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && ScopedCellBurstCurrent(burst, "totals");
 
-    private bool TrySubmitTotalsCost(TotalsTransportInput transport, string field, decimal? value, string input)
+    private bool TrySubmitTotalsArticle(TotalsTransportInput transport, string column, string field, decimal? value, string input)
     {
-        if (!transport.Direct || !TotalsCostBurstField(transport.Row, "cost") ||
+        if (!transport.Direct || !TotalsArticleBurstField(transport.Row, column) ||
             !ReferenceEquals(transport, _totalsTransportInput) || !transport.Current() ||
             _scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
             _estimate is not { } document || TotalsGrid is not { } grid ||
-            (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsCostBurstOpen)) return false;
+            (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsArticleBurstOpen)) return false;
         var command = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, transport.Original, Guid.NewGuid(), _scopedSession,
             new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
         var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
-        if (!command.IsIndependentCost(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
+        if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
             { CostTabOwner = transport.OwnerCurrent };
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
         return EnqueueScopedBurstInput(burst, transport.Original.ContractId, field, input, "Итоги", prepared,
-            () => BeginTotalsCostPreview(transport, value),
+            () => BeginTotalsArticlePreview(transport, column, value),
             CaptureCostGridIdleRow(grid, transport.Row, () => !_detached && IsLoaded && _visibleEstimateMode == "totals" &&
                 grid.IsVisible && ReferenceEquals(grid, TotalsGrid) && _sqlConnectionString == connection &&
                 _scopedReadNonce == nonce && _scopedSession == session && visit == _totalsFeedVisit && load == _totalsLoadVersion &&
                 ReferenceEquals(_estimate, document) && ReferenceEquals(_scopedCursor, cursor) && ReferenceEquals(grid.ItemsSource, source)));
     }
 
-    private Action<PendingCellOutcome> BeginTotalsCostPreview(TotalsTransportInput transport, decimal? amount)
+    private Action<PendingCellOutcome> BeginTotalsArticlePreview(TotalsTransportInput transport, string column, decimal? amount)
     {
         var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [] };
         var batch = pending.Batch!;
-        var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
-        var item = new TotalsBatchCell(transport.Row, value);
+        var item = new TotalsBatchCell(transport.Row, column, amount);
         batch.Add(item);
         pending.Outcome = null;
         bool Owned() => ReferenceEquals(pending, _totalsPendingDisplay);
         var display = amount is decimal n ? GmcSmeta.Core.Money.Format(n) : "—";
-        transport.Row.SetPendingDisplay("cost", display);
-        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, "cost", amount, pending, Owned);
+        transport.Row.SetPendingDisplay(column, display);
+        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, column, amount, pending, Owned);
         return outcome =>
         {
             if (!Owned()) return;
             item.Outcome = outcome;
             pending.Outcome = batch.All(c => c.Outcome.HasValue) ? outcome : null;
             if (outcome == PendingCellOutcome.Confirmed) return;
-            item.Row.SetPendingDisplay(outcome == PendingCellOutcome.Uncertain ? "cost" : null,
-                outcome == PendingCellOutcome.Uncertain ? display + " ?" : "");
+            item.Row.SetPendingDisplay(column, outcome == PendingCellOutcome.Uncertain ? display + " ?" : null);
             // On refusal/unknown show only the confirmed totals until publication.
             if (Owned()) pending.ClearFigures?.Invoke();
             if (Owned()) pending.RestoreTiles?.Invoke();
@@ -171,11 +170,11 @@ public partial class EstimateView
                 !data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))) return;
             // Round-trip the native SQL FLOAT using the same conversion as the reader.
             var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
-            var preview = data.PreviewLine(transport.Row.Key, column, value);
+            var preview = data;
             if (pending.Batch is { } batch)
                 foreach (var item in batch)
-                    if (!ReferenceEquals(item.Row, transport.Row))
-                        preview = preview.PreviewLine(item.Row.Key, "cost", item.NativeDisplay);
+                    preview = preview.PreviewLine(item.Row.Key, item.Column, item.NativeDisplay);
+            else preview = data.PreviewLine(transport.Row.Key, column, value);
             var (cost, sell) = preview.ArticleSubtotals();
             var (oldCost, oldSell) = data.ArticleSubtotals();
             pending.RestoreTiles = () => RenderTotalsTiles(data, view, oldCost, oldSell,
@@ -200,7 +199,12 @@ public partial class EstimateView
             }
             RenderTotalsTiles(preview, view, cost, sell, CurrentDisplay);
         }
-        catch (OverflowException) { } // Display-only; never veto the existing writer.
+        catch (OverflowException)
+        {
+            // Keep entered labels and receipt callbacks, not a stale partial forecast.
+            if (isOwned()) pending.ClearFigures?.Invoke();
+            if (isOwned()) pending.RestoreTiles?.Invoke();
+        }
     }
 
     private SqlTotalsArticle? PlainTotalsArticle(string key, string column) => (key, column) switch
@@ -298,9 +302,9 @@ public partial class EstimateView
     {
         try
         {
-            if (column == "cost" && transport.Direct && TotalsCostBurstField(transport.Row, column))
+            if (transport.Direct && TotalsArticleBurstField(transport.Row, column))
             {
-                if (TrySubmitTotalsCost(transport, field, value, input) || _scopedCellBurst is not null) return;
+                if (TrySubmitTotalsArticle(transport, column, field, value, input) || _scopedCellBurst is not null) return;
                 // Unsupported first input retains the original protected single-command route.
             }
             var grid = TotalsGrid!;
@@ -386,11 +390,10 @@ public partial class EstimateView
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
-        private string? _pendingColumn;
-        private string _pendingDisplay = "";
+        private string? _pendingCost, _pendingSell;
         private TotalsRow? _pendingFigures;
-        public string CostDisplay => _pendingColumn == "cost" ? _pendingDisplay : (_pendingFigures ?? this).CostText;
-        public string SellDisplay => _pendingColumn == "sell" ? _pendingDisplay : (_pendingFigures ?? this).SellText;
+        public string CostDisplay => _pendingCost ?? (_pendingFigures ?? this).CostText;
+        public string SellDisplay => _pendingSell ?? (_pendingFigures ?? this).SellText;
 
         internal void SetPendingFigures(TotalsRow? figures)
         {
@@ -408,15 +411,14 @@ public partial class EstimateView
             if (ReferenceEquals(_pendingFigures, expected)) SetPendingFigures(null);
         }
 
-        internal void SetPendingDisplay(string? column, string display)
+        internal void SetPendingDisplay(string? column, string? display)
         {
-            var previous = _pendingColumn;
-            _pendingColumn = column;
-            _pendingDisplay = display;
-            if (previous == "cost" || column == "cost")
-                PropertyChanged?.Invoke(this, new(nameof(CostDisplay)));
-            if (previous == "sell" || column == "sell")
-                PropertyChanged?.Invoke(this, new(nameof(SellDisplay)));
+            var before = (_pendingCost, _pendingSell);
+            if (column is null) (_pendingCost, _pendingSell) = (null, null);
+            else if (column == "cost") _pendingCost = display;
+            else if (column == "sell") _pendingSell = display;
+            if (before._pendingCost != _pendingCost) PropertyChanged?.Invoke(this, new(nameof(CostDisplay)));
+            if (before._pendingSell != _pendingSell) PropertyChanged?.Invoke(this, new(nameof(SellDisplay)));
         }
 
         internal void ApplyPresentation(TotalsRow next)

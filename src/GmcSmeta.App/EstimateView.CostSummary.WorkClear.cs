@@ -544,6 +544,7 @@ public partial class EstimateView
                         {
                             preview = BeginSummaryPlanClear(groupedPlan ? SummaryGrid.Items.OfType<SummaryRow>() : selection,
                                 targets, prepared, data, money, Current);
+                            preview = WithSummaryAggregate(preview, prepared, money);
                             return;
                         }
                         if (groupedPlan || PreparedSummaryClearCell(field, _summaryMissingOn ? SummaryMissingSelected() : null)
@@ -551,6 +552,7 @@ public partial class EstimateView
                         var edited = SummaryNativeClearRows(selection, field, prepared.Intent.Changes);
                         preview = BeginSummaryDisplay(edited, row => row.BeginSalePricePreview(display.Cell.Text, display.Column,
                             markup: field == "price" ? null : "", marked: display.Cell.Marked, money: SummaryMoneyForDisplay(row, money)), Current);
+                        preview = WithSummaryAggregate(preview, prepared, money);
                     });
             }
             catch (Exception ex)

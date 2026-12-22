@@ -32,6 +32,50 @@ public sealed class SqlServerCostSummaryProjectionTests
     }
 
     [Fact]
+    public void AggregatePreviewCombinesIndependentRowsAndKeepsTheConfirmedProjectionUntouched()
+    {
+        var row = new CostSummaryRow(1, 6, "X", "м", 1.5m, "", 3.17m, 1.5m, 3m, 6m,
+            false, false, false, false, 2m, 1m, 2m, 4m, false, 2m, false, false)
+            { ComponentCost = .17m, ProcurementIdentityKnown = true };
+        var data = new CostSummaryData([], [row, row with { Id = 2 }], [("Доставка", 2m, 3m, "trans")], [], 0);
+        SqlWriteChange Change(string field, long id, double? before, double? after) => new(
+            new(SqlWriteEntity.Position, id, field), SqlWriteValue.From(before), SqlWriteValue.From(after));
+        var plan = Change("purchase_price", 1, 2, null);
+        var work = Change("work_cost", 2, 2, 0);
+        var first = SqlServerCostSummary.PreparedMoneyRows(data, [1], [plan]);
+        var second = SqlServerCostSummary.PreparedMoneyRows(data, [2], [work]);
+        Assert.True(SqlServerCostSummary.CompleteSummaryMoneyScope([plan], first, out var fixedSale));
+        Assert.True(fixedSale);
+        var edited = SqlServerCostSummary.OverlaySummaryMoney(data, [first, second], CostMissingPrice.MaterialCost,
+            out var same, default);
+        Assert.NotNull(edited);
+        Assert.False(same);
+        Assert.Same(data.Extra, edited.Extra);
+        var amounts = CostSummaryAmounts.Calculate(edited);
+        Assert.Equal(3.34m, amounts.MaterialCost);
+        Assert.Equal(3m, amounts.WorkCost);
+        Assert.Equal(2m, amounts.OtherCost);
+        Assert.Equal(8.34m, amounts.TotalCost);
+        Assert.Equal(14.34m, CostSummaryAmounts.Calculate(data).TotalCost);
+        var afterReject = SqlServerCostSummary.OverlaySummaryMoney(data, [second], CostMissingPrice.MaterialCost,
+            out same, default);
+        Assert.True(same);
+        Assert.Equal(11.34m, CostSummaryAmounts.Calculate(afterReject!).TotalCost);
+        Assert.Null(SqlServerCostSummary.OverlaySummaryMoney(data, [first, first], CostMissingPrice.None, out _, default));
+        Assert.Null(SqlServerCostSummary.OverlaySummaryMoney(data with { Rows = [row, row] }, [first],
+            CostMissingPrice.None, out _, default));
+        Assert.Null(SqlServerCostSummary.OverlaySummaryMoney(data with { Rows = [row] }, [second],
+            CostMissingPrice.None, out _, default));
+        Assert.False(SqlServerCostSummary.CompleteSummaryMoneyScope([plan, work], first, out _));
+        var price = Change("price", 1, 1, 1.005);
+        var priced = SqlServerCostSummary.PreparedMoneyRows(data, [1], [price]);
+        Assert.True(SqlServerCostSummary.CompleteSummaryMoneyScope([price], priced, out fixedSale));
+        Assert.False(fixedSale);
+        Assert.Throws<OperationCanceledException>(() => SqlServerCostSummary.OverlaySummaryMoney(data, [second],
+            CostMissingPrice.None, out _, new CancellationToken(true)));
+    }
+
+    [Fact]
     public void BackgroundSummaryViewPublishesOnlyToItsOriginalUneditedGrid()
     {
         const string file = "src/GmcSmeta.App/EstimateView.CostSummary.Projection.cs";

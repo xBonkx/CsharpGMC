@@ -111,8 +111,10 @@ public partial class EstimateView
         var text = MaterialsMerge.PreparedCellText(prepared.Intent.Changes, ids, "qty");
         if (text is null) return null;
         if (row is SummaryRow summary && _costSummaryData is { } data)
-            return BeginCostTabIdentityPreview(row, "qty", text, SummaryMoneyForDisplay(summary,
-                SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes)));
+        {
+            var money = SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes);
+            return WithSummaryAggregate(BeginCostTabIdentityPreview(row, "qty", text, SummaryMoneyForDisplay(summary, money)), prepared, money);
+        }
         return BeginCostTabIdentityPreview(row, "qty", text);
     }
 

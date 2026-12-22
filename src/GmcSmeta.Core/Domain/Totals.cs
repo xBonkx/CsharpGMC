@@ -192,7 +192,7 @@ public static partial class Totals
         TotalsContract contract, IEnumerable<TotalsSystem> systems,
         IReadOnlyList<TPosition> positions, Func<TPosition, int> systemId,
         Func<TPosition, bool> included, Func<TPosition, TotalsPosition> project,
-        int positionCount, CancellationToken token = default)
+        int positionCount, CancellationToken token = default, Dictionary<int, decimal>? systemMaterials = null)
     {
         token.ThrowIfCancellationRequested();
         var contractRow = new ContractRow
@@ -233,6 +233,7 @@ public static partial class Totals
                 var p = project(row);
                 AccumulatePosition(ref systemSum, ref workSum, p.Qty, p.Price, p.WorkPrice, roundRows);
             }
+            if (systemMaterials is not null) systemMaterials[sys.Id] = systemSum;
             materials += systemSum;
         }
         token.ThrowIfCancellationRequested();

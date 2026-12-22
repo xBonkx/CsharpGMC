@@ -95,6 +95,7 @@ public partial class EstimateView
                 pending = BeginSummaryDisplay(labels.Keys.ToArray(), row =>
                     row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup, marked: false, money: SummaryMoneyForDisplay(row, money)),
                     () => current() && displayCurrent?.Invoke() != false);
+                pending = WithSummaryAggregate(pending, prepared, money);
             });
     }
 

@@ -200,7 +200,10 @@ public static class SqlServerKsExplicitGroups
 
     internal enum GroupOperation { Merge,Dissolve,Reassign,Order,Deductions }
     internal sealed record GroupPlan(string Key,string Field,string Json,
-        SqlServerActs.ActInfo[] Members,string Action,string Details);
+        SqlServerActs.ActInfo[] Members,string Action,string Details)
+    {
+        internal SqlServerKsContractScope.Scope? Proposed { get; init; }
+    }
 
     // One business planner for the legacy and scoped paths. The caller
     // supplies the original, coherent legal projection and stored order.
@@ -233,11 +236,11 @@ public static class SqlServerKsExplicitGroups
         }
         var proposed=operation switch
         {
-            GroupOperation.Merge=>scope.ExplicitGroups.Merge(scope,selectedIds,number),
-            GroupOperation.Dissolve=>scope.ExplicitGroups.Dissolve(scope,selectedIds,number),
-            GroupOperation.Reassign=>scope.ExplicitGroups.Reassign(scope,
+            GroupOperation.Merge=>scope.ExplicitGroups.PrepareMerge(scope,selectedIds,number),
+            GroupOperation.Dissolve=>scope.ExplicitGroups.PrepareDissolve(scope,selectedIds,number),
+            GroupOperation.Reassign=>scope.ExplicitGroups.ReassignCore(scope,
                 from ?? throw new ArgumentNullException(nameof(from)),number,selectedIds,rename,date),
-            GroupOperation.Deductions=>scope.ExplicitGroups.WithDeductions(scope,number,selectedIds,
+            GroupOperation.Deductions=>scope.ExplicitGroups.PrepareDeductions(scope,number,selectedIds,
                 deductions ?? throw new ArgumentNullException(nameof(deductions))),
             _=>throw new ArgumentOutOfRangeException(nameof(operation))
         };
@@ -250,8 +253,8 @@ public static class SqlServerKsExplicitGroups
         var detail=operation==GroupOperation.Deductions
             ? $"КС-3 № {number}: аванс {deductions!.Advance:0.00}; гарантия {deductions.Warranty:0.00}"
             : $"{description} КС-3 № {number}: КС-2 ID {string.Join(", ",selectedIds)}; договор ID {agreementId}";
-        return new(Key(agreementId),"ks3_explicit",JsonSerializer.Serialize(proposed),selected,
-            operation==GroupOperation.Deductions?"ks3_deductions":"ks3_group",detail);
+        return new(Key(agreementId),"ks3_explicit",JsonSerializer.Serialize(proposed.ExplicitGroups),selected,
+            operation==GroupOperation.Deductions?"ks3_deductions":"ks3_group",detail) { Proposed=proposed };
     }
 
     internal static string? ApplyPlan(SqlConnection conn,SqlTransaction tx,long agreementId,long documentId,GroupPlan plan)

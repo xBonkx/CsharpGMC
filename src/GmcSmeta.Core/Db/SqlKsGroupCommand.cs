@@ -21,6 +21,38 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
     private readonly Original original;
     private readonly SqlServerKsExplicitGroups.GroupPlan? group;
     internal IReadOnlyList<SqlServerActs.ActInfo>? PreparedOrder=>group is {Field:"ks3_act_order"} ? group.Members : null;
+    // Passive display values only. No package, signature, executable IDs or writable scope.
+    internal sealed record DraftRow(string Key,DateTime? Date,string[]? ActNumbers=null,
+        Ks3Deductions? Deductions=null,decimal? Payable=null,decimal? SinceStart=null,decimal? YearNet=null);
+
+    internal IReadOnlyList<DraftRow> PreparedDraft()
+    {
+        var source=original.Scope;
+        if(correction is not null && firstKey is not null)
+        {
+            var report=KsGroupReport.Calculate(source with {InitialCosts=correction},firstKey);
+            return [new(firstKey,report.Date,SinceStart:report.SinceStartNet,YearNet:report.YearNet)];
+        }
+        if(group?.Proposed is not { } next) return []; // Order already uses the bound tree view.
+        if(group.Action=="ks3_deductions")
+        {
+            var key=KsWorkspaceProjection.GroupKey(group.Members[0]);
+            var report=KsGroupReport.Calculate(next,key);
+            return report.Deductions is { } d ? [new(key,report.Date,Deductions:d,Payable:d.Payable(report.PeriodGross))] : [];
+        }
+        // Exactly the same postimage and full-member ordering as a normal overview read,
+        // including a saved permutation that is valid again after regrouping.
+        if(original.Order is not null)
+            next=next with {Acts=KsWorkspaceProjection.ApplyStoredOrder(next.Acts,SqlServerKsExplicitGroups.ParseOrder(original.Order))};
+        var affected=group.Members.Select(a=>a.Id).ToHashSet();
+        var oldKeys=group.Members.Select(KsWorkspaceProjection.GroupKey).ToHashSet();
+        var rows=KsWorkspaceProjection.Build(next.Acts).Where(g=>oldKeys.Contains(g.Key) || g.Acts.Any(a=>affected.Contains(a.Id)))
+            .Select(g=>new DraftRow(g.Key,g.Date,g.Acts.Select(a=>a.Number).ToArray())).ToList();
+        var after=rows.Select(r=>r.Key).ToHashSet();
+        rows.AddRange(oldKeys.Where(k=>!after.Contains(k))
+            .Select(k=>new DraftRow(k,null)));
+        return rows;
+    }
     private readonly Ks3InitialCosts? correction;
     private readonly string? firstKey;
     private readonly string key;

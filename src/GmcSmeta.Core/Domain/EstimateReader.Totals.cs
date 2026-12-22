@@ -4,7 +4,7 @@ public static partial class EstimateReader
 {
     private static ContractTotals CalculateTotals(Head head, TagRules rules,
         IReadOnlyList<SystemRow> systems, IReadOnlyList<PositionRow> positions,
-        CancellationToken token = default) =>
+        CancellationToken token = default, Dictionary<int, decimal>? systemMaterials = null) =>
         Totals.CalculateOneFromRows(rules,
             new TotalsContract(head.ContractId, head.Kind, head.Form, head.VatRate,
                 head.SmrMode, head.SmrAmount, head.SmrPercent, head.Transport, head.Pnr, head.DiscountPercent),
@@ -12,7 +12,7 @@ public static partial class EstimateReader
             positions, static p => p.SystemId, static p => p.ParentId is null && !p.OutOfKp,
             static p => new TotalsPosition(p.SystemId, p.Qty, p.Price,
                 p.WorkPrice ?? 0m, p.OutOfKp, p.ParentId is not null),
-            positions.Count, token);
+            positions.Count, token, systemMaterials);
 
     private static EstimateStatistics Statistics(ContractTotals totals, IReadOnlyList<PositionRow> positions)
     {

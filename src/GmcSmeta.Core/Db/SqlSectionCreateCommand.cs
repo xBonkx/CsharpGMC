@@ -15,6 +15,7 @@ internal sealed class SqlSectionCreateCommand : ISqlWriteAdapter
     internal string FixtureNonce { get; }
     internal SqlWriteIntent Intent { get; }
     internal long? CreatedParentId => plan.ParentId;
+    internal long? FollowingSectionId => plan.InsertionIndex < plan.ExistingRows.Count ? plan.ExistingRows[plan.InsertionIndex].Id : null;
     public string Kind => FixtureKind;
     private readonly Original original;
     private readonly string name;

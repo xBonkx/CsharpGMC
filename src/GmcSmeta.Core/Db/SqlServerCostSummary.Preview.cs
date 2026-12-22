@@ -137,6 +137,49 @@ public static partial class SqlServerCostSummary
         return found;
     }
 
+    // Aggregate display needs every changed financial input, not just the clicked row.
+    // Unknown document/expense/structural changes must not be presented as a complete picture.
+    internal static bool CompleteSummaryMoneyScope(IReadOnlyList<SqlWriteChange> changes,
+        IReadOnlyDictionary<long, CostSummaryRow> images, out bool documentUnchanged)
+    {
+        documentUnchanged = true;
+        foreach (var c in changes)
+        {
+            if (c.Expected.Equals(c.Desired)) continue;
+            if (c.Target.Entity != SqlWriteEntity.Position || !images.ContainsKey(c.Target.Id)) return false;
+            if (c.Target.Field is "formulas" or "formula_qty" or "formula_price") continue;
+            if (c.Target.Field is not ("qty" or "price" or "purchase_price" or "work_cost" or "work_sell")) return false;
+            if (c.Target.Field is "qty" or "price") documentUnchanged = false;
+        }
+        return images.Count != 0;
+    }
+
+    internal static CostSummaryData? OverlaySummaryMoney(CostSummaryData data,
+        IEnumerable<IReadOnlyDictionary<long, CostSummaryRow>> drafts, CostMissingPrice mask,
+        out bool sameMissingMembers, CancellationToken token)
+    {
+        var images = new Dictionary<long, CostSummaryRow>();
+        sameMissingMembers = false;
+        foreach (var draft in drafts)
+            foreach (var pair in draft)
+            {
+                token.ThrowIfCancellationRequested();
+                if (pair.Key != pair.Value.Id || !images.TryAdd(pair.Key, pair.Value)) return null;
+            }
+        var same = true;
+        var ids = images.Keys.ToHashSet();
+        var ambiguous = false;
+        var result = MapSummaryPreview(data, ids, row =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (!images.Remove(row.Id, out var next)) { ambiguous = true; return row; }
+            same &= CostMissingPriceIndex.MatchesAny(row, mask) == CostMissingPriceIndex.MatchesAny(next, mask);
+            return next;
+        });
+        sameMissingMembers = same;
+        return !ambiguous && images.Count == 0 ? result : null;
+    }
+
     // Only changed records are replaced. An unchanged projection keeps its
     // exact identity, so the UI can avoid rebuilding it while SQL still saves.
     private static readonly Func<CostSummaryRow, long> PreviewRowId = static row => row.Id;

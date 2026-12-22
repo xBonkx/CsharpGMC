@@ -162,10 +162,13 @@ public partial class EstimateView
                 if (document is null) sparseCells = null;
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");
             }
-            document ??= EstimateReader.LoadSqlAsync(conn, _contractId, ct, tx, includeDiscount: true, captureNativeSectionOrders: true)
-                .GetAwaiter().GetResult();
-            var metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)
-                ?? throw new InvalidOperationException("Документ удалён или недоступен.");
+            DocRow? metadata;
+            if (document is null)
+                (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
+                    includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true).GetAwaiter().GetResult();
+            else
+                metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
+            if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
             // The immutable rows and exact KP owner are known. Allow passive first-frame
             // preparation alongside edit witnesses; the full read alone can authorize writes.
             if (metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
@@ -1228,7 +1231,7 @@ public partial class EstimateView
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlTotalsArticleCommand article
-                    ? loaded.ArticleOriginal is { } observed && article.MatchesIndependentCost(cell.Receipt, observed)
+                    ? loaded.ArticleOriginal is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
