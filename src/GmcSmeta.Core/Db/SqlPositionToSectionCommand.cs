@@ -29,19 +29,20 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
     private readonly Dictionary<long,SqlWriteValue[]> componentImages;
     private readonly long[]? undoSections;
     private readonly SqlWriteGeneratedIds.RequestIdentity? sourceReceipt;
-    private readonly int rank;
     private readonly long maxOldSectionId;
-    private long SourceSystem=>picks[0].Position.SystemId;
+    private readonly int[] pickOrders;
+    private readonly int[] sectionOrders;
 
-    // The full inverse needs two position locks plus one generated-system
-    // lock per pick, and the original source + contract aggregate fences.
+    // Forward locks each distinct source section, every member and the contract;
+    // Undo also locks every created section. FitsMemberScope reserves both the
+    // source and created-section identities so multi-section picks stay bounded.
     internal static int MaxSelection(SqlSectionCreateCommand.Original original) =>
         Math.Min(SqlSectionOrderOriginal.MaxSections-original.Sections.Count,
-            ScopeCapacity(original)/3);
+            ScopeCapacity(original)/4);
     private static int ScopeCapacity(SqlSectionCreateCommand.Original original) =>
-        SqlWriteScopeLocks.MaxDomainRequests-original.Identity.IdentityScopes().Count()-2;
+        Math.Max(0,SqlWriteScopeLocks.MaxDomainRequests-original.Identity.IdentityScopes().Count()-1);
     internal static bool FitsMemberScope(SqlSectionCreateCommand.Original original,int roots,int members) =>
-        members<=(ScopeCapacity(original)-roots)/2;
+        2L*members+2L*roots<=ScopeCapacity(original);
 
     private static (Row Row,int RootOrdinal)[] CollectMembers(SqlSectionCreateCommand.Original sections,
         IReadOnlyList<Row> positions,IReadOnlyList<Row> roots)
@@ -51,14 +52,14 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
             .Select(p=>(Row:p,RootOrdinal:indices[p.ParentId??p.Id])).ToArray();
         var ids=members.Select(p=>p.Row.Id).ToHashSet();
         if(!FitsMemberScope(sections,roots.Count,members.Length) ||
-            members.Any(p=>p.Row.SystemId!=roots[0].SystemId || p.Row.Outside!=false || p.Row.StageSource is not null) ||
+            members.Any(p=>p.Row.SystemId!=roots[p.RootOrdinal].SystemId || p.Row.Outside!=false || p.Row.StageSource is not null) ||
             positions.Any(p=>!ids.Contains(p.Id) && p.ParentId is long parent && ids.Contains(parent) ||
                 p.StageSource is long stage && ids.Contains(stage)))
             throw new SqlWriteDependencyException("Выделение имеет вложенные, чужие или этапные связи либо превышает предел одного пакета.");
         return members;
     }
 
-    // Every legacy INSERT uses source.Order+1 before renumbering by (rank,id).
+    // Every legacy INSERT uses source.Order+1 before renumbering by (order,id).
     // New identities follow the old successor (if any), in selection order.
     internal static long? LegacySectionAnchor(IReadOnlyList<Entry> layout,long source)
     {
@@ -69,39 +70,70 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         return null;
     }
 
+    // Each pick is placed after the old successor of its own source section;
+    // picks sharing an insertion point keep the client selection order.
+    internal static bool TryPlanSections(IReadOnlyList<Entry> layout,IReadOnlyList<long> pickSources,
+        out int[] pickOrders,out int[] sectionOrders)
+    {
+        pickOrders=[]; sectionOrders=[];
+        if(layout.Count==0 || layout.Count>=SqlSectionOrderOriginal.MaxSections) return false;
+        var byId=new Dictionary<long,int>(layout.Count);
+        for(var i=0;i<layout.Count;i++)
+            if(layout[i].ParentId is not null || layout[i].Order!=i || !byId.TryAdd(layout[i].Id,i)) return false;
+        var insertion=new int[pickSources.Count];
+        for(var i=0;i<pickSources.Count;i++)
+        {
+            if(!byId.TryGetValue(pickSources[i],out var source)) return false;
+            insertion[i]=Math.Min(source+1,layout.Count-1)+1;
+        }
+        var newOrders=new int[pickSources.Count];
+        var orders=new int[layout.Count];
+        var order=0;
+        for(var position=0;position<=layout.Count;position++)
+        {
+            for(var i=0;i<pickSources.Count;i++)
+                if(insertion[i]==position) newOrders[i]=order++;
+            if(position<layout.Count) orders[position]=order++;
+        }
+        pickOrders=newOrders; sectionOrders=orders;
+        return true;
+    }
+
     internal SqlPositionToSectionCommand(string nonce,SqlSectionCreateCommand.Original sections,Row[] positions,
         IReadOnlyList<Pick> selected,Guid operation,Guid session,IReadOnlyList<long>? undoSections=null,
         SqlWriteGeneratedIds.RequestIdentity? sourceReceipt=null,IReadOnlyDictionary<long,SqlWriteValue[]>? componentImages=null)
     {
         if(!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(nonce) || !SqlSectionCreateCommand.Supports(sections.Identity) ||
             selected.Count<1 || selected.Count>MaxSelection(sections) || (undoSections is null)!=(sourceReceipt is null))
-            throw new SqlWriteDependencyException("Требуется полное допустимое выделение обычных позиций одного раздела.");
+            throw new SqlWriteDependencyException("Требуется полное допустимое выделение обычных позиций.");
         FixtureNonce=nonce; this.sections=sections with {Sections=Array.AsReadOnly(sections.Sections.ToArray())};
         this.positions=positions.ToArray(); picks=selected.Select(c=>c with {Image=c.Image.ToArray()}).ToArray();
         this.undoSections=undoSections?.ToArray(); this.sourceReceipt=sourceReceipt;
         var ids=picks.Select(c=>c.Position.Id).ToHashSet();
         var rowsById=positions.ToDictionary(p=>p.Id);
-        if(ids.Count!=picks.Length || picks.Any(p=>p.Position.Id<=0 || p.Position.SystemId!=SourceSystem ||
+        if(ids.Count!=picks.Length || picks.Any(p=>p.Position.Id<=0 ||
             p.Position.ParentId is not null || p.Position.StageSource is not null || p.Position.Outside!=false ||
             p.Name is not {Length: <=255} || string.IsNullOrWhiteSpace(p.Name) ||
             !rowsById.TryGetValue(p.Position.Id,out var row) || row!=p.Position) ||
-            LegacySectionAnchor(sections.Sections,SourceSystem) is not long anchor ||
-            !SqlServerDatabase.TryPlanSectionInsertion(sections.Sections,false,anchor,out var plan,out _))
-            throw new SqlWriteDependencyException("Выберите обычные позиции с названиями из одного корневого раздела.");
+            !TryPlanSections(sections.Sections,picks.Select(p=>p.Position.SystemId).ToArray(),
+                out var plannedPickOrders,out var plannedSectionOrders))
+            throw new SqlWriteDependencyException("Выберите обычные позиции с названиями из корневых разделов КП.");
+        pickOrders=plannedPickOrders; sectionOrders=plannedSectionOrders;
         members=CollectMembers(sections,this.positions,picks.Select(p=>p.Position).ToArray());
         var children=members.Where(p=>p.Row.ParentId is not null).Select(p=>p.Row.Id).ToArray();
         if(children.Length!=(componentImages?.Count??0) || children.Any(id=>componentImages?.ContainsKey(id)!=true))
             throw new SqlWriteDependencyException("Не подтверждены исходные значения всех комплектующих.");
         this.componentImages=children.ToDictionary(id=>id,id=>componentImages![id].ToArray());
-        rank=plan.InsertionIndex;
         maxOldSectionId=sections.Sections.Max(e=>e.Id);
         if(this.undoSections is { } own) RequireGeneratedIds(own);
         ordinals=members.ToDictionary(p=>p.Row.Id,p=>p.RootOrdinal);
         var created=picks.Select(p=>new SqlWriteChange(new(SqlWriteEntity.Position,p.Position.Id,Field),
             SqlWriteValue.From(IsUndo?sourceReceipt!.Value.OperationId.ToString("N"):null),
             SqlWriteValue.From(IsUndo?null:operation.ToString("N"))));
-        var ranks=sections.Sections.Where(e=>e.Order>=rank).Select(e=>new SqlWriteChange(new(SqlWriteEntity.System,e.Id,"order"),
-            SqlWriteValue.From(IsUndo?e.Order+picks.Length:e.Order),SqlWriteValue.From(IsUndo?e.Order:e.Order+picks.Length)));
+        var ranks=sections.Sections.Select((e,i)=>(Entry:e,NewOrder:sectionOrders[i]))
+            .Where(x=>x.NewOrder!=x.Entry.Order).Select(x=>new SqlWriteChange(new(SqlWriteEntity.System,x.Entry.Id,"order"),
+                SqlWriteValue.From(IsUndo?x.NewOrder:x.Entry.Order),
+                SqlWriteValue.From(IsUndo?x.Entry.Order:x.NewOrder))).ToArray();
         var witness=positions.SelectMany(p=>new SqlWriteExpectation[]{
             new(new(SqlWriteEntity.Position,p.Id,"promotion_system"),SqlWriteValue.From(p.SystemId)),
             new(new(SqlWriteEntity.Position,p.Id,"promotion_parent"),SqlWriteValue.From(p.ParentId)),
@@ -155,12 +187,12 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
             var rowsById=positions.ToDictionary(p=>p.Id);
             var rows=requested.Select(p=>rowsById.GetValueOrDefault(p.Id) ??
                 throw new SqlWriteDependencyException("Выбранная позиция больше не в смете.")).ToArray();
-            if(rows.Any(p=>p.SystemId!=rows[0].SystemId || p.ParentId is not null || p.Outside!=false || p.StageSource is not null))
-                throw new SqlWriteDependencyException("Выберите обычные позиции одного раздела КП.");
+            if(rows.Any(p=>p.ParentId is not null || p.Outside!=false || p.StageSource is not null))
+                throw new SqlWriteDependencyException("Выберите обычные верхние позиции КП.");
             var members=CollectMembers(sections,positions,rows);
             if(members.Length!=rows.Length && checkpoint.Cursor.Version!=shown.Version)
                 throw new SqlWriteDependencyException("Изменился исходный снимок комплектующих. Повторите преобразование.");
-            var images=ReadImages(conn,tx,members.Select(p=>new MemberTarget(p.Row.Id,p.Row.SystemId,p.Row.ParentId,p.RootOrdinal)),ct);
+            var images=ReadImages(conn,tx,members.Select(p=>new MemberTarget(p.Row.Id,p.Row.SystemId,p.Row.ParentId,p.RootOrdinal,p.Row.SystemId)),ct);
             var picks=rows.Select(row=>new Pick(row,images[row.Id])).ToArray();
             foreach(var row in rows) images.Remove(row.Id);
             if(picks.Where((p,i)=>p.Name!=requested[i].Name).Any())
@@ -174,9 +206,10 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         Validate(null!,null!,intent);
         var root=sections.Identity.ContractId;
         return new(sections.Identity.IdentityScopes().Concat([
-            new(new(SqlWriteEntity.Contract,root,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive),
-            new(new(SqlWriteEntity.System,SourceSystem,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive)
-        ]).Concat(members.SelectMany(p=>new SqlWriteScopeRequest[]{
+            new SqlWriteScopeRequest(new(SqlWriteEntity.Contract,root,SqlWriteScopeRole.Aggregate),SqlWriteLockMode.Exclusive)
+        ]).Concat(picks.Select(p=>p.Position.SystemId).Distinct().Select(id=>new SqlWriteScopeRequest(
+            new(SqlWriteEntity.System,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive))
+        ).Concat(members.SelectMany(p=>new SqlWriteScopeRequest[]{
             new(new(SqlWriteEntity.Position,p.Row.Id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Exclusive),
             new(new(SqlWriteEntity.Position,p.Row.Id,SqlWriteScopeRole.Membership),SqlWriteLockMode.Exclusive)
         })).Concat((undoSections??[]).Select(id=>new SqlWriteScopeRequest(
@@ -271,23 +304,25 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
             .ToString(SaveOptions.DisableFormatting);
     }
     private IEnumerable<(long Position,long System)> Targets(long[]? ids) =>
-        picks.Select((p,i)=>(p.Position.Id,ids?[i]??SourceSystem));
+        picks.Select((p,i)=>(p.Position.Id,ids?[i]??p.Position.SystemId));
 
-    private readonly record struct MemberTarget(long Position,long System,long? Parent,int RootOrdinal);
+    private readonly record struct MemberTarget(long Position,long System,long? Parent,int RootOrdinal,long OriginalSystem);
     private const string MemberTargetsSql="""
         SELECT n.value('@i','int') ord,n.value('@p','bigint') position_id,n.value('@s','bigint') system_id,
-            NULLIF(n.value('@parent','bigint'),0) parent_id,n.value('@root','int') root_ord
+            NULLIF(n.value('@parent','bigint'),0) parent_id,n.value('@root','int') root_ord,
+            n.value('@orig','bigint') original_system
         FROM @members.nodes('/rows/r') x(n)
         """;
     private static void BindMembers(SqlCommand cmd,IEnumerable<MemberTarget> targets)
     {
         cmd.Parameters.Add("@members",SqlDbType.Xml).Value=new XElement("rows",targets.Select((p,i)=>
             new XElement("r",new XAttribute("i",i),new XAttribute("p",p.Position),new XAttribute("s",p.System),
-                new XAttribute("parent",p.Parent??0),new XAttribute("root",p.RootOrdinal)))).ToString(SaveOptions.DisableFormatting);
+                new XAttribute("parent",p.Parent??0),new XAttribute("root",p.RootOrdinal),
+                new XAttribute("orig",p.OriginalSystem)))).ToString(SaveOptions.DisableFormatting);
     }
     private IEnumerable<MemberTarget> MemberTargets(long[]? ids,bool restore=false) =>
-        members.Select(p=>new MemberTarget(p.Row.Id,ids?[p.RootOrdinal]??SourceSystem,
-            ids is null || restore?p.Row.ParentId:null,p.RootOrdinal));
+        members.Select(p=>new MemberTarget(p.Row.Id,ids?[p.RootOrdinal]??p.Row.SystemId,
+            ids is null || restore?p.Row.ParentId:null,p.RootOrdinal,p.Row.SystemId));
 
     private static Dictionary<long,SqlWriteValue[]> ReadImages(SqlConnection conn,SqlTransaction tx,
         IEnumerable<MemberTarget> targets,CancellationToken token)
@@ -296,7 +331,7 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         var hint=tx.IsolationLevel==IsolationLevel.Snapshot?"":"WITH (UPDLOCK,HOLDLOCK)";
         using var cmd=new SqlCommand($"""
             SET NOCOUNT ON;
-            DECLARE @expected TABLE(ord int PRIMARY KEY, position_id bigint UNIQUE,system_id bigint,parent_id bigint,root_ord int);
+            DECLARE @expected TABLE(ord int PRIMARY KEY, position_id bigint UNIQUE,system_id bigint,parent_id bigint,root_ord int,original_system bigint);
             INSERT @expected {MemberTargetsSql};
             SELECT k.ord,p.name,p.unit,p.num,p.basis,p.qty,p.price,p.purchase_price,p.work_price,p.work_sell,p.work_cost,
               p.note,p.formulas,p.extra_json,p.area_manual,p.cost_note,p.cost_color,p.catalog_item_id,p.source_row
@@ -332,9 +367,12 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
     {
         if(ids is null) return sections.Sections;
         RequireGeneratedIds(ids);
-        var expected=sections.Sections.Select(e=>e.Order>=rank?e with {Order=e.Order+picks.Length}:e).ToList();
-        expected.InsertRange(rank,picks.Select((p,i)=>new Entry(ids[i],null,rank+i,p.Name!)
-            {Native=new SqlServerDatabase.SectionNativeFields(p.Name!,null,"","",null)}));
+        var expected=new Entry[sections.Sections.Count+picks.Length];
+        for(var i=0;i<sections.Sections.Count;i++)
+            expected[sectionOrders[i]]=sections.Sections[i] with {Order=sectionOrders[i]};
+        for(var i=0;i<picks.Length;i++)
+            expected[pickOrders[i]]=new Entry(ids[i],null,pickOrders[i],picks[i].Name!)
+                {Native=new SqlServerDatabase.SectionNativeFields(picks[i].Name!,null,"","",null)};
         return expected;
     }
 
@@ -363,7 +401,6 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
     {
         var cmd=new SqlCommand {Connection=conn,Transaction=tx};
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=sections.Identity.ContractId;
-        cmd.Parameters.Add("@source",SqlDbType.BigInt).Value=SourceSystem;
         cmd.Parameters.Add("@count",SqlDbType.Int).Value=picks.Length;
         BindTargets(cmd,Targets(ids));
         return cmd;
@@ -372,20 +409,25 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
     private long[] CreateAndMoveBatch(SqlConnection conn,SqlTransaction tx)
     {
         using var cmd=TargetCommand(conn,tx,null);
-        cmd.Parameters.Add("@rank",SqlDbType.Int).Value=rank;
         cmd.Parameters.Add("@memberCount",SqlDbType.Int).Value=members.Length;
+        cmd.Parameters.Add("@orders",SqlDbType.Xml).Value=new XElement("rows",pickOrders.Select((order,i)=>
+            new XElement("r",new XAttribute("i",i),new XAttribute("o",order)))).ToString(SaveOptions.DisableFormatting);
         BindMembers(cmd,MemberTargets(null));
         cmd.CommandText="SET NOCOUNT ON; DECLARE @selected TABLE(ord int PRIMARY KEY, position_id bigint UNIQUE, system_id bigint); "+
             "INSERT @selected "+TargetsSql+"; "+$"""
             IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position promotion input',1;
+            DECLARE @newOrders TABLE(ord int PRIMARY KEY,new_order int);
+            INSERT @newOrders SELECT n.value('@i','int'),n.value('@o','int') FROM @orders.nodes('/rows/r') x(n);
+            IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position order input',1;
             DECLARE @made TABLE(ord int PRIMARY KEY,section_id bigint UNIQUE);
             DECLARE @ordinal int=0;
             WHILE @ordinal<@count
             BEGIN
                 INSERT dbo.systems(contract_id,name,[order],parent_id,smr_amount,heading,source_num,stage_sys_src)
                 OUTPUT @ordinal,inserted.id INTO @made
-                SELECT @contract,p.name,@rank+@ordinal,NULL,NULL,N'',N'',NULL
-                FROM @selected v JOIN dbo.positions p ON p.id=v.position_id AND p.system_id=@source
+                SELECT @contract,p.name,no.new_order,NULL,NULL,N'',N'',NULL
+                FROM @selected v JOIN dbo.positions p ON p.id=v.position_id AND p.system_id=v.system_id
+                  JOIN @newOrders no ON no.ord=v.ord
                 WHERE v.ord=@ordinal AND p.parent_id IS NULL;
                 IF @@ROWCOUNT<>1 THROW 51007,'Incomplete section creation',1;
                 SET @ordinal=@ordinal+1;
@@ -418,7 +460,7 @@ internal sealed class SqlPositionToSectionCommand : ISqlWriteAdapter
         cmd.CommandText="SET NOCOUNT ON; DECLARE @selected TABLE(ord int PRIMARY KEY, position_id bigint UNIQUE, system_id bigint UNIQUE); "+
             "INSERT @selected "+TargetsSql+"; "+$"""
             IF @@ROWCOUNT<>@count THROW 51007,'Incomplete position promotion inverse',1;
-            UPDATE p SET system_id=@source,parent_id=v.parent_id FROM dbo.positions p
+            UPDATE p SET system_id=v.original_system,parent_id=v.parent_id FROM dbo.positions p
               JOIN ({MemberTargetsSql}) v ON v.position_id=p.id AND p.system_id=v.system_id
             WHERE p.parent_id IS NULL;
             IF @@ROWCOUNT<>@memberCount THROW 51007,'Incomplete position restore',1;

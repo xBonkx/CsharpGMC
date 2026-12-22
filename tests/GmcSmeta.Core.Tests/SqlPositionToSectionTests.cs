@@ -85,10 +85,53 @@ public sealed class SqlPositionToSectionTests
         Assert.Equal(new long[]{11,12,61,62,13},redo.ExpectedSections([61,62]).Select(e=>e.Id));
         Assert.Throws<SqlWriteDependencyException>(()=>Create(p,p));
         var foreign=second with {SystemId=12};
-        Assert.Throws<SqlWriteDependencyException>(()=>new SqlPositionToSectionCommand(nonce,sections,
-            [first,foreign],[p,q with {Position=foreign}],operation,session));
+        var mixed=new SqlPositionToSectionCommand(nonce,sections,[first,foreign],
+            [p,q with {Position=foreign}],operation,session);
+        Assert.Equal(new long[]{11,12,55,13,58},mixed.ExpectedSections([55,58]).Select(e=>e.Id));
+        Assert.Equal(new[]{0,1,2,3,4},mixed.ExpectedSections([55,58]).Select(e=>e.Order));
+        Assert.Equal(new[]{first with {SystemId=55},foreign with {SystemId=58}},mixed.ExpectedRows([55,58]));
+        Assert.Equal(entries,mixed.ExpectedSections(null));
         Assert.Throws<SqlWriteDependencyException>(()=>new SqlPositionToSectionCommand(nonce,sections,
             [first,second,new(45,11,44,6,null,false)],[p,q],operation,session));
+    }
+
+    [Fact]
+    public void MixedSectionsMoveEachRootWithDirectComponentsAndUndoRestoresLinks()
+    {
+        var owner=new SqlSectionIdentity(1,2,Guid.NewGuid(),"","kp",8,null,null,"",null,null,null,false,true);
+        SqlServerDatabase.SectionEntry[] entries=[new(11,null,0,"Первый"),new(12,null,1,"Второй"),new(13,null,2,"Третий")];
+        var sections=new SqlSectionCreateCommand.Original(owner,new("kp","1","2026-12-21","КП"),entries);
+        var first=new SqlPositionTransferOriginal.Row(43,11,null,4,null,false);
+        var firstChild=new SqlPositionTransferOriginal.Row(44,11,43,5,null,false);
+        var second=new SqlPositionTransferOriginal.Row(45,12,null,6,null,false);
+        var secondChild=new SqlPositionTransferOriginal.Row(46,12,45,7,null,false);
+        var unrelated=new SqlPositionTransferOriginal.Row(47,12,null,8,null,false);
+        SqlPositionToSectionCommand.Pick p=new(first,[SqlWriteValue.From("А")]);
+        SqlPositionToSectionCommand.Pick q=new(second,[SqlWriteValue.From("Б")]);
+        var images=new Dictionary<long,SqlWriteValue[]>{{44,[SqlWriteValue.From("Комп1")]},{46,[SqlWriteValue.From("Комп2")]}};
+        var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();var operation=Guid.NewGuid();
+        var command=new SqlPositionToSectionCommand(nonce,sections,[first,firstChild,second,secondChild,unrelated],
+            [q,p],operation,session,componentImages:images);
+        Assert.Equal(new long[]{11,12,57,13,56},command.ExpectedSections([56,57]).Select(e=>e.Id));
+        Assert.Equal(new[]{"Первый","Второй","А","Третий","Б"},command.ExpectedSections([56,57]).Select(e=>e.Name));
+        Assert.Equal(new[]{0,1,2,3,4},command.ExpectedSections([56,57]).Select(e=>e.Order));
+        Assert.Equal(new[]{first with {SystemId=57},firstChild with {SystemId=57,ParentId=null},
+            second with {SystemId=56},secondChild with {SystemId=56,ParentId=null},unrelated},command.ExpectedRows([56,57]));
+        SqlWriteExecutionResult result=new(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+                {GeneratedIdentity=SqlWriteGeneratedIds.Encode(command.Intent,nonce,[56,57])});
+        var undo=command.CreateInverse(session,result,Guid.NewGuid(),[56,57]);
+        Assert.Equal(entries,undo.ExpectedSections(null));
+        Assert.Equal(new[]{first,firstChild,second,secondChild,unrelated},undo.ExpectedRows(null));
+        var redo=undo.CreateInverse(session,new SqlWriteExecutionResult(SqlWriteExecutionState.ConfirmedApplied,
+            new SqlWriteReceipt(undo.Intent,undo.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)))
+                {GeneratedIdentity=SqlWriteGeneratedIds.Encode(undo.Intent,nonce,[56,57])}),Guid.NewGuid(),[56,57]);
+        Assert.False(redo.IsUndo);
+        Assert.Equal(new long[]{11,12,62,13,61},redo.ExpectedSections([61,62]).Select(e=>e.Id));
+        Assert.Throws<SqlWriteDependencyException>(()=>new SqlPositionToSectionCommand(nonce,sections,
+            [first,firstChild,second,secondChild,new(48,12,46,9,null,false)], [p,q], operation, session, componentImages:images));
+        Assert.Throws<SqlWriteDependencyException>(()=>new SqlPositionToSectionCommand(nonce,sections,
+            [first,firstChild,second,secondChild with {SystemId=11}], [p,q], operation, session, componentImages:images));
     }
 
     [Fact]

@@ -226,6 +226,7 @@
 - <a id="s01-accept-788"></a>[№788 · Собственный адресный readback](S1_ACCEPT_662.md#s01-accept-788)
 - <a id="s01-accept-789"></a>[№789 · Мгновенные штатные вставки и копия системы](S1_ACCEPT_662.md#s01-accept-789)
 - <a id="s01-accept-790"></a>[№790 · Точные предварительные видимые суммы](S1_ACCEPT_662.md#s01-accept-790)
+- <a id="s01-accept-791"></a>[№791 · Превратить позиции из разных разделов в разделы](S1_ACCEPT_662.md#s01-accept-791)
 - <a id="s01-queue-r62"></a>[s01-queue-r62](S1_ACCEPT_657.md#s01-queue-r62)
 - <a id="s01-queue-r63"></a>[s01-queue-r63](S1_ACCEPT_657.md#s01-queue-r63)
 - <a id="s01-queue-r59"></a>[s01-queue-r59](S1_ACCEPT_659.md#s01-queue-r59)

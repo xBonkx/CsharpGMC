@@ -12,21 +12,26 @@ public partial class EstimateView
             _scopedFeedKinds?.Contains(SqlPositionToSectionCommand.FixtureKind)!=true ||
             !ScopedStructureContextReady(current) || !ScopedOrderViewReady || HasNestedCacheActivity)
             return false;
-        var sourceSystem=selection[0].Source.SystemId;
+        var sources=selection.Select(row=>(long)row.Source.SystemId).Distinct().ToArray();
         if(selection.Count>SqlPositionToSectionCommand.MaxSelection(original) ||
-            SqlPositionToSectionCommand.LegacySectionAnchor(original.Sections,sourceSystem) is null ||
+            !SqlPositionToSectionCommand.TryPlanSections(original.Sections,sources,out _,out _) ||
             !CommandSelectionCurrent(selection) ||
             !selection.Any(r=>ReferenceEquals(EstimateGrid.SelectedItem,r)) ||
             !selection.Any(r=>ReferenceEquals(EstimateGrid.CurrentItem,r)) ||
             current.NativePositionOrders is not { } orders || orders.Count!=current.Positions ||
             selection.Any(row=>row is not {IsVirtual:false,IsSystem:false,IsSub:false,IsAreaSummary:false,IsGroup:false,IsTypeHeader:false}
-                || row.Source.SystemId!=sourceSystem || row.Source.ParentPositionId is not null || row.Source.OutOfKp
+                || row.Source.ParentPositionId is not null || row.Source.OutOfKp
                 || string.IsNullOrWhiteSpace(row.Name) || row.Name.Length>255))
             return false;
-        var ids=selection.Select(row=>(long)row.Id).ToHashSet();
+        var sourceById=selection.ToDictionary(row=>(long)row.Id,row=>row.Source.SystemId);
+        var ids=sourceById.Keys.ToHashSet();
         var members=orders.Where(p=>ids.Contains(p.Key) || p.Value.ParentId is int parent && ids.Contains(parent)).ToArray();
         if(ids.Count!=selection.Count || members.Length<ids.Count || !SqlPositionToSectionCommand.FitsMemberScope(original,ids.Count,members.Length) ||
-            members.Any(p=>p.Value.SystemId!=sourceSystem || p.Value.Order is null || p.Value.Outside!=false || p.Value.StageSource is not null))
+            members.Any(p=>{
+                var rootId=p.Value.ParentId is int parent && ids.Contains(parent) ? (long)parent : (long)p.Key;
+                return !sourceById.TryGetValue(rootId,out var source) || p.Value.SystemId!=source ||
+                    p.Value.Order is null || p.Value.Outside!=false || p.Value.StageSource is not null;
+            }))
             return false;
         var memberIds=members.Select(p=>(long)p.Key).ToHashSet();
         return !orders.Any(p=>!memberIds.Contains(p.Key) && p.Value.ParentId is int parent && memberIds.Contains(parent)
