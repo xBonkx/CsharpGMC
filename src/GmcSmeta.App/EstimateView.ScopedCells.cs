@@ -100,7 +100,8 @@ public partial class EstimateView
     private ScopedCellBurst? _scopedCellBurst;
 
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
-        (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null);
+        (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null,
+        SqlServerCostTotals.OwnExpense? Expense = null);
 
     // Freeze the displayed owner before leaving the dispatcher. Group edits,
     // paste and cost tabs use the single-command receipt rather than a burst.
@@ -122,9 +123,16 @@ public partial class EstimateView
             _scopedCellReadbackEpoch != cursor.ProtocolEpoch || !ReferenceEquals(burst.Document, document) ||
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
-        // Contract articles require their native financial postimage, not position cells.
-        if (_scopedCellReadbacks.Values.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
+        // Keep the exact settled Totals publication and direct ACK. No paired,
+        // reconciled or pending operation is evidence for reusing parent rows.
+        if (OrdinaryEstimateMoneyOwner && _visibleEstimateMode == "totals" && _doc.ObjectId > 0 &&
+            burst.CostTabOwner is not null && burst.Accepted is [var input] &&
+            latest is [(SqlTotalsArticleCommand article, var own)] && ReferenceEquals(input.Command.Adapter, article) &&
+            ReferenceEquals(input.ConfirmedReceipt, own) && OwnExpenseReadback(CaptureTotalsPendingReadback()) is { } expense &&
+            expense.Before.ObjectId == _doc.ObjectId && expense.CanRetainParent(document, cursor, burst.Nonce, article, own))
+            return new(document, cells, latest, Expense: expense);
+        if (latest.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);
         // Final native values cannot prove the intermediate operations. Preserve the
         // complete confirmed FIFO for the feed fence and read only its terminal cells.

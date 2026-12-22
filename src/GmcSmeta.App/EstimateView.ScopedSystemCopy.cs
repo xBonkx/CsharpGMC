@@ -43,11 +43,51 @@ public partial class EstimateView
         try
         {
             var names = _rows.Where(r => r.IsSystem).Select(r => r.Name).ToArray();
-            var dialog = new PromptDialog("Копировать систему в текущее КП",
-                source.ParentSystemId is null ? "Название копии системы" : "Название копии подраздела",
-                SqlServerSystemCopy.SuggestName(source.Name, names)) { Owner = window };
-            if (dialog.ShowDialog() != true || !OwnerCurrent()) return;
-            var name = dialog.Value.Trim();
+            var suggested = SqlServerSystemCopy.SuggestName(source.Name, names);
+            var main = window as MainWindow;
+            var destinations = main is not null && source.ParentSystemId is null
+                ? main.ScopedSystemCopyDestinations(_doc,this) : [];
+            string name;
+            if (destinations.Length != 0 && main is not null)
+            {
+                bool DestinationCurrent(DocRow d) => OwnerCurrent() && main.ScopedSystemCopyDestinationCurrent(_doc,this,d);
+                var choose = new SystemCopyDialog(window,source.Name,suggested,[_doc,..destinations],_contractId,
+                    (d,ct) => CaptureScopedCopyDestinationAsync(snapshot,sourceId,connection,nonce,owner,cursor,d,
+                        () => DestinationCurrent(d),ct));
+                if (choose.ShowDialog() != true || !OwnerCurrent() || choose.Target is not { } target) return;
+                name = choose.NewName;
+                if (target.Id != _contractId)
+                {
+                    if (choose.CheckedDestination is not { Destination: { } other } external ||
+                        other.Identity.ContractId != target.Id || !DestinationCurrent(target) || !ScopedStructureContextReady(snapshot)) return;
+                    var command = await Task.Run(() =>
+                    {
+                        var copy = SqlSystemCopyCommand.Create(nonce,external,name,Guid.NewGuid(),session);
+                        return SqlWriteExecutor.Prepare(copy.Intent,copy);
+                    });
+                    if (!DestinationCurrent(target) || !ScopedStructureContextReady(snapshot)) return;
+                    var transferred = false;
+                    try
+                    {
+                        await SubmitScopedEstimateAsync(command,$"Копирование в «{target.Title}»",SqlSystemCopyCommand.CopyField,name,
+                            ownerBeforeAdmission: () => DestinationCurrent(target),displayAccepted: () => transferred = true);
+                    }
+                    finally { if (transferred) main.RefreshSystemCopyTarget(target.Id); }
+                    if (visit == _scopedEstimateVisit && main.IsCurrentEstimatePage(_contractId,_objectId,this) &&
+                        session == _scopedSession && nonce == _scopedReadNonce && !_serverConflict && _saveError is null &&
+                        !_saveAwaitingReadback && _scopedConfirmedReadback is null && _scopedUndo.Count != 0 &&
+                        ReferenceEquals(_scopedUndo[^1].Command,command))
+                        SetStatus($"Система «{name}» скопирована в «{target.Title}». Отмена — в этом КП.",false);
+                    return;
+                }
+            }
+            else
+            {
+                var dialog = new PromptDialog("Копировать систему в текущее КП",
+                    source.ParentSystemId is null ? "Название копии системы" : "Название копии подраздела",suggested) { Owner = window };
+                if (dialog.ShowDialog() != true || !OwnerCurrent()) return;
+                name = dialog.Value.Trim();
+            }
             var seed = _nextPendingInsertId;
             var hideParts = _ordinaryComponentsCollapsed;
             var paint = CanShowPendingInsert && EstimateTablePanel.IsVisible;
@@ -87,6 +127,17 @@ public partial class EstimateView
         }
         catch (Exception ex) { if (OwnerCurrent()) SetStatus(ex.Message, true); }
         finally { _scopedSystemCopyPreparing = false; NotifyPendingCellOutcome(settle, outcome); }
+    }
+
+    private async Task<SqlSystemCopyCommand.Basis?> CaptureScopedCopyDestinationAsync(EstimateDocument snapshot,
+        int source, string connection,string nonce,SqlSectionIdentity owner,SqlWriteFeedCursor cursor,DocRow target,
+        Func<bool> current,CancellationToken ct)
+    {
+        if (!current() || !ScopedStructureContextReady(snapshot)) return null;
+        var shape = await Task.Run(() => SqlSystemCopyCommand.CaptureDisplayed(snapshot,source),ct);
+        if (!current() || !ScopedStructureContextReady(snapshot)) return null;
+        var basis = await SqlSystemCopyCommand.CaptureAsync(connection,nonce,owner,shape,cursor,ct,target);
+        return !ct.IsCancellationRequested && current() && ScopedStructureContextReady(snapshot) ? basis : null;
     }
 
     private (Action Begin, Action<PendingCellOutcome> Complete) ScopedCopyMoneyDisplay(EstimateDocument source,
@@ -203,6 +254,9 @@ public partial class EstimateView
         catch (Exception ex) { if (TargetCurrent()) SetStatus(ex.Message, true); }
     }
 
+    private bool ScopedCopyHistoryTargetCurrent(long id) => Window.GetWindow(this) is MainWindow shell &&
+        shell.ScopedSystemCopyHistoryTargetCurrent(_doc,this,id);
+
     private async Task<bool> TryRunScopedSystemCopyHistoryAsync(bool undo,
         (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous,
         Func<bool>? commandOwner = null, long? expectedRemovedCopy = null)
@@ -214,7 +268,11 @@ public partial class EstimateView
         var session = _scopedSession;
         var snapshot = _estimate;
         var cursor = _scopedCursor;
-        bool Current() => commandOwner?.Invoke() != false && steps.Count != 0 &&
+        var shell = Window.GetWindow(this) as MainWindow;
+        bool DestinationCurrent() => command.OtherContract is not long id || shell is not null &&
+            ReferenceEquals(shell,Window.GetWindow(this)) && ScopedCopyHistoryTargetCurrent(id);
+        if (!DestinationCurrent()) { SetStatus("Назначение недоступно для истории копирования. Сверьте оба КП.",true); return true; }
+        bool Current() => commandOwner?.Invoke() != false && DestinationCurrent() && steps.Count != 0 &&
             ReferenceEquals(steps[^1].Command, previous.Command) &&
             ReferenceEquals(steps[^1].Result, previous.Result) && visit == _scopedEstimateVisit &&
             session == _scopedSession && command.FixtureNonce == _scopedReadNonce && connection == _sqlConnectionString &&
@@ -230,7 +288,7 @@ public partial class EstimateView
         _scopedSystemCopyPreparing = true;
         try
         {
-            if (!undo && CanShowPendingInsert && EstimateTablePanel.IsVisible)
+            if (!undo && command.OtherContract is null && CanShowPendingInsert && EstimateTablePanel.IsVisible)
             {
                 var seed = _nextPendingInsertId;
                 var hideParts = _ordinaryComponentsCollapsed;
@@ -318,6 +376,20 @@ public partial class EstimateView
                 if (ApplyFilter(deleteReadback: true) && restoreSelection && grid.SelectedItems.Count == 0)
                     GridSelectionScope.RestoreResolvedRows(grid, selected, primary, current.Item as EditableEstimateRow,
                         current.Column, DisplayCurrent);
+            }
+            if (next.OtherContract is long destination)
+            {
+                // Both the history step and its readback belong to the source editor;
+                // only the other document's checked copy changes. Never paint a local removal/redo.
+                var transferred = false;
+                try
+                {
+                    await SubmitScopedEstimateAsync(prepared,undo ? "Отмена копирования в другое КП" : "Повтор копирования в другое КП",
+                        SqlSystemCopyCommand.CopyField,"Проверенная междокументная копия",undo ? -1 : 1,
+                        ownerBeforeAdmission: Current,displayAccepted: () => transferred = true);
+                }
+                finally { if (transferred) shell!.RefreshSystemCopyTarget(checked((int)destination)); }
+                return;
             }
             await SubmitScopedEstimateAsync(prepared,
                 undo ? "Отмена копирования системы" : "Повтор копирования системы",

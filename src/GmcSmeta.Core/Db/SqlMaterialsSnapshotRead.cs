@@ -121,10 +121,6 @@ internal static class SqlMaterialsSnapshotRead
         var document = default(DocumentRow);
         var systems = new Dictionary<long, (string Name, long? Parent, long? Order)>();
         var positions = new List<(long? SystemOrder, long SystemId, long? Order, CostMaterialsPosition Position)>();
-        var roots = new List<SqlMaterialMarkupOriginal.RootCoordinate>();
-        var operands = new Dictionary<long, SqlMaterialMarkupOriginal>();
-        var operandReader = new SqlMaterialMarkupOriginal.OperandReader(owner);
-        var markupLost = false;
         static bool Flag(IDataRecord row, int i) => !row.IsDBNull(i) && SqlFlag.Read(row, i);
         static long? Order(IDataRecord row, int ordinal) => row.IsDBNull(ordinal) ? null : SqlInteger.ReadInt64(row, ordinal);
         if (r.Read())
@@ -135,6 +131,13 @@ internal static class SqlMaterialsSnapshotRead
                 Flag(r, 3),
                 Flag(r, 4) && Flag(r, 5) && Flag(r, 6) && !Flag(r, 7));
         token.ThrowIfCancellationRequested();
+        // A missing/failed selection has no usable partial markup proof. Do not retain
+        // origins or decode optional operands for the remainder of an inadmissible table.
+        var roots = document.MarkupOwner ? new List<SqlMaterialMarkupOriginal.RootCoordinate>() : null;
+        var operands = document.MarkupOwner ? new Dictionary<long, SqlMaterialMarkupOriginal>() : null;
+        var operandReader = new SqlMaterialMarkupOriginal.OperandReader(owner);
+        void DropMarkup() { roots = null; operands = null; }
+
         // The graph reads every owner's systems once in native ID order. Keep the
         // displayed owner's rows, including empty sections; never use linked-stage rows.
         void CaptureSystem(DbDataReader row)
@@ -154,13 +157,20 @@ internal static class SqlMaterialsSnapshotRead
             var position = SqlServerCostSummary.ReadMaterialsPosition(row, PositionOrdinals, captureProcurementIdentity);
             if (!systems.TryGetValue(position.SystemId, out var system)) throw new SqlLinkedFinancialGraph.IncompleteMaterialSystems();
             positions.Add((system.Order, position.SystemId, Order(row, PositionOrder), position));
-            if (position.ParentId is not null) return;
-            // NULL имени/единицы остаётся NULL для дайджеста выбора.
-            roots.Add(new(position.Id, position.SystemId,
-                row.IsDBNull(3) ? null : row.GetString(3), row.IsDBNull(4) ? null : row.GetString(4)));
-            if (!document.MarkupOwner || markupLost) return;
-            try { operands.Add(position.Id, operandReader.Read(row, position.Id)); }
-            catch (SqlWriteDependencyException) { markupLost = true; }
+            if (position.ParentId is not null || roots is null || operands is null) return;
+            if (roots.Count == SqlPurchasePriceKeyCommand.MaxOwnedPositions)
+            {
+                DropMarkup(); // this extra owner root proves the WHOLE selection is over budget
+                return;
+            }
+            try
+            {
+                operands.Add(position.Id, operandReader.Read(row, position.Id));
+                // Reuse the strings from the display decoder, preserving SQL NULL for membership.
+                roots.Add(new(position.Id, position.SystemId,
+                    row.IsDBNull(3) ? null : position.Name, row.IsDBNull(4) ? null : position.Unit));
+            }
+            catch (SqlWriteDependencyException) { DropMarkup(); }
         }
 
         // Position order in the graph is native id. The existing display order and
@@ -185,19 +195,16 @@ internal static class SqlMaterialsSnapshotRead
 
         var markup = default(Markup);
         // Прежний допуск: от 1 до MaxOwnedPositions корневых строк, точный состав и дайджест.
-        if (document.MarkupOwner && !markupLost && roots.Count is >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions)
+        if (roots is { Count: >= 1 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions } && operands is not null)
         {
             try
             {
                 var membership = SqlMaterialMarkupOriginal.Membership(roots, out var digest);
-                var originals = new Dictionary<long, SqlMaterialMarkupOriginal>(membership.Length);
-                foreach (var id in membership)
-                {
-                    if (!operands.TryGetValue(id, out var operand))
-                        throw new SqlWriteDependencyException("Material selection changed ownership or membership.");
-                    originals.Add(id, operand);
-                }
-                markup = new(originals, membership, digest);
+                // Each retained root and unique operand was added together by Capture.
+                // Keep the membership check, but hand off the privately owned dictionary.
+                if (membership.Length != operands.Count || !membership.All(operands.ContainsKey))
+                    throw new SqlWriteDependencyException("Material selection changed ownership or membership.");
+                markup = new(operands, membership, digest);
             }
             catch (SqlWriteDependencyException) { markup = null; }
         }

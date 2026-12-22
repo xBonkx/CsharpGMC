@@ -401,6 +401,10 @@ public partial class EstimateView
             _materialsFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true) return false;
         if (_scopedCellBurst is not { } burst) return ScopedEstimateReady(_estimate!);
         if (!ScopedCellBurstCurrent(burst, "materials") || burst.Accepted.Count is < 1 or > 2) return false;
+        if (burst.Accepted is [var first] && first.Field == "price")
+            return first.Id != leaf.Id && first.Id != parent && first.ConfirmedReceipt is null &&
+                first.PricePreview is not null && burst.Pending.Contains((first.Id,"price")) &&
+                MaterialsRootSalePaintCurrent(first);
         foreach (var prior in burst.Accepted)
         {
             if (prior.ConfirmedReceipt is not null || prior.PricePreview is null || !burst.Pending.Contains((prior.Id, "qty")) ||
@@ -425,6 +429,24 @@ public partial class EstimateView
         ReferenceEquals(cursor,_materialsFeedBasis) && cursor.IsCompletedContinuationOf(owner) && cursor.Version == owner.Version &&
         _materialsFeedObserved is { } observed && observed.IsCompletedContinuationOf(cursor) && observed.Version == cursor.Version &&
         MaterialsComponentPaintsCurrent(burst);
+
+    // A native root sale can already own the FIFO before the user opens a component.
+    // The slot alone doesn't prove the monetary predecessor: require the actual mounted,
+    // unretired sale postimage of exactly that writer and that snapshot.
+    private bool MaterialsRootSalePaintCurrent(ScopedCellInput prior)
+    {
+        if (_materialsSalePreviews.Count != 1) return false;
+        var (display, paint) = _materialsSalePreviews.Single();
+        return display.Scalar == MaterialDisplayCell.Sale && display.Row.PositionId == prior.Id && !display.Row.HasChildren &&
+            paint.SettledAfter == long.MaxValue && !paint.Uncertain && paint.Financial && !paint.SupersededFinancial &&
+            paint.Visit == _materialsFeedVisit && ReferenceEquals(paint.Snapshot,_materialsData) &&
+            paint.Batch is { Scalar: MaterialDisplayCell.Sale, NativeWriter: { } writer } batch &&
+            ReferenceEquals(writer,prior.Command) && ReferenceEquals(batch.Inputs,writer.Intent.Changes) &&
+            batch.Before.Count == 1 && batch.After.Count == 1 && batch.Before.TryGetValue(prior.Id,out var original) &&
+            batch.After.TryGetValue(prior.Id,out var after) && _materialsById.TryGetValue(prior.Id,out var shown) &&
+            ReferenceEquals(original,shown) && ReferenceEquals(display.Row.Source,shown) &&
+            SqlServerCostSummary.MatchesRootSaleSnapshot(writer,shown,after);
+    }
 
     private bool MaterialsComponentPaintsCurrent(ScopedCellBurst burst)
     {
@@ -458,7 +480,9 @@ public partial class EstimateView
         key.Child == row.PositionId && key.Parent == row.Source?.ParentId &&
         (_scopedCellBurst is null || (_scopedCellBurst.Accepted switch
         {
-            [var first] => SqlServerCostSummary.IndependentMaterialComponents(first.Command, prepared),
+            [var first] => SqlServerCostSummary.IndependentMaterialComponents(first.Command, prepared) ||
+                first.Field == "price" && row.Source is { } child && SqlServerCostSummary.MatchesComponentSnapshot(prepared,child) &&
+                SqlServerCostSummary.IndependentMaterialComponentSale(prepared,first.Command),
             [var a, var b] => row.Source is { } source && SqlServerCostSummary.MatchesComponentSnapshot(prepared, source) &&
                 SqlServerCostSummary.IndependentMaterialTrio(a.Command, b.Command, prepared),
             _ => false

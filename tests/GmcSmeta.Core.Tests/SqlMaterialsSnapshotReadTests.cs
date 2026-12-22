@@ -245,17 +245,34 @@ public sealed class SqlMaterialsSnapshotReadTests
         Assert.Null(result.Markup);
     }
 
-    [Fact]
-    public void TooManyRootsWithholdTheMarkup()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(37)]
+    public void OpeningMarkupStopsAtItsExactRootBudgetWithoutTruncatingTheDisplayOrGraph(int excess)
     {
-        var count = SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1;
-        var roots = Enumerable.Range(1, count).Select(i => new Pos(i, 10, 1, i, null, "П" + i, "шт", 1, 10)).ToArray();
+        var limit = SqlPurchasePriceKeyCommand.MaxOwnedPositions;
+        var count = limit + excess;
+        var roots = Enumerable.Range(1, count).Select(i => new Pos(i, 10, 1, i, null, "П" + i, "шт", 1, 10))
+            .Concat(new Pos[] { new(count+1, 10, 1, 1, 1, "Комплектующая", "шт", 1, 10),
+                new(count+2, 10, 1, 2, null, "Вне КП", "шт", 1, 10, OutOfKp: true),
+                new(count+3, 20, 1, 3, null, "Этап", "шт", 1, 10, Contract: StageContract) }).ToArray();
+        using var reader = Batch(roots, Document());
+        CostMaterialsData? opening = null;
+        var result = SqlMaterialsSnapshotRead.Read(reader, (int)Owner, true, default, data => opening = data);
 
-        var result = Read(roots);
-
-        Assert.Null(result.Markup);
-        Assert.Equal(count, result.Data.Positions.Count);
+        // Only OperandReader reads the protocol epoch from these wider position rows.
+        Assert.Equal(limit, reader.MaterialOperandEpochReads);
+        if (excess == 0)
+        {
+            Assert.NotNull(result.Markup);
+            Assert.Equal(Enumerable.Range(1, limit).Select(i => (long)i), result.Markup.FullRootMembership);
+            Assert.Equal(limit, result.Markup.Originals.Count);
+        }
+        else Assert.Null(result.Markup);
+        Assert.Same(opening, result.Data);
+        Assert.Equal(count + 1, result.Data.Positions.Count);
         Assert.NotNull(result.Graph);
+        Assert.True(result.Graph.Cells.ContainsKey(new(SqlWriteEntity.Position, count + 3, "qty")));
     }
 
     [Fact]
@@ -447,7 +464,12 @@ internal sealed class ScriptedReader((string[] Names, object?[][] Rows)[] sets) 
     public override double GetDouble(int ordinal) => Convert.ToDouble(Current[ordinal], CultureInfo.InvariantCulture);
     public override long GetInt64(int ordinal) => Convert.ToInt64(Current[ordinal], CultureInfo.InvariantCulture);
     public override int GetInt32(int ordinal) => Convert.ToInt32(Current[ordinal], CultureInfo.InvariantCulture);
-    public override Guid GetGuid(int ordinal) => (Guid)Current[ordinal]!;
+    public int MaterialOperandEpochReads { get; private set; }
+    public override Guid GetGuid(int ordinal)
+    {
+        if (ordinal == 0 && GetName(0) == "epoch") MaterialOperandEpochReads++;
+        return (Guid)Current[ordinal]!;
+    }
 
     public override int Depth => 0;
     public override bool HasRows => sets[set].Rows.Length > 0;

@@ -99,6 +99,23 @@ public partial class EstimateView
             _scopedSummaryFinancial is { LegalAddendumSummaryPlanProven: true } addendum &&
             FinancialBasisCurrent(addendum, _scopedSummaryCursor));
 
+    internal static SqlFinancialGraphCommand.SummaryPlanClearTarget[]? LinkedSummaryPlanMembers(
+        SqlFinancialGraphOriginal original, long system, IReadOnlyList<CostSummaryRow> rows,
+        IReadOnlyList<SqlFinancialGraphCommand.SummaryPlanClearTarget> targets, bool unfiltered)
+    {
+        var addendum = original.Identity.Kind == "dop";
+        if (targets.Count == 0 || addendum && !unfiltered) return null;
+        var full = rows.Where(r => r.SystemId == system).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
+        if (full.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
+            full.Any(r => r is not { ProcurementIdentityKnown: true, Fact: false, Kids: false, FactPrice: null })) return null;
+        var members = full.Select(r => new SqlFinancialGraphCommand.SummaryPlanClearTarget(
+            new(r.Id, r.SystemId, r.Name, r.Unit), r.NativeProcurementId)).ToArray();
+        var selected = targets.ToHashSet();
+        return selected.Count == targets.Count && (!addendum || selected.Count == members.Length) &&
+            selected.IsSubsetOf(members) && SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original, system, members)
+            ? members : null;
+    }
+
     private void AddSummaryMaterialClearItems(ContextMenu menu, SummaryRow[] selection, SummaryRow hit,
         Func<bool> menuOwnerCurrent)
     {
@@ -376,9 +393,9 @@ public partial class EstimateView
             var priceKey = sameGroup ? MaterialsMerge.IdentityKey(groupName, groupUnit) : default;
             bool InGroup(CostSummaryRow record) => sameGroup
                 ? MaterialsMerge.IdentityKey(record.Name, record.Unit) == priceKey : record.SystemId == system;
-            // Keep the existing KP group rule for filtered-out rows as well. The writer
-            // changes only the frozen visible members, never the entire native group.
-            if (groupedPlan && !main)
+            // Only KP has a plain numeric group action when no procurements exist.
+            // A linked ДС system instead proves every native member and missing purchase below.
+            if (groupedPlan && document.Kind == "kp")
             {
                 var hasPurchase = false;
                 foreach (var record in data.Rows)
@@ -413,14 +430,8 @@ public partial class EstimateView
             SqlFinancialGraphCommand.SummaryPlanClearTarget[]? linkedMembers = null;
             if (linkedSystem)
             {
-                var full = data.Rows.Where(InGroup).Take(SqlPurchasePriceKeyCommand.MaxOwnedPositions + 1).ToArray();
-                if (full.Length is < 1 or > SqlPurchasePriceKeyCommand.MaxOwnedPositions ||
-                    full.Any(record => record is not { ProcurementIdentityKnown: true, Fact: false, Kids: false })) return;
-                linkedMembers = full.Select(record => new SqlFinancialGraphCommand.SummaryPlanClearTarget(
-                    new(record.Id, record.SystemId, record.Name, record.Unit), record.NativeProcurementId)).ToArray();
-                if (!SqlFinancialGraphCommand.MatchesLinkedSummaryPlanSystem(original, system, linkedMembers) ||
-                    addendum && targets.Length != linkedMembers.Length ||
-                    !targets.ToHashSet().IsSubsetOf(linkedMembers)) return;
+                linkedMembers = LinkedSummaryPlanMembers(original, system, data.Rows, targets, ScopedSummaryUnfiltered);
+                if (linkedMembers is null) return;
             }
             var countLabel = linkedMembers is { Length: var total } && total != targets.Length
                 ? $"{targets.Length} из {total}" : targets.Length.ToString();

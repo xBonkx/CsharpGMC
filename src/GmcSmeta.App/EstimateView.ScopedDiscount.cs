@@ -98,7 +98,8 @@ public partial class EstimateView
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
-        ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null);
+        ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null,
+        (SqlWriteReceipt Receipt, SqlTotalsArticleOriginal Original)? ParentExpenseReadback = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -157,7 +158,22 @@ public partial class EstimateView
             EstimateDocument? document = null;
             ScopedCells? sparseCells = null;
             Guid? materialNoteReadback = null;
-            if (checkCells && sparse is not null && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
+            DocRow? metadata = null;
+            (SqlWriteReceipt Receipt, SqlTotalsArticleOriginal Original)? expenseReadback = null;
+            if (checkCells && pending is null && sparse is { Expense: { } expense, Writes: [(SqlTotalsArticleCommand article, var own)] } &&
+                enabled.SetEquals(probeKinds!) && expense.CanRetainParent(sparse.Document, requiredDisplayed!, nonce, article, own) &&
+                SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct) is { Original: { } fresh })
+            {
+                metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx);
+                if (metadata is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false,
+                    BaseContractId: null, CompanyId: null } && metadata.Id == _contractId && metadata.ObjectId == fresh.ObjectId)
+                {
+                    document = sparse.Document;
+                    sparseCells = sparse.Cells;
+                    expenseReadback = (own, fresh);
+                }
+            }
+            if (checkCells && sparse is { Expense: null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
                 checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Journal ?? sparse.Writes.Select(w => w.Receipt).ToArray(),
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
@@ -169,12 +185,11 @@ public partial class EstimateView
                 if (document is null) { sparseCells = null; materialNoteReadback = null; }
                 else StartupTrace.Mark("estimate_scoped_cells_sparse");
             }
-            DocRow? metadata;
             if (document is null)
                 (document, metadata) = EstimateReader.ReadSqlDocumentAsync(conn, _contractId, ct, tx,
                     includeDiscount: true, captureNativeSectionOrders: true, withMetadata: true).GetAwaiter().GetResult();
             else
-                metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
+                metadata ??= Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx); // sparse rows don't carry a header
             if (metadata is null) throw new InvalidOperationException("Документ удалён или недоступен.");
             // The immutable rows and exact KP owner are known. Allow passive first-frame
             // preparation alongside edit witnesses; the full read alone can authorize writes.
@@ -196,7 +211,7 @@ public partial class EstimateView
                         metadata.Kind == "kp" ? document.Totals : null);
                 }
                 catch (SqlWriteDependencyException) { /* unsupported forms stay read-only */ }
-            SqlTotalsArticleOriginal? articles = null;
+            SqlTotalsArticleOriginal? articles = expenseReadback?.Original;
             SqlSmrModeOriginal? mode = null;
             var articlesAdmitted = enabled.Contains(SqlTotalsArticleCommand.FixtureKind);
             // Reuse the safe-mode identity only for the existing independent KP
@@ -209,7 +224,7 @@ public partial class EstimateView
             var transportReadback = pending?.Adapter is SqlTotalsArticleCommand &&
                 pending.Intent.Changes.Any(change => change.Target.Field == "transport_note");
             if (mode is not null && !transportReadback) articles = mode.Identity;
-            else if (!metadata.StageRest && (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand))
+            else if (articles is null && !metadata.StageRest && (articlesAdmitted || pending?.Adapter is SqlTotalsArticleCommand or SqlSmrModeCommand))
                 try { articles = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, _contractId, metadata.Kind, ct,
                     includeTransportNote: transportReadback, stageGroupHint: metadata.IsStage || document.MoneyFromStages,
                     smrOwnerHint: document.SmrMode == "systems"); }
@@ -397,6 +412,9 @@ public partial class EstimateView
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
+                // The mode original still authorizes only its original writer. Keep the
+                // exact plain-article postimage attached solely to this operation's readback.
+                ParentExpenseReadback: expenseReadback,
                 // The exact sparse owned-only window cannot change the confirmed membership.
                 // A full fallback must resolve the key against every visible and hidden root.
                 EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document)) &&
@@ -580,6 +598,7 @@ public partial class EstimateView
         if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
         if (IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
+        if (adapter is SqlSystemCopyCommand { OtherContract: long other } && !ScopedCopyHistoryTargetCurrent(other)) return false;
         if (adapter is SqlAreaBySystemCommand && !OwnAreaHistoryStepCurrent(undo, steps[^1])) return false;
         if (adapter is SqlContractDiscountCommand discount &&
             (!ScopedDiscountReady(estimate) || _scopedDiscountOriginal is not { } basis ||
@@ -1262,7 +1281,8 @@ public partial class EstimateView
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
-                    ? loaded.ArticleOriginal is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
+                    ? (loaded.ParentExpenseReadback is { } proof && ReferenceEquals(proof.Receipt, cell.Receipt)
+                        ? proof.Original : loaded.ArticleOriginal) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));

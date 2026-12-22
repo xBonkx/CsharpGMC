@@ -1,0 +1,98 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class MaterialsSaleThenComponentTests
+{
+    private const string Nonce = "abcdef0123456789abcdef0123456789";
+    private readonly Guid _epoch = Guid.NewGuid(), _session = Guid.NewGuid();
+
+    // Real native baseline constructor, including parent/role; no SQL or reflection.
+    private SqlWritePreparedCommand Prepare(long id, long? parent, SqlPositionNumericField field, double previous, string input)
+    {
+        using var native = new DataTable();
+        Type[] types = [typeof(Guid),typeof(long),typeof(long),typeof(string),typeof(string),typeof(long),
+            typeof(string),typeof(string),typeof(string),typeof(string),typeof(long)];
+        foreach (var t in types) native.Columns.Add("c" + native.Columns.Count,t);
+        native.Rows.Add(_epoch,14L,13L,"Строка " + id,"шт",DBNull.Value,"","КП","Система","",(object?)parent ?? DBNull.Value);
+        using var reader = native.CreateDataReader(); Assert.True(reader.Read());
+        var basis = new SqlNoteWriteBaseline(reader,12,id,true,parentOrdinal:10,componentNumeric:parent.HasValue);
+        var cell = new SqlScopedNumericCell(basis,field,SqlWriteValue.From(previous),SqlWriteValue.From(null));
+        var n = parent.HasValue
+            ? SqlPurchasePriceKeyCommand.CreateOwnedLogical(Nonce,cell,Guid.NewGuid(),_session,input,requireInEstimate:true)
+            : SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(Nonce,cell,Guid.NewGuid(),_session,input);
+        return SqlWriteExecutor.Prepare(n.Intent,n);
+    }
+
+    private static SqlWriteExecutionResult Confirm(SqlWritePreparedCommand cmd) => new(SqlWriteExecutionState.ConfirmedApplied,
+        new SqlWriteReceipt(cmd.Intent,cmd.Intent.Changes.Select(x => new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired))));
+
+    [Fact]
+    public void SaleFirstRequiresItsOwnReceiptBeforeReadingBackTheChildAndYieldsTwoSeparateUndoSteps()
+    {
+        var sale = Prepare(1,null,SqlPositionNumericField.SalePrice,5.25,"7.35");
+        var qty = Prepare(3,2,SqlPositionNumericField.Quantity,2,"3.5");
+        var p = (SqlPurchasePriceKeyCommand)sale.Adapter; var q = (SqlPurchasePriceKeyCommand)qty.Adapter;
+        var ps = Confirm(sale); var qs = Confirm(qty);
+        Assert.True(SqlServerCostSummary.IndependentMaterialComponentSale(qty,sale));
+        long[]? Read(params (ISqlWriteAdapter,SqlWriteReceipt)[] receipts) =>
+            SqlServerCostSummary.MaterialComponentReceiptIds(receipts,[sale,qty]);
+        Assert.Null(Read((p,ps.Receipt!))); // root alone uses the ordinary Snapshot
+        Assert.Null(Read((q,qs.Receipt!))); // no root receipt for this FIFO prefix
+        Assert.Equal(new long[]{3},Read((p,ps.Receipt!),(q,qs.Receipt!)));
+        Assert.Equal(new long[]{3},Read((q,qs.Receipt!),(p,ps.Receipt!))); // unordered readback map
+        Assert.Null(Read((p,qs.Receipt!),(q,ps.Receipt!)));
+        Assert.Null(Read((p,ps.Receipt!),(p,ps.Receipt!),(q,qs.Receipt!)));
+        var cells = new Dictionary<(long,string),SqlScopedNumericCell> {
+            [(1,"price")]=p.AdvanceOwnedLogical(_session,ps), [(3,"qty")]=q.AdvanceOwnedLogical(_session,qs) };
+        Assert.True(p.MatchesOwnedReadback(ps.Receipt!,cells)); Assert.True(q.MatchesOwnedReadback(qs.Receipt!,cells));
+        cells.Remove((3,"qty")); Assert.False(q.MatchesOwnedReadback(qs.Receipt!,cells));
+        var u = q.CreateInverse(_session,qs,Guid.NewGuid()); var v = p.CreateInverse(_session,ps,Guid.NewGuid());
+        Assert.Equal(2d,u.Intent.Changes.Single(c=>c.Target.Field=="qty").Desired.Value);
+        Assert.Equal(5.25d,v.Intent.Changes.Single(c=>c.Target.Field=="price").Desired.Value);
+        Assert.Throws<InvalidOperationException>(()=>q.CreateInverse(_session,ps,Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(()=>q.CreateInverse(_session,new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid()));
+        var parent = Prepare(2,null,SqlPositionNumericField.SalePrice,6,"7");
+        var formula = Prepare(1,null,SqlPositionNumericField.SalePrice,5.25,"5+2");
+        var plan = Prepare(1,null,SqlPositionNumericField.PurchasePrice,5.25,"7");
+        foreach (var rejected in new[] { parent,formula,plan })
+            Assert.Null(SqlServerCostSummary.MaterialComponentReceiptIds(
+                [(rejected.Adapter,Confirm(rejected).Receipt!),(q,qs.Receipt!)],[rejected,qty]));
+    }
+
+    [Fact]
+    public void SecondPaintKeepsTheWholeFirstSaleAndAddsOnlyTheIndependentChildCost()
+    {
+        var sale = Prepare(1,null,SqlPositionNumericField.SalePrice,5.25,"7.35");
+        var qty = Prepare(3,2,SqlPositionNumericField.Quantity,2,"3.5");
+        SqlServerCostSummary.MaterialsComponentInput child = new(3,2,qty.Intent.Changes,qty);
+        EstimateRow Row(int id,int? parent,decimal q,decimal p) => new(RowKind.Position,parent.HasValue?2:1,id,id,
+            parent.HasValue,id.ToString(),"Строка "+id,"шт",q,p,Money.Round2(q*p),2m,false,""){ SystemId=14,ParentPositionId=parent };
+        EstimateRow[] rows = [Row(1,null,5,5.25m),Row(2,null,4,10m),Row(3,2,2,14m),Row(4,2,1,7m)];
+        var header = new EstimateRow(RowKind.System,0,0,0,false,"","Система","",0,0,0,null,false,""){SystemId=14};
+        var confirmed = new ContractTotals(12,"kp","test",22,0,0,0,0,0,4,0,0,3);
+        var basis = new EstimateDocument(12,"","","","","test",22,true,false,"",1,4,[header,..rows],rows,confirmed) {
+            RoundRows=true,SmrMode="percent",SmrPercent=4 };
+        var e = EstimateDeletePreview.Calculate(basis,basis.Rows,true);
+        var positions = rows.Select(r=>new CostMaterialsPosition(r.Id,14,r.ParentPositionId,r.Name,r.Unit,
+            r.Qty,r.Price,r.PurchasePrice,r.Id==3?1.25m:null,"","","",false)).ToArray();
+        var m = new CostMaterialsData([],positions,0,null,false);
+        var salePaint = positions[0] with { Price=7.35m };
+        Assert.True(SqlServerCostSummary.MatchesRootSaleSnapshot(sale,positions[0],salePaint));
+        Assert.False(SqlServerCostSummary.MatchesRootSaleSnapshot(sale,positions[0],salePaint with { Qty=4 }));
+        var first = SqlServerCostSummary.PreviewMaterialsContract(e,m,[sale.Intent.Changes],default);
+        var joined = SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m,[child],default,sale);
+        var after = rows.Select(r=>r.Id switch { 1=>r with { Price=7.35m },3=>r with { Qty=3.5m },_=>r }).ToArray();
+        var canonical = EstimateDeletePreview.Calculate(e,[header,..after],true);
+        Assert.NotEqual(e.Totals.Total,canonical.Totals.Total); Assert.Equal(canonical.Totals,joined); Assert.Equal(first,joined);
+        var final = m with { Positions=positions.Select((r,i)=>r with { Qty=after[i].Qty,Price=after[i].Price }).ToArray() };
+        var old = MaterialsTileTotals.CountSnapshot(positions);
+        var tiles = MaterialsTileTotals.TryApplyExactTotalDelta(old,MaterialsKpPatchPlan.TryCreate(m,final,2,"kp")!);
+        Assert.Equal(MaterialsTileTotals.Count(final.Positions),tiles!.Total);
+        Assert.Equal(old.Total.Rev+10.5m,tiles.Total.Rev); Assert.Equal(old.Total.Cost+1.875m,tiles.Total.Cost);
+        Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m with { Positions=positions[..3] },[child],default,sale));
+        Assert.Null(SqlServerCostSummary.PreviewMaterialsComponentFamily(e,m with { Locked=true },[child],default,sale));
+    }
+}

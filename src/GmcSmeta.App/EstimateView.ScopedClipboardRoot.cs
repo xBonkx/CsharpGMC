@@ -22,9 +22,13 @@ public partial class EstimateView
     {
         if (!ownedClipboard || ClipboardRows.Count == 0) return ScopedClipboardRefusal.ClipboardFormat;
         if (ClipboardRows.Count > PastedPositions.MaxRows) return ScopedClipboardRefusal.MultipleRows;
-        if ((ClipboardFamilyAtCopy is not null || ClipboardRows.Any(r=>r.Children is { Count: > 0 })) &&
-            !IsCurrentClipboardFamily(ClipboardFamilyAtCopy)) return ScopedClipboardRefusal.Components;
-        if (ClipboardRows.Count>1 && !ClipboardOrdinaryBundle) return ScopedClipboardRefusal.SourceShape;
+        // The flat-bundle proof excludes every root with children. Families instead
+        // carry their own exact source stamp; never accept an unstamped child as flat.
+        if (ClipboardFamilyAtCopy is not null || ClipboardRows.Any(r=>r.Children is { Count: > 0 }))
+        {
+            if (!IsCurrentClipboardFamily(ClipboardFamilyAtCopy)) return ScopedClipboardRefusal.Components;
+        }
+        else if (ClipboardRows.Count>1 && !ClipboardOrdinaryBundle) return ScopedClipboardRefusal.SourceShape;
         if (EstimateGrid.SelectedItems.Count > 1) return ScopedClipboardRefusal.MultipleSelection;
         return CanStartScopedClipboardRoot(anchor) ? ScopedClipboardRefusal.None : ScopedClipboardRefusal.Location;
     }
@@ -218,14 +222,14 @@ public partial class EstimateView
             EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
         var roots = pastedFamily?.Rows ?? bundle ?? [row];
-        var familyMoney = pastedFamily is { Complete: true, Rows.Count: 1 };
+        var familyMoney = pastedFamily is { Complete: true };
         var display = ScopedPasteDisplay(BeforeAdmission, source.SystemId, projectBatchMoney: familyMoney);
         var result = PendingCellOutcome.Rejected; // preflight/read failures have not taken a FIFO ticket
         try
         {
             if (!BeforeAdmission()) return;
             var family=pastedFamily is not null || (duplicateSelectionCurrent is not null && bundle is null && row.Children is {Count:>0});
-            if (!await Task.Run(() =>
+            var (admitted,rows) = await Task.Run(() =>
             {
                 var supported = duplicateCrossRoots is not null && bundle is not null
                 ? SqlRootPositionInsertCommand.SupportsClipboardCrossSectionDuplicate(section,originals,bundle,duplicateCrossRoots,anchorId)
@@ -234,14 +238,16 @@ public partial class EstimateView
                 family ? SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,anchorId) :
                 bundle is null ? SqlRootPositionInsertCommand.SupportsClipboardRoot(section,row,anchorId) :
                     SqlRootPositionInsertCommand.SupportsClipboardBatch(section,bundle,anchorId);
-                if (supported) display.Prepare(roots, anchor.Id);
-                return supported;
-            }))
+                if (!supported) return (false,(CopiedRow[]?)null);
+                display.Prepare(roots, anchor.Id);
+                var catalogRows=(duplicateFamilyRoots is not null || duplicateCrossRoots is not null) && bundle is not null ? SqlRootPositionInsertCommand.FlattenClipboardGraph(bundle) :
+                    pastedFamily is not null ? SqlRootPositionInsertCommand.FlattenClipboardGraph(pastedFamily.Rows) :
+                        family?SqlRootPositionInsertCommand.FlattenClipboardFamily(row):bundle;
+                return (true,catalogRows);
+            });
+            if (!admitted)
                 throw new SqlWriteDependencyException("Неподходящее место вставки: эта строка или порядок раздела не поддерживаются в S-01.");
             if (!BeforeAdmission()) return;
-            var rows=(duplicateFamilyRoots is not null || duplicateCrossRoots is not null) && bundle is not null ? SqlRootPositionInsertCommand.FlattenClipboardGraph(bundle) :
-                pastedFamily is not null ? SqlRootPositionInsertCommand.FlattenClipboardGraph(pastedFamily.Rows) :
-                    family?SqlRootPositionInsertCommand.FlattenClipboardFamily(row):bundle;
             // The existing Supports* proof above requires dense family order at the anchor.
             // Show the exact frozen clipboard before its (potentially slow) catalog read.
             try

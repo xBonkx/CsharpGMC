@@ -153,6 +153,21 @@ public static class SqlServerCostTotals
             ReferenceEquals(Kinds, next.Kinds) && ReferenceEquals(Document, next.Document) && Session == next.Session &&
             Command.FixtureNonce == next.Command.FixtureNonce && Command.Intent.ProtocolEpoch == next.Command.Intent.ProtocolEpoch;
 
+        // A direct internal cost is absent from both EstimateDocument and the
+        // position-cell originals. Require a common complete publication floor:
+        // the Totals window alone cannot explain a gap in the parent rows.
+        internal bool CanRetainParent(EstimateDocument parent, SqlWriteFeedCursor floor, string nonce,
+            SqlTotalsArticleCommand submitted, SqlWriteReceipt receipt) =>
+            Second is null && Article is { } a && !SqlTotalsArticlePolicy.IsClient(a) &&
+            ReferenceEquals(Command, submitted) && ReferenceEquals(Result.Receipt, receipt) &&
+            nonce == Command.FixtureNonce && Before.ProtocolEpoch == floor.ProtocolEpoch &&
+            Command.Intent.ProtocolEpoch == floor.ProtocolEpoch && Published.Version == floor.Version &&
+            Published.IsCompletedContinuationOf(floor) && parent.ContractId == Before.ContractId &&
+            parent is { Locked: false, MoneyFromStages: false, SmrMode: "sum", RoundRows: not null } &&
+            Before.SmrMode.Value is "sum" && Before.Form.Value is string form && parent.Form == form &&
+            Document is { Kind: "kp" } client && client.Id == parent.ContractId && client.Form == form &&
+            parent.VatTop == Data.VatTop && parent.VatRate == client.VatRate && client == parent.Totals;
+
         internal OwnExpense? PairWith(OwnExpense next) =>
             Second is null && next.Second is null && SharesPublication(next) &&
             Command.Intent.OperationId != next.Command.Intent.OperationId && Article is { } first && next.Article is { } last &&
@@ -246,18 +261,23 @@ public static class SqlServerCostTotals
             retainedDisplayed: owner.Version < expense.Published.Version ? owner : expense.Published);
         if (!checkpoint.Cursor.IsCompletedContinuationOf(owner) || !checkpoint.Cursor.IsCompletedContinuationOf(observed))
             throw new SqlWriteDependencyException("Изменилось поколение истории итогов S-01.");
-        if (expense.ProvenField(checkpoint) is { } field)
+        return (checkpoint, TryReadOwnArticle(conn, tx, contract, expense, checkpoint, ct)
+            ?? ReadOwnedTotals(conn, tx, contract, checkpoint, ct));
+    }
+
+    // Shared Snapshot-local readback. A missing proof is not an edit or a
+    // request to replay a write: both readers go back to their full projection.
+    internal static OwnedTotals? TryReadOwnArticle(SqlConnection conn, SqlTransaction tx, int contract,
+        OwnExpense expense, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct)
+    {
+        if (expense.Before.ContractId != contract || expense.ProvenField(checkpoint) is not { } field) return null;
+        try
         {
-            try
-            {
-                var fresh=SqlTotalsArticleOriginal.Read(conn,tx,contract,ct,schema32Fixture:true);
-                if (expense.Project(field, fresh, out var document) is { } data)
-                    return (checkpoint, new OwnedTotals(data, fresh, checkpoint.Cursor, checkpoint.EnabledKinds, false) { Document = document });
-            }
-            catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException)
-            { /* no longer a representable plain direct article */ }
+            var fresh = SqlTotalsArticleOriginal.Read(conn, tx, contract, ct, schema32Fixture: true);
+            return expense.Project(field, fresh, out var document) is { } data
+                ? new OwnedTotals(data, fresh, checkpoint.Cursor, checkpoint.EnabledKinds, false) { Document = document } : null;
         }
-        return (checkpoint,ReadOwnedTotals(conn,tx,contract,checkpoint,ct));
+        catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException) { return null; }
     }
 
     internal static Task<OwnedTotals> CaptureOwnedTotalsAsync(string connection, string nonce,

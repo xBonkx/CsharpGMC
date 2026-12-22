@@ -167,9 +167,11 @@ internal sealed class SystemCopyDialog : Window
     private readonly ComboBox _targets = new() { DisplayMemberPath = nameof(DocRow.Title) };
     public DocRow? Target => _targets.SelectedItem as DocRow;
     public string NewName => _name.Text.Trim();
+    internal SqlSystemCopyCommand.Basis? CheckedDestination { get; private set; }
 
     internal SystemCopyDialog(Window owner, string sourceName, string suggested,
-        IReadOnlyList<DocRow> destinations, int sourceContractId)
+        IReadOnlyList<DocRow> destinations, int sourceContractId,
+        Func<DocRow,CancellationToken,Task<SqlSystemCopyCommand.Basis?>>? checkDestination = null)
     {
         Owner = owner;
         Title = "Копировать систему";
@@ -191,16 +193,50 @@ internal sealed class SystemCopyDialog : Window
         panel.Children.Add(new TextBlock { Text = "Название новой системы", Margin = LayoutSpacing.Get("LayoutFormFieldCaptionGap") });
         _name.Text = suggested;
         panel.Children.Add(_name);
-        panel.Children.Add(WorkspaceWindowUi.Hint("Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."));
+        var hint = WorkspaceWindowUi.Hint(checkDestination is null
+            ? "Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."
+            : "Копия добавляется в конец другого КП. Отмена и повтор доступны в исходном КП.");
+        panel.Children.Add(hint);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 3 };
         cancel.SetResourceReference(FrameworkElement.MarginProperty, "LayoutDialogActionGap");
         var ok = new Button { Content = "Копировать", TabIndex = 2 };
         WorkspaceWindowUi.StyleButton(cancel);
         WorkspaceWindowUi.StyleButton(ok, primary: true);
-        void Validate() => ok.IsEnabled = Target is not null && NewName.Length is >= 1 and <= 255;
+        CancellationTokenSource? checking = null;
+        void Validate() => ok.IsEnabled = Target is { } target && NewName.Length is >= 1 and <= 255 &&
+            (checkDestination is null || target.Id == sourceContractId || CheckedDestination?.Destination?.Identity.ContractId == target.Id);
         _name.TextChanged += (_, _) => Validate();
-        _targets.SelectionChanged += (_, _) => Validate();
+        _targets.SelectionChanged += async (_, _) =>
+        {
+            checking?.Cancel();
+            checking = null;
+            CheckedDestination = null;
+            Validate();
+            if (checkDestination is null) return;
+            if (Target is not { } target || target.Id == sourceContractId)
+            { hint.Text = "Копия останется в текущем КП."; return; }
+            using var request = new CancellationTokenSource();
+            checking = request;
+            hint.Text = "Проверка источника и назначения…";
+            try
+            {
+                var proof = await checkDestination(target,request.Token);
+                if (request.IsCancellationRequested || !ReferenceEquals(Target,target)) return;
+                CheckedDestination = proof;
+                hint.Text = proof is null ? "Назначение недоступно. Выберите другое КП." :
+                    $"В конец «{target.Title}» (№{target.Id}) будет добавлена система. Отмена и повтор — в исходном КП.";
+            }
+            catch (Exception ex)
+            {
+                if (!request.IsCancellationRequested && ReferenceEquals(Target,target)) hint.Text = "Назначение недоступно: " + ex.Message;
+            }
+            finally
+            {
+                if (ReferenceEquals(checking,request)) { checking = null; Validate(); }
+            }
+        };
+        Closed += (_,_) => { checking?.Cancel(); checking = null; };
         ok.Click += (_, _) => { if (ok.IsEnabled) DialogResult = true; };
         buttons.Children.Add(cancel); buttons.Children.Add(ok);
         Content = DynamicFormLayout.WithFooter(panel, buttons);

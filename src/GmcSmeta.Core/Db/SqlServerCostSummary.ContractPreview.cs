@@ -147,20 +147,26 @@ public static partial class SqlServerCostSummary
     internal static long[]? MaterialComponentReceiptIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts,
         IReadOnlyList<SqlWritePreparedCommand>? admitted)
     {
-        if (admitted is [var component, var sale] && IndependentMaterialComponentPrice(component, sale))
+        static bool RootPrice(SqlWritePreparedCommand cmd) => cmd.Adapter is SqlPurchasePriceKeyCommand n &&
+            (n.IsDirectMaterialsSalePrice || n.IsDirectMaterialsPurchasePrice);
+        if (admitted is [var first, var second] && (RootPrice(first) || RootPrice(second)))
         {
+            var priceFirst = RootPrice(first);
+            var (component, price) = priceFirst ? (second,first) : (first,second);
+            if (!(priceFirst ? IndependentMaterialComponentSale(component,price)
+                             : IndependentMaterialComponentPrice(component,price))) return null;
             // The root already belongs to the ordinary full Snapshot. Add only the child
             // witness; the existing verifier still matches both complete receipts.
             var seen = new HashSet<Guid>();
             long? child = null;
             foreach (var (adapter, receipt) in receipts)
             {
-                var cmd = ReferenceEquals(adapter, component.Adapter) ? component : ReferenceEquals(adapter, sale.Adapter) ? sale : null;
+                var cmd = ReferenceEquals(adapter, component.Adapter) ? component : ReferenceEquals(adapter, price.Adapter) ? price : null;
                 if (cmd is null || !seen.Add(receipt.OperationId) || receipt.OperationId != cmd.Intent.OperationId ||
                     receipt.ClientSessionId != cmd.Intent.ClientSessionId || receipt.RequestFingerprint != cmd.Intent.RequestFingerprint) return null;
                 if (ReferenceEquals(cmd, component)) child = cmd.Intent.Changes[0].Target.Id;
             }
-            return child is long id ? [id] : null;
+            return child is long id && (!priceFirst || seen.Contains(price.Intent.OperationId)) ? [id] : null;
         }
         List<long> ids = [];
         List<SqlPurchasePriceKeyCommand> writers = [];

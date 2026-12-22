@@ -258,10 +258,8 @@ public partial class EstimateView
             catch (OverflowException) { return; }
             if (section is null && snapshot is not null)
                 money = SqlRootPositionInsertCommand.PreviewFirstCatalogMoney(snapshot,header,roots,block.Select(r=>r.Source).ToArray());
-            else if (snapshot is not null && (SqlRootPositionInsertCommand.PlainDisplayRows(roots) ||
-                SqlRootPositionInsertCommand.SingleDisplayFamily(roots)) &&
-                SqlRootPositionInsertCommand.BatchMoneyBasis(snapshot))
-                money = EstimateEditPreview.TryCreate(snapshot, block.Select(r => r.Source).ToArray(), []);
+            else if (section is not null && snapshot is not null)
+                money = SqlRootPositionInsertCommand.PreviewBatchMoney(snapshot,section.SystemId,roots,block.Select(r=>r.Source).ToArray());
             if (hideParts) block.RemoveAll(r => r.IsSub);
             if (section is null) block.Insert(0, new(header) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" });
             after = (int?)predecessor;

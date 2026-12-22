@@ -120,13 +120,13 @@ public sealed class SingleFamilyPasteMoneyTests
     }
 
     [Fact]
-    public void MultiFamilyFormulasAndAmbiguousWorkStatisticsStayOnTheNativeRoute()
+    public void FamiliesWithFormulasOrAmbiguousWorkStatisticsStayOnTheNativeRoute()
     {
-        Assert.True(SqlRootPositionInsertCommand.SingleDisplayFamily([Family]));
-        Assert.False(SqlRootPositionInsertCommand.SingleDisplayFamily([Family,Family]));
-        Assert.False(SqlRootPositionInsertCommand.SingleDisplayFamily([Family with {Children=[]}]));
-        Assert.False(SqlRootPositionInsertCommand.SingleDisplayFamily([Family with {Formulas="qty=1"}]));
-        Assert.False(SqlRootPositionInsertCommand.SingleDisplayFamily([Family with {Name="Монтаж насоса"}]));
+        Assert.True(SqlRootPositionInsertCommand.DisplayFamilies([Family]));
+        Assert.True(SqlRootPositionInsertCommand.DisplayFamilies([Family,Family]));
+        Assert.False(SqlRootPositionInsertCommand.DisplayFamilies([Family with {Children=[]}]));
+        Assert.False(SqlRootPositionInsertCommand.DisplayFamilies([Family with {Formulas="qty=1"}]));
+        Assert.False(SqlRootPositionInsertCommand.DisplayFamilies([Family with {Name="Монтаж насоса"}]));
     }
 
     [Fact]

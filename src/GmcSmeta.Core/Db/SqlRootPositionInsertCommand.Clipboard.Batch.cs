@@ -22,10 +22,10 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     // CopiedChild carries only name, unit, quantity and note: the native writer
     // stores zero sale price and no work/purchase price for each direct child.
-    internal static bool SingleDisplayFamily(IReadOnlyList<CopiedRow> rows) =>
-        rows.Count == 1 && rows[0].Children is { Count: > 0 } && PlainDisplayRoot(rows[0]) &&
+    internal static bool DisplayFamilies(IReadOnlyList<CopiedRow> rows) =>
+        rows.Count is > 0 and <= PastedPositions.MaxRows && rows.Any(r => r.Children is { Count: > 0 }) &&
         // The estimate reader and the generic draft projection do not classify named work alike.
-        !EstimateStatistics.IsWorkName(rows[0].Name);
+        rows.All(r => PlainDisplayRoot(r) && !EstimateStatistics.IsWorkName(r.Name));
 
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
         (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}");
@@ -43,6 +43,46 @@ internal sealed partial class SqlRootPositionInsertCommand
             n.SystemId == r.SystemId && n.ParentId == r.ParentPositionId && n.StageSource is null &&
             r.OutOfKp == (n.Outside == true) && (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}"));
 
+    private static bool MatchesDisplayRow(EstimateRow r,CopiedRow input,int system,long? parent)
+    {
+        static decimal? Native(decimal? value) => value.HasValue ? Money.FromDouble((double)value.Value) : null;
+        return !r.IsSystem && r.SystemId == system && r.IsSub == parent.HasValue && !r.IsAreaSummary && !r.OutOfKp &&
+            r.ParentPositionId == parent && r.Name == input.Name && r.Unit == input.Unit && r.Note == input.Note &&
+            r.Basis == "" && r.CostColor == "" && !r.AreaManual.HasValue && r.Formulas == input.Formulas &&
+            r.Qty == Money.FromDouble((double)input.Qty) && r.Price == Money.FromDouble((double)input.Price) &&
+            r.PurchasePrice == Native(input.PurchasePrice) && r.WorkPrice == Native(input.WorkPrice);
+    }
+
+    internal static EstimateDocument? PreviewBatchMoney(EstimateDocument document,int system,
+        IReadOnlyList<CopiedRow> roots,IReadOnlyList<EstimateRow> drafts)
+    {
+        if (system<=0 || !BatchMoneyBasis(document) || drafts.Count is 0 or > PastedPositions.MaxRows ||
+            !PlainDisplayRows(roots) && !DisplayFamilies(roots)) return null;
+        try
+        {
+            int i=0;
+            foreach (var (row,parent) in FlattenClipboardFamilies(roots))
+            {
+                if (i>=drafts.Count || drafts[i].Id>=0 ||
+                    !MatchesDisplayRow(drafts[i],row,system,parent is int p ? drafts[p].Id : null)) return null;
+                i++;
+            }
+            if (i!=drafts.Count) return null;
+            var result=EstimateEditPreview.TryCreate(document,drafts,[]);
+            // The common calculator round-trips drafts to SQL FLOAT. Only publish if
+            // these are the same reader values proved against the ordered clipboard.
+            if (result is null || result.PositionsInOrder.Count != document.Positions + drafts.Count ||
+                result.Statistics != new EstimateStatistics(result.Totals.Materials,result.Totals.Smr,0m)) return null;
+            for (int j=0;j<drafts.Count;j++)
+            {
+                var computed=result.PositionsInOrder[document.Positions+j];
+                if (computed.Qty!=drafts[j].Qty || computed.Price!=drafts[j].Price || computed.WorkPrice!=drafts[j].WorkPrice) return null;
+            }
+            return result;
+        }
+        catch (OverflowException) { return null; }
+    }
+
     internal sealed record BatchHistoryDisplay(long[] Ids, CopiedRow[] Rows);
 
     internal BatchHistoryDisplay? DisplayPlainBatchHistory(EstimateDocument document, Original shown, Guid session,
@@ -59,8 +99,10 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             if (!PlainDisplayRows(rows)) return null;
         }
-        else if (!SingleDisplayFamily(rows) || entries[0].ParentOrdinal.HasValue || !BatchMoneyBasis(document) ||
-            entries.Skip(1).Any(e => e.ParentOrdinal != 0) || entries.Length != rows[0].Children!.Count + 1)
+        // Recreate the writer's exact flat ordinals from the frozen grouped roots.
+        // Neither shared names/catalog IDs nor a count of children proves a parent.
+        else if (!DisplayFamilies(rows) || !BatchMoneyBasis(document) ||
+            !FlattenClipboardFamilies(rows).SequenceEqual(entries.Select(e => (e.Row,e.ParentOrdinal))))
             return null;
         try
         {
@@ -82,18 +124,9 @@ internal sealed partial class SqlRootPositionInsertCommand
             if (!Members(shown).SequenceEqual(InsertedMembers(ids))) return null;
             var displayed = document.Rows.Where(r => !r.IsSystem && idSet.Contains(r.Id)).ToArray();
             if (displayed.Length != ids.Length) return null;
-            static decimal? Native(decimal? value) => value.HasValue ? Money.FromDouble((double)value.Value) : null;
             for (int i=0; i<ids.Length; i++)
-            {
-                var r = displayed[i]; var input = entries[i].Row;
-                var parent = ExpectedClipboardParent(ids,i);
-                if (r.Id != ids[i] || r.SystemId != system || r.IsSub != parent.HasValue || r.IsAreaSummary || r.OutOfKp ||
-                    r.ParentPositionId != parent || r.Name != input.Name || r.Unit != input.Unit || r.Note != input.Note ||
-                    r.Basis != "" || r.CostColor != "" || r.AreaManual.HasValue ||
-                    r.Formulas != input.Formulas || r.Qty != Money.FromDouble((double)input.Qty) ||
-                    r.Price != Money.FromDouble((double)input.Price) || r.PurchasePrice != Native(input.PurchasePrice) ||
-                    r.WorkPrice != Native(input.WorkPrice)) return null;
-            }
+                if (displayed[i].Id!=ids[i] || !MatchesDisplayRow(displayed[i],entries[i].Row,system,ExpectedClipboardParent(ids,i)))
+                    return null;
             return new(ids, rows);
         }
         catch (InvalidDataException) { return null; }
