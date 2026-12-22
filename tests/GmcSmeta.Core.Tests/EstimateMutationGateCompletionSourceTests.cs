@@ -22,6 +22,24 @@ public sealed class EstimateMutationGateCompletionSourceTests
     }
 
     [Fact]
+    public void SummaryParallelQuantitySharesFifoOnlyForIndependentPublishedRootRows()
+    {
+        var summary = Source("EstimateView.CostSummary.cs");
+        var gate = summary[summary.IndexOf("private bool SummaryBurstQuantityReady", StringComparison.Ordinal)..
+            summary.IndexOf("private bool ScopedSummaryNumericReady", StringComparison.Ordinal)];
+        AssertOrdered(gate, "column != \"qty\"", "_summaryMode != \"kp\"", "row.HasKids", "row.MemberIds is not [var id]",
+            "SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity)", "source.FormulaEvidence.Equals(basis.FormulaEvidence)",
+            "ScopedCellBurstCurrent(burst, summary: true)", "!burst.Accepted.Any(item => item.Id == id)",
+            "HasDisplayedGroup: false", "prepared.Intent.AtomicGroupId is null", "!ScopedSummaryInlineAdmissionCurrent(edit)",
+            "!IsSummaryBurstQuantityCommand(prepared, id)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "return EnqueueScopedBurstInput");
+        var queue = Source("EstimateView.ScopedCells.cs");
+        AssertOrdered(queue, "private bool EnqueueScopedBurstInput(", "_scopedOrder.Reserve()", "queue.EnqueueScoped(prepared, reservation)",
+            "burst.Accepted.Add(accepted)", "accepted.PricePreview = beginPreview()", "var receipt = await item.Completion",
+            "await queue.SealScopedAndDrainAsync()", "SqlWriteExecutor.ReconcileOwnedSchema32",
+            "RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true)");
+    }
+
+    [Fact]
     public void StageActionsRecheckActiveDocumentAndSelectionAtTheWriteGate()
     {
         var batch = Source("EstimateView.InlineStages.Batch.cs");
@@ -483,7 +501,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         AssertOrdered(accept, "!ScopedCellInputReady(document, row, field)",
             "!ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch)",
             "reservation = _scopedOrder.Reserve();", "queue.EnqueueScoped(prepared, reservation);",
-            "burst.Accepted.Add(", "burst.Pending.Add((row.Id, field));");
+            "burst.Accepted.Add(", "burst.Pending.Add((id, field));");
         Assert.Contains("TryGetInlineStageDisplayRow(row.Id, out var source)", formula);
         Assert.Contains("_stageReadbackRequired || Volatile.Read(ref _pendingWrites) > 0", reload);
         Assert.Contains("if (!await RefreshInlineStagesAsync())", reload);

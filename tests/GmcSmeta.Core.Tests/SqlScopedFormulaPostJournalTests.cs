@@ -92,6 +92,8 @@ public sealed class SqlScopedFormulaPostJournalTests
         SqlWriteExecutionResult Confirm(SqlPurchasePriceKeyCommand action) => new(SqlWriteExecutionState.ConfirmedApplied,
             new SqlWriteReceipt(action.Intent, action.Intent.Changes.Select(change =>
                 new SqlWriteAppliedChange(change.Target, change.Expected, change.Desired))));
+        var preview = GmcSmeta.Core.Domain.MaterialsMerge.PreparedCellText(command.Intent.Changes, [original.PositionId], "qty");
+        Assert.Equal(text == "9" ? "9" : "6", preview); // the native desired number, not "=1*6"
         Assert.Equal(journalProof, command.RequiresOwnedFormulaCreationJournalProof);
         Assert.Equal(unchanged, command.Intent.Changes.All(c => c.Expected.Equals(c.Desired)));
         if (journalProof)

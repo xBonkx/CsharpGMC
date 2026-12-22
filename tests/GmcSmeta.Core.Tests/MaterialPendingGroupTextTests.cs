@@ -18,6 +18,17 @@ public sealed class MaterialPendingGroupTextTests
     }
 
     [Fact]
+    public void QuantityTakesOnlyTheIntendedSingletonAndDoesNotFormatMoney()
+    {
+        SqlWriteChange[] changes = [Change(8,"formula_qty","=1/8"), Change(8,"qty",0.125d)];
+        Assert.Equal("0,125", MaterialsMerge.PreparedCellText(changes, [8], "qty"));
+        Assert.Null(MaterialsMerge.PreparedCellText(changes, [7], "qty"));
+        Assert.Null(MaterialsMerge.PreparedCellText([changes[0]], [8], "qty"));
+        Assert.Null(MaterialsMerge.PreparedCellText(changes.Append(Change(9,"qty",0.125d)), [8,9], "qty"));
+        Assert.Null(MaterialsMerge.PreparedCellText([Change(8,"qty",null)], [8], "qty"));
+    }
+
+    [Fact]
     public void MissingPlanIsNotZeroAndMixedValuesAreNotPaintedAsOnePrice()
     {
         Assert.Equal("", MaterialsMerge.PreparedCellText([Change(1,"purchase_price",null)], [1], "purchase_price"));

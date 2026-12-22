@@ -199,7 +199,8 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("captureFormulaEffects:parsed.Quantity<=0.000001m", method);
         Assert.Contains("deletionInputFormula:parsed.Formula.Contains('@')?parsed.Formula:\"\"", method);
         Assert.Contains("SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId", method);
-        Assert.Contains("await SubmitScopedExtraAsync(command,row.Name+\": \"+input)", method);
+        Assert.Contains("await SubmitScopedExtraQuantityInput(row,sheet,SqlWriteExecutor.Prepare(command.Intent,command),input)",method);
+        Assert.Contains("var completion=BeginScopedActWrite(prepared,row.Name+\": \"+input);",scoped);
         var extra = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("if(formula.Contains('@'))", extra);
         Assert.Contains("original.LinkedDeletionTarget!=positionId || original.DeletionInputFormula!=formula", extra);
@@ -230,7 +231,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0 ||",method);
         Assert.Contains("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))",method);
         Assert.True(method.IndexOf("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))",StringComparison.Ordinal) <
-            method.IndexOf("await BeginScopedActWrite(",StringComparison.Ordinal));
+            method.IndexOf("await SubmitScopedExtraQuantityInput(row,sheet,SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),input)",StringComparison.Ordinal));
         Assert.Contains("if(graphOnly)\n                throw",method);
         Assert.Contains("if(!ScopedExtraQuantityRowAvailable(row) || !IsCurrentReadCommand(target)",method);
         Assert.Contains("ScopedExtraQuantityRowAvailable(scopedRow)",Read("GmcSmeta.App/ActsEditorView.xaml.cs"));

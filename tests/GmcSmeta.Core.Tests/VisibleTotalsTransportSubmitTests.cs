@@ -58,7 +58,7 @@ public sealed class VisibleTotalsTransportSubmitTests
     }
 
     [Fact]
-    public void Every_admitted_totals_article_displays_only_entered_value_before_sql_path()
+    public void Every_admitted_totals_article_displays_entered_value_before_sql_path()
     {
         var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
         var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
@@ -74,6 +74,25 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("_totalsPendingDisplay is not null || _totalsBindingIncomplete", pane);
         Assert.Contains("cellOutcome: outcomeCallback", shared);
         Assert.DoesNotContain("⏳", helper);
+    }
+
+    [Fact]
+    public void DirectTotalsTilesUseExistingCalculatorWithoutReplacingConfirmedRowsOrOriginals()
+    {
+        var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
+        var preview = helper[helper.IndexOf("private void PreviewDirectTotalsTiles", StringComparison.Ordinal)..
+            helper.IndexOf("private SqlTotalsArticle? PlainTotalsArticle", StringComparison.Ordinal)];
+        Assert.Contains("!transport.Direct", preview);
+        Assert.Contains("!shown.SameTotals(data)", preview);
+        Assert.Contains("data.PreviewLine(transport.Row.Key, column, value)", preview);
+        Assert.Contains("preview.ArticleSubtotals()", preview);
+        Assert.Contains("pending.RestoreTiles = () => RenderTotalsTiles(data", preview);
+        Assert.Contains("(_totalsPendingDisplay is null || isOwned()) && SameDisplay()", preview);
+        Assert.DoesNotContain("_costTotalsData =", preview);
+        Assert.DoesNotContain("_totalsShownData =", preview);
+        Assert.Contains("pending?.RestoreTiles?.Invoke();", helper);
+        var paint = helper.IndexOf("PreviewDirectTotalsTiles(transport, column, value, pending, IsOwned)", StringComparison.Ordinal);
+        Assert.True(paint >= 0 && paint < helper.IndexOf("await save(IsOwned, Complete);", StringComparison.Ordinal));
     }
 
     [Fact]

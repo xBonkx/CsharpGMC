@@ -541,23 +541,29 @@ public partial class EstimateView
 
         // ItemsSource, row notifications and each tile setter can synchronously re-enter navigation.
         // Never resume an obsolete scoped projection on the reused panel.
-        // плитки (cost_totals_view._show)
-        if (publicationCurrent?.Invoke() == false) return;
+        if (RenderTotalsTiles(d, view, costSum, sellSum, publicationCurrent))
+            _totalsShownData = d;
+    }
+
+    private static bool RenderTotalsTiles(CostTotalsData d, EstimateTotalsPanel view,
+        decimal costSum, decimal sellSum, Func<bool>? publicationCurrent)
+    {
+        if (publicationCurrent?.Invoke() == false) return false;
         view.TotalsTileCostValue.Text = Money.Format(costSum);
-        if (publicationCurrent?.Invoke() == false) return;
+        if (publicationCurrent?.Invoke() == false) return false;
         view.TotalsTileSellCaption.Text = d.VatTop ? "Розница — всего с НДС" : "Розница — всего";
-        if (publicationCurrent?.Invoke() == false) return;
+        if (publicationCurrent?.Invoke() == false) return false;
         view.TotalsTileSellValue.Text = Money.Format(d.VatTop ? d.Total : sellSum);
         var marg = sellSum - costSum;
         var pct = TotalsPct(costSum, sellSum);
-        if (publicationCurrent?.Invoke() == false) return;
+        if (publicationCurrent?.Invoke() == false) return false;
         view.TotalsTileMarginValue.Text = pct.Length > 0
             ? $"{Money.Format(marg)}  ·  {pct}"
             : sellSum != 0m ? Money.Format(marg) : "—";
-        if (publicationCurrent?.Invoke() == false) return;
+        if (publicationCurrent?.Invoke() == false) return false;
         view.TotalsTileMarginValue.Foreground = marg < 0m
             ? CellRenderBrushes.Danger : CellRenderBrushes.Text;
-        _totalsShownData = d;
+        return publicationCurrent?.Invoke() != false;
     }
 
     // The rows and tiles depend on the figures and, for the editable articles,

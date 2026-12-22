@@ -102,6 +102,16 @@ public partial class EstimateView
         return BeginCostTabIdentityPreview(row, "qty", NumberText.QtyText(quantity ?? 0m));
     }
 
+    private Action<PendingCellOutcome>? BeginPreparedCostTabQuantityPreview(object row, IReadOnlyList<long> ids,
+        SqlWritePreparedCommand prepared)
+    {
+        if (ids is not [var id] || prepared.Adapter is not SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.Quantity } ||
+            (row is MaterialsRow m ? m.PositionId : row is SummaryRow s ? s.PositionId : 0) != id)
+            return null;
+        var text = MaterialsMerge.PreparedCellText(prepared.Intent.Changes, ids, "qty");
+        return text is null ? null : BeginCostTabIdentityPreview(row, "qty", text);
+    }
+
     // A prepared scalar already has its original native value. Paint only when the
     // same editor reaches the FIFO, without waiting for SQL or changing that proof.
     private Task SubmitScalarCostTabQuantityAsync(SqlWritePreparedCommand prepared, IReadOnlyList<long> ids,
@@ -110,7 +120,7 @@ public partial class EstimateView
         Action<PendingCellOutcome>? preview = null;
         return SubmitScopedCellAsync(prepared, ids, name, "qty", input, ownerBeforeAdmission: current,
             cellOutcome: outcome => NotifyPendingCellOutcome(preview, outcome),
-            displayAccepted: () => { if (current()) preview = BeginCostTabQuantityPreview(row, input); });
+            displayAccepted: () => { if (current()) preview = BeginPreparedCostTabQuantityPreview(row, ids, prepared); });
     }
 
     private async Task SubmitScopedCostCompanyQuantityAsync(object row,ScopedFinancialBasis basis,long[] ids,string name,string input,

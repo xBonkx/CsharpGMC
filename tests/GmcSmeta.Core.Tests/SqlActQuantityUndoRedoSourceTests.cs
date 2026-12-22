@@ -183,7 +183,7 @@ public sealed class SqlActQuantityUndoRedoSourceTests
         var capture=scoped.IndexOf("SqlActQuantityCommand.CaptureForExtraSheetAsync",add,StringComparison.Ordinal);
         var plan=scoped.IndexOf("SqlActQuantityCommand.CreateFormulaOwnedSchema32",capture,StringComparison.Ordinal);
         var refusal=scoped.IndexOf("if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))",plan,StringComparison.Ordinal);
-        var submit=scoped.IndexOf("await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand)",refusal,StringComparison.Ordinal);
+        var submit=scoped.IndexOf("await SubmitScopedExtraQuantityInput(row,sheet,SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand)",refusal,StringComparison.Ordinal);
         Assert.True(capture>add && plan>capture && refusal>plan && submit>refusal);
         Assert.DoesNotContain("parsed.Quantity>0.000001m",scoped[refusal..submit]);
         Assert.Contains("linkedDeletionTarget.HasValue && displayedGraph is {Header.Identity.GrossAdjustmentCents:not 0L}",scoped);

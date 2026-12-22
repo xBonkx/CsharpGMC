@@ -60,7 +60,7 @@ public partial class EstimateView
     private void PublishScopedMaterialsSnapshot(ScopedMaterialsSnapshot scoped, MaterialsPreparedProjection prepared,
         string localRevision, MaterialsSupplierPublication? supplierPublication = null,
         bool supplierMatches = false, long pricePreviewReadback = 0, bool prewarm = false,
-        CostTabIdentityPreview? identityReadback = null)
+        CostTabIdentityPreview[]? identityReadback = null)
     {
         var visit = _materialsFeedVisit;
         var load = _materialsLoadVersion;

@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Windows.Controls;
 using GmcSmeta.App;
 using GmcSmeta.Core.Domain;
+using GmcSmeta.Core.Db;
 
 namespace GmcSmeta.App.Checks;
 
@@ -26,14 +27,20 @@ internal static class UiResponseChecks
             complete(PendingCellOutcome.Rejected);
             Require(Display() != "123,00", "Rejected value remained displayed");
         }
-        var ks = new KsRowVm { Now = "2", NowValue = 2m, NowRaw = "=1+1" };
-        var old = ks.BeginQuantityPreview("3");
-        var current = ks.BeginQuantityPreview("4");
+        var ks = new KsRowVm { Now = "2", NowValue = 2m, NowRaw = "=1+1", Amount = "20,00" };
+        var old = ks.BeginQuantityPreview("3", "30,00");
+        var current = ks.BeginQuantityPreview("4", "40,00");
         ks.CompleteQuantityPreview(old, PendingCellOutcome.Rejected);
-        Require(ks.DisplayNow == "4" && ks.Now == "2" && ks.NowValue == 2m && ks.NowRaw == "=1+1", "KS preview changed its basis or accepted late rollback");
+        Require(ks.DisplayNow == "4" && ks.Now == "2" && ks.NowValue == 2m && ks.NowRaw == "=1+1" && ks.DisplayAmount == "40,00" && ks.Amount == "20,00", "KS preview changed its basis or accepted late rollback");
         ks.CompleteQuantityPreview(current, PendingCellOutcome.Uncertain);
+        Require(ks.DisplayAmount == "40,00" && ks.Amount == "20,00", "Unknown commit published a confirmed amount");
         ks.Now = "4";
-        Require(ks.DisplayNow == "4", "Authoritative KS publication failed");
+        ks.Amount = "40,01";
+        Require(ks.DisplayNow == "4" && ks.DisplayAmount == "40,01", "Authoritative KS publication failed");
+        var refused = ks.BeginQuantityPreview("", "");
+        Require(ks.DisplayAmount == "" && ks.Amount == "40,01", "Pending removal cleared the original");
+        ks.CompleteQuantityPreview(refused, PendingCellOutcome.Rejected);
+        Require(ks.DisplayAmount == "40,01", "Rejected clear lost the confirmed amount");
         var summary = new EstimateView.SummaryRow { PriceUnitText = "1", CostUnitText = "2", WorkCostText = "3", WorkSellText = "4" };
         var reject = summary.BeginSalePricePreview("99", "w_ucost");
         Require(summary.PreviewWorkCostText == "99" && summary.PreviewSalePriceText == "1" && summary.WorkCostText == "3", "SMR cost preview targeted another cell");
@@ -55,8 +62,33 @@ internal static class UiResponseChecks
         transport(PendingCellOutcome.Confirmed);
         summary.ClearSalePricePreview();
         Require(summary.PreviewTotalCostText == "5", "Transport readback did not replace pending amount");
+        CheckPreparedSummaryClear();
         CheckOrder();
         Console.WriteLine("PASS UI response: numeric/KS/SMR display, unchanged originals, late rollback and one-row Move/rollback without Reset");
+    }
+
+    private static void CheckPreparedSummaryClear()
+    {
+        EstimateView.SummaryRow Row(long id) => new() { PositionId = id, MemberIds = [id] };
+        SqlWriteChange Change(SqlWriteEntity entity, long id, string field, object? to) =>
+            new(new(entity, id, field), SqlWriteValue.From(5d), SqlWriteValue.From(to));
+        var selected = new[] { Row(1), Row(2), Row(3), Row(4), Row(5),
+            new EstimateView.SummaryRow { Kind = "system", PositionId = 3, MemberIds = [3] } };
+        SqlWriteChange[] changes = [Change(SqlWriteEntity.Position, 3, "work_cost", null),
+            Change(SqlWriteEntity.Position, 1, "work_cost", 0d), Change(SqlWriteEntity.Act, 2, "work_cost", null),
+            Change(SqlWriteEntity.Position, 4, "price", 0d), Change(SqlWriteEntity.Position, 5, "work_sell", null),
+            Change(SqlWriteEntity.Position, 900, "work_cost", null)];
+        Require(EstimateView.SummaryNativeClearRows(selected, "work_cost", changes) is [var work] && ReferenceEquals(work, selected[2]),
+            "Work clear preview included unselected rows, a heading, explicit zero or another entity");
+        Require(EstimateView.SummaryNativeClearRows(selected, "price", changes) is [var price] && ReferenceEquals(price, selected[3]),
+            "Customer price cleared to native zero did not display as empty");
+        var notifications = new List<string?>();
+        selected[0].PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
+        var receipt = selected[0].BeginSalePricePreview("Поставщик", "supplier");
+        receipt(PendingCellOutcome.Uncertain);
+        receipt(PendingCellOutcome.Rejected);
+        Require(notifications.SequenceEqual(new[] { "PreviewSupplierText", "PreviewSupplierText" }),
+            "Supplier preview invalidated unrelated columns or repainted on unknown outcome");
     }
 
     private static void CheckOrder()

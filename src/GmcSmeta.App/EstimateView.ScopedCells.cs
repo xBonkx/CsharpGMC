@@ -57,6 +57,8 @@ public partial class EstimateView
         string nonce, string connection, InlineStagesSnapshot? stageSnapshot)
     {
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
+        internal Func<bool>? SummaryOwner { get; init; }
+        internal Action? FinishSummaryRow { get; set; }
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;
         internal string Nonce { get; } = nonce;
@@ -158,12 +160,14 @@ public partial class EstimateView
          !_stageReadbackRequired && _stageCellConfirmation is null &&
          stages.Revision == _serverRevision && stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch);
 
-    private bool ScopedCellBurstCurrent(ScopedCellBurst burst) =>
+    private bool ScopedCellBurstCurrent(ScopedCellBurst burst, bool summary = false) =>
         ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
         burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
-        !_refreshing && _reloadCancellation is null && _visibleEstimateMode == "estimate" &&
+        !_refreshing && _reloadCancellation is null &&
+        (summary ? _visibleEstimateMode == "summary" && burst.SummaryOwner?.Invoke() == true
+                 : _visibleEstimateMode == "estimate" && burst.SummaryOwner is null) &&
         ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
@@ -192,13 +196,20 @@ public partial class EstimateView
             return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
             _inlineStagesOn ? _inlineStagesData : null);
+        return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, prepared,
+            () => BeginScopedPricePreview(row, field, input));
+    }
+
+    private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,
+        SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null)
+    {
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
             SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);
             return false;
         }
-        var recovery = _cellRecovery.Begin([(long)row.Id], field, input, row.Source.Name);
-        var queue = GetOrCreateScopedQueue(burst.Connection, cursor.ProtocolEpoch);
+        var recovery = _cellRecovery.Begin([id], field, input, name);
+        var queue = GetOrCreateScopedQueue(burst.Connection, burst.Cursor.ProtocolEpoch);
         OrderedWriteGate.Ticket? reservation = null;
         Task<ContractCellSaveQueue.Receipt> completion;
         try
@@ -215,9 +226,10 @@ public partial class EstimateView
                 with { ScopedIntent = prepared.Intent });
         }
         _scopedCellBurst = burst;
-        var accepted = new ScopedCellInput(row.Id, field, prepared, recovery, completion);
+        var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
         burst.Accepted.Add(accepted);
-        burst.Pending.Add((row.Id, field));
+        burst.FinishSummaryRow = finishIdleRow;
+        burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
         if (!burst.Running)
         {
@@ -229,7 +241,7 @@ public partial class EstimateView
             InvalidateSparseReadback();
             _ = CollectScopedCellReceiptsAsync(burst, queue);
         }
-        try { accepted.PricePreview = BeginScopedPricePreview(row, field, input); }
+        try { accepted.PricePreview = beginPreview(); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         SetStatus("Сохранение ячеек…", false);
         return true;
@@ -312,7 +324,12 @@ public partial class EstimateView
             // after the retry timer. If another editor owns the grid, the
             // ordinary timer still retries without interrupting that edit.
             if (_serverConflict) RunRequestedRefreshNow();
-            else _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
+            else if (burst.SummaryOwner is null) _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
+            else _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (ReferenceEquals(burst, _scopedCellBurst) && !burst.Running) burst.FinishSummaryRow?.Invoke();
+                RunRequestedRefreshNow();
+            }));
             ShowPendingKpPriceReadback();
         }
     }

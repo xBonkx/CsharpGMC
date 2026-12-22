@@ -21,7 +21,7 @@ public static class MaterialsMerge
 
     // Only the edited cell, never aggregates or the writer's originals. For a merged price
     // use exactly the same per-member rounding as MaterialsMerge.Summarize before formatting.
-    internal static string? PreparedCellText(IEnumerable<SqlWriteChange> changes, long[] ids, string field)
+    internal static string? PreparedCellText(IEnumerable<SqlWriteChange> changes, IReadOnlyList<long> ids, string field)
     {
         var values = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == field)
             .OrderBy(c => c.Target.Id).ToArray();
@@ -31,6 +31,8 @@ public static class MaterialsMerge
         {
             var next = (field, c.Desired.Value) switch
             {
+                ("qty", double q) when ids.Count == 1 && q >= 0d && q < (double)decimal.MaxValue =>
+                    NumberText.QtyText(Money.FromDouble(q)),
                 ("cost_note", null) => "", ("cost_note", string note) => note,
                 ("purchase_price", null) => "", ("price", null) => Money.Format(0m),
                 ("price" or "purchase_price", double d) when d >= 0d && d < (double)decimal.MaxValue =>

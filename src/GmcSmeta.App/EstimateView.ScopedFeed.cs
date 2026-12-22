@@ -35,7 +35,7 @@ public partial class EstimateView
             ++_scopedEstimateVisit;
             ClearScopedEstimatePricePreviews();
             ClearMaterialsSalePreviews();
-            ClearCostTabIdentityPreview(_costTabIdentityPreview);
+            ClearCostTabIdentityPreviewForTab();
             StopScopedEstimatePolling();
         };
         EstimateTablePanel.IsVisibleChanged += (_, _) =>

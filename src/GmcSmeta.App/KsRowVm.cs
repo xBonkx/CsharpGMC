@@ -61,25 +61,28 @@ public sealed class KsRowVm : INotifyPropertyChanged
         set
         {
             var hadPreview = _quantityPreview?.Clear() == true;
-            if (SetField(ref _now, value) || hadPreview) Raise(nameof(DisplayNow));
+            if (SetField(ref _now, value) || hadPreview) Raise(nameof(DisplayNow), nameof(DisplayAmount));
         }
     }
     private PendingCellDisplay? _quantityPreview;
     public string DisplayNow => _quantityPreview?.Text ?? Now;
-    internal PendingCellDisplay.Edit BeginQuantityPreview(string text)
+    private string? _previewAmount;
+    public string DisplayAmount => _quantityPreview?.Text is not null ? _previewAmount ?? Amount : Amount;
+    internal PendingCellDisplay.Edit BeginQuantityPreview(string text, string? amount = null)
     {
         var token = (_quantityPreview ??= new()).Begin(text);
-        Raise(nameof(DisplayNow));
+        _previewAmount = amount;
+        Raise(nameof(DisplayNow), nameof(DisplayAmount));
         return token;
     }
     internal void CompleteQuantityPreview(PendingCellDisplay.Edit token, PendingCellOutcome outcome)
     {
-        if (_quantityPreview?.Complete(token, outcome) == true) Raise(nameof(DisplayNow));
+        if (_quantityPreview?.Complete(token, outcome) == true) Raise(nameof(DisplayNow), nameof(DisplayAmount));
     }
     public string Left { get => _left; set => SetField(ref _left, value); }
     public string Issued { get => _issued; set => SetField(ref _issued, value); }
     public string Price { get => _price; set => SetField(ref _price, value); }
-    public string Amount { get => _amount; set => SetField(ref _amount, value); }
+    public string Amount { get => _amount; set { if (SetField(ref _amount, value)) Raise(nameof(DisplayAmount)); } }
     public bool InAct { get => _inAct; set { if (SetField(ref _inAct, value)) Raise(nameof(NowCellWeight)); } }
     public bool Warn { get => _warn; set { if (SetField(ref _warn, value)) Raise(nameof(NowCellFore)); } }
     public bool OverLeft { get => _overLeft; set { if (SetField(ref _overLeft, value)) Raise(nameof(LeftCellFore), nameof(LeftToolTip)); } }

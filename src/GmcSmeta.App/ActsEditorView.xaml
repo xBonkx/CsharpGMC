@@ -295,7 +295,7 @@
                                         ElementStyle="{StaticResource CompactCostCenter}" HeaderStyle="{StaticResource KsQuantityHeader}"/>
                     <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Price" Header="Цена" Binding="{Binding Price}" Width="88" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
-                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Amount" Header="Сумма в акте" Binding="{Binding Amount}" Width="108" IsReadOnly="True"
+                    <DataGridTextColumn local:TableColumnMenu.FitDisplayPath="Amount" Header="Сумма в акте" SortMemberPath="Amount" Binding="{Binding DisplayAmount, Mode=OneWay}" Width="108" IsReadOnly="True"
                                         ElementStyle="{StaticResource CompactCostMoney}" HeaderStyle="{StaticResource KsMoneyHeader}"/>
                 </DataGrid.Columns>
             </DataGrid>

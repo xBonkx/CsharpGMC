@@ -13,11 +13,12 @@ public partial class EstimateView
         internal bool Settled { get; set; }
         internal bool Materials => Row is MaterialsRow;
     }
-    private CostTabIdentityPreview? _costTabIdentityPreview;
+    // A display belongs to exactly one row reference and field. A late outcome
+    // may settle its token, never the next edit or a second visible row.
+    private readonly Dictionary<PendingCellDisplay, CostTabIdentityPreview> _costTabPreviews = new();
 
     private Action<PendingCellOutcome> BeginCostTabIdentityPreview(object row, string field, string text)
     {
-        ClearCostTabIdentityPreview(_costTabIdentityPreview);
         var (slots, property) = field switch
         {
             "name" => (IdentityNamePreviews, nameof(MaterialsRow.PreviewIdentityName)),
@@ -26,30 +27,32 @@ public partial class EstimateView
             _ => throw new ArgumentOutOfRangeException(nameof(field))
         };
         var display = slots.GetValue(row, static _ => new());
-        var pending = _costTabIdentityPreview = new(row, property, display, display.Begin(text));
+        var pending = _costTabPreviews[display] = new(row, property, display, display.Begin(text));
         NotifyCostTabIdentityPreview(pending);
         return outcome =>
         {
-            if (!ReferenceEquals(_costTabIdentityPreview, pending)) return;
+            if (!_costTabPreviews.TryGetValue(display, out var current) || !ReferenceEquals(current, pending)) return;
             if (outcome == PendingCellOutcome.Rejected) ClearCostTabIdentityPreview(pending);
             else pending.Settled = display.Complete(pending.Edit, outcome);
         };
     }
 
-    private CostTabIdentityPreview? CaptureCostTabIdentityReadback(bool materials) =>
-        _costTabIdentityPreview is { Settled: true } pending && pending.Materials == materials &&
-        !_scopedWritePending && _scopedUnresolved is null && Volatile.Read(ref _pendingWrites) == 0 ? pending : null;
+    private CostTabIdentityPreview[]? CaptureCostTabIdentityReadback(bool materials) =>
+        _costTabPreviews.Count != 0 && !_scopedWritePending && _scopedUnresolved is null && Volatile.Read(ref _pendingWrites) == 0
+            ? _costTabPreviews.Values.Where(p => p.Settled && p.Materials == materials).ToArray() : null;
 
-    private void ClearCostTabIdentityPreviewForTab(bool materials)
+    private void ClearCostTabIdentityPreviewForTab(bool? materials = null) =>
+        ClearCostTabIdentityPreview(_costTabPreviews.Values.Where(p => materials is null || p.Materials == materials).ToArray());
+
+    private void ClearCostTabIdentityPreview(CostTabIdentityPreview[]? captured)
     {
-        if (_costTabIdentityPreview is { } pending && pending.Materials == materials)
-            ClearCostTabIdentityPreview(pending);
+        if (captured is not null) foreach (var pending in captured) ClearCostTabIdentityPreview(pending);
     }
 
-    private void ClearCostTabIdentityPreview(CostTabIdentityPreview? pending)
+    private void ClearCostTabIdentityPreview(CostTabIdentityPreview pending)
     {
-        if (pending is null || !ReferenceEquals(_costTabIdentityPreview, pending)) return;
-        _costTabIdentityPreview = null;
+        if (!_costTabPreviews.TryGetValue(pending.Display, out var current) || !ReferenceEquals(current, pending)) return;
+        _costTabPreviews.Remove(pending.Display);
         if (pending.Display.Complete(pending.Edit, PendingCellOutcome.Rejected))
             NotifyCostTabIdentityPreview(pending);
     }

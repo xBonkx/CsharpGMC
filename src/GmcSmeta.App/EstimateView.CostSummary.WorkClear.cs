@@ -7,6 +7,13 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
+    internal static SummaryRow[] SummaryNativeClearRows(SummaryRow[] selection, string field, IEnumerable<SqlWriteChange> changes)
+    {
+        var cleared = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == field &&
+            (c.Desired.Value is null || field == "price" && c.Desired.Value is 0d)).Select(c => c.Target.Id).ToHashSet();
+        return selection.Where(r => r.Kind == "pos" && r.MemberIds is [var id] && id == r.PositionId && cleared.Contains(id)).ToArray();
+    }
+
     private static bool IsOrdinarySummaryWorkRow(SummaryRow row) =>
         row is { Kind: "pos", PositionId: > 0, SystemId: > 0, IsTransport: false, IsFact: false, HasKids: false,
             SupplierMixed: false, SupplierGroupKey: null, SupplierRaw.Length: 0 } &&
@@ -481,8 +488,17 @@ public partial class EstimateView
                     if (!HasUnsettledCacheWrites) DetachSaveCloseGuard();
                 }
                 if (!Ready()) throw new SqlWriteDependencyException(changed);
+                Action<PendingCellOutcome>? preview = null;
                 await SubmitScopedEstimateAsync(prepared, caption, field, string.Empty,
-                    recoveryPositions: targets, ownerBeforeAdmission: Current);
+                    recoveryPositions: targets, ownerBeforeAdmission: Current,
+                    cellOutcome: outcome => NotifyPendingCellOutcome(preview, outcome),
+                    displayAccepted: () =>
+                    {
+                        var column = field switch { "work_cost" => "w_ucost", "work_sell" => "w_usell", "price" => "m_uprice", _ => null };
+                        if (column is null || _summaryMissingOn || groupedPlan) return;
+                        var edited = SummaryNativeClearRows(selection, field, prepared.Intent.Changes);
+                        preview = BeginSummaryDisplay(edited, column, string.Empty, Current);
+                    });
             }
             catch (Exception ex)
             {

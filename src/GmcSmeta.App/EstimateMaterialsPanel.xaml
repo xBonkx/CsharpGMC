@@ -323,7 +323,7 @@
                                     CellStyle="{StaticResource MaterialsCell}" HeaderStyle="{StaticResource CompactCostTextHeader}">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding Supplier}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                        <TextBlock Text="{Binding PendingSupplier}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    ToolTip="Поставщик — двойной щелчок, чтобы вписать или выбрать из списка. Тот же, что на вкладке «Закупки»."/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>

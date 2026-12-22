@@ -26,7 +26,8 @@ public partial class EstimateView
     }
 
     private static OwnedSummarySnapshot ReadScopedSummarySnapshot(SqlConnection conn, SqlTransaction tx,
-        string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token)
+        string nonce, int contract, bool locked, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken token,
+        Action<CostSummaryData>? displayReady = null)
     {
         var cursor = checkpoint.Cursor;
         var enabledKinds = checkpoint.EnabledKinds;
@@ -38,6 +39,9 @@ public partial class EstimateView
             includeProcurementIdentity: !locked && !cursor.IsPartial && enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind));
         if (document is null || document.Id != contract)
             throw new SqlWriteDependencyException("Документ сводной недоступен.");
+        // The display projection is now complete and immutable. Edit witnesses below are
+        // read-only consumers of it; they (and COMMIT) still gate the editable grid.
+        displayReady?.Invoke(summary);
         // Only fields actually editable on this tab. The same Snapshot
         // supplies exact native values, including NULL, and the financial view.
         var numbers = enabledKinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)
@@ -230,7 +234,7 @@ public partial class EstimateView
     private void PublishLoadedSummary(CostSummaryData data, PreparedSummaryProjection prepared, string revision,
         CellWriteBaseline? baseline, SqlWriteFeedCursor? cursor, SqlWriteFeedCursor? owner,
         OwnedSummarySnapshot? owned = null, IReadOnlySet<string>? kinds = null,
-        CostTabIdentityPreview? identityReadback = null)
+        CostTabIdentityPreview[]? identityReadback = null)
     {
         using var bind = StartupTrace.Measure("embedded_summary_bind");
         var salePreview = _summarySalePreviewOwner;

@@ -6,7 +6,7 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private sealed record SummarySalePreviewOwner(SummaryRow Row);
+    private sealed record SummarySalePreviewOwner(List<Action<PendingCellOutcome>> Cells);
     private SummarySalePreviewOwner? _summarySalePreviewOwner;
 
     private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input)
@@ -39,22 +39,37 @@ public partial class EstimateView
         catch (OverflowException) { return null; } // A display conversion cannot veto the prepared writer.
     }
 
-    private Action<PendingCellOutcome>? BeginSummaryDisplay(ScopedSummaryInlineEdit edit, string field, string text)
+    private Action<PendingCellOutcome>? BeginSummaryDisplay(ScopedSummaryInlineEdit edit, string field, string text) =>
+        BeginSummaryDisplay([edit.Row], field, text, () => ScopedSummaryInlineAdmissionCurrent(edit));
+
+    private Action<PendingCellOutcome>? BeginSummaryDisplay(SummaryRow[] rows, string field, string text, Func<bool> current)
     {
-        var row = edit.Row;
-        if (!ScopedSummaryInlineAdmissionCurrent(edit)) return null;
+        if (rows.Length == 0 || !current()) return null;
         var visit = _summaryFeedVisit;
         var source = SummaryGrid.ItemsSource;
-        ClearSummarySalePreview(_summarySalePreviewOwner);
-        if (!ScopedSummaryInlineAdmissionCurrent(edit) || !ReferenceEquals(source, SummaryGrid.ItemsSource))
-            return null;
-        var token = _summarySalePreviewOwner = new(row);
-        var complete = row.BeginSalePricePreview(text, field);
+        if (_summarySalePreviewOwner is { } previous)
+        {
+            ClearSummarySalePreview(previous);
+            if (_summarySalePreviewOwner is not null || !current() || !ReferenceEquals(source, SummaryGrid.ItemsSource)) return null;
+        }
+        var token = _summarySalePreviewOwner = new(new(rows.Length));
+        bool Owns() => ReferenceEquals(_summarySalePreviewOwner, token) && visit == _summaryFeedVisit &&
+            ReferenceEquals(source, SummaryGrid.ItemsSource);
+        foreach (var row in rows)
+        {
+            var complete = row.BeginSalePricePreview(text, field);
+            if (!Owns()) // A synchronous binding callback may have replaced this publication.
+            {
+                complete(PendingCellOutcome.Rejected);
+                ClearSummarySalePreview(token);
+                return null;
+            }
+            token.Cells.Add(complete);
+        }
         return outcome =>
         {
-            if (ReferenceEquals(_summarySalePreviewOwner, token) && visit == _summaryFeedVisit &&
-                ReferenceEquals(source, SummaryGrid.ItemsSource) && SummaryGrid.Items.Contains(row))
-                complete(outcome);
+            if (outcome == PendingCellOutcome.Rejected) ClearSummarySalePreview(token);
+            else if (Owns()) foreach (var complete in token.Cells) complete(outcome);
         };
     }
 
@@ -62,7 +77,7 @@ public partial class EstimateView
     {
         if (pending is null || !ReferenceEquals(pending, _summarySalePreviewOwner)) return;
         _summarySalePreviewOwner = null;
-        pending.Row.ClearSalePricePreview();
+        foreach (var complete in pending.Cells) complete(PendingCellOutcome.Rejected);
     }
 
     public sealed partial record SummaryRow
@@ -86,31 +101,35 @@ public partial class EstimateView
         internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice")
         {
             var slot = SalePreviews.GetValue(this, static _ => new PendingCellDisplay());
-            PreviewFields.GetValue(this, static _ => new()).Key = field;
+            var key = PreviewFields.GetValue(this, static _ => new());
+            var previous = slot.Text is not null ? key.Key : null;
+            key.Key = field;
             var edit = slot.Begin(text);
-            NotifySalePricePreview();
+            if (previous is not null && previous != field) NotifySalePricePreview(previous);
+            NotifySalePricePreview(field);
             return outcome =>
             {
-                if (slot.Complete(edit, outcome)) NotifySalePricePreview();
+                if (slot.Complete(edit, outcome) && outcome == PendingCellOutcome.Rejected) NotifySalePricePreview(field);
             };
         }
 
         internal void ClearSalePricePreview()
         {
-            if (SalePreviews.TryGetValue(this, out var slot) && slot.Clear()) NotifySalePricePreview();
+            if (SalePreviews.TryGetValue(this, out var slot) && slot.Clear() && PreviewFields.TryGetValue(this, out var key))
+                NotifySalePricePreview(key.Key);
         }
 
-        private void NotifySalePricePreview()
+        private void NotifySalePricePreview(string field)
         {
             try
             {
-                Notify(nameof(PreviewSupplierText));
-                Notify(nameof(PreviewTotalCostText));
-                Notify(nameof(PreviewTotalSellText));
-                Notify(nameof(PreviewSalePriceText));
-                Notify(nameof(PreviewCostText));
-                Notify(nameof(PreviewWorkCostText));
-                Notify(nameof(PreviewWorkSellText));
+                Notify(field switch
+                {
+                    "supplier" => nameof(PreviewSupplierText), "t_cost" => nameof(PreviewTotalCostText),
+                    "t_sell" => nameof(PreviewTotalSellText), "m_ucost" => nameof(PreviewCostText),
+                    "w_ucost" => nameof(PreviewWorkCostText), "w_usell" => nameof(PreviewWorkSellText),
+                    _ => nameof(PreviewSalePriceText)
+                });
             }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }

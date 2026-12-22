@@ -3,7 +3,7 @@ namespace GmcSmeta.Core.Tests;
 public sealed class ScopedSummaryFirstPaintSourceTests
 {
     [Fact]
-    public void ColdReadPostsRowsFromItsSingleCompletedOwnedSnapshotWithoutSettlingTheGrid()
+    public void ColdReadOverlapsOneDisplayProjectionWithWriteWitnessesAndOnlyBindsAfterBothComplete()
     {
         var source = AppResourceSource.ReadSource("EstimateView.CostSummary.cs");
         var load = source.Split("private async Task LoadCostSummaryAsync(")[1]
@@ -18,7 +18,18 @@ public sealed class ScopedSummaryFirstPaintSourceTests
         Assert.DoesNotContain("_summaryRevision =", posted);
         var worker = load.Split("var snapshot = await Task.Run")[1].Split("if (!ReadCurrent()) return;")[0];
         Assert.Single(worker.Split("RunOwnedSchema32OnWorker").Skip(1));
-        Assert.Contains("rows => PostFirstRows(scopedData.Cursor, rows)", worker);
+        Assert.Contains("rows => PostFirstRows(checkpoint.Cursor, rows, previewToken)", worker);
+        Assert.Contains("if (data.Rows.Count <= firstPaintRows || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;", worker);
+        Assert.Contains("previewCancel?.Cancel();", worker);
+        Assert.Contains("await early.ConfigureAwait(false)", worker);
+        Assert.Contains("previewToken.IsCancellationRequested", posted);
+        var shared = AppResourceSource.ReadSource("EstimateView.ScopedSummaryFeed.cs");
+        var data = shared.IndexOf("var summary = SqlServerCostSummary.Summary(", StringComparison.Ordinal);
+        var owner = shared.IndexOf("document.Id != contract", data, StringComparison.Ordinal);
+        var ready = shared.IndexOf("displayReady?.Invoke(summary);", owner, StringComparison.Ordinal);
+        var proof = shared.IndexOf("ReadScopedSummaryNumbers(conn, tx", ready, StringComparison.Ordinal);
+        Assert.True(data >= 0 && data < owner && owner < ready && ready < proof);
+        Assert.Contains("canPreview ? StartProjection : null", worker);
         Assert.Contains("PublishLoadedSummary(snapshot.Data", load);
         Assert.Contains("bool ReadCurrent() => CostReadCurrent(request, version, _summaryLoadVersion, contract, connection)", load);
         Assert.Contains("request.IsCurrent && version == currentVersion", AppResourceSource.ReadSource("EstimateView.CostTabQueue.cs"));

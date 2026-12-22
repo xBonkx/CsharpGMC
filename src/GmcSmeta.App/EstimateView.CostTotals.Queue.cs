@@ -20,6 +20,7 @@ public partial class EstimateView
     private sealed record TotalsPendingDisplay(TotalsRow Row)
     {
         internal PendingCellOutcome? Outcome { get; set; }
+        internal Action? RestoreTiles { get; set; }
     }
     private TotalsPendingDisplay? _totalsPendingDisplay;
 
@@ -28,6 +29,7 @@ public partial class EstimateView
         if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;
         _totalsPendingDisplay = null;
         pending?.Row.SetPendingDisplay(null, "");
+        pending?.RestoreTiles?.Invoke();
     }
 
     private async Task ShowTotalsPendingAsync(TotalsTransportInput transport, string column, decimal? value,
@@ -44,13 +46,18 @@ public partial class EstimateView
             pending.Outcome = outcome;
             if (outcome == PendingCellOutcome.Rejected) ClearTotalsPendingDisplay(pending);
             else if (outcome == PendingCellOutcome.Uncertain)
+            {
                 transport.Row.SetPendingDisplay(column, display + " ?");
+                if (IsOwned()) pending.RestoreTiles?.Invoke();
+            }
         }
         try
         {
             // Value-only overlay. No calculation, native original or editors
             // use it. Binding callbacks can retire the visit before dispatch.
             transport.Row.SetPendingDisplay(column, display);
+            if (!IsOwned() || !transport.Current()) return;
+            PreviewDirectTotalsTiles(transport, column, value, pending, IsOwned);
             if (!IsOwned() || !transport.Current()) return;
             await save(IsOwned, Complete);
         }
@@ -60,6 +67,33 @@ public partial class EstimateView
             // replace this token. Never clear a newer visit's preview.
             if (pending.Outcome is null) ClearTotalsPendingDisplay(pending);
         }
+    }
+
+    // Only ordinary direct articles have a complete local preimage and no stage
+    // redistribution. Keep Rows, SQL originals and _totalsShownData untouched.
+    private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
+        TotalsPendingDisplay pending, Func<bool> isOwned)
+    {
+        if (!transport.Direct || _costTotalsData is not { } data ||
+            _totalsShownData is not { } shown || !shown.SameTotals(data) || TotalsView is not { } view) return;
+        var source = view.TotalsGrid.ItemsSource;
+        var contract = _contractId;
+        bool SameDisplay() => ReferenceEquals(TotalsView, view) &&
+            ReferenceEquals(view.TotalsGrid.ItemsSource, source) && _contractId == contract &&
+            ReferenceEquals(_totalsShownData, shown);
+        try
+        {
+            // Round-trip the native SQL FLOAT using the same conversion as the reader.
+            var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
+            var preview = data.PreviewLine(transport.Row.Key, column, value);
+            var (cost, sell) = preview.ArticleSubtotals();
+            var (oldCost, oldSell) = data.ArticleSubtotals();
+            pending.RestoreTiles = () => RenderTotalsTiles(data, view, oldCost, oldSell,
+                () => (_totalsPendingDisplay is null || isOwned()) && SameDisplay());
+            RenderTotalsTiles(preview, view, cost, sell,
+                () => isOwned() && SameDisplay() && transport.OwnerCurrent());
+        }
+        catch (OverflowException) { } // Display-only; never veto the existing writer.
     }
 
     private SqlTotalsArticle? PlainTotalsArticle(string key, string column) => (key, column) switch

@@ -40,7 +40,7 @@ public sealed class CostTabIdentityPreviewSourceTests
         AssertOrdered(route, "preview=BeginCostTabQuantityPreview(row,value)", "await Task.Run");
         Assert.Contains("ownerBeforeAdmission:Current,cellOutcome:preview", route);
         Assert.Contains("NotifyPendingCellOutcome(preview,PendingCellOutcome.Rejected)", route);
-        Assert.Contains("displayAccepted: () => { if (current()) preview = BeginCostTabQuantityPreview(row, input); }", route);
+        Assert.Contains("displayAccepted: () => { if (current()) preview = BeginPreparedCostTabQuantityPreview(row, ids, prepared); }", route);
         Assert.Contains("SubmitScalarCostTabQuantityAsync(prepared, ids", AppResourceSource.ReadSource("EstimateView.CostSummary.cs"));
         Assert.Contains("SubmitScalarCostTabQuantityAsync(prepared, ids", AppResourceSource.ReadSource("EstimateView.Materials.cs"));
     }

@@ -714,10 +714,35 @@ public partial class ActsEditorView
         };
     }
 
-    private async Task ShowScopedQuantityInputAsync(KsRowVm row,string input,Task completion)
+    private string? PreparedLineAmount(ScopedPending? pending,KsRowVm row)
     {
-        var preview=row.BeginQuantityPreview(input);
+        if(pending?.Command is not { Adapter:SqlActQuantityCommand } prepared || row.OutOfKp ||
+            _scopedInputs?.Quantities.TryGetValue(row.PositionId,out var original)!=true) return null;
+        var basis=original.Rows[0];
+        var index=SqlWriteReceipt.FindTarget(prepared.Intent,basis.Target);
+        if(index<0) return null;
+        var quantity=prepared.Intent.Changes[index].Desired;
+        if(quantity.Value is null) return "";
+        // Reuse the receipt's rate choice (historical line price or source for a new line).
+        // Inspect only this row's fields, never index the whole formula graph per visible row.
+        var desired=new Dictionary<SqlWriteTarget,SqlWriteValue> { [basis.Target]=quantity };
+        index=SqlWriteReceipt.FindTarget(prepared.Intent,basis.HistoricalPriceTarget);
+        if(index>=0) desired[basis.HistoricalPriceTarget]=prepared.Intent.Changes[index].Desired;
+        return quantity.Value is double qty && basis.ReceiptRates(desired).Price?.Value is double rate
+            ? PreviewLineAmount(qty,Money.FromDouble(rate)) : null;
+    }
+
+    private string? PreviewLineAmount(double qty,decimal price)
+    {
+        // An optional projection cannot affect the already admitted SQL operation.
+        try { return Money.Format(LineAmount(Money.FromDouble(qty),price)); }
+        catch(OverflowException) { return null; }
+    }
+
+    private async Task ShowScopedQuantityInputAsync(KsRowVm row,string input,Task completion,string? extraAmount=null)
+    {
         var pending=_scopedPending;
+        var preview=row.BeginQuantityPreview(input,extraAmount ?? PreparedLineAmount(pending,row));
         try { await completion; }
         finally
         {
@@ -727,6 +752,17 @@ public partial class ActsEditorView
             row.CompleteQuantityPreview(preview,uncertain
                 ? PendingCellOutcome.Uncertain : PendingCellOutcome.Rejected);
         }
+    }
+
+    private Task SubmitScopedExtraQuantityInput(KsRowVm row,SqlServerActs.ActSheetData sheet,SqlWritePreparedCommand prepared,string input)
+    {
+        var saved=sheet.Positions.FirstOrDefault(p=>p.PositionId==row.PositionId && p.OutOfKp);
+        var target=saved?.LineId is long lineId ? new SqlWriteTarget(SqlWriteEntity.ActLine,lineId,"qty") : null;
+        var index=target is null ? -1 : SqlWriteReceipt.FindTarget(prepared.Intent,target);
+        var completion=BeginScopedActWrite(prepared,row.Name+": "+input);
+        // Missing/structural postimages wait for the real snapshot. Never multiply raw formula text.
+        if(index<0 || prepared.Intent.Changes[index].Desired.Value is not double qty || qty<=0) return completion;
+        return ShowScopedQuantityInputAsync(row,Qty(Money.FromDouble(qty)),completion,PreviewLineAmount(qty,saved!.LinePrice));
     }
 
     private async Task CommitScopedExtraQuantityAsync(SqlServerActs.ActSheetData sheet,KsRowVm row,string input,Func<bool> SameView)
@@ -769,7 +805,7 @@ public partial class ActsEditorView
                 // change even when the edited cell has a positive input.
                 if(graphOnly && formulaCommand.IsStructural && !ScopedExtraRowAvailable(row))
                     throw new InvalidOperationException("Удаление доппозиции в этой финансовой форме пока недоступно.");
-                await BeginScopedActWrite(SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),row.Name+": "+input);
+                await SubmitScopedExtraQuantityInput(row,sheet,SqlWriteExecutor.Prepare(formulaCommand.Intent,formulaCommand),input);
                 return;
             }
             if(graphOnly)
@@ -786,7 +822,7 @@ public partial class ActsEditorView
                 throw new InvalidOperationException("Появился новый ввод; объём доппозиции не отправлен.");
             var command=SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId,
                 parsed.Quantity,Guid.NewGuid(),_scopedSession,parsed.Formula);
-            await SubmitScopedExtraAsync(command,row.Name+": "+input);
+            await SubmitScopedExtraQuantityInput(row,sheet,SqlWriteExecutor.Prepare(command.Intent,command),input);
         }
         catch(Exception ex)
         {

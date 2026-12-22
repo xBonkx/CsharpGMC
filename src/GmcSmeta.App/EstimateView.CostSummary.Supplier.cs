@@ -204,6 +204,7 @@ public partial class EstimateView
         if (!Ready()) return;
 
         _summarySupplierReadPending = true;
+        Action<PendingCellOutcome>? pending = null;
         try
         {
             var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
@@ -225,6 +226,7 @@ public partial class EstimateView
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (!Ready()) throw new SqlWriteDependencyException("Изменилось выделение. Откройте меню снова.");
 
+            pending = BeginSummaryDisplay(rows, "supplier", input, OwnerCurrent);
             var prepared = await Task.Run(() =>
             {
                 var captured = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, token) =>
@@ -298,14 +300,20 @@ public partial class EstimateView
                 }
                 return;
             }
+            var cellOutcome = pending;
+            pending = null;
             await SubmitScopedCellAsync(prepared, ids, "Поставщик выбранных позиций", "supplier", input,
-                ownerBeforeAdmission: OwnerCurrent);
+                ownerBeforeAdmission: OwnerCurrent, cellOutcome: cellOutcome);
         }
         catch (Exception ex)
         {
             if (!_detached && ReferenceEquals(estimate, _estimate) && _visibleEstimateMode == "summary")
                 SetStatus("Поставщик не сохранён: " + ex.Message, true);
         }
-        finally { _summarySupplierReadPending = false; }
+        finally
+        {
+            NotifyPendingCellOutcome(pending, PendingCellOutcome.Rejected);
+            _summarySupplierReadPending = false;
+        }
     }
 }

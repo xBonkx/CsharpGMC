@@ -535,6 +535,7 @@ public partial class EstimateView
                         (row.IsGroup ? row.MemberIds.Order().SequenceEqual(ids) : row.PositionId == ids[0])) &&
                     ReferenceEquals(grid.CurrentCell.Item, handoffItem) && ReferenceEquals(grid.CurrentCell.Column, handoffColumn);
                 var pricePreview = invoiceFact ? BeginMaterialsInvoiceFactPreview(editor, prepared)
+                    : componentQuantity ? BeginPreparedCostTabQuantityPreview(row, ids, prepared)
                     : BeginMaterialsPreparedPreview(editor, input, prepared);
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
                     ownerBeforeAdmission: InlineOwnerCurrent, cellOutcome: pricePreview);
@@ -556,6 +557,16 @@ public partial class EstimateView
                 _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
                     ownerBeforeAdmission: ComponentOwnerCurrent);
                 return admitted;
+            }
+            if (field == "cost_price" && row.IsSub || field == "supplier" && prepared.Adapter is SqlProcurementFieldCommand)
+            {
+                // Paint only after the accepted FIFO ticket, never by changing native originals.
+                Action<PendingCellOutcome>? settle = null;
+                _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input,
+                    cellOutcome: outcome => settle?.Invoke(outcome), displayAccepted: () =>
+                        settle = field == "cost_price" ? BeginMaterialsInvoiceFactPreview(editor, prepared)
+                            : BeginMaterialsSupplierPreview(editor, prepared));
+                return true;
             }
             _ = SubmitScopedCellAsync(prepared, ids, "Материалы: " + row.Name, field, input);
             return true;

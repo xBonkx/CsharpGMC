@@ -5,7 +5,7 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note }
+    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier }
 
     public sealed partial class MaterialsRow
     {
@@ -16,6 +16,7 @@ public partial class EstimateView
         public string PendingSaleText => Display(MaterialDisplayCell.Sale, PriceText);
         public string PendingCostText => Display(MaterialDisplayCell.Cost, CostText);
         public string PendingFactText => Display(MaterialDisplayCell.Fact, FactText);
+        public string PendingSupplier => Display(MaterialDisplayCell.Supplier, Supplier);
         public string PendingNoteText => Display(MaterialDisplayCell.Note, NoteText);
         public bool PendingCostMissing => _displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
             ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing;
@@ -44,6 +45,7 @@ public partial class EstimateView
         {
             try
             {
+                PropertyChanged?.Invoke(this, new(nameof(PendingSupplier)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingNoteText)));
                 PropertyChanged?.Invoke(this, new(nameof(NoteTooltip)));
                 PropertyChanged?.Invoke(this, new(nameof(PendingSaleText)));
@@ -88,7 +90,7 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginMaterialsInvoiceFactPreview(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared)
     {
         if (editor.Field != "cost_price" ||
-            editor.Row.Source is not { ParentId: null, IsAreaSummary: false, Work: false, NativeProcurementId: long procurement } ||
+            editor.Row.Source is not { IsAreaSummary: false, Work: false, NativeProcurementId: long procurement } ||
             prepared.Adapter is not SqlProcurementFieldCommand { IsMaterialInvoiceFact: true } ||
             prepared.Intent.Changes.Count != 1 ||
             prepared.Intent.Changes[0].Target != new SqlWriteTarget(SqlWriteEntity.Procurement, procurement, "cost_price"))
@@ -96,13 +98,38 @@ public partial class EstimateView
 
         // Show only the edited invoice field. Effective cost, sums and margin
         // still belong to the authoritative projection. SQL NULL is not zero.
-        var text = prepared.Intent.Changes[0].Desired.Value switch
+        var text = PreparedMaterialUnitText(prepared.Intent.Changes[0].Desired.Value);
+        return text is null ? null : editor.Row.IsSub
+            ? BeginMaterialsCellDisplay(editor, text, MaterialDisplayCell.Fact)
+            : BeginMaterialsPricePreview(editor, text, fact: true);
+    }
+
+    private static string? PreparedMaterialUnitText(object? value) => value switch
+    {
+        null => "",
+        double native when native >= 0d && native < (double)decimal.MaxValue => MatMoney(Money.FromDouble(native)),
+        _ => null
+    };
+
+    private Action<PendingCellOutcome>? BeginMaterialsSupplierPreview(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared)
+    {
+        if (_materialsMode is not ("kp" or "same") || editor.Row.IsGroup || editor.Row.IsSystemHeader ||
+            editor.Row.Source?.NativeProcurementId is not long procurement ||
+            prepared.Adapter is not SqlProcurementFieldCommand { IsMaterialSupplier: true, Field: SqlProcurementField.Supplier } ||
+            editor.SupplierBasis is null || !ReferenceEquals(editor.SupplierBasis, _scopedMaterialsSupplier))
+            return null;
+        var change = prepared.Intent.Changes.SingleOrDefault(c =>
+            c.Target is { Entity: SqlWriteEntity.Procurement, Field: "supplier_id" } && c.Target.Id == procurement);
+        if (change is null) return null;
+        // The displayed name is from the command's exact directory witness, never free-form editor text.
+        var text = change.Desired.Value switch
         {
             null => "",
-            double native when native >= 0d && native < (double)decimal.MaxValue => MatMoney(Money.FromDouble(native)),
+            long id => prepared.Intent.Expectations.SingleOrDefault(e =>
+                e.Target is { Entity: SqlWriteEntity.Supplier, Field: "name" } && e.Target.Id == id)?.Expected.Value as string,
             _ => null
         };
-        return text is null ? null : BeginMaterialsPricePreview(editor, text, fact: true);
+        return text is null ? null : BeginMaterialsCellDisplay(editor, text, MaterialDisplayCell.Supplier);
     }
 
     private Action<PendingCellOutcome>? BeginMaterialsPricePreview(ScopedMaterialsEditor editor, string text,
@@ -116,6 +143,17 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginMaterialsPreparedPreview(ScopedMaterialsEditor editor, string input,
         SqlWritePreparedCommand prepared)
     {
+        // A component shows its unit purchase without the merged-header rounding.
+        if (editor.Row.IsSub && editor.Field == "purchase_price" &&
+            editor.Row.Source is { ParentId: not null, Work: false, IsAreaSummary: false, Fact: null } source &&
+            prepared.Adapter is SqlPurchasePriceKeyCommand)
+        {
+            var change = prepared.Intent.Changes.SingleOrDefault(c =>
+                c.Target is { Entity: SqlWriteEntity.Position, Field: "purchase_price" } && c.Target.Id == source.Id);
+            if (change is null) return null;
+            var price = PreparedMaterialUnitText(change.Desired.Value);
+            return price is null ? null : BeginMaterialsCellDisplay(editor, price, MaterialDisplayCell.Cost);
+        }
         if (!editor.Row.IsGroup && editor.Field != "cost_note") return BeginMaterialsSalePreview(editor, input);
         var cell = editor.Field switch
         {

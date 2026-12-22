@@ -309,10 +309,10 @@ public partial class EstimateView
                 ? EstimateRowViewIndex.OpeningViewportRowBudget(SummaryGrid.ActualHeight, chrome: 38)
                 : EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, chrome: 160);
             var dispatcher = Dispatcher;
-            void PostFirstRows(SqlWriteFeedCursor cursor, SummaryFirstPaintRow[] rows) =>
+            void PostFirstRows(SqlWriteFeedCursor cursor, SummaryFirstPaintRow[] rows, CancellationToken previewToken) =>
                 dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
                 {
-                    if (previewView is null || !ReadCurrent() || !ScopedReadCurrent(cursor) ||
+                    if (previewToken.IsCancellationRequested || previewView is null || !ReadCurrent() || !ScopedReadCurrent(cursor) ||
                         !ReferenceEquals(SummaryView, previewView) || !previewView.IsVisible ||
                         SummaryGrid.ItemsSource is not null || _costSummaryData is not null ||
                         !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
@@ -326,14 +326,41 @@ public partial class EstimateView
                 {
                     if (displayed is not { IsPartial: false })
                         throw new InvalidOperationException("Сначала обновите документ S-01.");
-                    var scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
+                    var canPreview = previewView is not null && firstPaintRows > 0 &&
+                        options is { Mode: "kp", Sort: "kp", MissingOnly: false } && options.Systems.Count == 0 &&
+                        options.CollapsedSystems.Count == 0 && string.IsNullOrWhiteSpace(options.Search) && cache.Groups is null;
+                    using var previewCancel = canPreview ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+                    var previewToken = previewCancel?.Token ?? token;
+                    Task<PreparedSummaryProjection>? early = null;
+                    // Start the existing formatter once; it never accesses the SQL connection.
+                    // A read-only viewport can paint while the same Snapshot loads its write witnesses.
+                    (CostSummaryData Data, OwnedSummarySnapshot Owned, SqlWriteFeedCursor Cursor, IReadOnlySet<string> Kinds) scopedData;
+                    try
                     {
-                        var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed);
-                        var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct);
-                        return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
-                    }, token);
-                    var scopedPrepared = PrepareSummaryProjection(scopedData.Data, options, token, cache,
-                        previewView is null ? null : rows => PostFirstRows(scopedData.Cursor, rows), firstPaintRows);
+                        scopedData = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, ct) =>
+                        {
+                            var checkpoint = CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed);
+                            void StartProjection(CostSummaryData data)
+                            {
+                                if (data.Rows.Count <= firstPaintRows || !checkpoint.Cursor.IsCompletedContinuationOf(displayed)) return;
+                                early = Task.Run(() => PrepareSummaryProjection(data, options, previewToken, cache,
+                                    rows => PostFirstRows(checkpoint.Cursor, rows, previewToken), firstPaintRows), previewToken);
+                            }
+                            var owned = ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,
+                                canPreview ? StartProjection : null);
+                            return (owned.Data, Owned: owned, Cursor: checkpoint.Cursor, Kinds: checkpoint.EnabledKinds);
+                        }, token);
+                    }
+                    catch
+                    {
+                        // Never leave an orphan formatter or publish a queued prefix after SQL failed.
+                        previewCancel?.Cancel();
+                        if (early is not null)
+                            try { await early.ConfigureAwait(false); } catch { /* preserve the original SQL failure */ }
+                        throw;
+                    }
+                    var scopedPrepared = early is null ? PrepareSummaryProjection(scopedData.Data, options, token, cache)
+                        : await early.ConfigureAwait(false);
                     return (Data: (CostSummaryData?)scopedData.Data, Revision: expected, Missing: (CostMissingPriceIndex?)scopedPrepared.Missing,
                         Labels: (Dictionary<long, string>?)scopedPrepared.Input.Labels, Search: (CostSummarySearchIndex?)scopedPrepared.Input.Index,
                         Baseline: (CellWriteBaseline?)null, Prepared: (PreparedSummaryProjection?)scopedPrepared,
@@ -1121,8 +1148,56 @@ public partial class EstimateView
         return Match("system_id", row.SystemId) && Match("name", row.Name) && Match("unit", row.Unit) ? basis : null;
     }
 
+    // Only independent native root quantities share the estimate FIFO. Financial
+    // graphs, grouped rows and a second edit of the same target retain their fence.
+    private bool SummaryBurstQuantityReady(SummaryRow row, string column)
+    {
+        if (column != "qty" || _summaryMode != "kp" || !_isKp || _doc.IsStage || _inlineStagesOn ||
+            _visibleEstimateMode != "summary" || !SummaryPanel.IsVisible || !SummaryDisplayCurrent || _summarySupplierDialogOpen ||
+            _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
+            row.Kind != "pos" || row.IsTransport || row.IsWork || row.HasKids || row.IsFact ||
+            row.SupplierGroupKey is not null || row.MemberIds is not [var id] || id != row.PositionId ||
+            _estimate is not { Locked: false } document || _scopedCursor is not { IsPartial: false } owner ||
+            _scopedSummaryCursor is not { IsPartial: false } cursor || !cursor.IsCompletedContinuationOf(owner) ||
+            _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
+            _scopedSummaryNumbers?.Numbers.TryGetValue((id, "qty"), out var source) != true ||
+            _scopedCells?.Numbers.TryGetValue((id, "qty"), out var basis) != true ||
+            source.Identity is not { ParentId: null, ComponentNumeric: false } || source.Identity.ProtocolEpoch != cursor.ProtocolEpoch ||
+            !SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity) ||
+            !source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence)) return false;
+        return _scopedCellBurst is { } burst
+            ? ScopedCellBurstCurrent(burst, summary: true) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+                !burst.Accepted.Any(item => item.Id == id)
+            : ScopedEstimateReady(document);
+    }
+
+    private static bool IsSummaryBurstQuantityCommand(SqlWritePreparedCommand prepared, long id) =>
+        prepared.Adapter is SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.Quantity, HasDisplayedGroup: false } &&
+        prepared.Intent.AtomicGroupId is null && prepared.Intent.Changes.Count == 2 &&
+        prepared.Intent.Changes.All(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Id == id &&
+            c.Target.Field is "qty" or "formula_qty");
+
+    private bool AcceptSummaryQuantity(ScopedSummaryInlineEdit edit, SqlWritePreparedCommand prepared, string input)
+    {
+        if (!ScopedSummaryInlineAdmissionCurrent(edit) || !SummaryBurstQuantityReady(edit.Row, edit.Field) ||
+            _estimate is not { } document || edit.MemberIds is not [var id] ||
+            !IsSummaryBurstQuantityCommand(prepared, id) ||
+            !ScopedQueueIntentCurrent(prepared, edit.Connection, edit.Nonce, edit.Owner.ProtocolEpoch)) return false;
+        var source = SummaryGrid.ItemsSource;
+        var filter = _summaryTransportFilterVersion;
+        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, edit.Owner, edit.Nonce, edit.Connection, null)
+        {
+            SummaryOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
+                ScopedSummaryInlineAdmissionCurrent(edit)
+        };
+        return EnqueueScopedBurstInput(burst, id, "qty", input, edit.Row.Name, prepared,
+            () => BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared),
+            CaptureScopedSummaryAckIdleRow(document, edit.Owner, edit.MemberIds));
+    }
+
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
+        if (_scopedCellBurst?.SummaryOwner is not null) return SummaryBurstQuantityReady(row, column);
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
         if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null ||
@@ -1506,7 +1581,8 @@ public partial class EstimateView
     internal void SummaryGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
         _scopedSummaryInlineEdit = null;
-        if (_scopedReadNonce is not null && _scopedWritePending)
+        if (_scopedReadNonce is not null && _scopedWritePending &&
+            (e.Row.Item is not SummaryRow quantity || !SummaryBurstQuantityReady(quantity, SummaryColumnKey(e.Column))))
         {
             e.Cancel = true;
             return;
@@ -1581,8 +1657,9 @@ public partial class EstimateView
             _scopedSummaryInlineEdit = null;
             return;
         }
-        if (!SummarySnapshotReady) { e.Cancel = true; return; }
-        if (e.Row.Item is not SummaryRow row) { e.Cancel = true; return; }
+        if (e.Row.Item is not SummaryRow row ||
+            !SummarySnapshotReady && !SummaryBurstQuantityReady(row, SummaryColumnKey(e.Column)))
+        { e.Cancel = true; return; }
         var editor = GridEditInteraction.FindTextEditor(e.EditingElement);
         if (editor is null) { e.Cancel = true; return; }
         var column = SummaryColumnKey(e.Column);
@@ -1733,7 +1810,18 @@ public partial class EstimateView
                 _scopedSummaryInlineEdit = null;
                 if (column == "qty" && row.Kind == "pos" && row.MemberIds is [var position] && position == row.PositionId)
                 {
-                    _ = SubmitScalarCostTabQuantityAsync(prepared, ids, row.Name, text, row, () => ScopedSummaryInlineAdmissionCurrent(edit));
+                    if (_scopedCellBurst?.SummaryOwner is not null ||
+                        IsSummaryBurstQuantityCommand(prepared, position) && SummaryBurstQuantityReady(row, column))
+                    {
+                        if (!AcceptSummaryQuantity(edit, prepared, text))
+                        {
+                            e.Cancel = true;
+                            if (ScopedSummaryInlineAdmissionCurrent(edit)) _scopedSummaryInlineEdit = edit;
+                            SetStatus("Количество не отправлено. Дождитесь сверки Сводной.", true);
+                        }
+                    }
+                    else
+                        _ = SubmitScalarCostTabQuantityAsync(prepared, ids, row.Name, text, row, () => ScopedSummaryInlineAdmissionCurrent(edit));
                     return;
                 }
                 _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,

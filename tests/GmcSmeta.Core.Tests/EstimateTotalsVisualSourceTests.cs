@@ -27,7 +27,7 @@ public sealed class EstimateTotalsVisualSourceTests
         Assert.Contains(guard + "\n            view.TotalsGrid.ItemsSource =", code);
         foreach (var target in new[] { "TotalsTileCostValue.Text", "TotalsTileSellCaption.Text",
             "TotalsTileSellValue.Text", "TotalsTileMarginValue.Text", "TotalsTileMarginValue.Foreground" })
-            Assert.Contains(guard + "\n        view." + target + " =", code);
+            Assert.Contains("if (publicationCurrent?.Invoke() == false) return false;\n        view." + target + " =", code);
     }
 
     [Fact]

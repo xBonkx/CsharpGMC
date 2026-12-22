@@ -175,7 +175,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
             source.IndexOf("private bool TotalsRowsCurrent(", StringComparison.Ordinal)];
         int dropped = show.IndexOf("_totalsShownData = null;", StringComparison.Ordinal);
         int patched = show.IndexOf("source[i].ApplyPresentation(rows[i]);", StringComparison.Ordinal);
-        int lastTile = show.IndexOf("view.TotalsTileMarginValue.Foreground", StringComparison.Ordinal);
+        int lastTile = show.IndexOf("RenderTotalsTiles(d, view, costSum, sellSum, publicationCurrent)", StringComparison.Ordinal);
         int held = show.IndexOf("_totalsShownData = d;", StringComparison.Ordinal);
         Assert.True(dropped >= 0 && patched > dropped && lastTile > patched && held > lastTile);
     }
@@ -259,7 +259,7 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         var scoped = summary[start..end];
         Assert.Contains("SqlFeedSnapshot.RunOwnedSchema32OnWorker", scoped);
         Assert.Contains("CaptureSummaryRecoveryCheckpoint(conn, tx, ct, displayed, summaryBasis, observed)", scoped);
-        Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct)", scoped);
+        Assert.Contains("ReadScopedSummarySnapshot(conn, tx, nonce, contract, locked, checkpoint, ct,", scoped);
         var admission = summary.Split("bool ScopedReadCurrent(")[1].Split("try")[0];
         Assert.Contains("visit == _summaryFeedVisit && ReferenceEquals(document, _estimate)", admission);
         Assert.Contains("ReferenceEquals(observed, _summaryFeedObserved)", admission);
@@ -271,8 +271,11 @@ public sealed class SharedCostTabReadLifecycleSourceTests
         Assert.Contains("Baseline: (CellWriteBaseline?)null", scoped);
         Assert.DoesNotContain("RevisionAsync", scoped);
         Assert.DoesNotContain("ReadCellWriteBaseline", scoped);
-        Assert.True(scoped.IndexOf("}, token);", StringComparison.Ordinal) <
-            scoped.IndexOf("PrepareSummaryProjection", StringComparison.Ordinal));
+        var projection = scoped.IndexOf("early = Task.Run(() => PrepareSummaryProjection", StringComparison.Ordinal);
+        var completed = scoped.IndexOf("}, token);", projection, StringComparison.Ordinal);
+        var settled = scoped.IndexOf("var scopedPrepared = early is null ?", completed, StringComparison.Ordinal);
+        Assert.True(projection >= 0 && completed > projection && settled > completed);
+        Assert.Contains("await early.ConfigureAwait(false)", scoped[settled..]);
         Assert.Contains("if (!ScopedReadCurrent(snapshot.Cursor)) return;", summary);
         Assert.Contains("result?.IsCompletedContinuationOf(displayed) == true", admission);
         Assert.Contains("ReferenceEquals(_scopedSummaryOwner, _scopedCursor)", summary);
