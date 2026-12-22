@@ -281,7 +281,10 @@ public partial class EstimateView
             if (scalarPair && display.PreparedMoneyBatch is {} batch && editor.Row.Source is
                 { ParentId: null, NativeProcurementId: null, Fact: null, Work: false, IsAreaSummary: false } scalarSource &&
                 !editor.Row.HasChildren && IsMaterialsLiteralPairCommand(prepared, scalarSource.Id, editor.Field))
+            {
                 batch.Scalar = sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
+                if (sale) batch.NativeWriter = prepared;
+            }
             return BeginMaterialsCellDisplay(editor, sale ? display.PriceText : display.CostText,
                 sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost, display);
         }
@@ -407,14 +410,32 @@ public partial class EstimateView
         // Keep the established pair path. A third edit additionally needs the actual unretired
         // before/after of BOTH predecessors, not merely two numeric IDs in the pending FIFO.
         if (burst.Accepted.Count == 1) return true;
-        if (_materialsSalePreviews.Count != 2) return false;
+        return MaterialsComponentPaintsCurrent(burst);
+    }
+
+    private static bool ContainsMaterialComponent(ScopedCellBurst burst) => burst.Accepted.Any(a =>
+        a.Command.Adapter is SqlPurchasePriceKeyCommand number && SqlServerCostSummary.LiteralMaterialComponent(number) is not null);
+
+    private bool MaterialsMixedSaleSourceReady(ScopedCellBurst burst, MaterialsRow row) =>
+        OrdinaryEstimateMoneyOwner && ScopedCellBurstCurrent(burst,"materials") && burst.Accepted is [var first] &&
+        first.ConfirmedReceipt is null && first.PricePreview is not null && burst.Pending.Contains((first.Id,"qty")) &&
+        first.Command.Adapter is SqlPurchasePriceKeyCommand number && SqlServerCostSummary.LiteralMaterialComponent(number) is { } part &&
+        row.PositionId != part.Child && row.PositionId != part.Parent && !row.IsSub && !row.HasChildren &&
+        _scopedCursor is { IsPartial:false } owner && _scopedMaterialsCursor is { IsPartial:false } cursor &&
+        ReferenceEquals(cursor,_materialsFeedBasis) && cursor.IsCompletedContinuationOf(owner) && cursor.Version == owner.Version &&
+        _materialsFeedObserved is { } observed && observed.IsCompletedContinuationOf(cursor) && observed.Version == cursor.Version &&
+        MaterialsComponentPaintsCurrent(burst);
+
+    private bool MaterialsComponentPaintsCurrent(ScopedCellBurst burst)
+    {
+        if (_materialsSalePreviews.Count != burst.Accepted.Count) return false;
         var seen = new HashSet<long>();
         foreach (var (display, paint) in _materialsSalePreviews)
         {
             var prior = burst.Accepted.Find(a => a.Id == display.Row.PositionId);
             if (display.Scalar is not null || prior is null || !seen.Add(prior.Id) || paint.SettledAfter != long.MaxValue || paint.Uncertain ||
                 !paint.Financial || paint.SupersededFinancial || paint.Visit != _materialsFeedVisit || !ReferenceEquals(paint.Snapshot, _materialsData) ||
-                paint.Batch is not { ComponentWriter: { } writer, DirectComponent: { } pair } batch || !ReferenceEquals(writer, prior.Command) ||
+                paint.Batch is not { NativeWriter: { } writer, DirectComponent: { } pair } batch || !ReferenceEquals(writer, prior.Command) ||
                 !ReferenceEquals(batch.Inputs, writer.Intent.Changes) || batch.Before.Count != 1 || batch.After.Count != 1 ||
                 !batch.Before.TryGetValue(pair.Child, out var original) || !batch.After.TryGetValue(pair.Child, out var after) ||
                 !_materialsById.TryGetValue(pair.Child, out var current) || !ReferenceEquals(original, current) ||
@@ -428,8 +449,7 @@ public partial class EstimateView
     private void InvalidateMaterialsComponentBurstMoney(ScopedCellBurst burst)
     {
         if (_visibleEstimateMode == "materials" && burst.CostTabOwner is not null &&
-            burst.Accepted.Any(a => a.Command.Adapter is SqlPurchasePriceKeyCommand number &&
-                SqlServerCostSummary.LiteralMaterialComponent(number) is not null))
+            ContainsMaterialComponent(burst))
             ResetMaterialsAggregate(restoreTiles: true);
     }
 
@@ -447,8 +467,12 @@ public partial class EstimateView
     // The full estimate Snapshot normally has no component quantity originals. Request only
     // these exact confirmed children; VerifyScopedFinancialReadback still checks each receipt.
     private long[]? MaterialsComponentReadbackIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts) =>
-        SqlServerCostSummary.MaterialComponentReceiptIds(receipts, _scopedCellBurst?.Accepted is [var a, var b, var c]
-            ? [a.Command, b.Command, c.Command] : null);
+        SqlServerCostSummary.MaterialComponentReceiptIds(receipts, _scopedCellBurst?.Accepted switch
+        {
+            [var qty,var sale] => [qty.Command,sale.Command],
+            [var a,var b,var c] => [a.Command,b.Command,c.Command],
+            _ => null
+        });
 
     private Action<PendingCellOutcome>? BeginMaterialQuantityMoney(MaterialsRow row, IReadOnlyList<long> ids, SqlWritePreparedCommand prepared)
     {
@@ -464,7 +488,7 @@ public partial class EstimateView
                 e.Target == new SqlWriteTarget(SqlWriteEntity.Position, child.Id, "parent_id") && e.Expected.MatchesNative(parent)))
         {
             batch.DirectComponent = ((int)child.Id, (int)parent);
-            batch.ComponentWriter = prepared;
+            batch.NativeWriter = prepared;
         }
         var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);
         return PaintMaterialsCell(row, display.MarkupText, MaterialDisplayCell.Markup, owner, display);

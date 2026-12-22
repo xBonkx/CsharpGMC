@@ -12,7 +12,7 @@ public partial class EstimateView
     {
         internal MaterialDisplayCell? Scalar { get; set; }
         internal (int Child, int Parent)? DirectComponent { get; set; }
-        internal SqlWritePreparedCommand? ComponentWriter { get; set; }
+        internal SqlWritePreparedCommand? NativeWriter { get; set; }
         internal IReadOnlyList<SqlWriteChange>? Inputs { get; init; }
         // Only two independently admitted, literal prices on the same immutable ordinary row may compose.
         internal static CostMaterialsPosition? Join(long id, MaterialMoneyBatch a, MaterialMoneyBatch b)
@@ -192,13 +192,22 @@ public partial class EstimateView
                 // the contract total from the visible group, formatted cells or Materials tiles.
                 ContractTotals? total = null;
                 if (aggregate is not null && projectContract)
-                    total = componentFamily
-                        ? SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!, data, batches.Select(b =>
-                        {
-                            var (child, parent) = b.DirectComponent!.Value;
-                            return new SqlServerCostSummary.MaterialsComponentInput(child, parent, b.Inputs!, b.ComponentWriter);
-                        }), request.Token)
-                        : SqlServerCostSummary.PreviewMaterialsContract(estimate!, data, batches.Select(b => b.Inputs!), request.Token);
+                {
+                    static SqlServerCostSummary.MaterialsComponentInput Component(MaterialMoneyBatch b)
+                    {
+                        var (id, parent) = b.DirectComponent!.Value;
+                        return new(id, parent, b.Inputs!, b.NativeWriter);
+                    }
+                    if (componentFamily)
+                        total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,batches.Select(Component),request.Token);
+                    else if (batches.Length == 2 && Array.Find(batches,b => b.DirectComponent.HasValue) is { } child &&
+                        Array.Find(batches,b => b.Scalar == MaterialDisplayCell.Sale) is { NativeWriter: { } writer } sale &&
+                        ReferenceEquals(sale.Inputs,writer.Intent.Changes) && sale.Before.Count == 1 && sale.After.Count == 1 &&
+                        sale.Before.Values.Single() is { } original && sale.After.TryGetValue(original.Id,out var next) &&
+                        SqlServerCostSummary.MatchesRootSaleSnapshot(writer,original,next))
+                        total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer);
+                    else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token);
+                }
                 return (aggregate, total);
             }, request.Token);
             if (!Current()) return;

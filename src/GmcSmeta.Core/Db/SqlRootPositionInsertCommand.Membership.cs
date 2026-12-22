@@ -123,11 +123,13 @@ internal sealed partial class SqlRootPositionInsertCommand
     private void RequireInsertedTree(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long> created,CancellationToken token)
     {
         var current=Read(conn,tx,original.Identity.ContractId,original.SystemId,expectEmpty:false,token:token);
-        var expected=Members(original).Select(entry=>entry with { Order=ShiftedOrder(entry) })
-            .Concat(created.Select((id,i)=>new SqlSectionOrderOriginal.Entry(id,ExpectedClipboardParent(created,i),insertionOrder+i,null,false))).OrderBy(entry=>entry.Id);
-        if(!SameOwner(current,original) || !Members(current).SequenceEqual(expected))
+        if(!SameOwner(current,original) || !Members(current).SequenceEqual(InsertedMembers(created)))
             throw new SqlWriteDependencyException("Inserted position or surrounding native hierarchy changed.");
     }
+
+    private IEnumerable<SqlSectionOrderOriginal.Entry> InsertedMembers(IReadOnlyList<long> created) =>
+        Members(original).Select(entry=>entry with { Order=ShiftedOrder(entry) })
+            .Concat(created.Select((id,i)=>new SqlSectionOrderOriginal.Entry(id,ExpectedClipboardParent(created,i),insertionOrder+i,null,false))).OrderBy(entry=>entry.Id);
 
     private void ApplyExactOrders(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {

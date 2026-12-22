@@ -26,12 +26,20 @@ public static class EstimateEditPreview
             new Dictionary<int, int> { [quantity.PositionId] = parent }, token);
 
     internal static EstimateDocument? TryComponentQuantities(EstimateDocument source, IReadOnlyList<Edit> edits,
-        IReadOnlyDictionary<int, int> owners, CancellationToken token) => edits.Count == owners.Count &&
-            edits.Count is > 0 and <= 10_000 && edits.All(e => e.Field == "qty" && e.PositionId > 0)
-                ? TryCreateCore(source, [], edits, null, token, owners) : null;
+        IReadOnlyDictionary<int, int> owners, CancellationToken token, Edit? independentSale = null)
+    {
+        if (edits.Count != owners.Count || edits.Count is < 1 or > 10_000 ||
+            edits.Any(e => e.Field != "qty" || e.PositionId <= 0)) return null;
+        if (independentSale is null) return TryCreateCore(source, [], edits, null, token, owners);
+        if (edits is not [var qty] || independentSale.Field != "price" || independentSale.PositionId <= 0 ||
+            !owners.TryGetValue(qty.PositionId,out var parent) || independentSale.PositionId == parent ||
+            independentSale.PositionId == qty.PositionId) return null;
+        return TryCreateCore(source, [], [qty, independentSale], null, token, owners, independentSale.PositionId);
+    }
 
     private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,
-        IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, IReadOnlyDictionary<int, int>? componentParents)
+        IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, IReadOnlyDictionary<int, int>? componentParents,
+        int? independentSale = null)
     {
         token.ThrowIfCancellationRequested();
         if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
@@ -102,7 +110,8 @@ public static class EstimateEditPreview
                 // Default to rejecting dependent existing rows. Only the checked Materials
                 // path supplies a parent, and only for a quantity on that exact direct child.
                 if (row.IsAreaSummary) return null;
-                if (componentParents is not null)
+                if (row.Id == independentSale && (row.IsSub || row.ParentPositionId is not null || row.OutOfKp || edit.Field != "price")) return null;
+                if (componentParents is not null && row.Id != independentSale)
                 {
                     if (!componentParents.TryGetValue(row.Id, out var parentId) || !row.IsSub ||
                         row.ParentPositionId != parentId || row.OutOfKp || edit.Field != "qty" ||

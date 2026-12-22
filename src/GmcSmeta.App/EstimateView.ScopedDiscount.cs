@@ -400,7 +400,7 @@ public partial class EstimateView
                 // The exact sparse owned-only window cannot change the confirmed membership.
                 // A full fallback must resolve the key against every visible and hidden root.
                 EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document)) &&
-                    (purchasePair.Sale is null || purchasePair.Sale.Matches(cells))
+                    (purchasePair.Sale is null || purchasePair.Sale.Matches(cells) && purchasePair.Sale.MatchesDisplay(document))
                     ? purchasePair.Operation : null,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },

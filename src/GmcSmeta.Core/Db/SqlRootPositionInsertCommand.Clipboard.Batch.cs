@@ -18,13 +18,26 @@ internal sealed partial class SqlRootPositionInsertCommand
         ? (int)original.SystemId : null;
 
     internal static bool PlainDisplayRows(IReadOnlyList<CopiedRow> rows) => rows.Count > 1 &&
-        rows.All(r => r is not SqlCatalogCopiedRow && r.Children is not { Count: > 0 } &&
-            (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}"));
+        rows.All(r => r.Children is not { Count: > 0 } && PlainDisplayRoot(r));
+
+    // CopiedChild carries only name, unit, quantity and note: the native writer
+    // stores zero sale price and no work/purchase price for each direct child.
+    internal static bool SingleDisplayFamily(IReadOnlyList<CopiedRow> rows) =>
+        rows.Count == 1 && rows[0].Children is { Count: > 0 } && PlainDisplayRoot(rows[0]) &&
+        // The estimate reader and the generic draft projection do not classify named work alike.
+        !EstimateStatistics.IsWorkName(rows[0].Name);
+
+    private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
+        (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}");
 
     internal static bool BatchMoneyBasis(EstimateDocument d) =>
         !d.Locked && !d.MoneyFromStages && d.RoundRows.HasValue && d.Totals.Id == d.ContractId &&
         d.Totals.Kind == "kp" && d.NativePositionOrders is { } native && native.Count == d.Positions &&
-        d.NativeSectionOrders?.Count == d.Systems && d.Totals.Positions == d.Positions &&
+        d.NativeSectionOrders is { } systems && systems.Count == d.Systems && d.NativeSectionSources is { } sources &&
+        sources.Count == systems.Count && d.Rows.Count(r => r.IsSystem) == d.Systems &&
+        d.Rows.Where(r => r.IsSystem).All(r => systems.ContainsKey(r.SystemId) && sources.TryGetValue(r.SystemId,out var stage) && stage is null &&
+            (r.ParentSystemId is not int parent || parent != r.SystemId && systems.ContainsKey(parent))) &&
+        d.Totals.Positions == d.Positions &&
         d.PositionsInOrder.Count == d.Positions && d.Rows.Where(r => !r.IsSystem).SequenceEqual(d.PositionsInOrder) &&
         d.PositionsInOrder.All(r => !r.IsAreaSummary && native.TryGetValue(r.Id, out var n) &&
             n.SystemId == r.SystemId && n.ParentId == r.ParentPositionId && n.StageSource is null &&
@@ -36,12 +49,19 @@ internal sealed partial class SqlRootPositionInsertCommand
         SqlWriteExecutionResult result, long resolvedFirstId)
     {
         if (DisplayBatchSection is not int system || !SameOwner(shown, original) || document.Locked ||
-            document.ContractId != original.Identity.ContractId || batch!.Any(r => r.ParentOrdinal.HasValue) ||
+            document.ContractId != original.Identity.ContractId ||
             document.Rows.Count(r => r.IsSystem && r.SystemId == system) != 1 ||
             !SqlWriteReceipt.IsConfirmed(session, Intent, result) || result.Receipt?.GeneratedIdentity is not { } payload)
             return null;
-        var rows = batch.Select(r => r.Row).ToArray();
-        if (!PlainDisplayRows(rows)) return null;
+        var entries = batch!;
+        var rows = entries.Where(r => r.ParentOrdinal is null).Select(r => r.Row).ToArray();
+        if (entries.Length == rows.Length)
+        {
+            if (!PlainDisplayRows(rows)) return null;
+        }
+        else if (!SingleDisplayFamily(rows) || entries[0].ParentOrdinal.HasValue || !BatchMoneyBasis(document) ||
+            entries.Skip(1).Any(e => e.ParentOrdinal != 0) || entries.Length != rows[0].Children!.Count + 1)
+            return null;
         try
         {
             var ids = DecodeClipboardBatchIdentity(payload, new(Intent)).Ids;
@@ -50,24 +70,26 @@ internal sealed partial class SqlRootPositionInsertCommand
             if (live.SystemStageSource is not null || live.SystemParent != shown.ParentSystemId ||
                 !live.Entries.SequenceEqual(Members(shown)) ||
                 !document.Rows.Any(r => r.IsSystem && r.SystemId == system && r.Name == shown.Name)) return null;
-            if (RemovesRoot)
-                return SameOriginal(shown, original) && ids.All(id => !document.NativePositionOrders!.ContainsKey((int)id))
-                    ? new(ids, rows) : null;
-            var expected = Members(original).Select(e => e with { Order = ShiftedOrder(e) })
-                .Concat(ids.Select((id,i) => new SqlSectionOrderOriginal.Entry(id,null,insertionOrder+i,null,false))).OrderBy(e => e.Id);
-            if (!Members(shown).SequenceEqual(expected)) return null;
             var idSet = ids.ToHashSet();
-            // The generic delete projection includes children. A third-party child
-            // outside the destination section must never be hidden with our roots.
-            if (document.Rows.Any(r => !r.IsSystem && r.ParentPositionId is int parent && idSet.Contains(parent))) return null;
+            // The generic delete projection includes children; incoming edges outside the
+            // operation must not disappear. Redo also needs their absence, not just free IDs.
+            if (document.Rows.Any(r => !r.IsSystem && r.ParentPositionId is int parent && idSet.Contains(parent) && !idSet.Contains(r.Id)) ||
+                document.NativePositionOrders!.Any(n => n.Value.ParentId is int p && idSet.Contains(p) && !idSet.Contains(n.Key) ||
+                    n.Value.StageSource is long link && idSet.Contains(link))) return null;
+            if (RemovesRoot)
+                return SameOriginal(shown, original) && ids.All(id => !document.NativePositionOrders!.ContainsKey((int)id)) &&
+                    !document.Rows.Any(r => !r.IsSystem && idSet.Contains(r.Id)) ? new(ids, rows) : null;
+            if (!Members(shown).SequenceEqual(InsertedMembers(ids))) return null;
             var displayed = document.Rows.Where(r => !r.IsSystem && idSet.Contains(r.Id)).ToArray();
             if (displayed.Length != ids.Length) return null;
             static decimal? Native(decimal? value) => value.HasValue ? Money.FromDouble((double)value.Value) : null;
             for (int i=0; i<ids.Length; i++)
             {
-                var r = displayed[i]; var input = rows[i];
-                if (r.Id != ids[i] || r.SystemId != system || r.IsSub || r.IsAreaSummary || r.OutOfKp ||
-                    r.ParentPositionId.HasValue || r.Name != input.Name || r.Unit != input.Unit || r.Note != input.Note ||
+                var r = displayed[i]; var input = entries[i].Row;
+                var parent = ExpectedClipboardParent(ids,i);
+                if (r.Id != ids[i] || r.SystemId != system || r.IsSub != parent.HasValue || r.IsAreaSummary || r.OutOfKp ||
+                    r.ParentPositionId != parent || r.Name != input.Name || r.Unit != input.Unit || r.Note != input.Note ||
+                    r.Basis != "" || r.CostColor != "" || r.AreaManual.HasValue ||
                     r.Formulas != input.Formulas || r.Qty != Money.FromDouble((double)input.Qty) ||
                     r.Price != Money.FromDouble((double)input.Price) || r.PurchasePrice != Native(input.PurchasePrice) ||
                     r.WorkPrice != Native(input.WorkPrice)) return null;

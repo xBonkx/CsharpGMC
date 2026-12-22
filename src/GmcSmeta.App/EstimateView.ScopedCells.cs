@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -55,10 +56,14 @@ public partial class EstimateView
     }
 
     private sealed record GroupSalePreview(decimal Price, decimal Amount, SqlPurchasePriceKeyCommand Command,
-        SqlScopedNumericCell[] Quantities, (SqlPurchasePriceKeyCommand Command, SqlScopedNumericCell Quantity)? Following = null)
+        SqlScopedNumericCell[] Quantities, string SmrMode, bool? RoundRows)
     {
+        internal ImmutableStack<SqlPurchasePriceKeyCommand.EstimateLeafProof> Following { get; init; } =
+            ImmutableStack<SqlPurchasePriceKeyCommand.EstimateLeafProof>.Empty;
         internal bool Matches(ScopedCells? cells) => cells is not null && Command.MatchesSaleGroupQuantities(Quantities,cells.Numbers) &&
-            (Following is not { } leaf || leaf.Command.MatchesDirectSaleQuantity(leaf.Quantity,cells.Numbers));
+            Following.All(leaf => leaf.Matches(cells.Numbers));
+        internal bool MatchesDisplay(EstimateDocument document) => Following.IsEmpty ||
+            document.SmrMode == SmrMode && document.RoundRows == RoundRows && !document.Locked && !document.MoneyFromStages;
     }
 
     // The group and a following independent sale own separate native price/amount evidence.
@@ -151,6 +156,9 @@ public partial class EstimateView
             return basis.Cells with { AdditionalText = Overlay(basis.Cells.AdditionalText, exact.AdditionalText) };
         }
         var fields = sale is null ? (SqlPositionFeedFields)0 : SqlPositionFeedFields.Quantity;
+        var plainAreaIds = sale?.Following.Where(leaf => leaf.Field == SqlPositionNumericField.Quantity).Select(leaf => leaf.Id).ToHashSet();
+        if (plainAreaIds is { Count: > 0 }) fields |= SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkPrice;
+        else plainAreaIds = null;
         // The estimate does not normally project Summary planning prices. Only
         // its existing direct one-root journal route can add this confirmed key.
         var confirmedWorkKeys = new HashSet<(long, string)>();
@@ -178,7 +186,7 @@ public partial class EstimateView
             }
         }
         if (ids.Count == 0 || ids.Count > SqlFeedSnapshot.MaxLargeRows) return null;
-        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch);
+        var fresh = ReadScopedCellsForIds(conn, tx, nonce, _contractId, ids, fields, token, expectedEpoch: epoch, manualAreaIds: plainAreaIds);
         if (fresh is null || sale is not null && !sale.Matches(fresh) ||
             !basis.Writes.All(w => fresh.MatchesReceipt(w.Adapter, w.Receipt))) return null;
         return basis.Cells with
@@ -259,17 +267,26 @@ public partial class EstimateView
         cells.Numbers.TryGetValue((row.Id, field), out var number) && number.FormulaEvidence.Value is null &&
         HasPublishedIndependentLeaf(row.Id, burst.Cursor, burst.Nonce) &&
         !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlPurchasePriceKeyCommand) &&
-        (pair.Sale is null || field == "price" && pair.Sale.Following is null && burst.CanProjectEstimateMoney &&
+        (pair.Sale is null || burst.CanProjectEstimateMoney &&
             !_cellMoneyUnknown && _temporaryGroupMode == EstimateGroups.Same &&
             EstimateGrid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow &&
             // Non-singletons in Same mode can expose a physical row only while expanded.
             !_expandedGroupKeys.Contains(EstimateGroups.Key(row.Source.Name,row.Source.Unit)) &&
             _scopedGroupPricePreview is { } header && header.GroupKey == pair.Key && header.GroupMemberIds.SequenceEqual(pair.Members) &&
-            number.Value.Value is double before && before >= 0 && before <= (double)GmcSmeta.Core.NumberText.MaxNumber &&
-            GmcSmeta.Core.Money.FromDouble(before) == row.Source.Price && cells.Numbers.TryGetValue((row.Id,"qty"),out var qty) &&
-            qty.FormulaEvidence.Value is null && qty.Value.Value is double q && double.IsFinite(q) &&
-            q >= 0 && q <= (double)GmcSmeta.Core.NumberText.MaxNumber && GmcSmeta.Core.Money.FromDouble(q) == row.Source.Qty &&
-            row.Source.Amount == GmcSmeta.Core.Money.Amount(row.Source.Qty,row.Source.Price));
+            CanProjectIndependentLeaf(row.Source,field,cells));
+
+    private bool CanProjectIndependentLeaf(EstimateRow row,string field,ScopedCells cells)
+    {
+        bool Published(string column, decimal? displayed) =>
+            cells.Numbers.TryGetValue((row.Id,column),out var n) && n.FormulaEvidence.Value is null &&
+            (n.Value.Value is null ? displayed is null : n.Value.Value is double v && v >= 0 &&
+                v <= (double)GmcSmeta.Core.NumberText.MaxNumber && GmcSmeta.Core.Money.FromDouble(v) == displayed);
+        if (!Published("qty",row.Qty)) return false;
+        if (field == "work_price") return _estimate?.SmrMode == "pos" && Published("work_price",row.WorkPrice);
+        if (!Published("price",row.Price) || row.Amount != GmcSmeta.Core.Money.Amount(row.Qty,row.Price)) return false;
+        return field == "price" || field == "qty" && Published("work_price",row.WorkPrice) &&
+            row.AreaManual is null && Published("area_manual",null) && Area.AutoArea(row.Name,row.Unit).Value is null;
+    }
 
     private bool HasPublishedIndependentLeaf(long id, SqlWriteFeedCursor? cursor, string? nonce) =>
         cursor is not null && _scopedEstimateIdentity is { } identity && ReferenceEquals(_scopedIdentityCursor, cursor) &&
@@ -322,7 +339,7 @@ public partial class EstimateView
                 _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission, ordinaryGroup: true);
                 return true;
             }
-            sale = new(price,amount,group,quantities);
+            sale = new(price,amount,group,quantities,document.SmrMode,document.RoundRows);
         }
         var burst = new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
             { PurchasePair = new(prepared.Intent.OperationId, key, ids, sale) };
@@ -363,7 +380,7 @@ public partial class EstimateView
         var pair = burst.PurchasePair;
         var groupPrice = pair?.Operation == prepared.Intent.OperationId;
         EstimatePurchasePair? composed = null;
-        decimal? composedPrice = null;
+        decimal? composedValue = null;
         if (pair is not null && !groupPrice)
         {
             var note = pair.AllowsNext(id, field) && prepared.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } &&
@@ -376,13 +393,13 @@ public partial class EstimateView
                 next.PositionIds.SequenceEqual([id]))
             {
                 if (pair.Sale is null) independent = first.AllowsIndependentEstimateNumber(next);
-                else if (pair.Sale is { Following: null } sale && ReferenceEquals(sale.Command,first) &&
-                    _scopedGroupPricePreview is { } held && EstimateGrid.Items.Contains(held) && _scopedCells is { } cells && cells.Numbers.TryGetValue((id,"qty"),out var qty) &&
-                    first.TryComposeIndependentEstimateSale(next,sale.Quantities,qty,cells.Numbers,out var price))
+                else if (pair.Sale is { } sale && ReferenceEquals(sale.Command,first) &&
+                    _scopedGroupPricePreview is { } held && EstimateGrid.Items.Contains(held) && _scopedCells is { } cells &&
+                    first.TryComposeIndependentEstimateNumber(next,sale.Quantities,cells.Numbers,out var proof,out var value))
                 {
                     independent = true;
-                    composed = pair with { Sale = sale with { Following = (next,qty) } };
-                    composedPrice = price;
+                    composed = pair with { Sale = sale with { Following = sale.Following.Push(proof) } };
+                    composedValue = value;
                 }
             }
             if (!note && !independent)
@@ -409,8 +426,8 @@ public partial class EstimateView
             completion = Task.FromResult(ContractCellSaveQueue.Receipt.Reject(ex.Message, unknownCommit: true)
                 with { ScopedIntent = prepared.Intent });
         }
-        var composedInput = composedPrice?.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        // Replace the immutable readback witness only after the second FIFO slot is owned.
+        var composedInput = composedValue?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // Replace the immutable readback witness only after the independent FIFO slot is owned.
         if (composed is not null) burst.PurchasePair = composed;
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
@@ -452,7 +469,7 @@ public partial class EstimateView
                 if (ScopedCellBurstCurrent(burst) && !_cellMoneyUnknown && _scopedGroupPricePreview is { } header &&
                     header.GroupKey == composed!.Key && header.GroupMemberIds.SequenceEqual(composed.Members) && EstimateGrid.Items.Contains(header))
                     header.SetEditAmountPreview(false,composed.Sale!.Amount);
-                accepted.PricePreview = BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedPrice);
+                accepted.PricePreview = BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue);
             }
             else accepted.PricePreview = beginPreview();
         }

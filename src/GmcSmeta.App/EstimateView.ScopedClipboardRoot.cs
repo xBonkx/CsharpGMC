@@ -218,7 +218,8 @@ public partial class EstimateView
             EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
         var roots = pastedFamily?.Rows ?? bundle ?? [row];
-        var display = ScopedPasteDisplay(BeforeAdmission, source.SystemId);
+        var familyMoney = pastedFamily is { Complete: true, Rows.Count: 1 };
+        var display = ScopedPasteDisplay(BeforeAdmission, source.SystemId, projectBatchMoney: familyMoney);
         var result = PendingCellOutcome.Rejected; // preflight/read failures have not taken a FIFO ticket
         try
         {
@@ -243,7 +244,12 @@ public partial class EstimateView
                     family?SqlRootPositionInsertCommand.FlattenClipboardFamily(row):bundle;
             // The existing Supports* proof above requires dense family order at the anchor.
             // Show the exact frozen clipboard before its (potentially slow) catalog read.
-            try { display.Begin(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+            try
+            {
+                if (familyMoney) display.BeginRows(); // Passive rows before lookup; money only at FIFO admission.
+                else display.Begin();
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             if (!BeforeAdmission()) return;
             long[] catalog=rows is null ? [await SqlRootPositionInsertCommand.CaptureClipboardCatalogAsync(cs,nonce,row,cursor)] :
                 await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,rows,cursor);
@@ -262,7 +268,8 @@ public partial class EstimateView
             });
             if (!BeforeAdmission()) return;
             await SubmitScopedEstimateAsync(prepared,caption,"root_position_creation",row.Name,
-                ownerBeforeAdmission:BeforeAdmission, cellOutcome: outcome => result = outcome);
+                ownerBeforeAdmission:BeforeAdmission, cellOutcome: outcome => result = outcome,
+                displayAccepted: familyMoney ? display.Begin : null);
         }
         catch (Exception ex) { if (SameOwner()) SetStatus(ex.Message,true); }
         finally { display.Settle(result); }

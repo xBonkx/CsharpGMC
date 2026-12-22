@@ -78,21 +78,21 @@ public sealed record SqlWriteFeedPage
     // Every visible change must belong to this editor's confirmed receipts.
     // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
-        bool singleMaterialNote = false, SqlTotalsArticle? singleArticle = null, SqlTotalsArticle? secondExpense = null)
+        bool singleMaterialNote = false, SqlTotalsArticle? singleArticle = null, SqlTotalsArticle? secondArticle = null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count) return false;
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
-        if (secondExpense is not null && singleArticle is null) return false;
+        if (secondArticle is not null && singleArticle is null) return false;
         if (singleArticle is { } article)
         {
-            if (receipts.Count != (secondExpense is null ? 1 : 2) ||
+            if (receipts.Count != (secondArticle is null ? 1 : 2) ||
                 receipts[0].Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } first }] ||
                 first.Field != SqlTotalsArticlePolicy.Column(article) ||
-                SqlTotalsArticlePolicy.IsClient(article) && article is not (SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount))
+                !SqlTotalsArticlePolicy.IsOwnReadbackArticle(article))
                 return false;
-            if (secondExpense is { } other &&
-                (other == article || SqlTotalsArticlePolicy.IsClient(article) || SqlTotalsArticlePolicy.IsClient(other) ||
+            if (secondArticle is { } other &&
+                (!SqlTotalsArticlePolicy.IsOwnReadbackPair(article, other) ||
                  receipts[1].Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } second }] ||
                  second.Id != first.Id || second.Field != SqlTotalsArticlePolicy.Column(other) ||
                  receipts[0].ClientSessionId != receipts[1].ClientSessionId)) return false;

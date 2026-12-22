@@ -28,12 +28,12 @@ public partial class EstimateView
         // the reader only for an ordinary root with independent quantities.
         decimal? native = !row.IsGroup && !row.IsAreaSummary && value.HasValue
             ? Money.FromDouble((double)value.Value) : null;
-        var text = preparedPrice is decimal common ? EstimateVisualPolicy.Money(common) : field == "qty"
-            ? EstimateVisualPolicy.Quantity(value ?? 0m)
+        var text = field == "qty" ? EstimateVisualPolicy.Quantity(preparedPrice ?? value ?? 0m) :
+            preparedPrice is decimal common ? EstimateVisualPolicy.Money(common)
             : value is > 0m ? EstimateVisualPolicy.Money(value) : "—";
         // The authoritative sale column renders its formatted zero as a dash;
         // keep the unrounded native decimal for the independent row amount below.
-        if (field == "price" && preparedPrice.HasValue && text == EstimateVisualPolicy.Money(0m)) text = "—";
+        if (field is ("price" or "work_price") && preparedPrice.HasValue && text == EstimateVisualPolicy.Money(0m)) text = "—";
         var complete = row.BeginNumericPreview(field, text, native);
         // Expanded members bind their own rows. Mark those same bounded originals
         // too, without enumerating the grid or treating a preview as a receipt.

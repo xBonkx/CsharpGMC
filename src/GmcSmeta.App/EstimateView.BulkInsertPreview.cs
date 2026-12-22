@@ -217,7 +217,7 @@ public partial class EstimateView
 
     // Called on the dispatcher once. Prepare uses only immutable input on the existing
     // worker; Begin publishes passive rows only for the same document, view and ID range.
-    private (Action<IReadOnlyList<CopiedRow>, long?> Prepare, Action Begin, Action<PendingCellOutcome> Settle)
+    private (Action<IReadOnlyList<CopiedRow>, long?> Prepare, Action Begin, Action<PendingCellOutcome> Settle, Action BeginRows)
         ScopedPasteDisplay(Func<bool> owner, int? systemId, bool projectBatchMoney = false)
     {
         var enabled = CanShowPendingInsert;
@@ -256,7 +256,8 @@ public partial class EstimateView
             // because its existing writer accepts a value outside the UI decimal range.
             try { block = BuildValidatedBulkInsertRows(header, roots, ref nextId, nativeAmounts: true); }
             catch (OverflowException) { return; }
-            if (snapshot is not null && SqlRootPositionInsertCommand.PlainDisplayRows(roots) &&
+            if (snapshot is not null && (SqlRootPositionInsertCommand.PlainDisplayRows(roots) ||
+                SqlRootPositionInsertCommand.SingleDisplayFamily(roots)) &&
                 SqlRootPositionInsertCommand.BatchMoneyBasis(snapshot))
                 money = EstimateEditPreview.TryCreate(snapshot, block.Select(r => r.Source).ToArray(), []);
             if (hideParts) block.RemoveAll(r => r.IsSub);
@@ -293,7 +294,7 @@ public partial class EstimateView
             NotifyPendingCellOutcome(settleMoney, outcome);
             display.Settle(outcome);
         }
-        return (Prepare, Begin, Settle);
+        return (Prepare, Begin, Settle, display.Begin);
     }
 
     private static CopiedRow[] CatalogDisplayRows(IEnumerable<(SqlCatalogRootPick Pick, decimal Quantity)> choices) =>

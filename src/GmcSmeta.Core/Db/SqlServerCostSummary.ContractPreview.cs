@@ -54,8 +54,13 @@ public static partial class SqlServerCostSummary
         if (a.Adapter is not SqlPurchasePriceKeyCommand first || b.Adapter is not SqlPurchasePriceKeyCommand next ||
             !ReferenceEquals(a.Intent, first.Intent) || !ReferenceEquals(b.Intent, next.Intent) ||
             LiteralMaterialComponent(first) is not { } x || LiteralMaterialComponent(next) is not { } y ||
-            x.Child == y.Child || x.Parent == y.Parent || x.Child == y.Parent || x.Parent == y.Child ||
-            a.FixtureNonce != b.FixtureNonce || a.Intent.ClientSessionId != b.Intent.ClientSessionId ||
+            x.Child == y.Child || x.Parent == y.Parent || x.Child == y.Parent || x.Parent == y.Child) return false;
+        return DisjointMaterialScopes(a, b);
+    }
+
+    private static bool DisjointMaterialScopes(SqlWritePreparedCommand a, SqlWritePreparedCommand b)
+    {
+        if (a.FixtureNonce != b.FixtureNonce || a.Intent.ClientSessionId != b.Intent.ClientSessionId ||
             a.Intent.ProtocolEpoch != b.Intent.ProtocolEpoch || a.Intent.OperationId == b.Intent.OperationId) return false;
         // The two parents are different but the contract/system may be shared for reading.
         // Include physical formula-map locks as well as native scalar/structural dependencies.
@@ -73,6 +78,34 @@ public static partial class SqlServerCostSummary
         return true;
     }
 
+    private static SqlWriteChange? LiteralRootSale(SqlWritePreparedCommand cmd)
+    {
+        if (cmd.Adapter is not SqlPurchasePriceKeyCommand { IsDirectMaterialsSalePrice: true, IsIndependentLiteralPrice: true,
+                HasDisplayedGroup: false } sale || !ReferenceEquals(sale.Intent, cmd.Intent) || cmd.Intent.AtomicGroupId is not null ||
+            cmd.Intent.Changes.Count != 2 || sale.ComponentPositionIds.Length != 0) return null;
+        var price = cmd.Intent.Changes.SingleOrDefault(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == "price");
+        return price is not null && price.Target.Id is > 0 and <= int.MaxValue && price.Desired.Value is double &&
+            !price.Expected.Equals(price.Desired) && cmd.Intent.Changes.Any(c => c.Target ==
+                new SqlWriteTarget(SqlWriteEntity.Position, price.Target.Id, "formula_price") && c.Expected.Value is null &&
+                c.Desired.Value is null) ? price : null;
+    }
+
+    internal static bool IndependentMaterialComponentSale(SqlWritePreparedCommand component, SqlWritePreparedCommand sale)
+    {
+        return component.Adapter is SqlPurchasePriceKeyCommand child && ReferenceEquals(component.Intent, child.Intent) &&
+            LiteralMaterialComponent(child) is { } pair && LiteralRootSale(sale) is { } price &&
+            price.Target.Id != pair.Child && price.Target.Id != pair.Parent && DisjointMaterialScopes(component, sale);
+    }
+
+    internal static bool MatchesRootSaleSnapshot(SqlWritePreparedCommand writer, CostMaterialsPosition source,
+        CostMaterialsPosition? painted = null)
+    {
+        return source is { ParentId: null, Fact: null, NativeProcurementId: null, IsAreaSummary: false, Work: false } &&
+            LiteralRootSale(writer) is { } price && price.Target.Id == source.Id && TryDecode(price.Expected.Value, out var before) &&
+            before == source.Price && TryDecode(price.Desired.Value, out var after) && (painted is null || painted == (source with { Price = after })) &&
+            MatchesMaterialIdentity(writer, source);
+    }
+
     // Only three different, fully witnessed operations. This is not a general batch admission.
     internal static bool IndependentMaterialTrio(SqlWritePreparedCommand a, SqlWritePreparedCommand b, SqlWritePreparedCommand c) =>
         IndependentMaterialComponents(a, b) && IndependentMaterialComponents(a, c) && IndependentMaterialComponents(b, c);
@@ -86,9 +119,14 @@ public static partial class SqlServerCostSummary
         var qty = cmd.Intent.Changes.Single(c => c.Target.Field == "qty");
         if (!TryDecode(qty.Expected.Value, out var before) || before != source.Qty || !TryDecode(qty.Desired.Value, out var after) ||
             painted is not null && painted != (source with { Qty = after })) return false;
+        return MatchesMaterialIdentity(cmd, source);
+    }
+
+    private static bool MatchesMaterialIdentity(SqlWritePreparedCommand cmd, CostMaterialsPosition source)
+    {
         SqlWriteValue? Field(string field) => cmd.Intent.Expectations.SingleOrDefault(e =>
             e.Target == new SqlWriteTarget(SqlWriteEntity.Position, source.Id, field))?.Expected;
-        return Field("system_id")?.MatchesNative(source.SystemId) == true &&
+        return Field("parent_id")?.MatchesNative(source.ParentId) == true && Field("system_id")?.MatchesNative(source.SystemId) == true &&
             Field("name") is { } name && (name.Value as string ?? "") == source.Name &&
             Field("unit") is { } unit && (unit.Value as string ?? "") == source.Unit &&
             Field("stage_src") is { Value: null } && Field("out_of_kp") is { Value: false };
@@ -99,6 +137,21 @@ public static partial class SqlServerCostSummary
     internal static long[]? MaterialComponentReceiptIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts,
         IReadOnlyList<SqlWritePreparedCommand>? admitted)
     {
+        if (admitted is [var component, var sale] && IndependentMaterialComponentSale(component, sale))
+        {
+            // The root already belongs to the ordinary full Snapshot. Add only the child
+            // witness; the existing verifier still matches both complete receipts.
+            var seen = new HashSet<Guid>();
+            long? child = null;
+            foreach (var (adapter, receipt) in receipts)
+            {
+                var cmd = ReferenceEquals(adapter, component.Adapter) ? component : ReferenceEquals(adapter, sale.Adapter) ? sale : null;
+                if (cmd is null || !seen.Add(receipt.OperationId) || receipt.OperationId != cmd.Intent.OperationId ||
+                    receipt.ClientSessionId != cmd.Intent.ClientSessionId || receipt.RequestFingerprint != cmd.Intent.RequestFingerprint) return null;
+                if (ReferenceEquals(cmd, component)) child = cmd.Intent.Changes[0].Target.Id;
+            }
+            return child is long id ? [id] : null;
+        }
         List<long> ids = [];
         List<SqlPurchasePriceKeyCommand> writers = [];
         foreach (var (adapter, receipt) in receipts)
@@ -117,7 +170,7 @@ public static partial class SqlServerCostSummary
     // Every edit has its own admitted writer and exact native parent. The family is taken
     // from the two complete snapshots, not the visible rows or the edit selection.
     internal static ContractTotals? PreviewMaterialsComponentFamily(EstimateDocument estimate, CostMaterialsData materials,
-        IEnumerable<MaterialsComponentInput> inputs, CancellationToken token)
+        IEnumerable<MaterialsComponentInput> inputs, CancellationToken token, SqlWritePreparedCommand? rootSale = null)
     {
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport || estimate.Locked ||
@@ -145,16 +198,25 @@ public static partial class SqlServerCostSummary
         }
         if (parents.Count == 0 || parents.Count == 3 && (edits.Count != 3 || witnesses.Count != 3 ||
             !IndependentMaterialTrio(witnesses[0], witnesses[1], witnesses[2]))) return null;
+        EstimateEditPreview.Edit? saleEdit = null;
+        if (rootSale is not null)
+        {
+            if (edits.Count != 1 || witnesses.Count != 1 || !IndependentMaterialComponentSale(witnesses[0],rootSale) ||
+                LiteralRootSale(rootSale) is not { } sale || !TryDecode(sale.Desired.Value,out var price)) return null;
+            saleEdit = new((int)sale.Target.Id,"price",price.ToString(CultureInfo.InvariantCulture));
+            parents.Add(sale.Target.Id);
+        }
         var family = new Dictionary<long, CostMaterialsPosition>();
         foreach (var p in materials.Positions)
         {
             token.ThrowIfCancellationRequested();
             if (!parents.Contains(p.Id) && !(p.ParentId is long owner && parents.Contains(owner))) continue;
-            if (p.Id is <= 0 or > int.MaxValue || p.IsAreaSummary || p.Work ||
+            if (saleEdit is not null && p.ParentId == saleEdit.PositionId || p.Id is <= 0 or > int.MaxValue || p.IsAreaSummary || p.Work ||
                 (parents.Contains(p.Id) && p.ParentId is not null) || !family.TryAdd(p.Id, p)) return null;
         }
         if (parents.Any(parent => !family.ContainsKey(parent))) return null;
-        if (parents.Count == 3)
+        if (saleEdit is not null && !MatchesRootSaleSnapshot(rootSale!, family[saleEdit.PositionId])) return null;
+        if (parents.Count == 3 || rootSale is not null)
             foreach (var writer in witnesses)
                 if (!family.TryGetValue(writer.Intent.Changes[0].Target.Id, out var source) ||
                     !MatchesComponentSnapshot(writer, source) || !writer.Intent.Expectations.Any(e => e.Target ==
@@ -189,8 +251,8 @@ public static partial class SqlServerCostSummary
                 row.Name != material.Name || row.Unit != material.Unit) return null;
         }
         if (seen.Count != family.Count) return null;
-        var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, owners, token);
-        return projected?.Totals == estimate.Totals ? estimate.Totals : null;
+        var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, owners, token, saleEdit);
+        return saleEdit is not null ? projected?.Totals : projected?.Totals == estimate.Totals ? estimate.Totals : null;
     }
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,

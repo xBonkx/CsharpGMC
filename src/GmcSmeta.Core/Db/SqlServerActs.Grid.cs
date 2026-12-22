@@ -167,7 +167,9 @@ public static partial class SqlServerActs
                 s.Parent != 0, s.Parent))
             .ToList();
 
-        var (rows, refNumbers, refDisplay) = KsActSheetProjection.NumberRows(systemRows, positions, numManual, token);
+        var (rows, refNumbers, refDisplay) = transaction?.IsolationLevel == IsolationLevel.Snapshot
+            ? KsActSheetProjection.NumberLoadedRows(systemRows, positions, numManual, token)
+            : KsActSheetProjection.NumberRows(systemRows, positions, numManual, token);
         token.ThrowIfCancellationRequested();
         return new ActSheetData(systems, rows, refNumbers, refDisplay, numManual, form)
         { NativeOwner=transaction?.IsolationLevel==IsolationLevel.Snapshot ? (contractId,actId) : null };

@@ -10,10 +10,27 @@ public static class KsActSheetProjection
     public static (IReadOnlyList<SqlServerActs.ActSheetRow> Rows,
         IReadOnlyDictionary<long, string> RefNumbers, IReadOnlyDictionary<long, string> RefDisplay)
         NumberRows(IReadOnlyList<(long Id, string Name, long Parent)> systemRows,
-            IReadOnlyList<SqlServerActs.ActSheetRow> positions, bool numManual, CancellationToken token = default)
+            IReadOnlyList<SqlServerActs.ActSheetRow> positions, bool numManual, CancellationToken token = default) =>
+        NumberCore(systemRows, positions, numManual, token, owned: null);
+
+    // Used only with the unpublished list of an owned Snapshot. ActSheet's SQL orders
+    // positions by the same section order/ID as the unique system list. Borrowed rows
+    // (including other projections and arbitrary ordering) still use the pure route.
+    internal static (IReadOnlyList<SqlServerActs.ActSheetRow> Rows,
+        IReadOnlyDictionary<long, string> RefNumbers, IReadOnlyDictionary<long, string> RefDisplay)
+        NumberLoadedRows(IReadOnlyList<(long Id, string Name, long Parent)> systems,
+            List<SqlServerActs.ActSheetRow> positions, bool manual, CancellationToken token) =>
+        NumberCore(systems, positions, manual, token, owned: positions);
+
+    private static (IReadOnlyList<SqlServerActs.ActSheetRow> Rows,
+        IReadOnlyDictionary<long, string> RefNumbers, IReadOnlyDictionary<long, string> RefDisplay)
+        NumberCore(IReadOnlyList<(long Id, string Name, long Parent)> systemRows,
+            IReadOnlyList<SqlServerActs.ActSheetRow> positions, bool numManual, CancellationToken token,
+            List<SqlServerActs.ActSheetRow>? owned)
     {
         token.ThrowIfCancellationRequested();
-        var positionsBySystem = positions.ToLookup(p => p.SystemId);
+        var positionsBySystem = owned is null ? positions.ToLookup(p => p.SystemId) : null;
+        var next = 0;
         var kpNumbers = new Dictionary<long, int>();
         var extras = new Dictionary<long, (SqlServerActs.ActSheetRow? Anchor, int Suffix)>();
         SqlServerActs.ActSheetRow? anchor = null;
@@ -21,22 +38,29 @@ public static class KsActSheetProjection
         var suffix = 0;
         // Walk system order once. Remember the anchor row, not a provisional number:
         // repeated native position IDs retain their final KP number, as in the two-pass projection.
+        void Register(SqlServerActs.ActSheetRow p)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!p.OutOfKp)
+            {
+                kpNumbers[p.PositionId] = num++;
+                anchor = p;
+                suffix = 0;
+            }
+            else if (p.LineId is not null) extras[p.PositionId] = (anchor, ++suffix);
+        }
+
         foreach (var sy in systemRows)
         {
             token.ThrowIfCancellationRequested();
             if (sy.Name != "Без системы") num++;
-            foreach (var p in positionsBySystem[sy.Id])
-            {
-                token.ThrowIfCancellationRequested();
-                if (!p.OutOfKp)
-                {
-                    kpNumbers[p.PositionId] = num++;
-                    anchor = p;
-                    suffix = 0;
-                }
-                else if (p.LineId is not null) extras[p.PositionId] = (anchor, ++suffix);
-            }
+            if (positionsBySystem is not null)
+                foreach (var p in positionsBySystem[sy.Id]) Register(p);
+            else
+                while (next < positions.Count && positions[next].SystemId == sy.Id) Register(positions[next++]);
         }
+        // Unmatched/noncontiguous sections: nothing has been changed in the source yet.
+        if (owned is not null && next != positions.Count) return NumberRows(systemRows, positions, numManual, token);
 
         string AnchorText(SqlServerActs.ActSheetRow p) =>
             numManual && p.NumText.Trim() is { Length: > 0 } manual ? manual :
@@ -45,12 +69,13 @@ public static class KsActSheetProjection
         // Output stays in source order. The ordinary automatic display and its K-reference
         // share one formatted string. Manual display deliberately retains its original spelling.
         var refNumbers = new Dictionary<long, string>();
-        var rows = new List<SqlServerActs.ActSheetRow>(positions.Count);
+        var rows = owned ?? new List<SqlServerActs.ActSheetRow>(positions.Count);
         SqlServerActs.ActSheetRow? lastAnchor = null;
         var lastAnchorText = "";
-        foreach (var p in positions)
+        for (var i = 0; i < positions.Count; ++i)
         {
             token.ThrowIfCancellationRequested();
+            var p = positions[i];
             string text;
             if (p.OutOfKp)
             {
@@ -71,7 +96,9 @@ public static class KsActSheetProjection
                 refNumbers[p.PositionId] = numManual ? number.Replace(',', '.') : number;
                 text = numManual ? p.NumText : number;
             }
-            rows.Add(string.Equals(p.NumText, text, StringComparison.Ordinal) ? p : p with { NumText = text });
+            var row = string.Equals(p.NumText, text, StringComparison.Ordinal) ? p : p with { NumText = text };
+            if (owned is null) rows.Add(row);
+            else if (!ReferenceEquals(p, row)) rows[i] = row;
         }
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);

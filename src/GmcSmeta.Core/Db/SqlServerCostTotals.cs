@@ -120,7 +120,7 @@ public static class SqlServerCostTotals
             Summary.Data.DocumentTotals?.Id == contract && CostSummaryOrigin.Matches(Summary.Data, connection, contract);
     }
 
-    // Retain the completed, unfiltered Totals data from before a direct article edit or a pair of independent costs.
+    // Retain the completed, unfiltered Totals data from before a direct article edit or a bounded pair of independent articles.
     // No predicted cell/tile values cross the readback boundary.
     internal sealed record OwnExpense(CostTotalsData Data, SqlTotalsArticleOriginal Before,
         SqlWriteFeedCursor Published, IReadOnlySet<string> Kinds, SqlTotalsArticleCommand Command,
@@ -128,8 +128,8 @@ public static class SqlServerCostTotals
     {
         internal ContractTotals? Document { get; init; }
 
-        private bool Supports(SqlTotalsArticle article) => !SqlTotalsArticlePolicy.IsClient(article) ||
-            Document is not null && article is (SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount);
+        private bool Supports(SqlTotalsArticle article) => SqlTotalsArticlePolicy.IsOwnReadbackArticle(article) &&
+            (!SqlTotalsArticlePolicy.IsClient(article) || Document is not null);
 
         internal bool CanProbe(string nonce, int contract, SqlWriteFeedCursor? published, SqlWriteFeedCursor? observed) =>
             nonce == Command.FixtureNonce && contract == Before.ContractId && ReferenceEquals(Published, published) &&
@@ -155,7 +155,7 @@ public static class SqlServerCostTotals
         internal OwnExpense? PairWith(OwnExpense next) =>
             Second is null && next.Second is null && SharesPublication(next) &&
             Command.Intent.OperationId != next.Command.Intent.OperationId && Article is { } first && next.Article is { } last &&
-            first != last && !SqlTotalsArticlePolicy.IsClient(first) && !SqlTotalsArticlePolicy.IsClient(last)
+            SqlTotalsArticlePolicy.IsOwnReadbackPair(first, last)
                 ? this with { Second = next } : null;
 
         internal string? ProvenField(SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint)
@@ -167,7 +167,7 @@ public static class SqlServerCostTotals
             var other = Second?.Article;
             if (Second is { } next && (other is null || !SharesPublication(next))) return null;
             SqlWriteReceipt[] receipts = Second is null ? [Result.Receipt!] : [Result.Receipt!, Second.Result.Receipt!];
-            return page.ProvesCellWrites(Published, receipts, singleArticle: article, secondExpense: other)
+            return page.ProvesCellWrites(Published, receipts, singleArticle: article, secondArticle: other)
                 ? SqlTotalsArticlePolicy.Column(article) : null;
         }
 
@@ -180,8 +180,8 @@ public static class SqlServerCostTotals
                 Data.Locked || !Command.MatchesIndependentArticle(Result.Receipt!, fresh) || !Before.SameIdentity(fresh) ||
                 !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode)) return null;
             var other = Second?.Article;
-            if (Second is { } next && (other is null || !SharesPublication(next) ||
-                !next.Command.MatchesIndependentArticle(next.Result.Receipt!, fresh))) return null;
+            if (Second is { } next && (other is not { } last || !SqlTotalsArticlePolicy.IsOwnReadbackPair(selected, last) ||
+                !SharesPublication(next) || !next.Command.MatchesIndependentArticle(next.Result.Receipt!, fresh))) return null;
             if (SqlTotalsArticlePolicy.Articles.Any(a => a != selected && a != other && !Before.Value(a).Equals(fresh.Value(a))))
                 return null;
 
@@ -196,13 +196,17 @@ public static class SqlServerCostTotals
             CostTotalsData? ApplyExpense(CostTotalsData published, SqlTotalsArticle a) =>
                 Key(a) is { } k && fresh.Value(a).Value is (null or double) && Data.MatchesShownArticle(k, "cost", Before.Value(a))
                     ? published.WithExpense(k, Native(a)) : null;
-            if (!SqlTotalsArticlePolicy.IsClient(selected))
-            {
-                var projected = ApplyExpense(Data, selected);
-                return projected is not null && other is { } cost ? ApplyExpense(projected, cost) : projected;
-            }
-            if (other is not null || Key(selected) is not { } key || fresh.Value(selected).Value is not (null or double)) return null;
-            var value = Native(selected);
+            // Start from the published cost lines in both FIFO orders. The
+            // client header depends on sales, not on either internal expense.
+            CostTotalsData? projected = Data;
+            if (!SqlTotalsArticlePolicy.IsClient(selected)) projected = ApplyExpense(projected, selected);
+            if (projected is not null && other is { } cost && !SqlTotalsArticlePolicy.IsClient(cost))
+                projected = ApplyExpense(projected, cost);
+            if (projected is null) return null;
+            var sale = SqlTotalsArticlePolicy.IsClient(selected) ? selected : other;
+            if (sale is not { } client || !SqlTotalsArticlePolicy.IsClient(client)) return projected;
+            if (Key(client) is not { } key || fresh.Value(client).Value is not (null or double)) return null;
+            var value = Native(client);
 
             // Both the stored scalar and the client subtotal have an exact native
             // witness. Nothing in this window can change the material/SMR basis,
@@ -219,9 +223,9 @@ public static class SqlServerCostTotals
                 GmcSmeta.Core.Domain.Totals.WithClientArticles(basis, Data.VatTop, basis.Transport, basis.Pnr) != basis)
                 return null;
             document = GmcSmeta.Core.Domain.Totals.WithClientArticles(basis, Data.VatTop,
-                selected == SqlTotalsArticle.TransportAmount ? value ?? 0m : basis.Transport,
-                selected == SqlTotalsArticle.PnrAmount ? value ?? 0m : basis.Pnr);
-            return Data.WithClientLine(key, value) with { Vat = DisplayVat(document, Data.VatTop), Total = document.Total };
+                client == SqlTotalsArticle.TransportAmount ? value ?? 0m : basis.Transport,
+                client == SqlTotalsArticle.PnrAmount ? value ?? 0m : basis.Pnr);
+            return projected.WithClientLine(key, value) with { Vat = DisplayVat(document, Data.VatTop), Total = document.Total };
         }
     }
 

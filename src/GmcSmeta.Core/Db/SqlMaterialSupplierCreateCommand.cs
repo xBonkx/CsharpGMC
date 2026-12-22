@@ -840,6 +840,16 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         exactFirstName && previous is null && witness.CatalogId == summaryCatalogId &&
         witness.MatchesAbsence(original, original.ProtocolEpoch, contract, position) ? requestedName : null;
 
+    // A displayed selection is not the supplier group's membership. The preview must
+    // cover exactly these create targets in the forward, ID-backed Summary command.
+    internal bool MatchesFirstSummaryBatch(long contract, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> witnesses) =>
+        previous is null && selected is { } exact && exact.Name == summaryFirstName && rows.Length == 0 &&
+        summaryBatchCatalogIds is not null && createTargets.Length >= 2 && createTargets.Length == witnesses.Count &&
+        createTargets.All(t => witnesses.TryGetValue(t.PositionId, out var w) && w is
+            { ProcurementId: 0, SupplierId: null, SupplierName: null, NativeInvoiceFact: null, Source.Length: 0 } &&
+            summaryBatchCatalogIds.TryGetValue(t.PositionId, out var catalog) && w.CatalogId == catalog &&
+            w.MatchesAbsence(t, original.ProtocolEpoch, contract, t.PositionId));
+
     private SqlServerSuppliers.Identity ReadSupplierProof(BinaryReader proof)
     {
         if (selected is { } known) return known;

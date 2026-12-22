@@ -41,8 +41,12 @@ public partial class EstimateView
     // A first assignment has no native procurement ID until SQL returns. Project only
     // the canonical ID-backed name or a spelling the writer will enforce, never a write witness.
     internal static IReadOnlyDictionary<long, CostSummaryRow>? SummaryFirstSupplierPreview(CostSummaryData data,
-        SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> selected)
+        SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> selected,
+        bool groupedSelection = false)
     {
+        if (groupedSelection && (data.Origin is not { } owner ||
+            prepared.Adapter is not SqlMaterialSupplierCreateCommand group || !ReferenceEquals(prepared.Intent, group.Intent) ||
+            !group.MatchesFirstSummaryBatch(owner.ContractId, selected))) return null;
         var name = KnownFirstSupplierTreeName(prepared, selected.Keys.ToHashSet(), id =>
             selected.TryGetValue(id, out var witness) && VacantSummarySupplier(witness));
         if (name is null && selected.Count == 1 && data.Origin is { } origin &&
@@ -57,7 +61,7 @@ public partial class EstimateView
         foreach (var row in data.Rows)
             if (selected.TryGetValue(row.Id, out var witness) &&
                 (row is not { ProcurementIdentityKnown: true, NativeProcurementId: null, Supplier.Length: 0,
-                    Work: false, Kids: false, Fact: false, FactPrice: null } || row.UCost != row.Plan ||
+                    Work: false, Kids: false, Fact: false, FactPrice: null } || row.UCost != row.Plan || groupedSelection && row.ComponentCost != 0m ||
                  row.SystemId != witness.SystemId || row.Name != witness.PositionName || row.Unit != witness.Unit ||
                  !rows.TryAdd(row.Id, row with { Supplier = name, ProcurementIdentityKnown = false }))) return null;
         return rows.Count == selected.Count ? rows : null;
@@ -202,7 +206,8 @@ public partial class EstimateView
 
     private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
     {
-        if (_summaryMode != "kp" || _scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
+        if (_summaryMode is not ("kp" or "sup") || _scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
+            _summaryMode == "sup" && selection.Length > SqlProcurementFieldCommand.MaxPositions ||
             !SummarySupplierSelectionDocument || selection.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             return null;
         var seen = new HashSet<long>();
@@ -211,6 +216,7 @@ public partial class EstimateView
         {
             var row = selection[i];
             if (ScopedSummarySupplierOriginal(row) is not { Form: "" or "kp" } original ||
+                _summaryMode == "sup" && original.Source.Length != 0 ||
                 !seen.Add(row.PositionId)) return null; // never silently skip any selected row
             result[i] = new(row.PositionId, row, original);
         }
@@ -237,6 +243,10 @@ public partial class EstimateView
         var missing = witnesses.Where(target => target.SelectedOriginal.IsProcurementAbsent).ToArray();
         var existing = witnesses.Where(target => !target.SelectedOriginal.IsProcurementAbsent).ToArray();
         var firstAssignment = missing.Length == batch.Length;
+        var mode = _summaryMode;
+        var groupedSelection = mode == "sup";
+        if (mode is not ("kp" or "sup") || groupedSelection && (!firstAssignment || batch.Length > SqlProcurementFieldCommand.MaxPositions))
+            return;
         var mixedAssignment = missing.Length != 0 && !firstAssignment;
         var allowNewName = batch.Length <= SqlProcurementFieldCommand.MaxPositions &&
             _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true;
@@ -246,7 +256,7 @@ public partial class EstimateView
         // witness. Only Ready(), not the FIFO owner fence, checks writer idle.
         bool OwnerCurrent() => !_detached && !_serverConflict && !_summaryLoading && !_summaryBusy &&
             !_summarySearchDirty && !_summaryProjection.IsPending && !_summarySearchProjection.IsPending &&
-            _summaryDeferredRows is null && _visibleEstimateMode == "summary" && _summaryMode == "kp" &&
+            _summaryDeferredRows is null && _visibleEstimateMode == "summary" && _summaryMode == mode &&
             SummarySupplierSelectionDocument && window is { IsLoaded: true, IsVisible: true } &&
             ReferenceEquals(window, Window.GetWindow(this)) && ReferenceEquals(estimate, _estimate) &&
             session == _scopedSession && revision == _serverRevision && filter == _summaryTransportFilterVersion &&
@@ -258,7 +268,7 @@ public partial class EstimateView
             menuOwnerCurrent() && ContextMenuTarget.MenuScopeCurrent(SummaryGrid, rows, hit) &&
             batch.All(target => target.Row.PositionId == target.Id &&
                 ReferenceEquals(originals.GetValueOrDefault(target.Id), target.SelectedOriginal) &&
-                MatchesScopedSummarySupplierRow(target.Row, target.SelectedOriginal));
+                SummarySupplierLeafMode(mode, true, target.Row, target.SelectedOriginal));
         bool Ready() => !_scopedWritePending && ScopedSummaryInputReady(estimate) && !HasGridEdit(SummaryGrid) && OwnerCurrent();
         if (!Ready()) return;
 
@@ -268,6 +278,7 @@ public partial class EstimateView
         {
             var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
             var dialog = new PromptDialog("Поставщик",
+                groupedSelection ? $"Первое назначение для {batch.Length} выбранных позиций. Введите точное имя из справочника." :
                 mixedAssignment ? $"Поставщик для {batch.Length} позиций. Для {missing.Length} строк создастся закупка. Можно ввести новое имя." :
                     firstAssignment ? $"Первое назначение для {batch.Length} позиций. Введите имя поставщика, можно нового." :
                     allowNewName ? $"Поставщик для {batch.Length} позиций. Можно ввести новое имя; пустое поле — снять назначение." :
@@ -312,6 +323,8 @@ public partial class EstimateView
                             firstDirectory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
                             throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
                         var exact = string.Equals(known?.Name, input, StringComparison.Ordinal) ? known : null;
+                        if (groupedSelection && exact is null)
+                            throw new SqlWriteDependencyException("Для выбранных позиций требуется точное имя существующего поставщика.");
                         var creationTargets = missing.Select(target => (absences[target.Id], target.SelectedOriginal.CatalogId)).ToArray();
                         var create = mixedAssignment
                             ? SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, ReadExisting().ToArray(),
@@ -352,7 +365,9 @@ public partial class EstimateView
                 }, CancellationToken.None);
                 if (firstAssignment && captured is not null && capturedData is not null)
                     labels = SummaryFirstSupplierPreview(capturedData, captured,
-                        witnesses.ToDictionary(t => t.Id, t => t.SelectedOriginal));
+                        witnesses.ToDictionary(t => t.Id, t => t.SelectedOriginal), groupedSelection);
+                if (groupedSelection && labels?.Count != ids.Length)
+                    throw new SqlWriteDependencyException("Не подтверждён весь состав выбранных закупок. Обновите Сводную.");
                 return captured;
             });
             if (prepared is null) return;

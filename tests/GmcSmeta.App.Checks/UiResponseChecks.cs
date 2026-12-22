@@ -14,6 +14,7 @@ internal static class UiResponseChecks
     {
         SummaryFirstSupplierPreviewChecks.Run();
         SummaryTypedSupplierPreviewChecks.Run();
+        SummarySelectedFirstSupplierChecks.Run();
         SummaryWorkRenamePreviewChecks.Run();
         SummaryMaterialRenamePreviewChecks.Run();
         SummaryFoldedFilterOwnerChecks.Run();

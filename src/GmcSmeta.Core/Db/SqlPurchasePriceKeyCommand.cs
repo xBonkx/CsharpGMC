@@ -93,34 +93,74 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     private bool MatchesSaleQuantity(int index, SqlScopedNumericCell qty,
         IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current) =>
-        qty.Field == SqlPositionNumericField.Quantity && qty.FormulaEvidence.Value is null &&
-        qty.Value.Value is double q && double.IsFinite(q) && q >= 0 &&
-        SqlPlainPositionRead.SameIdentity(originals[index].Identity,qty.Identity) &&
-        current.TryGetValue((qty.PositionId,"qty"), out var observed) && observed.Field == qty.Field &&
-        SqlPlainPositionRead.SameIdentity(qty.Identity,observed.Identity) &&
-        qty.Value.Equals(observed.Value) && qty.FormulaEvidence.Equals(observed.FormulaEvidence);
+        qty.Field == SqlPositionNumericField.Quantity && qty.Value.Value is double q && double.IsFinite(q) && q >= 0 &&
+        MatchesAmountDependency(index,qty,current);
+
+    private bool MatchesAmountDependency(int index, SqlScopedNumericCell original,
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current) =>
+        original.FormulaEvidence.Value is null && SqlPlainPositionRead.SameIdentity(originals[index].Identity,original.Identity) &&
+        current.TryGetValue((original.PositionId,SqlPositionNumericPolicy.Column(original.Field)),out var observed) &&
+        observed.Field == original.Field && SqlPlainPositionRead.SameIdentity(original.Identity,observed.Identity) &&
+        original.Value.Equals(observed.Value) && original.FormulaEvidence.Equals(observed.FormulaEvidence);
 
     internal bool MatchesDirectSaleQuantity(SqlScopedNumericCell qty,
         IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current) =>
         Field == SqlPositionNumericField.SalePrice && originals.Length == 1 && Intent.AtomicGroupId is null &&
         !HasDisplayedGroup && MatchesSaleQuantity(0,qty,current);
 
+    internal sealed class EstimateLeafProof(SqlPurchasePriceKeyCommand command, SqlScopedNumericCell[] unchanged)
+    {
+        internal long Id => command.originals[0].Identity.PositionId;
+        internal SqlPositionNumericField Field => command.Field;
+        internal bool Matches(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current) =>
+            unchanged.All(original => command.MatchesAmountDependency(0,original,current));
+    }
+
     internal bool TryComposeIndependentEstimateSale(SqlPurchasePriceKeyCommand next, IReadOnlyList<SqlScopedNumericCell> groupQty,
         SqlScopedNumericCell leafQty, IReadOnlyDictionary<(long Id, string Field),SqlScopedNumericCell> current, out decimal price)
     {
         price = 0m;
-        if (!TryGetInteractiveEstimatePrice(SqlPositionNumericField.SalePrice,out _) || next.Field != Field ||
-            !HasIndependentEstimateIntent(next) || !MatchesSaleGroupQuantities(groupQty,current) ||
-            !next.MatchesDirectSaleQuantity(leafQty,current)) return false;
+        return next.MatchesDirectSaleQuantity(leafQty,current) &&
+            TryComposeIndependentEstimateNumber(next,groupQty,current,out _,out price);
+    }
+
+    internal bool TryComposeIndependentEstimateNumber(SqlPurchasePriceKeyCommand next, IReadOnlyList<SqlScopedNumericCell> groupQty,
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current,
+        out EstimateLeafProof proof, out decimal value)
+    {
+        proof = null!; value = 0m;
+        if (!TryGetInteractiveEstimatePrice(SqlPositionNumericField.SalePrice,out _) || !HasIndependentEstimateIntent(next) ||
+            !MatchesSaleGroupQuantities(groupQty,current)) return false;
         var leaf = next.originals[0].Identity;
         var change = next.Changes(0);
         if (displayGroup!.Matches(leaf.SystemId,leaf.Name.Value as string,leaf.Unit.Value as string,null) ||
-            !current.TryGetValue((leaf.PositionId,"price"),out var basis) || basis.Field != Field ||
+            !current.TryGetValue((leaf.PositionId,SqlPositionNumericPolicy.Column(next.Field)),out var basis) || basis.Field != next.Field ||
             !SqlPlainPositionRead.SameIdentity(leaf,basis.Identity) || !change.Price.Expected.Equals(basis.Value) ||
             basis.FormulaEvidence.Value is not null || change.Price.Desired.Value is not double desired) return false;
-        price = Money.FromDouble(desired);
-        // Both the row and the background document projection must use the SQL reader's value.
-        return (decimal)(double)price == price;
+        SqlScopedNumericCell[] dependencies;
+        if (next.Field == SqlPositionNumericField.Quantity)
+        {
+            // A quantity affects the material and labour amounts and potentially m².
+            // Keep area-bearing rows on their existing editor; no partial display.
+            if (!current.TryGetValue((leaf.PositionId,"price"),out var sale) || sale.Field != SqlPositionNumericField.SalePrice ||
+                sale.Value.Value is not double sp || !(sp >= 0 && sp <= (double)NumberText.MaxNumber) ||
+                !current.TryGetValue((leaf.PositionId,"work_price"),out var work) || work.Field != SqlPositionNumericField.WorkPrice ||
+                work.Value.Value is not null && !(work.Value.Value is double wp && wp >= 0 && wp <= (double)NumberText.MaxNumber) ||
+                !current.TryGetValue((leaf.PositionId,"area_manual"),out var area) || area.Field != SqlPositionNumericField.ManualArea ||
+                area.Value.Value is not null || Area.AutoArea(leaf.Name.Value as string,leaf.Unit.Value as string).Value is not null)
+                return false;
+            dependencies = [sale,work,area];
+        }
+        else
+        {
+            if (!current.TryGetValue((leaf.PositionId,"qty"),out var qty) || !next.MatchesSaleQuantity(0,qty,current)) return false;
+            dependencies = [qty];
+        }
+        if (dependencies.Any(d => !next.MatchesAmountDependency(0,d,current))) return false;
+        value = Money.FromDouble(desired);
+        if ((decimal)(double)value != value) return false;
+        proof = new(next,dependencies);
+        return true;
     }
 
     // Admission only. The existing FIFO, group fence, SQL CAS and both inverse

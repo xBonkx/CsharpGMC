@@ -32,6 +32,15 @@ internal static class SqlTotalsArticlePolicy
         return article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent;
     }
 
+    // A coherent grid publication can be patched for internal expenses, or
+    // for the two direct client articles covered by the canonical client header.
+    internal static bool IsOwnReadbackArticle(SqlTotalsArticle a) => a is
+        SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
+        SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount;
+    internal static bool IsOwnReadbackPair(SqlTotalsArticle first, SqlTotalsArticle second) =>
+        first != second && IsOwnReadbackArticle(first) && IsOwnReadbackArticle(second) &&
+        !(IsClient(first) && IsClient(second));
+
     internal static string? RequiredMode(SqlTotalsArticle article) => article switch
     {
         SqlTotalsArticle.SmrAmount => "sum", SqlTotalsArticle.SmrPercent => "percent", _ => null
