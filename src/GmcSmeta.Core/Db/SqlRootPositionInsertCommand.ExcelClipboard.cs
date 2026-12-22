@@ -107,7 +107,7 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     // Holding the exact unique key gap prevents a different operation claiming
     // the same new catalog key before the legacy set-based INSERT.
-    private static string ExcelCatalogKeySeek(SqlConnection conn, SqlTransaction tx)
+    internal static string ExcelCatalogKeySeek(SqlConnection conn, SqlTransaction tx)
     {
         using var command = new SqlCommand("""
             SELECT TOP(1) i.name

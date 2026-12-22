@@ -121,7 +121,7 @@ public static class SqlServerCostTotals
             Summary.Data.DocumentTotals?.Id == contract && CostSummaryOrigin.Matches(Summary.Data, connection, contract);
     }
 
-    // Retain the completed, unfiltered Totals data from before a direct article edit or a bounded pair of independent articles.
+    // Retain the completed, unfiltered Totals data from before a FIFO series of distinct direct articles.
     // No predicted cell/tile values cross the readback boundary.
     internal sealed record OwnExpense(CostTotalsData Data, SqlTotalsArticleOriginal Before,
         SqlWriteFeedCursor Published, IReadOnlySet<string> Kinds, SqlTotalsArticleCommand Command,
@@ -139,8 +139,8 @@ public static class SqlServerCostTotals
 
         private bool DirectReceipt => !Result.AlreadyRecorded && SqlWriteReceipt.IsConfirmed(Session, Command.Intent, Result);
 
-        private OwnExpense? Second { get; init; }
-        internal int ReceiptCount => Second is null ? 1 : 2;
+        private OwnExpense[] Tail { get; init; } = [];
+        internal int ReceiptCount => 1 + Tail.Length;
 
         private SqlTotalsArticle? Article =>
             DirectReceipt && Result.Receipt!.Changes is [var delta] && Command.IsIndependentArticle(delta.Target.Field) &&
@@ -158,7 +158,7 @@ public static class SqlServerCostTotals
         // the Totals window alone cannot explain a gap in the parent rows.
         internal bool CanRetainParent(EstimateDocument parent, SqlWriteFeedCursor floor, string nonce,
             SqlTotalsArticleCommand submitted, SqlWriteReceipt receipt) =>
-            Second is null && Article is { } a && !SqlTotalsArticlePolicy.IsClient(a) &&
+            Tail.Length == 0 && Article is { } a && !SqlTotalsArticlePolicy.IsClient(a) &&
             ReferenceEquals(Command, submitted) && ReferenceEquals(Result.Receipt, receipt) &&
             nonce == Command.FixtureNonce && Before.ProtocolEpoch == floor.ProtocolEpoch &&
             Command.Intent.ProtocolEpoch == floor.ProtocolEpoch && Published.Version == floor.Version &&
@@ -168,23 +168,38 @@ public static class SqlServerCostTotals
             Document is { Kind: "kp" } client && client.Id == parent.ContractId && client.Form == form &&
             parent.VatTop == Data.VatTop && parent.VatRate == client.VatRate && client == parent.Totals;
 
-        internal OwnExpense? PairWith(OwnExpense next) =>
-            Second is null && next.Second is null && SharesPublication(next) &&
-            Command.Intent.OperationId != next.Command.Intent.OperationId && Article is { } first && next.Article is { } last &&
-            SqlTotalsArticlePolicy.IsOwnReadbackPair(first, last)
-                ? this with { Second = next } : null;
+        // The domain limit is the distinct, explicitly supported native fields,
+        // not an arbitrary number of successful acknowledgements.
+        private (SqlTotalsArticle Article, OwnExpense Step)[]? Reviewed()
+        {
+            var fields = new HashSet<SqlTotalsArticle>();
+            var operations = new HashSet<Guid>();
+            var result = new (SqlTotalsArticle, OwnExpense)[ReceiptCount];
+            for (var i = 0; i < result.Length; i++)
+            {
+                var step = i == 0 ? this : Tail[i - 1];
+                if (step.Article is not { } a || !SharesPublication(step) ||
+                    !operations.Add(step.Command.Intent.OperationId) || !fields.Add(a)) return null;
+                result[i] = (a, step);
+            }
+            return result;
+        }
+
+        internal OwnExpense? PairWith(OwnExpense next)
+        {
+            if (next.Tail.Length != 0) return null;
+            var combined = this with { Tail = [..Tail, next] };
+            return combined.Reviewed() is not null ? combined : null;
+        }
 
         internal string? ProvenField(SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint)
         {
             if (checkpoint.HistoryLost || !checkpoint.EnabledKinds.SetEquals(Kinds) ||
                 !checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) ||
-                Article is not { } article || checkpoint.Window is not { } page || !ReferenceEquals(page.Cursor, checkpoint.Cursor))
-                return null;
-            var other = Second?.Article;
-            if (Second is { } next && (other is null || !SharesPublication(next))) return null;
-            SqlWriteReceipt[] receipts = Second is null ? [Result.Receipt!] : [Result.Receipt!, Second.Result.Receipt!];
-            return page.ProvesCellWrites(Published, receipts, singleArticle: article, secondArticle: other)
-                ? SqlTotalsArticlePolicy.Column(article) : null;
+                checkpoint.Window is not { } page || !ReferenceEquals(page.Cursor, checkpoint.Cursor) ||
+                Reviewed() is not { } steps) return null;
+            return page.ProvesCellWrites(Published, steps.Select(s => s.Step.Result.Receipt!).ToArray(),
+                articles: steps.Select(s => s.Article).ToArray()) ? SqlTotalsArticlePolicy.Column(steps[0].Article) : null;
         }
 
         internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh) => Project(field, fresh, out _);
@@ -192,13 +207,12 @@ public static class SqlServerCostTotals
         internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh, out ContractTotals? document)
         {
             document = Document;
-            if (Article is not { } selected || SqlTotalsArticlePolicy.Column(selected) != field ||
-                Data.Locked || !Command.MatchesIndependentArticle(Result.Receipt!, fresh) || !Before.SameIdentity(fresh) ||
-                !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode)) return null;
-            var other = Second?.Article;
-            if (Second is { } next && (other is not { } last || !SqlTotalsArticlePolicy.IsOwnReadbackPair(selected, last) ||
-                !SharesPublication(next) || !next.Command.MatchesIndependentArticle(next.Result.Receipt!, fresh))) return null;
-            if (SqlTotalsArticlePolicy.Articles.Any(a => a != selected && a != other && !Before.Value(a).Equals(fresh.Value(a))))
+            if (Article is not { } selected || SqlTotalsArticlePolicy.Column(selected) != field || Data.Locked ||
+                !Before.SameIdentity(fresh) || !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode) ||
+                Reviewed() is not { } steps || steps.Any(s =>
+                    !s.Step.Command.MatchesIndependentArticle(s.Step.Result.Receipt!, fresh))) return null;
+            var fields = steps.Select(s => s.Article).ToHashSet();
+            if (SqlTotalsArticlePolicy.Articles.Any(a => !fields.Contains(a) && !Before.Value(a).Equals(fresh.Value(a))))
                 return null;
 
             string? Key(SqlTotalsArticle a) => a switch
@@ -211,16 +225,16 @@ public static class SqlServerCostTotals
             CostTotalsData? ApplyExpense(CostTotalsData published, SqlTotalsArticle a) =>
                 Key(a) is { } k && fresh.Value(a).Value is (null or double) && Data.MatchesShownArticle(k, "cost", Before.Value(a))
                     ? published.WithExpense(k, Native(a)) : null;
-            // Start from the published cost lines in both FIFO orders. The
-            // client header depends on sales, not on either internal expense.
-            CostTotalsData? projected = Data;
-            if (!SqlTotalsArticlePolicy.IsClient(selected)) projected = ApplyExpense(projected, selected);
-            if (projected is not null && other is { } cost && !SqlTotalsArticlePolicy.IsClient(cost))
-                projected = ApplyExpense(projected, cost);
-            if (projected is null) return null;
-            bool Changed(SqlTotalsArticle a) => a == selected || a == other;
-            var transportChanged = Changed(SqlTotalsArticle.TransportAmount);
-            var pnrChanged = Changed(SqlTotalsArticle.PnrAmount);
+            // All costs use the published preimage; finish the client calculation
+            // exactly once, after both of its native operands have been verified.
+            var projected = Data;
+            foreach (var a in fields.Where(a => !SqlTotalsArticlePolicy.IsClient(a)))
+            {
+                if (ApplyExpense(projected, a) is not { } updated) return null;
+                projected = updated;
+            }
+            var transportChanged = fields.Contains(SqlTotalsArticle.TransportAmount);
+            var pnrChanged = fields.Contains(SqlTotalsArticle.PnrAmount);
             if (!transportChanged && !pnrChanged) return projected;
             if (transportChanged && fresh.Value(SqlTotalsArticle.TransportAmount).Value is not (null or double) ||
                 pnrChanged && fresh.Value(SqlTotalsArticle.PnrAmount).Value is not (null or double)) return null;

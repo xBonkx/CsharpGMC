@@ -405,7 +405,7 @@ public sealed class GlobalSearchWindow : Window
 }
 
 /// <summary>Catalog manage mode: bounded page reads and price history, using existing SQL write service.</summary>
-public sealed class CatalogWindow : Window
+public sealed partial class CatalogWindow : Window
 {
     private readonly string _connectionString;
     private readonly TextBox _filter = new() { MinHeight = 32,
@@ -455,6 +455,8 @@ public sealed class CatalogWindow : Window
         if (!Current()) return false;
         _revision = "";
         _catalogPage = null;
+        SetRenameBasis(null);
+        if (!Current()) return false;
         _history.ItemsSource = null;
         if (!Current()) return false;
         _prev.IsEnabled = false;
@@ -496,7 +498,7 @@ public sealed class CatalogWindow : Window
         root.Children.Add(heading);
         var hint = WorkspaceWindowUi.Hint(_catalogNonce is null
             ? "Наполняется из КП. Цена — последняя записанная; история содержит источник и дату."
-            : readOnlyHint ?? "Только просмотр: цены и их история. Изменение справочника в режиме S-01 не допущено.");
+            : readOnlyHint ?? "Цены и история доступны для просмотра. Переименование доступно только при подтверждённом допуске.");
         DockPanel.SetDock(hint, Dock.Top); root.Children.Add(hint);
         var search = ReferenceWindowUi.Search(_filter,"Поиск: несколько слов в любом порядке, например «клапан 500 250»");
         DockPanel.SetDock(search, Dock.Top); search.Margin = LayoutSpacing.Get("LayoutCompactSectionGap");
@@ -558,6 +560,8 @@ public sealed class CatalogWindow : Window
             DockPanel.SetDock(historyActions,Dock.Right);
             historyBar.Children.Add(historyActions);
         }
+        else if (readOnlyHint is null && !_pickOneForEstimate)
+            AddOwnedRenameActions(historyBar);
         historyBar.Children.Add(WorkspaceWindowUi.Heading("История цен"));
         DockPanel.SetDock(historyBar,Dock.Top);historyPanel.Children.Add(historyBar);
         _history.Columns.Add(WorkspaceWindowUi.Column("Объект", "Object"));
@@ -591,9 +595,9 @@ public sealed class CatalogWindow : Window
         Loaded += async (_, _) => { _filter.Focus(); await ReloadAsync(); };
         Closing += (_, args) =>
         {
-            if (!_writing) return;
+            if (!_writing && _pendingRename is null) return;
             args.Cancel = true;
-            _count.Text = "Дождитесь завершения записи.";
+            _count.Text = _writing ? "Дождитесь завершения записи." : "Нажмите «Обновить» для сверки своей операции.";
         };
         Closed += (_, _) =>
         {
@@ -669,6 +673,7 @@ public sealed class CatalogWindow : Window
     private async Task ReloadAsync()
     {
         if (_closed || _writing || !_catalogRouteCurrent()) return;
+        if (_pendingRename is not null) { await WriteOrResolveRenameAsync(null, false); return; }
         _delay.Stop();
         var generation = _request + 1; // InvalidatePage reserves exactly one generation.
         var pageNumber = _page;
@@ -751,6 +756,8 @@ public sealed class CatalogWindow : Window
             ReferenceEquals(page,_catalogPage);
         bool IsCurrent() => OwnsHistoryVisit() && !_writing && _catalogRouteCurrent();
         if (!OwnsHistoryVisit()) return;
+        SetRenameBasis(null);
+        if (!OwnsHistoryVisit()) return;
         _history.ItemsSource = null;
         if (!IsCurrent() || entry is null ||
             (_catalogNonce is null ? string.IsNullOrWhiteSpace(revision) : cursor is null)) return;
@@ -762,13 +769,14 @@ public sealed class CatalogWindow : Window
                 if (page is null || floor is not { } verifiedAt) return;
                 floor=RequireCatalogReadFloor(floor);
                 var result=await SqlServerWorkspaceNavigation.CatalogOwnedHistoryAsync(
-                    _connectionString,nonce,entry,page,verifiedAt,floor,token);
+                    _connectionString,nonce,entry,page,verifiedAt,floor,token,inspectRename:_renameButton is not null);
                 if (!IsCurrent()) return;
                 if (!result.Cursor.IsCompletedContinuationOf(cursor!) ||
                     !result.Cursor.IsCompletedContinuationOf(RequireCatalogReadFloor(floor)))
                     throw new System.Data.DBConcurrencyException("Снимок истории цен устарел.");
                 _catalogObservedCursor=result.Cursor;
                 _history.ItemsSource=result.Rows;
+                if (OwnsSelectedRename(entry,page,result.Cursor)) SetRenameBasis(result.Rename);
             }
             else
             {
@@ -793,18 +801,23 @@ public sealed class CatalogWindow : Window
         }
     }
 
+    private (string Name,string Unit)? PromptRename(SqlServerWorkspaceNavigation.CatalogEntry item,Func<bool> current)
+    {
+        var name = new PromptDialog("Переименовать", "Наименование", item.Name) { Owner = this };
+        if (name.ShowDialog()!=true || name.Value.Length==0 || !current()) return null;
+        var unit = new PromptDialog("Единица измерения", "Ед. изм.", item.Unit) { Owner = this };
+        if (unit.ShowDialog()!=true || !current() || (name.Value==item.Name && unit.Value==item.Unit)) return null;
+        return (name.Value,unit.Value);
+    }
+
     private async Task RenameAsync()
     {
         if (!CanWrite || Selected is not { } item) return;
         var revision = _revision;
         var generation = _request;
-        var name = new PromptDialog("Переименовать", "Наименование", item.Name) { Owner = this };
-        if (name.ShowDialog() != true || name.Value.Length == 0) return;
-        var unit = new PromptDialog("Единица измерения", "Ед. изм.", item.Unit) { Owner = this };
-        if (unit.ShowDialog() != true) return;
-        if (name.Value == item.Name && unit.Value == item.Unit) return;
-        var newName = name.Value;
-        var newUnit = unit.Value;
+        var values=PromptRename(item,()=>CanWrite && generation==_request && revision==_revision && ReferenceEquals(Selected,item));
+        if (values is not { } pair) return;
+        var (newName,newUnit)=pair;
         if (!CanWrite || generation != _request || revision != _revision || !ReferenceEquals(Selected, item)) return;
         SqlServerCatalog.MergePreview preview;
         _previewing = true; // allow page reload/close, but not another mutation

@@ -7,16 +7,18 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class OwnTotalsBothClientReadbackTests
 {
-    [Theory]
-    [InlineData(true, "sum")]
-    [InlineData(true, "percent")]
-    [InlineData(false, "pos")]
-    [InlineData(false, "systems")]
-    public void OneNativePostimageRepricesBothClientRowsOnce(bool vatTop, string mode)
+    private const SqlTotalsArticle pnr = SqlTotalsArticle.PnrAmount, transport = SqlTotalsArticle.TransportAmount;
+    internal delegate SqlTotalsArticleOriginal CaptureRow(SqlWriteValue[] values, bool locked = false);
+    internal delegate SqlFeedSnapshot.OwnedProjectionCheckpoint FeedWindow(params SqlWriteNotification[] events);
+    internal sealed record Publication(SqlWriteValue[] Before, CostTotalsData Grid, Guid Session, SqlWriteFeedCursor End,
+        CaptureRow Capture, Func<SqlWriteValue[],(ContractTotals Document,CostTotalsData Grid)> Full,
+        Func<SqlTotalsArticle,decimal?,SqlServerCostTotals.OwnExpense> Write,
+        Func<SqlServerCostTotals.OwnExpense,long,SqlWriteNotification> Event, FeedWindow Window);
+
+    internal static Publication Publish(bool vatTop, string mode, int size)
     {
-        const SqlTotalsArticle pnr = SqlTotalsArticle.PnrAmount, transport = SqlTotalsArticle.TransportAmount;
         var epoch = Guid.NewGuid(); var session = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
-        var published = new SqlWriteFeedCursor(epoch, 10, 1, 7); var end = new SqlWriteFeedCursor(epoch, 12, 1, 7);
+        var published = new SqlWriteFeedCursor(epoch, 10, 1, 7); var end = new SqlWriteFeedCursor(epoch, 10 + size, 1, 7);
         IReadOnlySet<string> kinds = new HashSet<string> { SqlTotalsArticleCommand.FixtureKind };
         using var tags = new DataTable(); tags.Columns.Add("key", typeof(string)); tags.Columns.Add("rules", typeof(string));
         tags.Rows.Add("kp", vatTop ? "{\"vat_top\":true,\"round_rows\":true}" : "{}");
@@ -56,6 +58,17 @@ public sealed class OwnTotalsBothClientReadbackTests
         SqlFeedSnapshot.OwnedProjectionCheckpoint Window(params SqlWriteNotification[] events) =>
             new(end, kinds, false, false) { Window = new(end, events) };
 
+        return new(before,grid,session,end,Capture,Full,Write,Event,Window);
+    }
+
+    [Theory]
+    [InlineData(true, "sum")]
+    [InlineData(true, "percent")]
+    [InlineData(false, "pos")]
+    [InlineData(false, "systems")]
+    public void OneNativePostimageRepricesBothClientRowsOnce(bool vatTop, string mode)
+    {
+        var (before, grid, session, end, Capture, Full, Write, Event, Window) = Publish(vatTop, mode, 2);
         foreach (var reverse in new[] { false, true })
         foreach (var clear in new[] { false, true })
         {

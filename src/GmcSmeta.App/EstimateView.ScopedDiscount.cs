@@ -99,7 +99,7 @@ public partial class EstimateView
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
         ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null,
-        (SqlWriteReceipt Receipt, SqlTotalsArticleOriginal Original)? ParentExpenseReadback = null);
+        (SqlWriteReceipt Receipt, SqlTotalsArticleOriginal Original)? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -116,6 +116,8 @@ public partial class EstimateView
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
         var purchasePair = _scopedCellBurst?.PurchasePair;
+        (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt) bulkReceipt = pendingReadback is { Command.Adapter: SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } bulk } single
+            ? (bulk,single.Receipt) : _scopedCellReadbacks.Values.FirstOrDefault(w => w.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true });
         var identityReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlEstimateIdentityCommand)
             .Select(w => ((SqlEstimateIdentityCommand)w.Adapter, w.Receipt)).ToArray();
         var planningReceipts = _scopedCellReadbacks.Values.Where(w =>
@@ -415,6 +417,8 @@ public partial class EstimateView
                 // The mode original still authorizes only its original writer. Keep the
                 // exact plain-article postimage attached solely to this operation's readback.
                 ParentExpenseReadback: expenseReadback,
+                VerifiedBulkGroup: bulkReceipt.Adapter is SqlPurchasePriceKeyCommand bulkGroup && cells is not null &&
+                    bulkGroup.MatchesPreparedBulkReadback(identityCells,bulkReceipt.Receipt,cells.Numbers) ? bulkReceipt.Receipt : null,
                 // The exact sparse owned-only window cannot change the confirmed membership.
                 // A full fallback must resolve the key against every visible and hidden root.
                 EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document) &&
@@ -599,6 +603,9 @@ public partial class EstimateView
         if (IsVisibleHeaderTotalsHistory(steps[^1].Command) && !HeaderTotalsHistoryPublished(steps[^1])) return false;
         if (IsVisibleSmrModeHistory(steps[^1].Command) && !SmrModeHistoryPublished(steps[^1])) return false;
         var adapter = steps[^1].Command.Adapter;
+        if (adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } bulk &&
+            (!OrdinaryEstimateMoneyOwner || _inlineStagesOn || _visibleEstimateMode != "estimate" || !EstimateTablePanel.IsVisible ||
+             bulk.Field == SqlPositionNumericField.WorkPrice && estimate.SmrMode != "pos")) return false;
         if (adapter is SqlSystemCopyCommand { OtherContract: long other } && !ScopedCopyHistoryTargetCurrent(other)) return false;
         if (adapter is SqlAreaBySystemCommand && !OwnAreaHistoryStepCurrent(undo, steps[^1])) return false;
         if (adapter is SqlContractDiscountCommand discount &&
@@ -615,7 +622,7 @@ public partial class EstimateView
             return false;
         if (estimate.Locked && (steps[^1].Command.Adapter switch
         {
-            SqlPurchasePriceKeyCommand number => SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
+            SqlPurchasePriceKeyCommand number => number.IsPreparedBulkEstimate || SqlPositionNumericPolicy.RequiresUnsigned(number.Field),
             SqlFinancialGraphCommand financial => financial.Intent.Changes.Any(change => change.Target.Entity != SqlWriteEntity.Position ||
                 change.Target.Field is not ("purchase_price" or "formulas")),
             // Internal material formatting is editable even in signed KP.
@@ -673,6 +680,26 @@ public partial class EstimateView
                 await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(inverse.Intent, inverse), undo ? "Отмена скидки" : "Повтор скидки",
                     "discount_percent", inverse.Intent.Changes[0].Desired.Value?.ToString() ?? "", undo ? -1 : 1,
                     ownerBeforeAdmission: Current);
+                return;
+            }
+            if (previous.Command.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } group)
+            {
+                var snapshot = _estimate; var cursor = _scopedCursor; var identity = _scopedEstimateIdentity;
+                var visit = _scopedEstimateVisit; var session = _scopedSession; var nonce = _scopedReadNonce;
+                var connection = _sqlConnectionString; var op = Guid.NewGuid(); var steps = undo ? _scopedUndo : _scopedRedo;
+                bool Owns() => OrdinaryEstimateMoneyOwner && _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible &&
+                    ReferenceEquals(snapshot,_estimate) && ReferenceEquals(cursor,_scopedCursor) && ReferenceEquals(identity,_scopedEstimateIdentity) &&
+                    visit == _scopedEstimateVisit && session == _scopedSession && nonce == _scopedReadNonce && connection == _sqlConnectionString &&
+                    steps.Count > 0 && ReferenceEquals(steps[^1].Command,previous.Command) && ReferenceEquals(steps[^1].Result,previous.Result);
+                long[] positions = [];
+                await RunScopedPalettePreparationAsync(() =>
+                {
+                    positions = group.PositionIds.ToArray();
+                    var inverse = group.CreateInverse(session,previous.Result,op);
+                    return PrepareInverse(inverse);
+                },() => Owns() && ScopedHistoryReady(undo),command => SubmitScopedEstimateAsync(command,undo ? "Отмена группы" : "Повтор группы",
+                    SqlPositionNumericPolicy.Column(group.Field),"Группа из истории", undo ? -1 : 1,
+                    ownerBeforeAdmission: Owns,recoveryPositions: positions),progress:null);
                 return;
             }
             if (previous.Command.Adapter is SqlSchema32NoteCommand { IsEstimateColorSelection: true } palette)
@@ -876,7 +903,7 @@ public partial class EstimateView
         }
         // A separate trash snapshot cannot invalidate the live document history.
         if (IsScopedHistoryNeutral(prepared.Adapter) ||
-            !receipt.Changes.Any(c => !c.Before.Equals(c.After))) return;
+            !((prepared.Adapter as SqlPurchasePriceKeyCommand)?.PreparedBulkChanged ?? receipt.Changes.Any(c => !c.Before.Equals(c.After)))) return;
         // A confirmed inverse whose originating step was retired still needs
         // readback, but cannot move or invalidate another stack's history.
         if (!historyOwnerCurrent) return;
@@ -1286,7 +1313,9 @@ public partial class EstimateView
                         ? proof.Original : loaded.ArticleOriginal) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
-                        loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));
+                        (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }
+                            ? ReferenceEquals(loaded.VerifiedBulkGroup,cell.Receipt)
+                            : loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt)));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)
@@ -1361,7 +1390,8 @@ public partial class EstimateView
                 : pending.Command.Adapter is SqlFinancialGraphCommand financial
                     ? loaded.Financial is { } currentFinancial && financial.MatchesReadback(currentFinancial.Original)
                 : pending.Command.Adapter is SqlPurchasePriceKeyCommand number
-                    ? number.IsOwnedSummarySupplierWorkCost
+                    ? number.IsPreparedBulkEstimate ? ReferenceEquals(loaded.VerifiedBulkGroup,pending.Receipt) :
+                        number.IsOwnedSummarySupplierWorkCost
                         ? loaded.SummarySupplierWorkCostReadbackOperation == pending.Receipt.OperationId
                         : number.HasMaterialFactMarkupDependency
                         ? loaded.MaterialFactMarkupReadbackOperation == pending.Receipt.OperationId

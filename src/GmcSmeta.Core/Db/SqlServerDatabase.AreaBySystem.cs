@@ -66,7 +66,7 @@ public static partial class SqlServerDatabase
     // The full КП image excludes incoming links from other documents. The same
     // reviewed system-schema prerequisite as system-copy Undo covers these seek ranges.
     internal static void RequireAreaTargetEdges(SqlConnection conn, SqlTransaction tx, long id, bool empty,
-        IReadOnlyList<long>? removedSummaries = null, CancellationToken token = default)
+        IReadOnlyList<long>? removedSummaries = null, bool removedSystem = false, CancellationToken token = default)
     {
         var hint = tx.IsolationLevel == IsolationLevel.Snapshot ? "" : " WITH (ROWLOCK,HOLDLOCK,FORCESEEK)";
         var probes = new List<string>
@@ -75,9 +75,9 @@ public static partial class SqlServerDatabase
             "EXISTS(SELECT 1 FROM dbo.systems"+hint+" WHERE stage_sys_src=@id)"
         };
         if (empty) probes.Add("EXISTS(SELECT 1 FROM dbo.positions"+hint+" WHERE system_id=@id)");
+        if (removedSystem) probes.Add("EXISTS(SELECT 1 FROM dbo.systems"+hint+" WHERE id=@id)");
         if (removedSummaries is not null)
         {
-            probes.Add("EXISTS(SELECT 1 FROM dbo.systems"+hint+" WHERE id=@id)");
             var incoming = SqlKpCopyUndoSql.Incoming.Where(e => e.Target == SqlKpCopyUndoSql.Side.Position)
                 .Select(e => (e.Table,e.Column)).Append(("positions","id"));
             foreach (var (table,column) in incoming)

@@ -105,6 +105,10 @@ public static class SqlWriteExecutor
         ArgumentNullException.ThrowIfNull(prepared);
         var intent = prepared.Intent;
         var adapter = prepared.Adapter;
+        if (intent.Kind == SqlCatalogRenameCommand.FixtureKind &&
+            (adapter is not SqlCatalogRenameCommand catalog || catalog.FixtureNonce != prepared.FixtureNonce ||
+             catalog.Intent.RequestFingerprint != intent.RequestFingerprint))
+            throw new InvalidOperationException("Переименование требует своей команды и допуска справочника.");
         if (adapter is SqlServerRateTransfer.OwnedCommand rateTransfer &&
             (!SqlWriteProtocolAdmission.IsFixture32Kind(rateTransfer.Kind) || prepared.FixtureNonce is null ||
              !string.Equals(prepared.FixtureNonce, rateTransfer.FixtureNonce, StringComparison.Ordinal)))
@@ -257,6 +261,8 @@ public static class SqlWriteExecutor
                 return (SqlWriteJournalResult.Recorded(sectionOrder.ApplyAndRecordOwned(conn, tx, intent)), false);
             if (adapter is SqlStandaloneTrashRestoreCommand standaloneRestore)
                 return (SqlWriteJournalResult.Recorded(standaloneRestore.ApplyAndRecord(conn, tx, intent)), false);
+            if (adapter is SqlCatalogRenameCommand catalogRename)
+                return (SqlWriteJournalResult.Recorded(catalogRename.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlTagUpdateCommand tag)
                 return (SqlWriteJournalResult.Recorded(tag.ApplyAndRecord(conn, tx, intent)), false);
             if (adapter is SqlCarActiveCommand car)

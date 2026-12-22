@@ -290,8 +290,9 @@ public static class SqlServerWorkspaceNavigation
             current.SequenceEqual(Rows) && current.Contains(displayed);
     }
 
-    internal static Task<(IReadOnlyList<PriceHistoryEntry> Rows,SqlWriteFeedCursor Cursor)> CatalogOwnedHistoryAsync(string cs,string nonce,
-        CatalogEntry displayed,CatalogPageBasis page,SqlWriteFeedCursor verifiedAt,SqlWriteFeedCursor cursor,CancellationToken token)
+    internal static Task<(IReadOnlyList<PriceHistoryEntry> Rows,SqlWriteFeedCursor Cursor,SqlCatalogRenameCommand.Basis? Rename)> CatalogOwnedHistoryAsync(string cs,string nonce,
+        CatalogEntry displayed,CatalogPageBasis page,SqlWriteFeedCursor verifiedAt,SqlWriteFeedCursor cursor,CancellationToken token,
+        bool inspectRename = false)
     {
         if(displayed.Id<=0) throw new ArgumentOutOfRangeException(nameof(displayed));
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
@@ -316,7 +317,8 @@ public static class SqlServerWorkspaceNavigation
                 if(current.Count!=1 || current[0]!=displayed)
                     throw new DBConcurrencyException("Каталог изменился. Обновите страницу.");
             }
-            return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual);
+            var rename = inspectRename ? SqlCatalogRenameCommand.ForSelection(conn,tx,nonce,actual,displayed,ct) : null;
+            return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual,rename);
         },token);
     }
 

@@ -1,0 +1,178 @@
+using System.Data;
+using System.Data.Common;
+using GmcSmeta.Core.Domain;
+using Microsoft.Data.SqlClient;
+
+namespace GmcSmeta.Core.Db;
+
+// Metadata-only rename; cannot merge, detach a position or migrate a price row.
+internal sealed class SqlCatalogRenameCommand : ISqlWriteAdapter
+{
+    internal const string FixtureKind = "fixture32_catalog_rename";
+    internal sealed record Row(long Id, string Key, string Name, string Unit, long Uses, string Links);
+    internal sealed record Basis(string Nonce, SqlWriteFeedCursor Cursor, Row Item);
+    internal Basis Original { get; }
+    internal Row Desired { get; }
+    internal string FixtureNonce => Original.Nonce;
+    internal SqlWriteIntent Intent { get; }
+    public string Kind => FixtureKind;
+    private const int MaxLinks = 256;
+
+    private static bool Reversible(Row row) => row.Id>0 && row.Uses is >=0 and <=MaxLinks && row.Links.Length==64 &&
+        row.Name.Length is >0 and <=2000 && row.Unit.Length<=32 && row.Name==row.Name.Trim() && row.Unit==row.Unit.Trim() &&
+        row.Key.Length<=600 && row.Key==Catalog.Key(row.Name,row.Unit);
+
+    internal SqlCatalogRenameCommand(Basis basis, string name, string unit, Guid operation, Guid session)
+    {
+        Original = basis;
+        var old = basis.Item;
+        unit = unit.Trim();
+        name = name.Trim();
+        var key = Catalog.Key(name, unit);
+        if (!SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(basis.Nonce) || basis.Cursor.IsPartial ||
+            !Reversible(old) ||
+            name.Length is 0 or > 2000 || key.Length > 600 || unit.Length > 32 || (old.Name == name && old.Unit == unit))
+            throw new SqlWriteDependencyException("Недоступны точные исходные реквизиты номенклатуры.");
+        Desired = old with { Name = name, Unit = unit, Key = key };
+        SqlWriteTarget Target(string field) => new(SqlWriteEntity.CatalogItem, old.Id, field);
+        SqlWriteChange Change(string field, string a, string b) => new(Target(field), SqlWriteValue.From(a), SqlWriteValue.From(b));
+        Intent = new(operation,session,Kind,[Change("key",old.Key,key),Change("name",old.Name,name),Change("unit",old.Unit,unit)],
+            [new(Target("linked_rows"),SqlWriteValue.From(old.Links))], protocolEpoch:basis.Cursor.ProtocolEpoch);
+    }
+
+    private void Owns(SqlWriteIntent intent)
+    {
+        if (intent.RequestFingerprint != Intent.RequestFingerprint) throw new ArgumentException("Ожидается исходная команда каталога.");
+    }
+
+    public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
+    {
+        Owns(intent);
+        return new([new(new(SqlWriteEntity.CatalogItem, Original.Item.Id, SqlWriteScopeRole.Identity), SqlWriteLockMode.Exclusive),
+            new(new(SqlWriteEntity.CatalogItem, Original.Item.Id, SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared),
+            .. intent.Changes.Select(c => SqlPlainPositionRead.FieldScope(c.Target,SqlWriteLockMode.Exclusive))]);
+    }
+
+    public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
+    {
+        Owns(intent);
+        if (Read(conn,tx,Original.Item.Id,true,default) != Original.Item) throw Changed();
+        // Pin both the destination key (even when absent) and the original physical row.
+        var hint = SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn, tx);
+        using var check = new SqlCommand("SELECT id FROM dbo.catalog_items " + hint + " WHERE [key]=@key;",conn,tx);
+        check.Parameters.Add("@key",SqlDbType.NVarChar,600).Value=Desired.Key;
+        using var r=check.ExecuteReader();
+        if (!IsUnmerged(r,Desired.Id))
+            throw new SqlWriteDependencyException("Такое наименование и единица уже есть. Объединение запрещено.");
+    }
+
+    internal static bool IsUnmerged(DbDataReader r, long id) =>
+        (!r.Read() || (!r.IsDBNull(0) && SqlInteger.ReadInt64(r,0)==id && !r.Read())) && !r.NextResult();
+
+    private static SqlWriteDependencyException Changed() => new("Состав, цены или реквизиты номенклатуры изменились.");
+
+    public SqlWriteReceipt Apply(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) => ApplyCore(conn,tx,intent,false);
+    internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent) => ApplyCore(conn,tx,intent,true);
+
+    private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
+    {
+        Owns(intent);
+        SqlServerCatalog.RenameUnmerged(conn,tx,Desired.Id,Original.Item.Name,Original.Item.Unit,Desired.Key,Desired.Name,Desired.Unit);
+        var receipt = new SqlWriteReceipt(intent,intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        if (record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
+        if (Read(conn,tx,Desired.Id,true,default) != Desired) throw Changed();
+        return receipt;
+    }
+
+    internal bool Matches(Basis current) => current.Nonce==FixtureNonce &&
+        current.Cursor.IsCompletedContinuationOf(Original.Cursor) && current.Item==Desired;
+
+    internal SqlCatalogRenameCommand Inverse(Guid session, SqlWriteExecutionResult result, Basis current)
+    {
+        SqlWriteReceipt.RequireConfirmed(session,Intent,result);
+        if (!Matches(current)) throw Changed();
+        return new(current,Original.Item.Name,Original.Item.Unit,Guid.NewGuid(),session);
+    }
+
+    internal Task<(Row? Item,SqlWriteFeedCursor Cursor)> ReadbackAsync(string cs,SqlWriteFeedCursor floor) =>
+        SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
+        {
+            var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,floor);
+            return (Read(conn,tx,Desired.Id,false,ct),cursor);
+        },default);
+
+    internal static Basis? ForSelection(SqlConnection conn,SqlTransaction tx,string nonce,SqlWriteFeedCursor cursor,
+        SqlServerWorkspaceNavigation.CatalogEntry entry,CancellationToken ct)
+    {
+        if (entry.Uses>MaxLinks || !SqlFeedSnapshot.ReadEnabledSchema32Kinds(conn,tx,ct).Contains(FixtureKind)) return null;
+        try
+        {
+            _=SqlRootPositionInsertCommand.ExcelCatalogKeySeek(conn,tx);
+            var row=Read(conn,tx,entry.Id,false,ct);
+            return row is not null && Reversible(row) && row.Name==entry.Name && row.Unit==entry.Unit &&
+                row.Uses==entry.Uses ? new(nonce,cursor,row) : null;
+        }
+        // The extra proof is optional: missing metadata rights, a changed index or an unavailable
+        // witness table must not turn a successfully readable history into an editable one.
+        catch(SqlException) when(!ct.IsCancellationRequested) { return null; }
+        catch(SqlWriteDependencyException) { return null; }
+    }
+
+    private static Row? Read(SqlConnection conn,SqlTransaction tx,long id,bool pin,CancellationToken ct)
+    {
+        var head=pin ? "WITH(UPDLOCK,HOLDLOCK,FORCESEEK)" : "WITH(FORCESEEK)";
+        // An unfiltered leading key covers absent child rows as well. Never substitute a
+        // table-wide serializable scan for the physical range proof.
+        using var indexes=new SqlCommand("""
+            SELECT w.slot, i.name FROM (VALUES (1,N'dbo.positions',N'catalog_item_id'),(2,N'dbo.price_history',N'item_id')) w(slot,t,c)
+            CROSS APPLY (SELECT TOP(1) ix.name FROM sys.indexes ix
+              JOIN sys.index_columns k ON k.object_id=ix.object_id AND k.index_id=ix.index_id AND k.key_ordinal=1
+              JOIN sys.columns col ON col.object_id=k.object_id AND col.column_id=k.column_id
+              WHERE ix.object_id=OBJECT_ID(w.t,N'U') AND ix.type IN (1,2) AND ix.has_filter=0
+                AND ix.is_disabled=0 AND ix.is_hypothetical=0 AND col.name=w.c AND col.is_computed=0
+                AND col.user_type_id=col.system_type_id AND col.system_type_id=TYPE_ID(N'bigint')
+              ORDER BY ix.index_id) i ORDER BY w.slot;
+            """,conn,tx);
+        string Seek(string index,string column) => $"WITH ({(pin ? "HOLDLOCK," : "")}FORCESEEK ([{index.Replace("]","]]")}] ({column})))";
+        string positionsSeek, pricesSeek;
+        using (var names=SqlReadCancellation.ExecuteReader(indexes,ct))
+        {
+            if (!names.Read() || names.GetInt32(0)!=1) return null;
+            positionsSeek=Seek(names.GetString(1),"catalog_item_id");
+            if (!names.Read() || names.GetInt32(0)!=2) return null;
+            pricesSeek=Seek(names.GetString(1),"item_id");
+        }
+        using var cmd=new SqlCommand($"""
+            SELECT [key],name,unit FROM dbo.catalog_items {head} WHERE id=@id AND DATALENGTH(name)<=4000;
+            SELECT TOP(257) id,system_id,parent_id,CONVERT(binary(8),qty),CONVERT(binary(8),price),
+                CONVERT(binary(8),purchase_price),CONVERT(binary(8),work_price),
+                HASHBYTES('SHA2_256',CONVERT(varbinary(max),name)),unit
+                FROM dbo.positions {positionsSeek} WHERE catalog_item_id=@id ORDER BY id;
+            SELECT TOP(257) id,contract_id,CONVERT(binary(8),price),CONVERT(binary(8),purchase_price),[date],created_at
+                FROM dbo.price_history {pricesSeek} WHERE item_id=@id ORDER BY id;
+            """,conn,tx);
+        cmd.Parameters.Add("@id",SqlDbType.BigInt).Value=id;
+        using var cancel=SqlReadCancellation.Register(cmd,ct);
+        using var r=SqlReadCancellation.ExecuteReader(cmd,ct);
+        if (!r.Read() || r.IsDBNull(0) || r.IsDBNull(1) || r.IsDBNull(2)) return null;
+        var (key,name,unit)=(r.GetString(0),r.GetString(1),r.GetString(2));
+        if (r.Read() || !r.NextResult()) return null;
+        var positions=Rows(r,ct);
+        if (positions is null || !r.NextResult()) return null;
+        var prices=Rows(r,ct);
+        if (prices is null || r.NextResult()) return null;
+        return new(id,key,name,unit,positions.Count,SqlActSignatureCommand.Digest(new {positions,prices}));
+    }
+
+    private static List<object?[]>? Rows(DbDataReader r,CancellationToken ct)
+    {
+        var result=new List<object?[]>();
+        while (r.Read())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (result.Count==MaxLinks) return null;
+            result.Add(Enumerable.Range(0,r.FieldCount).Select(i=>r.IsDBNull(i) ? null : r.GetValue(i)).ToArray());
+        }
+        return result;
+    }
+}

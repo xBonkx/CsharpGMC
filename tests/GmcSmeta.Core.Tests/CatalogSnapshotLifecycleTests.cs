@@ -76,7 +76,7 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("_add.IsEnabled = true;", picker);
         Assert.Contains("if (_closed || !request.IsCurrent) return;", picker);
         Assert.Contains("CatalogSnapshot(", manager);
-        var catalog = manager[manager.IndexOf("public sealed class CatalogWindow", StringComparison.Ordinal)..];
+        var catalog = manager[manager.IndexOf("public sealed partial class CatalogWindow", StringComparison.Ordinal)..];
         Assert.Contains("_pageRequest.Cancel();", catalog);
         var search = catalog[catalog.IndexOf("_filter.TextChanged +=", StringComparison.Ordinal)..
             catalog.IndexOf("_items.SelectionChanged +=", StringComparison.Ordinal)];
@@ -115,7 +115,7 @@ public sealed class CatalogSnapshotLifecycleTests
         Assert.Contains("ReadPriceHistory(conn,tx,displayed.Id,ct)",owned);
         Assert.DoesNotContain("Revision(",owned);
         Assert.Contains("var actual=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,cursor);",owned);
-        Assert.Contains("return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual);",owned);
+        Assert.Contains("return (ReadPriceHistory(conn,tx,displayed.Id,ct),actual,rename);",owned);
         Assert.Contains("_writablePilot = ownedNonce is null",catalog);
         Assert.Contains("_catalogRouteCurrent=routeCurrent ?? (() => MainWindow.LegacyServiceAdmissionCurrent(this, connectionString));", catalog);
         Assert.Contains("CatalogOwnedPageAsync(",catalog);

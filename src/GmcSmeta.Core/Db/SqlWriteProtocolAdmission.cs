@@ -133,7 +133,7 @@ internal static class SqlWriteProtocolAdmission
         if (intent.Kind == SqlMaterialComponentUnitCommand.FixtureKind) command.CommandText += SqlWriteGeneratedIds.RequireFixtureColumnSql;
         var standardGeneratedIdentity = IsStandardGeneratedIdentityKind(intent.Kind);
         if (standardGeneratedIdentity) command.CommandText += SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql;
-        var exactLinkedNoteKind = standardGeneratedIdentity || intent.Kind is StandardRateTransferKind or SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlKsCustomerSignerCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind or SqlServerShipments.OwnedShipmentDelete.FixtureKind or SqlServerShipments.OwnedShipmentHeader.FixtureKind
+        var exactLinkedNoteKind = standardGeneratedIdentity || intent.Kind is SqlCatalogRenameCommand.FixtureKind or StandardRateTransferKind or SqlMaterialComponentUnitCommand.FixtureKind or SqlServerProcurement.OwnedLinkedNoteCreate.FixtureKind or SqlSectionCreateCommand.FixtureKind or SqlMaterialSupplierCreateCommand.FixtureKind or SqlExcelCreateCommand.FixtureKind or SqlEmptyKpCreateCommand.FixtureKind or SqlEmptyDopCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpApplicationCommand.FixtureKind or SqlServerWorkspace.SqlObjectCreateCommand.FixtureKind or SqlServerWorkspace.SqlKpArchiveCommand.FixtureKind or SqlOwnedAgreementSubjectCommand.FixtureKind or SqlKsCustomerSignerCommand.FixtureKind or SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind or SqlServerShipments.OwnedShipmentDelete.FixtureKind or SqlServerShipments.OwnedShipmentHeader.FixtureKind
             ? " AND DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind)"
             : "";
         command.CommandText +=
@@ -243,7 +243,7 @@ internal static class SqlWriteProtocolAdmission
 
     internal static bool IsFixture32Kind(string kind) =>
         Fixture32.ContainsKey(kind) || IsStandardGeneratedIdentityKind(kind) ||
-        string.Equals(kind, StandardRateTransferKind, StringComparison.Ordinal);
+        kind is StandardRateTransferKind or SqlCatalogRenameCommand.FixtureKind;
     // Ordinary administrative deployment uses this same closed adapter registry.
     internal static string[] RuntimeInstallKinds => Fixture32.Keys.Append(SqlSystemCopyCommand.FixtureKind).Append(SqlPositionToSectionCommand.FixtureKind).Order(StringComparer.Ordinal).ToArray();
 
@@ -317,6 +317,7 @@ internal static class SqlWriteProtocolAdmission
             var ksCustomerSigner = BindExtension("@manifestKsCustomerSignerKind", SqlKsCustomerSignerCommand.FixtureKind);
             var objectArchive = BindExtension("@manifestObjectArchiveKind", SqlServerWorkspace.SqlObjectArchiveCommand.FixtureKind);
             var unit = BindExtension("@manifestMaterialUnitKind", SqlMaterialComponentUnitCommand.FixtureKind);
+            var catalogRename = BindExtension("@manifestCatalogRenameKind", SqlCatalogRenameCommand.FixtureKind);
             var standardRateTransfer = BindExtension("@manifestStandardRateTransferKind", StandardRateTransferKind);
             var kpCopy = BindExtension("@manifestKpCopyKind", SqlKpCopyCommand.FixtureKind);
             var systemCopy = BindExtension("@manifestSystemCopyKind", SqlSystemCopyCommand.FixtureKind);
@@ -333,6 +334,7 @@ internal static class SqlWriteProtocolAdmission
             exactCount = "(@manifestKindCount + CASE WHEN " + linkedNote + " THEN CASE WHEN " + contractHeader +
                 " THEN CASE WHEN " + systemCreate + " THEN CASE WHEN " + supplierCreate +
                 " THEN CASE WHEN " + excelCreate + " THEN 5 ELSE 4 END ELSE 3 END ELSE 2 END ELSE 1 END ELSE 0 END + CASE WHEN " + kpArchive + " THEN 1 ELSE 0 END + CASE WHEN " + agreementSubject + " THEN 1 ELSE 0 END + CASE WHEN " + objectArchive + " THEN 1 ELSE 0 END + CASE WHEN " + systemCreate + " AND " + unit + " THEN 1 ELSE 0 END + CASE WHEN " + emptyKpCreate + " THEN 1 ELSE 0 END + CASE WHEN " + objectCreate + " THEN 1 ELSE 0 END + CASE WHEN " + emptyDopCreate + " THEN 1 ELSE 0 END + CASE WHEN " + kpApplication + " THEN 1 ELSE 0 END + CASE WHEN " + standardRateTransfer + " THEN 1 ELSE 0 END" +
+                " + CASE WHEN " + catalogRename + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + kpCopy + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + systemCopy + " THEN 1 ELSE 0 END" +
                 " + CASE WHEN " + positionToSection + " THEN 1 ELSE 0 END" +
@@ -355,7 +357,8 @@ internal static class SqlWriteProtocolAdmission
     internal static string? RequireFixtureNonce(string kind, ISqlWriteAdapter adapter)
     {
         string? nonce;
-        if (string.Equals(kind, StandardRateTransferKind, StringComparison.Ordinal))
+        if (kind == SqlCatalogRenameCommand.FixtureKind) nonce = (adapter as SqlCatalogRenameCommand)?.FixtureNonce;
+        else if (string.Equals(kind, StandardRateTransferKind, StringComparison.Ordinal))
             nonce = (adapter as SqlServerRateTransfer.OwnedCommand)?.FixtureNonce;
         else if (IsStandardGeneratedIdentityKind(kind))
             nonce = kind switch
@@ -401,6 +404,16 @@ internal static class SqlWriteProtocolAdmission
             "AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@generatedFenceKind)) " +
             "THEN 1 ELSE 0 END<>1 THROW 51006,'Generated identity recovery fence is not admitted',1; " +
             SqlWriteGeneratedIds.RequireStandardGeneratedIdentitySlotSql;
+    }
+
+    internal static void AppendCatalogRenameRecoveryFence(SqlCommand command)
+    {
+        command.Parameters.Add("@catalogFenceKind",SqlDbType.NVarChar,64).Value = SqlCatalogRenameCommand.FixtureKind;
+        command.CommandText += "IF CASE WHEN (" + BindSchema32RuntimeManifest(command) + ") AND (" +
+            SqlWriteProtocolSchema.ActiveTrackingPredicate + ") AND (" + CompleteGuardCoveragePredicate +
+            ") AND EXISTS(SELECT 1 FROM dbo.gmc_write_adapters WHERE protocol_version=2 AND enabled=1 " +
+            "AND DATALENGTH(kind)=DATALENGTH(@catalogFenceKind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@catalogFenceKind)) " +
+            "THEN 1 ELSE 0 END<>1 THROW 51006,'Catalog rename recovery fence is not admitted',1; ";
     }
 
     internal const string Fixture32SchemaPredicate =

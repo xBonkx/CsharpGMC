@@ -216,16 +216,47 @@ public static partial class SqlServerCostSummary
             _costs is not null && _costs.TryGetValue(id, out var value) ? value : null;
     }
 
-    internal static void FinalizePrivateSummaryRows(List<CostSummaryRow> rows, CancellationToken token,
-        SummaryComponentCosts? components = null)
+    // Section bounds refer exclusively to this private finalized list and its exact
+    // opening snapshot. A filtered/reordered list or a record copy cannot inherit them.
+    internal sealed class OpeningRows : System.Collections.ObjectModel.ReadOnlyCollection<CostSummaryRow>
+    {
+        private readonly Dictionary<long, (int Start, int Count)> _bounds;
+        private WeakReference<CostSummaryData>? _owner;
+        internal OpeningRows(List<CostSummaryRow> rows, Dictionary<long, (int, int)> bounds)
+            : base(rows) => _bounds = bounds;
+
+        internal bool IsOwner(CostSummaryData data) =>
+            _owner is { } source && source.TryGetTarget(out var owner) && ReferenceEquals(owner, data);
+        internal (int Start, int Count) For(long system) => _bounds.GetValueOrDefault(system);
+
+        internal CostSummaryData Attach(CostSummaryData data)
+        {
+            if (_owner is not null || !ReferenceEquals(Items, data.Rows)) return data;
+            var opening = data with { Rows = this };
+            _owner = new(opening); // a preview borrowing rows must not retain an obsolete owner
+            return opening;
+        }
+    }
+
+    internal static OpeningRows? FinalizePrivateSummaryRows(
+        List<CostSummaryRow> rows, CancellationToken token, SummaryComponentCosts? components = null,
+        bool openingBounds = false)
     {
         token.ThrowIfCancellationRequested();
+        var bounds = openingBounds ? new Dictionary<long, (int, int)>() : null;
+        var start = 0;
         for (var i = 0; i < rows.Count; i++)
         {
             token.ThrowIfCancellationRequested();
             var row = rows[i];
             rows[i] = FinalizeRow(row, components?.For(row.Id));
+            if (bounds is not null && (i + 1 == rows.Count || rows[i + 1].SystemId != row.SystemId))
+            {
+                if (!bounds.TryAdd(row.SystemId, (start, i - start + 1))) bounds = null;
+                start = i + 1;
+            }
         }
+        return bounds is null ? null : new OpeningRows(rows, bounds);
     }
 
     public static CostSummaryData Summary(SqlConnection conn, int contractId) =>
@@ -458,8 +489,9 @@ public static partial class SqlServerCostSummary
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
             documentTotals = client.Finish(contractId, header, rules, rows, token);
         }
+        OpeningRows? openingBounds;
         using (StartupTrace.Measure("cost_summary_financial_projection"))
-            FinalizePrivateSummaryRows(rows, token, components);
+            openingBounds = FinalizePrivateSummaryRows(rows, token, components, openingSummary && documentTotals is not null);
         token.ThrowIfCancellationRequested();
         if (totalsMetadata is null && (!openingSummary || documentTotals is null) && contractId > 0)
         {
@@ -468,7 +500,13 @@ public static partial class SqlServerCostSummary
                 rehearsalSchema: rehearsalSchema, token: token, transaction: transaction, clientCapture: clientCapture).SingleOrDefault();
         }
         token.ThrowIfCancellationRequested();
-        return new CostSummaryData(systems, rows, extra, notes, documentTotals?.Smr ?? 0m)
-            { SystemParents = systemParents, Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals };
+        var data = new CostSummaryData(openingBounds is null ? systems : systems.AsReadOnly(),
+            rows, extra, notes, documentTotals?.Smr ?? 0m)
+        {
+            SystemParents = openingBounds is null ? systemParents :
+                new System.Collections.ObjectModel.ReadOnlyDictionary<long, long>(systemParents),
+            Origin = CostSummaryOrigin.From(conn, contractId), DocumentTotals = documentTotals
+        };
+        return openingBounds?.Attach(data) ?? data;
     }
 }

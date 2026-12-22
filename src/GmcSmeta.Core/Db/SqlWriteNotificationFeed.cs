@@ -78,27 +78,28 @@ public sealed record SqlWriteFeedPage
     // Every visible change must belong to this editor's confirmed receipts.
     // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
-        bool singleMaterialNote = false, SqlTotalsArticle? singleArticle = null, SqlTotalsArticle? secondArticle = null)
+        bool singleMaterialNote = false, IReadOnlyList<SqlTotalsArticle>? articles = null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count) return false;
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
-        if (secondArticle is not null && singleArticle is null) return false;
-        if (singleArticle is { } article)
+        if (articles is not null)
         {
-            if (receipts.Count != (secondArticle is null ? 1 : 2) ||
-                receipts[0].Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } first }] ||
-                first.Field != SqlTotalsArticlePolicy.Column(article) ||
-                !SqlTotalsArticlePolicy.IsOwnReadbackArticle(article))
-                return false;
-            if (secondArticle is { } other &&
-                (!SqlTotalsArticlePolicy.IsOwnReadbackPair(article, other) ||
-                 receipts[1].Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } second }] ||
-                 second.Id != first.Id || second.Field != SqlTotalsArticlePolicy.Column(other) ||
-                 receipts[0].ClientSessionId != receipts[1].ClientSessionId)) return false;
+            if (singleMaterialNote || articles.Count != receipts.Count) return false;
+            var distinct = new HashSet<SqlTotalsArticle>();
+            long? contract = null;
+            for (var i = 0; i < articles.Count; i++)
+            {
+                var a = articles[i]; var r = receipts[i];
+                if (!SqlTotalsArticlePolicy.IsOwnReadbackArticle(a) || !distinct.Add(a) ||
+                    r.Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } target }] ||
+                    target.Field != SqlTotalsArticlePolicy.Column(a) || (contract ??= target.Id) != target.Id ||
+                    r.ClientSessionId != receipts[0].ClientSessionId || Notifications[i].OperationId != r.OperationId)
+                    return false;
+            }
         }
-        bool AcceptedTarget(SqlWriteTarget t) => singleArticle.HasValue
-            ? t.Entity == SqlWriteEntity.Contract // exact native target(s) checked above and against each notification below
+        bool AcceptedTarget(SqlWriteTarget t) => articles is not null
+            ? t.Entity == SqlWriteEntity.Contract // one exact distinct field per direct FIFO receipt
             : t.Entity == SqlWriteEntity.Position && (t.Field is "price" or "qty" or "purchase_price" or
               "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note");
         var pending = new Dictionary<Guid, SqlWriteReceipt>();

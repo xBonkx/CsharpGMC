@@ -267,8 +267,6 @@ internal sealed partial class SqlAreaBySystemCommand
             var collapsed = ProjectCollapsed(summaries);
             if (expanded.Count == 0) return collapsed;
             if (expanded.Count == Groups.Count) return Image;
-            if (NewWholeSystemOrder.HasValue)
-                throw new SqlWriteDependencyException("Собственный новый раздел м² разворачивается целиком.");
             var summaryIds = expanded.Select(index => summaries[index]).ToHashSet();
             var originalIds = expanded.SelectMany(index => Groups[index].Rows).Select(child => child.Id).ToHashSet();
             var restored = Image.Snapshot.Rows("positions").Where(row => originalIds.Contains(SqlInteger.RequireInt64(row["id"])))

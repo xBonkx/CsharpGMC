@@ -41,6 +41,8 @@ internal static class SqlWritePreparation
                 SqlRuntimeAdmission.AppendWriteAdmission(command);
                 if (SqlWriteProtocolAdmission.IsStandardGeneratedIdentityKind(intent.Kind))
                     SqlWriteProtocolAdmission.AppendRequireStandardGeneratedRecoveryFence(command, intent.Kind);
+                else if (intent.Kind == SqlCatalogRenameCommand.FixtureKind)
+                    SqlWriteProtocolAdmission.AppendCatalogRenameRecoveryFence(command);
             }
             else SqlWriteProtocolAdmission.AppendRequireSchema28RuntimePrincipal(command);
         }

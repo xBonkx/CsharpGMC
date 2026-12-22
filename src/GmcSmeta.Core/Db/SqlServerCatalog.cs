@@ -130,6 +130,16 @@ public static class SqlServerCatalog
         }
 
         if (oldName == name && oldUnit == unit) return itemId;
+        RenameUnmerged(conn, tx, itemId, oldName, oldUnit, key, name, unit);
+        SqlServerWorkspace.BumpRevision(conn, tx);
+        RequireRenamedCatalogItem(conn, tx, itemId, key, name, unit);
+        tx.Commit();
+        return itemId;
+    }
+
+    internal static void RenameUnmerged(SqlConnection conn, SqlTransaction tx, long itemId, string oldName,
+        string oldUnit, string key, string name, string unit)
+    {
         LogCatalog(conn, tx, itemId, "update", $"«{oldName}|{oldUnit}» → «{name}|{unit}»");
         using (var update = new SqlCommand(
             "UPDATE dbo.catalog_items SET [key]=@key,name=@name,unit=@unit WHERE id=@id", conn, tx))
@@ -141,10 +151,6 @@ public static class SqlServerCatalog
             if (SqlDmlCount.Execute(update) != 1)
                 throw new DBConcurrencyException("Элемент каталога был удалён.");
         }
-        SqlServerWorkspace.BumpRevision(conn, tx);
-        RequireRenamedCatalogItem(conn, tx, itemId, key, name, unit);
-        tx.Commit();
-        return itemId;
     }
 
     /// <summary>Удалить элемент каталога: позиции просто теряют привязку (builder.delete_catalog_item).</summary>

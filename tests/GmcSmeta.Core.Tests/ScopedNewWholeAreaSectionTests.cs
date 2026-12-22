@@ -77,7 +77,10 @@ public sealed class ScopedNewWholeAreaSectionTests
         Assert.Throws<InvalidDataException>(()=>basis.ProjectCollapsed([90,91]));
         Assert.Throws<InvalidDataException>(()=>basis.ProjectCollapsed([90,90,92]));
         Assert.Throws<InvalidDataException>(()=>basis.ProjectCollapsed([90,91,3]));
-        Assert.Throws<SqlWriteDependencyException>(()=>basis.ProjectExpanded([90,91,90],0));
+        var selective = basis.ProjectExpanded([90,91,90],0);
+        Assert.Equal(90L,selective.Snapshot.Rows("systems").Single(r=>Equals(r["name"],Area.AllSystems))["id"]);
+        Assert.DoesNotContain(selective.Snapshot.Rows("positions"),r=>Equals(r["id"],90L));
+        Assert.Contains(selective.Snapshot.Rows("positions"),r=>Equals(r["id"],91L));
     }
 
     [Fact]
@@ -90,9 +93,10 @@ public sealed class ScopedNewWholeAreaSectionTests
         var collapsed=basis.ProjectCollapsed([90,91,90]);
         Assert.True(forward.MatchesReadback(new(basis.Identity,collapsed),ack));
         Assert.False(forward.MatchesReadback(new(basis.Identity,collapsed),Ack(forward,90,91,90)));
-        Assert.False(forward.HasOwnSummary(ack,owner,90));
+        Assert.True(forward.HasOwnSummary(ack,owner,90));
+        Assert.False(forward.HasOwnSummary(ack,owner,99));
         Assert.True(forward.HasOwnUnexpandedGroups(ack,owner));
-        Assert.Throws<SqlWriteDependencyException>(()=>forward.PrepareOwnExpand(ack,Guid.NewGuid(),owner,90));
+        Assert.Throws<SqlWriteDependencyException>(()=>forward.PrepareOwnExpand(ack,Guid.NewGuid(),owner,99));
         Assert.Throws<InvalidOperationException>(()=>forward.PrepareOwnExpand(ack,Guid.NewGuid(),Guid.NewGuid()));
         Assert.Throws<InvalidDataException>(()=>forward.PrepareOwnExpand(Ack(forward),Guid.NewGuid(),owner));
         var undo=forward.PrepareOwnExpand(ack,Guid.NewGuid(),owner);
@@ -109,6 +113,90 @@ public sealed class ScopedNewWholeAreaSectionTests
         Assert.Throws<InvalidOperationException>(()=>forward.PrepareOwnExpand(new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid(),owner));
         collapsed.Snapshot.Rows("systems").Single(r=>Equals(r["id"],90L))["heading"]="другая редакция";
         Assert.False(forward.MatchesReadback(new(basis.Identity,collapsed),ack));
+    }
+
+    [Theory]
+    [InlineData(false,0)]
+    [InlineData(false,1)]
+    [InlineData(true,0)]
+    [InlineData(true,1)]
+    public void OwnSelectedAreaPreservesSiblingAndReusesOnlyItsStillOccupiedSection(bool rectangular,int selected)
+    {
+        var seed=Basis();
+        var basis=Assert.IsType<SqlAreaBySystemCommand.Original>(rectangular?seed.WholeRectangularVariant:seed.WholeVariant);
+        var owner=Guid.NewGuid();
+        var first=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),owner);
+        long[] ids=[90,91,80]; // logical order: summaries, then independent section
+        var opened=first.PrepareOwnExpand(Ack(first,80,90,91),Guid.NewGuid(),owner,ids[selected]);
+        var receipt=Ack(opened,80,90,91);
+        var partial=basis.ProjectExpanded(ids,selected);
+        Assert.True(opened.MatchesReadback(new(basis.Identity,partial),receipt));
+        Assert.False(opened.MatchesReadback(new(basis.Identity,basis.Image),receipt));
+        Assert.Equal("m2_group",Assert.Single(opened.Intent.Changes).Target.Field);
+        Assert.Equal(basis.Mode,partial.Snapshot.Rows("contract").Single()["m2_mode"]);
+        Assert.Equal(80L,partial.Snapshot.Rows("systems").Single(r=>Equals(r["name"],Area.AllSystems))["id"]);
+        Assert.False(opened.HasOwnSummary(receipt,owner,ids[selected]));
+        Assert.True(opened.HasOwnSummary(receipt,owner,ids[1-selected]));
+        Assert.Throws<SqlWriteDependencyException>(()=>opened.PrepareOwnExpand(Ack(opened,80,91,90),Guid.NewGuid(),owner,ids[1-selected]));
+        Assert.Throws<InvalidOperationException>(()=>opened.PrepareOwnRedo(new(SqlWriteExecutionState.Unconfirmed),Guid.NewGuid(),owner));
+        foreach (var child in basis.Groups[selected].Rows)
+        {
+            var restored=partial.Snapshot.Rows("positions").Single(r=>Equals(r["id"],child.Id));
+            var original=basis.Image.Snapshot.Rows("positions").Single(r=>Equals(r["id"],child.Id));
+            Assert.Equal(original.OrderBy(c=>c.Key),restored.OrderBy(c=>c.Key)); // includes exact native JSON
+        }
+        foreach (var child in basis.Groups[1-selected].Rows)
+            Assert.Equal(ids[1-selected],partial.Snapshot.Rows("positions").Single(r=>Equals(r["id"],child.Id))["parent_id"]);
+
+        var redo=opened.PrepareOwnRedo(receipt,Guid.NewGuid(),owner);
+        Assert.Contains(redo.Intent.Expectations,e=>e.Target.Field=="m2_document_image" && Equals(e.Expected.Value,partial.DocumentFingerprintV1()));
+        var next=(long[])ids.Clone();
+        next[selected]=98;
+        var recollapsed=basis.ProjectCollapsed(next);
+        var renewed=Ack(redo,80,next[0],next[1]);
+        Assert.True(redo.MatchesReadback(new(basis.Identity,recollapsed),renewed));
+        Assert.False(redo.MatchesReadback(new(basis.Identity,basis.ProjectCollapsed(ids)),Ack(redo,80,90,91))); // recycled position
+        Assert.False(redo.MatchesReadback(new(basis.Identity,basis.ProjectCollapsed([next[0],next[1],81])),Ack(redo,81,next[0],next[1])));
+        var wrong=(long[])next.Clone();
+        wrong[1-selected]=99;
+        Assert.False(redo.MatchesReadback(new(basis.Identity,basis.ProjectCollapsed(wrong)),Ack(redo,80,wrong[0],wrong[1])));
+        var reopen=redo.PrepareOwnExpand(renewed,Guid.NewGuid(),owner);
+        Assert.True(reopen.MatchesReadback(new(basis.Identity,partial),Ack(reopen,80,next[0],next[1])));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastGroupRemovalAndRedoAllocateANewSectionWithoutRecreatingEarlierExpandedGroup(bool selectLast)
+    {
+        var basis=Assert.IsType<SqlAreaBySystemCommand.Original>(Basis().WholeVariant);
+        var owner=Guid.NewGuid();
+        var collapse=SqlAreaBySystemCommand.Prepare(Nonce,basis,Guid.NewGuid(),owner);
+        var one=collapse.PrepareOwnExpand(Ack(collapse,80,90,91),Guid.NewGuid(),owner,90);
+        var last=one.PrepareOwnExpand(Ack(one,80,90,91),Guid.NewGuid(),owner,selectLast?91L:null);
+        Assert.Contains(last.Intent.Expectations,e=>e.Target.Field=="m2_source_operation" && Equals(e.Expected.Value,one.Intent.OperationId));
+        var lastAck=Ack(last,80,90,91);
+        Assert.True(last.MatchesReadback(new(basis.Identity,basis.Image),lastAck));
+        Assert.False(last.HasOwnUnexpandedGroups(lastAck,owner));
+        var redo=last.PrepareOwnRedo(lastAck,Guid.NewGuid(),owner);
+        var partial=basis.ProjectExpanded([90,99,81],0);
+        Assert.True(redo.MatchesReadback(new(basis.Identity,partial),Ack(redo,81,90,99)));
+        Assert.False(redo.MatchesReadback(new(basis.Identity,basis.ProjectExpanded([90,99,80],0)),Ack(redo,80,90,99))); // old section
+        Assert.False(redo.MatchesReadback(new(basis.Identity,partial),Ack(redo,81,95,99))); // a missing ordinal is still protected
+        Assert.False(redo.HasOwnSummary(Ack(redo,81,90,99),owner,90));
+        Assert.True(redo.HasOwnSummary(Ack(redo,81,90,99),owner,99));
+        var removeAgain=redo.PrepareOwnExpand(Ack(redo,81,90,99),Guid.NewGuid(),owner);
+        Assert.True(removeAgain.MatchesReadback(new(basis.Identity,basis.Image),Ack(removeAgain,81,90,99)));
+    }
+
+    [Fact]
+    public void ForeignCollapseMetadataAloneCannotRecoverTheNativeBeforeImage()
+    {
+        var collapsed=AreaCollapsePlan.CollapsedMetadata(null,3,7);
+        foreach (var input in new[] { "", "   ", "{}", "{  }" })
+            Assert.Equal(collapsed,AreaCollapsePlan.CollapsedMetadata(input,3,7));
+        const string formatted = " { \"custom\": 7 } ";
+        Assert.NotEqual(formatted,AreaCollapsePlan.RestoredMetadata(AreaCollapsePlan.CollapsedMetadata(formatted,3,7)));
     }
 
     [Theory]

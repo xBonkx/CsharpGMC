@@ -1,0 +1,108 @@
+using System.Collections.Immutable;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class CrossObjectRateTransferTests
+{
+    private readonly Guid _epoch = Guid.NewGuid(), _session = Guid.NewGuid();
+    private const string Nonce = "11111111111111111111111111111111";
+    private static readonly SqlServerRateTransfer.ReviewedRateObjects Owners = new(101,202);
+    private SqlServerRateTransfer.OwnedOriginal Pair(long sourceObject = 101, long targetObject = 202,
+        SqlServerRateTransfer.ReviewedRateObjects? reviewed = null, double sourceRate = 100, double? targetRate = null,
+        string? donorFormula = null, string? targetFormula = null, bool purchase = false, bool procurement = false,
+        long? donorCompany = 7, bool protect = false, long? sourceParent = null, bool wrongVat = false)
+    {
+        RateRow Row(int id, string name, double? value, string? formula) => new(id,id,name,"","шт",["Система"],
+            "",null,"",null,1,[2m,3m,purchase?(decimal?)value:null,purchase?null:(decimal?)value],formula ?? "");
+        SqlServerRateTransfer.NativeRateRow Native(int owner,int id,double? value,string? formula) =>
+            new(owner,id,2,3,purchase?value:null,purchase?null:value,formula,purchase && procurement?71:null,null,null,null,
+                owner==1?10:20,owner==1?sourceParent:null,null,purchase ? !procurement : null);
+        var source = new RateDocument(1,"Источник",1,(wrongVat,0),0,
+            [Row(11,"Клапан",sourceRate,donorFormula),Row(12,"Муфта",23,null)]);
+        var target = new RateDocument(2,"Получатель",2,(false,0),0,
+            [Row(21,"Клапан",targetRate,targetFormula),Row(22,"Муфта",null,null)]);
+        return new(Nonce,_epoch,new(source,target,protect ? [21] : []),true,
+            [Native(1,11,sourceRate,donorFormula),Native(1,12,23,null),Native(2,21,targetRate,targetFormula),Native(2,22,null,null)],
+            sourceObject,targetObject,donorCompany,9,reviewed);
+    }
+
+    private SqlServerRateTransfer.OwnedCommand Customer(SqlServerRateTransfer.OwnedOriginal original) =>
+        original.PrepareSingleCustomerPrice(11,21,false,Guid.NewGuid(),_session);
+    private static SqlWriteExecutionResult Confirm(SqlServerRateTransfer.OwnedCommand cmd) =>
+        new(SqlWriteExecutionState.ConfirmedApplied,new SqlWriteReceipt(cmd.Intent,
+            cmd.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired))));
+
+    [Fact]
+    public void CrossObjectRequiresBothReviewedOwnersAndRechecksSourceAfterUndo()
+    {
+        Assert.True(Customer(Pair(sourceObject:202)).Intent.Changes.Count==1); // existing same-object default
+        foreach (var bad in new[] { Pair(), Pair(reviewed:new(202,101)),Pair(sourceObject:102,reviewed:Owners),
+                     Pair(targetObject:203,reviewed:Owners),Pair(reviewed:Owners,sourceParent:111),
+                     Pair(reviewed:Owners,protect:true),Pair(reviewed:Owners,wrongVat:true) })
+            Assert.Throws<SqlWriteDependencyException>(()=>Customer(bad));
+
+        var basis=Pair(reviewed:Owners);
+        var cmd=Customer(basis); var write=Assert.Single(cmd.Intent.Changes);
+        Assert.Equal(21L,write.Target.Id); Assert.Null(write.Expected.Value); Assert.Equal(100d,write.Desired.Value);
+        Assert.Equal(cmd.Intent.OperationId,cmd.Intent.AtomicGroupId);
+        cmd.RequireCurrent(basis);
+        foreach (var changed in new[] { Pair(sourceObject:301,reviewed:new(301,202)),Pair(targetObject:302,reviewed:new(101,302)),
+                     Pair(reviewed:Owners,donorCompany:8),Pair(reviewed:Owners,sourceRate:Math.BitIncrement(100d)) })
+            Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(changed));
+        var after=Pair(reviewed:Owners,targetRate:100);
+        var receipt=new SqlWriteReceipt(cmd.Intent,cmd.RequireResult(basis,after));
+        Assert.True(cmd.MatchesTargetReadbackRows(receipt,new Dictionary<long,SqlServerRateTransfer.NativeRateRow>{{21,after.Rows[21]}}));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(basis,Pair(reviewed:Owners,targetRate:100,donorCompany:8)));
+        var undo=cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.ConfirmedApplied,receipt));
+        undo.RequireCurrent(Pair(reviewed:Owners,targetRate:100,sourceRate:101));
+        Assert.Null(Assert.Single(undo.Intent.Changes).Desired.Value);
+        var redo=undo.CreateInverse(Guid.NewGuid(),_session,Confirm(undo));
+        redo.RequireCurrent(basis);
+        Assert.Throws<SqlWriteDependencyException>(()=>redo.RequireCurrent(Pair(reviewed:Owners,sourceRate:101)));
+        Assert.Throws<InvalidOperationException>(()=>cmd.CreateInverse(Guid.NewGuid(),_session,new(SqlWriteExecutionState.Unconfirmed)));
+    }
+
+    [Theory]
+    [InlineData(true,"purchase_price")]
+    [InlineData(false,"price")]
+    public void OnlyVerifiedArithmeticAtSourceCanSupplyTheLiteralNumber(bool purchase,string field)
+    {
+        string Map(string expression)=>System.Text.Json.JsonSerializer.Serialize(new Dictionary<string,string>{{field,expression}});
+        SqlServerRateTransfer.OwnedOriginal Scene(string? source,string? target=null,double rate=100,bool procurement=false) =>
+            Pair(reviewed:Owners,donorFormula:source,targetFormula:target,purchase:purchase,sourceRate:rate,procurement:procurement);
+        int f=purchase?RateFields.PurchasePrice:RateFields.Price;
+        SqlServerRateTransfer.OwnedCommand Plan(SqlServerRateTransfer.OwnedOriginal b)=>purchase ?
+            b.PreparePurchaseRates([new(11,21,[(f,100m)])],false,Guid.NewGuid(),_session) : Customer(b);
+        var original=Scene(Map("=25*4"));
+        var cmd=Plan(original); var change=Assert.Single(cmd.Intent.Changes);
+        Assert.Equal(field,change.Target.Field); Assert.Equal(100d,change.Desired.Value);
+        cmd.RequireCurrent(original);
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(Scene(Map("=50*2"))));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan(Scene(Map("=10*5"))));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan(Scene(Map("=A1"))));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan(Scene(Map("=25*4"),Map("=2*4"))));
+        Assert.Throws<SqlWriteDependencyException>(()=>Plan(Scene("{\""+field+"\":null}")));
+        if (purchase) Assert.Throws<SqlWriteDependencyException>(()=>Plan(Scene(Map("=25*4"),procurement:true)));
+        var after=Pair(reviewed:Owners,donorFormula:Map("=25*4"),purchase:purchase,targetRate:100);
+        Assert.Single(cmd.RequireResult(original,after));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(original,Pair(reviewed:Owners,
+            donorFormula:Map("=50*2"),purchase:purchase,targetRate:100)));
+    }
+
+    [Fact]
+    public void WholeReviewedMixedOwnerSelectionRemainsOneAtomicTransaction()
+    {
+        var b=Pair(reviewed:Owners);
+        var selection=new SqlServerRateTransfer.OwnedOriginal.RateSelection[]{
+            new(11,21,[(RateFields.Price,100m)]),new(12,22,[(RateFields.Price,23m)]) };
+        var cmd=b.PrepareBatch(selection,false,new HashSet<int>(),false,Guid.NewGuid(),_session,null);
+        Assert.Equal(cmd.Intent.OperationId,cmd.Intent.AtomicGroupId);
+        Assert.Equal(new long[]{21,22},cmd.Intent.Changes.Select(c=>c.Target.Id));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireCurrent(Pair(reviewed:Owners,targetRate:7)));
+        Assert.Throws<SqlWriteDependencyException>(()=>cmd.RequireResult(b,Pair(reviewed:Owners,targetRate:100)));
+        var inv=cmd.CreateInverse(Guid.NewGuid(),_session,Confirm(cmd));
+        Assert.All(inv.Intent.Changes,c=>Assert.Null(c.Desired.Value));
+    }
+}

@@ -92,21 +92,29 @@ public static partial class SqlServerRateTransfer
         AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
         """;
 
+    internal readonly record struct ReviewedRateObjects(long Source, long Target)
+    {
+        internal bool Matches(long source, long target) => Source > 0 && Target > 0 && Source == source && Target == target;
+    }
+
     internal static Task<OwnedOriginal> CaptureOwnedAsync(string connectionString, string nonce,
         int sourceId, int targetId, bool includeMaterials, CancellationToken token = default,
-        SqlWriteFeedCursor? displayed = null, long? requiredObjectId = null, bool purchase = false)
+        SqlWriteFeedCursor? displayed = null, long? requiredObjectId = null, bool purchase = false, long? requiredSourceObjectId = null)
     {
         RequireDistinctDocuments(sourceId, targetId);
+        if (requiredSourceObjectId.HasValue && !requiredObjectId.HasValue)
+            throw new SqlWriteDependencyException("Для переноса между объектами необходимы оба выбранных владельца.");
+        ReviewedRateObjects? owners = requiredObjectId is long target ? new(requiredSourceObjectId ?? target, target) : null;
         return SqlFeedSnapshot.RunOwnedSchema32Async(connectionString, nonce, (conn, tx, ct) =>
         {
             var epoch = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed).ProtocolEpoch;
             RequireOwnedRateIndexedRanges(conn, tx, ct, purchase);
-            return ReadOwned(conn, tx, nonce, epoch, sourceId, targetId, includeMaterials, ct, requiredObjectId, purchase);
+            return ReadOwned(conn, tx, nonce, epoch, sourceId, targetId, includeMaterials, ct, owners, purchase);
         }, token);
     }
 
     private static OwnedOriginal ReadOwned(SqlConnection conn, SqlTransaction tx, string nonce, Guid epoch,
-        int sourceId, int targetId, bool materials, CancellationToken token, long? requiredObjectId = null, bool purchase = false)
+        int sourceId, int targetId, bool materials, CancellationToken token, ReviewedRateObjects? owners, bool purchase)
     {
         var hold = tx.IsolationLevel != IsolationLevel.Snapshot;
         const string pairSql = """
@@ -138,7 +146,7 @@ public static partial class SqlServerRateTransfer
             }
         }
         if (sourceObject <= 0 || targetObject <= 0 ||
-            requiredObjectId is long expectedObject && (sourceObject != expectedObject || targetObject != expectedObject))
+            !(owners?.Matches(sourceObject,targetObject) ?? (sourceObject == targetObject)))
             throw new SqlWriteDependencyException("Для переноса выберите обычные КП и доступное для записи КП-получатель.");
 
         var purchaseEvidence = purchase ? "CASE WHEN " + PlannedPurchaseEligibility + " THEN 1 ELSE 0 END" : "NULL";
@@ -171,6 +179,6 @@ public static partial class SqlServerRateTransfer
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)
             throw new SqlWriteDependencyException("Перенос требует полный набор строк и однозначную запись поставщика для каждой строки.");
         var preview = ReadTransfer(conn, tx, sourceId, targetId, materials, 32, token, hold, ownedSinglePrice: true);
-        return new(nonce, epoch, preview, materials, rows, sourceObject, targetObject, sourceCompany, targetCompany);
+        return new(nonce, epoch, preview, materials, rows, sourceObject, targetObject, sourceCompany, targetCompany, owners);
     }
 }

@@ -15,12 +15,13 @@ public static partial class SqlServerRateTransfer
         internal TransferData Data { get; }
         internal readonly bool Materials;
         internal readonly long SourceObject, TargetObject;
+        internal readonly ReviewedRateObjects? ReviewedObjects;
         internal readonly long? SourceCompany, TargetCompany;
         internal readonly IReadOnlyDictionary<long, NativeRateRow> Rows;
 
         internal OwnedOriginal(string nonce, Guid epoch, TransferData data, bool materials,
             IEnumerable<NativeRateRow> native, long sourceObject, long targetObject,
-            long? sourceCompany = null, long? targetCompany = null)
+            long? sourceCompany = null, long? targetCompany = null, ReviewedRateObjects? reviewedObjects = null)
         {
             Nonce = nonce;
             Epoch = epoch;
@@ -28,6 +29,7 @@ public static partial class SqlServerRateTransfer
             Materials = materials;
             SourceObject = sourceObject;
             TargetObject = targetObject;
+            ReviewedObjects = reviewedObjects;
             SourceCompany = sourceCompany;
             TargetCompany = targetCompany;
             Rows = new System.Collections.ObjectModel.ReadOnlyDictionary<long, NativeRateRow>(native.ToDictionary(row => row.Id));
@@ -39,7 +41,8 @@ public static partial class SqlServerRateTransfer
             donor.Parent is null && donor.StageSource is null;
 
         internal bool HasOwnedOrdinaryRatePair(int donorId, int recipientId) =>
-            Materials && SourceObject > 0 && SourceObject == TargetObject && Data.Source.Id != Data.Target.Id &&
+            Materials && SourceObject > 0 && (ReviewedObjects?.Matches(SourceObject,TargetObject) ?? (SourceObject == TargetObject)) &&
+            Data.Source.Id != Data.Target.Id &&
             HasOwnedOrdinaryRateDonor(donorId) &&
             Rows.TryGetValue(recipientId, out var recipient) && recipient.Owner == Data.Target.Id &&
             recipient.Parent is null && recipient.StageSource is null;
@@ -50,13 +53,41 @@ public static partial class SqlServerRateTransfer
             Rows[recipientId] is { PlannedPurchaseEligible: true, ProcurementId: null, Supplier: null } recipient &&
             donor.PurchasePrice is double source && double.IsFinite(source) && source >= 0d &&
             (recipient.PurchasePrice is not double target || double.IsFinite(target) && target >= 0d) &&
-            !Data.ProtectedPrices.Contains(recipientId) && SafePurchaseFormula(donor) && SafePurchaseFormula(recipient);
+            !Data.ProtectedPrices.Contains(recipientId) && EligibleFormulaPair(donor,recipient,"purchase_price");
 
-        private static bool SafePurchaseFormula(NativeRateRow row)
+        internal bool HasOwnedCustomerPriceFormulaPair(int donorId, int recipientId) =>
+            Rows.TryGetValue(donorId,out var donor) && Rows.TryGetValue(recipientId,out var target) &&
+            EligibleFormulaPair(donor,target,"price");
+
+        private enum FormulaRate { Missing, DonorValue, Blocked }
+        // A preview can visit one pair several times (filters, selections, manual matching).
+        // Each nonempty immutable native map is verified only once per row/field.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<(long,string),FormulaRate> formulaRates = new();
+        private FormulaRate CheckFormula(NativeRateRow row, string field)
         {
-            try { return HasNoRateFormula(row, "purchase_price"); }
-            catch (InvalidDataException) { return false; }
+            if (field is not ("purchase_price" or "price") || string.IsNullOrEmpty(row.Formulas)) return FormulaRate.Missing;
+            return formulaRates.GetOrAdd((row.Id,field), static (key, original) =>
+            {
+                var native = original.Rows[key.Item1];
+                try
+                {
+                    var value = SqlFormulaKeyEvidence.Read(SqlWriteValue.From(native.Formulas),key.Item2).Value;
+                    if (value is null) return FormulaRate.Missing;
+                    // Legacy transfer copies the evaluated number, not the expression.
+                    // SQL NULL, a JSON null key, a stale cached value and a formula in
+                    // the target are all distinct. Never clear or copy a formula map.
+                    if (native.Owner == original.Data.Source.Id && value is string json &&
+                        JsonSerializer.Deserialize<string>(json) is { Length: > 0 and <= 41 } input &&
+                        NumberText.FormulaText(input) is not null && NumberText.Parse(input) is decimal expected &&
+                        native.Value(key.Item2) is double d && double.IsFinite(d) && d == (double)expected)
+                        return FormulaRate.DonorValue;
+                }
+                catch (Exception ex) when (ex is InvalidDataException or JsonException or OverflowException) { }
+                return FormulaRate.Blocked;
+            },this);
         }
+        private bool EligibleFormulaPair(NativeRateRow donor, NativeRateRow target, string field) =>
+            CheckFormula(donor,field) != FormulaRate.Blocked && CheckFormula(target,field) == FormulaRate.Missing;
 
         internal sealed record RateSelection(int DonorId, int RecipientId,
             IReadOnlyList<(int Field, decimal Amount)>? Reviewed);
@@ -96,7 +127,7 @@ public static partial class SqlServerRateTransfer
             if (selection.Count is < 1 or > MaxReadRows || selection.Select(s => s.DonorId).Distinct().Count() != selection.Count ||
                 selection.Select(s => s.RecipientId).Distinct().Count() != selection.Count ||
                 selection.Any(s => !HasOwnedOrdinaryRatePair(s.DonorId, s.RecipientId)))
-                throw new SqlWriteDependencyException("Перенос возможен только для разных обычных строк двух КП одного объекта.");
+                throw new SqlWriteDependencyException("Перенос возможен только для разных обычных строк двух выбранных КП с подтверждёнными объектами.");
             if (manualChoice is { Count: > 0 })
             {
                 var sources = Data.Source.Rows.ToDictionary(r => r.Id);
@@ -112,6 +143,7 @@ public static partial class SqlServerRateTransfer
             var pairs = RateTransfer.MakePreview(Data, fields, overwrite: replaceConfirmed, manual: manualChoice,
                 allowZero: zeroConfirmed).ToDictionary(r => r.Source.Id);
             var changes = new List<SqlWriteChange>(selection.Count);
+            var fromFormula = false;
             foreach (var (donorId, recipientId, reviewed) in selection)
             {
                 var explicitlySelected = manualChoice is not null && manualChoice.TryGetValue(donorId, out var picked) && picked == recipientId;
@@ -131,8 +163,9 @@ public static partial class SqlServerRateTransfer
                              (field == RateFields.Price && old == 0d ? zeroConfirmed?.Contains(donorId) != true : !replaceConfirmed)) ||
                         donor.Value(column) is not double rate || !double.IsFinite(rate) || rate != (double)amount ||
                         field == RateFields.Price && rate <= 0d || field is (RateFields.WorkSell or RateFields.PurchasePrice) && rate < 0d ||
-                        !HasNoRateFormula(donor, column) || !HasNoRateFormula(recipient, column))
+                        !EligibleFormulaPair(donor, recipient, column))
                         throw new SqlWriteDependencyException("В наборе есть неподтверждённое значение или формула. Ничего не перенесено.");
+                    fromFormula |= CheckFormula(donor,column) == FormulaRate.DonorValue;
                     changes.Add(new(new(SqlWriteEntity.Position, recipientId, column), SqlWriteValue.From(previous), SqlWriteValue.From(rate)));
                 }
             }
@@ -144,7 +177,7 @@ public static partial class SqlServerRateTransfer
             var witness = new SqlWriteExpectation(new(SqlWriteEntity.Contract, Data.Target.Id, "rate_transfer_original"),
                 SqlWriteValue.From(proof));
             return new(this, new(operation, session, OwnedCommand.FixtureKind, changes, [witness],
-                atomicGroupId: operation, protocolEpoch: Epoch), history: false);
+                atomicGroupId: operation, protocolEpoch: Epoch), history: false, fromFormula: fromFormula);
         }
     }
 
@@ -160,7 +193,7 @@ public static partial class SqlServerRateTransfer
             ["work_cost", "work_sell", "purchase_price", "price", "formulas", "supplier_id", "updated_at", "updated_by"];
         private readonly OwnedOriginal original;
         private readonly IReadOnlyDictionary<long, Dictionary<string, SqlWriteChange>> positions;
-        private readonly bool history;
+        private readonly bool history, redo, fromFormula;
         private readonly bool purchase;
         private readonly SqlWriteScopePlan scopes;
         internal string FixtureNonce => original.Nonce;
@@ -168,7 +201,7 @@ public static partial class SqlServerRateTransfer
         internal int SourceId => original.Data.Source.Id;
         internal SqlWriteIntent Intent { get; }
 
-        internal OwnedCommand(OwnedOriginal original, SqlWriteIntent intent, bool history)
+        internal OwnedCommand(OwnedOriginal original, SqlWriteIntent intent, bool history, bool redo = false, bool fromFormula = false)
         {
             this.original = original;
             purchase = intent.Changes.All(c => c.Target.Field == "purchase_price");
@@ -186,6 +219,8 @@ public static partial class SqlServerRateTransfer
                 throw new SqlWriteDependencyException("Слишком много строк для одного переноса. Уменьшите выделение; ничего не записано.");
             positions = intent.Changes.GroupBy(c => c.Target.Id).ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Target.Field));
             this.history = history;
+            this.redo = redo;
+            this.fromFormula = fromFormula;
             Intent = intent;
             scopes = new(new[] { original.Data.Source.Id, original.Data.Target.Id }.SelectMany(id =>
                     new[] { SqlWriteScopeRole.Identity, SqlWriteScopeRole.State, SqlWriteScopeRole.Structure }.Select(role =>
@@ -198,7 +233,7 @@ public static partial class SqlServerRateTransfer
 
         internal OwnedCommand CreateInverse(Guid operation, Guid session, SqlWriteExecutionResult result) =>
             new(original, SqlWriteUndoStep.FromConfirmed(session, Intent, result).CreateInverse(operation, Kind),
-                history: true);
+                history: true, redo: history && !redo, fromFormula: fromFormula);
 
         public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent) { RequireIntent(intent); return scopes; }
 
@@ -211,7 +246,7 @@ public static partial class SqlServerRateTransfer
         private OwnedOriginal ReadCurrent(SqlConnection conn, SqlTransaction tx) =>
             ReadOwned(conn, tx, original.Nonce, original.Epoch, original.Data.Source.Id,
                 original.Data.Target.Id, original.Materials, default,
-                requiredObjectId: original.TargetObject, purchase: purchase);
+                original.ReviewedObjects ?? new ReviewedRateObjects(original.SourceObject,original.TargetObject), purchase);
 
         public void Validate(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
         {
@@ -223,9 +258,12 @@ public static partial class SqlServerRateTransfer
 
         internal void RequireCurrent(OwnedOriginal current)
         {
+            // Undo owns the target postimage. A new copy from a different object or
+            // from an evaluated formula must still prove the whole reviewed source.
+            var recheckPreview = !history || redo && (fromFormula || original.SourceObject != original.TargetObject);
             if (current.SourceObject != original.SourceObject || current.TargetObject != original.TargetObject ||
                 current.SourceCompany != original.SourceCompany || current.TargetCompany != original.TargetCompany ||
-                !history && (!current.Data.Equals(original.Data) || !SameNative(original.Rows, current.Rows)))
+                recheckPreview && (!current.Data.Equals(original.Data) || !SameNative(original.Rows, current.Rows)))
                 throw new SqlWriteDependencyException("КП изменились после предпросмотра. Сначала сверьте перенос.");
             var currentTargets = current.Data.Target.Rows.Select(r => (long)r.Id).ToHashSet();
             foreach (var (position, changes) in positions)

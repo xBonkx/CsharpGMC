@@ -81,7 +81,8 @@ public partial class RateTransferDialog : Window
         _expectedRevision = "";
         _canApply = owned.Ready;
         _owned = owned;
-        _docs.AddRange(sources.Where(source => source.ObjectId == targetObject && source.Id != targetId));
+        _docs.AddRange(sources.Where(source => source.ObjectId > 0 && source.Id != targetId)
+            .Select(s => (s.Id, s.ObjectId, $"Объект №{s.ObjectId} · КП №{s.Id} · {s.Title}")));
         Initialize(targetTitle, loadLegacy: false);
     }
 
@@ -92,7 +93,7 @@ public partial class RateTransferDialog : Window
         TargetText.Text = "В: " + targetTitle;
         if (_owned is not null)
         {
-            AllObjects.Visibility = Visibility.Collapsed;
+            AllObjects.Visibility = _docs.Any(d => d.ObjectId != _targetObject) ? Visibility.Visible : Visibility.Collapsed;
             MaterialsCheck.Content = "Закупочные цены без поставщиков";
             PreviewGrid.SelectionMode = DataGridSelectionMode.Extended;
             SmrCheck.IsChecked = false;
@@ -305,12 +306,13 @@ public partial class RateTransferDialog : Window
         finally { _applying = false; IsEnabled = true; }
     }
 
-    private const string OwnedPairUnavailableText = "Переносится только цена обычной строки; комплектующие и строки этапов недоступны.";
+    private const string OwnedPairUnavailableText = "Не подтверждена обычная строка или цена. Проверьте вложенность, этап и формулу.";
 
     private bool OwnedPairUnavailable(TransferRow? row) =>
         _ownedOriginal is { } original && row is { Target: { } target } &&
         (!original.HasOwnedOrdinaryRatePair(row.Source.Id, target.Id) ||
-            OwnedPurchaseMode && !original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id));
+            OwnedPurchaseMode && !original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id) ||
+            _fields is [RateFields.Price] && !original.HasOwnedCustomerPriceFormulaPair(row.Source.Id,target.Id));
 
     private void RefreshRows(int? keepSource = null)
     {
@@ -357,14 +359,15 @@ public partial class RateTransferDialog : Window
         if (_data is null)
             InfoText.Text = _owned is not null && SourceCombo.Items.Count == 1
                 ? _docs.Count == 0 ? "Других обычных КП для переноса не найдено."
-                    : "Нет подходящих КП этого объекта. Очистите поиск."
+                    : AllObjects.Visibility == Visibility.Visible && AllObjects.IsChecked != true
+                        ? "Выберите «Все объекты» или очистите поиск." : "Нет подходящих КП. Очистите поиск."
                 : "Выберите источник и проверьте совпадения.";
         else
         {
             var all = _rows;
             var offered = _owned is null
                 ? $"К переносу цен: {count}, поставщиков: {_rows.Count(r => r.SupplierChange is not null)}"
-                : $"Подходящих строк: {all.Count(r => r.HasChanges && !_excluded.Contains(r.Source.Id) && !OwnedPairUnavailable(r))}. Выделите строки с Ctrl или Shift, сохранятся только они.";
+                : $"Подходящих строк: {all.Count(r => r.HasChanges && !_excluded.Contains(r.Source.Id) && !OwnedPairUnavailable(r))}. Выделите строки с Ctrl или Shift, сохранятся только они. Копируются значения, не формулы.";
             InfoText.Text =
                 $"Точных совпадений: {all.Count(r => r.Exact)} · {offered} · " +
                 $"Уже с ценами: {all.Count(r => r.Status == "Уже есть расценки")} · " +
@@ -472,7 +475,8 @@ public partial class RateTransferDialog : Window
         var candidates = frozen.Target.Rows
             .Where(r => RateTransfer.Compatible(row.Source, r) &&
                 (_owned is null || (OwnedPurchaseMode ? original!.HasOwnedPurchaseRatePair(row.Source.Id, r.Id) :
-                    original!.HasOwnedOrdinaryRatePair(row.Source.Id, r.Id))))
+                    original!.HasOwnedOrdinaryRatePair(row.Source.Id, r.Id) &&
+                    (_fields is not [RateFields.Price] || original.HasOwnedCustomerPriceFormulaPair(row.Source.Id,r.Id)))))
             .OrderBy(r => r.Key != row.Source.Key)
             .ThenBy(r => string.Join('›', r.System) != string.Join('›', row.Source.System))
             .ThenBy(r => string.Join('›', r.System))
@@ -601,6 +605,10 @@ public partial class RateTransferDialog : Window
         DialogResult = true;
     }
 
+    private static string CrossObjectCaption(SqlServerRateTransfer.OwnedOriginal reviewed) =>
+        $"Объект №{reviewed.SourceObject}, КП №{reviewed.Data.Source.Id}: {reviewed.Data.Source.Title}\n" +
+        $"→ Объект №{reviewed.TargetObject}, КП №{reviewed.Data.Target.Id}: {reviewed.Data.Target.Title}\n";
+
     private async Task ApplyOwnedSelectionAsync(OwnedSession owned,
         SqlServerRateTransfer.OwnedOriginal reviewed)
     {
@@ -623,16 +631,17 @@ public partial class RateTransferDialog : Window
         });
         var replaceFilled = replacing && overwrite && (work || purchase || native.Price != 0d);
         var replaceZero = !work && !purchase && native.Price == 0d && (overwrite || _allowZero.Contains(row.Source.Id));
-        if (replacing || !row.Exact)
+        if (replacing || !row.Exact || reviewed.SourceObject != reviewed.TargetObject)
         {
             if (replacing && !replaceFilled && !replaceZero) return;
             var culture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
             string Format(decimal? number) => number?.ToString("0.######", culture) ?? "пусто";
             var values = string.Join("\n", row.Changes.Select(c =>
                 $"{RateFields.Short[c.Field]}: {Format(target.Rate(c.Field))} → {Format(c.Amount)}"));
-            var prompt = !row.Exact ? "Скопировать только в выбранную строку?" :
+            var prompt = !row.Exact || !replacing ? "Скопировать только в выбранную строку?" :
                 work ? "Заменить расценки только этой строки?" : "Заменить только эту цену?";
             if (MessageBox.Show(this,
+                    (reviewed.SourceObject != reviewed.TargetObject ? CrossObjectCaption(reviewed) : "") +
                     $"Из: {row.Source.SystemLabel} · {row.Source.Name}\nВ: {target.SystemLabel} · {target.Name}\n{values}\n{prompt}",
                     "Подтвердить перенос", MessageBoxButton.YesNo, MessageBoxImage.Question,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -695,7 +704,8 @@ public partial class RateTransferDialog : Window
         }
         var values = selection.Sum(row => row.Changes.Length);
         if (MessageBox.Show(this,
-                $"Из: {reviewed.Data.Source.Title}\nВ: {reviewed.Data.Target.Title}\n" +
+                (reviewed.SourceObject != reviewed.TargetObject ? CrossObjectCaption(reviewed) :
+                    $"Из: {reviewed.Data.Source.Title}\nВ: {reviewed.Data.Target.Title}\n") +
                 $"Выделено строк: {chosen.Count}. Цен: {values}, из них замен: {replaced}.\n" +
                 "Перенести весь выделенный набор одной операцией?",
                 "Подтвердить перенос расценок", MessageBoxButton.YesNo, MessageBoxImage.Question,

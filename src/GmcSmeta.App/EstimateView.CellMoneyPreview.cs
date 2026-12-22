@@ -48,6 +48,9 @@ public partial class EstimateView
     // monetary inputs are proved singleton rows outside its selector; no other
     // group amount changes, and this view has no section/type headers.
     private bool _preparedSaleViewportOnly;
+    // The full canonical group result is already available. Accumulate only
+    // disjoint subsequent edits on it, not N copies of an input on the UI.
+    private EstimateDocument? _bulkMoneyBasis;
     private bool PreparedGroupMoneyReady => !_cellMoneyPreviewActive && !_cellMoneyUnknown && !_cellMoneyWorkerRunning &&
         _cellMoneyEdits.Count == 0 && _pendingEstimateInserts.Count == 0 && _bulkInsertPreview is null &&
         _draftDeleteHiddenIds.Count == 0 && _deletePreview is null && !_moveReadbackPending;
@@ -56,12 +59,13 @@ public partial class EstimateView
         ReferenceEquals(burst.Document,_estimate) && ReferenceEquals(burst.Cursor,_scopedCursor) &&
         !_serverConflict && _saveError is null && !_detached;
 
-    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null)
+    private void TrackGroupMoneyEdit(IReadOnlyCollection<long> ids, string field, string input, EstimateDocument? preparedMoney = null, bool bulk = false)
     {
         if (_estimate is null || !EstimateEditPreview.AffectsMoney(field)) return;
         try
         {
-            if (ids.Count <= 10_000 - _cellMoneyEdits.Count)
+            if (bulk && preparedMoney is not null && _cellMoneyEdits.Count == 0) _bulkMoneyBasis = preparedMoney;
+            else if (ids.Count <= 10_000 - _cellMoneyEdits.Count)
                 _cellMoneyEdits.AddRange(ids.Select(id => new EstimateEditPreview.Edit(checked((int)id), field, input)));
             else
                 _cellMoneyUnknown = true;
@@ -155,6 +159,7 @@ public partial class EstimateView
                 if (_estimate is not { } snapshot || !_cellMoneyPreviewActive ||
                     _cellMoneyUnknown || _detached) return;
                 var edits = _cellMoneyEdits.ToArray();
+                var moneyBasis = _bulkMoneyBasis ?? snapshot;
                 var draftModels = MoneyDraftRows().ToArray();
                 var drafts = draftModels.Select(row => row.Source).ToArray();
                 var deletedDraftIds = _draftDeleteHiddenIds.ToHashSet();
@@ -163,7 +168,10 @@ public partial class EstimateView
                 EstimateDocument? result;
                 try
                 {
-                    result = await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds, token), token);
+                    result = ReferenceEquals(snapshot,moneyBasis)
+                        ? await Task.Run(() => EstimateEditPreview.TryCreate(snapshot, drafts, edits, deletedDraftIds, token), token)
+                        : edits.Length == 0 && drafts.Length == 0 && deletedDraftIds.Count == 0 ? moneyBasis
+                        : await Task.Run(() => EstimateEditPreview.TryCreate(moneyBasis,drafts,edits,deletedDraftIds,token),token);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -268,6 +276,7 @@ public partial class EstimateView
                 if (row.IsGroup || row.IsTypeHeader) row.SetEditAmountPreview(false);
             foreach (var row in MoneyDraftRows()) row.SetEditAmountPreview(false);
         }
+        _bulkMoneyBasis = null;
         _cellMoneyEdits.Clear();
         _preparedSaleViewportOnly = _cellMoneyPreviewActive = _cellMoneyUnknown = _cellMoneyWaiting = false;
     }

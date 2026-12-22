@@ -78,6 +78,24 @@ public partial class EstimateView
             NotifyPendingCellOutcome(old.Settle,PendingCellOutcome.Rejected);
             if (old.Item.IsGroup && witness.Amount.HasValue) old.Item.SetEditAmountPreview(false);
         }
+        // Filter/expand can rebuild a header over the same document. Never
+        // trust a key or count alone. Prove its immutable member list off the
+        // Dispatcher, then recheck the recycled container before painting.
+        var verified = header.GroupMemberIds;
+        var checking = new HashSet<DataGridRow>();
+        async void CheckRebuilt(DataGridRow container,EditableEstimateRow candidate)
+        {
+            if (!checking.Add(container)) return;
+            var members = candidate.GroupMemberIds;
+            bool exact;
+            try { exact = await Task.Run(() => members.SequenceEqual(pair.Members)); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); return; }
+            finally { checking.Remove(container); }
+            if (!Current() || container.Item is not EditableEstimateRow current ||
+                !ReferenceEquals(EstimateGrid.ItemContainerGenerator.ContainerFromItem(current),container)) return;
+            if (!ReferenceEquals(current,candidate)) { Paint(container); return; }
+            if (exact) { verified = members; Paint(container); }
+        }
         void Paint(DataGridRow container)
         {
             if (Current() && _preparedSaleViewportOnly && _temporaryGroupMode != EstimateGroups.Same)
@@ -103,11 +121,16 @@ public partial class EstimateView
                     }
                     return;
                 }
-                if (!item.GroupMemberIds.SequenceEqual(pair.Members)) return;
+                if (witness.IsBulk && !ReferenceEquals(verified,item.GroupMemberIds))
+                {
+                    if (item.GroupMemberIds.Count == pair.Members.Length) CheckRebuilt(container,item);
+                    return;
+                }
+                if (!witness.IsBulk && !item.GroupMemberIds.SequenceEqual(pair.Members)) return;
                 _scopedGroupPricePreview = item;
             }
             else if (item.IsVirtual || item.IsSub || item.IsSystem || item.IsAreaSummary || item.OutOfKp ||
-                !pair.Members.Contains(item.Id) || !RowViewIndex.ByPositionId.TryGetValue(item.Id,out var own) ||
+                !pair.Contains(item.Id) || !RowViewIndex.ByPositionId.TryGetValue(item.Id,out var own) ||
                 !ReferenceEquals(own,item)) return;
             var settle = item.BeginNumericPreview(field,text,item.IsGroup ? null : witness.Price);
             if (item.IsGroup && witness.Amount is decimal amount) item.SetEditAmountPreview(false,amount);

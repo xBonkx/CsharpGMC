@@ -34,6 +34,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         materialsPriceClear && displayGroup is null && Intent.AtomicGroupId is not null;
     private readonly bool directMaterialsPrice;
     private readonly bool preparedGroupMoney;
+    internal bool IsPreparedBulkEstimate => preparedGroupMoney && IsOwnedFinancialSelection;
+    internal bool? PreparedBulkChanged { get; }
     private readonly SqlClipboardPriceTargets? clipboardTargets;
     internal bool RequiresOwnedClipboardPriceJournalProof => clipboardTargets is not null;
     internal bool IsDirectExistingMaterialsPrice => directMaterialsPrice && HasMaterialFactMarkupDependency;
@@ -72,29 +74,75 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             (Command,Price,quantities,Amount,MoneyPreview,materialPrices) = (command,price,qty,amount,money,prices);
         private readonly SqlScopedNumericCell[] quantities;
         private readonly SqlScopedNumericCell[]? materialPrices;
+        // The entire command + owner were proved on the worker. A following input
+        // belongs only to the same immutable publication, never a refreshed map.
+        private IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell>? bulkSource;
+        internal bool IsBulk => bulkSource is not null;
+        internal bool Contains(long id) => Command.FindMember(id);
+        internal bool CanUseBasis(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> source) =>
+            IsBulk ? ReferenceEquals(source,bulkSource) : Matches(source);
         internal SqlPurchasePriceKeyCommand Command { get; }
         internal decimal Price { get; }
         internal decimal? Amount { get; }
         internal EstimateDocument? MoneyPreview { get; }
         internal bool Matches(IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current) =>
             Command.Field == SqlPositionNumericField.PurchasePrice ||
-            Command.MatchesMoneyGroupQuantities(quantities,current,SqlPurchasePriceWriteCommand.MaxPositions) &&
+            Command.MatchesMoneyGroupQuantities(quantities,current,IsBulk ? MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions) &&
             (materialPrices is null || materialPrices.Select((p,i) => Command.MatchesAmountDependency(i,p,current)).All(ok => ok));
 
         internal bool MatchesOwner(SqlEstimateIdentityOriginal? identity,string key) =>
-            identity is not null && Command.ProvesPreparedPrice(identity,key,Command.Field,out _);
+            identity is not null && Command.ProvesPreparedPrice(identity,key,Command.Field,out _,bulk:IsBulk);
 
         internal static PreparedEstimateGroup? From(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity, string key) =>
             command.ProvesPreparedPrice(identity,key,SqlPositionNumericField.PurchasePrice,out var price) ? new(command,price,[]) : null;
 
-        internal static PreparedEstimateGroup? FromMoney(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity,
+        internal static PreparedEstimateGroup? FromBulk(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity,
             string key, EstimateDocument document, decimal displayed, IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells)
+        {
+            if (!command.IsOwnedFinancialSelection || cells is not System.Collections.ObjectModel.ReadOnlyDictionary<(long,string),SqlScopedNumericCell>) return null;
+            if (command.Field != SqlPositionNumericField.PurchasePrice)
+                return FromMoney(command,identity,key,document,displayed,cells,bulk:true);
+            if (document.ContractId != identity.Owner.ContractId || document.Locked || document.MoneyFromStages ||
+                !command.ProvesPreparedPrice(identity,key,command.Field,out var price,bulk:true)) return null;
+            var ids = command.PositionIds.ToHashSet();
+            // The purchasing column has no monetary effect. Do not copy the
+            // budget through the money calculator or infer mixed values from its label.
+            var seen = new HashSet<long>();
+            decimal amount = 0m;
+            foreach (var row in document.PositionsInOrder.Where(r => ids.Contains(r.Id)))
+            {
+                var i = command.MemberIndex(row.Id); var root = identity.Rows[row.Id];
+                if (!seen.Add(row.Id) || row.SystemId != root.System || row.Name != (root.Name.Value as string) ||
+                    row.Unit != (root.Unit.Value as string) || row.IsSub || row.IsAreaSummary || row.OutOfKp || row.ParentPositionId.HasValue ||
+                    !cells.TryGetValue((row.Id,"purchase_price"),out var own) || !Displays(own.Value,row.PurchasePrice) ||
+                    own.Field != command.Field || own.FormulaEvidence.Value is not null ||
+                    !command.Changes(i).Price.Expected.Equals(own.Value) || !command.MatchesAmountDependency(i,own,cells) ||
+                    row.Amount != Money.Amount(row.Qty,row.Price)) return null;
+                try { if (SqlFormulaKeyEvidence.ReadSelected(root.Formulas,["purchase_price"])["purchase_price"].Value is not null) return null; }
+                catch (InvalidDataException) { return null; }
+                amount += row.Amount;
+            }
+            if (seen.Count != ids.Count || amount != displayed) return null;
+            // Direct purchase is allowed on signed KP; this specific prepared
+            // bulk route is not. Bind that permission into this command and its inverse.
+            var original = command.Intent;
+            var unlocked = new SqlWriteExpectation(new(SqlWriteEntity.Contract,document.ContractId,"locked"),SqlWriteValue.From(false));
+            var guardedIntent = new SqlWriteIntent(original.OperationId,original.ClientSessionId,original.Kind,original.Changes,
+                original.Expectations.Append(unlocked),original.AtomicGroupId,original.ProtocolEpoch);
+            var guarded = new SqlPurchasePriceKeyCommand(command.originals,guardedIntent,command.Field,command.displayGroup,
+                command.FixtureNonce,preparedGroupMoney:true);
+            return new PreparedEstimateGroup(guarded,price,[]) { bulkSource = cells };
+        }
+
+        internal static PreparedEstimateGroup? FromMoney(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity,
+            string key, EstimateDocument document, decimal displayed, IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> cells,
+            bool bulk = false)
         {
             var field = command.Field;
             var work = field == SqlPositionNumericField.WorkPrice;
             if (field is not (SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) || work && document.SmrMode != "pos" ||
                 document.ContractId != identity.Owner.ContractId || document.Locked || document.MoneyFromStages || document.RoundRows is null ||
-                !command.ProvesPreparedPrice(identity,key,field,out var price) || (decimal)(double)price != price) return null;
+                !command.ProvesPreparedPrice(identity,key,field,out var price,bulk) || (decimal)(double)price != price) return null;
             var ids = command.PositionIds.ToArray();
             var wanted = ids.ToHashSet();
             var members = document.PositionsInOrder.Where(r => wanted.Contains(r.Id)).ToArray();
@@ -139,30 +187,44 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             // literal group. No normal edit, clipboard or formula route changes.
             var guarded = new SqlPurchasePriceKeyCommand(command.originals,command.Intent,field,command.displayGroup,
                 command.FixtureNonce,preparedGroupMoney:true);
-            return new(guarded,price,qty,amount,money,prices);
+            return new PreparedEstimateGroup(guarded,price,qty,amount,money,prices) { bulkSource = bulk ? cells : null };
         }
 
         private static bool Displays(SqlWriteValue native, decimal? displayed) => native.Value is null ? displayed is null :
             native.Value is double value && value >= 0 && value <= (double)NumberText.MaxNumber && Money.FromDouble(value) == displayed;
     }
 
-    private bool ProvesPreparedPrice(SqlEstimateIdentityOriginal identity, string key, SqlPositionNumericField field, out decimal price)
+    private bool ProvesPreparedPrice(SqlEstimateIdentityOriginal identity, string key, SqlPositionNumericField field, out decimal price, bool bulk = false)
     {
         price = 0m;
-        if (field != SqlPositionNumericField.WorkPrice && originals.Length <= MaxInteractivePurchaseMembers ||
-            !TryGetEstimateGroupPrice(field, SqlPurchasePriceWriteCommand.MaxPositions, out price) ||
-            identity.Nonce != FixtureNonce || identity.Owner is not { Locked: false, Kind: "kp", BaseContractId: null, StageOf: null } owner ||
+        if (bulk != IsOwnedFinancialSelection || field != SqlPositionNumericField.WorkPrice && originals.Length <= MaxInteractivePurchaseMembers ||
+            !TryGetEstimateGroupPrice(field, bulk ? MaxOwnedPositions : SqlPurchasePriceWriteCommand.MaxPositions, out price) ||
+            !MatchesPreparedOwner(identity,key)) return false;
+        var desired = Changes(0).Price.Desired;
+        for (var i = 1; i < originals.Length; i++)
+            if (!Changes(i).Price.Desired.Equals(desired)) return false;
+        return true;
+    }
+
+    // Undo restores heterogeneous original prices, so only the ownership
+    // fence is shared here; actual values always come from the exact receipt.
+    internal bool MatchesPreparedBulkReadback(SqlEstimateIdentityOriginal? identity,SqlWriteReceipt receipt,
+        IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> numbers) =>
+        IsPreparedBulkEstimate && identity is not null && displayGroup is not null &&
+        MatchesPreparedOwner(identity,EstimateGroups.Key(displayGroup.Name,displayGroup.Unit)) && MatchesOwnedReadback(receipt,numbers);
+
+    private bool MatchesPreparedOwner(SqlEstimateIdentityOriginal identity,string key)
+    {
+        if (identity.Nonce != FixtureNonce || identity.Owner is not { Locked: false, Kind: "kp", BaseContractId: null, StageOf: null } owner ||
             owner.ContractId != originals[0].Identity.ContractId || owner.ObjectId != originals[0].Identity.ObjectId ||
             owner.ProtocolEpoch != Intent.ProtocolEpoch || !MatchesOwnedGroupComposition(identity.Group(key))) return false;
-        var desired = Changes(0).Price.Desired;
         for (var i = 0; i < originals.Length; i++)
         {
             var n = originals[i].Identity;
             if (!identity.Rows.TryGetValue(n.PositionId, out var root) ||
                 root is not { Parent: null, StageSource: null, Outside: not true } || identity.HasChildren(root.Id) ||
                 root.System != n.SystemId || !root.Name.Equals(n.Name) || !root.Unit.Equals(n.Unit) || !root.Catalog.Equals(n.CatalogId) ||
-                !n.Form.Equals(SqlWriteValue.From(owner.Form)) || SqlEstimateIdentityOriginal.Summary(root) ||
-                !Changes(i).Price.Desired.Equals(desired)) return false;
+                !n.Form.Equals(SqlWriteValue.From(owner.Form)) || SqlEstimateIdentityOriginal.Summary(root)) return false;
         }
         return true;
     }
@@ -171,7 +233,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         price = 0m;
         if (!(field is SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice ||
-                field == SqlPositionNumericField.WorkPrice && limit == SqlPurchasePriceWriteCommand.MaxPositions) || Field != field || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
+                field == SqlPositionNumericField.WorkPrice && limit != MaxInteractivePurchaseMembers) || Field != field || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
             originals.Length < 2 || originals.Length > limit || Intent.AtomicGroupId is null ||
             !RequiresInEstimate || FixtureNonce is null) return false;
         for (var i = 0; i < originals.Length; i++)
@@ -245,8 +307,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     {
         proof = null!; value = 0m;
         if (!(prepared is null ? TryGetInteractiveEstimatePrice(SqlPositionNumericField.SalePrice,out _) &&
-                MatchesSaleGroupQuantities(groupQty,current) : ReferenceEquals(prepared.Command,this) && groupQty.Count == 0 && prepared.Matches(current)) ||
-            !HasIndependentEstimateIntent(next)) return false;
+                MatchesSaleGroupQuantities(groupQty,current) : ReferenceEquals(prepared.Command,this) && groupQty.Count == 0 && prepared.CanUseBasis(current)) ||
+            !HasIndependentEstimateIntent(next,prepared?.IsBulk == true)) return false;
         var leaf = next.originals[0].Identity;
         var change = next.Changes(0);
         if (displayGroup!.Matches(leaf.SystemId,leaf.Name.Value as string,leaf.Unit.Value as string,null) ||
@@ -284,7 +346,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool AllowsIndependentEstimateNumber(SqlPurchasePriceKeyCommand next) =>
         TryGetInteractiveEstimatePurchase(out _) && HasIndependentEstimateIntent(next);
 
-    private bool HasIndependentEstimateIntent(SqlPurchasePriceKeyCommand next)
+    private bool HasIndependentEstimateIntent(SqlPurchasePriceKeyCommand next, bool bulk = false)
     {
         if (next.FixtureNonce != FixtureNonce || Intent.ProtocolEpoch != next.Intent.ProtocolEpoch ||
             Intent.ClientSessionId != next.Intent.ClientSessionId || Intent.OperationId == next.Intent.OperationId ||
@@ -293,9 +355,33 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             next.HasDisplayedGroup || next.RequiresOwnedMaterialsJournalProof || next.RequiresOwnedClipboardPriceJournalProof ||
             cell.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
             cell.Identity.ContractId != originals[0].Identity.ContractId || cell.Identity.ObjectId != originals[0].Identity.ObjectId ||
-            originals.Any(row => row.Identity.PositionId == cell.Identity.PositionId)) return false;
+            FindMember(cell.Identity.PositionId)) return false;
         return next.Changes(0) is { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: double } &&
-            !WritesDependency(Intent, next.Intent) && !WritesDependency(next.Intent, Intent);
+            (bulk ? NoBulkDependency(next.Intent) : !WritesDependency(Intent, next.Intent) && !WritesDependency(next.Intent, Intent));
+    }
+
+    private bool FindMember(long id) => MemberIndex(id) >= 0;
+    private int MemberIndex(long id)
+    {
+        // Original ordering is the same canonical ordering used by Changes(i).
+        int lo = 0, hi = originals.Length-1;
+        while (lo <= hi)
+        {
+            var mid = lo + (hi-lo)/2;
+            var at = originals[mid].Identity.PositionId;
+            if (at == id) return mid;
+            if (at < id) lo = mid+1; else hi = mid-1;
+        }
+        return -1;
+    }
+
+    private bool NoBulkDependency(SqlWriteIntent leaf)
+    {
+        // Query the already-normalized immutable domain plan using only the
+        // leaf's fields. A shared expectation is fine; any write/read clash is not.
+        static SqlWriteScopeKey Key(SqlWriteTarget t) => new(t.Entity,t.Id,SqlWriteScopeRole.Field,t.Field);
+        return leaf.Changes.All(c => !scope.TryGetMode(Key(c.Target),out _)) &&
+            leaf.Expectations.All(e => !scope.TryGetMode(Key(e.Target),out var mode) || mode != SqlWriteLockMode.Exclusive);
     }
 
     private static bool WritesDependency(SqlWriteIntent first, SqlWriteIntent second) =>
@@ -317,6 +403,8 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         bool directMaterialsPrice = false, SqlClipboardPriceTargets? clipboardTargets = null, bool preparedGroupMoney = false)
     {
         this.preparedGroupMoney = preparedGroupMoney;
+        if (preparedGroupMoney && originals.Length > SqlPurchasePriceWriteCommand.MaxPositions)
+            PreparedBulkChanged = intent.Changes.Any(c => !c.Expected.Equals(c.Desired));
         this.clipboardTargets = clipboardTargets;
         FixtureNonce = fixtureNonce;
         this.materialsPriceClear = materialsPriceClear;

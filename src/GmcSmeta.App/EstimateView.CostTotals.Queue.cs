@@ -131,12 +131,11 @@ public partial class EstimateView
     {
         var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [] };
         var batch = pending.Batch!;
-        // An ACK for one row can never settle the pair. Three or more inputs
-        // use the ordinary full reader, even if a prefix was already confirmed.
-        if (batch.Count >= 2) pending.Expense = null;
+        // A prefix never settles the batch. Append only the next directly
+        // acknowledged FIFO element; all seven independent fields share one owner.
+        var index = batch.Count;
         var read = _totalsPublishedRead;
-        var eligible = column == "cost" || column == "sell" && transport.Article is (SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount);
-        var basis = eligible && batch.Count < 2 && read is not null &&
+        var basis = SqlTotalsArticlePolicy.IsOwnReadbackArticle(transport.Article) && read is not null &&
             ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
             ReferenceEquals(read.Original, transport.Original) ? read.Totals : null;
         var published = _totalsPublishedCursor;
@@ -161,7 +160,7 @@ public partial class EstimateView
             {
                 // A recovered unknown COMMIT may be historically confirmed, but never
                 // use it for this shortcut. Accept only the directly acknowledged FIFO item.
-                if (batch.Count <= 2 && basis is not null && published is not null && kinds is not null &&
+                if (basis is not null && published is not null && kinds is not null &&
                     !_serverConflict && visit == _totalsFeedVisit && connection == _sqlConnectionString &&
                     ReferenceEquals(accepted.Command.Adapter,command) && accepted.Completion.IsCompletedSuccessfully &&
                     accepted.Completion.Result is {Saved:true,UnknownCommit:false,ScopedResult:{ } result} direct &&
@@ -170,9 +169,10 @@ public partial class EstimateView
                 {
                     var evidence = new SqlServerCostTotals.OwnExpense(basis, transport.Original, published, kinds, command, result, session)
                         { Document = read!.Document };
-                    if (ReferenceEquals(batch[0], item)) pending.Expense = (connection, visit, evidence);
+                    if (index == 0) pending.Expense = (connection, visit, evidence);
                     else if (pending.Expense is { } first && first.Connection == connection && first.Visit == visit &&
-                        first.Evidence.PairWith(evidence) is { } pair) pending.Expense = (connection, visit, pair);
+                        first.Evidence.ReceiptCount == index && first.Evidence.PairWith(evidence) is { } series)
+                        pending.Expense = (connection, visit, series);
                 }
                 return;
             }

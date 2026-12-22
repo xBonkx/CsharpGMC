@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Collections.ObjectModel;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -14,6 +15,12 @@ public partial class EstimateView
         IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> Numbers,
         IReadOnlyDictionary<(long Id, string Field), SqlNoteWriteBaseline> AdditionalText)
     {
+        // A published estimate map is never mutated. Subsequent sparse reads
+        // overlay into a fresh map; bulk handoff can compare publications by identity.
+        public IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> Numbers { get; init; } =
+            Numbers is Dictionary<(long Id,string Field),SqlScopedNumericCell> map
+                ? new ReadOnlyDictionary<(long,string),SqlScopedNumericCell>(map) : Numbers;
+
         internal bool MatchesEstimateTextReceipt(SqlSchema32NoteCommand text, SqlWriteReceipt receipt)
         {
             var target = text.Intent.Changes[0].Target;
@@ -69,7 +76,12 @@ public partial class EstimateView
     // The group and a following independent sale own separate native price/amount evidence.
     private sealed record EstimatePurchasePair(Guid Operation, string Key, long[] Members, GroupPriceProjection? Projection = null)
     {
-        internal bool AllowsNext(long id, string? field) => field == "note" && !Members.Contains(id);
+        internal bool IsBulk => Projection?.Prepared?.IsBulk == true;
+        internal bool Contains(long id) => IsBulk ? Projection!.Prepared!.Contains(id) : Members.Contains(id);
+        internal bool AllowsNext(long id, string? field) => IsBulk ? field == "note" && !Contains(id) : field == "note" && !Members.Contains(id);
+        // Only a fully verified header is ever installed in _scopedGroupPricePreview.
+        internal bool Holds(EditableEstimateRow header) => header.GroupKey == Key &&
+            (IsBulk || header.GroupMemberIds.SequenceEqual(Members));
         internal bool Matches(EstimateDocument document) => EstimateGroups.SameMembers(
             document.PositionsInOrder.Select(r => ((long)r.Id, r.Name, r.Unit, !r.IsSub, r.OutOfKp)), Key, Members);
     }
@@ -213,7 +225,7 @@ public partial class EstimateView
             var result = new Dictionary<K,V>(source);
             foreach (var (key, value) in changes)
                 if (source.ContainsKey(key) || addVerifiedKeys?.Contains(key) == true) result[key] = value;
-            return result;
+            return new ReadOnlyDictionary<K,V>(result);
         }
     }
 
@@ -273,7 +285,7 @@ public partial class EstimateView
         EditableEstimateRow row, string? field) =>
         OrdinaryEstimateMoneyOwner && field is ("qty" or "price" or "work_price") &&
         !row.IsVirtual && !row.IsSub && !row.IsSystem && !row.IsAreaSummary && !row.OutOfKp &&
-        !pair.Members.Contains(row.Id) && _scopedCells is { } cells &&
+        !pair.Contains(row.Id) && _scopedCells is { } cells &&
         cells.Numbers.TryGetValue((row.Id, field), out var number) && number.FormulaEvidence.Value is null &&
         HasPublishedIndependentLeaf(row.Id, burst.Cursor, burst.Nonce) &&
         !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlPurchasePriceKeyCommand) &&
@@ -282,7 +294,7 @@ public partial class EstimateView
             EstimateGrid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow &&
             // Non-singletons in Same mode can expose a physical row only while expanded.
             !_expandedGroupKeys.Contains(EstimateGroups.Key(row.Source.Name,row.Source.Unit)) &&
-            _scopedGroupPricePreview is { } header && header.GroupKey == pair.Key && header.GroupMemberIds.SequenceEqual(pair.Members) &&
+            _scopedGroupPricePreview is { } header && pair.Holds(header) &&
             CanProjectIndependentLeaf(row.Source,field,cells));
 
     private bool CanProjectIndependentLeaf(EstimateRow row,string field,ScopedCells cells)
@@ -359,12 +371,12 @@ public partial class EstimateView
 
     private bool AcceptPreparedGroupPrice(EditableEstimateRow row, long[] ids, string field, string input, string nonce,
         SqlWritePreparedCommand prepared, SqlPurchasePriceKeyCommand.PreparedEstimateGroup witness,
-        CellEditRecoveryLedger.Attempt recovery)
+        CellEditRecoveryLedger.Attempt recovery, IReadOnlyList<long> displayedMembers)
     {
         if (_scopedCellBurst is not null || _scopedWritePending || _estimate is not { } document ||
             _scopedCursor is not { IsPartial: false } cursor || !ScopedEstimateReady(document) || _scopedUnresolved is not null ||
             !OrdinaryEstimateMoneyOwner || _temporaryGroupMode != EstimateGroups.Same || !EstimateTablePanel.IsVisible ||
-            _visibleEstimateMode != "estimate" || !EstimateGrid.Items.Contains(row) || !row.GroupMemberIds.SequenceEqual(ids) ||
+            _visibleEstimateMode != "estimate" || !EstimateGrid.Items.Contains(row) || !ReferenceEquals(row.GroupMemberIds,displayedMembers) ||
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true || !ReferenceEquals(prepared.Adapter,witness.Command) ||
             SqlPositionNumericPolicy.Column(witness.Command.Field) != field || witness.MoneyPreview is not null && !PreparedGroupMoneyReady ||
             !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch))
@@ -423,7 +435,7 @@ public partial class EstimateView
             {
                 if (pair.Projection is null) independent = first.AllowsIndependentEstimateNumber(next);
                 else if (pair.Projection is { } sale && ReferenceEquals(sale.Command,first) &&
-                    _scopedGroupPricePreview is { } held && EstimateGrid.Items.Contains(held) && _scopedCells is { } cells &&
+                    _scopedGroupPricePreview is { } held && (pair.IsBulk ? pair.Holds(held) : EstimateGrid.Items.Contains(held)) && _scopedCells is { } cells &&
                     first.TryComposeIndependentEstimateNumber(next,sale.Quantities,cells.Numbers,out var proof,out var value,sale.Prepared))
                 {
                     independent = true;
@@ -486,7 +498,7 @@ public partial class EstimateView
                         { IsGroup: false, IsVirtual: false, IsSub: false, IsAreaSummary: false, OutOfKp: false } &&
                      prepared.Adapter is SqlPurchasePriceKeyCommand && field is ("qty" or "price" or "work_price"));
                 if (burst.CanProjectEstimateMoney && groupPrice && pair!.Projection is { } sale)
-                    TrackGroupMoneyEdit(pair.Members, field, sale.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),sale.Prepared?.MoneyPreview);
+                    TrackGroupMoneyEdit(pair.Members, field, sale.Price.ToString(System.Globalization.CultureInfo.InvariantCulture),sale.Prepared?.MoneyPreview,sale.Prepared?.IsBulk == true);
                 else if (burst.CanProjectEstimateMoney)
                     TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input);
                 else InvalidateScopedBurstMoney(burst);
@@ -496,7 +508,7 @@ public partial class EstimateView
                 // Starting the new combined calculation can mark all group amounts pending;
                 // this group's exact amount did not change.
                 if (ScopedCellBurstCurrent(burst) && !_cellMoneyUnknown && _scopedGroupPricePreview is { } header &&
-                    header.GroupKey == composed!.Key && header.GroupMemberIds.SequenceEqual(composed.Members) && EstimateGrid.Items.Contains(header))
+                    composed!.Holds(header) && EstimateGrid.ItemContainerGenerator.ContainerFromItem(header) is DataGridRow)
                     header.SetEditAmountPreview(false,composed.Projection!.Amount);
                 accepted.PricePreview = BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue);
             }
@@ -1195,7 +1207,7 @@ public partial class EstimateView
         try
         {
             if (EstimateEditorPolicy.IsMixedPricePlaceholder(row.IsGroup, field, input)) return true;
-            var ids = row.IsGroup ? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
+            var ids = row.IsGroup ? row.GroupMemberIds as long[] ?? row.GroupMemberIds.ToArray() : new[] { (long)row.Id };
             if (CanEditIdentityCell(row, field))
             {
                 if (!row.IsGroup && field is ("name" or "unit") && IdentityBurstReady(_scopedEstimateIdentity, row.Id, field, "estimate"))

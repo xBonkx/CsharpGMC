@@ -44,20 +44,21 @@ public partial class EstimateView
         _scopedRateTransferOpen = true;
         try
         {
-            var sources = main.CaptureScopedRateDonors(doc, this);
+            var sources = main.CaptureScopedRateDonors(doc, this, allowOtherObjects: true);
             if (!Ready()) return;
             if (sources.Count == 0)
             {
-                SetStatus("В текущем объекте нет второго обычного КП для переноса цены.", false);
+                SetStatus("Нет другого доступного обычного КП для переноса расценок.", false);
                 return;
             }
             bool SourceCurrent(int id) => sources.TryGetValue(id, out var source) &&
-                main.ScopedRateDonorCurrent(doc, source, this);
+                main.ScopedRateDonorCurrent(doc, source, this, allowOtherObjects: true);
             var dialog = new RateTransferDialog(doc.Id, doc.ObjectId, snapshot.Title,
                 sources.Values.Select(source => (source.Id, source.ObjectId, source.Title)).ToArray(),
                 new RateTransferDialog.OwnedSession(session, Ready, SourceCurrent,
                     (source, materials, purchase) => SqlServerRateTransfer.CaptureOwnedAsync(sourceConnection, nonce,
-                        source, doc.Id, materials, displayed: cursor, requiredObjectId: doc.ObjectId, purchase: purchase),
+                        source, doc.Id, materials, displayed: cursor, requiredObjectId: doc.ObjectId, purchase: purchase,
+                        requiredSourceObjectId: sources[source].ObjectId),
                     command => SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
                         "Перенос расценок", "rate_transfer", "Проверенное выделение (не повторять автоматически).",
                         ownerBeforeAdmission: () => Owner() && SourceCurrent(command.SourceId)))) { Owner = main };

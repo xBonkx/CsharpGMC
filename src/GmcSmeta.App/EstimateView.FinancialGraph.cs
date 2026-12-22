@@ -87,6 +87,7 @@ public partial class EstimateView
     {
         var cells = _scopedCells;
         var key = row.GroupKey;
+        var displayedMembers = row.GroupMemberIds;
         var basis = _scopedEstimateFinancial;
         var document = _estimate;
         var cursor = _scopedCursor;
@@ -98,7 +99,7 @@ public partial class EstimateView
         Action<PendingCellOutcome>? pricePreview = null;
         var groupWork = ordinaryGroup || row.IsGroup && field == "work_price";
         var groupIdentity = ordinaryGroup && (field == "purchase_price" || field is ("price" or "work_price") && PreparedGroupMoneyReady) && OrdinaryEstimateMoneyOwner &&
-            _temporaryGroupMode == EstimateGroups.Same && ids.Count is >= 2 and <= SqlPurchasePriceWriteCommand.MaxPositions &&
+            _temporaryGroupMode == EstimateGroups.Same && ids.Count is >= 2 and <= SqlPurchasePriceKeyCommand.MaxOwnedPositions &&
             (field == "work_price" ? document?.SmrMode == "pos" : ids.Count > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers) && input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
             ReferenceEquals(cursor,_scopedIdentityCursor) ? _scopedEstimateIdentity : null;
         SqlPurchasePriceKeyCommand.PreparedEstimateGroup? groupProof = null;
@@ -112,7 +113,7 @@ public partial class EstimateView
             connection == _sqlConnectionString && !_detached && document is not null &&
             ReferenceEquals(metadata, _doc) && visit == _scopedEstimateVisit && stageVisit == _inlineStagesVersion;
         bool Current() => OwnerCurrent() && (ordinaryGroup
-            ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key && row.GroupMemberIds.SequenceEqual(ids) &&
+            ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key && ReferenceEquals(row.GroupMemberIds,displayedMembers) &&
                 CanEditScopedCell(row, field)
             : CanEditFinancialCell(row, field)) && (ownerBeforeAdmission?.Invoke() ?? true);
         // Dispatch has already counted our write; only the idle editor checks above may require zero pending.
@@ -121,7 +122,7 @@ public partial class EstimateView
             !_inlineStagesOn && _publishedEstimateRevision == _serverRevision &&
             (ordinaryGroup ? ReferenceEquals(cells, _scopedCells) && row.GroupKey == key : FinancialBasisCurrent(basis, cursor)) &&
             _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) == true &&
-            (row.IsGroup ? EstimateGrid.Items.Contains(row) && row.GroupMemberIds.SequenceEqual(ids)
+            (row.IsGroup ? EstimateGrid.Items.Contains(row) && ReferenceEquals(row.GroupMemberIds,displayedMembers)
                 : _rows.Contains(row) && ids.Count == 1 && row.Id == ids[0]) &&
             (ownerBeforeAdmission?.Invoke() ?? true);
         try
@@ -142,10 +143,13 @@ public partial class EstimateView
                 if (ordinaryGroup)
                 {
                     var groupedCommand = PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true);
+                    if (!displayedMembers.SequenceEqual(ids)) throw new SqlWriteDependencyException("Изменился исходный состав группы.");
                     if (groupIdentity is not null && groupedCommand.Adapter is SqlPurchasePriceKeyCommand group && document is not null)
-                        groupProof = field == "purchase_price" ? SqlPurchasePriceKeyCommand.PreparedEstimateGroup.From(group,groupIdentity,key) :
-                            SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(group,groupIdentity,key,document,groupDisplayedAmount,cells!.Numbers);
-                    if (groupProof is { MoneyPreview: not null })
+                        groupProof = group.IsOwnedFinancialSelection
+                            ? SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromBulk(group,groupIdentity,key,document,groupDisplayedAmount,cells!.Numbers)
+                            : field == "purchase_price" ? SqlPurchasePriceKeyCommand.PreparedEstimateGroup.From(group,groupIdentity,key) :
+                              SqlPurchasePriceKeyCommand.PreparedEstimateGroup.FromMoney(group,groupIdentity,key,document,groupDisplayedAmount,cells!.Numbers);
+                    if (groupProof is not null && !ReferenceEquals(groupProof.Command,groupedCommand.Adapter))
                         return SqlWriteExecutor.Prepare(groupProof.Command.Intent,groupProof.Command);
                     if (field == "price" && groupProof is null && document is not null)
                         groupAmount = EstimateGroups.PreviewPreparedPriceAmount(document, ids, groupDisplayedAmount, groupedCommand.Intent.Changes);
@@ -162,7 +166,7 @@ public partial class EstimateView
             if (groupProof is not null)
             {
                 if (!ReferenceEquals(groupIdentity,_scopedEstimateIdentity) || !ReferenceEquals(cursor,_scopedIdentityCursor) ||
-                    ids is not long[] members || !AcceptPreparedGroupPrice(row,members,field,input,nonce!,prepared,groupProof,recovery))
+                    ids is not long[] members || !AcceptPreparedGroupPrice(row,members,field,input,nonce!,prepared,groupProof,recovery,displayedMembers))
                     throw new SqlWriteDependencyException("Изменился исходный состав группы. Ввод не отправлен.");
                 return;
             }

@@ -8,6 +8,8 @@ public partial class EstimateView
     // ------------------------------------------------------------------ row factory
     private static string SumText(decimal v) => Math.Abs(v) >= 0.005m ? Money.Format(v) : "";
 
+    private static string SummaryGroupCountText(int count) => $"{count} поз.";
+
     private static string SummaryGroupRateText(decimal? value) => value is { } v && v != 0m ? Money.Format(v) : "";
 
     internal static string SummaryMarkupText(decimal? cost, decimal? sell) =>
@@ -89,7 +91,7 @@ public partial class EstimateView
             Name = title,
             SupplierRaw = !supplierMixed && suppliers.Length == 1 ? suppliers[0] : "",
             SupplierMixed = supplierMixed,
-            QtyText = $"{items.Count} поз.",
+            QtyText = SummaryGroupCountText(items.Count),
             CollapseMark = collapsed ? "▸" : "▾",
             CostUnitText = cost.Text, CostUnitRaw = cost.Raw,
             CostUnitTip = Tip("закуп материала за ед.", cost.Uniform, items.Count),

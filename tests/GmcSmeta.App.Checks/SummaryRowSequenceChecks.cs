@@ -236,6 +236,41 @@ internal static class SummaryRowSequenceChecks
             }
             catch (OperationCanceledException) when (afterFirstRows.IsCancellationRequested) { }
         }
+        // A passive opening of a >10,000-row section must not wait for search/missing
+        // indices or full financial formatting. Compare names/quantities/headers across
+        // an empty section, the end of one group and the first rows of a large group.
+        var rawOpening = Enumerable.Range(1, 10043).Select(i => Make(i, i <= 3 ? 1 : 2,
+            $"Позиция {i}", i, i + 1) with { Qty = i / 3m }).ToList();
+        var cold = data with { Rows = rawOpening, Systems = [(8, "Пустой", false), .. data.Systems],
+            SystemParents = new Dictionary<long, long> { [2] = 1 } };
+        cold = SqlServerCostSummary.FinalizePrivateSummaryRows(rawOpening, default, openingBounds: true)!.Attach(cold);
+        var coldLabels = SummarySystemSelection.Labels(cold.Systems.Select(s => (s.Id, s.Label)), cold.SystemParents);
+        var fullCold = Build(Input(cold) with { Labels = coldLabels });
+        var visible = 16;
+        var budget = EstimateRowViewIndex.OpeningViewportRowBudget(visible * 27 + 38, chrome: 38);
+        var coldPrefix = EstimateView.OwnedSummaryFirstRows(cold, coldLabels, budget, default);
+        Require(coldPrefix is not null && coldPrefix.Length == visible + 4 &&
+            coldPrefix.SequenceEqual(fullCold.Rows.Take(budget).Select(r =>
+                new EstimateView.SummaryFirstPaintRow(r.Name, r.QtyText, r.Unit, r.IsSystemHeader))),
+            "Owned Snapshot prefix must match full section/position presentation, including its margin.");
+        Require(fullCold.Rows.Where(r => r.IsSystemHeader).SelectMany(r => r.MemberIds)
+            .SequenceEqual(rawOpening.Select(r => r.Id)), "Opening changed group ownership or order.");
+        Require(EstimateView.OwnedSummaryFirstRows(cold with { }, coldLabels, budget, default) is null,
+            "An equal replacement must not inherit another snapshot's passive viewport.");
+        using (var stopBeforeIndices = new System.Threading.CancellationTokenSource())
+        {
+            try
+            {
+                EstimateView.RefreshSummaryIndices(cold, null, stopBeforeIndices.Token, openingLabels =>
+                {
+                    Require(coldPrefix!.SequenceEqual(EstimateView.OwnedSummaryFirstRows(cold, openingLabels,
+                        budget, stopBeforeIndices.Token)!), "Prefix is not available before the full search index.");
+                    stopBeforeIndices.Cancel();
+                });
+                throw new Exception("Abandoned first paint must not complete the full projection.");
+            }
+            catch (OperationCanceledException) when (stopBeforeIndices.IsCancellationRequested) { }
+        }
         var indices = EstimateView.RefreshSummaryIndices(data, null, default);
         Require(ReferenceEquals(indices, EstimateView.RefreshSummaryIndices(data, indices, default)),
             "Same immutable snapshot must reuse all indices.");

@@ -88,28 +88,33 @@ internal static class RateTransferDialogChecks
     {
         static RateRow Row(int id, decimal? price) => new(id, id, "Клапан", "", "шт", ["Вентиляция"],
             "", null, "", null, 1, [null, null, null, price], "");
-        var from = new RateDocument(1, "Источник", 1, (false, 0), 0, [Row(11, 150),
+        var sourceDoc = new RateDocument(1, "Источник", 1, (false, 0), 0, [Row(11, 150),
             Row(12, 80) with { Name = "Б" }, Row(13, 90) with { Name = "В" }]);
         var to = new RateDocument(99, "Приёмник", 99, (false, 0), 0, [Row(21, null),
             Row(22, 0) with { Name = "Б" }, Row(23, 0) with { Name = "В" }]);
         var reviewed = new SqlServerRateTransfer.OwnedOriginal("11111111111111111111111111111111",
-            Guid.NewGuid(), new(from, to, ImmutableHashSet<int>.Empty), true,
+            Guid.NewGuid(), new(sourceDoc, to, ImmutableHashSet<int>.Empty), true,
             [new(1, 11, null, null, null, 150, null, null, null, null, null),
              new(99, 21, null, null, null, null, null, null, null, null, null),
              new(1, 12, null, null, null, 80, null, null, null, null, null),
              new(1, 13, null, null, null, 90, null, null, null, null, null),
              new(99, 22, null, null, null, 0, null, null, null, null, null),
              new(99, 23, null, null, null, 0, null, null, null, null, null)], 10, 10);
+        var foreign = new SqlServerRateTransfer.OwnedOriginal(reviewed.Nonce, reviewed.Epoch,
+            new(sourceDoc with { Id = 2, Root = 2, Title = "КП другого объекта" }, to, ImmutableHashSet<int>.Empty), true,
+            reviewed.Rows.Values.Select(r => r.Owner == 1 ? r with { Owner = 2 } : r), 20, 10,
+            reviewedObjects: new(20,10));
         var ready = true;
+        var foreignCurrent = false;
         var captures = 0;
         var submits = 0;
         var session = Guid.NewGuid();
-        var dialog = new RateTransferDialog(99, 10, "Приёмник", [(1, 10, "Источник")],
-            new(session, () => ready, id => ready && id == 1, (id, material, purchase) =>
+        var dialog = new RateTransferDialog(99, 10, "Приёмник", [(1, 10, "Источник"),(2, 20, "КП другого объекта")],
+            new(session, () => ready, id => ready && (id == 1 || id == 2 && foreignCurrent), (id, material, purchase) =>
             {
-                Require(id == 1 && material && !purchase, "Review must capture the selected source and material customer price");
+                Require(id is (1 or 2) && material && !purchase, "Review must capture the selected source and material customer price");
                 captures++;
-                return Task.FromResult(reviewed);
+                return Task.FromResult(id == 1 ? reviewed : foreign);
             },
             command =>
             {
@@ -146,6 +151,19 @@ internal static class RateTransferDialogChecks
                 "Review approves exactly the displayed zero rows; no SQL before Apply");
             combo.SelectedIndex = 0;
             Require(!apply.IsEnabled && submits == 0, "Changing the source invalidates the owned manifest");
+            var all = (CheckBox)dialog.FindName("AllObjects");
+            Require(all.Visibility == Visibility.Visible && combo.Items.Count == 2, "Owned picker defaults to the current object");
+            all.IsChecked = true;
+            combo.SelectedIndex = 2;
+            Require(SelectedId(combo) == 2, "All objects can select the reviewed foreign donor");
+            check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(captures == 1 && !apply.IsEnabled, "An inaccessible foreign owner cannot even start a capture");
+            foreignCurrent = true;
+            check.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            grid.SelectedIndex = 0;
+            Require(captures == 2 && apply.IsEnabled && submits == 0, "One selected row can use a matching owner pair");
+            all.IsChecked = false;
+            Require(SelectedId(combo) is null && !apply.IsEnabled && submits == 0, "Removing foreign source invalidates its preview");
             if (!show) return;
             combo.SelectedIndex = 1;
             dialog.ShowInTaskbar = false;
@@ -156,7 +174,7 @@ internal static class RateTransferDialogChecks
                 apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             }));
             _ = dialog.ShowDialog();
-            Require(submits == 1 && captures == 2, "Owned dialog must hand off exactly once");
+            Require(submits == 1 && captures == 3, "Owned dialog must hand off exactly once");
         }
         finally { dialog.Close(); }
     }
@@ -169,7 +187,7 @@ internal static class RateTransferDialogChecks
         var to = new RateDocument(2, "Получатель", 2, (false, 0), 0, [Row(21, "Б", null), Row(22, "А", 0)]);
         Field("_data").SetValue(dialog, new TransferData(from, to, ImmutableHashSet<int>.Empty));
         Field("_fields").SetValue(dialog, new[] { RateFields.Price });
-        typeof(RateTransferDialog).GetMethod("RefreshRows", Private)!.Invoke(dialog, null);
+        typeof(RateTransferDialog).GetMethod("RefreshRows", Private)!.Invoke(dialog, new object?[] { null });
         var grid = (DataGrid)dialog.FindName("PreviewGrid");
         var choose = (Button)dialog.FindName("ChooseButton");
         var zero = (Button)dialog.FindName("ZeroButton");

@@ -67,15 +67,22 @@ public partial class EstimateView
             ? new(previous, index, _summaryLabels, _summaryMissingIndex) : null;
 
     internal static SummaryIndices RefreshSummaryIndices(CostSummaryData data,
-        SummaryIndices? previous, CancellationToken token)
+        SummaryIndices? previous, CancellationToken token,
+        Action<Dictionary<long, string>>? labelsReady = null)
     {
         token.ThrowIfCancellationRequested();
-        if (previous is not null && ReferenceEquals(previous.Data, data)) return previous;
+        if (previous is not null && ReferenceEquals(previous.Data, data))
+        {
+            labelsReady?.Invoke(previous.Labels);
+            return previous;
+        }
         var sameLabels = previous is not null &&
             ReferenceEquals(previous.Data.Systems, data.Systems) &&
             ReferenceEquals(previous.Data.SystemParents, data.SystemParents);
         var labels = sameLabels ? previous!.Labels :
             SummarySystemSelection.Labels(data.Systems.Select(s => (s.Id, s.Label)), data.SystemParents);
+        labelsReady?.Invoke(labels);
+        token.ThrowIfCancellationRequested();
         if (previous is not null && sameLabels && ReferenceEquals(previous.Data.Rows, data.Rows))
             return previous with { Data = data }; // extra-only preview
         if (previous is not null)
@@ -126,7 +133,17 @@ public partial class EstimateView
         SummaryProjectionOptions options, CancellationToken token, SummaryPreparationCache? cache = null,
         Action<SummaryFirstPaintRow[]>? firstRows = null, int firstPaintRows = 0)
     {
-        var indices = RefreshSummaryIndices(data, cache?.Indices, token);
+        // Only the passive cold-open route supplies a callback. Reuse its exact labels
+        // before indexing/search flags or group money are computed for offscreen rows.
+        var early = firstRows is not null && options is { Mode: "kp", Sort: "kp", MissingOnly: false } &&
+            options.Systems.Count == 0 && options.CollapsedSystems.Count == 0 &&
+            string.IsNullOrWhiteSpace(options.Search) && cache?.Groups is null;
+        var indices = RefreshSummaryIndices(data, cache?.Indices, token, early ? labels =>
+        {
+            if (OwnedSummaryFirstRows(data, labels, firstPaintRows, token) is not { } prefix) return;
+            firstRows!(prefix);
+            firstRows = null; // exact prefix posted: full formatter must not post a second one
+        } : null);
         var previousAmounts = cache?.Amounts;
         var input = MakeSummaryProjectionInput(data, indices.Search, indices.Labels, options) with
         {
@@ -233,6 +250,33 @@ public partial class EstimateView
     // No IDs, write witnesses, financial totals or mutable SummaryRow models
     // cross to the presentation-only loading surface.
     internal sealed record SummaryFirstPaintRow(string Name, string Quantity, string Unit, bool IsSystem);
+
+    // The overlay shows no money, row IDs or write evidence. A system header needs its
+    // exact member count, not the financial projections of every member of that system.
+    internal static SummaryFirstPaintRow[]? OwnedSummaryFirstRows(CostSummaryData data,
+        IReadOnlyDictionary<long, string> labels, int budget, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (budget <= 0 || data.Rows.Count <= budget ||
+            data.Rows is not SqlServerCostSummary.OpeningRows rows || !rows.IsOwner(data)) return null;
+        var prefix = new SummaryFirstPaintRow[budget];
+        var n = 0;
+        foreach (var (id, label, _) in data.Systems)
+        {
+            token.ThrowIfCancellationRequested();
+            var (start, count) = rows.For(id);
+            if (count == 0) continue;
+            prefix[n++] = new(labels.GetValueOrDefault(id, label), SummaryGroupCountText(count), "", true);
+            for (var i = 0; i < count && n < budget; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = rows[start + i];
+                prefix[n++] = new(row.Name, NumberText.QtyText(row.Qty), row.Unit, false);
+            }
+            if (n == budget) return prefix;
+        }
+        return null;
+    }
 
     internal static SummaryProjection BuildSummaryProjection(SummaryProjectionInput input, CancellationToken token,
         Action<SummaryFirstPaintRow[]>? firstRows = null, int firstPaintRows = 0)

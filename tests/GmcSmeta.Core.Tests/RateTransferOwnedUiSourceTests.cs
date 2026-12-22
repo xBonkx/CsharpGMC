@@ -31,12 +31,15 @@ public sealed class RateTransferOwnedUiSourceTests
     public void OwnedSourcePickerChecksTheSelectedObjectAndInvalidatesLatePreviews()
     {
         var route = AppResourceSource.ReadSource("EstimateView.ScopedRateTransfer.cs");
-        Assert.Contains("main.CaptureScopedRateDonors(doc, this)", route);
+        Assert.Contains("main.CaptureScopedRateDonors(doc, this, allowOtherObjects: true)", route);
+        Assert.Contains("requiredSourceObjectId: sources[source].ObjectId", route);
         Assert.Contains("requiredObjectId: doc.ObjectId", route);
         Assert.Contains("ownerBeforeAdmission: () => Owner() && SourceCurrent(command.SourceId)", route);
         Assert.DoesNotContain("dbo.contracts", route);
         var shell = AppResourceSource.ReadSource("MainWindow.ScopedRateDonors.cs");
         Assert.Contains("d.ObjectId == target.ObjectId", shell);
+        Assert.Contains("bool allowOtherObjects = false", shell);
+        Assert.Contains("o.Id == donor.ObjectId && !o.Archived", shell);
         Assert.Contains("DocumentLocallyCurrent(donor)", shell);
         var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
         Assert.Contains("++_previewGeneration", dialog);
