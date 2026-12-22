@@ -64,13 +64,13 @@ internal static class SqlSchema32AgreementSubjectChecks
         {
             if (!good) throw new InvalidOperationException(message);
         }
-        void Configure(string sql)
+        void Configure(string sql,string kind=SqlOwnedAgreementSubjectCommand.FixtureKind)
         {
             using var tx = conn.BeginTransaction();
             SqlWriteClientAdmission.RequireOwnedFixture(conn, tx, nonce);
             SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]));
             using var cmd = new SqlCommand(sql, conn, tx);
-            cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = SqlOwnedAgreementSubjectCommand.FixtureKind;
+            cmd.Parameters.Add("@kind", SqlDbType.NVarChar, 64).Value = kind;
             if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("Missing exact fixture subject kind.");
             tx.Commit();
         }
@@ -89,6 +89,38 @@ internal static class SqlSchema32AgreementSubjectChecks
             Require(basis.Subject == "Исходный предмет " &&
                 Card(fixture.OtherObjectId).OwnedSubjectBasis?.Subject == "Другой предмет",
                 "Ordinary KP or another object's main with same number blocked native capture.");
+
+            // A subject grant alone never opens the customer address. Exercise the
+            // optional capability on this already owned, explicitly seeded fixture only.
+            const string addressKind=SqlOwnedAgreementSubjectCommand.AddressKind;
+            Require(Card().OwnedAddressBasis is null,"Subject grant exposed address.");
+            Configure("INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,0);",addressKind);
+            try
+            {
+                Require(Card().OwnedAddressBasis is null,"Disabled address admitted.");
+                Configure("UPDATE dbo.gmc_write_adapters SET enabled=1 WHERE kind=@kind;",addressKind);
+                var a=Card().OwnedAddressBasis ?? throw new InvalidOperationException("Missing standalone address.");
+                var other=Card(fixture.OtherObjectId).SelectedLegal;
+                var client=Guid.NewGuid();
+                var editAddress=new SqlOwnedAgreementSubjectCommand(nonce,a,"г. Тест, 12 ",Guid.NewGuid(),client);
+                var saved=SqlWriteExecutor.Execute(cs,editAddress.Intent,editAddress);
+                var after=Card();
+                var otherAfter=Card(fixture.OtherObjectId).SelectedLegal;
+                Require(SqlWriteReceipt.IsConfirmed(client,editAddress.Intent,saved) &&
+                    after.SelectedLegal?.CustomerAddress=="г. Тест, 12 " && after.SelectedLegal.Subject==basis.Subject &&
+                    after.OwnedAddressBasis?.RowVersion!=a.RowVersion && other is not null && otherAfter?.Id==other.Id &&
+                    otherAfter.ObjectId==other.ObjectId && otherAfter.CustomerAddress==other.CustomerAddress && otherAfter.Subject==other.Subject,
+                    "Address save did not preserve the exact owner and collateral.");
+                var losing=new SqlOwnedAgreementSubjectCommand(nonce,a,"Устаревший адрес",Guid.NewGuid(),Guid.NewGuid());
+                Require(SqlWriteExecutor.Execute(cs,losing.Intent,losing).State==SqlWriteExecutionState.Rejected,
+                    "Stale address overwrote a confirmed peer.");
+                var settled=SqlWriteExecutor.ReconcileOwnedSchema32(cs,nonce,editAddress.Intent);
+                var undo=editAddress.UndoAddress(client,settled,after.OwnedAddressBasis);
+                Require(SqlWriteReceipt.IsConfirmed(client,undo.Intent,SqlWriteExecutor.Execute(cs,undo.Intent,undo)) &&
+                    Card().SelectedLegal?.CustomerAddress==a.Subject && !editAddress.CanUndoAddress(client,saved,Card().OwnedAddressBasis),
+                    "Exact address inverse or ABA rejection failed.");
+            }
+            finally { Configure("DELETE dbo.gmc_write_adapters WHERE kind=@kind;",addressKind); }
 
             var session = Guid.NewGuid();
             var value = new string('Я', 1996) + "\r\nя ";

@@ -284,13 +284,20 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         var data = input.Data;
         var markKinds = input.MarkKinds;
-        // The index and data belong to the same captured snapshot. With no
-        // active filters its original immutable ordered rows are the result.
-        IReadOnlyList<CostSummaryRow> rows = input.SystemIds is null && !input.MissingOnly &&
-            string.IsNullOrWhiteSpace(input.Search)
-            ? data.Rows
-            : input.Index.Filter(input.Search, input.SystemIds, input.MissingOnly, input.MissingMask, token, owner: data).ToList();
-        bool filtered = rows.Count != data.Rows.Count;
+        // Each grouping branch consumes the matches exactly once. Count while grouping:
+        // a broad active filter must not first allocate/copy a document-sized result list.
+        var plain = input.SystemIds is null && !input.MissingOnly && string.IsNullOrWhiteSpace(input.Search);
+        var shown = plain ? data.Rows.Count : 0;
+        IEnumerable<CostSummaryRow> CountFiltered()
+        {
+            foreach (var row in input.Index.Filter(input.Search, input.SystemIds, input.MissingOnly,
+                input.MissingMask, token, owner: data))
+            {
+                shown++;
+                yield return row;
+            }
+        }
+        var rows = plain ? data.Rows : CountFiltered();
 
         var built = new List<SummaryRow>();
         decimal totMCost = 0m, totMSell = 0m, totWCost = 0m, totWSell = 0m;
@@ -397,29 +404,8 @@ public partial class EstimateView
         else
         {
             // группы: по системам или по поставщикам; свёрнутая группа тоже редактируется
-            var records = rows.Select(r =>
-            {
-                token.ThrowIfCancellationRequested();
-                return ToRec(r);
-            });
-            var groups = new List<(string Title, long SystemId, string? SupplierKey, List<SummaryRec> Items)>();
-            if (input.Mode == "sup")
-            {
-                foreach (var g in records.GroupBy(r => r.Supplier).OrderBy(g => g.Key.Length == 0 ? 1 : 0)
-                         .ThenBy(g => g.Key.Length == 0 ? "" : g.Key.ToLowerInvariant(), StringComparer.Ordinal))
-                    groups.Add((g.Key.Length == 0 ? "Поставщик не указан" : $"Поставщик: {g.Key}",
-                        0, g.Key, g.ToList()));
-            }
-            else
-            {
-                var bySystem = records.ToLookup(r => r.SystemId);
-                foreach (var (id, label, _) in data.Systems)
-                {
-                    var items = bySystem[id].ToList();
-                    if (items.Count > 0)
-                        groups.Add((input.Labels.GetValueOrDefault(id, label), id, null, items));
-                }
-            }
+            var groups = SummaryProjectionGroups.InViewOrder<SummaryRec>(rows, data.Systems, input.Labels,
+                input.Mode == "sup", ToRec, token);
             foreach (var (title, sysId, supplierKey, items) in groups)
             {
                 token.ThrowIfCancellationRequested();
@@ -445,6 +431,7 @@ public partial class EstimateView
             }
         }
 
+        bool filtered = shown != data.Rows.Count;
         // extra: прочие затраты на монтаж / куплено вне КП / транспорт — только без фильтра
         if (!filtered)
         {
@@ -513,7 +500,7 @@ public partial class EstimateView
         });
 
         token.ThrowIfCancellationRequested();
-        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count, amountSnapshot, kpGroups)
+        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, shown, amountSnapshot, kpGroups)
         { FoldedVisible = input.Mode == "kp" && filtered && input.CollapsedSystems.Count != 0 ? stripe : null };
     }
 }

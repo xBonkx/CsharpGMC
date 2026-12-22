@@ -22,6 +22,7 @@ public static partial class SqlServerWorkspace
         internal SqlWriteFeedCursor? ScopedCursor { get; init; }
         internal SqlOwnedEmptyAgreementCreate.Original? OwnedLegalCreateBasis { get; init; }
         internal SqlOwnedAgreementSubjectCommand.Original? OwnedSubjectBasis { get; init; }
+        internal SqlOwnedAgreementSubjectCommand.Original? OwnedAddressBasis { get; init; }
         internal SqlServerAgreementFiles.ScopedHistory? ScopedPdfHistory { get; init; }
     }
 
@@ -63,7 +64,10 @@ public static partial class SqlServerWorkspace
                 card.LegalCards.Count == 0 && card.Documents.Count == 0)
                 card = card with { OwnedLegalCreateBasis = SqlOwnedEmptyAgreementCreate.CaptureForCard(conn, tx, objectId, cursor, ct) };
             else if (card.SelectedLegal is not null)
-                card = card with { OwnedSubjectBasis = SqlOwnedAgreementSubjectCommand.CaptureForCard(conn, tx, card, cursor, ct) };
+            {
+                var fields=SqlOwnedAgreementSubjectCommand.CaptureForCard(conn,tx,card,cursor,ct);
+                card=card with { OwnedSubjectBasis=fields.Subject,OwnedAddressBasis=fields.Address };
+            }
             return card;
         }, token);
 

@@ -86,6 +86,19 @@ public sealed class EstimateDocumentActionsSourceTests
     }
 
     [Fact]
+    public void RestCopyMenuSharesTheOwnedHandlerGateAndExplainsTheMissingProof()
+    {
+        var menu = Source("EstimateView.DocumentActions.cs").Split("Add(\"Создать КП из остатка…\",", 2)[1]
+            .Split("Add(", 2)[0];
+        Assert.Contains("_scopedReadNonce is null ? Settled() && main.CanCopyStageRest", menu);
+        Assert.Contains(": Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document)", menu);
+        Assert.Contains("main.OwnedKpCopyUnavailableReason(document)", menu);
+        var shell = Source("MainWindow.KpCopy.cs");
+        Assert.Contains("if (doc.StageRest) return \"Копирование остатка недоступно:", shell);
+        Assert.Contains("CanOfferOwnedKpCopy(DocRow doc) => OwnedKpCopyUnavailableReason(doc) is null", shell);
+    }
+
+    [Fact]
     public void NativeMenuCapturesSnapshotAndChecksEveryCommandAgain()
     {
         var menu = Source("EstimateView.DocumentActions.cs");

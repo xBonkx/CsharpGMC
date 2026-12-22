@@ -83,7 +83,7 @@ public sealed class AgreementCardReadRoundtripSourceTests
             "Fields.IsEnabled = true;",
             "if (!Current()) return false;",
             "SaveButton.IsEnabled = !snapshot.RequiresLegalSelection &&",
-            "(LegacyCardCurrent() || CanEditOwnedSubject(snapshot));",
+            "(LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot));",
             "if (!Current()) return false;",
             "published = Current();",
             "if (!published)",

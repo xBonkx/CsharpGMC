@@ -11,11 +11,11 @@ internal sealed partial class SqlRootPositionInsertCommand
         batch!.Where(p=>p.ParentOrdinal is null).Select(p=>p.Row).ToArray();
 
     private static bool MatchesFirstCopy(EstimateRow row,int system,CopiedRow input,long? parent) =>
-        input.GetType()==typeof(CopiedRow) && PlainDisplayRoot(input) &&
+        (input is FirstFormulaCopy f ? parent is null && f.Unchanged : input.GetType()==typeof(CopiedRow) && PlainDisplayRoot(input)) &&
         !EstimateStatistics.IsWorkName(input.Name) && MatchesDisplayRow(row,input,system,parent);
 
-    private static bool FirstDisplayBasis(EstimateDocument d) =>
-        BatchMoneyBasis(d) && (d.SmrMode != "systems" || d.Totals.Smr == 0m);
+    private static bool FirstDisplayBasis(EstimateDocument d,IReadOnlyDictionary<long,string>? ownFormulas=null) =>
+        BatchMoneyBasis(d,ownFormulas) && (d.SmrMode != "systems" || d.Totals.Smr == 0m);
 
     private static bool EmptyFirstDisplay(EstimateDocument d) =>
         d.Systems == 0 && d.Positions == 0 && d.Rows.Count == 0 && FirstDisplayBasis(d);
@@ -69,7 +69,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         SqlWriteExecutionResult result,FirstSectionIds ids,bool redoOffersCurrent)
     {
         if (!CreatesFirstSection || !original.RequiresProtectedIdentity ||
-            !FirstDisplayBasis(document) || original.Identity.ContractId != document.ContractId ||
+            original.Identity.ContractId != document.ContractId ||
             ids.SectionId is <= 0 or > int.MaxValue || ids.PositionIds.Count != FirstSectionCount ||
             !SqlWriteReceipt.IsConfirmed(session,Intent,result)) return null;
         try
@@ -88,9 +88,14 @@ internal sealed partial class SqlRootPositionInsertCommand
                 !SameOwner(shown,original with { SystemId=ids.SectionId, Name=SqlServerDatabase.FirstSectionName }) ||
                 document.Systems != 1 || document.Positions != FirstSectionCount || document.Rows.Count != FirstSectionCount+1 ||
                 document.Rows[0] is not { IsSystem:true,ParentSystemId:null } section || section.SystemId != ids.SectionId ||
-                section.Name != SqlServerDatabase.FirstSectionName || document.NativeSectionOrders![section.SystemId] != 0)
+                section.Name != SqlServerDatabase.FirstSectionName || document.NativeSectionOrders?.GetValueOrDefault(section.SystemId) != 0)
                 return null;
             VerifyProtectedFirstSectionIds(new(Intent),payload,null,ids);
+            Dictionary<long,string>? ownFormulas=null;
+            if (batch is not null)
+                for (int i=0;i<batch.Length;i++)
+                    if (batch[i].Row is FirstFormulaCopy f) (ownFormulas??=new()).Add(ids.PositionIds[i],f.Formulas);
+            if (!FirstDisplayBasis(document,ownFormulas)) return null;
             if (!Members(shown).SequenceEqual(InsertedMembers(ids.PositionIds)))
                 return null;
             for (int i=0;i<FirstSectionCount;i++)

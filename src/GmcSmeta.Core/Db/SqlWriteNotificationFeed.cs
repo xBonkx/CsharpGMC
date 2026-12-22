@@ -91,7 +91,7 @@ public sealed record SqlWriteFeedPage
             for (var i = 0; i < articles.Count; i++)
             {
                 var a = articles[i]; var r = receipts[i];
-                if (!SqlTotalsArticlePolicy.IsOwnReadbackArticle(a) || !distinct.Add(a) ||
+                if (!SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, receipts.Count) || !distinct.Add(a) ||
                     r.Changes is not [{ Target: { Entity: SqlWriteEntity.Contract } target }] ||
                     target.Field != SqlTotalsArticlePolicy.Column(a) || (contract ??= target.Id) != target.Id ||
                     r.ClientSessionId != receipts[0].ClientSessionId || Notifications[i].OperationId != r.OperationId)

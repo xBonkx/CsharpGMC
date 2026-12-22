@@ -32,11 +32,12 @@ internal static class SqlTotalsArticlePolicy
         return article is SqlTotalsArticle.PnrAmount or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.SmrAmount or SqlTotalsArticle.SmrPercent;
     }
 
-    // A coherent grid publication can be patched for internal expenses, or
-    // for the two direct client articles covered by the canonical client header.
-    internal static bool IsOwnReadbackArticle(SqlTotalsArticle a) => a is
+    // Distinct direct expenses and PNR/transport share the common window.
+    // Only the singleton sum-mode SMR route proves its additional operands.
+    internal static bool IsOwnReadbackArticle(SqlTotalsArticle a, int receiptCount = 1) => a is
         SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
-        SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount;
+        SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount ||
+        a == SqlTotalsArticle.SmrAmount && receiptCount == 1;
 
     internal static string? RequiredMode(SqlTotalsArticle article) => article switch
     {

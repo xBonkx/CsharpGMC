@@ -995,7 +995,7 @@ public partial class MainWindow : Window
         delete.Click += (_, _) =>
         {
             if (!delete.IsEnabled) return;
-            if (targetCurrent()) _ = RunOwnedEmptyDopTrashAsync(doc);
+            if (targetCurrent()) _ = RunOwnedEmptyDopTrashAsync(doc, delete);
             else StatusText.Text = "Документ изменился. Обновите список и откройте меню снова.";
         };
     }

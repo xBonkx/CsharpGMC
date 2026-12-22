@@ -32,8 +32,8 @@
        <TextBlock Text="Подписанный PDF договора"/>
        <TextBox x:Name="LegalPdfBox" IsReadOnly="True" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,6"/>
        <WrapPanel Margin="0,0,0,12"><Button Content="Добавить подписанный PDF…" ContentTemplate="{StaticResource IconLabelUpload}" Click="LegalPdf_Add" Style="{StaticResource PythonToolbarButton}"/><Button Content="Открыть PDF" ContentTemplate="{StaticResource IconLabelOpen}" Click="LegalPdf_Open" Style="{StaticResource PythonToolbarButton}" Margin="8,0,0,0"/></WrapPanel>
-       <TextBlock Text="Предмет договора"/><TextBox x:Name="LegalSubjectBox" MinHeight="48" AcceptsReturn="True" TextWrapping="Wrap" Margin="0,4,0,10"/>
-       <TextBlock Text="Адрес заказчика"/><TextBox x:Name="LegalCustomerAddressBox" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,10"/>
+       <TextBlock Text="Предмет договора"/><TextBox x:Name="LegalSubjectBox" TextChanged="AddressEditor_Changed" MinHeight="48" AcceptsReturn="True" TextWrapping="Wrap" Margin="0,4,0,10"/>
+       <TextBlock Text="Адрес заказчика"/><TextBox x:Name="LegalCustomerAddressBox" TextChanged="AddressEditor_Changed" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,10"/>
        <TextBlock Text="Подрядчик для печати"/><TextBox x:Name="LegalContractorFullBox" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,10"/>
        <TextBlock Text="Должность подписанта подрядчика"/><TextBox x:Name="LegalContractorPostBox" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,10"/>
        <TextBlock Text="ФИО подписанта подрядчика"/><TextBox x:Name="LegalContractorNameBox" MinHeight="{StaticResource LayoutFieldMinHeight}" Margin="0,4,0,10"/>
@@ -125,6 +125,7 @@
   <DockPanel Grid.Row="2" Margin="0,12,0,0">
    <Button x:Name="SaveButton" DockPanel.Dock="Right" Content="Сохранить реквизиты" Style="{StaticResource PrimaryButton}" IsEnabled="False" ContentTemplate="{StaticResource IconLabelCheck}" Click="Save_Click" Margin="12,0,0,0"/>
    <Button x:Name="RecoverPdfButton" DockPanel.Dock="Right" Content="Сверить запись PDF…" Style="{StaticResource PythonToolbarButton}" Visibility="Collapsed" Click="RecoverPdf_Click" Margin="12,0,0,0"/>
+   <Button x:Name="UndoAddressButton" DockPanel.Dock="Right" Content="Отменить правку адреса" Style="{StaticResource PythonToolbarButton}" Visibility="Collapsed" Click="UndoAddress_Click" Margin="12,0,0,0"/>
    <Button x:Name="RecoverLegalCreateButton" DockPanel.Dock="Right" Content="Сверить создание…" Style="{StaticResource PythonToolbarButton}" Visibility="Collapsed" Click="RecoverLegalCreate_Click" Margin="12,0,0,0"/>
    <TextBlock x:Name="StatusText" Foreground="{StaticResource UiMutedTextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
   </DockPanel>

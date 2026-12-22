@@ -17,7 +17,9 @@ internal sealed partial class SqlRootPositionInsertCommand
         empty.SystemId==0 && empty.ParentSystemId is null && Members(empty).Count==0 && empty.RequiresProtectedIdentity &&
         Admitted(empty.Identity) && rows.Count is >0 and <SqlPositionOrderOriginal.MaxPositions &&
         rows.Sum(r=>1L+(r.Children?.Count??0))<SqlPositionOrderOriginal.MaxPositions &&
-        rows.All(r=>r.GetType()==typeof(CopiedRow) && PlainDisplayRoot(r)) &&
+        rows.All(r=>r is FirstFormulaCopy proved ? proved.Unchanged && proved.Epoch==empty.Identity.ProtocolEpoch :
+            r.GetType()==typeof(CopiedRow) && PlainDisplayRoot(r)) &&
+        (!rows.Any(r=>r is FirstFormulaCopy) || rows.All(r=>r.Children is not {Count:>0} && !EstimateStatistics.IsWorkName(r.Name))) &&
         SqlServerDatabase.ValidateCopiedRows(rows) is null;
 
     internal static SqlRootPositionInsertCommand CreateOwnedFirstClipboard(string nonce,Original empty,IReadOnlyList<CopiedRow> rows,
@@ -42,7 +44,7 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     private bool ValidFirstClipboardBatch()
     {
-        if (batch is null || batch.Any(r=>r.CatalogId<=0)) return false;
+        if (batch is null || batch.Any(r=>r.CatalogId<=0 || r.Row is FirstFormulaCopy f && f.Nonce!=FixtureNonce)) return false;
         var roots=batch.Where(r=>r.ParentOrdinal is null).Select(r=>r.Row).ToArray();
         return SupportsFirstClipboardShape(original,roots) &&
             FlattenClipboardFamilies(roots).SequenceEqual(batch.Select(e=>(e.Row,e.ParentOrdinal)));

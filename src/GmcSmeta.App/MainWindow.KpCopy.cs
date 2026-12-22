@@ -44,6 +44,7 @@ public partial class MainWindow
         if (_kpCopyBusy) return "Дождитесь завершения операции с копией КП.";
         if (_kpCopyPending is not null) return "Сначала нажмите F5 для сверки предыдущей операции с копией КП.";
         if (CurrentMode != NavigationMode.Kp) return "Откройте это КП в разделе КП.";
+        if (doc.StageRest) return "Копирование остатка недоступно: S-01 пока не сверяет его количества с полным КП и всеми этапами при создании копии.";
         if (!OrdinaryCopyKp(doc)) return "S-01 копирует только самостоятельные КП, не этапы, остатки или приложения.";
         if (KpCopyCapabilityIssue(doc) is { } issue) return issue;
         if (!DocumentLocallyCurrent(doc) || !_objects.Any(o => o.Id == doc.ObjectId && !o.Archived))

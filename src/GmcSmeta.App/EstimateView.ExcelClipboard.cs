@@ -125,8 +125,10 @@ public partial class EstimateView
         var cs=_sqlConnectionString;
         var doc=_doc;
         var family=internalCopy ? ClipboardFamilyAtCopy : null;
+        var formulaOriginals=internalCopy && family is null ? ClipboardFirstFormulas : null;
         bool ClipboardCurrent() => sequence==ClipboardMenuMetadata.Sequence && (!internalCopy ||
             (ClipboardIsOurs && sequence==ClipboardSequenceAtCopy && token==ClipboardTokenAtCopy &&
+                (formulaOriginals is null || ReferenceEquals(formulaOriginals,ClipboardFirstFormulas)) &&
                 (family is null ? ClipboardFamilyAtCopy is null : family.Token==token && IsCurrentClipboardFamily(family))));
         bool BeforeAdmission() => ClipboardCurrent() && !_detached && IsLoaded && IsVisible && IsEnabled &&
             ReferenceEquals(snapshot,_estimate) && ReferenceEquals(empty,_scopedFirstSectionOriginal) &&
@@ -149,7 +151,13 @@ public partial class EstimateView
             var frozen=internalCopy ? (family?.Rows.ToArray() ?? ClipboardRows.ToArray()) : null;
             var (table,rows)=await Task.Run(() =>
             {
-                if (frozen is not null) return ((IReadOnlyList<PastedPosition>?)null,frozen);
+                if (frozen is not null)
+                {
+                    if (formulaOriginals is not null)
+                        for (int i=0;i<frozen.Length;i++)
+                            if (formulaOriginals.TryGetValue(frozen[i],out var original)) frozen[i]=original.Verify(nonce,empty.Identity);
+                    return ((IReadOnlyList<PastedPosition>?)null,frozen);
+                }
                 if (string.IsNullOrWhiteSpace(text) || EstimateClipboardPolicy.ClassifyNumberColumn(text,out _)!=EstimateClipboardPolicy.NumberColumnKind.Other)
                     throw new SqlWriteDependencyException("В пустом КП нет числовой ячейки. Скопируйте таблицу с наименованиями.");
                 var parsed=PastedPositions.Parse(text);
@@ -161,7 +169,7 @@ public partial class EstimateView
                 if (family is not null && SqlRootPositionInsertCommand.SupportsFirstClipboardFamilies(empty,rows))
                     return SqlRootPositionInsertCommand.FlattenClipboardGraph(rows);
                 if (family is null && SqlRootPositionInsertCommand.SupportsFirstClipboard(empty,rows)) return rows;
-                throw new SqlWriteDependencyException("Для первого раздела нужны обычные строки без формул и с подтверждённым составом.");
+                throw new SqlWriteDependencyException("Для первого раздела нужен подтверждённый состав. Локальные формулы доступны только в целиком скопированных строках без комплектующих.");
             });
             var ids=await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor);
             if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;

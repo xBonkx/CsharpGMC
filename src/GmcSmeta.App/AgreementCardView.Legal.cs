@@ -71,7 +71,7 @@ public partial class AgreementCardView
         var visit = _cardVisit;
         if (!CardVisitCurrent(visit) || _snapshot is null || _loadingLegal || _saving || _loadingCard || _pendingPdf is not null || _ownedLegalCreatePending is not null || _ownedLegalCreateDraft ||
             LegalSelector.SelectedValue is not long id || id == _snapshot?.SelectedLegal?.Id) return;
-        if (_scopedNonce is null && HasUnsavedChanges())
+        if (_scopedNonce is null && HasUnsavedChanges() || _snapshot is { } shown && HasUnsavedOwnedSubject(shown))
         {
             StatusText.Text = "Сначала сохраните текущие реквизиты.";
             _loadingLegal = true;
@@ -93,8 +93,9 @@ public partial class AgreementCardView
     }
 
     private bool HasUnsavedOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot) =>
-        _scopedNonce is not null && snapshot.OwnedSubjectBasis is { } basis &&
-        !StringComparer.Ordinal.Equals(LegalSubjectBox.Text, basis.Subject);
+        _scopedNonce is not null && (snapshot.OwnedSubjectBasis is { } basis &&
+        !StringComparer.Ordinal.Equals(LegalSubjectBox.Text,basis.Subject) ||
+        snapshot.OwnedAddressBasis is { } address && !StringComparer.Ordinal.Equals(LegalCustomerAddressBox.Text,address.Subject));
 
     private async void LegalPdf_Add(object sender, RoutedEventArgs e)
     {
@@ -240,6 +241,7 @@ public partial class AgreementCardView
     {
         var visit = _cardVisit;
         var pending = _pendingPdf;
+        PaintAddressUndo();
         bool Current() => CardVisitCurrent(visit) && ReferenceEquals(_pendingPdf, pending);
         if (!Current()) return;
         if (pending is not null)
@@ -247,6 +249,8 @@ public partial class AgreementCardView
             // Re-entry after interrupted subject-control painting must still
             // show the pending-write policy and never issue a retry.
             LegalSubjectBox.IsReadOnly = true;
+            if (!Current()) return;
+            LegalCustomerAddressBox.IsReadOnly = true;
             if (!Current()) return;
             SaveButton.IsEnabled = false;
             if (!Current()) return;
@@ -314,7 +318,9 @@ public partial class AgreementCardView
         // Reapply its normal policy only for this accepted card, then retire.
         LegalSubjectBox.IsReadOnly = !CanEditOwnedSubject(snapshot, pending);
         if (!Current()) return false;
-        SaveButton.IsEnabled = CanEditOwnedSubject(snapshot, pending);
+        LegalCustomerAddressBox.IsReadOnly = !CanEditOwnedAddress(snapshot,pending);
+        if (!Current()) return false;
+        SaveButton.IsEnabled = CanEditOwnedSubject(snapshot, pending) || CanEditOwnedAddress(snapshot,pending);
         if (!Current()) return false;
         ClearPendingPdf();
         return true;

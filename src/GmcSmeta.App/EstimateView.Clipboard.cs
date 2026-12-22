@@ -27,6 +27,7 @@ public partial class EstimateView
     private static bool ClipboardOrdinaryBundle;
     private sealed record ClipboardFamilyStamp(IReadOnlyList<CopiedRow> Rows,string Token,uint Sequence,bool Complete);
     private static ClipboardFamilyStamp? ClipboardFamilyAtCopy;
+    private static IReadOnlyDictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>? ClipboardFirstFormulas;
 
     private static bool IsCurrentClipboardFamily(ClipboardFamilyStamp? stamp) =>
         stamp is {Complete:true,Sequence:>0} && ReferenceEquals(stamp,ClipboardFamilyAtCopy) &&
@@ -105,6 +106,7 @@ public partial class EstimateView
         // The legacy projection can flatten a header or child into a bare
         // row. It does not by itself prove the source tree is complete.
         var familyShape=EstimateClipboardProjection.FamilyShape.Unproven;
+        Dictionary<CopiedRow,SqlRootPositionInsertCommand.FirstFormulaOriginal>? formulas=null;
         if(_scopedReadNonce is not null && _estimate is { } document && ordinaryRoots)
         {
             var members=selected.ToHashSet(ReferenceEqualityComparer.Instance);
@@ -118,6 +120,20 @@ public partial class EstimateView
                 familyShape=EstimateClipboardProjection.ClassifyFamilies(ordered.Select((root,i)=>
                     new EstimateClipboardProjection.FamilySource(root.Id,root.Source.SystemId,picked[i].Children?.Count??0,
                         displayed[root.Id].ToArray())).ToArray(),document.Positions,document.NativePositionOrders);
+            // Capture the exact native cells at Ctrl+C, not at paste time. Parse/evaluate on
+            // the paste worker. A partial selection or child projected as a root cannot opt in.
+            if (familyShape==EstimateClipboardProjection.FamilyShape.None && _scopedStructureIdentity is { } sourceOwner &&
+                _scopedCells is { } cells && ScopedStructureContextReady(document) && ScopedOrderViewReady &&
+                _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !document.MoneyFromStages &&
+                _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true && _scopedFeedCursor.Version==_scopedCursor!.Version)
+            {
+                for (int i=0;i<ordered.Length;i++)
+                {
+                    if (SqlRootPositionInsertCommand.FirstFormulaOriginal.Capture(_scopedReadNonce,sourceOwner,ordered[i].Id,
+                        ordered[i].Source.SystemId,picked[i],cells.Numbers) is not { } native) continue;
+                    (formulas??=new(ReferenceEqualityComparer.Instance)).Add(picked[i],native);
+                }
+            }
             if(familyShape==EstimateClipboardProjection.FamilyShape.Complete)
                 for(var i=0;i<picked.Count;i++)
                     if(picked[i].Children is { } children)
@@ -153,6 +169,7 @@ public partial class EstimateView
             ClipboardRows.Clear();
             ClipboardRows.AddRange(picked);
             ClipboardOrdinaryBundle=ordinaryBundle;
+            ClipboardFirstFormulas=formulas;
             ClipboardTextAtCopy = exported;
             ClipboardTokenAtCopy = token;
             ClipboardSequenceAtCopy = sequence;
@@ -168,6 +185,7 @@ public partial class EstimateView
             ClipboardTokenAtCopy = null;
             ClipboardSequenceAtCopy = 0;
             ClipboardFamilyAtCopy = null;
+            ClipboardFirstFormulas = null;
             ClipboardIsOurs = false;
             ClipboardRows.Clear();
             SetStatus("Буфер Windows временно занят. Повтори копирование.", true);

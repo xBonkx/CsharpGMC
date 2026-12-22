@@ -30,7 +30,9 @@ internal sealed partial class SqlRootPositionInsertCommand
     private static bool PlainDisplayRoot(CopiedRow r) => r is not SqlCatalogCopiedRow &&
         (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}");
 
-    internal static bool BatchMoneyBasis(EstimateDocument d) =>
+    internal static bool BatchMoneyBasis(EstimateDocument d) => BatchMoneyBasis(d,null);
+
+    private static bool BatchMoneyBasis(EstimateDocument d,IReadOnlyDictionary<long,string>? ownFirstFormulas) =>
         !d.Locked && !d.MoneyFromStages && d.RoundRows.HasValue && d.Totals.Id == d.ContractId &&
         d.Totals.Kind == "kp" && d.NativePositionOrders is { } native && native.Count == d.Positions &&
         d.NativeSectionOrders is { } systems && systems.Count == d.Systems && d.NativeSectionSources is { } sources &&
@@ -41,7 +43,8 @@ internal sealed partial class SqlRootPositionInsertCommand
         d.PositionsInOrder.Count == d.Positions && d.Rows.Where(r => !r.IsSystem).SequenceEqual(d.PositionsInOrder) &&
         d.PositionsInOrder.All(r => !r.IsAreaSummary && native.TryGetValue(r.Id, out var n) &&
             n.SystemId == r.SystemId && n.ParentId == r.ParentPositionId && n.StageSource is null &&
-            r.OutOfKp == (n.Outside == true) && (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}"));
+            r.OutOfKp == (n.Outside == true) && (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}" ||
+                ownFirstFormulas is not null && ownFirstFormulas.TryGetValue(r.Id,out var own) && r.Formulas==own));
 
     private static bool MatchesDisplayRow(EstimateRow r,CopiedRow input,int system,long? parent)
     {

@@ -742,9 +742,9 @@ public partial class EstimateView
         _ => CostMissingPrice.None,
     };
 
-    private static List<SummaryRec> SortRecs(List<SummaryRec> list, string sort)
+    private static List<SummaryRec> SortRecs(IEnumerable<SummaryRec> list, string sort)
     {
-        if (sort == "kp") return list; // already in document order, callers only read
+        if (sort == "kp") return list as List<SummaryRec> ?? list.ToList(); // already in document order
         IEnumerable<SummaryRec> sorted = sort switch
         {
             "name" => list.OrderBy(r => r.Name.ToLowerInvariant(), StringComparer.Ordinal),

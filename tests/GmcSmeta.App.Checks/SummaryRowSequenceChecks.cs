@@ -127,6 +127,7 @@ internal static class SummaryRowSequenceChecks
             "Ambiguous next identities must not share a live row.");
         CheckPresentationNotifications();
         CheckStableOrderPatch();
+        SummaryWideProjectionChecks.Run();
         CheckKpGroupProjection();
         Console.WriteLine("Summary row equivalence, exact restore candidates and KP group reuse OK.");
     }

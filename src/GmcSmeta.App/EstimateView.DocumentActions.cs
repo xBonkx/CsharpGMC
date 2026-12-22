@@ -114,7 +114,10 @@ public partial class EstimateView
         if (UndoCopyCurrent())
             Add("Отменить создание этой копии КП…", (_, _) => _ = main.RunOwnedKpCopyUndoAsync(document), "Undo", UndoCopyCurrent);
         Add("Создать КП из остатка…", CopyContract_Click, "Duplicate",
-            () => Settled() && main.CanCopyStageRest(_contractId, _objectId), _doc.StageRest && _isKp);
+            () => _scopedReadNonce is null ? Settled() && main.CanCopyStageRest(_contractId, _objectId)
+                : Current() && CanTransferDocument && main.CanOfferOwnedKpCopy(document), _doc.StageRest && _isKp,
+            disabledReason: _scopedReadNonce is null ? null : () =>
+                main.OwnedKpCopyUnavailableReason(document) ?? "Документ или выбор изменились. Откройте меню снова.");
         Add(_scopedReadNonce is null ? "Оформить как приложение (закупки, выдача, КС)…" :
             "Оформить как приложение к существующему договору…", MakeContract_Click, "Check",
             () => _scopedReadNonce is null ? Write(false) : Current() && main.CanOfferOwnedKpApplication(document), kp);
@@ -221,7 +224,7 @@ public partial class EstimateView
             {
                 if (!delete.IsEnabled || !Current()) return;
                 menu.IsOpen = false;
-                _ = main.RunOwnedEmptyDopTrashAsync(document);
+                _ = main.RunOwnedEmptyDopTrashAsync(document, delete);
             };
         }
         else Add("Удалить документ…", DeleteContract_Click, "Trash", () => _scopedReadNonce is null && ordinary && Write(false),

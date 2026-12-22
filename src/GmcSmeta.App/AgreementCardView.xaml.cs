@@ -79,7 +79,7 @@ public partial class AgreementCardView : UserControl
             if (page.HasPendingOwnedCardOutcome)
             {
                 e.Cancel = true;
-                page.StatusText.Text = page._ownedLegalCreatePending?.Subject is not null ? "Сначала сверьте сохранение предмета договора." :
+                page.StatusText.Text = page._ownedLegalCreatePending?.Subject is not null ? "Сначала сверьте сохранение реквизита договора." :
                     page.OwnedLegalCreateUnresolved ? "Сначала сверьте создание договора." :
                     page._ownedLegalCreatePending is not null ? "Создание подтверждено. Завершите сверку карточки." :
                     "Сначала дождитесь или сверьте запись PDF.";
@@ -198,12 +198,13 @@ public partial class AgreementCardView : UserControl
             Fields.IsEnabled = true;
             if (!Current()) return false;
             SaveButton.IsEnabled = !snapshot.RequiresLegalSelection &&
-                (LegacyCardCurrent() || CanEditOwnedSubject(snapshot));
+                (LegacyCardCurrent() || CanEditOwnedSubject(snapshot) || CanEditOwnedAddress(snapshot));
             if (!Current()) return false;
             StatusText.Text = snapshot.RequiresLegalSelection
                 ? "Выберите юридический договор или явно создайте новый. Сохранение пока недоступно."
                 : _scopedNonce is not null ? (_ownedLegalCreateBasis is not null
                     ? "Тестовый режим S-01: можно создать первый юридический договор."
+                    : CanEditOwnedAddress(snapshot) ? (CanEditOwnedSubject(snapshot) ? "Предмет и адрес заказчика сохраняются по одному полю." : "Можно изменить адрес заказчика.")
                     : CanEditOwnedSubject(snapshot) ? "Можно изменить предмет договора."
                     : "Тестовый режим S-01: регистрация и открытие PDF; реквизиты только для чтения.")
                 : "Изменения вступят в силу после сохранения. Переход на другую карточку отменяет несохранённые правки.";
@@ -244,17 +245,25 @@ public partial class AgreementCardView : UserControl
             {
                 _ordinaryScopedCardRead = null;
                 _loadingCard = false;
+                PaintAddressUndo();
             }
         }
     }
 
     private bool CanEditOwnedSubject(SqlServerWorkspace.AgreementCardSnapshot snapshot,
         SqlAgreementPdfRegisterCommand? resolvedPdf = null) =>
+        CanEditOwnedField(snapshot,snapshot.OwnedSubjectBasis,resolvedPdf);
+    private bool CanEditOwnedAddress(SqlServerWorkspace.AgreementCardSnapshot snapshot,
+        SqlAgreementPdfRegisterCommand? resolvedPdf=null) =>
+        CanEditOwnedField(snapshot,snapshot.OwnedAddressBasis,resolvedPdf) &&
+        Equals(LegalSelector.SelectedValue,snapshot.SelectedLegal?.Id) &&
+        snapshot.ScopedCursor?.IsCompletedContinuationOf(_scopedShellFloor?.Invoke())==true;
+    private bool CanEditOwnedField(SqlServerWorkspace.AgreementCardSnapshot snapshot,SqlOwnedAgreementSubjectCommand.Original? field,
+        SqlAgreementPdfRegisterCommand? resolvedPdf) =>
         _scopedNonce is not null && CardVisitCurrent(_cardVisit) && !_ownedLegalCreateDraft &&
         _ownedLegalCreatePending is null && !snapshot.RequiresLegalSelection &&
-        (resolvedPdf is null ? _pendingPdf is null : IsAcceptedPdfReadback(snapshot, resolvedPdf)) &&
-        snapshot.OwnedSubjectBasis is { } subject && subject.ObjectId == _objectId &&
-        snapshot.SelectedLegal?.Id == subject.AgreementId;
+        (resolvedPdf is null ? _pendingPdf is null : IsAcceptedPdfReadback(snapshot,resolvedPdf)) &&
+        field is not null && field.ObjectId==_objectId && snapshot.SelectedLegal?.Id==field.AgreementId;
 
     private void SetSelectionOnly(bool selectionOnly)
     {
@@ -280,6 +289,7 @@ public partial class AgreementCardView : UserControl
                 LegalContractorNameBox, LegalWorksEndBox })
                 field.IsReadOnly = true;
             LegalSubjectBox.IsReadOnly = _snapshot is not { } snapshot || !CanEditOwnedSubject(snapshot);
+            LegalCustomerAddressBox.IsReadOnly = _snapshot is not { } current || !CanEditOwnedAddress(current);
         }
         if (selectionOnly)
         {
@@ -305,7 +315,7 @@ public partial class AgreementCardView : UserControl
         if (_scopedNonce is not null)
         {
             if (_ownedLegalCreatePending is null &&
-                (_ownedLegalCreateDraft || _snapshot is { } scoped && CanEditOwnedSubject(scoped)))
+                (_ownedLegalCreateDraft || _snapshot is { } scoped && (CanEditOwnedSubject(scoped) || CanEditOwnedAddress(scoped))))
                 await RunOwnedLegalCreateAsync();
             return;
         }
@@ -389,7 +399,7 @@ public partial class AgreementCardView : UserControl
     {
         var visit = _cardVisit;
         if (!CardVisitCurrent(visit) || _saving || _loadingCard || _pendingPdf is not null) return;
-        if (_scopedNonce is null && HasUnsavedChanges() &&
+        if ((_scopedNonce is null && HasUnsavedChanges() || _snapshot is { } shown && HasUnsavedOwnedSubject(shown)) &&
             MessageBox.Show(Window.GetWindow(this), "Вернуться без сохранения изменений?", "Реквизиты",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         if (CardVisitCurrent(visit)) BackRequested?.Invoke();

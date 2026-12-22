@@ -134,7 +134,8 @@ public static class SqlServerCostTotals
         internal ContractTotals? Document { get; init; }
 
         private bool Supports(SqlTotalsArticle article) => SqlTotalsArticlePolicy.IsOwnReadbackArticle(article) &&
-            (!SqlTotalsArticlePolicy.IsClient(article) || Document is not null);
+            (!SqlTotalsArticlePolicy.IsClient(article) || Document is not null) &&
+            (article != SqlTotalsArticle.SmrAmount || Data.SmrEditable && Before.SmrMode.Value is "sum");
 
         internal bool CanProbe(string nonce, int contract, SqlWriteFeedCursor? published, SqlWriteFeedCursor? observed) =>
             nonce == Command.FixtureNonce && contract == Before.ContractId && ReferenceEquals(Published, published) &&
@@ -158,8 +159,8 @@ public static class SqlServerCostTotals
             Command.FixtureNonce == next.Command.FixtureNonce && Command.Intent.ProtocolEpoch == next.Command.Intent.ProtocolEpoch;
 
         // Both views must start at the same complete floor with the same FIFO.
-        // None of these seven scalars changes a position. PNR/transport sales
-        // do change the parent header; it must come from the verified native row.
+        // These scalars never change a position. Any client money, including the
+        // singleton sum-mode SMR, needs the exact verified native header.
         internal bool CanRetainParent(EstimateDocument parent, SqlWriteFeedCursor floor, string nonce,
             IReadOnlyList<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> submitted)
         {
@@ -189,7 +190,7 @@ public static class SqlServerCostTotals
             for (var i = 0; i < result.Length; i++)
             {
                 var step = i == 0 ? this : Tail[i - 1];
-                if (step.Article is not { } a || !SharesPublication(step) ||
+                if (step.Article is not { } a || !SqlTotalsArticlePolicy.IsOwnReadbackArticle(a, ReceiptCount) || !SharesPublication(step) ||
                     !operations.Add(step.Command.Intent.OperationId) || !fields.Add(a)) return null;
                 result[i] = (a, step);
             }
@@ -221,13 +222,14 @@ public static class SqlServerCostTotals
             var fresh = readNative();
             if (Project(field, fresh, out var header) is not { } totals) return null;
             var parent = basis?.Document;
-            // BuildDocument stores these two client scalars only in ContractTotals.
-            // Statistics uses Materials/SMR; SourceCheck reads Totals on demand.
+            // A direct SMR sum changes the work statistic too, never a position
+            // or its stored work price. SourceCheck reads the new totals on demand.
             return new(totals, fresh, checkpoint.Cursor, checkpoint.EnabledKinds, false)
             {
                 Document = header,
                 Parent = parent is null || header is null ? null :
-                    ReferenceEquals(header, Document) ? parent : parent with { Totals = header }
+                    ReferenceEquals(header, Document) ? parent : parent with { Totals = header,
+                        Statistics = parent.Statistics.Smr == header.Smr ? parent.Statistics : parent.Statistics with { Smr = header.Smr } }
             };
         }
 
@@ -264,13 +266,15 @@ public static class SqlServerCostTotals
             }
             var transportChanged = fields.Contains(SqlTotalsArticle.TransportAmount);
             var pnrChanged = fields.Contains(SqlTotalsArticle.PnrAmount);
-            if (!transportChanged && !pnrChanged) return projected;
-            if (transportChanged && fresh.Value(SqlTotalsArticle.TransportAmount).Value is not (null or double) ||
+            var smrChanged = fields.Contains(SqlTotalsArticle.SmrAmount);
+            if (!transportChanged && !pnrChanged && !smrChanged) return projected;
+            if (smrChanged && fresh.Value(SqlTotalsArticle.SmrAmount).Value is not (null or double) ||
+                transportChanged && fresh.Value(SqlTotalsArticle.TransportAmount).Value is not (null or double) ||
                 pnrChanged && fresh.Value(SqlTotalsArticle.PnrAmount).Value is not (null or double)) return null;
 
             // Both the stored scalar and the client subtotal have an exact native
-            // witness. Nothing in this window can change the material/SMR basis,
-            // tags, discount, VAT rate, form, or any of the other articles.
+            // witness. A singleton editable sum is the only allowed SMR change:
+            // neither system allocation nor positional work participates in it.
             decimal NativeBefore(SqlTotalsArticle a) => Before.Value(a).Value is double d ? Money.FromDouble(d) : 0m;
             if (document is not { Kind: "kp" } basis || basis.Id != Before.ContractId ||
                 Before.Form.Value is not string form || basis.Form != form || basis.DiscountPercent != Data.DiscountPercent ||
@@ -282,12 +286,16 @@ public static class SqlServerCostTotals
                 mat.Sell != basis.Materials || smr.Sell != basis.Smr || pnr.Sell != basis.Pnr || trans.Sell != basis.Transport ||
                 GmcSmeta.Core.Domain.Totals.WithClientArticles(basis, Data.VatTop, basis.Transport, basis.Pnr) != basis)
                 return null;
-            document = GmcSmeta.Core.Domain.Totals.WithClientArticles(basis, Data.VatTop,
+            if (smrChanged && (Before.Value(SqlTotalsArticle.SmrAmount).Value is not (null or double) ||
+                basis.Smr != NativeBefore(SqlTotalsArticle.SmrAmount) || !smr.SellEditable)) return null;
+            var clientBasis = smrChanged ? basis with { Smr = Native(SqlTotalsArticle.SmrAmount) ?? 0m } : basis;
+            document = GmcSmeta.Core.Domain.Totals.WithClientArticles(clientBasis, Data.VatTop,
                 transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
                 pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);
             // Both native inputs must enter the SAME calculation. Never accumulate
             // VAT/discount from a partial client postimage between two receipts.
-            var lines = transportChanged ? projected.WithClientLine("trans", document.Transport,
+            var lines = smrChanged ? projected.WithClientLine("smr", document.Smr) :
+                transportChanged ? projected.WithClientLine("trans", document.Transport,
                 pnrChanged ? ("pnr", document.Pnr) : null) : projected.WithClientLine("pnr", document.Pnr);
             return lines with { Vat = DisplayVat(document, Data.VatTop), Total = document.Total };
         }
