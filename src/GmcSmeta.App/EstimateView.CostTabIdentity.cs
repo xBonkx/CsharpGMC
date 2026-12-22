@@ -59,10 +59,13 @@ public partial class EstimateView
     {
         if (field is not ("name" or "unit") || original is null || !ReferenceEquals(original, _scopedEstimateIdentity) ||
             _inlineStagesOn || _visibleEstimateMode != mode || _estimate is not { Locked: false, MoneyFromStages: false } document ||
-            _doc is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } ||
-            (mode == "materials" && _materialsMode != "kp" || mode == "summary" && _summaryMode != "kp") ||
+            _doc is not { StageRest: false, IsKpArchived: false, Locked: false } metadata ||
+            metadata.Id != original.Owner.ContractId || metadata.ObjectId != original.Owner.ObjectId ||
+            metadata.Kind != original.Owner.Kind || metadata.StageOf != original.Owner.StageOf ||
+            (mode == "materials" && _materialsMode is not ("kp" or "sup") || mode == "summary" && _summaryMode != "kp") ||
             !ReferenceEquals(_scopedIdentityCursor, _scopedCursor) || _scopedFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
-            !SqlEstimateIdentityCommand.SupportsCostTabRootText(original, id, field) || original.HasChildren(id)) return false;
+            !(mode == "estimate" ? SqlEstimateIdentityCommand.SupportsEstimateTextBurst(original, id, field) :
+                SqlEstimateIdentityCommand.SupportsCostTabRootText(original, id, field) && !original.HasChildren(id))) return false;
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, mode == "estimate" ? null : mode) &&
               burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && !burst.Accepted.Any(a => a.Id == id)
@@ -126,6 +129,7 @@ public partial class EstimateView
             preparing = false;
             if (!Current())
                 throw new SqlWriteDependencyException("Данные изменились во время подготовки. Ввод не отправлен.");
+            if (row is SummaryRow) preview = WithSummaryText(preview, prepared);
             // The common owner has already counted this one edit when it calls
             // the gate; check the captured publication, not idle readiness.
             await SubmitScopedCellAsync(prepared, [id], label, field, input,

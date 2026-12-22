@@ -9,6 +9,45 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlServerCostSummaryProjectionTests
 {
     [Fact]
+    public void SummaryTextAndSupplierFilterUseExactPreparedImagesWithoutChangingOriginalRows()
+    {
+        var row = new CostSummaryRow(1, 6, "Профиль", "шт", 1.5m, "Старый", 3.17m, 1.5m, 3m, 6m,
+            false, false, false, false, 2m, 1m, 2m, 4m, false, 2m, false, false);
+        var data = new CostSummaryData([], [row, row with { Id = 2 }], [], [], 0);
+        static SqlWriteChange Change(SqlWriteEntity entity, long id, string field, object? before, object? after) =>
+            new(new(entity, id, field), SqlWriteValue.From(before), SqlWriteValue.From(after));
+        var name = Change(SqlWriteEntity.Position, 2, "name", "Профиль", "Балка");
+        var named = SqlServerCostSummary.PreparedSummaryTextRows(data, [name]);
+        Assert.Equal("Балка", Assert.Single(named!).Value.Name);
+        var unit = Change(SqlWriteEntity.Position, 2, "unit", "шт", null);
+        Assert.Equal("", Assert.Single(SqlServerCostSummary.PreparedSummaryTextRows(data, [unit])!).Value.Unit);
+        Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data, [name, unit]));
+        Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data with { Rows = [row] }, [name]));
+        Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data, [Change(SqlWriteEntity.Position, 1, "name", "Чужая", "Балка")]));
+        Assert.Null(SqlServerCostSummary.PreparedSummaryTextRows(data, [Change(SqlWriteEntity.Position, 1, "name", "Профиль", "Монтаж")]));
+        var supplier = Change(SqlWriteEntity.Procurement, 7, "supplier_id", 9L, 10L);
+        var source = Change(SqlWriteEntity.Procurement, 7, "source", "legacy", "ручной");
+        (long, long, long?, string?)[] expected = [(1, 7, 9L, "Старый")];
+        var supplied = SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier, source], expected, 10L, "Иванов ООО");
+        Assert.Equal("Иванов ООО", Assert.Single(supplied!).Value.Supplier);
+        Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier], expected, 11L, "Чужой"));
+        Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier], [(1, 7, 9L, "Чужой")], 10L, "Новый"));
+        Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(data, [supplier], [(1, 7, 9L, "Старый"), (2, 8, 9L, "Старый")], 10L, "Новый"));
+        var clear = Change(SqlWriteEntity.Procurement, 7, "supplier_id", 9L, null);
+        Assert.Equal("", Assert.Single(SqlServerCostSummary.PreparedSummarySupplierRows(data, [clear], expected, null, "")!).Value.Supplier);
+        Assert.Null(SqlServerCostSummary.PreparedSummarySupplierRows(data, [clear], expected, null, "Новый"));
+        var merged = SqlServerCostSummary.OverlaySummaryMoney(data, [supplied!, named!], CostMissingPrice.None, out _, default)!;
+        long[] Search(CostSummaryData value, string term) =>
+            new CostSummarySearchIndex(value.Rows, new Dictionary<long, string>()).Filter(term, null, false, CostMissingPrice.None)
+                .Select(r => r.Id).ToArray();
+        Assert.Equal(new long[] { 1 }, Search(merged, "профиль иванов"));
+        Assert.Equal(new long[] { 2 }, Search(merged, "балка старый"));
+        Assert.Empty(Search(merged, "балка иванов"));
+        Assert.Equal(new long[] { 1, 2 }, Search(data, "профиль старый"));
+        Assert.Equal(0m, CostSummaryAmounts.Calculate(merged).TotalCost - CostSummaryAmounts.Calculate(data).TotalCost);
+    }
+
+    [Fact]
     public void PreparedMoneyIsScopedToMatchingNativeBeforeImagesAndUsesReaderRounding()
     {
         var row = new CostSummaryRow(1, 6, "X", "м", 1.5m, "", 3.17m, 1.5m, 3m, 6m,

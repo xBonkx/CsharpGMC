@@ -137,6 +137,47 @@ public static partial class SqlServerCostSummary
         return found;
     }
 
+    // Only the prepared native value decides membership, never what was typed in the editor.
+    internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummaryTextRows(CostSummaryData data,
+        IReadOnlyList<SqlWriteChange> changes)
+    {
+        if (changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "name" or "unit" } target } c] ||
+            c.Expected.Value is not (null or string) || c.Desired.Value is not (null or string) ||
+            !CostRowPreview.TryGetUniqueById(data.Rows, target.Id, PreviewRowId, out var row) || row is null)
+            return null;
+        var name = target.Field == "name";
+        var value = (string?)c.Desired.Value ?? "";
+        if ((name ? row.Name : row.Unit) != ((string?)c.Expected.Value ?? "") ||
+            name && EstimateStatistics.IsWorkName(value) != row.Work) return null;
+        return new Dictionary<long, CostSummaryRow> { [row.Id] = name ? row with { Name = value } : row with { Unit = value } };
+    }
+
+    internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummarySupplierRows(CostSummaryData data,
+        IReadOnlyList<SqlWriteChange> changes,
+        IEnumerable<(long Position, long Procurement, long? Supplier, string? Before)> selected,
+        long? supplier, string name)
+    {
+        if (supplier is null ? name.Length != 0 : name.Length == 0) return null;
+        var targets = new Dictionary<long, (long Position, long? Supplier, string? Before)>();
+        foreach (var t in selected)
+            if (t.Procurement <= 0 || !targets.TryAdd(t.Procurement, (t.Position, t.Supplier, t.Before))) return null;
+        var positions = new Dictionary<long, string?>();
+        foreach (var change in changes)
+        {
+            if (change.Target.Entity != SqlWriteEntity.Procurement || !targets.TryGetValue(change.Target.Id, out var t))
+                return null;
+            if (change.Target.Field == "source") continue; // not selected by the financial row reader
+            if (change.Target.Field != "supplier_id" || !change.Expected.MatchesNative(t.Supplier) ||
+                !change.Desired.MatchesNative(supplier) || !positions.TryAdd(t.Position, t.Before)) return null;
+        }
+        if (positions.Count == 0 || positions.Count != targets.Count) return null;
+        var result = new Dictionary<long, CostSummaryRow>();
+        foreach (var row in data.Rows)
+            if (positions.TryGetValue(row.Id, out var before) &&
+                (row.Work || row.Supplier != (before ?? "") || !result.TryAdd(row.Id, row with { Supplier = name }))) return null;
+        return result.Count == positions.Count ? result : null;
+    }
+
     // Aggregate display needs every changed financial input, not just the clicked row.
     // Unknown document/expense/structural changes must not be presented as a complete picture.
     internal static bool CompleteSummaryMoneyScope(IReadOnlyList<SqlWriteChange> changes,

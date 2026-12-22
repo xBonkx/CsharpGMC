@@ -6,9 +6,10 @@ internal enum PendingCellOutcome { Rejected, Confirmed, Uncertain }
 // identity, so a late reply cannot erase a later edit of the same value.
 internal sealed class PendingCellDisplay
 {
-    internal sealed class Edit(string text)
+    internal sealed class Edit(string text, decimal? number)
     {
         internal string Text { get; } = text;
+        internal decimal? Number { get; } = number;
     }
 
     private Edit? _edit;
@@ -22,10 +23,10 @@ internal sealed class PendingCellDisplay
         _ => "Сохраняется"
     };
 
-    internal Edit Begin(string text)
+    internal Edit Begin(string text, decimal? number = null)
     {
         _outcome = null;
-        return _edit = new Edit(text);
+        return _edit = new Edit(text, number);
     }
 
     internal bool Complete(Edit edit, PendingCellOutcome outcome)

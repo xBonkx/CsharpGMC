@@ -96,25 +96,42 @@ public static partial class Totals
         if (knownSnapshotRules is not null && transaction?.IsolationLevel != System.Data.IsolationLevel.Snapshot)
             throw new InvalidOperationException("Reused tag rules require the same Snapshot transaction.");
         var schema31 = rehearsalSchema is int version ? version >= 29 : SqlSchemaCompatibility.HasPreviewColumns(conn);
-        string Where(string column) => scope is null ? "" : " WHERE " + scope.Predicate(column);
-        string And(string column) => scope is null ? "" : " AND " + scope.Predicate(column);
-
         using var cmd = conn.CreateCommand();
         if (transaction is not null) cmd.Transaction = transaction;
-        cmd.CommandText = (knownSnapshotRules is null ? "SELECT [key], rules FROM tags;" : "") +
+        cmd.CommandText = SqlBatchText(scope is null ? null : scope.Predicate, schema31,
+            clientCapture is not null, knownSnapshotRules);
+        scope?.Bind(cmd);
+        using var cancellation = SqlReadCancellation.Register(cmd, token);
+        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+        return ReadSqlResultSets(r, out rules, schema31, token, clientCapture, knownSnapshotRules);
+    }
+
+    // Ordinary S-01 Totals can append this same canonical, single-document
+    // batch to its cost read. Both execute in one validated Snapshot.
+    internal static readonly string OwnedContractBatchSql = SqlBatchText(column => column + "=@id", true, false);
+
+    private static string SqlBatchText(Func<string, string>? predicate, bool schema31,
+        bool includeClientId, TagRules? knownSnapshotRules = null)
+    {
+        string Where(string column) => predicate is null ? "" : " WHERE " + predicate(column);
+        string And(string column) => predicate is null ? "" : " AND " + predicate(column);
+        return (knownSnapshotRules is null ? "SELECT [key], rules FROM tags;" : "") +
             "SELECT id, kind, form, vat_rate, smr_mode, smr_amount, smr_percent, transport_amount, pnr_amount" +
             (schema31 ? ", discount_percent " : " ") +
             "FROM contracts" + Where("id") + " ORDER BY id;" +
             "SELECT id, contract_id, smr_amount FROM systems" + Where("contract_id") + " ORDER BY id;" +
-            "SELECT p.system_id,p.qty,p.price,p.work_price" + (clientCapture is null ? "" : ",p.id") + " FROM positions p " +
+            "SELECT p.system_id,p.qty,p.price,p.work_price" + (includeClientId ? ",p.id" : "") + " FROM positions p " +
             "JOIN systems sy ON sy.id=p.system_id WHERE p.parent_id IS NULL " +
             "AND (p.out_of_kp=0 OR p.out_of_kp IS NULL)" +
             And("sy.contract_id") + " ORDER BY p.system_id,p.[order],p.id;" +
             "SELECT sy.contract_id,COUNT(*) FROM systems sy JOIN positions p ON p.system_id=sy.id" +
             Where("sy.contract_id") + " GROUP BY sy.contract_id;";
-        scope?.Bind(cmd);
-        using var cancellation = SqlReadCancellation.Register(cmd, token);
-        using var r = SqlReadCancellation.ExecuteReader(cmd, token);
+    }
+
+    internal static IReadOnlyList<ContractTotals> ReadSqlResultSets(DbDataReader r, out TagRules rules,
+        bool schema31, CancellationToken token, ClientCapture? clientCapture = null, TagRules? knownSnapshotRules = null)
+    {
+        token.ThrowIfCancellationRequested();
         void Next()
         {
             token.ThrowIfCancellationRequested();

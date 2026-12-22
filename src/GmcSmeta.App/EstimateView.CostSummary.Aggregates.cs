@@ -17,7 +17,7 @@ public partial class EstimateView
                 row.NoCost, row.NoPrice, row.NowCost, row.NowSell);
         return amounts;
     }
-    private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument);
+    private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null);
     // Each admitted burst member owns its own entry; a rejected/late reply may only remove that entry.
     private readonly Dictionary<Guid, SummaryMoneyDraft> _summaryMoneyDrafts = new();
     private readonly GridSearchRequestSlot _summaryMoneyRequest = new();
@@ -30,6 +30,53 @@ public partial class EstimateView
     private bool _summaryReadOnlyShape;
     private SummaryViewState? _summaryPreFilterSelection;
 
+    private long _summaryDraftGeneration;
+    private Action? _summaryRetryFrame;
+    private bool _summaryFramePosted;
+    private int? _summaryDraftShown;
+
+    // WPF's row transaction can end after CellEditEnding. Retry only on an actual
+    // edit/receipt edge; the already-computed frame never polls, reads SQL or writes.
+    internal void ScheduleSummaryDeferredFrame()
+    {
+        if (_summaryRetryFrame is null || _summaryFramePosted) return;
+        _summaryFramePosted = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
+        {
+            _summaryFramePosted = false;
+            var apply = _summaryRetryFrame;
+            _summaryRetryFrame = null;
+            try { apply?.Invoke(); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        }));
+    }
+
+    private Action? CaptureSummaryDisplayIdleRow(SqlWritePreparedCommand command, SummaryProjection baseline)
+    {
+        // The accepted FIFO record (not a prepared proposal or cell text) owns this
+        // optional idle-row completion. Serial proposals have no such proof here.
+        if (_scopedCellBurst is not { Running: true, CostTabOwner: not null } burst ||
+            !burst.Accepted.Any(item => ReferenceEquals(item.Command, command))) return null;
+        var grid = SummaryGrid;
+        if (grid?.Items is not System.ComponentModel.IEditableCollectionView { IsEditingItem: true, IsAddingNew: false,
+                CurrentEditItem: SummaryRow row } items || row.MemberIds is not [var id] ||
+            grid.CurrentCell is not { IsValid: true, Column: { } col } cell || !ReferenceEquals(cell.Item, row)) return null;
+        var field = ScopedSummaryIdentityTextField(SummaryColumnKey(col)) ?? ScopedSummaryNumericField(SummaryColumnKey(col));
+        if (field is null || !command.Intent.Changes.Any(c => c.Target.Entity == SqlWriteEntity.Position &&
+                c.Target.Id == id && c.Target.Field == field)) return null;
+        var source = grid.ItemsSource;
+        return () =>
+        {
+            bool Owns() => ReferenceEquals(burst, _scopedCellBurst) && burst.CostTabOwner() &&
+                ReferenceEquals(baseline, _summaryAggregateBaseline) && _scopedSummaryInlineEdit is null &&
+                !_detached && !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+                ReferenceEquals(grid, SummaryGrid) && ReferenceEquals(source, grid.ItemsSource) && grid.CurrentCell.Equals(cell) &&
+                ReferenceEquals(grid.Items, items) && (!items.IsEditingItem || ReferenceEquals(items.CurrentEditItem, row)) &&
+                GridEditInteraction.EditingCellContent(grid) is null;
+            if (items.IsEditingItem && !items.IsAddingNew && Owns()) GridEditInteraction.FinishIdleRowEdit(grid, Owns);
+        };
+    }
+
     private bool TryShowSummaryMoneyShape(SummaryProjection result, bool fixedDocument,
         Func<bool> current)
     {
@@ -39,7 +86,9 @@ public partial class EstimateView
         var order = SummaryRowSequence.PreviewOrder(originals, result.Rows, out var sameCohort);
         // A running burst owns its original visible row. Removing it (even just from
         // the WPF collection view) would silently invalidate the next independent input.
-        if (order is null || !sameCohort && (_scopedCellBurst is not null || !fixedDocument)) return false;
+        if (order is null || !sameCohort && (!fixedDocument ||
+            _scopedCellBurst is { } burst && !SummaryRowSequence.KeepsBurstOwners(originals, order,
+                burst.Accepted.Select(c => c.Id)))) return false;
         if (source.SequenceEqual(order, ReferenceEqualityComparer.Instance)) return true;
         _summaryConfirmedOrder ??= originals;
         if (!sameCohort) _summaryPreFilterSelection ??= CaptureSummaryView(SummaryGrid);
@@ -70,17 +119,30 @@ public partial class EstimateView
         _summaryConfirmedOrder = null;
         _summaryPreFilterSelection = null;
         _summaryReadOnlyShape = false;
+        _summaryDraftShown = null;
     }
 
     private Action<PendingCellOutcome>? WithSummaryAggregate(Action<PendingCellOutcome>? cell,
         SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, CostSummaryRow>? rows)
     {
-        if (_summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data, _costSummaryData))
-            return cell;
-        var id = prepared.Intent.OperationId;
         rows ??= new Dictionary<long, CostSummaryRow>();
         var complete = SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes, rows, out var fixedDocument);
-        if (!_summaryMoneyDrafts.TryAdd(id, new(rows, complete, fixedDocument))) return cell;
+        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument));
+    }
+
+    private Action<PendingCellOutcome>? WithSummaryText(Action<PendingCellOutcome>? cell, SqlWritePreparedCommand prepared)
+    {
+        if (_costSummaryData is not { } data) return cell;
+        var rows = SqlServerCostSummary.PreparedSummaryTextRows(data, prepared.Intent.Changes);
+        return WithSummaryDraft(cell, prepared, new(rows ?? new Dictionary<long, CostSummaryRow>(), rows is not null, rows is not null, Text: true));
+    }
+
+    private Action<PendingCellOutcome>? WithSummaryDraft(Action<PendingCellOutcome>? cell,
+        SqlWritePreparedCommand prepared, SummaryMoneyDraft draft)
+    {
+        if (_summaryAggregateBaseline is not { } baseline || !ReferenceEquals(baseline.AmountSnapshot.Data, _costSummaryData)) return cell;
+        var id = prepared.Intent.OperationId;
+        if (!_summaryMoneyDrafts.TryAdd(id, draft with { FinishIdleRow = CaptureSummaryDisplayIdleRow(prepared, baseline) })) return cell;
         RefreshSummaryMoneyDrafts(baseline);
         return outcome =>
         {
@@ -91,6 +153,7 @@ public partial class EstimateView
                 if (outcome == PendingCellOutcome.Rejected && _summaryMoneyDrafts.Remove(id) &&
                     ReferenceEquals(baseline, _summaryAggregateBaseline))
                     RefreshSummaryMoneyDrafts(baseline, discardPrevious: true);
+                else ScheduleSummaryDeferredFrame();
             }
         };
     }
@@ -107,6 +170,9 @@ public partial class EstimateView
 
     private void ResetSummaryMoneyDrafts()
     {
+        ++_summaryDraftGeneration;
+        _summaryRetryFrame = null;
+        _summaryDraftShown = null;
         _summaryMoneyRequest.Cancel();
         _summaryMoneyDrafts.Clear();
         _summaryAggregateBaseline = null;
@@ -115,11 +181,11 @@ public partial class EstimateView
         ClearSummaryAggregateLabels();
     }
 
-    private void PaintSummaryTileValues(SummaryProjection result, CostMissingPriceIndex missing)
+    private void PaintSummaryTileValues(SummaryProjection result, CostMissingPriceIndex missing, int? matches = null)
     {
         SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, result.AmountSnapshot.Data,
             result.Amounts, result.Filtered, missing.CountAny(CostMissingPrice.MaterialCost),
-            result.Shown, result.AmountSnapshot.Data.Rows.Count);
+            _summaryDraftShown ?? result.Shown, result.AmountSnapshot.Data.Rows.Count, matches);
     }
 
     private void ShowSummaryMissingCaption() => SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(
@@ -127,6 +193,8 @@ public partial class EstimateView
 
     private async void RefreshSummaryMoneyDrafts(SummaryProjection baseline, bool discardPrevious = false)
     {
+        var version = ++_summaryDraftGeneration;
+        _summaryRetryFrame = null;
         using var request = _summaryMoneyRequest.Begin();
         var token = request.Token;
         var data = baseline.AmountSnapshot.Data;
@@ -135,7 +203,7 @@ public partial class EstimateView
         var visit = _summaryFeedVisit;
         var filter = _summaryTransportFilterVersion;
         var observed = _summaryFeedObserved;
-        bool Current() => request.IsCurrent && !_detached && source is not null &&
+        bool Current() => version == _summaryDraftGeneration && !_detached && source is not null &&
             _visibleEstimateMode == "summary" && visit == _summaryFeedVisit && filter == _summaryTransportFilterVersion &&
             ReferenceEquals(grid, SummaryGrid) && ReferenceEquals(source, grid!.ItemsSource) &&
             ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData) &&
@@ -169,35 +237,54 @@ public partial class EstimateView
                     .ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
                 return (View: projected, Groups: groups, SameMembers: sameMembers);
             }, token);
-            if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
-            ClearSummaryAggregateLabels();
-            if (!Current()) return;
-            var stableDocument = drafts.All(d => d.FixedDocument);
-            bool cohortShown = computed.SameMembers;
-            if (computed.View is { } view && (!computed.SameMembers || _summaryConfirmedOrder is not null ||
-                options.Sort is "cost" or "sell" or "margin" or "pct"))
+            if (!request.IsCurrent) return;
+            Apply(afterIdle: false);
+            void Apply(bool afterIdle)
             {
-                var layoutApplied = TryShowSummaryMoneyShape(view.Result, stableDocument, Current);
-                cohortShown = layoutApplied || computed.SameMembers && !_summaryReadOnlyShape;
-            }
-            var showTotal = computed.View is not null && cohortShown &&
-                (computed.View.Result.Filtered || stableDocument);
-            if (computed.Groups is not null)
-                foreach (var row in grid!.Items.OfType<SummaryRow>())
+                if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
+                ClearSummaryAggregateLabels();
+                if (!Current()) return;
+                var stableDocument = drafts.All(d => d.FixedDocument);
+                var textMoved = drafts.Any(d => d.Text);
+                bool cohortShown = computed.SameMembers && !textMoved;
+                if (computed.View is { } view && (textMoved || !computed.SameMembers || _summaryConfirmedOrder is not null ||
+                    options.Sort is "cost" or "sell" or "margin" or "pct"))
                 {
-                    if (!Current()) return;
-                    if (!(row.IsSystemHeader || row.IsMerged || row.IsTotalRow && showTotal) ||
-                        !computed.Groups.TryGetValue(SummaryRowSequence.Identity(row), out var label)) continue;
-                    SummaryAggregateLabels.Add(row, label);
-                    _summaryPaintedGroups.Add(row);
-                    row.NotifyAggregateMoney();
+                    if (afterIdle && HasGridEdit(grid!))
+                        foreach (var draft in drafts.Reverse())
+                        {
+                            if (!Current()) return;
+                            draft.FinishIdleRow?.Invoke();
+                            if (!HasGridEdit(grid!)) break;
+                        }
+                    var layoutApplied = TryShowSummaryMoneyShape(view.Result, stableDocument, Current);
+                    cohortShown = layoutApplied || computed.SameMembers && !textMoved && !_summaryReadOnlyShape;
+                    if (layoutApplied) _summaryDraftShown = view.Result.Shown;
+                    else if (Current())
+                    {
+                        _summaryRetryFrame = () => Apply(afterIdle: true);
+                        if (!afterIdle) ScheduleSummaryDeferredFrame();
+                    }
                 }
-            if (!Current()) return;
-            var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
-            // Never quote totals for a different cohort or a guessed contractual sale/SMR.
-            if (showTotal && stableDocument) PaintSummaryTileValues(computed.View!.Result, missing);
-            else PaintSummaryTileValues(baseline, _summaryMissingIndex);
-            if (Current()) ShowSummaryMissingCaption();
+                var showTotal = computed.View is not null && cohortShown &&
+                    (computed.View.Result.Filtered || stableDocument);
+                if (computed.Groups is not null)
+                    foreach (var row in grid!.Items.OfType<SummaryRow>())
+                    {
+                        if (!Current()) return;
+                        if (!(row.IsSystemHeader || row.IsMerged || row.IsTotalRow && showTotal) ||
+                            !computed.Groups.TryGetValue(SummaryRowSequence.Identity(row), out var label)) continue;
+                        SummaryAggregateLabels.Add(row, label);
+                        _summaryPaintedGroups.Add(row);
+                        row.NotifyAggregateMoney();
+                    }
+                if (!Current()) return;
+                var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
+                // Never quote totals for a different cohort or a guessed contractual sale/SMR.
+                if (showTotal && stableDocument) PaintSummaryTileValues(computed.View!.Result, missing);
+                else PaintSummaryTileValues(baseline, _summaryMissingIndex, computed.View?.Result.Shown);
+                if (Current()) ShowSummaryMissingCaption();
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)

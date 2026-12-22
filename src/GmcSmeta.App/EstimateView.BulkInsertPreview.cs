@@ -177,28 +177,34 @@ public partial class EstimateView
         return BuildValidatedBulkInsertRows(section.Source, rows, ref nextId);
     }
 
-    private static List<EditableEstimateRow> BuildValidatedBulkInsertRows(
-        EstimateRow section, IReadOnlyList<CopiedRow> rows, ref int nextId)
+    internal static List<EditableEstimateRow> BuildValidatedBulkInsertRows(
+        EstimateRow section, IReadOnlyList<CopiedRow> rows, ref int nextId, bool nativeAmounts = false)
     {
         var drafts = new List<EditableEstimateRow>();
         var id = nextId;
         foreach (var row in rows)
         {
             var rootId = checked(id--);
-            drafts.Add(new EditableEstimateRow(new EstimateRow(
+            var qty = nativeAmounts ? Money.FromDouble((double)row.Qty) : row.Qty;
+            var price = nativeAmounts ? Money.FromDouble(SqlCatalogCopiedRow.PriceOf(row)) : row.Price;
+            decimal? purchase = nativeAmounts ? SqlCatalogCopiedRow.PurchaseOf(row) is double p ? Money.FromDouble(p) : null : row.PurchasePrice;
+            var work = nativeAmounts && row.WorkPrice is decimal w ? Money.FromDouble((double)w) : row.WorkPrice;
+            var draft = new EditableEstimateRow(new EstimateRow(
                 RowKind.Position, section.Level + 1, section.SortKey, rootId,
-                false, "", row.Name, row.Unit, row.Qty, row.Price, 0m,
-                row.PurchasePrice, false, row.Note)
+                false, "", row.Name, row.Unit, qty, price, 0m,
+                purchase, false, row.Note)
             {
                 SystemId = section.SystemId,
                 ParentSystemId = section.ParentSystemId,
                 Formulas = row.Formulas,
-                WorkPrice = row.WorkPrice
-            }) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" });
+                WorkPrice = work
+            }) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" };
+            if (nativeAmounts) draft.SetEditAmountPreview(false, Money.Amount(qty, price), work is decimal rate && rate != 0m ? qty * rate : null);
+            drafts.Add(draft);
             foreach (var child in row.Children ?? Array.Empty<CopiedChild>())
                 drafts.Add(new EditableEstimateRow(new EstimateRow(
                     RowKind.Position, section.Level + 2, section.SortKey, checked(id--),
-                    true, "", child.Name, child.Unit, child.Qty, 0m, 0m, null, false, child.Note)
+                    true, "", child.Name, child.Unit, nativeAmounts ? Money.FromDouble((double)child.Qty) : child.Qty, 0m, 0m, null, false, child.Note)
                 {
                     SystemId = section.SystemId,
                     ParentSystemId = section.ParentSystemId,
@@ -208,6 +214,57 @@ public partial class EstimateView
         nextId = id;
         return drafts;
     }
+
+    // Called on the dispatcher once. Prepare uses only immutable input on the existing
+    // worker; Begin publishes passive rows only for the same document, view and ID range.
+    private (Action<IReadOnlyList<CopiedRow>, long?> Prepare, Action Begin, Action<PendingCellOutcome> Settle)
+        ScopedPasteDisplay(Func<bool> owner, int? systemId)
+    {
+        var enabled = CanShowPendingInsert;
+        var section = enabled && systemId is int sid ? RowViewIndex.FindSection(sid)?.Source : null;
+        var firstId = _nextPendingInsertId;
+        var nextId = firstId;
+        var hideParts = _ordinaryComponentsCollapsed;
+        int? after = null;
+        List<EditableEstimateRow>? detached = null;
+        void Prepare(IReadOnlyList<CopiedRow> roots, long? predecessor)
+        {
+            if (!enabled || roots.Count == 0 || systemId.HasValue && section is null || predecessor is > int.MaxValue) return;
+            var header = section;
+            if (header is null)
+            {
+                var virtualId = checked(nextId--);
+                header = new EstimateRow(RowKind.System,0,0,virtualId,false,"",SqlServerDatabase.FirstSectionName,"",0,0,0,null,false,"")
+                    { SystemId = virtualId };
+            }
+            List<EditableEstimateRow> block;
+            // Match Estimate.MakeRow/Dec on the SQL FLOAT values; never reject the command
+            // because its existing writer accepts a value outside the UI decimal range.
+            try { block = BuildValidatedBulkInsertRows(header, roots, ref nextId, nativeAmounts: true); }
+            catch (OverflowException) { return; }
+            if (hideParts) block.RemoveAll(r => r.IsSub);
+            if (section is null) block.Insert(0, new(header) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" });
+            after = (int?)predecessor;
+            detached = block;
+        }
+        var display = ScopedInsertBlockDisplay(owner, visible =>
+        {
+            if (detached is not { Count: > 0 } || _nextPendingInsertId != firstId || hideParts != _ordinaryComponentsCollapsed) return null;
+            int at = 0;
+            if (systemId is int id)
+            {
+                if (!visible.Any(r => !r.IsCollapsed && ReferenceEquals(r.Source, section)) ||
+                    (at = PendingInsertIndex(visible, id, after)) < 0) return null;
+            }
+            else if (visible.Count != 0) return null; // virtual first section may appear only in the same still-empty grid
+            _nextPendingInsertId = nextId;
+            return (at, detached);
+        });
+        return (Prepare, display.Begin, display.Settle);
+    }
+
+    private static CopiedRow[] CatalogDisplayRows(IEnumerable<(SqlCatalogRootPick Pick, decimal Quantity)> choices) =>
+        choices.Select(c => new SqlCatalogCopiedRow(c.Pick, c.Quantity)).ToArray();
 
     // The target and original revision are frozen before publication. The
     // projection can replace section header instances and the user may move

@@ -53,7 +53,7 @@ public partial class EstimateView
     // Large group edits fall back to the existing full projection.
     internal static List<(MaterialsRow Row, MaterialsRow Next)>? PrepareMaterialsOrderedPatch(
         MaterialsKpPatchPlan plan, MaterialsKpRowIndex index,
-        IReadOnlyDictionary<long, CostMaterialsPosition> byId, Dictionary<long, string> labels)
+        IReadOnlyDictionary<long, CostMaterialsPosition> byId, Dictionary<long, string> labels, int budget = 2048, CancellationToken token = default)
     {
         var patches = new List<(MaterialsRow Row, MaterialsRow Next)>();
         var groups = new HashSet<MaterialsRow>();
@@ -73,9 +73,9 @@ public partial class EstimateView
                 groups.Add(parent);
             }
         }
-        var budget = 2048;
         foreach (var group in groups)
         {
+            token.ThrowIfCancellationRequested();
             var ids = group.MemberIds;
             if (ids.Length == 0 || ids.Length > budget) return null;
             budget -= ids.Length;

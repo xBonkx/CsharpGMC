@@ -17,10 +17,10 @@ public partial class EstimateView
         private MaterialsRow? _markupDisplay;
         private bool _moneyChanged;
         private MaterialsRow? VisibleMoney => _salePreview?.Text is not null ? _markupDisplay : null;
-        public string PendingAmountText => VisibleMoney?.AmountText ?? AmountText;
-        public string PendingPurchaseAmount => VisibleMoney?.CostSumText ?? CostSumText;
-        public string PendingMarginText => VisibleMoney?.MarginText ?? MarginText;
-        public bool PendingMarginNegative => VisibleMoney?.MarginNegative ?? MarginNegative;
+        public string PendingAmountText => AggregateMoney?.AmountText ?? VisibleMoney?.AmountText ?? AmountText;
+        public string PendingPurchaseAmount => AggregateMoney?.CostSumText ?? VisibleMoney?.CostSumText ?? CostSumText;
+        public string PendingMarginText => AggregateMoney?.MarginText ?? VisibleMoney?.MarginText ?? MarginText;
+        public bool PendingMarginNegative => AggregateMoney?.MarginNegative ?? VisibleMoney?.MarginNegative ?? MarginNegative;
         public string PendingSaleText => VisibleMoney?.PriceText ?? Display(MaterialDisplayCell.Sale, PriceText);
         public string PendingMarkupText => VisibleMoney?.MarkupText ?? Display(MaterialDisplayCell.Markup, MarkupText);
         public bool PendingMarkupWarn => VisibleMoney?.MarkupWarn ?? MarkupWarn;
@@ -98,6 +98,9 @@ public partial class EstimateView
     {
         internal PendingCellDisplay.Edit Token { get; } = token;
         internal int Visit { get; } = visit;
+        internal CostMaterialsData? Snapshot { get; init; }
+        internal bool Financial { get; init; }
+        internal MaterialMoneyBatch? Batch { get; init; }
         internal long SettledAfter { get; set; } = long.MaxValue;
     }
 
@@ -195,7 +198,8 @@ public partial class EstimateView
         var change = prepared.Intent.Changes.SingleOrDefault(c =>
             c.Target is { Entity: SqlWriteEntity.Position, Field: "price" } && c.Target.Id == id);
         if (change?.Desired.Value is not double price || price < 0d || price >= (double)decimal.MaxValue) return null;
-        var display = MaterialsPositionRow(source with { Price = Money.FromDouble(price) }, editor.Row.Num);
+        var display = PreparedMaterialMoneyRow(editor.Row, editor.Ids, prepared, "price");
+        if (display is null) return null;
         return BeginMaterialsCellDisplay(editor, display.MarkupText, MaterialDisplayCell.Markup, display);
     }
 
@@ -262,8 +266,11 @@ public partial class EstimateView
     {
         if (!owner.Current(this)) return null;
         var token = row.BeginSalePreview(text, cell, markup);
-        var preview = new MaterialsSalePreview(token, owner.Visit);
+        var wasFinancial = _materialsSalePreviews.TryGetValue(row, out var previous) && previous.Financial;
+        var preview = new MaterialsSalePreview(token, owner.Visit) { Snapshot = owner.Snapshot, Batch = markup?.PreparedMoneyBatch,
+            Financial = cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or MaterialDisplayCell.Fact or MaterialDisplayCell.Markup };
         _materialsSalePreviews[row] = preview;
+        if (wasFinancial || preview.Financial) QueueMaterialsAggregate();
         row.NotifySalePreview();
         // PropertyChanged may retire this grid or start a newer token.
         if (!_materialsSalePreviews.TryGetValue(row, out var shown) || !ReferenceEquals(shown, preview))
@@ -282,6 +289,7 @@ public partial class EstimateView
             if (outcome == PendingCellOutcome.Rejected) _materialsSalePreviews.Remove(row);
             else preview.SettledAfter = ++_materialsSalePreviewClock;
             row.CompleteSalePreview(token, outcome);
+            if (outcome == PendingCellOutcome.Rejected && preview.Financial) QueueMaterialsAggregate();
         };
     }
 
@@ -314,6 +322,7 @@ public partial class EstimateView
         var projected = new Dictionary<long, CostMaterialsPosition>();
         var modified = new HashSet<long>();
         var matched = new HashSet<long>();
+        var complete = true;
         Dictionary<long, CostMaterialsPosition>? invoices = null;
         static bool Decode(object? raw, out decimal? value)
         {
@@ -328,7 +337,7 @@ public partial class EstimateView
             CostMaterialsPosition? source;
             if (c.Target.Entity == SqlWriteEntity.Position && key is ("qty" or "price" or "purchase_price"))
             {
-                if (!sources.TryGetValue(c.Target.Id, out source)) continue;
+                if (!sources.TryGetValue(c.Target.Id, out source)) { complete &= c.Expected.Equals(c.Desired); continue; }
             }
             else if (c.Target.Entity == SqlWriteEntity.Procurement && key == "cost_price")
             {
@@ -338,9 +347,16 @@ public partial class EstimateView
                     foreach (var item in sources.Values)
                         if (item.NativeProcurementId is long buy && !invoices.TryAdd(buy, item)) return result;
                 }
-                if (!invoices.TryGetValue(c.Target.Id, out source)) continue;
+                if (!invoices.TryGetValue(c.Target.Id, out source)) { complete &= c.Expected.Equals(c.Desired); continue; }
             }
-            else continue;
+            else
+            {
+                // A formula accompanies its numeric postimage. Other changed amounts (transport,
+                // discount, linked positions etc.) are not evidence for the full Materials total.
+                complete &= c.Expected.Equals(c.Desired) || c.Target.Entity == SqlWriteEntity.Position &&
+                    sources.ContainsKey(c.Target.Id) && key == "formula_" + column;
+                continue;
+            }
             if (!Decode(c.Expected.Value, out var before) || !Decode(c.Desired.Value, out var value)) return result;
             var oldMatches = key switch { "qty" => source.Qty == (before ?? 0m), "price" => source.Price == (before ?? 0m),
                 "purchase_price" => source.Plan == before, _ => source.Fact == before };
@@ -369,6 +385,11 @@ public partial class EstimateView
             }
         }
         catch (OverflowException) { result.Clear(); }
+        if (complete && result.Count != 0)
+        {
+            var batch = new MaterialMoneyBatch(sources, projected);
+            foreach (var shown in result.Values) shown.PreparedMoneyBatch = batch;
+        }
         return result;
     }
 
@@ -487,6 +508,7 @@ public partial class EstimateView
 
     private void SettleMaterialsSalePreviews(long readback)
     {
+        if (_materialsAggregatePainted || _materialsSalePreviews.Count != 0) QueueMaterialsAggregate();
         if (readback == 0 || _scopedUnresolved is not null || _scopedWritePending ||
             Volatile.Read(ref _pendingWrites) != 0) return;
         foreach (var (row, preview) in _materialsSalePreviews.ToArray())
@@ -500,6 +522,7 @@ public partial class EstimateView
 
     private void ClearMaterialsSalePreviews()
     {
+        ResetMaterialsAggregate(restoreTiles: true);
         if (_materialsSalePreviews.Count == 0) return;
         var entries = _materialsSalePreviews.ToArray();
         _materialsSalePreviews.Clear();

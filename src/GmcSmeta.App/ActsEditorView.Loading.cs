@@ -294,7 +294,7 @@ public partial class ActsEditorView
                   own.Pending.ContractId==contractId &&
                   (own.CreatedActId<=0 || own.CreatedActId==id) &&
                   SqlActReceiptReadback.Matches(conn,tx,contractId,own.Pending.ActId,
-                    own.Pending.Command,own.Receipt,own.CreatedActId,own.CreatedPositionId,ct)
+                    own.Pending.Command,own.Receipt,own.CreatedActId,own.CreatedPositionId,ct,inputs?.Quantities)
                 : null;
             return new ActLoadSnapshot(acts,id,"",sheet,details,totals,rules,shared,false,
                 ScopedCursor:cursor,ScopedInputs:inputs,ScopedCreationEnabled:create,

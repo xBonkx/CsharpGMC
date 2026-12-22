@@ -266,11 +266,14 @@ internal sealed partial class SqlEstimateIdentityCommand
             return $"({i},@op{i},@id{i})";
         }).ToArray();
         cmd.Parameters.Add("@size", SqlDbType.Int).Value = writes[0].Command.ProofBytes;
+        // The Estimate editor's writer does not depend on incoming references. Do
+        // not scan the component/stage/KS tables for an Estimate-only burst.
+        var links = writes.Any(w => w.Command.IsCostTabRootText)
+            ? "CASE WHEN EXISTS(SELECT 1 FROM dbo.positions p WHERE p.parent_id=q.id) OR EXISTS(SELECT 1 FROM dbo.positions s WHERE s.stage_src=q.id) " +
+              "OR EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=q.id) THEN 1 ELSE 0 END" : "0";
         cmd.CommandText = "SELECT q.n,w.client_session_id,w.request_hash," +
-            "CASE WHEN DATALENGTH(w.generated_identity)=@size THEN w.generated_identity END," +
-            "CASE WHEN EXISTS(SELECT 1 FROM dbo.positions p WHERE p.parent_id=q.id) OR EXISTS(SELECT 1 FROM dbo.positions s WHERE s.stage_src=q.id) " +
-            "OR EXISTS(SELECT 1 FROM dbo.act_lines a WHERE a.position_id=q.id) THEN 1 ELSE 0 END " +
-            "FROM (VALUES " + string.Join(",", parameters) + ") q(n,op,id) " +
+            "CASE WHEN DATALENGTH(w.generated_identity)=@size THEN w.generated_identity END," + links +
+            " FROM (VALUES " + string.Join(",", parameters) + ") q(n,op,id) " +
             "JOIN dbo.gmc_write_operations w ON w.operation_id=q.op WHERE w.receipt_version=1 AND w.outcome=1";
         using var cancellation = SqlReadCancellation.Register(cmd, token);
         using var reader = SqlReadCancellation.ExecuteReader(cmd, token);
@@ -286,8 +289,9 @@ internal sealed partial class SqlEstimateIdentityCommand
         return verified;
     }
 
-    private bool IsIndependentRootText => previous is null && groupKey is null && selected.Length == 1 && before.Count == 1 &&
-        this.field is ("name" or "unit") && SupportsCostTabRootText(original, selected[0], this.field) && !original.HasChildren(selected[0]);
+    private bool IsIndependentRootText => previous is null && groupKey is null && selected.Length == 1 && Intent.Changes.Count == 1 &&
+        (IsCostTabRootText ? SupportsCostTabRootText(original, selected[0], this.field) && !original.HasChildren(selected[0])
+                          : SupportsEstimateTextBurst(original, selected[0], this.field));
 
     internal bool MatchesRootTextReceipt(SqlWriteReceipt receipt, SqlEstimateIdentityOriginal observed, byte[] payload, bool hasReferences)
     {
@@ -298,9 +302,10 @@ internal sealed partial class SqlEstimateIdentityCommand
         try
         {
             var catalog = DecodeProof(payload, new(Intent))[row.Id];
-            return before[row.Id].Catalog.MatchesNative(catalog.Before) && EvidenceFields(row.Id).All(f =>
-                f == "catalog_item_id" ? row.Catalog.MatchesNative(catalog.After) :
-                    Value(row, f).Equals(Value(after[row.Id], f)));
+            return before[row.Id].Catalog.MatchesNative(catalog.Before) &&
+                after.All(pair => observed.Rows.TryGetValue(pair.Key, out var current) && EvidenceFields(pair.Key).All(f =>
+                    f == "catalog_item_id" ? current.Catalog.MatchesNative(catalog.After) :
+                        Value(current, f).Equals(Value(pair.Value, f))));
         }
         catch (InvalidDataException) { return false; }
     }

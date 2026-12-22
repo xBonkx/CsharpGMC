@@ -62,12 +62,14 @@ public partial class EstimateView
                 if (!choices[i].Item.MatchesEstimateOffer(picks[i]))
                     throw new SqlWriteDependencyException("Позиция или цены изменились. Откройте справочник снова.");
 
+            var display = ScopedPasteDisplay(BeforeAdmission, systemId: null);
             var quantities = choices.Select(choice => choice.Quantity).ToArray();
             var prepared = await Task.Run(() =>
             {
                 var data = picks.Select((pick, i) => (Pick: pick, Quantity: quantities[i])).ToArray();
                 var command = SqlRootPositionInsertCommand.CreateOwnedCatalogFirstSection(
                     nonce, firstSection, data, Guid.NewGuid(), session);
+                display.Prepare(CatalogDisplayRows(data), null);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             });
             if (!SameOwner()) return;
@@ -91,7 +93,8 @@ public partial class EstimateView
                 return;
             if (!SameOwner()) return;
             await SubmitScopedEstimateAsync(prepared, "Добавление из справочника", "root_position_creation",
-                $"{picks.Count} поз. из справочника", ownerBeforeAdmission: BeforeAdmission);
+                $"{picks.Count} поз. из справочника", ownerBeforeAdmission: BeforeAdmission,
+                displayAccepted: display.Begin, cellOutcome: display.Settle);
         }
         catch (Exception ex) { if (current()) SetStatus(ex.Message, true); }
     }

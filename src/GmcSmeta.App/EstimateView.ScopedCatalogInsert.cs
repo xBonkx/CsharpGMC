@@ -106,6 +106,7 @@ public partial class EstimateView
             if(picks.Length!=choices.Length || picks.Where((pick,i)=>!choices[i].Entry.MatchesEstimateOffer(pick)).Any())
                 throw new SqlWriteDependencyException("Одна из позиций или её цена изменилась. Весь пакет отменён; выберите позиции заново.");
 
+            var display=ScopedPasteDisplay(BeforeAdmission, checked((int)section.SystemId));
             var prepared=await Task.Run(() =>
             {
                 var operation=Guid.NewGuid();
@@ -113,6 +114,7 @@ public partial class EstimateView
                     ? SqlRootPositionInsertCommand.CreateOwnedCatalogRoot(nonce,section,picks[0],choices[0].Qty,operation,session,after)
                     : SqlRootPositionInsertCommand.CreateOwnedCatalogBatch(nonce,section,
                         picks.Select((pick,i)=>(pick,choices[i].Qty)).ToArray(),operation,session,after);
+                display.Prepare(CatalogDisplayRows(picks.Select((pick,i)=>(pick,choices[i].Qty))),command.RootBeforeInsertion);
                 return SqlWriteExecutor.Prepare(command.Intent,command);
             });
             if(!BeforeAdmission() || !CanStartScopedPositionInsert(anchor)) return;
@@ -129,7 +131,8 @@ public partial class EstimateView
                 return;
             if(!BeforeAdmission() || !CanStartScopedPositionInsert(anchor)) return;
             await SubmitScopedEstimateAsync(prepared,"Добавление из справочника","root_position_creation",
-                picks.Length==1?picks[0].Name:$"Позиций: {picks.Length}",ownerBeforeAdmission:BeforeAdmission);
+                picks.Length==1?picks[0].Name:$"Позиций: {picks.Length}",ownerBeforeAdmission:BeforeAdmission,
+                displayAccepted: display.Begin, cellOutcome: display.Settle);
         }
         catch (Exception ex) { if (Current()) SetStatus(ex.Message,true); }
     }

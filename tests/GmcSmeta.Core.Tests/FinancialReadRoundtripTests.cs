@@ -1,4 +1,6 @@
+using System.Data;
 using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
@@ -56,6 +58,52 @@ public sealed class FinancialReadRoundtripTests
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, transaction!)", summary);
         Assert.Contains("SqlServerCostTotals.ReadDisplayMetadata(r, token)", summary);
         Assert.Contains("CostArticleProjection.Append", summary);
+    }
+
+    [Fact]
+    public void ColdTotalsUseOneCostAndClientBatchWithoutReadingSectionsTwice()
+    {
+        var sql = SqlServerCostSummary.OwnedTotalsSummaryReadBatchSql;
+        Assert.EndsWith(Totals.OwnedContractBatchSql, sql);
+        Assert.DoesNotContain("SELECT id,name,parent_id", sql);
+        var statements = sql.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(9, statements.Length); // costs ×4, canonical client projection ×5
+        Assert.All(statements.Where(q => !q.Contains("FROM tags")), q => Assert.Contains("@id", q));
+        Assert.Contains("ORDER BY p.system_id,p.[order],p.id", statements[^2]);
+        var read = Source("Db/SqlServerCostSummary.Read.cs");
+        Assert.Contains("if (totalsMetadata is null && contractId > 0)", read);
+        Assert.Contains("Totals.ReadSqlResultSets(r, out rules, schema31: true, token)", read);
+    }
+
+    [Theory]
+    [InlineData("sum", 10)]
+    [InlineData("pos", 3)]
+    [InlineData("systems", 9)]
+    [InlineData("percent", 2)]
+    public void AppendedClientProjectionUsesCanonicalFinancialInputs(string mode, int smr)
+    {
+        static DataTable Table(object[] sample)
+        {
+            var t = new DataTable();
+            for (int i = 0; i < sample.Length; i++) t.Columns.Add("c" + i, sample[i].GetType());
+            t.Rows.Add(sample);
+            return t;
+        }
+        var tags = Table(["q", "{\"vat_top\":true,\"round_rows\":true}"]);
+        var head = Table([7L, "kp", "q", 20d, mode, 10d, 10d, 0d, 0d, 0d]);
+        var systems = Table([10L, 7L, 4d]); systems.Rows.Add(20L, 7L, 5d);
+        var positions = Table([10L, 2d, 10.001d, 2d]); positions.Rows.Add(20L, -1d, 0d, 1d);
+        var counts = Table([7L, 5L]); // includes components, unlike client position inputs
+        var sets = new[] { tags, head, systems, positions, counts };
+        using var reader = new DataTableReader(sets);
+        var total = Assert.Single(Totals.ReadSqlResultSets(reader, out var rules, true, default));
+        Assert.True(rules.Has("q", "vat_top"));
+        Assert.Equal(20m, total.Materials); Assert.Equal((decimal)smr, total.Smr);
+        Assert.Equal((20m + smr) * 1.2m, total.Total); Assert.Equal(5, total.Positions);
+        using var missing = new DataTableReader(sets[..^1]);
+        Assert.Throws<InvalidOperationException>(() => Totals.ReadSqlResultSets(missing, out _, true, default));
+        using var canceled = new DataTableReader(sets);
+        Assert.Throws<OperationCanceledException>(() => Totals.ReadSqlResultSets(canceled, out _, true, new CancellationToken(true)));
     }
 
     [Fact]

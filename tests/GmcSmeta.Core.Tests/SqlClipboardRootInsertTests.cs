@@ -321,11 +321,13 @@ public sealed class SqlClipboardRootInsertTests
     {
         var route=AppResourceSource.ReadSource("EstimateView.ScopedClipboardRoot.cs").Split("private async Task InsertScopedClipboardRootAsync")[1];
         var worker=route.IndexOf("await Task.Run",StringComparison.Ordinal);
-        var prepared=route.IndexOf("BuildValidatedBulkInsertRows(headerSource, roots, ref nextDraftId)",StringComparison.Ordinal);
+        var prepared=route.IndexOf("display.Prepare(roots, anchor.Id)",StringComparison.Ordinal);
         var paint=route.IndexOf("display.Begin()",StringComparison.Ordinal);
         var read=route.IndexOf("CaptureClipboardCatalogAsync",StringComparison.Ordinal);
         Assert.True(worker>=0 && prepared>worker && paint>prepared && read>paint);
-        Assert.Contains("_nextPendingInsertId != firstDraftId",route);
+        var shared=AppResourceSource.ReadSource("EstimateView.BulkInsertPreview.cs");
+        Assert.Contains("_nextPendingInsertId != firstId",shared);
+        Assert.Contains("BuildValidatedBulkInsertRows(header, roots, ref nextId, nativeAmounts: true)",shared);
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission, cellOutcome: outcome => result = outcome",route);
         Assert.Contains("finally { display.Settle(result); }",route);
         Assert.DoesNotContain("_bulkInsertPreview =",route);

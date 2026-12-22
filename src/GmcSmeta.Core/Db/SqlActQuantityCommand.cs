@@ -299,6 +299,28 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         }
     }
 
+    // Current native editor originals freshly read in the receipt-validation Snapshot, never
+    // the queued command's old graph or the optimistic sheet. All other shapes use SQL.
+    internal bool ProvesSingleReadback(long contractId,long actId,SqlWriteReceipt receipt,
+        IReadOnlyDictionary<long,Original> fresh)
+    {
+        if(original.FullFormulaScope || RequiresTerminalGraph || original.Header.Identity is not {Signed:false,Form:"",DocumentKind:"main"} ||
+            original.Rows is not [var before] ||
+            before.HistoricalPrice.HasValue || before.HistoricalWorkPrice.HasValue ||
+            receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes is not [var change] ||
+            change.Target!=before.Target || actId!=before.ActId || contractId!=original.Header.Identity.ContractId ||
+            !fresh.TryGetValue(before.PositionId,out var basis) || basis.Header.ActId!=actId ||
+            !basis.Header.Identity.SameNative(original.Header.Identity) || basis.Rows is not [var row] ||
+            row.Target!=change.Target || row.SystemId!=before.SystemId || !row.Quantity.Equals(change.After))
+            return false;
+        // A missing physical line is encoded as logical NULL. For a present line
+        // ReadRows retains the exact historical rates when different from the source.
+        return row.Quantity.Value is null ||
+            before.Price.Equals(row.HistoricalPrice.HasValue ? SqlWriteValue.From(row.HistoricalPrice) : row.Price) &&
+            before.WorkPrice.Equals(row.HistoricalWorkPrice.HasValue ? SqlWriteValue.From(row.HistoricalWorkPrice) : row.WorkPrice);
+    }
+
     internal decimal? PreviewMaterials(SqlServerActs.ActInfo act,SqlServerActs.ActSheetData? sheet)
     {
         if(act.Signed || act.Id!=original.Header.ActId || act.ContractId!=original.Header.Identity.ContractId) return null;

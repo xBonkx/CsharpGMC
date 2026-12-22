@@ -145,6 +145,21 @@ public sealed class ScopedExcelClipboardTableTests
             SqlServerDatabase.DecodeBatchInsertedIds(invalid, 2, catalog));
     }
 
+    [Theory]
+    [InlineData("EstimateView.ExcelClipboard.cs","ConfirmExcelPaste(", "display.Prepare(copies, command.RootBeforeInsertion)")]
+    [InlineData("EstimateView.ScopedCatalogInsert.cs","MessageBox.Show(", "command.RootBeforeInsertion")]
+    [InlineData("EstimateView.ScopedCatalogFirstSection.cs","MessageBox.Show(", "display.Prepare(CatalogDisplayRows(data), null)")]
+    public void ConfirmedStructuralPasteSharesOnlyThePassiveProjection(string filename, string confirm, string prepare)
+    {
+        var route=AppResourceSource.ReadSource(filename);
+        var build=route.IndexOf(prepare,StringComparison.Ordinal);
+        var ask=route.IndexOf(confirm,StringComparison.Ordinal);
+        var publish=route.IndexOf("displayAccepted: display.Begin, cellOutcome: display.Settle",StringComparison.Ordinal);
+        Assert.True(build>=0 && ask>build && publish>ask);
+        Assert.DoesNotContain("display.Begin();",route);
+        Assert.DoesNotContain("_bulkInsertPreview =",route);
+    }
+
     [Fact]
     public void ScopedExternalTableDoesNotEnterLegacyPasteOrNumericWrite()
     {

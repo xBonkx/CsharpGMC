@@ -73,7 +73,12 @@ public partial class EstimateSummaryPanel : Grid
         Owner?.SummaryGrid_BeginningEdit(sender, e);
     }
     private void SummaryGrid_PreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e) => Owner?.SummaryGrid_PreparingCellForEdit(sender, e);
-    private void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e) => Owner?.SummaryGrid_CellEditEnding(sender, e);
+    private void SummaryGrid_RowEditEnding(object? sender, DataGridRowEditEndingEventArgs e) => Owner?.ScheduleSummaryDeferredFrame();
+    private void SummaryGrid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
+    {
+        Owner?.SummaryGrid_CellEditEnding(sender, e);
+        Owner?.ScheduleSummaryDeferredFrame();
+    }
     private void SummaryGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e) => Owner?.SummaryGrid_ContextMenuOpening(sender, e);
     private void SummaryToggleSystem_Click(object sender, RoutedEventArgs e) => Owner?.SummaryToggleSystem_Click(sender, e);
 }

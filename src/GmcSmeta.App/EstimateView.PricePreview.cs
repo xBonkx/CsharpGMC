@@ -1,3 +1,4 @@
+using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -22,9 +23,13 @@ public partial class EstimateView
         var visit = _scopedEstimateVisit;
         var document = _estimate;
         if (row.IsGroup) _scopedGroupPricePreview = row;
+        // The SQL writer uses FLOAT; project the same native round trip as
+        // the reader only for an ordinary root with independent quantities.
+        decimal? native = !row.IsGroup && !row.IsAreaSummary && value.HasValue
+            ? Money.FromDouble((double)value.Value) : null;
         var complete = row.BeginNumericPreview(field, field == "qty"
             ? EstimateVisualPolicy.Quantity(value ?? 0m)
-            : value is > 0m ? EstimateVisualPolicy.Money(value) : "—");
+            : value is > 0m ? EstimateVisualPolicy.Money(value) : "—", native);
         return outcome =>
         {
             if (visit == _scopedEstimateVisit && ReferenceEquals(document, _estimate) && RowCurrent())

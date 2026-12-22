@@ -149,6 +149,19 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         original.Rows[position] is { Parent: null, StageSource: null, SourceOwner: null } source &&
         !SqlEstimateIdentityOriginal.Summary(source);
 
+    // The existing estimate writer includes a component's parent as a read witness.
+    // Two sibling edits only share that read; an area-summary family instead owns
+    // sibling quantities and may rewrite the parent, so keep its single-command route.
+    internal static bool SupportsEstimateTextBurst(SqlEstimateIdentityOriginal original, long id, string field)
+    {
+        if (!original.EstimateCells || field is not ("name" or "unit") ||
+            original.Owner is not { Schema32Fixture: true, Locked: false, Kind: "kp" or "main" or "dop" } ||
+            !original.Supports(id, field) || original.HasChildren(id)) return false;
+        var row = original.Rows[id];
+        return !SqlEstimateIdentityOriginal.Summary(row) &&
+            (row.Parent is not long parent || !SqlEstimateIdentityOriginal.Summary(original.Rows[parent]));
+    }
+
     internal static SqlEstimateIdentityCommand CreateCostTabRootText(SqlEstimateIdentityOriginal original, long position,
         string field, string input, Guid operation, Guid session)
     {

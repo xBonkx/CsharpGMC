@@ -51,6 +51,7 @@ public partial class EstimateView
 
         try
         {
+            var display = ScopedPasteDisplay(BeforeAdmission, anchorRow.SystemId);
             // Excel supplies immutable text, never an internal copied-row or
             // family marker. Parse every cell before any writer is prepared.
             var (table, copies) = await Task.Run(() =>
@@ -71,6 +72,14 @@ public partial class EstimateView
             if (!Current()) return;
             var catalog = await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(connection, nonce, copies, cursor, allowMissing: true);
             if (!Current()) return;
+            var prepared = await Task.Run(() =>
+            {
+                var command = SqlRootPositionInsertCommand.CreateOwnedExcelClipboardTable(nonce, section, copies,
+                    catalog, after, Guid.NewGuid(), owner);
+                display.Prepare(copies, command.RootBeforeInsertion);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            if (!Current()) return;
             var destination = anchor.IsSystem ? "в конец раздела" : $"после строки «{anchorRow.Name}»";
             var preview = $"Из буфера обмена, {destination}";
             if (catalog.Contains(0)) preview += ". Новые наименования будут добавлены в справочник.";
@@ -81,15 +90,9 @@ public partial class EstimateView
                 return;
             }
 
-            var prepared = await Task.Run(() =>
-            {
-                var command = SqlRootPositionInsertCommand.CreateOwnedExcelClipboardTable(nonce, section, copies,
-                    catalog, after, Guid.NewGuid(), owner);
-                return SqlWriteExecutor.Prepare(command.Intent, command);
-            });
-            if (!Current()) return;
             await SubmitScopedEstimateAsync(prepared, $"Вставка строк из Excel: {copies.Length}",
-                "root_position_creation", copies[0].Name, ownerBeforeAdmission: BeforeAdmission);
+                "root_position_creation", copies[0].Name, ownerBeforeAdmission: BeforeAdmission,
+                displayAccepted: display.Begin, cellOutcome: display.Settle);
         }
         catch (Exception ex) { if (Current()) SetStatus("Вставка Excel: " + ex.Message, true); }
     }

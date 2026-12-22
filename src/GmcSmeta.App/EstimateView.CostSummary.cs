@@ -758,7 +758,7 @@ public partial class EstimateView
 
     // ------------------------------------------------------------------ tiles
     private void SummaryFillTiles(decimal mCost, decimal mSell, decimal wCost, decimal wSell,
-        CostSummaryData data, CostSummaryAmounts amounts, bool filtered, int nNocost, int shownRows, int totalRows)
+        CostSummaryData data, CostSummaryAmounts amounts, bool filtered, int nNocost, int shownRows, int totalRows, int? matchingRows = null)
     {
         var smrContract = data.SmrContract;
         SummaryTileMatValue.Text = Money.Format(filtered ? mSell : amounts.DocumentMaterialSell);
@@ -791,7 +791,9 @@ public partial class EstimateView
                 notes.Add($"розница работ по позициям {Money.Format(wSell)}, а СМР по договору " +
                           $"{Money.Format(smrContract)}");
         }
-        var what = filtered
+        var what = matchingRows is int matches && matches != shownRows
+            ? $"Под фильтр подходит: {matches} поз. из {totalRows}; сейчас в таблице: {shownRows}. "
+            : filtered
             ? $"Показано по фильтру: {shownRows} поз. из {totalRows}; транспорт и прочие затраты не входят. "
             : "";
         var text = (what + (notes.Count > 0 ? "⚠ Неполно: " + string.Join("; ", notes) : "")).Trim();
@@ -1171,7 +1173,8 @@ public partial class EstimateView
     // graphs, grouped rows and a second edit of the same target retain their fence.
     private bool SummaryBurstScalarReady(SummaryRow row, string column)
     {
-        if (_summaryReadOnlyShape) return false;
+        if (_summaryReadOnlyShape && (_scopedCellBurst?.CostTabOwner is null ||
+            _summaryConfirmedOrder?.Any(original => ReferenceEquals(row, original)) != true)) return false;
         if (column is "name" or "unit")
             return SummaryPanel.IsVisible && SummaryDisplayCurrent && !_summarySupplierDialogOpen &&
                 !_summaryProjection.IsPending && !_summarySearchProjection.IsPending && _summaryDeferredRows is null &&
@@ -1231,7 +1234,7 @@ public partial class EstimateView
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
-            () => field is ("name" or "unit") ? BeginCostTabIdentityPreview(edit.Row, field, (string?)prepared.Intent.Changes[0].Desired.Value ?? "") :
+            () => field is ("name" or "unit") ? WithSummaryText(BeginCostTabIdentityPreview(edit.Row, field, (string?)prepared.Intent.Changes[0].Desired.Value ?? ""), prepared) :
                 field == "qty" ? BeginPreparedCostTabQuantityPreview(edit.Row, edit.MemberIds, prepared) :
                 BeginSummaryBurstPrice(burst, edit, prepared),
             CaptureScopedSummaryAckIdleRow(document, edit.Owner, edit.MemberIds));
@@ -1930,6 +1933,15 @@ public partial class EstimateView
                     }
                     else
                         _ = SubmitScalarCostTabQuantityAsync(prepared, ids, row.Name, text, row, () => ScopedSummaryInlineAdmissionCurrent(edit));
+                    return;
+                }
+                if (originalEdit?.IdentityTextField is not null)
+                {
+                    Action<PendingCellOutcome>? label = null;
+                    _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,
+                        ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit),
+                        cellOutcome: outcome => NotifyPendingCellOutcome(label, outcome),
+                        displayAccepted: () => label = WithSummaryText(BeginCostTabIdentityPreview(row, field, text.Trim()), prepared));
                     return;
                 }
                 Action<PendingCellOutcome>? transportDisplay = null;

@@ -270,10 +270,10 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
             // Rounded display text must not change an authoritative amount.
             decimal? confirmed = Source.WorkPrice is decimal prior && prior != 0m
                 ? Source.Qty * prior : null;
-            var qty = (_dirtyText & DirtyText.Qty) != 0 ? _parsedQty.Get(_qty) : Source.Qty;
-            var work = (_dirtyText & DirtyText.Work) != 0
+            var qty = PendingNumber("qty") ?? ((_dirtyText & DirtyText.Qty) != 0 ? _parsedQty.Get(_qty) : Source.Qty);
+            var work = PendingNumber("work_price") ?? ((_dirtyText & DirtyText.Work) != 0
                 ? (string.IsNullOrWhiteSpace(_work) ? 0m : _parsedWork.Get(_work))
-                : Source.WorkPrice;
+                : Source.WorkPrice);
             if (work == 0m || work is null && (_dirtyText & DirtyText.Work) == 0) return null;
             if (qty is null || work is null) return confirmed;
             try { return qty.Value * work.Value; }
@@ -371,30 +371,43 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     public string PreviewWorkText => PreviewNumber("work_price", WorkDisplayText);
     private string PreviewNumber(string field, string fallback) =>
         _numericPreviews?.TryGetValue(field, out var slot) == true ? slot.Text ?? fallback : fallback;
-    internal Action<PendingCellOutcome> BeginNumericPreview(string field, string text)
+    private decimal? PendingNumber(string field) => field == "price" ? _pricePreview?.Current?.Number :
+        _numericPreviews?.GetValueOrDefault(field)?.Current?.Number;
+
+    internal Action<PendingCellOutcome> BeginNumericPreview(string field, string text, decimal? number = null)
     {
-        if (field == "price") return BeginPricePreview(text);
+        if (field == "price") return BeginPricePreview(text, number);
         _numericPreviews ??= new();
         if (!_numericPreviews.TryGetValue(field, out var slot)) _numericPreviews[field] = slot = new();
-        var token = slot.Begin(text);
-        try { NotifyNumericPreviews(); }
+        var token = slot.Begin(text, number);
+        try { NotifyNumericPreviews(field); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
-        return outcome => { if (slot.Complete(token, outcome)) NotifyNumericPreviews(); };
+        return outcome => { if (slot.Complete(token, outcome)) NotifyNumericPreviews(field); };
     }
-    private void NotifyNumericPreviews()
+    private void NotifyNumericPreviews(string? field = null)
     {
-        OnPropertyChanged(nameof(PreviewQtyText));
-        OnPropertyChanged(nameof(PreviewPurchaseText));
-        OnPropertyChanged(nameof(PreviewWorkText));
+        if (field is null or "qty")
+        {
+            OnPropertyChanged(nameof(PreviewQtyText));
+            OnPropertyChanged(nameof(DisplayAmount));
+            OnPropertyChanged(nameof(DisplayAmountText));
+        }
+        if (field is null or "purchase_price") OnPropertyChanged(nameof(PreviewPurchaseText));
+        if (field is null or "work_price") OnPropertyChanged(nameof(PreviewWorkText));
+        if (field is null or "qty" or "work_price")
+        {
+            OnPropertyChanged(nameof(DisplayWorkAmount));
+            OnPropertyChanged(nameof(DisplayWorkAmountText));
+        }
     }
     private PendingCellDisplay? _pricePreview;
     public string PreviewPriceText => _pricePreview?.Text ?? DisplayPriceText;
     public string PreviewPriceStatus => IsGroup ? "" : _pricePreview?.Status ?? "";
 
-    internal Action<PendingCellOutcome> BeginPricePreview(string text)
+    internal Action<PendingCellOutcome> BeginPricePreview(string text, decimal? number = null)
     {
         var preview = _pricePreview ??= new PendingCellDisplay();
-        var edit = preview.Begin(text);
+        var edit = preview.Begin(text, number);
         try { NotifyPricePreview(); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         return outcome =>
@@ -416,6 +429,8 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     {
         OnPropertyChanged(nameof(PreviewPriceText));
         OnPropertyChanged(nameof(PreviewPriceStatus));
+        OnPropertyChanged(nameof(DisplayAmount));
+        OnPropertyChanged(nameof(DisplayAmountText));
     }
 
     // Python kp_editor._fill_pos: money(p.price) if p.price else "—" — a missing price is a dash,
@@ -457,13 +472,18 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
 
     private decimal OptimisticAmount()
     {
-        if ((_dirtyText & (DirtyText.Qty | DirtyText.Price)) == 0) return Source.Amount;
-        var qty = (_dirtyText & DirtyText.Qty) == 0 ? Source.Qty :
-            string.IsNullOrWhiteSpace(_qty) ? 0m : _parsedQty.Get(_qty);
-        var price = (_dirtyText & DirtyText.Price) == 0 ? Source.Price :
-            string.IsNullOrWhiteSpace(_price) ? 0m : _parsedPrice.Get(_price);
+        var pendingQty = PendingNumber("qty");
+        var pendingPrice = PendingNumber("price");
+        var preview = pendingQty.HasValue || pendingPrice.HasValue;
+        if (!preview && (_dirtyText & (DirtyText.Qty | DirtyText.Price)) == 0) return Source.Amount;
+        var qty = pendingQty ?? ((_dirtyText & DirtyText.Qty) == 0 ? Source.Qty :
+            string.IsNullOrWhiteSpace(_qty) ? 0m : _parsedQty.Get(_qty));
+        var price = pendingPrice ?? ((_dirtyText & DirtyText.Price) == 0 ? Source.Price :
+            string.IsNullOrWhiteSpace(_price) ? 0m : _parsedPrice.Get(_price));
         if (qty is null || price is null || qty < 0m || price < 0m) return Source.Amount;
-        try { return qty.Value * price.Value; }
+        // Pending S-01 cells carry exact desired native values, not rounded labels.
+        // Match EstimateReader.MakeRow; never mutate the acknowledged Source.
+        try { return preview ? Money.Round2(qty.Value * price.Value) : qty.Value * price.Value; }
         catch (OverflowException) { return Source.Amount; }
     }
 

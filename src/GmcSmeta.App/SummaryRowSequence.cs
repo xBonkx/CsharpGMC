@@ -61,6 +61,19 @@ internal static class SummaryRowSequence
         return order;
     }
 
+    internal static bool KeepsBurstOwners(IReadOnlyList<Row> original, IReadOnlyList<Row> order, IEnumerable<long> held)
+    {
+        var ids = held.ToHashSet();
+        var visible = order.ToHashSet(ReferenceEqualityComparer.Instance);
+        foreach (var row in original)
+            if (row.Kind == "pos" && row.MemberIds is [var id] && ids.Contains(id))
+            {
+                if (!visible.Contains(row) || id != row.PositionId) return false;
+                ids.Remove(id);
+            }
+        return ids.Count == 0;
+    }
+
     // Ordinary cell edits leave the row identities in the same order. Prove
     // uniqueness on both sides before changing any live row. In this case
     // there is no need for two identity maps, a target array or move probes.

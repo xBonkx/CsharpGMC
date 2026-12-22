@@ -1,4 +1,5 @@
 using GmcSmeta.App;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
@@ -60,6 +61,29 @@ public sealed class PendingEstimatePriceTests
         Assert.False(state.Complete(first, PendingCellOutcome.Rejected));
         Assert.Equal("Сохраняется", state.Status);
         Assert.True(state.Complete(second, PendingCellOutcome.Confirmed));
+    }
+
+    [Fact]
+    public void ExactIndependentPendingAmountsComposeAndRollbackOnlyTheirOwnField()
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт",
+            2m, 3m, 6m, null, false, "") { WorkPrice = 4m };
+        var row = new EditableEstimateRow(source);
+        var qty = row.BeginNumericPreview("qty", "2,123", 2.12345m);
+        var price = row.BeginNumericPreview("price", "5,01", 5.005m);
+        var work = row.BeginNumericPreview("work_price", "1,23", 1.234m);
+        Assert.Equal(Money.Round2(2.12345m * 5.005m), row.DisplayAmount);
+        Assert.Equal(2.12345m * 1.234m, row.DisplayWorkAmount);
+        Assert.Same(source, row.Source);
+        Assert.Equal(6m, row.Source.Amount);
+        price(PendingCellOutcome.Rejected);
+        Assert.Equal(Money.Round2(2.12345m * 3m), row.DisplayAmount);
+        Assert.Equal(2.12345m * 1.234m, row.DisplayWorkAmount);
+        qty(PendingCellOutcome.Uncertain);
+        work(PendingCellOutcome.Confirmed);
+        Assert.True(row.TryReuseAuthoritative(source));
+        Assert.Equal(6m, row.DisplayAmount);
+        Assert.Equal(8m, row.DisplayWorkAmount);
     }
 
     [Fact]

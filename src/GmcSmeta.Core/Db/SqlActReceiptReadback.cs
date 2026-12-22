@@ -12,7 +12,7 @@ internal static class SqlActReceiptReadback
 {
     internal static bool Matches(SqlConnection conn, SqlTransaction tx, long contractId, long actId,
         SqlWritePreparedCommand command, SqlWriteReceipt receipt, long createdActId, long createdPositionId,
-        CancellationToken token)
+        CancellationToken token,IReadOnlyDictionary<long,SqlActQuantityCommand.Original>? freshQuantities=null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn,tx);
         if (receipt.OperationId != command.Intent.OperationId ||
@@ -21,6 +21,9 @@ internal static class SqlActReceiptReadback
             receipt.Changes.Count != command.Intent.Changes.Count ||
             !command.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,contractId,SqlWriteScopeRole.State),out _))
             return false;
+        if(createdActId==0 && createdPositionId==0 && freshQuantities is not null &&
+            command.Adapter is SqlActQuantityCommand single && single.ProvesSingleReadback(contractId,actId,receipt,freshQuantities))
+            return true;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;
         // A linked charge can still match its exact amount after the annex is

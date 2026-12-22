@@ -1,0 +1,138 @@
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App;
+
+public partial class EstimateView
+{
+    // One immutable postimage per admitted operation, shared by every row painted for that command.
+    // These records never enter the feed cursor, the editable rows, export or the SQL writer.
+    internal sealed record MaterialMoneyBatch(IReadOnlyDictionary<long, CostMaterialsPosition> Before,
+        IReadOnlyDictionary<long, CostMaterialsPosition> After);
+    public sealed partial class MaterialsRow
+    {
+        internal MaterialMoneyBatch? PreparedMoneyBatch { get; set; }
+        internal MaterialsRow? AggregateMoney { get; private set; }
+        internal void ShowAggregateMoney(MaterialsRow? next)
+        {
+            AggregateMoney = next;
+            foreach (var property in new[] { nameof(PendingAmountText), nameof(PendingPurchaseAmount), nameof(PendingMarginText), nameof(PendingMarginNegative) })
+                PropertyChanged?.Invoke(this, new(property));
+        }
+    }
+
+    private readonly GridSearchRequestSlot _materialsAggregateWork = new();
+    private bool _materialsAggregateQueued, _materialsAggregatePainted;
+    private HashSet<MaterialsRow> _materialsAggregateHeaders = [];
+    internal sealed record MaterialAggregate((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) Tiles,
+        Dictionary<MaterialsRow, MaterialsRow> Headers);
+
+    internal static MaterialAggregate? ProjectMaterialsAggregate(CostMaterialsData data, string mode, IReadOnlyList<MaterialsRow> built,
+        IReadOnlyList<MaterialMoneyBatch> drafts, MaterialsTileTotals.GroupedCounts? grouped, MaterialsTileTotals.TotalCounts? ordered,
+        CancellationToken token)
+    {
+        var before = new Dictionary<long, CostMaterialsPosition>(); var after = new Dictionary<long, CostMaterialsPosition>();
+        foreach (var draft in drafts)
+            foreach (var (id, value) in draft.After)
+            {
+                token.ThrowIfCancellationRequested();
+                // Different operations on one unresolved position cannot be ordered by a view.
+                if (!draft.Before.TryGetValue(id, out var original) || !before.TryAdd(id, original) || value.Id != id) return null;
+                after.Add(id, value);
+            }
+        var matched = 0; var exact = true;
+        var positions = CostRowPreview.MapSelected(data.Positions, after.Keys.ToHashSet(), static p => p.Id, p =>
+        {
+            token.ThrowIfCancellationRequested();
+            matched++; exact &= ReferenceEquals(p, before[p.Id]); return after[p.Id];
+        });
+        if (!exact || matched != after.Count) return null;
+        var next = data with { Positions = positions };
+        var plan = MaterialsKpPatchPlan.TryCreate(data, next, after.Count, mode);
+        if (plan is null) return null;
+        var headers = new Dictionary<MaterialsRow, MaterialsRow>();
+        if (mode == "kp")
+        {
+            var counts = grouped is null ? null : MaterialsTileTotals.TryApplyExactDelta(grouped, plan);
+            counts ??= MaterialsTileTotals.CountBySystem(positions, token);
+            foreach (var header in built.Where(r => r.IsSystemHeader && plan.FinancialSystems.Contains(r.SystemId)))
+                headers[header] = MaterialsKpHeader(header.SystemId, header.Num, header.Name, false, counts.BySystem.GetValueOrDefault(header.SystemId));
+            return new(counts.Total, headers);
+        }
+        var all = ordered is null ? null : MaterialsTileTotals.TryApplyExactTotalDelta(ordered, plan);
+        all ??= MaterialsTileTotals.CountSnapshot(positions, token);
+        if (plan.Changed.Count != 0)
+        {
+            // Assemble whole original groups, including filtered/collapsed peers — not merely the selected rows.
+            var byId = positions.ToDictionary(p => p.Id);
+            var patches = PrepareMaterialsOrderedPatch(plan, new MaterialsKpRowIndex(built), byId, [], int.MaxValue, token);
+            if (patches is not null)
+                foreach (var p in patches.Where(p => p.Row.IsGroup)) headers[p.Row] = p.Next;
+        }
+        return new(all.Total, headers);
+    }
+
+    private void QueueMaterialsAggregate()
+    {
+        if (_materialsAggregateQueued) return;
+        _materialsAggregateQueued = true;
+        _materialsAggregateWork.Cancel();
+        Dispatcher.InvokeAsync(RefreshMaterialsAggregate, System.Windows.Threading.DispatcherPriority.DataBind);
+    }
+
+    // A native publication/revisit wins even if the same editable row instances were reused.
+    private void ResetMaterialsAggregate(bool restoreTiles = false)
+    {
+        _materialsAggregateWork.Cancel();
+        var wasPainted = _materialsAggregatePainted;
+        _materialsAggregatePainted = false;
+        if (restoreTiles && wasPainted && !_detached && _materialsData is {} data)
+        {
+            if (ReferenceEquals(data, _materialsKpPublished) && _materialsKpCounts is {} grouped) MaterialsFillTiles(grouped.Total);
+            else if (ReferenceEquals(data, _materialsOrderedPublished?.Data) && _materialsOrderedPublished is {} ordered) MaterialsFillTiles(ordered.Counts.Total);
+        }
+        foreach (var header in _materialsAggregateHeaders.ToArray())
+            if (_materialsAggregateHeaders.Remove(header)) header.ShowAggregateMoney(null);
+    }
+
+    private async void RefreshMaterialsAggregate()
+    {
+        _materialsAggregateQueued = false;
+        using var request = _materialsAggregateWork.Begin();
+        var data = _materialsData; var built = _materialsBuilt; var visit = _materialsFeedVisit; var mode = _materialsMode;
+        var order = _materialsOrderVersion; var sort = _materialsSort;
+        bool Current() => order == _materialsOrderVersion && sort == _materialsSort && request.IsCurrent && !_detached && _visibleEstimateMode == "materials" && visit == _materialsFeedVisit &&
+            mode == _materialsMode && ReferenceEquals(built, _materialsBuilt) && ReferenceEquals(data, _materialsData);
+        if (data is null || !Current()) return;
+        var pending = _materialsSalePreviews.Values.Where(v => v.Visit == visit && ReferenceEquals(v.Snapshot, data) && v.Financial).ToArray();
+        var grouped = ReferenceEquals(data, _materialsKpPublished) ? _materialsKpCounts : null;
+        var ordered = ReferenceEquals(data, _materialsOrderedPublished?.Data) ? _materialsOrderedPublished?.Counts : null;
+        if (grouped is null && ordered is null) return;
+        var baseline = grouped?.Total ?? ordered!.Total;
+        void Paint(MaterialAggregate? projected)
+        {
+            var fresh = projected?.Headers;
+            _materialsAggregatePainted = projected is not null;
+            foreach (var header in _materialsAggregateHeaders.ToArray())
+            {
+                if (!Current()) return;
+                if (fresh?.ContainsKey(header) != true && _materialsAggregateHeaders.Remove(header)) header.ShowAggregateMoney(null);
+            }
+            if (fresh is not null) foreach (var (header, amount) in fresh)
+            {
+                if (!Current()) return;
+                _materialsAggregateHeaders.Add(header); header.ShowAggregateMoney(amount);
+            }
+            if (Current()) MaterialsFillTiles(projected?.Tiles ?? baseline);
+        }
+        try
+        {
+            if (pending.Length == 0 || pending.Any(v => v.Batch is null)) { if (_materialsAggregatePainted) Paint(null); return; }
+            var batches = pending.Select(v => v.Batch!).Distinct().ToArray();
+            var projected = await Task.Run(() => ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token), request.Token);
+            if (Current()) Paint(projected);
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); if (Current() && _materialsAggregatePainted) Paint(null); }
+    }
+}

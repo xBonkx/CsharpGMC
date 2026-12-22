@@ -179,7 +179,7 @@
               HorizontalGridLinesBrush="#E9EEF5" VerticalGridLinesBrush="#EDF1F7"
               BorderThickness="0" Background="#FFFFFF"
               BeginningEdit="SummaryGrid_BeginningEdit" PreparingCellForEdit="SummaryGrid_PreparingCellForEdit"
-              CellEditEnding="SummaryGrid_CellEditEnding" ContextMenuOpening="SummaryGrid_ContextMenuOpening"
+              RowEditEnding="SummaryGrid_RowEditEnding" CellEditEnding="SummaryGrid_CellEditEnding" ContextMenuOpening="SummaryGrid_ContextMenuOpening"
               ScrollViewer.CanContentScroll="True"
               ScrollViewer.HorizontalScrollBarVisibility="Auto"
               ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.IsDeferredScrollingEnabled="False">

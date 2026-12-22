@@ -18,6 +18,41 @@ public sealed class KsPendingFinancialTotalsTests
         ContractId:41,Materials:materials,VatRate:20,VatOnTop:true,RoundRows:round);
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public void ConfirmedSingleQuantityUsesOnlyFreshNativeOwnedRow(int desired)
+    {
+        var header=Header();
+        var before=NativeRow(61,1,1.005,2);
+        var original=new SqlActQuantityCommand.Original(header,[before],[]);
+        var nonce=Guid.NewGuid().ToString("N"); var session=Guid.NewGuid();
+        SqlActQuantityCommand Prepare() => SqlActQuantityCommand.CreateOwnedSchema32(nonce,original,
+            Guid.NewGuid(),session,new Dictionary<long,decimal>{[61]=desired});
+        var command=Prepare();
+        SqlWriteReceipt Receipt(SqlActQuantityCommand c)=>new(c.Intent,c.Intent.Changes.Select(x=>new SqlWriteAppliedChange(x.Target,x.Expected,x.Desired)));
+        var receipt=Receipt(command);
+        var after=before with { Quantity=receipt.Changes.Single().After };
+        bool Matches(SqlActQuantityCommand.Row row,SqlWriteReceipt? evidence=null,SqlActQuantityCommand.Original? basis=null)=>
+            command.ProvesSingleReadback(41,51,evidence??receipt,new Dictionary<long,SqlActQuantityCommand.Original>
+                {[61]=basis??(original with {Rows=[row]})});
+        Assert.True(Matches(after));
+        Assert.False(Matches(after with {Quantity=before.Quantity}));
+        Assert.False(Matches(after with {SystemId=72}));
+        Assert.False(Matches(after with {ActId=52}));
+        Assert.False(Matches(after,basis:original with {Header=Header()})); // different epoch
+        Assert.False(Matches(after,Receipt(Prepare()))); // another real command, same quantity
+        if(desired==0) Assert.False(Matches(after with {Quantity=V(0)})); // missing line is not SQL zero
+        else
+        {
+            Assert.False(Matches(after with {Quantity=V(Math.BitIncrement((double)desired))}));
+            Assert.False(Matches(after with {HistoricalPrice=Math.BitIncrement(1.005)}));
+            Assert.False(Matches(after with {HistoricalWorkPrice=Math.BitIncrement(2d)}));
+            // Source price changed but this existing line still has the same exact historical price.
+            Assert.True(Matches(after with {Price=V(9),HistoricalPrice=1.005}));
+        }
+    }
+
+    [Theory]
     [InlineData(true,2)]
     [InlineData(false,2)]
     [InlineData(true,0)]

@@ -89,6 +89,11 @@ public partial class EstimateView
                 ? PrepareFirstSupplier(absence)
                 : result.CreateByName ? PrepareNewSupplier() : PrepareKnownSupplier();
             var cellOutcome = pending;
+            if (result.Original is not null && !result.CreateByName && edit.Data is { } data &&
+                SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes,
+                    [(position, frozen.ProcurementId, frozen.SupplierId, frozen.SupplierName)],
+                    result.Choice?.Id, result.Choice?.Name ?? "") is { } labels)
+                cellOutcome = WithSummaryDraft(pending, prepared, new(labels, true, true, Text: true));
             pending = null; // From handoff on, only the FIFO/readback may settle this display.
             await SubmitScopedCellAsync(prepared, [position], row.Name, "supplier", input,
                 ownerBeforeAdmission: () => selectionCurrent?.Invoke() != false && session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
@@ -227,6 +232,8 @@ public partial class EstimateView
             if (!Ready()) throw new SqlWriteDependencyException("Изменилось выделение. Откройте меню снова.");
 
             pending = BeginSummaryDisplay(rows, "supplier", input, OwnerCurrent);
+            string? resolvedName = null;
+            long? resolvedId = null;
             var prepared = await Task.Run(() =>
             {
                 var captured = SqlFeedSnapshot.RunOwnedSchema32OnWorker(connection, nonce, (conn, tx, token) =>
@@ -269,6 +276,8 @@ public partial class EstimateView
                         return SqlWriteExecutor.Prepare(typed.Intent, typed);
                     }
                     if (native.All(row => Equals(row.Value.Value, choice?.Id))) return null;
+                    resolvedName = choice?.Name ?? "";
+                    resolvedId = choice?.Id;
                     var command = SqlProcurementFieldCommand.AssignOwnedSummarySupplierSelection(nonce, native,
                         Guid.NewGuid(), session, choice, Guid.NewGuid());
                     return SqlWriteExecutor.Prepare(command.Intent, command);
@@ -301,6 +310,11 @@ public partial class EstimateView
                 return;
             }
             var cellOutcome = pending;
+            if (resolvedName is not null && _costSummaryData is { } data &&
+                SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes,
+                    batch.Select(t => (t.Id, t.SelectedOriginal.ProcurementId, t.SelectedOriginal.SupplierId,
+                        t.SelectedOriginal.SupplierName)), resolvedId, resolvedName) is { } labels)
+                cellOutcome = WithSummaryDraft(pending, prepared, new(labels, true, true, Text: true));
             pending = null;
             await SubmitScopedCellAsync(prepared, ids, "Поставщик выбранных позиций", "supplier", input,
                 ownerBeforeAdmission: OwnerCurrent, cellOutcome: cellOutcome);

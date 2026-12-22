@@ -23,6 +23,43 @@ public sealed class SqlEstimateIdentityTests
         new SqlWriteReceipt(step.Intent, step.Intent.Changes.Select(c => new SqlWriteAppliedChange(c.Target, c.Expected, c.Desired))));
 
     [Theory]
+    [InlineData("main", false)]
+    [InlineData("dop", false)]
+    [InlineData("kp", true)]
+    [InlineData("kp", false)]
+    public void IndependentComponentTextsProveSharedParentAndBothCatalogs(string kind, bool stage)
+    {
+        var owner = Owner(kind, stage);
+        var parent = R(1); var left = R(2, parent: 1) with { StageSource = stage ? 12 : null, SourceOwner = owner.StageOf };
+        var right = R(3, parent: 1);
+        SqlEstimateIdentityOriginal Snap(params Row[] rows) => new(Nonce, owner, rows) { EstimateCells = true };
+        var before = Snap(parent, left, right);
+        Assert.True(SqlEstimateIdentityCommand.SupportsEstimateTextBurst(before, 2, "name"));
+        Assert.True(SqlEstimateIdentityCommand.SupportsEstimateTextBurst(before, 3, "unit"));
+        Assert.False(SqlEstimateIdentityCommand.SupportsEstimateTextBurst(before, 1, "name"));
+        Assert.False(SqlEstimateIdentityCommand.SupportsEstimateTextBurst(Snap(parent with { Extra = V("{\"m2\":true}") }, left), 2, "name"));
+        Assert.False(SqlEstimateIdentityCommand.SupportsEstimateTextBurst(Snap(parent, left with { StageSource = 12, SourceOwner = 333 }), 2, "name"));
+        var session = Guid.NewGuid();
+        var a = SqlEstimateIdentityCommand.Create(before, "name", [2], "Фланец", Guid.NewGuid(), session);
+        var b = SqlEstimateIdentityCommand.Create(before, "unit", [3], "пар", Guid.NewGuid(), session);
+        Assert.DoesNotContain(a.Intent.Changes, c => b.Intent.Expectations.Any(e => e.Target == c.Target));
+        Assert.DoesNotContain(b.Intent.Changes, c => a.Intent.Expectations.Any(e => e.Target == c.Target));
+        var afterLeft = left with { Name = V("Фланец"), Catalog = V(80L) };
+        var afterRight = right with { Unit = V("пар"), Catalog = V(81L) };
+        var observed = Snap(parent, afterLeft, afterRight);
+        var ap = a.EncodeProof(new Dictionary<long, SqlEstimateIdentityCommand.CatalogDelta> { [2] = new(71, 80) });
+        var bp = b.EncodeProof(new Dictionary<long, SqlEstimateIdentityCommand.CatalogDelta> { [3] = new(71, 81) });
+        Assert.True(a.MatchesRootTextReceipt(Confirm(a).Receipt!, observed, ap, false));
+        Assert.True(b.MatchesRootTextReceipt(Confirm(b).Receipt!, observed, bp, false));
+        Assert.False(a.MatchesRootTextReceipt(Confirm(a).Receipt!, observed, bp, false));
+        Assert.False(a.MatchesRootTextReceipt(Confirm(a).Receipt!, Snap(parent with { Name = V("чужая правка") }, afterLeft), ap, false));
+        Assert.False(a.MatchesRootTextReceipt(Confirm(a).Receipt!, Snap(parent, afterLeft with { SourceOwner = 123 }), ap, false));
+        Assert.False(a.MatchesRootTextReceipt(Confirm(a).Receipt!, Snap(afterLeft), ap, false));
+        var undo = b.CreateInverse(session, Confirm(b), Guid.NewGuid());
+        Assert.Equal(3, Assert.Single(undo.Intent.Changes).Target.Id);
+    }
+
+    [Theory]
     [InlineData("name", "Другое")]
     [InlineData("unit", "шт.")]
     public void IndependentRootTextRequiresOwnCatalogArtifactAndFullNativeOwner(string field, string input)

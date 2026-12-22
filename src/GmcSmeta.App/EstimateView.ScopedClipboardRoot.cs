@@ -218,21 +218,7 @@ public partial class EstimateView
             EstimateWriteStateCurrent() && ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity &&
             _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
         var roots = pastedFamily?.Rows ?? bundle ?? [row];
-        var headerSource = CanShowPendingInsert ? RowViewIndex.FindSection(source.SystemId)?.Source : null;
-        var firstDraftId = _nextPendingInsertId;
-        var nextDraftId = firstDraftId;
-        var hideParts = _ordinaryComponentsCollapsed;
-        List<EditableEstimateRow>? detached = null;
-        var display = ScopedInsertBlockDisplay(BeforeAdmission, visible =>
-        {
-            if (detached is not { Count: > 0 } || _nextPendingInsertId != firstDraftId || hideParts != _ordinaryComponentsCollapsed ||
-                !visible.Any(r => !r.IsCollapsed && ReferenceEquals(r.Source, headerSource)))
-                return null;
-            var at = PendingInsertIndex(visible, source.SystemId, anchor.Id);
-            if (at < 0) return null;
-            _nextPendingInsertId = nextDraftId; // publish the reserved local range only on this UI owner
-            return (at, detached);
-        });
+        var display = ScopedPasteDisplay(BeforeAdmission, source.SystemId);
         var result = PendingCellOutcome.Rejected; // preflight/read failures have not taken a FIFO ticket
         try
         {
@@ -247,11 +233,7 @@ public partial class EstimateView
                 family ? SqlRootPositionInsertCommand.SupportsClipboardFamily(section,row,anchorId) :
                 bundle is null ? SqlRootPositionInsertCommand.SupportsClipboardRoot(section,row,anchorId) :
                     SqlRootPositionInsertCommand.SupportsClipboardBatch(section,bundle,anchorId);
-                if (supported && headerSource is not null)
-                {
-                    detached = BuildValidatedBulkInsertRows(headerSource, roots, ref nextDraftId);
-                    if (hideParts) detached.RemoveAll(r => r.IsSub);
-                }
+                if (supported) display.Prepare(roots, anchor.Id);
                 return supported;
             }))
                 throw new SqlWriteDependencyException("Неподходящее место вставки: эта строка или порядок раздела не поддерживаются в S-01.");

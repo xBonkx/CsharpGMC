@@ -444,6 +444,7 @@ public partial class EstimateView
     {
         if (field is "name" or "unit")
             return !_materialsFilterDeferred && MaterialsPanel.IsVisible && _scopedMaterialsCursor is { } visible &&
+                (_materialsMode != "sup" || row.Parent is { } header && GridSelectionScope.IsCurrentRow(MaterialsGrid, header)) &&
                 IdentityBurstReady(MaterialsCostTabIdentity(row, field, visible), row.PositionId, field, "materials");
         if (field is not ("qty" or "price" or "purchase_price") || _materialsMode != "kp" ||
             _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible || _inlineStagesOn || _doc.IsStage || !_isKp ||
@@ -470,10 +471,17 @@ public partial class EstimateView
         if (_estimate is not { } document || _scopedCursor is not { } owner || MaterialsGrid is not { } grid ||
             !ReferenceEquals(editor, _scopedMaterialsEditor) || editor.Ids is not [var id] || row.PositionId != id ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, editor.Nonce, owner.ProtocolEpoch)) return false;
+        var mode = _materialsMode; var parent = row.Parent;
+        if (mode != "kp" && (mode != "sup" || editor.CostTabIdentity is null ||
+            !MaterialsIdentityVisualTarget(mode, row) || prepared.Adapter is not SqlEstimateIdentityCommand { IsCostTabRootText: true }))
+            return false;
         var source = grid.ItemsSource; var original = row.Source; var observed = _materialsFeedObserved;
         var order = _materialsOrderVersion; var load = _materialsLoadVersion;
         bool Owns() => !_detached && _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible &&
-            _materialsMode == "kp" && editor.Visit == _materialsFeedVisit && editor.Contract == _contractId &&
+            mode == _materialsMode && ReferenceEquals(parent, row.Parent) &&
+            (mode != "sup" || MaterialsIdentityVisualTarget(mode, row) && parent is not null && GridSelectionScope.IsCurrentRow(grid, parent) &&
+                ReferenceEquals(editor.CostTabIdentity, MaterialsCostTabIdentity(row, editor.Field, editor.Cursor))) &&
+            editor.Visit == _materialsFeedVisit && editor.Contract == _contractId &&
             ReferenceEquals(editor.Snapshot, _materialsData) && ReferenceEquals(editor.Originals, _scopedMaterialsCells) &&
             ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
             ReferenceEquals(original, row.Source) && ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(source, grid.ItemsSource) &&
@@ -1226,6 +1234,8 @@ public partial class EstimateView
     private void PublishMaterialsRows((decimal Rev, decimal Cost, decimal Cov, int Missing, int NoPrice) counts,
         bool preserveRows)
     {
+        ResetMaterialsAggregate();
+        if (_materialsSalePreviews.Count != 0) QueueMaterialsAggregate();
         MaterialsFillTiles(counts);
         MaterialsSyncFilters(counts);
         MaterialsFillSystemFilter();

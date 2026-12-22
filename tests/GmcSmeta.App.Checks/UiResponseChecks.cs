@@ -77,6 +77,7 @@ internal static class UiResponseChecks
         CheckPreparedSummaryClear();
         CheckPreparedSummaryGroupDisplay();
         CheckMaterialsBulkMarkup();
+        CheckMaterialsGroupAndTiles();
         CheckMaterialsSupplierTree();
         CheckFilteredSummaryClearAndTransport();
         CheckPreparedSummaryDependentAmounts();
@@ -193,6 +194,36 @@ internal static class UiResponseChecks
         Require(row.PendingSupplier == "Ввод ?", "Unknown supplier request lost its ambiguity.");
         row.CompleteSalePreview(edit, PendingCellOutcome.Rejected);
         Require(row.PendingSupplier == "Старый", "Rejected free-form supplier did not restore the previous name.");
+    }
+
+    private static void CheckMaterialsGroupAndTiles()
+    {
+        var a = new CostMaterialsPosition(1, 8, null, "A", "м", 1.5m, 2m, 1m, null, "П", "", "", false);
+        var b = a with { Id = 2, Qty = 2m, Price = 3m, Fact = 0m };
+        var hidden = a with { Id = 3, ParentId = a.Id, Qty = 2m, Plan = 1.25m };
+        var d = a with { Id = 4, SystemId = 9, Qty = 1m, Price = 5m, Plan = 2m, Name = "D" };
+        var data = new CostMaterialsData([(8, "S", false, null), (9, "T", false, null)], [a,b,hidden,d], 10m, 4m, false);
+        EstimateView.MaterialMoneyBatch Draft(CostMaterialsPosition original, CostMaterialsPosition next) =>
+            new(new Dictionary<long, CostMaterialsPosition> { [original.Id] = original }, new Dictionary<long, CostMaterialsPosition> { [original.Id] = next });
+        var first = Draft(a, a with { Qty = 2m, Price = 4m }); var second = Draft(b, b with { Price = 1m });
+        var header = new EstimateView.MaterialsRow { IsSystemHeader = true, SystemId = 8 };
+        var grouped = MaterialsTileTotals.CountBySystem(data.Positions);
+        var together = EstimateView.ProjectMaterialsAggregate(data, "kp", [header], [first, second], grouped, null, default)!;
+        var tiles = MaterialsTileTotals.IncludeTransport(together.Tiles, data.TransportAmount, data.TransportCost);
+        Require(tiles == (25m, 10.5m, 25m) && together.Headers[header].AmountText == "10,00" &&
+            together.Headers[header].CostSumText == "4,50", "Independent edits must compose; hidden components and transport must not disappear.");
+        var laterOnly = EstimateView.ProjectMaterialsAggregate(data, "kp", [header], [second], grouped, null, default)!;
+        Require(laterOnly.Tiles.Rev == 10m && laterOnly.Headers[header].AmountText == "5,00", "Rejecting one draft must not remove another.");
+        var (tree, _) = EstimateView.BuildSupplierDisplayTree(data, new HashSet<long>(), "", 2, "sup_same", "name", new());
+        var partial = EstimateView.ProjectMaterialsAggregate(data, "sup_same", tree, [first], null, MaterialsTileTotals.CountSnapshot(data.Positions), default)!;
+        var group = tree.Single(r => !r.IsSystemHeader && r.IsGroup && r.MemberIds.Contains(a.Id));
+        var supplier = tree.Single(r => r.IsSystemHeader);
+        Require(partial.Headers[group].AmountText == "14,00" && partial.Headers[group].MarginText == "12,00" &&
+            partial.Headers[supplier].CostSumText == "4,00" && a.Price == 2m && a.Qty == 1.5m,
+            "The complete groups, including the untouched sibling and the destination supplier header, use native rounding.");
+        Require(EstimateView.ProjectMaterialsAggregate(data, "kp", [header], [first, Draft(a, a with { Price = 9m })], grouped, null, default) is null &&
+            EstimateView.ProjectMaterialsAggregate(data, "kp", [header], [Draft(a with { Name = "Old view" }, a)], grouped, null, default) is null,
+            "Overlapping or stale drafts cannot produce a total.");
     }
 
     private static void CheckMaterialsBulkMarkup()

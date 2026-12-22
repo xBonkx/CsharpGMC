@@ -350,6 +350,13 @@ internal static class EstimateGridRowUpdateChecks
             !drafts[1].IsSub || drafts[2].Source.ParentPositionId is not null)
             throw new Exception("Invalid provisional batch identity, hierarchy or financial presentation.");
 
+        var boundary = new CopiedRow("Округление", "шт", 0.5m, 2.00999951m, null, "", "", null) { WorkPrice = 3.33333351m };
+        var passiveId = -12;
+        var passive = EstimateView.BuildValidatedBulkInsertRows(heading.Source, [boundary], ref passiveId, nativeAmounts: true).Single();
+        if (passive.DisplayAmountText != EstimateVisualPolicy.Money(1.01m) || passive.DisplayWorkAmount != 1.666667m ||
+            passive.Source.PurchasePrice is not null || passive.Source.Amount != 0m || !passive.IsVirtual)
+            throw new Exception("S-01 passive row must display the native-read amount, never an authoritative total.");
+
         drafts[0].SetEditAmountPreview(false, 60m, 15m);
         if (drafts[0].DisplayAmountText != EstimateVisualPolicy.Money(60m) ||
             drafts[0].Source.Amount != 0m || drafts[0].DisplayWorkAmount != 15m ||
