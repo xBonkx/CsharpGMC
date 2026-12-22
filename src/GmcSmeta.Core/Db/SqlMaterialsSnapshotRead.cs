@@ -57,7 +57,7 @@ internal static class SqlMaterialsSnapshotRead
         SELECT pm.epoch,p.system_id,c.object_id,p.name,p.unit,p.catalog_item_id,p.price,c.name,sy.name,c.form,
                p.purchase_price,p.formulas,pr.id,pr.cost_price,p.id,
                p.stage_src,p.parent_id,p.out_of_kp,p.qty,p.work_price,p.work_sell,p.work_cost,
-               sup.name,p.cost_color,p.cost_note,p.extra_json,p.[order],sy.[order],sy.contract_id
+               sup.name,p.cost_color,p.cost_note,p.extra_json,p.[order],sy.contract_id
         FROM dbo.positions p
         JOIN dbo.systems sy ON sy.id=p.system_id
         JOIN @owners o ON o.id=sy.contract_id
@@ -68,14 +68,12 @@ internal static class SqlMaterialsSnapshotRead
         ORDER BY p.id;
         """;
 
-    private const string SystemsSql = """
-        SELECT id, name, parent_id FROM dbo.systems WHERE contract_id=@owner ORDER BY [order], id;
-        """;
+    internal static readonly string BatchSql = DocumentSql + "\n" +
+        SqlLinkedFinancialGraph.BatchSql(PositionsSql, materialSystems: true);
 
     private const int OutOfKp = 17;
     private const int PositionOrder = 26;
-    private const int SystemOrder = 27;
-    private const int ContractId = 28;
+    private const int ContractId = 27;
     // Native graph cells of a position row, id first, in the order of the plain graph statement.
     internal static readonly int[] PositionGraphOrdinals = [14, 3, 4, 1, 15, 16, 17, 18, 6, 10, 11, 19, 20, 21];
     internal static readonly SqlServerCostSummary.MaterialsPositionOrdinals PositionOrdinals = new(
@@ -91,17 +89,28 @@ internal static class SqlMaterialsSnapshotRead
         bool captureProcurementIdentity, bool graphAndMarkup, Action<CostMaterialsData>? displayReady = null)
     {
         SqlFeedSnapshot.RequireSnapshot(conn, tx);
-        if (!graphAndMarkup)
+        Result DisplayOnly()
         {
+            token.ThrowIfCancellationRequested();
             var data = SqlServerCostSummary.MaterialsDataInSnapshot(conn, tx, contractId, token, captureProcurementIdentity);
             displayReady?.Invoke(data);
-            return new(data);
+            return new(data) { GraphRequested = graphAndMarkup };
         }
-        using var read = new SqlCommand(DocumentSql + "\n" + SystemsSql + "\n" + SqlLinkedFinancialGraph.BatchSql(PositionsSql), conn, tx);
+        if (!graphAndMarkup) return DisplayOnly();
+        using var read = new SqlCommand(BatchSql, conn, tx);
         read.Parameters.Add("@owner", SqlDbType.BigInt).Value = contractId;
-        using var cancellation = SqlReadCancellation.Register(read, token);
-        using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(read, token);
-        return Read(r, contractId, captureProcurementIdentity, token, displayReady);
+        try
+        {
+            using var cancellation = SqlReadCancellation.Register(read, token);
+            using var r = (SqlDataReader)SqlReadCancellation.ExecuteReader(read, token);
+            return Read(r, contractId, captureProcurementIdentity, token, displayReady);
+        }
+        catch (SqlLinkedFinancialGraph.IncompleteMaterialSystems)
+        {
+            // The first reader has been disposed. Re-read the authoritative table in the
+            // same Snapshot; no graph/markup proof from an inconsistent set is published.
+            return DisplayOnly();
+        }
     }
 
     /// <summary>Разбор уже выполняющегося пакета приведённой формы; SQL здесь не выполняется.</summary>
@@ -110,7 +119,7 @@ internal static class SqlMaterialsSnapshotRead
     {
         var owner = (long)contractId;
         var document = default(DocumentRow);
-        var systems = new List<(long Id, string Name, bool IsSub, long? ParentId)>();
+        var systems = new Dictionary<long, (string Name, long? Parent, long? Order)>();
         var positions = new List<(long? SystemOrder, long SystemId, long? Order, CostMaterialsPosition Position)>();
         var roots = new List<SqlMaterialMarkupOriginal.RootCoordinate>();
         var operands = new Dictionary<long, SqlMaterialMarkupOriginal>();
@@ -126,14 +135,15 @@ internal static class SqlMaterialsSnapshotRead
                 Flag(r, 3),
                 Flag(r, 4) && Flag(r, 5) && Flag(r, 6) && !Flag(r, 7));
         token.ThrowIfCancellationRequested();
-        if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
-        while (r.Read())
+        // The graph reads every owner's systems once in native ID order. Keep the
+        // displayed owner's rows, including empty sections; never use linked-stage rows.
+        void CaptureSystem(DbDataReader row)
         {
             token.ThrowIfCancellationRequested();
-            systems.Add((SqlInteger.ReadInt64(r, 0), r.IsDBNull(1) ? "" : r.GetString(1), !r.IsDBNull(2),
-                r.IsDBNull(2) ? null : SqlInteger.ReadInt64(r, 2)));
+            if (SqlInteger.ReadInt64(row, 2) != owner) return;
+            if (!systems.TryAdd(SqlInteger.ReadInt64(row, 0), (row.IsDBNull(1) ? "" : row.GetString(1),
+                Order(row, 5), Order(row, 6)))) throw new SqlLinkedFinancialGraph.IncompleteMaterialSystems();
         }
-        token.ThrowIfCancellationRequested();
 
         // Каждая строка позиций пакета: таблица и выбор наценки — только строки открытого
         // документа, входящие в КП; граф получает все строки прежним разбором.
@@ -142,7 +152,8 @@ internal static class SqlMaterialsSnapshotRead
             token.ThrowIfCancellationRequested();
             if (SqlInteger.ReadInt64(row, ContractId) != owner || Flag(row, OutOfKp)) return;
             var position = SqlServerCostSummary.ReadMaterialsPosition(row, PositionOrdinals, captureProcurementIdentity);
-            positions.Add((Order(row, SystemOrder), position.SystemId, Order(row, PositionOrder), position));
+            if (!systems.TryGetValue(position.SystemId, out var system)) throw new SqlLinkedFinancialGraph.IncompleteMaterialSystems();
+            positions.Add((system.Order, position.SystemId, Order(row, PositionOrder), position));
             if (position.ParentId is not null) return;
             // NULL имени/единицы остаётся NULL для дайджеста выбора.
             roots.Add(new(position.Id, position.SystemId,
@@ -161,12 +172,15 @@ internal static class SqlMaterialsSnapshotRead
             var ordered = positions.OrderBy(p => p.SystemOrder).ThenBy(p => p.SystemId).ThenBy(p => p.Order).ThenBy(p => p.Position.Id)
                 .Select(p => p.Position).ToArray();
             token.ThrowIfCancellationRequested();
-            return new(systems, ordered, document.TransportAmount, document.TransportCost, document.Locked)
+            var sections = systems.OrderBy(s => s.Value.Order).ThenBy(s => s.Key)
+                .Select(s => (s.Key, s.Value.Name, s.Value.Parent.HasValue, s.Value.Parent)).ToArray();
+            token.ThrowIfCancellationRequested();
+            return new(sections, ordered, document.TransportAmount, document.TransportCost, document.Locked)
                 { TransportNoteJson = document.NoteJson };
         }
         if (!r.NextResult()) throw new InvalidOperationException("Неполный пакет материалов SQL Server.");
         var graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals,
-            displayReady is null ? null : () => displayReady(display = BuildDisplay())));
+            displayReady is null ? null : () => displayReady(display = BuildDisplay())) { MaterialSystemRow = CaptureSystem });
         token.ThrowIfCancellationRequested();
 
         var markup = default(Markup);

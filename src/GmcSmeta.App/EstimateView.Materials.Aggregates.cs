@@ -12,6 +12,7 @@ public partial class EstimateView
     {
         internal MaterialDisplayCell? Scalar { get; set; }
         internal (int Child, int Parent)? DirectComponent { get; set; }
+        internal SqlWritePreparedCommand? ComponentWriter { get; set; }
         internal IReadOnlyList<SqlWriteChange>? Inputs { get; init; }
         // Only two independently admitted, literal prices on the same immutable ordinary row may compose.
         internal static CostMaterialsPosition? Join(long id, MaterialMoneyBatch a, MaterialMoneyBatch b)
@@ -195,7 +196,7 @@ public partial class EstimateView
                         ? SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!, data, batches.Select(b =>
                         {
                             var (child, parent) = b.DirectComponent!.Value;
-                            return new SqlServerCostSummary.MaterialsComponentInput(child, parent, b.Inputs!);
+                            return new SqlServerCostSummary.MaterialsComponentInput(child, parent, b.Inputs!, b.ComponentWriter);
                         }), request.Token)
                         : SqlServerCostSummary.PreviewMaterialsContract(estimate!, data, batches.Select(b => b.Inputs!), request.Token);
                 return (aggregate, total);

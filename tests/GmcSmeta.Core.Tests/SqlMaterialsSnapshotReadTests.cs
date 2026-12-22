@@ -18,7 +18,7 @@ public sealed class SqlMaterialsSnapshotReadTests
     private static readonly Guid Epoch = Guid.Parse("9d5b1c2a-3f4e-4a6b-8c7d-0e1f2a3b4c5d");
     private const long Owner = 1, StageContract = 2, Object = 100;
 
-    private sealed record Sec(long Id, long Contract, string Name, long Order, long? Parent = null);
+    private sealed record Sec(long Id, long Contract, string Name, long? Order, long? Parent = null);
 
     private sealed record Pos(long Id, long SystemId, long SystemOrder, long? Order, long? ParentId, string Name, string Unit,
         double Qty, double Price, double? PurchasePrice = null, string Formulas = "", bool OutOfKp = false,
@@ -50,7 +50,6 @@ public sealed class SqlMaterialsSnapshotReadTests
 
     private static readonly string[] DocumentColumns =
         ["transport_amount", "transport_cost", "transport_note", "locked", "a", "b", "c", "d"];
-    private static readonly string[] TableSystemColumns = ["id", "name", "parent_id"];
     private static readonly string[] GraphContractColumns =
         ["id", "name", "object_id", "kind", "stage_of", "stage_rest", "stage_sum", "locked", "form",
          "smr_mode", "smr_percent", "smr_amount", "transport_amount", "pnr_amount", "material_tag_id"];
@@ -65,7 +64,7 @@ public sealed class SqlMaterialsSnapshotReadTests
     private static readonly string[] MaterialsPositionColumns =
         ["epoch", "system_id", "object_id", "name", "unit", "catalog_item_id", "price", "name", "name", "form",
          "purchase_price", "formulas", "id", "cost_price", "id", "stage_src", "parent_id", "out_of_kp", "qty",
-         "work_price", "work_sell", "work_cost", "name", "cost_color", "cost_note", "extra_json", "order", "order", "contract_id"];
+         "work_price", "work_sell", "work_cost", "name", "cost_color", "cost_note", "extra_json", "order", "contract_id"];
 
     private static object?[] GraphContract(long id) =>
         [id, id == Owner ? "КП" : "Этап", Object, "kp", id == Owner ? null : (long?)Owner, false, null, false, "",
@@ -76,7 +75,7 @@ public sealed class SqlMaterialsSnapshotReadTests
         [Epoch, p.SystemId, Object, p.Name, p.Unit, p.CatalogId, p.Price, "КП №1", Sections.Single(s => s.Id == p.SystemId).Name, "",
          p.PurchasePrice, p.Formulas, p.ProcurementId, p.Fact, p.Id,
          p.StageSrc, p.ParentId, p.OutOfKp, p.Qty, null, null, null,
-         p.Supplier ?? "", p.CostColor, p.CostNote, p.ExtraJson, p.Order, p.SystemOrder, p.Contract];
+         p.Supplier ?? "", p.CostColor, p.CostNote, p.ExtraJson, p.Order, p.Contract];
 
     // transport, transport cost, transport note, locked; then the markup owner predicates:
     // object not archived, write protocol v2, schema 32, KP not archived.
@@ -89,13 +88,12 @@ public sealed class SqlMaterialsSnapshotReadTests
         (GraphPositionColumns, positions.Select(GraphPosition).ToArray()), (GraphActColumns, []),
         (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []));
 
-    // First the displayed document and its sections, then the seven graph result sets.
-    private static ScriptedReader Batch(Pos[] positions, object?[] document, long[]? contracts = null) => ScriptedReader.Of(
-        (DocumentColumns, [document]),
-        (TableSystemColumns, Sections.Where(s => s.Contract == Owner).OrderBy(s => s.Order).ThenBy(s => s.Id)
-            .Select(s => (object?[])[s.Id, s.Name, s.Parent]).ToArray()),
+    // The display header, then the seven graph result sets. There is only one systems set.
+    private static ScriptedReader Batch(Pos[] positions, object?[] document, long[]? contracts = null, Sec[]? sections = null) =>
+        ScriptedReader.Of((DocumentColumns, [document]),
         (GraphContractColumns, (contracts ?? [Owner, StageContract]).Select(GraphContract).ToArray()),
-        (GraphSystemColumns, Sections.Select(s => (object?[])[s.Id, s.Name, s.Contract, null, null]).ToArray()),
+        ([.. GraphSystemColumns, "parent_id", "order"], (sections ?? Sections).OrderBy(s => s.Id)
+            .Select(s => (object?[])[s.Id, s.Name, s.Contract, null, null, s.Parent, s.Order]).ToArray()),
         (MaterialsPositionColumns, positions.Select(MaterialsPosition).ToArray()),
         (GraphActColumns, []), (GraphActLineColumns, []), (GraphObjectColumns, [[Object, false]]), (GraphTagColumns, []));
 
@@ -280,17 +278,59 @@ public sealed class SqlMaterialsSnapshotReadTests
     }
 
     [Fact]
+    public void SingleSystemReadKeepsEmptyTiedNullableAndStageSectionsSeparate()
+    {
+        Sec[] sections = [.. Sections, new(7, Owner, "Пустой", null),
+            new(8, Owner, "Ранний", -2), new(13, Owner, "Ещё подраздел", 1, 10),
+            new(9, StageContract, "Чужой пустой", null)];
+        var reader = Batch(Positions, Document(), sections: sections);
+        CostMaterialsData? first = null;
+        var result = SqlMaterialsSnapshotRead.Read(reader, (int)Owner, true, default, display => first = display);
+        Assert.Same(result.Data, first);
+        Assert.Equal(new long[] { 7, 8, 11, 13, 10 }, result.Data.Systems.Select(s => s.Id));
+        Assert.Equal((13L, "Ещё подраздел", true, (long?)10), result.Data.Systems[3]);
+        Assert.Equal(TableOrder, result.Data.Positions.Select(p => p.Id));
+        Assert.NotNull(result.Graph);
+        Assert.DoesNotContain(result.Graph.Cells.Keys,
+            k => k.Entity == SqlWriteEntity.System && k.Field is "parent_id" or "order");
+        Assert.Contains(result.Graph.Cells.Keys, k => k.Entity == SqlWriteEntity.System && k.Id == 9);
+        var sql = SqlMaterialsSnapshotRead.BatchSql;
+        Assert.Single(sql.Split(';').Where(q => q.TrimStart().StartsWith("SELECT s.id,s.name,s.contract_id,", StringComparison.Ordinal)));
+        Assert.DoesNotContain("SELECT id, name, parent_id", sql);
+        Assert.DoesNotContain("sy.[order]", SqlMaterialsSnapshotRead.PositionsSql);
+    }
+
+    [Fact]
+    public void MissingOwnedSectionCannotPublishTheFirstFrameOrGraphFromAnIncompleteSet()
+    {
+        using var reader = Batch(Positions, Document(), sections: Sections.Where(s => s.Id != 10).ToArray());
+        var shown = false;
+        var error = Assert.ThrowsAny<InvalidOperationException>(() =>
+            SqlMaterialsSnapshotRead.Read(reader, (int)Owner, true, default, _ => shown = true));
+        Assert.Contains("Неполный состав разделов", error.Message);
+        Assert.False(shown);
+    }
+
+    [Fact]
+    public void PlainSystemsCannotBeDecodedAsWiderRowsWithTruncatedNativeEvidence()
+    {
+        using var plain = Graph(Positions, [Owner, StageContract]);
+        Assert.Throws<SqlLinkedFinancialGraph.IncompleteMaterialSystems>(() =>
+            SqlLinkedFinancialGraph.Read(Owner, plain, new(_ => { }, SqlMaterialsSnapshotRead.PositionGraphOrdinals)
+                { MaterialSystemRow = _ => { } }));
+    }
+
+    [Fact]
     public void MissingOwnerWithholdsTheGraphAndLeavesTheReaderOnTheLastGraphSet()
     {
         var reader = Batch(Positions, Document(), [StageContract]);
-        // Both displayed result sets precede the graph; it leaves the reader on tags.
+        // Only the header precedes the graph; the graph leaves the reader on tags.
         Assert.True(reader.Read());
-        Assert.True(reader.NextResult());
         Assert.True(reader.NextResult());
         var rows = 0;
 
         var graph = SqlLinkedFinancialGraph.Read(Owner, reader,
-            new(_ => rows++, SqlMaterialsSnapshotRead.PositionGraphOrdinals));
+            new(_ => rows++, SqlMaterialsSnapshotRead.PositionGraphOrdinals) { MaterialSystemRow = _ => { } });
 
         Assert.Null(graph);
         Assert.Equal(Positions.Length, rows);

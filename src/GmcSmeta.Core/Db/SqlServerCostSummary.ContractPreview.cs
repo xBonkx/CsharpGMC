@@ -29,7 +29,8 @@ public static partial class SqlServerCostSummary
             : PreviewContractInputs(estimate, operations, token, materials);
     }
 
-    internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes);
+    internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes,
+        SqlWritePreparedCommand? Writer = null);
 
     // Display/FIFO eligibility only. The native writer, scope and receipt remain unchanged.
     internal static (int Child, int Parent)? LiteralMaterialComponent(SqlPurchasePriceKeyCommand number)
@@ -58,10 +59,59 @@ public static partial class SqlServerCostSummary
             a.Intent.ProtocolEpoch != b.Intent.ProtocolEpoch || a.Intent.OperationId == b.Intent.OperationId) return false;
         // The two parents are different but the contract/system may be shared for reading.
         // Include physical formula-map locks as well as native scalar/structural dependencies.
-        return a.Intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract && e.Target.Field == "locked" &&
-                e.Expected.Value is false && b.Intent.Expectations.Contains(e)) &&
-            !a.DomainScope.Requests.Any(p => b.DomainScope.Requests.Any(q => p.Key == q.Key &&
-                (p.Mode == SqlWriteLockMode.Exclusive || q.Mode == SqlWriteLockMode.Exclusive)));
+        if (!a.Intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract && e.Target.Field == "locked" &&
+            e.Expected.Value is false && b.Intent.Expectations.Contains(e))) return false;
+        // Both immutable scope plans are already normalized in ordinal resource order.
+        var left = a.DomainScope.Requests; var right = b.DomainScope.Requests;
+        for (int i = 0, j = 0; i < left.Count && j < right.Count;)
+        {
+            var c = string.CompareOrdinal(left[i].Key.Resource, right[j].Key.Resource);
+            if (c == 0 && (left[i].Mode == SqlWriteLockMode.Exclusive || right[j].Mode == SqlWriteLockMode.Exclusive)) return false;
+            if (c <= 0) i++;
+            if (c >= 0) j++;
+        }
+        return true;
+    }
+
+    // Only three different, fully witnessed operations. This is not a general batch admission.
+    internal static bool IndependentMaterialTrio(SqlWritePreparedCommand a, SqlWritePreparedCommand b, SqlWritePreparedCommand c) =>
+        IndependentMaterialComponents(a, b) && IndependentMaterialComponents(a, c) && IndependentMaterialComponents(b, c);
+
+    internal static bool MatchesComponentSnapshot(SqlWritePreparedCommand cmd, CostMaterialsPosition source,
+        CostMaterialsPosition? painted = null)
+    {
+        if (cmd.Adapter is not SqlPurchasePriceKeyCommand number || !ReferenceEquals(cmd.Intent, number.Intent) ||
+            LiteralMaterialComponent(number) is not { } pair || source.Id != pair.Child || source.ParentId != pair.Parent ||
+            source.IsAreaSummary || source.Work) return false;
+        var qty = cmd.Intent.Changes.Single(c => c.Target.Field == "qty");
+        if (!TryDecode(qty.Expected.Value, out var before) || before != source.Qty || !TryDecode(qty.Desired.Value, out var after) ||
+            painted is not null && painted != (source with { Qty = after })) return false;
+        SqlWriteValue? Field(string field) => cmd.Intent.Expectations.SingleOrDefault(e =>
+            e.Target == new SqlWriteTarget(SqlWriteEntity.Position, source.Id, field))?.Expected;
+        return Field("system_id")?.MatchesNative(source.SystemId) == true &&
+            Field("name") is { } name && (name.Value as string ?? "") == source.Name &&
+            Field("unit") is { } unit && (unit.Value as string ?? "") == source.Unit &&
+            Field("stage_src") is { Value: null } && Field("out_of_kp") is { Value: false };
+    }
+
+    // A one/two-receipt prefix (including a partial failure) keeps its established
+    // individual readback. A complete trio must bind back to its actual FIFO owners.
+    internal static long[]? MaterialComponentReceiptIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts,
+        IReadOnlyList<SqlWritePreparedCommand>? admitted)
+    {
+        List<long> ids = [];
+        List<SqlPurchasePriceKeyCommand> writers = [];
+        foreach (var (adapter, receipt) in receipts)
+        {
+            if (ids.Count >= 3 || adapter is not SqlPurchasePriceKeyCommand number || LiteralMaterialComponent(number) is not { } pair ||
+                receipt.OperationId != number.Intent.OperationId || receipt.ClientSessionId != number.Intent.ClientSessionId ||
+                receipt.RequestFingerprint != number.Intent.RequestFingerprint || ids.Contains(pair.Child)) return null;
+            ids.Add(pair.Child);
+            writers.Add(number);
+        }
+        if (ids.Count == 3 && (admitted is not [var a, var b, var c] || !IndependentMaterialTrio(a,b,c) ||
+            !admitted.All(cmd => writers.Any(w => ReferenceEquals(w, cmd.Adapter))))) return null;
+        return ids.Count > 0 ? ids.ToArray() : null;
     }
 
     // Every edit has its own admitted writer and exact native parent. The family is taken
@@ -76,20 +126,25 @@ public static partial class SqlServerCostSummary
         var owners = new Dictionary<int, int>();
         var beforeQty = new Dictionary<int, decimal>();
         var edits = new List<EstimateEditPreview.Edit>();
-        foreach (var (child, owner, changes) in inputs)
+        var witnesses = new List<SqlWritePreparedCommand>(3);
+        foreach (var (child, owner, changes, writer) in inputs)
         {
             token.ThrowIfCancellationRequested();
             parents.Add(owner);
-            if (parents.Count > 2 || owner <= 0 || child <= 0 || child == owner || changes.Count != 2 ||
+            if (parents.Count > 3 || owner <= 0 || child <= 0 || child == owner || changes.Count != 2 ||
                 edits.Count >= 10_000 || !owners.TryAdd(child, owner)) return null;
             var qty = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty"));
             if (qty is null || !changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty") &&
                 c.Expected.Equals(c.Desired)) || qty.Expected.Equals(qty.Desired) ||
                 !TryDecode(qty.Expected.Value, out var before) || !TryDecode(qty.Desired.Value, out var after) ||
                 !beforeQty.TryAdd(child, before)) return null;
+            if (witnesses.Count < 3 && writer?.Adapter is SqlPurchasePriceKeyCommand number &&
+                ReferenceEquals(writer.Intent.Changes, changes) && LiteralMaterialComponent(number) == (child, owner))
+                witnesses.Add(writer);
             edits.Add(new(child, "qty", after.ToString(CultureInfo.InvariantCulture)));
         }
-        if (parents.Count == 0) return null;
+        if (parents.Count == 0 || parents.Count == 3 && (edits.Count != 3 || witnesses.Count != 3 ||
+            !IndependentMaterialTrio(witnesses[0], witnesses[1], witnesses[2]))) return null;
         var family = new Dictionary<long, CostMaterialsPosition>();
         foreach (var p in materials.Positions)
         {
@@ -99,6 +154,11 @@ public static partial class SqlServerCostSummary
                 (parents.Contains(p.Id) && p.ParentId is not null) || !family.TryAdd(p.Id, p)) return null;
         }
         if (parents.Any(parent => !family.ContainsKey(parent))) return null;
+        if (parents.Count == 3)
+            foreach (var writer in witnesses)
+                if (!family.TryGetValue(writer.Intent.Changes[0].Target.Id, out var source) ||
+                    !MatchesComponentSnapshot(writer, source) || !writer.Intent.Expectations.Any(e => e.Target ==
+                        new SqlWriteTarget(SqlWriteEntity.Contract, estimate.ContractId, "locked") && e.Expected.Value is false)) return null;
         foreach (var (child, before) in beforeQty)
             if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != owners[child] || leaf.Qty != before) return null;
         foreach (var p in materials.Positions)

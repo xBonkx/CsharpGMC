@@ -51,7 +51,7 @@ public partial class EstimateView
 
         try
         {
-            var display = ScopedPasteDisplay(BeforeAdmission, anchorRow.SystemId);
+            var display = ScopedPasteDisplay(BeforeAdmission, anchorRow.SystemId, projectBatchMoney: true);
             // Excel supplies immutable text, never an internal copied-row or
             // family marker. Parse every cell before any writer is prepared.
             var (table, copies) = await Task.Run(() =>

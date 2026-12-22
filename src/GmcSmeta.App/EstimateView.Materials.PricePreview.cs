@@ -397,10 +397,32 @@ public partial class EstimateView
             _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
             _materialsFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true) return false;
         if (_scopedCellBurst is not { } burst) return ScopedEstimateReady(_estimate!);
-        return ScopedCellBurstCurrent(burst, "materials") && burst.Accepted is [var first] && first.ConfirmedReceipt is null &&
-            first.PricePreview is not null && burst.Pending.Contains((first.Id, "qty")) && first.Command.Adapter is SqlPurchasePriceKeyCommand number &&
-            SqlServerCostSummary.LiteralMaterialComponent(number) is { } prior && prior.Child != leaf.Id &&
-            prior.Parent != parent && prior.Parent != leaf.Id && prior.Child != parent;
+        if (!ScopedCellBurstCurrent(burst, "materials") || burst.Accepted.Count is < 1 or > 2) return false;
+        foreach (var prior in burst.Accepted)
+        {
+            if (prior.ConfirmedReceipt is not null || prior.PricePreview is null || !burst.Pending.Contains((prior.Id, "qty")) ||
+                prior.Command.Adapter is not SqlPurchasePriceKeyCommand number || SqlServerCostSummary.LiteralMaterialComponent(number) is not { } key ||
+                key.Child == leaf.Id || key.Parent == parent || key.Parent == leaf.Id || key.Child == parent) return false;
+        }
+        // Keep the established pair path. A third edit additionally needs the actual unretired
+        // before/after of BOTH predecessors, not merely two numeric IDs in the pending FIFO.
+        if (burst.Accepted.Count == 1) return true;
+        if (_materialsSalePreviews.Count != 2) return false;
+        var seen = new HashSet<long>();
+        foreach (var (display, paint) in _materialsSalePreviews)
+        {
+            var prior = burst.Accepted.Find(a => a.Id == display.Row.PositionId);
+            if (display.Scalar is not null || prior is null || !seen.Add(prior.Id) || paint.SettledAfter != long.MaxValue || paint.Uncertain ||
+                !paint.Financial || paint.SupersededFinancial || paint.Visit != _materialsFeedVisit || !ReferenceEquals(paint.Snapshot, _materialsData) ||
+                paint.Batch is not { ComponentWriter: { } writer, DirectComponent: { } pair } batch || !ReferenceEquals(writer, prior.Command) ||
+                !ReferenceEquals(batch.Inputs, writer.Intent.Changes) || batch.Before.Count != 1 || batch.After.Count != 1 ||
+                !batch.Before.TryGetValue(pair.Child, out var original) || !batch.After.TryGetValue(pair.Child, out var after) ||
+                !_materialsById.TryGetValue(pair.Child, out var current) || !ReferenceEquals(original, current) ||
+                !ReferenceEquals(display.Row.Source, current) || !_materialsById.TryGetValue(pair.Parent, out var shownParent) ||
+                !ReferenceEquals(display.Row.Parent?.Source, shownParent) || !SqlServerCostSummary.MatchesComponentSnapshot(writer, current, after))
+                return false;
+        }
+        return true;
     }
 
     private void InvalidateMaterialsComponentBurstMoney(ScopedCellBurst burst)
@@ -414,24 +436,19 @@ public partial class EstimateView
     private bool MaterialsComponentIntentReady(MaterialsRow row, SqlWritePreparedCommand prepared) =>
         prepared.Adapter is SqlPurchasePriceKeyCommand number && SqlServerCostSummary.LiteralMaterialComponent(number) is { } key &&
         key.Child == row.PositionId && key.Parent == row.Source?.ParentId &&
-        (_scopedCellBurst is null || _scopedCellBurst.Accepted is [var first] &&
-            SqlServerCostSummary.IndependentMaterialComponents(first.Command, prepared));
+        (_scopedCellBurst is null || (_scopedCellBurst.Accepted switch
+        {
+            [var first] => SqlServerCostSummary.IndependentMaterialComponents(first.Command, prepared),
+            [var a, var b] => row.Source is { } source && SqlServerCostSummary.MatchesComponentSnapshot(prepared, source) &&
+                SqlServerCostSummary.IndependentMaterialTrio(a.Command, b.Command, prepared),
+            _ => false
+        }));
 
     // The full estimate Snapshot normally has no component quantity originals. Request only
     // these exact confirmed children; VerifyScopedFinancialReadback still checks each receipt.
-    private static long[]? MaterialsComponentReadbackIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts)
-    {
-        List<long> ids = [];
-        foreach (var (adapter, receipt) in receipts)
-        {
-            if (ids.Count >= 2 || adapter is not SqlPurchasePriceKeyCommand number ||
-                SqlServerCostSummary.LiteralMaterialComponent(number) is not { } pair ||
-                receipt.OperationId != number.Intent.OperationId || receipt.ClientSessionId != number.Intent.ClientSessionId ||
-                receipt.RequestFingerprint != number.Intent.RequestFingerprint || ids.Contains(pair.Child)) return null;
-            ids.Add(pair.Child);
-        }
-        return ids.Count > 0 ? ids.ToArray() : null;
-    }
+    private long[]? MaterialsComponentReadbackIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts) =>
+        SqlServerCostSummary.MaterialComponentReceiptIds(receipts, _scopedCellBurst?.Accepted is [var a, var b, var c]
+            ? [a.Command, b.Command, c.Command] : null);
 
     private Action<PendingCellOutcome>? BeginMaterialQuantityMoney(MaterialsRow row, IReadOnlyList<long> ids, SqlWritePreparedCommand prepared)
     {
@@ -445,7 +462,10 @@ public partial class EstimateView
                 RequiresOwnedFormulaCreationJournalProof: true, ComponentPositionIds: [var nativeChild] } &&
             nativeChild == child.Id && prepared.Intent.Expectations.Any(e =>
                 e.Target == new SqlWriteTarget(SqlWriteEntity.Position, child.Id, "parent_id") && e.Expected.MatchesNative(parent)))
+        {
             batch.DirectComponent = ((int)child.Id, (int)parent);
+            batch.ComponentWriter = prepared;
+        }
         var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);
         return PaintMaterialsCell(row, display.MarkupText, MaterialDisplayCell.Markup, owner, display);
     }

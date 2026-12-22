@@ -175,31 +175,89 @@ public partial class EstimateView
             ReferenceEquals(currentItem, grid.CurrentItem) && ReferenceEquals(currentColumn, grid.CurrentCell.Column) &&
             grid.SelectedItems.Cast<object>().SequenceEqual(selection, ReferenceEqualityComparer.Instance);
 
-        var command=undo?(firstIds is not null
-                ?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),firstIds)
-                :root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)):
-            root.CreateRedo(owner,previous.Result,Guid.NewGuid());
-        if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
-        // A single own insertion has a confirmed native ID. Reuse the ordinary
-        // delete presentation, not a local deletion of the authoritative document.
-        // First-section and clipboard packages need their own complete projection.
+        var prepared = await Task.Run(() =>
+        {
+            var command=undo?(firstIds is not null
+                    ?root.CreateUndo(owner,previous.Result,Guid.NewGuid(),firstIds)
+                    :root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)):
+                root.CreateRedo(owner,previous.Result,Guid.NewGuid());
+            return SqlWriteExecutor.Prepare(command.Intent,command);
+        });
+        if (!SameHistoryOwner() || !ScopedHistoryReady(undo) || !OwnerBeforeAdmission()) throw new SqlWriteDependencyException("Undo/Redo context changed before admission.");
+        if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(prepared.Intent.OperationId, visit);
+        // Keep the original single-row route. A flat protected package additionally
+        // needs every native ID in input order, never just the first generated ID.
+        EstimateDocument? batchDelete = null;
+        bool batchMoneyPending = false;
+        Action? beginRedo = null;
+        Action<PendingCellOutcome>? settleRedo = null;
+        var originals = _scopedPositionInsertOriginals;
+        bool BatchViewCurrent() => SameHistoryOwner() && ReferenceEquals(originals, _scopedPositionInsertOriginals) &&
+            CanShowPendingInsert && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
+            _scopedFeedCursor.Version == cursor.Version && _publishedEstimateRevision == _serverRevision;
+        if (root.DisplayBatchSection is int system && originals?.TryGetValue(system,out var basis) == true && BatchViewCurrent())
+        {
+            var display = ScopedPasteDisplay(OwnerBeforeAdmission, system, projectBatchMoney: true);
+            await Task.Run(() =>
+            {
+                if (root.DisplayPlainBatchHistory(snapshot,basis,owner,previous.Result,id) is not { } batch) return;
+                if (undo)
+                {
+                    batchDelete = SqlRootPositionInsertCommand.BatchMoneyBasis(snapshot)
+                        ? EstimateDeletePreview.TryCreate(snapshot,batch.Ids) : null;
+                    batchMoneyPending = batchDelete is null;
+                    batchDelete ??= EstimateDeletePreview.TryHideRows(snapshot,batch.Ids);
+                }
+                else
+                {
+                    display.Prepare(batch.Rows,root.RootBeforeInsertion);
+                    beginRedo = display.Begin;
+                    settleRedo = display.Settle;
+                }
+            });
+            if (!SameHistoryOwner() || !ScopedHistoryReady(undo) || !OwnerBeforeAdmission()) throw new SqlWriteDependencyException("Undo/Redo context changed before admission.");
+        }
         var previewId = undo && firstIds is null && !root.IsClipboardInsert ? id : 0;
         EstimateDocument? shownDelete = null;
+        EditableEstimateRow[]? afterBatchSelection = null;
         bool DisplayCurrent() => !_detached && visit == _scopedEstimateVisit &&
             EstimateTablePanel.IsVisible && ReferenceEquals(snapshot, _estimate);
         void BeginDeleteDisplay()
         {
-            if (previewId <= 0 || !DisplayCurrent() || _deletePreview is not null) return;
+            if (!DisplayCurrent() || _deletePreview is not null) return;
+            if (BatchViewCurrent())
+            {
+                if (beginRedo is not null) { beginRedo(); return; }
+                if (batchDelete is not null)
+                {
+                    try { PublishPreparedDeletePreview(batchDelete,batchMoneyPending); }
+                    finally
+                    {
+                        shownDelete = _deletePreview;
+                        afterBatchSelection = grid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+                    }
+                    return;
+                }
+            }
+            if (previewId <= 0) return;
             try { ShowDeletePreview(snapshot, [previewId]); }
             finally { shownDelete = _deletePreview; }
         }
         void CompleteDeleteDisplay(PendingCellOutcome outcome)
         {
+            NotifyPendingCellOutcome(settleRedo, outcome);
             if (outcome != PendingCellOutcome.Confirmed && shownDelete is not null &&
                 ReferenceEquals(shownDelete, _deletePreview) && DisplayCurrent())
-                RestoreRejectedDelete(snapshot, selection.OfType<EditableEstimateRow>().ToArray());
+            {
+                var restore = selection.OfType<EditableEstimateRow>().ToArray();
+                var current = grid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+                if (afterBatchSelection is not null && !afterBatchSelection.SequenceEqual(current,ReferenceEqualityComparer.Instance))
+                    restore = current.Select(r => RowViewIndex.BySortKey.GetValueOrDefault(r.SortKey))
+                        .OfType<EditableEstimateRow>().ToArray();
+                RestoreRejectedDelete(snapshot, restore);
+            }
         }
-        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
+        await SubmitScopedEstimateAsync(prepared,
             undo?"Отмена вставки":"Повтор вставки","root_position_creation","",undo?-1:1,
             ownerBeforeAdmission: OwnerBeforeAdmission, displayAccepted: BeginDeleteDisplay,
             cellOutcome: CompleteDeleteDisplay);

@@ -218,10 +218,24 @@ public partial class EstimateView
     // Called on the dispatcher once. Prepare uses only immutable input on the existing
     // worker; Begin publishes passive rows only for the same document, view and ID range.
     private (Action<IReadOnlyList<CopiedRow>, long?> Prepare, Action Begin, Action<PendingCellOutcome> Settle)
-        ScopedPasteDisplay(Func<bool> owner, int? systemId)
+        ScopedPasteDisplay(Func<bool> owner, int? systemId, bool projectBatchMoney = false)
     {
         var enabled = CanShowPendingInsert;
         var section = enabled && systemId is int sid ? RowViewIndex.FindSection(sid)?.Source : null;
+        var snapshot = projectBatchMoney && section is not null && CanShowScopedPriceDiscount ? _estimate : null;
+        var cursor = _scopedCursor;
+        var visit = _scopedEstimateVisit;
+        var session = _scopedSession;
+        var nonce = _scopedReadNonce;
+        var connection = _sqlConnectionString;
+        EstimateDocument? money = null;
+        Action<PendingCellOutcome>? settleMoney = null;
+        bool MoneyOwner() => !_detached && IsLoaded && IsVisible && visit == _scopedEstimateVisit &&
+            session == _scopedSession && nonce == _scopedReadNonce && connection == _sqlConnectionString &&
+            cursor is not null && ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(snapshot, _estimate) &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true && _scopedFeedCursor.Version == cursor.Version &&
+            _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible && !_serverConflict &&
+            _publishedEstimateRevision == _serverRevision;
         var firstId = _nextPendingInsertId;
         var nextId = firstId;
         var hideParts = _ordinaryComponentsCollapsed;
@@ -242,6 +256,9 @@ public partial class EstimateView
             // because its existing writer accepts a value outside the UI decimal range.
             try { block = BuildValidatedBulkInsertRows(header, roots, ref nextId, nativeAmounts: true); }
             catch (OverflowException) { return; }
+            if (snapshot is not null && SqlRootPositionInsertCommand.PlainDisplayRows(roots) &&
+                SqlRootPositionInsertCommand.BatchMoneyBasis(snapshot))
+                money = EstimateEditPreview.TryCreate(snapshot, block.Select(r => r.Source).ToArray(), []);
             if (hideParts) block.RemoveAll(r => r.IsSub);
             if (section is null) block.Insert(0, new(header) { IsPendingInsert = true, IsAmountPending = true, DisplayNum = "…" });
             after = (int?)predecessor;
@@ -260,7 +277,23 @@ public partial class EstimateView
             _nextPendingInsertId = nextId;
             return (at, detached);
         });
-        return (Prepare, display.Begin, display.Settle);
+        void Begin()
+        {
+            display.Begin();
+            if (snapshot is null || money is null || detached is not { Count: > 0 } || !MoneyOwner() ||
+                !EstimateGrid.Items.Contains(detached[0])) return;
+            var overlay = ScopedDocumentMoneyDisplay(snapshot, money, MoneyOwner, row =>
+                money.Rows[row.SortKey] is { IsSystem: true } projected && projected.SystemId == row.Source.SystemId
+                    ? projected.Amount : null);
+            settleMoney = overlay.Complete;
+            overlay.Begin();
+        }
+        void Settle(PendingCellOutcome outcome)
+        {
+            NotifyPendingCellOutcome(settleMoney, outcome);
+            display.Settle(outcome);
+        }
+        return (Prepare, Begin, Settle);
     }
 
     private static CopiedRow[] CatalogDisplayRows(IEnumerable<(SqlCatalogRootPick Pick, decimal Quantity)> choices) =>

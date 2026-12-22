@@ -20,6 +20,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     private readonly bool procurementAssignment;
     private readonly SqlServerSuppliers.Identity? procurementSupplier;
     private readonly string? summaryFirstName;
+    private readonly bool exactFirstName;
     private readonly long? summaryCatalogId;
     private readonly IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds;
     private readonly SqlCostGroupOriginal? materialGroup;
@@ -116,17 +117,17 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
     }
 
     internal static SqlMaterialSupplierCreateCommand CreateSummary(string nonce, SqlMaterialSupplierAbsence original,
-        long? catalogId, SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session)
+        long? catalogId, SqlSupplierChoice? choice, string proposedName, Guid operation, Guid session, bool exactFirstName = false)
     {
         RequireOriginal(nonce, original);
         proposedName = RequireName(proposedName.Trim());
-        if (original.Locked || catalogId is <= 0 ||
+        if (original.Locked || catalogId is <= 0 || exactFirstName && choice is not null ||
             choice is not null && (choice.ProtocolEpoch != original.ProtocolEpoch ||
                 !string.Equals(choice.Name, proposedName, StringComparison.Ordinal)))
             throw new SqlWriteDependencyException("Изменился исходный снимок закупки Сводной.");
         return new(nonce, original, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name),
             choice is null ? proposedName : null, operation, session, null, false,
-            summaryLeaves: true, summaryFirstName: proposedName, summaryCatalogId: catalogId);
+            summaryLeaves: true, summaryFirstName: proposedName, summaryCatalogId: catalogId, exactFirstName: exactFirstName);
     }
 
     private static string RequireName(string name)
@@ -226,7 +227,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         SqlProcurementFieldOriginal[]? targets = null, SqlMaterialSupplierAbsence[]? creation = null,
         bool summaryLeaves = false, string? summaryFirstName = null, long? summaryCatalogId = null,
         bool procurementAssignment = false, SqlServerSuppliers.Identity? procurementSupplier = null,
-        IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds = null, SqlCostGroupOriginal? materialGroup = null)
+        IReadOnlyDictionary<long, long?>? summaryBatchCatalogIds = null, SqlCostGroupOriginal? materialGroup = null, bool exactFirstName = false)
     {
         FixtureNonce = nonce;
         this.original = original;
@@ -236,6 +237,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         this.delete = delete;
         this.summaryLeaves = summaryLeaves;
         this.summaryFirstName = summaryFirstName;
+        this.exactFirstName = exactFirstName;
         this.summaryCatalogId = summaryCatalogId;
         this.summaryBatchCatalogIds = summaryBatchCatalogIds;
         this.materialGroup = materialGroup;
@@ -266,6 +268,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (summaryFirstName is not null)
         {
             evidence.Add(new(Position("summary_first_supplier_name"), SqlWriteValue.From(summaryFirstName)));
+            if (exactFirstName) evidence.Add(new(Position("exact_supplier_spelling"), SqlWriteValue.From(true)));
             if (!IsSummaryMixed)
                 evidence.Add(new(Position("catalog_id"), SqlWriteValue.From(summaryCatalogId)));
         }
@@ -336,7 +339,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             ? DecodeProof(receipt.GeneratedIdentity ?? throw new InvalidDataException("Нет ID поставщика."), new(Intent)).Supplier
             : (SqlServerSuppliers.Identity?)null;
         return new(FixtureNonce, original, selected, requestedName, operation, session, new(Intent), !delete, rows, createTargets,
-            summaryLeaves, summaryFirstName, summaryCatalogId, procurementAssignment, supplier, summaryBatchCatalogIds, materialGroup);
+            summaryLeaves, summaryFirstName, summaryCatalogId, procurementAssignment, supplier, summaryBatchCatalogIds, materialGroup, exactFirstName);
     }
 
     private void RequireIntent(SqlWriteIntent intent)
@@ -419,7 +422,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         var known = prior?.Supplier ?? selected;
         if (!ReadNative(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
             throw new SqlWriteDependencyException("Позиция, поставщик или закупка изменились.");
-        var supplier = known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
+        var supplier = CheckFirstSpelling(known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!));
         using var write = new SqlCommand(delete
             ? """
               DELETE dbo.procurement WHERE id=@procurement AND position_id=@position;
@@ -823,8 +826,19 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         using var stream = new MemoryStream(payload, writable: false) { Position = GeneratedIdBytes };
         using var proof = new BinaryReader(stream);
         var (at, by) = ReadTouch(proof);
-        return new(id, at, by, ReadSupplierProof(proof));
+        return new(id, at, by, CheckFirstSpelling(ReadSupplierProof(proof)));
     }
+
+    // A native name key can equate different Unicode spellings. Only this narrow
+    // command promises an ordinal group label. Check the locked result before any
+    // procurement DML and the protected identity again on readback/Undo/Redo.
+    private SqlServerSuppliers.Identity CheckFirstSpelling(SqlServerSuppliers.Identity actual) =>
+        !exactFirstName || actual.Id > 0 && string.Equals(actual.Name, requestedName, StringComparison.Ordinal)
+            ? actual : throw new SqlWriteDependencyException("Имя в справочнике отличается. Выберите его точное написание.");
+
+    internal string? PreviewFirstSpelling(long contract, long position, SqlServerCostSummary.SummarySupplierWitness witness) =>
+        exactFirstName && previous is null && witness.CatalogId == summaryCatalogId &&
+        witness.MatchesAbsence(original, original.ProtocolEpoch, contract, position) ? requestedName : null;
 
     private SqlServerSuppliers.Identity ReadSupplierProof(BinaryReader proof)
     {

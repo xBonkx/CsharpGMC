@@ -87,23 +87,50 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         if (Field != SqlPositionNumericField.SalePrice || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
             originals.Length is < 2 or > MaxInteractivePurchaseMembers || frozen.Count != originals.Length) return false;
         for (var i = 0; i < frozen.Count; i++)
-        {
-            var qty = frozen[i];
-            if (qty.Field != SqlPositionNumericField.Quantity || qty.FormulaEvidence.Value is not null ||
-                qty.Value.Value is not double q || !double.IsFinite(q) || q < 0 ||
-                !SqlPlainPositionRead.SameIdentity(originals[i].Identity,qty.Identity) ||
-                !current.TryGetValue((qty.PositionId,"qty"), out var observed) || observed.Field != qty.Field ||
-                !SqlPlainPositionRead.SameIdentity(qty.Identity,observed.Identity) ||
-                !qty.Value.Equals(observed.Value) || !qty.FormulaEvidence.Equals(observed.FormulaEvidence)) return false;
-        }
+            if (!MatchesSaleQuantity(i,frozen[i],current)) return false;
         return true;
+    }
+
+    private bool MatchesSaleQuantity(int index, SqlScopedNumericCell qty,
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current) =>
+        qty.Field == SqlPositionNumericField.Quantity && qty.FormulaEvidence.Value is null &&
+        qty.Value.Value is double q && double.IsFinite(q) && q >= 0 &&
+        SqlPlainPositionRead.SameIdentity(originals[index].Identity,qty.Identity) &&
+        current.TryGetValue((qty.PositionId,"qty"), out var observed) && observed.Field == qty.Field &&
+        SqlPlainPositionRead.SameIdentity(qty.Identity,observed.Identity) &&
+        qty.Value.Equals(observed.Value) && qty.FormulaEvidence.Equals(observed.FormulaEvidence);
+
+    internal bool MatchesDirectSaleQuantity(SqlScopedNumericCell qty,
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current) =>
+        Field == SqlPositionNumericField.SalePrice && originals.Length == 1 && Intent.AtomicGroupId is null &&
+        !HasDisplayedGroup && MatchesSaleQuantity(0,qty,current);
+
+    internal bool TryComposeIndependentEstimateSale(SqlPurchasePriceKeyCommand next, IReadOnlyList<SqlScopedNumericCell> groupQty,
+        SqlScopedNumericCell leafQty, IReadOnlyDictionary<(long Id, string Field),SqlScopedNumericCell> current, out decimal price)
+    {
+        price = 0m;
+        if (!TryGetInteractiveEstimatePrice(SqlPositionNumericField.SalePrice,out _) || next.Field != Field ||
+            !HasIndependentEstimateIntent(next) || !MatchesSaleGroupQuantities(groupQty,current) ||
+            !next.MatchesDirectSaleQuantity(leafQty,current)) return false;
+        var leaf = next.originals[0].Identity;
+        var change = next.Changes(0);
+        if (displayGroup!.Matches(leaf.SystemId,leaf.Name.Value as string,leaf.Unit.Value as string,null) ||
+            !current.TryGetValue((leaf.PositionId,"price"),out var basis) || basis.Field != Field ||
+            !SqlPlainPositionRead.SameIdentity(leaf,basis.Identity) || !change.Price.Expected.Equals(basis.Value) ||
+            basis.FormulaEvidence.Value is not null || change.Price.Desired.Value is not double desired) return false;
+        price = Money.FromDouble(desired);
+        // Both the row and the background document projection must use the SQL reader's value.
+        return (decimal)(double)price == price;
     }
 
     // Admission only. The existing FIFO, group fence, SQL CAS and both inverse
     // factories still execute independently against their own originals.
-    internal bool AllowsIndependentEstimateNumber(SqlPurchasePriceKeyCommand next)
+    internal bool AllowsIndependentEstimateNumber(SqlPurchasePriceKeyCommand next) =>
+        TryGetInteractiveEstimatePurchase(out _) && HasIndependentEstimateIntent(next);
+
+    private bool HasIndependentEstimateIntent(SqlPurchasePriceKeyCommand next)
     {
-        if (!TryGetInteractiveEstimatePurchase(out _) || next.FixtureNonce != FixtureNonce || Intent.ProtocolEpoch != next.Intent.ProtocolEpoch ||
+        if (next.FixtureNonce != FixtureNonce || Intent.ProtocolEpoch != next.Intent.ProtocolEpoch ||
             Intent.ClientSessionId != next.Intent.ClientSessionId || Intent.OperationId == next.Intent.OperationId ||
             next.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) ||
             next.originals is not [var cell] || next.Intent.AtomicGroupId is not null || !next.RequiresInEstimate ||

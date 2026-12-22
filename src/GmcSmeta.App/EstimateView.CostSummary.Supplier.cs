@@ -39,12 +39,19 @@ public partial class EstimateView
     }
 
     // A first assignment has no native procurement ID until SQL returns. Project only
-    // the canonical directory name of the exact admitted targets, never a write witness.
+    // the canonical ID-backed name or a spelling the writer will enforce, never a write witness.
     internal static IReadOnlyDictionary<long, CostSummaryRow>? SummaryFirstSupplierPreview(CostSummaryData data,
         SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> selected)
     {
         var name = KnownFirstSupplierTreeName(prepared, selected.Keys.ToHashSet(), id =>
             selected.TryGetValue(id, out var witness) && VacantSummarySupplier(witness));
+        if (name is null && selected.Count == 1 && data.Origin is { } origin &&
+            prepared.Adapter is SqlMaterialSupplierCreateCommand create && ReferenceEquals(prepared.Intent, create.Intent))
+        {
+            var (position, witness) = selected.Single();
+            if (VacantSummarySupplier(witness) && witness.Source.Length == 0)
+                name = create.PreviewFirstSpelling(origin.ContractId, position, witness);
+        }
         if (string.IsNullOrEmpty(name)) return null;
         var rows = new Dictionary<long, CostSummaryRow>(selected.Count);
         foreach (var row in data.Rows)
@@ -107,8 +114,8 @@ public partial class EstimateView
                 if (createByName && (!creationAdmitted || directory is null ||
                     directory.Any(s => string.Equals(s.Name.Trim(), proposedName, StringComparison.OrdinalIgnoreCase))))
                     throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Проверьте справочник.");
-                if (edit.Mode == "sup" && (absence is null || createByName || choice?.Name != proposedName))
-                    throw new InvalidOperationException("Для первого назначения в этом виде выберите точное имя из справочника.");
+                if (edit.Mode == "sup" && (absence is null || !createByName && choice?.Name != proposedName))
+                    throw new InvalidOperationException("Введите новое имя или точное имя существующего поставщика.");
                 return (Original: original, Absence: absence, Choice: choice, CreateByName: createByName);
             }, CancellationToken.None);
 
@@ -122,7 +129,7 @@ public partial class EstimateView
             IReadOnlyDictionary<long, CostSummaryRow>? labels = null;
             if (edit.Data is { } data)
             {
-                if (result.Absence is not null && result.Choice is not null)
+                if (result.Absence is not null && (result.Choice is not null || edit.Mode == "sup"))
                 {
                     labels = await Task.Run(() => SummaryFirstSupplierPreview(data, prepared,
                         new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness> { [position] = frozen }));
@@ -157,7 +164,7 @@ public partial class EstimateView
                 var exactChoice = string.Equals(result.Choice?.Name, proposedName, StringComparison.Ordinal)
                     ? result.Choice : null;
                 var command = SqlMaterialSupplierCreateCommand.CreateSummary(edit.Nonce, absence, frozen.CatalogId,
-                    exactChoice, proposedName, operation, session);
+                    exactChoice, proposedName, operation, session, exactFirstName: edit.Mode == "sup" && result.CreateByName);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
             }
 

@@ -144,7 +144,7 @@ public sealed class StructuralKeyboardScopeSourceTests
         Assert.Contains("ReferenceEquals(grid.SelectedItem, grid.CurrentItem)", capture);
         Assert.Contains("ScopedInsertEditorMayFocus", capture);
         Assert.Contains("if (!component) CaptureScopedInsertFocus(command.Intent.OperationId, visit)", route);
-        Assert.Contains("if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(command.Intent.OperationId, visit)", route);
+        Assert.Contains("if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(prepared.Intent.OperationId, visit)", route);
         var doc = Source("EstimateView.xaml.cs").Split("private bool SetDocument(")[1].Split("private void PublishEstimateMoney(")[0];
         var filter = doc.IndexOf("if (!ApplyFilter(", StringComparison.Ordinal);
         var choose = doc.IndexOf("ScopedInsertedPositionFocus(scopedInsert)", StringComparison.Ordinal);

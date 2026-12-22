@@ -100,7 +100,10 @@ public sealed class MaterialsSnapshotProjectionSourceTests
         Assert.Contains("SqlFeedSnapshot.RequireSnapshot(conn, tx)",common);
         Assert.Contains("if (!graphAndMarkup)",common);
         Assert.Contains("MaterialsDataInSnapshot(conn, tx, contractId, token, captureProcurementIdentity)",common);
-        Assert.Contains("new SqlCommand(DocumentSql + \"\\n\" + SystemsSql + \"\\n\" + SqlLinkedFinancialGraph.BatchSql(PositionsSql), conn, tx)",common);
+        Assert.Contains("new SqlCommand(BatchSql, conn, tx)",common);
+        Assert.Contains("SqlLinkedFinancialGraph.BatchSql(PositionsSql, materialSystems: true)",common);
+        Assert.Contains("catch (SqlLinkedFinancialGraph.IncompleteMaterialSystems)",common);
+        Assert.Contains("return DisplayOnly();",common);
         Assert.Contains("graph = SqlLinkedFinancialGraph.Read(owner, r, new(Capture, PositionGraphOrdinals,",common);
         Assert.Contains("new SqlMaterialMarkupOriginal.OperandReader(owner)",common);
         Assert.Contains("SqlMaterialMarkupOriginal.Membership(roots, out var digest)",common);

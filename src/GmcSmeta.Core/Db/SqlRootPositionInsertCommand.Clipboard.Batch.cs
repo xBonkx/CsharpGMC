@@ -12,6 +12,73 @@ internal sealed partial class SqlRootPositionInsertCommand
     private readonly ClipboardRoot[]? batch;
     private const int ParameterChunk=96;
 
+    // Display only; the transaction continues to prove the whole durable position/catalog payload.
+    internal int? DisplayBatchSection => batch is { Length: > 1 } && clipboardSources is null &&
+        original.RequiresProtectedIdentity && original.SystemId is > 0 and <= int.MaxValue
+        ? (int)original.SystemId : null;
+
+    internal static bool PlainDisplayRows(IReadOnlyList<CopiedRow> rows) => rows.Count > 1 &&
+        rows.All(r => r is not SqlCatalogCopiedRow && r.Children is not { Count: > 0 } &&
+            (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}"));
+
+    internal static bool BatchMoneyBasis(EstimateDocument d) =>
+        !d.Locked && !d.MoneyFromStages && d.RoundRows.HasValue && d.Totals.Id == d.ContractId &&
+        d.Totals.Kind == "kp" && d.NativePositionOrders is { } native && native.Count == d.Positions &&
+        d.NativeSectionOrders?.Count == d.Systems && d.Totals.Positions == d.Positions &&
+        d.PositionsInOrder.Count == d.Positions && d.Rows.Where(r => !r.IsSystem).SequenceEqual(d.PositionsInOrder) &&
+        d.PositionsInOrder.All(r => !r.IsAreaSummary && native.TryGetValue(r.Id, out var n) &&
+            n.SystemId == r.SystemId && n.ParentId == r.ParentPositionId && n.StageSource is null &&
+            r.OutOfKp == (n.Outside == true) && (string.IsNullOrWhiteSpace(r.Formulas) || r.Formulas.Trim() == "{}"));
+
+    internal sealed record BatchHistoryDisplay(long[] Ids, CopiedRow[] Rows);
+
+    internal BatchHistoryDisplay? DisplayPlainBatchHistory(EstimateDocument document, Original shown, Guid session,
+        SqlWriteExecutionResult result, long resolvedFirstId)
+    {
+        if (DisplayBatchSection is not int system || !SameOwner(shown, original) || document.Locked ||
+            document.ContractId != original.Identity.ContractId || batch!.Any(r => r.ParentOrdinal.HasValue) ||
+            document.Rows.Count(r => r.IsSystem && r.SystemId == system) != 1 ||
+            !SqlWriteReceipt.IsConfirmed(session, Intent, result) || result.Receipt?.GeneratedIdentity is not { } payload)
+            return null;
+        var rows = batch.Select(r => r.Row).ToArray();
+        if (!PlainDisplayRows(rows)) return null;
+        try
+        {
+            var ids = DecodeClipboardBatchIdentity(payload, new(Intent)).Ids;
+            if (ids[0] != resolvedFirstId) return null;
+            var live = SqlPositionOrderOriginal.FromDisplayed(shown.Identity, document, system, minEntries: 0);
+            if (live.SystemStageSource is not null || live.SystemParent != shown.ParentSystemId ||
+                !live.Entries.SequenceEqual(Members(shown)) ||
+                !document.Rows.Any(r => r.IsSystem && r.SystemId == system && r.Name == shown.Name)) return null;
+            if (RemovesRoot)
+                return SameOriginal(shown, original) && ids.All(id => !document.NativePositionOrders!.ContainsKey((int)id))
+                    ? new(ids, rows) : null;
+            var expected = Members(original).Select(e => e with { Order = ShiftedOrder(e) })
+                .Concat(ids.Select((id,i) => new SqlSectionOrderOriginal.Entry(id,null,insertionOrder+i,null,false))).OrderBy(e => e.Id);
+            if (!Members(shown).SequenceEqual(expected)) return null;
+            var idSet = ids.ToHashSet();
+            // The generic delete projection includes children. A third-party child
+            // outside the destination section must never be hidden with our roots.
+            if (document.Rows.Any(r => !r.IsSystem && r.ParentPositionId is int parent && idSet.Contains(parent))) return null;
+            var displayed = document.Rows.Where(r => !r.IsSystem && idSet.Contains(r.Id)).ToArray();
+            if (displayed.Length != ids.Length) return null;
+            static decimal? Native(decimal? value) => value.HasValue ? Money.FromDouble((double)value.Value) : null;
+            for (int i=0; i<ids.Length; i++)
+            {
+                var r = displayed[i]; var input = rows[i];
+                if (r.Id != ids[i] || r.SystemId != system || r.IsSub || r.IsAreaSummary || r.OutOfKp ||
+                    r.ParentPositionId.HasValue || r.Name != input.Name || r.Unit != input.Unit || r.Note != input.Note ||
+                    r.Formulas != input.Formulas || r.Qty != Money.FromDouble((double)input.Qty) ||
+                    r.Price != Money.FromDouble((double)input.Price) || r.PurchasePrice != Native(input.PurchasePrice) ||
+                    r.WorkPrice != Native(input.WorkPrice)) return null;
+            }
+            return new(ids, rows);
+        }
+        catch (InvalidDataException) { return null; }
+        catch (SqlWriteDependencyException) { return null; }
+        catch (OverflowException) { return null; }
+    }
+
     internal static bool SupportsClipboardBatch(Original section,IReadOnlyList<CopiedRow> rows,long anchor) =>
         rows.Count>=2 && rows.Count<=SqlPositionOrderOriginal.MaxPositions-Members(section).Count &&
         rows.All(row=>row.Children is not {Count:>0}) && SqlServerDatabase.ValidateCopiedRows(rows) is null &&
@@ -378,9 +445,9 @@ internal sealed partial class SqlRootPositionInsertCommand
     }
 
     private (long[] Ids,long[]? Catalog) ReadBatchRemoved(SqlConnection conn,SqlTransaction tx,
-        SqlWriteGeneratedIds.RequestIdentity source,CancellationToken ct)
+        SqlWriteGeneratedIds.RequestIdentity source,CancellationToken ct,byte[]? emitted=null)
     {
-        var (ids,catalog)=ReadClipboardBatchIdentity(conn,tx,source,null,ct);
+        var (ids,catalog)=ReadClipboardBatchIdentity(conn,tx,source,emitted,ct);
         RequireRetainedExcelCatalog(conn,tx,catalog,false,ct);
         if(!SameOriginal(Read(conn,tx,original.Identity.ContractId,original.SystemId,false,ct),original))
             throw new SqlWriteDependencyException("После отмены изменился состав раздела.");

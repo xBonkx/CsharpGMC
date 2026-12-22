@@ -437,10 +437,10 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         return receipt;
     }
 
-    internal long ReadRemovedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default)
+    internal long ReadRemovedId(SqlConnection conn,SqlTransaction tx,CancellationToken token=default,byte[]? emitted=null)
     {
         if(reverse is not { Delete:true } removal) throw new InvalidOperationException("Not a root removal receipt.");
-        var id=batch is not null ? ReadBatchRemoved(conn,tx,new(Intent),token).Ids[0] : ReadRemovedId(conn,tx,Intent.OperationId,token);
+        var id=batch is not null ? ReadBatchRemoved(conn,tx,new(Intent),token,emitted).Ids[0] : ReadRemovedId(conn,tx,Intent.OperationId,token);
         // Recovery must prove the same physical ID as the immutable removal
         // intent, not just an absent row named by a surviving audit marker.
         if(id!=removal.PositionId)
@@ -507,7 +507,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             var current=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             if(current.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("The historical root journal generation changed.");
-            return RemovesRoot?ReadRemovedId(conn,tx,ct):ReadCreatedId(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(Intent),ct,
+            return RemovesRoot?ReadRemovedId(conn,tx,ct,receipt.GeneratedIdentity):ReadCreatedId(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(Intent),ct,
                 requireProtected:original.RequiresProtectedIdentity,emitted:receipt.GeneratedIdentity);
         },token);
     }

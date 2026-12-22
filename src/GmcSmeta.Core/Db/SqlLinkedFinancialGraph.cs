@@ -32,10 +32,8 @@ internal static partial class SqlLinkedFinancialGraph
             c.smr_mode,c.smr_percent,c.smr_amount,c.transport_amount,c.pnr_amount,t.id AS material_tag_id
         FROM dbo.contracts c JOIN @owners o ON o.id=c.id LEFT JOIN dbo.tags t ON t.[key]=c.form ORDER BY c.id;
         """;
-    private const string SystemsSql = """
-        SELECT s.id,s.name,s.contract_id,s.stage_sys_src,s.smr_amount
-        FROM dbo.systems s JOIN @owners o ON o.id=s.contract_id ORDER BY s.id;
-        """;
+    private const string SystemGraphColumns = "SELECT s.id,s.name,s.contract_id,s.stage_sys_src,s.smr_amount";
+    private const string SystemsFrom = " FROM dbo.systems s JOIN @owners o ON o.id=s.contract_id ORDER BY s.id;";
     private const string ActsSql = """
         SELECT a.id,a.contract_id,a.signed,a.smr_amount FROM dbo.acts a
         WHERE a.contract_id IN (SELECT id FROM @owners)
@@ -61,8 +59,9 @@ internal static partial class SqlLinkedFinancialGraph
         SqlWriteEntity.Act, SqlWriteEntity.ActLine, SqlWriteEntity.Object, SqlWriteEntity.Tag];
 
     // The graph statements around a caller's positions statement. Every parameter is @owner.
-    internal static string BatchSql(string positionsSql, string appended = "") =>
-        OwnersSql + "\n" + ContractsSql + "\n" + SystemsSql + "\n" + positionsSql + "\n" +
+    internal static string BatchSql(string positionsSql, string appended = "", bool materialSystems = false) =>
+        OwnersSql + "\n" + ContractsSql + "\n" + SystemGraphColumns +
+        (materialSystems ? ",s.parent_id,s.[order]" : "") + SystemsFrom + "\n" + positionsSql + "\n" +
         ActsSql + "\n" + ActLinesSql + "\n" + ObjectsSql + "\n" + TagsSql + appended;
 
     private static readonly string Sql = BatchSql("""
@@ -90,7 +89,11 @@ internal static partial class SqlLinkedFinancialGraph
         internal Action<DbDataReader>? PositionRow { get; } = positionRow;
         internal Action? PositionsReady { get; } = positionsReady;
         internal int[]? PositionCellOrdinals { get; } = positionCellOrdinals;
+        // Only the Materials batch appends two display-only columns to the System result.
+        internal Action<DbDataReader>? MaterialSystemRow { get; init; }
     }
+
+    internal sealed class IncompleteMaterialSystems() : InvalidOperationException("Неполный состав разделов Материалов.");
 
     /// <summary>
     /// Decodes the graph result sets of an open batch and leaves the reader on its last
@@ -109,8 +112,16 @@ internal static partial class SqlLinkedFinancialGraph
         foreach (var entity in Entities)
         {
             var ordinals = entity == SqlWriteEntity.Position ? shared?.PositionCellOrdinals : null;
+            var systemRow = entity == SqlWriteEntity.System ? shared?.MaterialSystemRow : null;
+            // Do not truncate native evidence if a caller accidentally supplies a plain
+            // systems set. Check the two trailing display-only columns once, even if empty.
+            if (systemRow is not null && (reader.FieldCount != 7 ||
+                !reader.GetName(5).Equals("parent_id", StringComparison.OrdinalIgnoreCase) ||
+                !reader.GetName(6).Equals("order", StringComparison.OrdinalIgnoreCase)))
+                throw new IncompleteMaterialSystems();
             while (reader.Read())
             {
+                systemRow?.Invoke(reader); // independent of graph byte limits
                 if (entity == SqlWriteEntity.Position && shared?.PositionRow is { } row) row(reader);
                 if (!capture) continue;
                 if (lost) continue;
@@ -119,7 +130,7 @@ internal static partial class SqlLinkedFinancialGraph
                     var id = SqlInteger.ReadInt64(reader, ordinals?[0] ?? 0);
                     // Bound native evidence, including dependencies, before allocating a receipt.
                     if (cells.Count > 250000) throw new SqlWriteDependencyException("Связанный финансовый граф слишком велик.");
-                    var count = ordinals?.Length ?? reader.FieldCount;
+                    var count = ordinals?.Length ?? (systemRow is null ? reader.FieldCount : reader.FieldCount - 2);
                     for (var k = 1; k < count; k++)
                     {
                         var i = ordinals?[k] ?? k;

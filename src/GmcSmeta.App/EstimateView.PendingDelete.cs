@@ -24,7 +24,11 @@ public partial class EstimateView
         var priced = _doc.IsStage ? null : EstimateDeletePreview.TryCreate(snapshot, positionIds);
         var preview = priced ?? EstimateDeletePreview.TryHideRows(snapshot, positionIds);
         if (preview is null) return false;
-        var moneyPending = priced is null;
+        return PublishPreparedDeletePreview(preview, priced is null);
+    }
+
+    private bool PublishPreparedDeletePreview(EstimateDocument preview, bool moneyPending)
+    {
         var original = RowViewIndex.BySortKey;
         var rows = preview.Rows.Select(row =>
         {

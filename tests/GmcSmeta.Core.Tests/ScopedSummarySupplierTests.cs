@@ -40,7 +40,7 @@ public sealed class ScopedSummarySupplierTests
         Assert.Contains("SubmitScopedSummarySupplierAsync(originalEdit, text)", grid);
 
         var route = Source("GmcSmeta.App/EstimateView.CostSummary.Supplier.cs");
-        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name)", grid);
+        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstAssignment: edit.Mode == \"sup\")", grid);
         Assert.Contains("SubmitScopedSummarySupplierAsync(edit, value, Current)", grid);
         Assert.Contains("bool Current() => selectionCurrent?.Invoke() != false", route);
         Assert.Contains("ownerBeforeAdmission: () => selectionCurrent?.Invoke() != false", route);
@@ -70,7 +70,7 @@ public sealed class ScopedSummarySupplierTests
     public void SupplierPromptShowsLoadedPositionNameForOneRowAndKeepsCountForSelection()
     {
         var grid = Source("GmcSmeta.App/EstimateView.CostSummary.cs");
-        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name)", grid);
+        Assert.Contains("PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstAssignment: edit.Mode == \"sup\")", grid);
         Assert.Contains("var positionName = rows.Select(row => row.Name).Distinct(StringComparer.Ordinal)", grid);
         Assert.Contains(".ToArray() is [var name] ? name : null;", grid);
         Assert.Contains("PromptSummarySupplier(ids.Length, suppliers, _sqlConnectionString, positionName)", grid);

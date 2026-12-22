@@ -174,7 +174,8 @@ public partial class EstimateView
         _totalsPendingDisplay is { Outcome: not null } settled ? settled : null;
 
     private SqlServerCostTotals.OwnExpense? OwnExpenseReadback(TotalsPendingDisplay? pending) =>
-        pending is {Outcome:PendingCellOutcome.Confirmed,Batch:[{Outcome:PendingCellOutcome.Confirmed}],Expense:{ } saved} &&
+        pending is { Outcome: PendingCellOutcome.Confirmed, Batch: { } batch, Expense: { } saved } &&
+        batch.Count == saved.Evidence.ReceiptCount && batch.All(c => c.Outcome == PendingCellOutcome.Confirmed) &&
         ReferenceEquals(pending,_totalsPendingDisplay) && saved.Visit==_totalsFeedVisit && saved.Connection==_sqlConnectionString &&
         saved.Evidence.Session==_scopedSession && saved.Evidence.Command.FixtureNonce==_scopedReadNonce &&
         saved.Evidence.Before.ContractId==_contractId && ReferenceEquals(saved.Evidence.Published,_totalsPublishedCursor) &&
