@@ -93,7 +93,8 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         if (IsExcelReplacement)
         {
             foreach (var column in ExcelReplaceFields)
-                if (!Value(before[id], column).Equals(Value(after[id], column))) yield return column;
+                if (!(column=="catalog_item_id" && GeneratedExcelCatalog(id)) &&
+                    !Value(before[id], column).Equals(Value(after[id], column))) yield return column;
             yield break;
         }
         if (excelQuantity is not null)
@@ -257,7 +258,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
         Require(intent);
         var fields = before.Values.SelectMany(row => EvidenceFields(row.Id).Select(f =>
             SqlPlainPositionRead.FieldScope(Target(row.Id, f),
-                OwnedFields(row.Id).Contains(f) || selectedIds.Contains(row.Id) && field is ("name" or "unit") && f == "catalog_item_id"
+                OwnedFields(row.Id).Contains(f) || IsExcelReplacement && f=="catalog_item_id" && GeneratedExcelCatalog(row.Id) || selectedIds.Contains(row.Id) && field is ("name" or "unit") && f == "catalog_item_id"
                     ? SqlWriteLockMode.Exclusive : SqlWriteLockMode.Shared)));
         var membership = field is "name" or "unit" ? new[] { new SqlWriteScopeRequest(
             new(SqlWriteEntity.Contract, original.Owner.ContractId, SqlWriteScopeRole.Membership), SqlWriteLockMode.Exclusive) } : [];

@@ -9,3 +9,5 @@ S‑01 · Подстановка пустых закупочных цен гот
 [Проверки и прежняя сводка](https://github.com/xBonkx/CsharpGMC/blob/198d77d07f0119e084680a9e84e6e3415d6179b1/CURRENT_TASK.md) · [Открытие вкладок](docs/S1_TAB_OPEN_LATENCY_20261219.md) · [GRID](docs/GRID_UNIFY_TODO_20261213.md)
 
 Заменять сводку при смене цели. Историю хранить у соответствующего ID.
+
+R44.22 №02 в работе. Вложенность и новая номенклатура при равной длине — см. docs/DEVELOPMENT_PATTERNS.md. Остаток в docs/S1_R44.md.

@@ -321,7 +321,12 @@ internal sealed partial class SqlEstimateIdentityCommand
             RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
             if (IsExcelReplacement)
             {
-                if (proof.Any(pair => !after[pair.Key].Catalog.MatchesNative(pair.Value.After))) return null;
+                if (proof.Any(pair => after[pair.Key].Catalog.Value is 0L
+                    ? pair.Value.After is not >0 : !after[pair.Key].Catalog.MatchesNative(pair.Value.After))) return null;
+                var generated=selected.Where(GeneratedExcelCatalog).Select(id=>
+                    after[id].Catalog.Value is 0L ? (Key(after[id]),proof[id].After) : (Key(before[id]),proof[id].Before)).ToArray();
+                var keys=ReadExcelReplacementCatalog(conn,tx,generated.Select(g=>g.Item1).Distinct(StringComparer.Ordinal).ToArray(),token,pin:false);
+                if(generated.Any(g=>keys[g.Item1]!=g.Item2)) return null;
                 RequireExcelReplacementSections(conn,tx,token);
                 _ = ReadExcelReplacementLeafEvidence(conn, tx, token, pin:false);
                 RequireExcelReplacementFamily(conn, tx, token, pin:false);

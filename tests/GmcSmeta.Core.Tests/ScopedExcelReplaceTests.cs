@@ -12,6 +12,17 @@ public sealed class ScopedExcelReplaceTests
         { Price=SqlWriteValue.From(20d),Purchase=SqlWriteValue.From(null),Order=SqlWriteValue.From(3) };
 
     [Fact]
+    public void GeneratedCatalogUndoAndRedoUseConfirmedIdsOnly()
+    {
+        var undo=SqlEstimateIdentityCommand.ReverseExcelCatalog(new(0,null),new(null,77));
+        Assert.Equal(new SqlEstimateIdentityCommand.CatalogDelta(77,null),undo);
+        Assert.Equal(new SqlEstimateIdentityCommand.CatalogDelta(null,77),
+            SqlEstimateIdentityCommand.ReverseExcelCatalog(new(null,0),undo));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ReverseExcelCatalog(new(0,4),new(4,null)));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.ReverseExcelCatalog(new(0,4),new(5,77)));
+    }
+
+    [Fact]
     public void SameCountReplacementKeepsPhysicalIdImportAndUnchangedFormulas()
     {
         var old=Row(10);
@@ -32,11 +43,11 @@ public sealed class ScopedExcelReplaceTests
     }
 
     [Fact]
-    public void ReplacementAdmitsOrdinaryRootsButNotNestedForeignOrSelectedComponents()
+    public void ReplacementAdmitsNestedFamiliesButNotForeignOrSelectedComponents()
     {
         var owner=new SqlSectionIdentity(41,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
         var original=new SqlEstimateIdentityOriginal(Guid.NewGuid().ToString("N"),owner,
-            [Row(10),Row(11),Row(12,18),Row(13,17,11)]);
+            [Row(10),Row(11),Row(12,18),Row(13,17,11),Row(14,17,13),Row(15,17,14)]);
         Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10]));
         Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,12]));
         Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,11]));
@@ -44,7 +55,9 @@ public sealed class ScopedExcelReplaceTests
         Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(original,[10,10]));
         foreach(var ineligible in new[]
         {
-            new[]{Row(13,17,11),Row(14,17,13)},
+            new[]{Row(13,17,11),Row(14,18,13)},
+            new[]{Row(13,17,11),Row(14,17,13),Row(15) with {StageSource=14}},
+            new[]{Row(13,17,11),Row(14,17,13) with {Outside=true}},
             new[]{Row(13,18,11)},
             new[]{Row(13,17,11) with {StageSource=42}},
             new[]{Row(13,17,11) with {Outside=true}},
@@ -54,6 +67,9 @@ public sealed class ScopedExcelReplaceTests
             var invalid=new SqlEstimateIdentityOriginal(original.Nonce,owner,new[]{Row(11)}.Concat(ineligible));
             Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(invalid,[11]));
         }
+        var chain=Enumerable.Range(11,130).Select(i=>Row(i,17,i==11?null:i-1)).ToArray();
+        Assert.True(SqlEstimateIdentityCommand.SupportsExcelReplacement(new(original.Nonce,owner,chain[..^1]),[11]));
+        Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(new(original.Nonce,owner,chain),[11]));
         var locked=new SqlEstimateIdentityOriginal(original.Nonce,owner with {Locked=true},original.Rows.Values);
         Assert.False(SqlEstimateIdentityCommand.SupportsExcelReplacement(locked,[11]));
     }

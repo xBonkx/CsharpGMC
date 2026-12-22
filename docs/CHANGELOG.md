@@ -1144,3 +1144,5 @@ PERFORMANCE_TODO, UI_VISUAL_TODO и CURRENT_TASK. Версия 1.0.2, в опу�
 пакетный пересчёт, откат, Undo/Redo и конфликт двух соединений. В WPF приняты
 ввод, подсветка, отмена, сохранение и повторный показ. Задача снята с
 MASTER_TODO. Версия 1.0.2, релиз не опубликован. Рабочая база не открывалась.
+
+23.12.2026 · R44.22 №02 частично. Ctrl+Shift+V через EstimateView.ExcelReplace.cs при равной длине отклонял второй уровень. В SqlEstimateIdentityCommand.ExcelReplace.cs проверяем всех потомков и исключаем из запрета только подтверждённые ID. Сами потомки не переписываются. Release Core и ScopedExcelReplaceTests.cs 6/6, без живой SQL-приёмки. Версия прежняя, без выпуска. SqlEstimateIdentityCommand.cs и .Sql.cs: для отсутствующего ключа при равной длине ResolveCellCatalog(owned:true) получает ID в транзакции. ReverseExcelCatalog сверяет квитанцию для отмены и повтора. Справочник сохраняется. Проверка SQL заблокирована ошибкой SSL SQL Express и отказом создания изолированного LocalDB.

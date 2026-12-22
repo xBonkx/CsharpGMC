@@ -33,13 +33,25 @@ internal sealed partial class SqlEstimateIdentityCommand
         if(children.Length>MaxExcelReplacementComponents || children.Any(r=>r.Id<=0 || r.System!=original.Rows[r.Parent!.Value].System ||
             r.StageSource is not null || r.SourceOwner is not null || r.Outside!=false || SqlEstimateIdentityOriginal.Summary(r)))
             return false;
-        var childIds=children.Select(r=>r.Id).ToHashSet();
-        return !original.Rows.Values.Any(r=>r.Parent is long parent && childIds.Contains(parent) ||
-            r.StageSource is long stage && (chosen.Contains(stage) || childIds.Contains(stage)));
+        chosen.UnionWith(children.Select(r=>r.Id));
+        return !original.Rows.Values.Any(r=>r.StageSource is long stage && chosen.Contains(stage));
     }
 
-    private static Row[] ExcelReplacementChildren(SqlEstimateIdentityOriginal original,IReadOnlySet<long> chosen) =>
-        original.Rows.Values.Where(r=>r.Parent is long parent && chosen.Contains(parent)).OrderBy(r=>r.Id).ToArray();
+    private static Row[] ExcelReplacementChildren(SqlEstimateIdentityOriginal original,IReadOnlySet<long> chosen)
+    {
+        // Each row has one parent and a unique ID. Only roots enter the queue initially.
+        var byParent=original.Rows.Values.Where(r=>r.Parent.HasValue).ToLookup(r=>r.Parent!.Value);
+        var pending=new Queue<long>(chosen);
+        var result=new List<Row>();
+        while(pending.TryDequeue(out var parent))
+            foreach(var child in byParent[parent])
+            {
+                result.Add(child);
+                if(result.Count>MaxExcelReplacementComponents) return result.ToArray();
+                pending.Enqueue(child.Id);
+            }
+        return result.OrderBy(r=>r.Id).ToArray();
+    }
 
     // Match the estimate projection: roots by order then ID; each root is
     // followed by its subsections, then the next root. Within one section the
@@ -140,7 +152,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             var retarget=after.Values.Where(row=>!row.Name.Equals(before[row.Id].Name) ||
                 !row.Unit.Equals(before[row.Id].Unit)).ToArray();
-            var keys=ReadExcelReplacementCatalog(conn,tx,retarget.Select(Key).Distinct(StringComparer.Ordinal).ToArray(),ct,pin:false);
+            var keys=ReadExcelReplacementCatalog(conn,tx,retarget.Select(Key).Distinct(StringComparer.Ordinal).ToArray(),ct,pin:false,allowMissing:true);
             foreach(var row in retarget) after[row.Id]=row with {Catalog=SqlWriteValue.From(keys[Key(row)])};
             if (after.Values.All(row=>row==before[row.Id])) throw new SqlWriteDependencyException("Нет изменений для замены.");
             var children=ExcelReplacementChildren(original,ids.ToHashSet());
@@ -156,11 +168,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         },CancellationToken.None);
 
     private IEnumerable<SqlWriteScopeRequest> ExcelReplacementCatalogScopes() =>
-        before.Values.Concat(after.Values).Select(row=>row.Catalog.Value).OfType<long>().Distinct().Select(id=>
+        before.Values.Concat(after.Values).Select(row=>row.Catalog.Value).OfType<long>().Where(id=>id>0).Distinct().Select(id=>
             new SqlWriteScopeRequest(new(SqlWriteEntity.CatalogItem,id,SqlWriteScopeRole.Identity),SqlWriteLockMode.Shared));
 
     private static Dictionary<string,long> ReadExcelReplacementCatalog(SqlConnection conn,SqlTransaction tx,
-        string[] keys,CancellationToken ct,bool pin)
+        string[] keys,CancellationToken ct,bool pin,bool allowMissing=false)
     {
         var result=new Dictionary<string,long>(StringComparer.Ordinal);
         foreach(var group in keys.Chunk(128))
@@ -168,14 +180,14 @@ internal sealed partial class SqlEstimateIdentityCommand
             using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
             for(var i=0;i<group.Length;i++) cmd.Parameters.Add("@k"+i,SqlDbType.NVarChar,600).Value=group[i];
             cmd.CommandText="SELECT wanted.i,c.id FROM (VALUES "+string.Join(",",Enumerable.Range(0,group.Length).Select(i=>$"({i},@k{i})"))+
-                ") wanted(i,k) JOIN dbo.catalog_items c "+(pin?"WITH(UPDLOCK,HOLDLOCK,FORCESEEK) ":"")+
+                ") wanted(i,k) LEFT JOIN dbo.catalog_items c "+(pin?"WITH(UPDLOCK,HOLDLOCK,FORCESEEK) ":"")+
                 "ON c.[key]=wanted.k ORDER BY wanted.i;";
             using var cancellation=SqlReadCancellation.Register(cmd,ct);
             using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
             for(var i=0;i<group.Length;i++)
-                if(!reader.Read() || reader.GetInt32(0)!=i || SqlInteger.ReadInt64(reader,1)<=0)
+                if(!reader.Read() || reader.GetInt32(0)!=i || (reader.IsDBNull(1)?!allowMissing:SqlInteger.ReadInt64(reader,1)<=0))
                     throw new SqlWriteDependencyException("Не все наименования найдены однозначно в справочнике. Замена отменена.");
-                else result.Add(group[i],SqlInteger.ReadInt64(reader,1));
+                else result.Add(group[i],reader.IsDBNull(1)?0L:SqlInteger.ReadInt64(reader,1));
             if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Неоднозначная номенклатура.");
         }
         return result;
@@ -191,7 +203,7 @@ internal sealed partial class SqlEstimateIdentityCommand
         cmd.CommandText=$"""
             SELECT p.* FROM dbo.positions p{hold} JOIN dbo.systems sy{hold} ON sy.id=p.system_id
             WHERE sy.contract_id=@contract AND p.id IN ({ids}) AND p.out_of_kp=0 AND p.stage_src IS NULL
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.parent_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.parent_id=p.id AND c.id NOT IN ({ids}))
               AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.stage_src=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a{hold} WHERE a.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.procurement q{hold} WHERE q.position_id=p.id)
@@ -282,23 +294,41 @@ internal sealed partial class SqlEstimateIdentityCommand
         return string.Join(",",Enumerable.Range(0,ids.Length).Select(i=>"@"+prefix+i));
     }
 
+    private bool GeneratedExcelCatalog(long id) =>
+        before[id].Catalog.Value is 0L || after[id].Catalog.Value is 0L;
+
+    internal static CatalogDelta ReverseExcelCatalog(CatalogDelta plan,CatalogDelta witness)
+    {
+        static bool Matches(long? expected,long? actual) => expected==0 ? actual>0 : actual==expected;
+        if(!Matches(plan.Before,witness.After) || !Matches(plan.After,witness.Before))
+            throw new SqlWriteDependencyException("Изменилась привязка каталога в исходной замене.");
+        return new(witness.After,witness.Before);
+    }
+
     private SqlWriteReceipt ApplyExcelReplacementAndRecord(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent)
     {
         using (var slot=new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql,conn,tx)) slot.ExecuteNonQuery();
         long? CatalogId(Row row)=>(long?)row.Catalog.Value;
         var catalogs=selected.ToDictionary(id=>id,id=>new CatalogDelta(CatalogId(before[id]),CatalogId(after[id])));
+        // A zero in the prepared plan denotes a key absent from the snapshot.
+        // Generated IDs live in the receipt, never in the immutable input cells.
         if(previous is { } history)
         {
             var witness=ReadProof(conn,tx,history,default);
-            if(catalogs.Any(entry=>witness[entry.Key]!=new CatalogDelta(entry.Value.After,entry.Value.Before)))
-                throw new SqlWriteDependencyException("Изменилась привязка каталога в исходной замене.");
+            foreach(var id in selected)
+                catalogs[id]=ReverseExcelCatalog(catalogs[id],witness[id]);
         }
-        var known=before.Values.Concat(after.Values).Where(row=>CatalogId(row) is not null &&
-            (!before[row.Id].Name.Equals(after[row.Id].Name) || !before[row.Id].Unit.Equals(after[row.Id].Unit))).ToArray();
+        var pending=after.Values.Where(row=>catalogs[row.Id].After==0).GroupBy(Key,StringComparer.Ordinal)
+            .OrderBy(group=>group.Key,StringComparer.Ordinal).ToArray();
         void RequireCatalog()
         {
-            var keys=ReadExcelReplacementCatalog(conn,tx,known.Select(Key).Distinct(StringComparer.Ordinal).ToArray(),default,pin:true);
-            if(known.Any(row=>CatalogId(row)!=keys[Key(row)]))
+            var known=selected.Where(id=>!before[id].Name.Equals(after[id].Name) ||
+                !before[id].Unit.Equals(after[id].Unit)).SelectMany(id=>new[]{
+                    (Row:before[id],Id:catalogs[id].Before),(Row:after[id],Id:catalogs[id].After)})
+                .Where(entry=>entry.Id.HasValue).ToArray();
+            var keys=ReadExcelReplacementCatalog(conn,tx,known.Select(entry=>Key(entry.Row)).Distinct(StringComparer.Ordinal).ToArray(),
+                default,pin:true,allowMissing:pending.Length!=0);
+            if(known.Any(entry=>entry.Id!=keys[Key(entry.Row)]))
                 throw new SqlWriteDependencyException("Привязка справочника изменилась. Замена отменена.");
         }
         RequireExcelReplacementSections(conn,tx,default);
@@ -306,7 +336,16 @@ internal sealed partial class SqlEstimateIdentityCommand
         var originalLeaves=ReadExcelReplacementLeafEvidence(conn,tx,default,pin:true);
         RequireExcelReplacementFamily(conn,tx,default,pin:true);
         RequireCatalog();
-        var effects=intent.Changes.Where(change=>!change.Expected.Equals(change.Desired)).ToArray();
+        foreach(var group in pending)
+        {
+            var sample=group.First();
+            var catalogId=SqlServerDatabase.ResolveCellCatalog(conn,tx,group.Key,(string)sample.Name.Value!,
+                sample.Unit.Value as string??"",owned:true);
+            foreach(var row in group) catalogs[row.Id]=catalogs[row.Id] with {After=catalogId};
+        }
+        var effects=intent.Changes.Where(change=>!change.Expected.Equals(change.Desired))
+            .Concat(selected.Where(GeneratedExcelCatalog).Select(id=>new SqlWriteChange(Target(id,"catalog_item_id"),
+                SqlWriteValue.From(catalogs[id].Before),SqlWriteValue.From(catalogs[id].After)))).ToArray();
         foreach(var group in effects.GroupBy(c=>c.Target.Id).GroupBy(row=>string.Join(",",row.Select(c=>c.Target.Field))))
         {
             var columns=group.First().Select(c=>c.Target.Field).ToArray();
