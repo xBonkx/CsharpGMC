@@ -97,7 +97,32 @@ public sealed class ScopedCrossObjectSystemCopyTests
         var forward=command.Split("var graph = SqlServerSystemCopy.CopyGraphInTransaction",2)[1];
         Assert.True(forward.IndexOf("SqlWriteReceiptStore.Record(",StringComparison.Ordinal) <
             forward.IndexOf("SqlPositionCopy.VerifySectionMap(",StringComparison.Ordinal));
-        Assert.Contains("p.catalog_item_id IS NULL AND p.source_row IS NULL",command);
+        var admission=Read("SqlSystemCopyCommand.CrossSource.cs");
+        Assert.Contains("Catalog.Key(Read(3), Read(4)) != Read(6)",admission);
+        Assert.Contains("p.system_id=e.system_id",admission);
+        Assert.Contains("k.catalog_item_id,k.catalog_item_id,k.source_row,k.source_row",terminal);
+        Assert.Contains("AreaCollapsePlan.RemapOriginalLocation(extra, systems)",Read("SqlPositionCopy.cs"));
+        Assert.True(physical.IndexOf("mappedSections.Add",StringComparison.Ordinal) <
+            physical.IndexOf("SqlPositionCopy.CopyMappedTree",StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PortableArithmeticExcelAndAreaMetadataKeepTheirMeaning()
+    {
+        var imported = ExcelSourceIdentity.Initial("""{"B":"код"}""","Клапан",2);
+        var extra = AreaCollapsePlan.CollapsedMetadata(imported,8,2);
+        SqlSystemCopyCommand.RequirePortableExtra(extra);
+        Assert.True(SqlSystemCopyCommand.CopyFormulaValuesMatch("""{"qty":"=1+1","price":"=20/2"}""",true,2,10,null));
+        var remapped = AreaCollapsePlan.RemapOriginalLocation(extra,new Dictionary<long,long>{{7,81},{8,82}});
+        Assert.Equal((82L,2), AreaCollapsePlan.OriginalLocation(remapped)!.Value);
+        Assert.Equal("Клапан", ExcelSourceIdentity.FirstName(remapped));
+        Assert.Throws<InvalidOperationException>(() =>
+            AreaCollapsePlan.RemapOriginalLocation(extra,new Dictionary<long,long>{{7,81}}));
+        foreach (var invalid in new[]{"""{"qty":"=[7]*2"}""","""{"qty":"=1/0"}""",
+            """{"price":"=1+1","price":"=2+2"}""","""{"qty":12}""","""{"unknown":"=1+2"}"""})
+            Assert.False(SqlSystemCopyCommand.CopyFormulaValuesMatch(invalid,true,2,2,null));
+        foreach (var invalid in new[]{"[1]","""{"m2_sys":8}""","""{"B":{} }""","""{"m2_order":1}"""})
+            Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RequirePortableExtra(invalid));
     }
 
     [Fact]
@@ -113,5 +138,33 @@ public sealed class ScopedCrossObjectSystemCopyTests
         var shell=AppResourceSource.ReadSource("MainWindow.ScopedSystemCopy.cs");
         Assert.Contains("CanStartDocumentMutation(target)",shell);
         Assert.Contains("copy.OwnsHistoryDestination(source.Id,source.ObjectId,target.Id,target.ObjectId)",shell);
+    }
+    [Fact]
+    public void WholeTreeReceiptRequiresExactSectionsAndPositionOwners()
+    {
+        var basis = Source with
+        {
+            Order = [new(7,null,0), new(5,7,1), new(8,7,2), new(9,null,3)],
+            Positions = [new(10,null,0,7), new(11,null,0,5), new(12,11,1,5)]
+        };
+        var command = Copy(basis);
+        SqlKpCopyReceiptMap Map(params SqlKpCopyReceiptMap.Edge[] sections) =>
+            new(7,84,sections,[new(10,110),new(11,111),new(12,112)],new string('B',64));
+        SqlSystemCopyCommand Undo(SqlKpCopyReceiptMap receipt)
+        {
+            var bytes = receipt.Encode(command.Intent,Nonce);
+            return command.InvertStoredCopy(session,Confirm(command,bytes),Guid.NewGuid(),bytes);
+        }
+        var map = Map(new(7,84),new(5,85),new(8,86));
+        Assert.True(Undo(map).RemovesCopyWithId(84));
+        Assert.Equal(new SqlSystemCopyCommand.Position[]{new(110,null,0,84),new(111,null,0,85),new(112,111,1,85)},
+            SqlSystemCopyCommand.RemapPositions(basis.Positions,map));
+        Assert.Throws<SqlWriteDependencyException>(() => Undo(Map(new(7,84),new(5,85))));
+        Assert.Throws<SqlWriteDependencyException>(() => Undo(Map(new(7,84),new(5,85),new(8,13))));
+        Assert.Throws<SqlWriteDependencyException>(() => Undo(Map(new(7,84),new(9,85),new(8,86))));
+        Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with
+            { Positions=[new(10,null,0,7),new(11,10,1,5)] }));
+        Assert.Throws<SqlWriteDependencyException>(() => Copy(basis with
+            { Order=[new(7,null,0),new(5,7,1,42),new(8,7,2)] }));
     }
 }

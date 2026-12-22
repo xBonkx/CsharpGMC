@@ -172,15 +172,19 @@ public static class SqlServerSystemCopy
         var targetParent = subsection ? srcParent : null;
         var newId = InsertSystem(conn, tx, sourceSystemId, srcParent, targetContractId, targetParent, newName, srcSmr);
         var mappedSections = new Dictionary<long, long> { [sourceSystemId] = newId };
-        SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId, mappedPositions);
+        if (scoped is null) SqlPositionCopy.CopyMappedSection(conn, tx, sourceSystemId, newId, mappedPositions);
         var newChildren = new List<long>();
         foreach (var (subId, _, subName, subSmr, _) in children)
         {
             var subCopy = InsertSystem(conn, tx, subId, sourceSystemId, targetContractId, newId, subName, subSmr);
             mappedSections.Add(subId, subCopy);
             newChildren.Add(subCopy);
-            SqlPositionCopy.CopyMappedSection(conn, tx, subId, subCopy, mappedPositions);
+            if (scoped is null) SqlPositionCopy.CopyMappedSection(conn, tx, subId, subCopy, mappedPositions);
         }
+        // A collapsed position can refer to a later subsection. Resolve it only
+        // after every section ID has been generated in this transaction.
+        if (scoped is not null)
+            SqlPositionCopy.CopyMappedTree(conn, tx, sourceContractId, targetContractId, mappedSections, mappedPositions);
         var order = SystemCopySource.InsertCopyOrder(existing, same ? sourceSystemId : null,
             newId, newChildren, subsection);
         SqlServerDatabase.WriteContractSectionOrder(conn, tx, targetContractId, order);

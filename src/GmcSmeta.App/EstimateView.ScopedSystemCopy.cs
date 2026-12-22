@@ -95,7 +95,8 @@ public partial class EstimateView
             var (shape, drafts) = await Task.Run(() =>
             {
                 var layout = SqlSystemCopyCommand.CaptureDisplayed(snapshot, sourceId);
-                var rows = paint ? SystemCopyDraftRows(snapshot.Rows, sourceId, name, seed, hideParts) : null;
+                var rows = paint && !layout.Order.Any(e => e.ParentId == sourceId)
+                    ? SystemCopyDraftRows(snapshot.Rows, sourceId, name, seed, hideParts) : null;
                 return (layout, rows);
             });
             if (!OwnerCurrent() || !ScopedStructureContextReady(snapshot)) return;

@@ -986,11 +986,13 @@ public partial class EstimateView : UserControl
 
     private long? _initialEstimateViewportRequest;
 
-    private void ShowInitialEstimateViewport(long request, IReadOnlyList<EstimateRowViewIndex.InitialViewportRow> rows)
+    private void ShowInitialEstimateViewport(long request, EstimateDocument document, EditableEstimateRow[] rows)
     {
-        if (rows.Count == 0) return;
+        if (rows.Length == 0) return;
         _initialEstimateViewportRequest = request;
-        InitialEstimateViewportRows.ItemsSource = rows;
+        ConfigureOpeningColumns(document, rows);
+        if (_initialEstimateViewportRequest != request) return;
+        InitialEstimateViewport.ItemsSource = rows;
         if (_initialEstimateViewportRequest == request)
             InitialEstimateViewport.Visibility = Visibility.Visible;
     }
@@ -1000,7 +1002,7 @@ public partial class EstimateView : UserControl
         if (_initialEstimateViewportRequest is null ||
             request is not null && request != _initialEstimateViewportRequest) return;
         _initialEstimateViewportRequest = null;
-        InitialEstimateViewportRows.ItemsSource = null;
+        InitialEstimateViewport.ItemsSource = null;
         if (_initialEstimateViewportRequest is null)
             InitialEstimateViewport.Visibility = Visibility.Collapsed;
     }
@@ -1415,10 +1417,12 @@ public partial class EstimateView : UserControl
                         prepareInitialArea == (_uiSettings.AreaUnitVisible || _uiSettings.AreaTotalVisible) &&
                         collapsed?.SetEquals(_collapsedSectionIds) == true && expanded?.SetEquals(_expandedAreaSummaries) == true &&
                         componentsCollapsed == _ordinaryComponentsCollapsed;
-                    var rowBudget = EstimateRowViewIndex.OpeningViewportRowBudget(DocumentBodyRow.ActualHeight, chrome: 34);
-                    var viewportReady = rowBudget > 0 && initial.Rows.Count > rowBudget &&
+                    var bodyHeight = GridViewportOffsets.FindViewport(EstimateScrollViewer())?.ActualHeight ?? 0;
+                    var rowBudget = EstimateRowViewIndex.OpeningViewportRowBudget(bodyHeight, chrome: 0,
+                        rowHeight: TableRowHeightPolicy.Minimum(EstimateGrid.FontSize));
+                    var viewportReady = rowBudget > 0 && initial.Rows.Count > 0 &&
                         ViewportOwnerCurrent()
-                        ? new TaskCompletionSource<IReadOnlyList<EstimateRowViewIndex.InitialViewportRow>>(
+                        ? new TaskCompletionSource<EditableEstimateRow[]>(
                             TaskCreationOptions.RunContinuationsAsynchronously)
                         : null;
                     var preparation = Task.Run(() =>
@@ -1426,8 +1430,9 @@ public partial class EstimateView : UserControl
                         if (viewportReady is not null)
                         {
                             using var viewportTiming = StartupTrace.Measure("estimate_initial_viewport_prepare");
-                            viewportReady.TrySetResult(EstimateRowViewIndex.PrepareInitialViewport(initial.Rows,
-                                collapsed!, expanded!, componentsCollapsed, rowBudget, token));
+                            var prefix = EstimateRowViewIndex.PrepareInitialViewport(initial.Rows,
+                                collapsed!, expanded!, componentsCollapsed, rowBudget, token);
+                            viewportReady.TrySetResult(prefix.Select(row => row.CreateDisplay(prepareInitialArea)).ToArray());
                         }
                         List<EditableEstimateRow> rows;
                         using (StartupTrace.Measure("estimate_initial_rows_prepare"))
@@ -1446,7 +1451,7 @@ public partial class EstimateView : UserControl
                         if ((!preparation.IsCompleted || !readTask.IsCompleted) && viewportReady.Task.IsCompletedSuccessfully && ViewportOwnerCurrent())
                         {
                             var viewport = await viewportReady.Task;
-                            ShowInitialEstimateViewport(request, viewport);
+                            ShowInitialEstimateViewport(request, initial, viewport);
                             if (!ViewportOwnerCurrent()) ClearInitialEstimateViewport(request);
                         }
                     }
@@ -1849,7 +1854,7 @@ public partial class EstimateView : UserControl
     {
         if (PurchaseToggle is null || PurchaseColumn is null) return;
         var first = est is not null && !_purchaseAutoInitialized;
-        var hasPurchase = first && est!.PositionsInOrder.Any(row => !row.IsSub && row.PurchasePrice.HasValue);
+        var hasPurchase = first && est!.HasRootPurchase;
         var show = EstimateVisualPolicy.ShowPurchase(_uiSettings.PurchaseVisible, hasPurchase,
             first, PurchaseToggle.IsChecked == true);
         _applyingPurchaseVisibility = true;

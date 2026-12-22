@@ -19,11 +19,13 @@ public partial class EstimateView
         AreaTotalColumn.Visibility = _uiSettings.AreaTotalVisible
             ? Visibility.Visible : Visibility.Collapsed;
         BasisColumn.Header = AreaCellPresentation.BasisHeader(_estimate.Form);
-        BasisColumn.Visibility = _estimate.Form == "r4" ||
-            (_estimate.BasisAllowed && _uiSettings.BasisVisible)
+        BasisColumn.Visibility = ShowEstimateBasis(_estimate)
             ? Visibility.Visible : Visibility.Collapsed;
         RefreshAreaColumnValues();
     }
+
+    private bool ShowEstimateBasis(EstimateDocument document) =>
+        document.Form == "r4" || document.BasisAllowed && _uiSettings.BasisVisible;
 
     private void RefreshAreaColumnValues()
     {

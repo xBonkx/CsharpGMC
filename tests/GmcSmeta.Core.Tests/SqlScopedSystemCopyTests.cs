@@ -20,7 +20,7 @@ public sealed class SqlScopedSystemCopyTests
                 NativeSectionSources = new Dictionary<int,long?>{[7]=null}, NativePositionOrders=native };
         var shown = SqlSystemCopyCommand.CaptureDisplayed(snapshot,7);
         Assert.Equal(7, shown.Source);
-        Assert.Equal(new SqlSystemCopyCommand.Position[]{new(10,null,0),new(12,10,1)}, shown.Positions);
+        Assert.Equal(new SqlSystemCopyCommand.Position[]{new(10,null,0,7),new(12,10,1,7)}, shown.Positions);
         foreach (var edge in new (int,int?,int?,long?,bool?)[]{(7,99,1,null,false),(8,10,1,null,false),
                      (7,10,null,null,false),(7,10,1,1,false),(7,10,1,null,true)})
         {
@@ -28,7 +28,7 @@ public sealed class SqlScopedSystemCopyTests
             Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.CaptureDisplayed(snapshot,7));
         }
         // Already captured layout is detached even if a different snapshot is subsequently published.
-        Assert.Equal(new SqlSystemCopyCommand.Position(12,10,1), shown.Positions[1]);
+        Assert.Equal(new SqlSystemCopyCommand.Position(12,10,1,7), shown.Positions[1]);
     }
 
     [Fact]
@@ -74,7 +74,7 @@ public sealed class SqlScopedSystemCopyTests
         {
             original[0], new Entry(9, null, 1), original[1] with { Order = 2 }, original[2] with { Order = 3 }
         }, SqlSystemCopyCommand.CopiedOrder(original, 1, 9));
-        Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RequireOriginalOrder(original, 6));
+        SqlSystemCopyCommand.RequireOriginalOrder(original, 6);
         Assert.Throws<SqlWriteDependencyException>(() =>
             SqlSystemCopyCommand.RequireOriginalOrder([original[0], original[1] with { Order = 10 }], 1));
     }
@@ -88,7 +88,7 @@ public sealed class SqlScopedSystemCopyTests
         {
             shown[0], shown[1], new Entry(9, 1, 2), shown[2] with { Order = 3 }, shown[3] with { Order = 4 }
         }, SqlSystemCopyCommand.CopiedOrder(shown, 6, 9));
-        Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RequireOriginalOrder(shown, 1));
+        SqlSystemCopyCommand.RequireOriginalOrder(shown, 1);
         Assert.Throws<SqlWriteDependencyException>(() => SqlSystemCopyCommand.RequireOriginalOrder(
             [shown[0], shown[1], shown[2] with { ParentId = 6 }, shown[3]], 6));
     }
@@ -132,15 +132,22 @@ public sealed class SqlScopedSystemCopyTests
     {
         var before = SqlKpCopyUndoSql.SystemDependencySql(removed: false);
         var after = SqlKpCopyUndoSql.SystemDependencySql(removed: true);
-        Assert.Contains("own.id=d.id AND own.parent_id=m.id AND d.system_id=@target", before);
+        Assert.Contains("own.id=d.id AND own.parent_id=m.id AND own.system_id=d.system_id", before);
+        Assert.Contains("own.id=d.id AND own.parent_id=m.id AND d.contract_id=@doc", before);
+        Assert.Contains("m2_sys", before);
+        Assert.Contains("m2_sys", after);
         Assert.DoesNotContain("own.id=d.id AND own.parent_id=m.id", after);
         Assert.Contains("JOIN @positions m ON d.[parent_id]=m.id", before);
         Assert.Contains("JOIN @positions m ON d.[parent_id]=m.id", after);
         var removal = SqlKpCopyUndoSql.SystemRemovalSql;
         var children = removal.IndexOf("m.parent_id IS NOT NULL", StringComparison.Ordinal);
-        var cascadeProbe = removal.IndexOf("ON d.parent_id=m.id", StringComparison.Ordinal);
+        var cascadeProbe = removal.IndexOf("JOIN @positions m ON d.[parent_id]=m.id", StringComparison.Ordinal);
         var roots = removal.IndexOf("p.parent_id IS NULL AND m.parent_id IS NULL", StringComparison.Ordinal);
         Assert.True(children >= 0 && children < cascadeProbe && cascadeProbe < roots);
+        var subsections = removal.IndexOf("WHERE m.parent_id=@target", StringComparison.Ordinal);
+        var system = removal.IndexOf("WHERE m.id=@target", StringComparison.Ordinal);
+        Assert.True(roots < subsections && subsections < system);
+        Assert.Contains("JOIN @systems m ON d.[parent_id]=m.id", removal[subsections..system]);
         Assert.Contains("@rootCount", removal);
         Assert.Contains("@childCount", removal);
         Assert.Contains("ROWLOCK,HOLDLOCK,FORCESEEK", removal);

@@ -37,6 +37,20 @@ internal sealed class SqlKpCopyReceiptMap
 
     internal SqlKpCopyReceiptMap WithDestinationProof(string digest) => new(SourceId, TargetId, Sections, Positions, digest);
 
+    // Both namespaces have their own native identity sequence. A number may occur in
+    // both maps, but no existing section may be claimed as part of the new tree.
+    internal void RequireSystemTree(IReadOnlyList<long> sourceSections, IReadOnlyList<long> sourcePositions,
+        IEnumerable<long> existingSections)
+    {
+        var existing = existingSections.ToHashSet();
+        if (!Sections.Contains(new Edge(SourceId, TargetId)) ||
+            !Sections.Select(e => e.Source).SequenceEqual(sourceSections.Order()) ||
+            !Positions.Select(e => e.Source).SequenceEqual(sourcePositions.Order()) ||
+            Sections.Any(e => e.Source > int.MaxValue || e.Target > int.MaxValue || existing.Contains(e.Target)) ||
+            Positions.Any(e => e.Source > int.MaxValue || e.Target > int.MaxValue))
+            throw SqlSystemCopyCommand.Changed();
+    }
+
     private static IReadOnlyList<Edge> Freeze(IEnumerable<Edge> edges, int limit)
     {
         var list = new List<Edge>();

@@ -162,8 +162,15 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         }
     }
 
-    // Only display text (no position identities or live grid models).
-    internal sealed record InitialViewportRow(string Number, string Name, string Unit, string Quantity, bool IsSystem, bool IsChild);
+    internal readonly record struct InitialViewportRow(EstimateRow Source, bool Collapsed)
+    {
+        internal EditableEstimateRow CreateDisplay(bool prepareArea)
+        {
+            var row = new EditableEstimateRow(Source) { IsCollapsed = Collapsed };
+            if (prepareArea) row.FillArea();
+            return row;
+        }
+    }
     internal static int OpeningViewportRowBudget(double height, double chrome, double rowHeight = 27)
     {
         // Include the partly visible bottom row and four spare rows;
@@ -199,13 +206,10 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
                     expandedAreas.Contains(row.Id), ordinaryComponentsCollapsed)))
                 i = end;
             if (!included) continue;
-            visible.Add(new(row.Num, row.Name, row.Unit,
-                row.IsSystem ? "" : EstimateVisualPolicy.Quantity(row.Qty), row.IsSystem, row.IsSub));
+            visible.Add(new(row, collapsed || row.IsAreaSummary && !expandedAreas.Contains(row.Id)));
         }
         token.ThrowIfCancellationRequested();
-        // A completely folded document has no visible position.
-        // Leave the normal loading state rather than showing an empty page.
-        return visible.Exists(row => !row.IsSystem) ? visible : Array.Empty<InitialViewportRow>();
+        return visible;
     }
 
     // Only the default unfiltered initial view uses this handoff. The

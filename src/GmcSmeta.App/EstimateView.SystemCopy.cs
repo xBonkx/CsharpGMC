@@ -216,7 +216,7 @@ internal sealed class SystemCopyDialog : Window
         panel.Children.Add(_name);
         var hint = WorkspaceWindowUi.Hint(checkDestination is null
             ? "Копируются сметные позиции, комплектующие и подразделы. Закупки, выдача, КС и позиции вне сметы не переносятся."
-            : "Копия добавляется в конец другого КП. Отмена и повтор доступны в исходном КП.");
+            : "В другое КП система добавляется вместе с подразделами и комплектующими. Отмена и повтор доступны в исходном КП.");
         panel.Children.Add(hint);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Отмена", IsCancel = true, TabIndex = 3 };

@@ -75,6 +75,10 @@ public sealed record EstimateDocument(
     // Null for synthetic snapshots that do not carry the SQL form rules.
     public bool? RoundRows { get; init; }
     public bool BasisAllowed { get; init; }
+    // Cold-open SQL already visits every displayed root. Keep its purchase flag
+    // on that exact list so replacement/sparse snapshots cannot inherit it.
+    internal bool HasRootPurchase => PositionsInOrder is EstimateReader.OpeningPositions opening
+        ? opening.HasRootPurchase : PositionsInOrder.Any(row => !row.IsSub && row.PurchasePrice.HasValue);
     // Native values are retained only for an authoritative scoped-editor snapshot.
     internal IReadOnlyDictionary<int, int?>? NativeSectionOrders { get; init; }
     internal IReadOnlyDictionary<int, long?>? NativeSectionSources { get; init; }
@@ -340,6 +344,12 @@ public static partial class EstimateReader
         }
     }
 
+    internal sealed class OpeningPositions(List<EstimateRow> positions, bool hasRootPurchase)
+        : System.Collections.ObjectModel.ReadOnlyCollection<EstimateRow>(positions)
+    {
+        internal bool HasRootPurchase { get; } = hasRootPurchase;
+    }
+
     private static EstimateDocument BuildDocument(int contractId, Head head, TagRules rules,
         List<SystemRow> systems, List<PositionRow> positions, CancellationToken token = default,
         bool captureNativeSectionOrders = false, bool openingBounds = false)
@@ -379,6 +389,7 @@ public static partial class EstimateReader
         var rows = new List<EstimateRow>();
         var bounds = openingBounds ? new OpeningRows.Builder(rows) : null;
         var inOrder = new List<EstimateRow>();
+        bool hasRootPurchase = false;
         var sort = 0;
         var num = 1;   // сквозная нумерация документа, как в Python: разделы и позиции подряд
 
@@ -447,6 +458,7 @@ public static partial class EstimateReader
                 var row = MakeRow(p, level, roundRows, sort++, rowNum);
                 rows.Add(row);
                 inOrder.Add(row);
+                hasRootPurchase |= row.PurchasePrice.HasValue;
                 if (!siblings.TryGetValue((system.Id, p.Id), out var children)) continue;
                 foreach (var s in children)
                 {
@@ -481,7 +493,7 @@ public static partial class EstimateReader
             contractId, head.Title, head.KindTitle, head.ObjectName, head.Company,
             head.Form, head.VatRate, vatTop, head.Locked, head.LockedBy,
             rows.Count - inOrder.Count, inOrder.Count,
-            bounds?.Seal() ?? rows, inOrder, totals)
+            bounds?.Seal() ?? rows, openingBounds ? new OpeningPositions(inOrder, hasRootPurchase) : inOrder, totals)
         {
             AnnexDisplayTitle = head.Kind == "main" ? AgreementPresentation.AnnexTitle(contractId, head.Name) : null,
             SmrMode = head.SmrMode,

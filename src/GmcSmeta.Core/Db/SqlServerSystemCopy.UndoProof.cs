@@ -1,10 +1,15 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
+using Section = GmcSmeta.Core.Db.SqlSectionOrderOriginal.Entry;
+using Position = GmcSmeta.Core.Db.SqlSystemCopyCommand.Position;
 
 namespace GmcSmeta.Core.Db;
 
 internal static partial class SqlKpCopyUndoSql
 {
+    private const string SystemCopyHint = " WITH (ROWLOCK,HOLDLOCK,FORCESEEK)";
+    private const string SystemShapesSql = MapsSql + SqlSystemCopyCommand.PositionShapeSql + SqlSystemCopyCommand.SectionShapeSql;
+
     internal static bool IsSystemSchemaEligible(SqlConnection conn, SqlTransaction tx, CancellationToken token)
     {
         if (!ReferenceEquals(tx.Connection, conn) ||
@@ -14,73 +19,112 @@ internal static partial class SqlKpCopyUndoSql
         return SqlFlag.Require(SqlReadCancellation.Scalar(cmd, token));
     }
 
-    internal static string SystemDependencySql(bool removed)
+    private static string Reject(string probe) =>
+        "IF EXISTS(" + probe + ") THROW 51007,N'Копия системы используется или изменилась',1;\n";
+
+    // The reviewed FK list also includes semantic links that may lack a constraint.
+    // An internal parent link is permitted only with its original owner and exact child.
+    private static string IncomingSystemCopySql(Side target, bool allowChildren)
     {
-        const string hint = " WITH (ROWLOCK,HOLDLOCK,FORCESEEK)";
-        var probes = Incoming.Where(edge => edge.Target != Side.Contract).Select(edge =>
+        return string.Concat(Incoming.Where(e => e.Target == target).Select(e =>
         {
-            // Only a proved direct child of one of our copied roots is
-            // allowed before deletion. A matching ID alone is not ownership.
-            var own = !removed && edge is { Table: "positions", Column: "parent_id" } ?
-                " WHERE NOT EXISTS(SELECT 1 FROM @expectedPositions own" +
-                " WHERE own.id=d.id AND own.parent_id=m.id AND d.system_id=@target)" : "";
-            return "EXISTS(SELECT 1 FROM dbo." + edge.Table + " d" + hint +
-                " JOIN @" + Table(edge.Target) + " m ON d.[" + edge.Column + "]=m.id" + own + ")";
-        }).ToList();
-        probes.Add("EXISTS(SELECT 1 FROM @systems m JOIN dbo.positions d" + hint +
-            " ON d.system_id=m.id WHERE NOT EXISTS(SELECT 1 FROM @positions own WHERE own.id=d.id))");
-        if (removed)
-        {
-            probes.Add("EXISTS(SELECT 1 FROM @systems m JOIN dbo.systems d" + hint + " ON d.id=m.id)");
-            probes.Add("EXISTS(SELECT 1 FROM @positions m JOIN dbo.positions d" + hint + " ON d.id=m.id)");
-        }
-        return MapsSql + SqlSystemCopyCommand.PositionShapeSql +
-            string.Concat(probes.Select(p => "IF " + p + " THROW 51007,N'Копия системы используется или изменилась',1;\n"));
+            var own = "";
+            if (allowChildren && e.AllowOwnChildren)
+                own = target == Side.Position
+                    ? " WHERE NOT EXISTS(SELECT 1 FROM @expectedPositions own" +
+                      " WHERE own.id=d.id AND own.parent_id=m.id AND own.system_id=d.system_id)"
+                    : " WHERE NOT EXISTS(SELECT 1 FROM @expectedSections own" +
+                      " WHERE own.id=d.id AND own.parent_id=m.id AND d.contract_id=@doc)";
+            return Reject("SELECT 1 FROM dbo." + e.Table + " d" + SystemCopyHint +
+                " JOIN @" + Table(target) + " m ON d.[" + e.Column + "]=m.id" + own);
+        }));
     }
 
+    private static string PositionsInCopiedSystemsSql(bool allowOwn) =>
+        Reject("SELECT 1 FROM @systems m JOIN dbo.positions d" + SystemCopyHint +
+            " ON d.system_id=m.id" + (allowOwn ? " WHERE NOT EXISTS(SELECT 1 FROM @expectedPositions own" +
+            " WHERE own.id=d.id AND own.system_id=m.id)" : ""));
+
+    // Collapsed area rows restore to m2_sys in the same contract even when stored
+    // under a different system. The native FK on system_id does not cover that link.
+    private static string AreaOriginSql(bool allowOwn) =>
+        Reject("SELECT 1 FROM dbo.systems sy" + SystemCopyHint + " JOIN dbo.positions d" + SystemCopyHint +
+            " ON d.system_id=sy.id CROSS APPLY OPENJSON(CASE WHEN ISJSON(d.extra_json)=1 THEN d.extra_json ELSE N'{}' END) j" +
+            " JOIN @systems m ON m.id=TRY_CONVERT(bigint,j.value) WHERE sy.contract_id=@doc AND j.[key]=N'm2_sys'" +
+            (allowOwn ? " AND NOT EXISTS(SELECT 1 FROM @expectedPositions own WHERE own.id=d.id AND own.system_id=d.system_id)" : ""));
+
+    internal static string SystemDependencySql(bool removed) => SystemShapesSql +
+        IncomingSystemCopySql(Side.Position, !removed) + IncomingSystemCopySql(Side.System, !removed) +
+        PositionsInCopiedSystemsSql(!removed) + AreaOriginSql(!removed) + (removed ?
+            Reject("SELECT 1 FROM @systems m JOIN dbo.systems d" + SystemCopyHint + " ON d.id=m.id") +
+            Reject("SELECT 1 FROM @positions m JOIN dbo.positions d" + SystemCopyHint + " ON d.id=m.id") : "");
+
     internal static void RequireSystemEdgesUnoccupied(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,
-        IReadOnlyList<SqlSystemCopyCommand.Position> positions, bool removed)
+        IReadOnlyList<Position> positions, IReadOnlyList<Section> copiedSections, long contract, bool removed)
     {
-        using var cmd = Bind(conn, tx, map, SystemDependencySql(removed));
-        SqlSystemCopyCommand.BindPositionShape(cmd, positions);
+        using var cmd = BindSystemCopy(conn, tx, map, positions, copiedSections, contract, SystemDependencySql(removed));
         cmd.ExecuteNonQuery();
     }
 
-    internal const string SystemRemovalSql = MapsSql + SqlSystemCopyCommand.PositionShapeSql + """
+    // DELETE triggers can add a new dependent between the initial proof and a later
+    // delete. Recheck the relevant locked edge ranges before each possible cascade.
+    internal static string SystemRemovalSql => SystemShapesSql + """
         DELETE p FROM @expectedPositions m JOIN dbo.positions p
-            ON p.id=m.id AND p.system_id=@target AND p.parent_id=m.parent_id AND p.[order]=m.ord
+            ON p.id=m.id AND p.system_id=m.system_id AND p.parent_id=m.parent_id AND p.[order]=m.ord
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@doc
             WHERE m.parent_id IS NOT NULL OPTION(FORCE ORDER,LOOP JOIN);
         IF @@ROWCOUNT<>@childCount THROW 51007,N'Не подтверждено удаление собственных комплектующих',1;
-        -- No row may be removed by a cascading parent FK, even if it is our own:
-        -- the receipt covers the explicit deletes and every dependent range stays locked.
-        IF EXISTS(SELECT 1 FROM @positions m JOIN dbo.positions d WITH (ROWLOCK,HOLDLOCK,FORCESEEK)
-            ON d.parent_id=m.id)
-            THROW 51007,N'Обнаружена дочерняя ссылка перед удалением собственных позиций',1;
+        """ + IncomingSystemCopySql(Side.Position, allowChildren: false) + """
         DELETE p FROM @expectedPositions m JOIN dbo.positions p
-            ON p.id=m.id AND p.system_id=@target AND p.[order]=m.ord
+            ON p.id=m.id AND p.system_id=m.system_id AND p.[order]=m.ord
             JOIN dbo.systems sy ON sy.id=p.system_id AND sy.contract_id=@doc
             WHERE p.parent_id IS NULL AND m.parent_id IS NULL OPTION(FORCE ORDER,LOOP JOIN);
         IF @@ROWCOUNT<>@rootCount THROW 51007,N'Не подтверждено удаление собственных позиций',1;
-        DELETE FROM dbo.systems WHERE id=@target AND contract_id=@doc AND [order]=@order
-            AND (parent_id=@parent OR (parent_id IS NULL AND @parent IS NULL));
+        """ + PositionsInCopiedSystemsSql(false) + IncomingSystemCopySql(Side.System, allowChildren: true) + """
+        DELETE sy FROM @expectedSections m JOIN dbo.systems sy
+            ON sy.id=m.id AND sy.parent_id=m.parent_id AND sy.[order]=m.ord
+            WHERE m.parent_id=@target AND sy.contract_id=@doc OPTION(FORCE ORDER,LOOP JOIN);
+        IF @@ROWCOUNT<>@systemCount-1 THROW 51007,N'Не подтверждено удаление собственных подразделов',1;
+        """ + PositionsInCopiedSystemsSql(false) + IncomingSystemCopySql(Side.System, allowChildren: false) + """
+        DELETE sy FROM @expectedSections m JOIN dbo.systems sy
+            ON sy.id=m.id AND sy.[order]=m.ord AND (sy.parent_id=m.parent_id OR (sy.parent_id IS NULL AND m.parent_id IS NULL))
+            WHERE m.id=@target AND sy.contract_id=@doc OPTION(FORCE ORDER,LOOP JOIN);
         IF @@ROWCOUNT<>1 THROW 51007,N'Не подтверждено удаление собственной системы',1;
-        UPDATE dbo.systems SET [order]=[order]-1 WHERE contract_id=@doc AND [order]>@order;
+        UPDATE dbo.systems SET [order]=[order]-@systemCount WHERE contract_id=@doc AND [order]>@lastOrder;
         IF @@ROWCOUNT<>@shifted THROW 51007,N'Не подтверждён восстановленный порядок',1;
         """;
 
     internal static void RemoveOnlySystemCopy(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,
-        IReadOnlyList<SqlSystemCopyCommand.Position> positions, long contract, long? parent, int newOrder, int shifted)
+        IReadOnlyList<Position> positions, IReadOnlyList<Section> copiedSections, long contract, int shifted)
     {
-        using var cmd = Bind(conn, tx, map, SystemRemovalSql);
-        SqlSystemCopyCommand.BindPositionShape(cmd, positions);
-        cmd.Parameters.Add("@doc", SqlDbType.BigInt).Value = contract;
-        cmd.Parameters.Add("@parent", SqlDbType.BigInt).Value = (object?)parent ?? DBNull.Value;
-        cmd.Parameters.Add("@order", SqlDbType.Int).Value = newOrder;
-        cmd.Parameters.Add("@shifted", SqlDbType.Int).Value = shifted;
+        using var cmd = BindSystemCopy(conn, tx, map, positions, copiedSections, contract, SystemRemovalSql);
         var children = positions.Count(p => p.ParentId is not null);
         cmd.Parameters.Add("@childCount", SqlDbType.Int).Value = children;
         cmd.Parameters.Add("@rootCount", SqlDbType.Int).Value = positions.Count - children;
+        cmd.Parameters.Add("@systemCount", SqlDbType.Int).Value = copiedSections.Count;
+        cmd.Parameters.Add("@lastOrder", SqlDbType.Int).Value = copiedSections.Max(e => e.Order);
+        cmd.Parameters.Add("@shifted", SqlDbType.Int).Value = shifted;
         cmd.ExecuteNonQuery();
+    }
+
+    private static SqlCommand BindSystemCopy(SqlConnection conn, SqlTransaction tx, SqlKpCopyReceiptMap map,
+        IReadOnlyList<Position> positions, IReadOnlyList<Section> copiedSections, long contract, string sql)
+    {
+        var ids = map.Sections.Select(e => e.Target).ToHashSet();
+        var sections = copiedSections.OrderBy(e => e.Order).ToArray();
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted ||
+            contract <= 0 || sections.Length == 0 || sections.Length != ids.Count || !ids.SetEquals(sections.Select(e => e.Id)) ||
+            sections[0].Id != map.TargetId || sections[0].Order < 0 ||
+            (sections[0].ParentId is long parent && (ids.Contains(parent) || sections.Length != 1)) ||
+            sections.Skip(1).Where((e, i) => e.ParentId != map.TargetId || e.Order != (long)sections[0].Order + i + 1).Any() ||
+            positions.Count != map.Positions.Count || !map.Positions.Select(e => e.Target).ToHashSet().SetEquals(positions.Select(p => p.Id)) ||
+            positions.Any(p => !ids.Contains(p.SystemId)) ||
+            positions.GroupBy(p => p.SystemId).Any(g => !SqlSystemCopyCommand.IsDirectPositionGraph(g.ToArray())))
+            throw SqlSystemCopyCommand.Changed();
+        var cmd = Bind(conn, tx, map, sql);
+        SqlSystemCopyCommand.BindPositionShape(cmd, positions);
+        SqlSystemCopyCommand.BindSectionShape(cmd, copiedSections);
+        cmd.Parameters.Add("@doc", SqlDbType.BigInt).Value = contract;
+        return cmd;
     }
 }

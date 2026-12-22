@@ -129,15 +129,28 @@ public partial class EstimateView
         if (EstimateMeasurementsCurrent()) return _estimateMeasuredMinimums!;
         var visible = _defaultEstimateColumns.Concat(_inlineStageColumns)
             .Where(c => c.Visibility == Visibility.Visible).ToArray();
+        _estimateMeasuredSource = EstimateGrid.ItemsSource is { } source ? new WeakReference<object>(source) : null;
+        _estimateMeasuredRows = new WeakReference<object>(_rows);
+        _estimateMeasuredFont = EstimateMeasurementFont();
+        _estimateMeasuredStageVersion = _inlineStagesVersion;
+        _estimateMeasuredColumns = visible.Select(c => (c, c.Header?.ToString() ?? "")).ToArray();
+        return _estimateMeasuredMinimums = MeasureEstimateColumns(visible,
+            GridViewportOffsets.VisibleItems(EstimateGrid).OfType<EditableEstimateRow>());
+    }
+
+    private Dictionary<DataGridColumn, double> MeasureEstimateColumns(DataGridColumn[] visible,
+        IEnumerable<EditableEstimateRow> rows, string? basisHeader = null)
+    {
         var measure = new GridDisplayWidthMeasure(EstimateGrid);
-        var widths = visible.ToDictionary(c => c, c => measure.Header(c.Header?.ToString() ?? ""));
+        var widths = visible.ToDictionary(c => c, c => measure.Header(
+            c == BasisColumn && basisHeader != null ? basisHeader : c.Header?.ToString() ?? ""));
         // Name/notes and normative references can be arbitrary prose. Keep
         // their existing wrap/ellipsis and flex policy, not full-text widths.
         var numeric = visible.Where(c => c.SortMemberPath is "number" or "unit" or "qty" or
             "price" or "sum" or "purchase" or "work" or "workTotal" or "areaUnit" or "areaTotal").ToArray();
         var stageColumns = _inlineStageColumns.Select((column, index) => (column, index))
             .Where(x => x.column.Visibility == Visibility.Visible).ToArray();
-        foreach (var row in GridViewportOffsets.VisibleItems(EstimateGrid).OfType<EditableEstimateRow>())
+        foreach (var row in rows)
         {
             foreach (var (column, index) in stageColumns)
                 if (index < row.StageDisplay.Count)
@@ -167,12 +180,7 @@ public partial class EstimateView
                     column == NumberColumn && row.IsExpandable ? 22 : 0));
             }
         }
-        _estimateMeasuredSource = EstimateGrid.ItemsSource is { } source ? new WeakReference<object>(source) : null;
-        _estimateMeasuredRows = new WeakReference<object>(_rows);
-        _estimateMeasuredFont = EstimateMeasurementFont();
-        _estimateMeasuredStageVersion = _inlineStagesVersion;
-        _estimateMeasuredColumns = visible.Select(c => (c, c.Header?.ToString() ?? "")).ToArray();
-        return _estimateMeasuredMinimums = widths;
+        return widths;
     }
 
     private void FitEstimateColumns()
@@ -204,6 +212,20 @@ public partial class EstimateView
             }
         var available = viewport - 2 - _inlineStageColumns.Where(c => c.Visibility == Visibility.Visible)
             .Sum(c => c.Width.IsAbsolute ? c.Width.Value : c.ActualWidth);
+        var fitted = FitEstimateColumnWidths(visible, available, measured);
+        foreach (var column in visible)
+        {
+            var width = fitted[ColumnPreferenceKey(column)];
+            if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > 0.1)
+                column.Width = new DataGridLength(width);
+        }
+    }
+
+    private IReadOnlyDictionary<string, double> FitEstimateColumnWidths(IEnumerable<DataGridColumn> visible,
+        double available, IReadOnlyDictionary<DataGridColumn, double>? measured)
+    {
+        var widths = _uiSettings.ColumnWidths;
+        var manual = widths.Count > 0;
         var inputs = visible.Select(column =>
         {
             var key = ColumnPreferenceKey(column);
@@ -217,13 +239,7 @@ public partial class EstimateView
                 Math.Max(Math.Max(36, column.MinWidth), Math.Max(minimum, measured![column]));
             return new EstimateColumnLayout.Column(key, preferred, minimum, role);
         }).ToList();
-        var fitted = EstimateColumnLayout.Fit(inputs, available, manual);
-        foreach (var column in visible)
-        {
-            var width = fitted[ColumnPreferenceKey(column)];
-            if (!column.Width.IsAbsolute || Math.Abs(column.Width.Value - width) > 0.1)
-                column.Width = new DataGridLength(width);
-        }
+        return EstimateColumnLayout.Fit(inputs, available, manual);
     }
 
     private void ApplyEstimateOrder(IEnumerable<string> preferred)

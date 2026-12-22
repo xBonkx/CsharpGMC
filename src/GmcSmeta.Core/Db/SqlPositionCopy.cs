@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -41,6 +42,24 @@ internal static class SqlPositionCopy
         long sourceSystem, long targetSystem, Dictionary<long, long> map) =>
         CopyCore(conn, tx, sourceSystem, new Dictionary<long, long> { [sourceSystem] = targetSystem },
             wholeContract: false, null, map);
+
+    internal static void CopyMappedTree(SqlConnection conn, SqlTransaction tx, long source, long target,
+        IReadOnlyDictionary<long, long> systems, Dictionary<long, long> positions)
+    {
+        CopyCore(conn, tx, source, systems, wholeContract: false,
+            extra => AreaCollapsePlan.RemapOriginalLocation(extra, systems), positions);
+        if (source == target) return;
+        using var check = new SqlCommand("""
+            IF EXISTS (SELECT 1 FROM #cross_copy_positions WHERE dst_extra_remapped=1)
+              AND NOT EXISTS (SELECT 1 FROM dbo.contracts s WITH (HOLDLOCK)
+                  JOIN dbo.contracts d WITH (HOLDLOCK) ON d.id=@target AND d.m2_mode=s.m2_mode
+                  WHERE s.id=@source AND s.m2_mode IN (N'sys',N'sys_rect'))
+              THROW 51007,N'Режимы сворачивания м² в двух КП должны совпадать.',1;
+            """, conn, tx);
+        check.Parameters.Add("@source", SqlDbType.BigInt).Value = source;
+        check.Parameters.Add("@target", SqlDbType.BigInt).Value = target;
+        check.ExecuteNonQuery();
+    }
 
     internal static void VerifySectionMap(SqlConnection conn, SqlTransaction tx,
         long sourceContract, long targetContract, long objectId, int expectedCount, SqlSystemCopyCommand? scope = null)
@@ -203,7 +222,10 @@ internal static class SqlPositionCopy
             (remapExtra is null ? "" : ",p.extra_json") + " FROM dbo.positions p WITH (HOLDLOCK) " +
             (wholeContract
                 ? "JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=p.system_id WHERE sy.contract_id=@scope ORDER BY sy.[order],sy.id,p.[order],p.id"
-                : "WHERE p.system_id=@scope ORDER BY p.[order],p.id"), connection, transaction))
+                : remapExtra is not null
+                    ? "JOIN #cross_copy_sections k ON k.src=p.system_id JOIN dbo.systems sy WITH (HOLDLOCK) ON sy.id=k.src " +
+                      "WHERE sy.contract_id=@scope ORDER BY sy.[order],sy.id,p.[order],p.id"
+                    : "WHERE p.system_id=@scope ORDER BY p.[order],p.id"), connection, transaction))
         {
             read.Parameters.Add("@scope", SqlDbType.BigInt).Value = scope;
             using var reader = read.ExecuteReader();
