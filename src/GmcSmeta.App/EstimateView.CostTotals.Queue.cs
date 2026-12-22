@@ -73,12 +73,13 @@ public partial class EstimateView
         }
     }
 
-    // Only ordinary direct articles have a complete local preimage and no stage
-    // redistribution. Keep Rows, SQL originals and _totalsShownData untouched.
+    // Only the edited document is on this grid. Group writers change its selected
+    // scalar as entered; shares and parent reconciliation belong to OTHER document IDs.
+    // Never project those from this table, or change which writer/Undo is used.
     private void PreviewDirectTotalsTiles(TotalsTransportInput transport, string column, decimal? amount,
         TotalsPendingDisplay pending, Func<bool> isOwned)
     {
-        if (!transport.Direct || _costTotalsData is not { } data ||
+        if (_costTotalsData is not { } data ||
             _totalsShownData is not { } shown || !shown.SameTotals(data) || TotalsView is not { } view) return;
         var source = view.TotalsGrid.ItemsSource;
         var contract = _contractId;
@@ -88,6 +89,9 @@ public partial class EstimateView
         bool CurrentDisplay() => isOwned() && SameDisplay() && transport.OwnerCurrent();
         try
         {
+            if (!transport.Direct && (transport.Original.LegalOwner is null ||
+                PlainTotalsArticle(transport.Row.Key, column) != transport.Article ||
+                !data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article)))) return;
             // Round-trip the native SQL FLOAT using the same conversion as the reader.
             var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
             var preview = data.PreviewLine(transport.Row.Key, column, value);

@@ -86,7 +86,8 @@ public partial class EstimateView
         public string FactRaw { get; init; } = "";
         public string Supplier { get; init; } = "";
         public string NoteText { get; init; } = "";
-        public string RowBackground { get; init; } = "White";
+        private readonly string _rowBackground = "White";
+        public string RowBackground { get => Display(MaterialDisplayCell.Color, _rowBackground); init => _rowBackground = value; }
         public string SystemLabel { get; init; } = "";
         public decimal? UnitCost { get; init; }
         public decimal? Plan { get; init; }
@@ -748,7 +749,7 @@ public partial class EstimateView
                     var command = SqlFinancialGraphCommand.CreateSummaryPlanClear(plan.Financial.Original,
                         plan.Targets, Guid.NewGuid(), session);
                     return SqlWriteExecutor.Prepare(command.Intent, command);
-                }, Current, cmd => SubmitScopedCellAsync(cmd, ids, caption, field, input, Current), progress: null);
+                }, Current, cmd => SubmitMaterialsMenuEditAsync(cmd, ids, caption, field, input, Current), progress: null);
                 return;
             }
             if ((clearSalePrice || field == "purchase_price" && input.Length == 0) &&
@@ -766,7 +767,7 @@ public partial class EstimateView
                 {
                     var command = PrepareMaterialsNumberGroup(nonce, numbers, Guid.NewGuid(), session, input, [], true);
                     return SqlWriteExecutor.Prepare(command.Intent, command);
-                }, Current, cmd => SubmitScopedCellAsync(cmd, ids, caption, field, input, Current),
+                }, Current, cmd => SubmitMaterialsMenuEditAsync(cmd, ids, caption, field, input, Current),
                     progress: null);
                 return;
             }
@@ -774,7 +775,7 @@ public partial class EstimateView
                 ? selection[0] : null;
             var prepared = PrepareScopedMaterialsEdit(_scopedMaterialsCells, nonce, field, ids, input,
                 selection.Where(row => row.IsGroup).ToArray(), clearSalePrice, markupRow: existingPlanRow);
-            await SubmitScopedCellAsync(prepared, ids, caption, field, input, ownerBeforeAdmission);
+            await SubmitMaterialsMenuEditAsync(prepared, ids, caption, field, input, ownerBeforeAdmission);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }

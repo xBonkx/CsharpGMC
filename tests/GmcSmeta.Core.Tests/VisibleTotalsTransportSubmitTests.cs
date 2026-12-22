@@ -82,7 +82,9 @@ public sealed class VisibleTotalsTransportSubmitTests
         var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
         var preview = helper[helper.IndexOf("private void PreviewDirectTotalsTiles", StringComparison.Ordinal)..
             helper.IndexOf("private SqlTotalsArticle? PlainTotalsArticle", StringComparison.Ordinal)];
-        Assert.Contains("!transport.Direct", preview);
+        Assert.Contains("!transport.Direct && (transport.Original.LegalOwner is null", preview);
+        Assert.Contains("PlainTotalsArticle(transport.Row.Key, column) != transport.Article", preview);
+        Assert.Contains("!data.MatchesShownArticle(transport.Row.Key, column, transport.Original.Value(transport.Article))", preview);
         Assert.Contains("!shown.SameTotals(data)", preview);
         Assert.Contains("data.PreviewLine(transport.Row.Key, column, value)", preview);
         Assert.Contains("preview.ArticleSubtotals()", preview);

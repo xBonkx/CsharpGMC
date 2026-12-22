@@ -90,7 +90,7 @@ public partial class EstimateView
         // raw editor bindings. A display row is not a monetary data source.
         private static readonly ConditionalWeakTable<SummaryRow, PendingCellDisplay> SalePreviews = new();
         private static readonly ConditionalWeakTable<SummaryRow, PreviewField> PreviewFields = new();
-        private sealed class PreviewField { internal string Key = "m_uprice"; internal string? Markup; }
+        private sealed class PreviewField { internal string Key = "m_uprice"; internal string? Markup; internal bool? CostMark; }
         private string PreviewText(string field, string fallback) =>
             PreviewFields.TryGetValue(this, out var key) && key.Key == field && SalePreviews.TryGetValue(this, out var slot)
                 ? slot.Text ?? fallback : fallback;
@@ -100,18 +100,21 @@ public partial class EstimateView
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
         public string PreviewTotalCostText => PreviewText("t_cost", TotalCostText);
         public string PreviewTotalSellText => PreviewText("t_sell", TotalSellText);
+        public bool PreviewCostMark => PreviewFields.TryGetValue(this, out var key) && key.CostMark is bool mark &&
+            SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null ? mark : CostMark;
         public string PreviewCostText => PreviewText("m_ucost", CostUnitText);
         public string PreviewWorkCostText => PreviewText("w_ucost", WorkCostText);
         public string PreviewWorkSellText => PreviewText("w_usell", WorkSellText);
         public string PreviewSalePriceText => PreviewText("m_uprice", PriceUnitText);
 
-        internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null)
+        internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null, bool? costMark = null)
         {
             var slot = SalePreviews.GetValue(this, static _ => new PendingCellDisplay());
             var key = PreviewFields.GetValue(this, static _ => new());
             var previous = slot.Text is not null ? key.Key : null;
             key.Key = field;
             key.Markup = markup;
+            key.CostMark = costMark;
             var edit = slot.Begin(text);
             if (previous is not null && previous != field) NotifySalePricePreview(previous);
             NotifySalePricePreview(field);
@@ -131,6 +134,7 @@ public partial class EstimateView
         {
             try
             {
+                if (field == "m_ucost") Notify(nameof(PreviewCostMark));
                 if (field == "w_usell") Notify(nameof(PreviewMarkupText));
                 Notify(field switch
                 {

@@ -37,7 +37,7 @@ public sealed class MaterialsPlanClearSourceTests
         Assert.Contains("ReferenceEquals(plan.Financial, _scopedMaterialsFinancial)", tail);
         Assert.Contains("ReferenceEquals(plan.Markup, _scopedMaterialsMarkup) && ownerBeforeAdmission()", tail);
         Assert.Contains("SqlFinancialGraphCommand.CreateSummaryPlanClear(plan.Financial.Original", tail);
-        Assert.Contains("SubmitScopedCellAsync(cmd, ids, caption, field, input, Current)", tail);
+        Assert.Contains("SubmitMaterialsMenuEditAsync(cmd, ids, caption, field, input, Current)", tail);
         Assert.Contains("ownerBeforeAdmission: exactClear ? ExactClearCurrent : null", view);
     }
 }

@@ -70,33 +70,49 @@ public partial class EstimateView
     }
 
     private Task SubmitPreparedSummaryMarkupAsync(ScopedSummaryInlineEdit edit, SqlWritePreparedCommand prepared,
-        string input, Func<bool> current)
+        string input, Func<bool> current) =>
+        SubmitPreparedSummaryMarkupAsync(prepared, edit.MemberIds, edit.Row.Name, input, current, edit.Row);
+
+    private Task SubmitPreparedSummaryMarkupAsync(SqlWritePreparedCommand prepared, long[] ids, string caption,
+        string input, Func<bool> current, SummaryRow? hit = null, Func<bool>? displayCurrent = null)
     {
         Action<PendingCellOutcome>? pending = null;
-        return SubmitScopedCellAsync(prepared, edit.MemberIds, edit.Row.Name, "markup", input, ownerBeforeAdmission: current,
+        return SubmitScopedCellAsync(prepared, ids, caption, "markup", input, ownerBeforeAdmission: current,
             cellOutcome: outcome => NotifyPendingCellOutcome(pending, outcome), displayAccepted: () =>
             {
                 if (!current()) return;
-                var members = edit.MemberIds.ToHashSet();
+                if (displayCurrent?.Invoke() == false) return;
+                var members = ids.ToHashSet();
                 var prices = prepared.Intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Position &&
                     c.Target.Field == "work_sell" && members.Contains(c.Target.Id) && c.Desired.Value is null or double)
                     .ToDictionary(c => c.Target.Id, c => c.Desired.Value is double value ? Money.FromDouble(value) : (decimal?)null);
                 if (prices.Count == 0) return;
-                // A collapsed group has no detail rows. Its rate can only be projected from all final values.
-                var group = edit.Row.Kind == "system" && prices.Count == members.Count;
-                IEnumerable<SummaryRow> candidates = edit.Row.Kind == "system" ? SummaryGrid.Items.OfType<SummaryRow>() : [edit.Row];
-                var rows = candidates.Where(r => group && ReferenceEquals(r, edit.Row) || r.Kind == "pos" &&
-                    r.MemberIds is [var id] && id == r.PositionId && prices.TryGetValue(id, out var next) && next is not null).ToArray();
-                var uniform = new SummaryGroupAccumulator.UniformPrice();
-                if (group) foreach (var value in prices.Values) uniform.Add(value, false);
-                pending = BeginSummaryDisplay(rows, row =>
-                {
-                    if (row.Kind == "system") return row.BeginSalePricePreview(SummaryGroupRateText(uniform.Value), "w_usell");
-                    var sell = prices[row.PositionId];
-                    var markup = SummaryMarkupText(row.MarkupUnitCost, sell);
-                    return row.BeginSalePricePreview(SummaryMoneyDisplay.Unit(sell, false, false).Text, "w_usell", markup);
-                }, current);
+                IEnumerable<SummaryRow> candidates = hit is { Kind: "pos" } ? [hit] : SummaryGrid.Items.OfType<SummaryRow>();
+                var labels = new Dictionary<SummaryRow, (string Sell, string? Markup)>(ReferenceEqualityComparer.Instance);
+                foreach (var row in candidates)
+                    if (PreparedSummaryMarkupLabel(row, prices) is { } label) labels[row] = label;
+                pending = BeginSummaryDisplay(labels.Keys.ToArray(), row =>
+                    row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup),
+                    () => current() && displayCurrent?.Invoke() != false);
             });
+    }
+
+    internal static (string Sell, string? Markup)? PreparedSummaryMarkupLabel(SummaryRow row,
+        IReadOnlyDictionary<long, decimal?> prices)
+    {
+        if (row.IsTransport || row.Kind is not ("pos" or "system") || row.MemberIds.Length == 0 ||
+            row.Kind == "pos" && row.MemberIds is [var sole] && row.PositionId != sole) return null;
+        var uniform = new SummaryGroupAccumulator.UniformPrice();
+        foreach (var id in row.MemberIds)
+        {
+            // A partial selection cannot predict the aggregate. A native NULL on a position
+            // may show a filter-specific missing marker; leave that unchanged until readback.
+            if (!prices.TryGetValue(id, out var value) || row.Kind == "pos" && value is null) return null;
+            uniform.Add(value, false);
+        }
+        if (row.Kind == "system") return (SummaryGroupRateText(uniform.Value), null);
+        return (SummaryMoneyDisplay.Unit(uniform.Value, !uniform.IsUniform, false).Text,
+            SummaryMarkupText(row.MarkupUnitCost, uniform.Value));
     }
 
     // Both entry points recalculate work_sell from work_cost. They do not

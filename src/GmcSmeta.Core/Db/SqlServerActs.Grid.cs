@@ -36,7 +36,10 @@ public static partial class SqlServerActs
         IReadOnlyList<ActSheetRow> Positions,
         IReadOnlyDictionary<long, string> RefNumbers,
         IReadOnlyDictionary<long, string> RefDisplay,
-        bool NumManual, string Form);
+        bool NumManual, string Form)
+    {
+        internal (long Contract,long Act)? NativeOwner { get; init; }
+    }
 
     /// <summary>
     /// Строки окна акта (ks_view._fill_act): верхние позиции сметы по системам,
@@ -166,7 +169,8 @@ public static partial class SqlServerActs
 
         var (rows, refNumbers, refDisplay) = KsActSheetProjection.NumberRows(systemRows, positions, numManual, token);
         token.ThrowIfCancellationRequested();
-        return new ActSheetData(systems, rows, refNumbers, refDisplay, numManual, form);
+        return new ActSheetData(systems, rows, refNumbers, refDisplay, numManual, form)
+        { NativeOwner=transaction?.IsolationLevel==IsolationLevel.Snapshot ? (contractId,actId) : null };
     }
 
     // One scoped movement aggregate provides both the quantity and existence

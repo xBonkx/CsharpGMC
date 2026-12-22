@@ -84,16 +84,59 @@ public sealed class KsQuantityPreview
             current.DiscountPercent, current.ManualTotalCents);
     }
 
+    // A rounded SQL total cannot supply missing fractions. Exact-row drafts need every native line.
+    internal static decimal? ReplaceMaterials(SqlServerActs.ActInfo act,IEnumerable<(double Qty,double Price)> before,
+        IEnumerable<(double Qty,double Price)> after,bool fullGraph)
+    {
+        KsFinancialPolicy.MaterialAccumulator? Sum(IEnumerable<(double Qty,double Price)> lines)
+        {
+            var sum=new KsFinancialPolicy.MaterialAccumulator(act.RowsExact,act.RoundRows);
+            decimal largest=0; int scale=0;
+            foreach(var (qty,price) in lines)
+            {
+                var q=KsFinancialPolicy.NativeDecimal(qty); var p=KsFinancialPolicy.NativeDecimal(price);
+                if(act.RowsExact)
+                {
+                    var term=q*p; largest=Math.Max(largest,Math.Abs(term)); scale=Math.Max(scale,term.Scale);
+                }
+                sum.Add(q,p);
+            }
+            // SQL can enumerate in a different order. Only publish an exact aggregate if all
+            // native decimal products fit together at their shared scale, without loss on addition.
+            if(act.RowsExact && sum.Count>1)
+            {
+                decimal limit=10000000000000000000000000000m/sum.Count;
+                for(var i=0;i<scale;i++) limit/=10m;
+                if(largest>limit) return null;
+            }
+            return sum;
+        }
+        if(Sum(before) is not { } old || old.Count>act.Lines) return null;
+        if(old.Count==act.Lines) return old.Total==act.Materials ? Sum(after)?.Total : null;
+        if(fullGraph || act.RowsExact || Sum(after) is not { } next) return null;
+        return act.Materials-old.Total+next.Total;
+    }
+
     // Display only, based on the exact prepared values. No storage/history or printable act is changed.
-    internal static KsFinancialPolicy.Amounts? PendingTotals(SqlServerActs.ActInfo act,SqlWritePreparedCommand write)
+    internal static KsFinancialPolicy.Amounts? PendingTotals(SqlServerActs.ActInfo act,SqlWritePreparedCommand write,
+        SqlServerActs.ActSheetData? sheet=null)
     {
         if(act.Signed) return null;
         var materials=act.Materials; var smr=act.Smr; var transport=act.Transport; var pnr=act.Pnr;
         var discount=act.DiscountPercent; var cents=act.ManualTotalCents;
-        if(write.Adapter is SqlActQuantityCommand quantity)
+        if(write.Adapter is SqlActQuantityCommand or SqlActExtraCommand)
         {
-            if(quantity.PreviewMaterials(act) is not decimal changed) return null;
+            var projected=write.Adapter is SqlActQuantityCommand quantity
+                ? quantity.PreviewMaterials(act,sheet) : ((SqlActExtraCommand)write.Adapter).PreviewMaterials(act);
+            if(projected is not decimal changed) return null;
             materials=changed;
+            decimal PreparedCharge(string field,decimal current)
+            {
+                var index=SqlWriteReceipt.FindTarget(write.Intent,new(SqlWriteEntity.Act,act.Id,field));
+                return index<0 ? current : Money.FromDouble((double)write.Intent.Changes[index].Desired.Value!);
+            }
+            smr=PreparedCharge("smr_amount",smr); transport=PreparedCharge("transport_amount",transport);
+            pnr=PreparedCharge("pnr_amount",pnr);
         }
         else if(write.Adapter is SqlActChargeCommand or SqlActAdjustmentCommand)
         {

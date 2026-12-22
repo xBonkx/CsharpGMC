@@ -299,23 +299,55 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
         }
     }
 
-    // Only sums of independently rounded lines permit replacing a contribution in the displayed total.
-    internal decimal? PreviewMaterials(SqlServerActs.ActInfo act)
+    internal decimal? PreviewMaterials(SqlServerActs.ActInfo act,SqlServerActs.ActSheetData? sheet)
     {
-        if(act.Signed || act.RowsExact || act.Id!=original.Header.ActId || act.ContractId!=original.Header.Identity.ContractId ||
-            original.FullFormulaScope || original.Rows is not [var row] || original.Header.Identity.SmrMode=="pos" ||
-            extraPlan is not null || fullRest is not null || issued is not null) return null;
-        var desired=Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
-        var beforeRate=row.HistoricalPrice is double historic ? SqlWriteValue.From(historic) : row.Price;
-        var afterRate=row.ReceiptRates(desired).Price;
-        decimal Line(SqlWriteValue quantity,SqlWriteValue? rate)
+        if(act.Signed || act.Id!=original.Header.ActId || act.ContractId!=original.Header.Identity.ContractId) return null;
+        List<(double Qty,double Price)>? untouched=null;
+        if(act.RowsExact && !original.FullFormulaScope && original.Rows.Count(r=>r.Quantity.Value is not null)<act.Lines)
         {
-            if(quantity.Value is null) return 0m;
-            var sum=new KsFinancialPolicy.MaterialAccumulator(false,act.RoundRows);
-            sum.Add(KsFinancialPolicy.NativeDecimal((double)quantity.Value),KsFinancialPolicy.NativeDecimal((double)rate!.Value!));
-            return sum.Total;
+            if(sheet is null || sheet.NativeOwner!=(act.ContractId,act.Id)) return null;
+            var selected=original.Rows.ToDictionary(r=>r.PositionId);
+            var positions=new HashSet<long>(); var lines=new HashSet<long>();
+            untouched=[];
+            foreach(var shown in sheet.Positions)
+            {
+                if(!positions.Add(shown.PositionId) || shown.LineId is long lineId && !lines.Add(lineId)) return null;
+                if(selected.Remove(shown.PositionId,out var row))
+                {
+                    if(shown.OutOfKp || shown.SystemId!=row.SystemId) return null;
+                    if(row.Quantity.Value is double q)
+                    {
+                        if(shown.LineId is not long id || !shown.MatchesNativeActLine(new(id,row.PositionId,q,row.Formula,
+                            row.HistoricalPrice??(double)row.Price.Value!,row.HistoricalWorkPrice??(double)row.WorkPrice.Value!)))
+                            return null;
+                    }
+                    else if(shown.LineId.HasValue) return null;
+                }
+                else if(shown.LineId.HasValue)
+                {
+                    if(shown.NativeLineBits is not { } native) return null;
+                    untouched.Add((BitConverter.Int64BitsToDouble(native.Qty),BitConverter.Int64BitsToDouble(native.Price)));
+                }
+            }
+            if(selected.Count!=0 || lines.Count!=act.Lines) return null;
         }
-        return act.Materials-Line(row.Quantity,beforeRate)+Line(desired[row.Target],afterRate);
+        var desired=Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
+        IEnumerable<(double Qty,double Price)> Lines(bool after)
+        {
+            if(untouched is not null)
+                foreach(var line in untouched) yield return line;
+            foreach(var row in original.Rows)
+                if((after?desired[row.Target]:row.Quantity).Value is double qty)
+                    yield return (qty,after ? (double)row.ReceiptRates(desired).Price!.Value! :
+                        row.HistoricalPrice??(double)row.Price.Value!);
+            foreach(var extra in original.FixedExtras)
+            {
+                var old=extra.NativeLine;
+                var line=after && extraPlan is not null ? extraPlan.ExpectedLine(old):old;
+                if(line is not null) yield return (line.Qty,line.Price);
+            }
+        }
+        return KsQuantityPreview.ReplaceMaterials(act,Lines(false),Lines(true),original.FullFormulaScope);
     }
 
     internal IEnumerable<(long LineId,SqlWriteValue Price,SqlWriteValue WorkPrice)> ReceiptExtraRates()

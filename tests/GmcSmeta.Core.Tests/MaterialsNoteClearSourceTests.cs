@@ -20,7 +20,7 @@ public sealed class MaterialsNoteClearSourceTests
         Assert.Contains("GridSelectionScope.Rows(clearGrid, column).SequenceEqual(selection, ReferenceEqualityComparer.Instance)", guard);
         Assert.Contains("MaterialsEditPolicy.ClearIds(field, selection.Select(SelectionRow)).SequenceEqual(ids)", guard);
         var submit = app[app.IndexOf("private async Task SubmitScopedMaterialsSelectionAsync", StringComparison.Ordinal)..];
-        Assert.Contains("await SubmitScopedCellAsync(prepared, ids, caption, field, input, ownerBeforeAdmission)", submit[..submit.IndexOf("private static ScopedCells?", StringComparison.Ordinal)]);
+        Assert.Contains("await SubmitMaterialsMenuEditAsync(prepared, ids, caption, field, input, ownerBeforeAdmission)", submit[..submit.IndexOf("private static ScopedCells?", StringComparison.Ordinal)]);
     }
 
     [Fact]

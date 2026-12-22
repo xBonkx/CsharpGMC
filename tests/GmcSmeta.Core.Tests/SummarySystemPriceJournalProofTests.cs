@@ -510,6 +510,35 @@ public sealed class SummarySystemPriceJournalProofTests
         Assert.Throws<InvalidOperationException>(() => undo.Apply(null!, null!, undo.Intent));
     }
 
+    [Fact]
+    public void MixedDirectPlanningReceiptsCheckTheirOwnNativeRowAndField()
+    {
+        var nonce = Guid.NewGuid().ToString("N"); var session = Guid.NewGuid();
+        SqlPurchasePriceKeyCommand Write(long id, SqlPositionNumericField field, string input)
+        {
+            var row = Row(id, 12.5d, false);
+            var cell = new SqlScopedNumericCell(row.Identity, field, row.Value, SqlWriteValue.From(null));
+            return SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, cell, Guid.NewGuid(), session, input, requireInEstimate: true);
+        }
+        var cost = Write(15, SqlPositionNumericField.WorkCost, "");
+        var sell = Write(16, SqlPositionNumericField.WorkSell, "0");
+        var first = Confirm(cost); var second = Confirm(sell);
+        var cells = new Dictionary<(long,string), SqlScopedNumericCell> {
+            [(15, "work_cost")] = cost.AdvanceOwnedLogical(session, first),
+            [(16, "work_sell")] = sell.AdvanceOwnedLogical(session, second) };
+        Assert.Null(cells[(15, "work_cost")].Value.Value);
+        Assert.Equal(0d, cells[(16, "work_sell")].Value.Value);
+        Assert.True(cost.MatchesOwnedReadback(first.Receipt!, cells));
+        Assert.True(sell.MatchesOwnedReadback(second.Receipt!, cells));
+        Assert.False(cost.MatchesOwnedReadback(second.Receipt!, cells));
+        cells[(16, "work_sell")] = new(Row(16, null, false, system: 99).Identity,
+            SqlPositionNumericField.WorkSell, SqlWriteValue.From(0d), SqlWriteValue.From(null));
+        Assert.True(cost.MatchesOwnedReadback(first.Receipt!, cells));
+        Assert.False(sell.MatchesOwnedReadback(second.Receipt!, cells));
+        Assert.ThrowsAny<Exception>(() => sell.CreateInverse(Guid.NewGuid(), second, Guid.NewGuid()));
+        Assert.True(cost.CreateInverse(session, first, Guid.NewGuid()).RequiresOwnedSummaryWorkJournalProof);
+    }
+
     [Theory]
     [InlineData(SqlCostGroupMode.Same,"save")]
     [InlineData(SqlCostGroupMode.System,"save")]

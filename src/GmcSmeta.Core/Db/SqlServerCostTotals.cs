@@ -51,6 +51,16 @@ public sealed record CostTotalsData(
         return next with { Vat = vat, Total = DiscountPolicy.Payable(gross, DiscountPercent) };
     }
 
+    // A linked document can reuse the local calculation only if replaying the
+    // unchanged native article gives its exact displayed projection, including payable.
+    internal bool MatchesShownArticle(string key, string column, SqlWriteValue native)
+    {
+        if (column is not ("cost" or "sell") || native.Value is not (null or double) ||
+            Lines.Count(line => line.Key == key) != 1) return false;
+        var before = native.Value is double n ? Money.FromDouble(n) : (decimal?)null;
+        return SameTotals(PreviewLine(key, column, before));
+    }
+
     // Record equality compares the line buffer by reference, and every SQL
     // read builds a new buffer. A repeated read matches by value instead.
     public bool SameTotals(CostTotalsData? other) =>

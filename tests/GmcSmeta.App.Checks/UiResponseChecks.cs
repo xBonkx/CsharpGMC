@@ -75,6 +75,7 @@ internal static class UiResponseChecks
             "Rejected markup left a fictitious pending percentage or rate");
         Require(EstimateView.SummaryMarkupText(0m, 4m) == "", "Undefined markup must stay blank");
         CheckPreparedSummaryClear();
+        CheckPreparedSummaryGroupDisplay();
         var material = new EstimateView.MaterialsRow { PriceText = "1", MarkupText = "5", Supplier = "старый" };
         var projection = new EstimateView.MaterialsRow { PriceText = "14", MarkupText = "350", MarkupWarn = true };
         var mark = material.BeginSalePreview(projection.MarkupText, EstimateView.MaterialDisplayCell.Markup, projection);
@@ -89,6 +90,22 @@ internal static class UiResponseChecks
         Require(material.PendingSupplier == "новый" && material.Supplier == "старый", "Stale markup reply cleared new supplier");
         material.CompleteSalePreview(supplier, PendingCellOutcome.Rejected);
         Require(material.PendingSupplier == "старый", "Supplier rollback failed");
+        var selected = new EstimateView.MaterialsRow { RowBackground = "#E8F0FE", NoteText = "ещё здесь" };
+        var notifications = new List<string?>();
+        selected.PropertyChanged += (_, e) => notifications.Add(e.PropertyName);
+        var color = selected.BeginSalePreview("#D4F0C8", EstimateView.MaterialDisplayCell.Color);
+        selected.NotifySalePreview();
+        Require(selected.RowBackground == "#D4F0C8" && !notifications.Contains(nameof(selected.PendingSaleText)),
+            "Changing a menu color delayed paint or invalidated unrelated prices");
+        selected.CompleteSalePreview(color, PendingCellOutcome.Uncertain);
+        Require(selected.RowBackground == "#D4F0C8", "Lost acknowledgement cleared the pending color");
+        selected.CompleteSalePreview(color, PendingCellOutcome.Rejected);
+        Require(selected.RowBackground == "#E8F0FE", "Rejected color lost original group fill");
+        var clear = selected.BeginSalePreview("", EstimateView.MaterialDisplayCell.Note);
+        selected.CompleteSalePreview(color, PendingCellOutcome.Rejected);
+        Require(selected.PendingNoteText == "" && selected.NoteText == "ещё здесь", "Old menu reply erased the pending note clear");
+        selected.CompleteSalePreview(clear, PendingCellOutcome.Rejected);
+        Require(selected.PendingNoteText == "ещё здесь", "Rejected menu clear lost its original");
         CheckOrder();
         Console.WriteLine("PASS UI response: numeric/KS/SMR display, unchanged originals, late rollback and one-row Move/rollback without Reset");
     }
@@ -115,6 +132,35 @@ internal static class UiResponseChecks
         receipt(PendingCellOutcome.Rejected);
         Require(notifications.SequenceEqual(new[] { "PreviewSupplierText", "PreviewSupplierText" }),
             "Supplier preview invalidated unrelated columns or repainted on unknown outcome");
+    }
+
+    private static void CheckPreparedSummaryGroupDisplay()
+    {
+        var group = new EstimateView.SummaryRow { Kind = "system", MemberIds = [1, 2] };
+        var detail = new EstimateView.SummaryRow { PositionId = 1, MemberIds = [1], MarkupUnitCost = .03m, CostUnitText = "8,00" };
+        var prices = new Dictionary<long, decimal?> { [1] = .04m };
+        Require(EstimateView.PreparedSummaryMarkupLabel(group, prices) is null, "Partial markup must not change a group");
+        Require(EstimateView.PreparedSummaryMarkupLabel(detail, prices) == ("0,04", "33,33"), "Detail must use the final rounded price");
+        prices[2] = .04m;
+        Require(EstimateView.PreparedSummaryMarkupLabel(group, prices)?.Sell == "0,04", "Full group must show a uniform rate");
+        prices[2] = .05m;
+        Require(EstimateView.PreparedSummaryMarkupLabel(group, prices)?.Sell == "", "A mixed group has no single rate");
+
+        var marks = new Dictionary<long, bool> { [1] = true };
+        Require(EstimateView.PreparedSummaryPlanClearLabel(group, marks) is null, "Partial plan must not clear group");
+        var missing = EstimateView.PreparedSummaryPlanClearLabel(detail, marks);
+        Require(missing is { Marked: true, Text: "—" }, "A missing planned cost with retail must show a dash");
+        var receipt = detail.BeginSalePricePreview(missing!.Value.Text, "m_ucost", costMark: missing.Value.Marked);
+        receipt(PendingCellOutcome.Uncertain);
+        Require(detail.PreviewCostMark && detail.PreviewCostText == "—" && detail.CostUnitText == "8,00",
+            "Pending plan clear changed the confirmed row");
+        receipt(PendingCellOutcome.Rejected);
+        Require(!detail.PreviewCostMark && detail.PreviewCostText == "8,00", "Rejected plan clear must restore label and color");
+        marks[2] = false;
+        Require(EstimateView.PreparedSummaryPlanClearLabel(group, marks) is { Marked: false, Text: "" },
+            "Headers with all plan values cleared stay blank, not missing");
+        Require(EstimateView.PreparedSummaryPlanClearLabel(detail with { IsFact = true }, marks) is null,
+            "An invoice fact must never be shown as cleared");
     }
 
     private static void CheckOrder()

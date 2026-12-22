@@ -1,4 +1,5 @@
 using System.Threading;
+using System.Collections.ObjectModel;
 using System.Data;
 using Microsoft.Data.SqlClient;
 using System.Windows;
@@ -17,7 +18,8 @@ public partial class ActsEditorView
         ScopedActInputs? ScopedInputs = null,bool ScopedCreationEnabled=false,
         IReadOnlySet<string>? EnabledKinds=null,bool ReusePublished=false,bool FeedHistoryLost=false,
         (string? Key, DateTime? Date)? LinkedGroup = null, bool LinkedReportLinesConfirmed = false,
-        bool? ConfirmedTargetsMatch = null, long? ScopedAgreementId = null);
+        bool? ConfirmedTargetsMatch = null, long? ScopedAgreementId = null,
+        ObservableCollection<KsRowVm>? PreparedRows = null);
 
     // Explicit isolated binding. Never fabricate a legacy revision
     // from a feed watermark: legacy commands remain unavailable.
@@ -120,7 +122,8 @@ public partial class ActsEditorView
 
     private void RememberReadContext(ActLoadSnapshot snapshot)
     {
-        _actReadContext = new(_connectionString, _contractId, snapshot.Revision,
+        // This cache is only consumable by the legacy revision reader.
+        _actReadContext = snapshot.ScopedCursor is not null ? null : new(_connectionString, _contractId, snapshot.Revision,
             Array.AsReadOnly(snapshot.Acts.ToArray()), snapshot.Totals, snapshot.Rules);
         _actWriteBaseline = snapshot.WriteBaseline;
         _actWriteBaselineRevision = snapshot.Revision;
@@ -360,6 +363,7 @@ public partial class ActsEditorView
         if (IsLoaded) _confirmedActAttachmentWait?.TrySetResult(true);
         if (!IsLoaded || !IsVisible)
         {
+            ClearOpeningActRows();
             _actExportCancellation?.Cancel();
             CancelHiddenActRead();
         }
@@ -385,6 +389,7 @@ public partial class ActsEditorView
     {
         // Never expose commands for retained old rows while the revision is
         // unconfirmed. Keep the surrounding list available for another selection.
+        ClearOpeningActRows();
         var retain = _sheet is not null && EditorRoot.Visibility == Visibility.Visible;
         var wasBuilding = _building;
         _building = true;
@@ -400,8 +405,15 @@ public partial class ActsEditorView
         SetStatus("Загрузка КС-2 из SQL Server…");
     }
 
+    private void ClearOpeningActRows()
+    {
+        OpeningActRows.Visibility = Visibility.Collapsed;
+        OpeningActRows.ItemsSource = null;
+    }
+
     private void EndActLoadingPresentation()
     {
+        ClearOpeningActRows();
         ActLoadingPanel.Visibility = Visibility.Collapsed;
         EditorRoot.IsEnabled = true;
     }
@@ -437,7 +449,7 @@ public partial class ActsEditorView
         var token = requiredReadback ? CancellationToken.None : cancellation.Token;
         var connectionString = _connectionString;
         var contractId = _contractId;
-        var cachedActs = reuseList ? _acts.ToList() : null;
+        var cachedActs = reuseList && _scopedReadNonce is null ? _acts.ToList() : null;
         var cachedRevision = _actsRevision;
         var cachedContext = reuseList ? CaptureReadContext(connectionString, contractId) : null;
         var exactRequested = _exactOverviewActId == requested || (_scopedReadNonce is not null && requested > 0);
@@ -547,6 +559,39 @@ public partial class ActsEditorView
                     linked.ExpectedReportLines is not null && !loaded.LinkedReportLinesConfirmed)
                     throw new SqlWriteDependencyException("КС-2 изменилась после выбора. Откройте её заново из актуального списка.");
             }
+            if (scopedNonce is not null && loaded.Sheet is { } sheet && loaded.Rules is { } rules)
+            {
+                // SQL (including linked report and agreement proof) has completed. Format the same
+                // unpublished rows once, off the dispatcher. A cold, unfiltered view may show a
+                // passive prefix; neither selection, write admission nor totals use that prefix.
+                bool MayShowPrefix() => LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null &&
+                    _loadingAct && !EditorRoot.IsEnabled && attachment == _exportAttachmentGeneration &&
+                    ReferenceEquals(observedCursor, _scopedActFeedCursor) && ReferenceEquals(launchCursor, _scopedActLaunchCursor) &&
+                    string.IsNullOrWhiteSpace(SearchBox.Text) && OnlyActToggle.IsChecked != true && OnlyRestToggle.IsChecked != true &&
+                    !ActGrid.Columns.Any(column => column.SortDirection.HasValue) &&
+                    !_actViewports.ContainsKey(new ViewportKey(connectionString, contractId, loaded.ActId));
+                var limit = MayShowPrefix() ? EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight, chrome: 16) : 0;
+                var prefix = limit > 0 && (long)sheet.Positions.Count + sheet.Systems.Count > limit
+                    ? new TaskCompletionSource<KsRowVm[]>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                var roundRows = rules.Has(sheet.Form, "round_rows");
+                var details = loaded.Details;
+                var preparation = Task.Run(() => PrepareActGridRows(sheet, details, roundRows, token, limit,
+                    prefix is null ? null : rows => prefix.TrySetResult(rows)), token);
+                if (prefix is not null)
+                {
+                    await Task.WhenAny(prefix.Task, preparation);
+                    if (!preparation.IsCompleted && prefix.Task.IsCompletedSuccessfully && MayShowPrefix())
+                    {
+                        OpeningActRows.ItemsSource = await prefix.Task;
+                        if (MayShowPrefix()) OpeningActRows.Visibility = Visibility.Visible;
+                    }
+                }
+                loaded = loaded with { PreparedRows = await preparation };
+                if (RetryAttachmentOnly()) goto ReadAttached;
+                if (!LoadOwnerCurrent()) return null;
+                if (!ReferenceEquals(observedCursor, _scopedActFeedCursor) || !ReferenceEquals(launchCursor, _scopedActLaunchCursor))
+                    throw new SqlWriteDependencyException("Изменилось поколение журнала КС-2. Откройте рабочее пространство заново.");
+            }
             // Keep the accepted SQL observation even if clearing history or binding the UI fails.
             acceptedCursor = loaded.ScopedCursor;
             _building = true;
@@ -645,6 +690,7 @@ public partial class ActsEditorView
             }
             if (generation == _actLoadGeneration)
             {
+                ClearOpeningActRows();
                 _loadingAct = false;
                 _building = false;
                 if (LoadOwnerCurrent())

@@ -34,7 +34,7 @@ public sealed class KsActTransitionSourceTests
         Assert.Contains("if (_building || _loadingAct || _loadFailed || string.IsNullOrEmpty(_revision)", editor);
         var apply = editor[editor.IndexOf("private bool ApplyActSnapshot", StringComparison.Ordinal)..
             editor.IndexOf("private void ClearActSheetState", StringComparison.Ordinal)];
-        Assert.True(apply.IndexOf("if (!BuildGrid(isCurrent)) return false;", StringComparison.Ordinal) <
+        Assert.True(apply.IndexOf("if (!BuildGrid(isCurrent, loaded.PreparedRows)) return false;", StringComparison.Ordinal) <
             apply.IndexOf("EditorRoot.Visibility = Visibility.Visible;", StringComparison.Ordinal));
     }
 
@@ -49,12 +49,37 @@ public sealed class KsActTransitionSourceTests
         var loader = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
         var editor = File.ReadAllText(Path.Combine(app, "ActsEditorView.xaml.cs"));
         Assert.Contains("ApplyActSnapshot(loaded, LoadOwnerCurrent);", loader);
-        Assert.Contains("if (!BuildGrid(isCurrent)) return false;", editor);
+        Assert.Contains("if (!BuildGrid(isCurrent, loaded.PreparedRows)) return false;", editor);
         Assert.Contains("if (!LoadOwnerCurrent() || !applied) return null;\n            _actsRevision = loaded.Revision;\n            _revision = loaded.Revision;\n            ScopedReadCursor = loaded.ScopedCursor;", loader);
         Assert.Contains("if (isCurrent is not null && (!isCurrent() || GridEditInteraction.HasLayoutBlockingEdit(ActGrid)))", editor);
         Assert.Contains("ActGrid.ItemsSource = items;\n        if (!CurrentGrid()) return false;", editor);
         Assert.Contains("FilterRows(isCurrent is null ? null : CurrentGrid);\n        return CurrentGrid();", editor);
         Assert.Contains("view.Filter = BuildActRowFilter();\n        if (isCurrent?.Invoke() == false) return;", editor);
+    }
+
+    [Fact]
+    public void ScopedActFormatsOneGridOffDispatcherAndNeverEnablesItsPrefix()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "src", "GmcSmeta.App")))
+            root = root.Parent;
+        var app = Path.Combine(root!.FullName, "src", "GmcSmeta.App");
+        var load = File.ReadAllText(Path.Combine(app, "ActsEditorView.Loading.cs"));
+        var start = load.IndexOf("bool MayShowPrefix()", StringComparison.Ordinal);
+        Assert.True(start > load.IndexOf("!loaded.LinkedReportLinesConfirmed", StringComparison.Ordinal));
+        var setup = load[start..load.IndexOf("acceptedCursor = loaded.ScopedCursor", start, StringComparison.Ordinal)];
+        Assert.Contains("LoadOwnerCurrent() && IsLoaded && IsVisible && _sheet is null", setup);
+        Assert.Contains("!EditorRoot.IsEnabled && attachment == _exportAttachmentGeneration", setup);
+        Assert.Contains("EstimateRowViewIndex.OpeningViewportRowBudget(ActualHeight", setup);
+        Assert.Contains("Task.Run(() => PrepareActGridRows", setup);
+        Assert.Contains("PreparedRows = await preparation", setup);
+        Assert.Contains("if (!LoadOwnerCurrent()) return null;", setup);
+        Assert.DoesNotContain("ActGrid.ItemsSource =", setup);
+        var xaml = XDocument.Load(Path.Combine(app, "ActsEditorView.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var prefix = xaml.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "OpeningActRows");
+        Assert.Equal("False", (string?)prefix.Attribute("IsHitTestVisible"));
+        Assert.Equal("Collapsed", (string?)prefix.Attribute("Visibility"));
     }
 
     [Fact]

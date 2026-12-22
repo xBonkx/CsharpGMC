@@ -14,6 +14,33 @@ public partial class EstimateView
         return selection.Where(r => r.Kind == "pos" && r.MemberIds is [var id] && id == r.PositionId && cleared.Contains(id)).ToArray();
     }
 
+    private Action<PendingCellOutcome>? BeginSummaryPlanClear(IEnumerable<SummaryRow> candidates, long[] targets,
+        SqlWritePreparedCommand prepared, CostSummaryData data, Func<bool> current)
+    {
+        var ids = targets.ToHashSet();
+        var cleared = prepared.Intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Position &&
+            c.Target.Field == "purchase_price" && c.Desired.Value is null && ids.Contains(c.Target.Id))
+            .Select(c => c.Target.Id).ToHashSet();
+        if (cleared.Count == 0) return null;
+        // FinalizeRows marks missing cost from unrounded retail, not the displayed rounded sum.
+        var marks = data.Rows.Where(r => cleared.Contains(r.Id) && r.ProcurementIdentityKnown &&
+                !r.Fact && r.FactPrice is null && !r.Kids)
+            .ToDictionary(r => r.Id, r => r.Qty != 0m && r.UPrice != 0m);
+        var labels = new Dictionary<SummaryRow, SummaryMoneyDisplay.UnitCell>(ReferenceEqualityComparer.Instance);
+        foreach (var row in candidates)
+            if (PreparedSummaryPlanClearLabel(row, marks) is { } label) labels[row] = label;
+        return BeginSummaryDisplay(labels.Keys.ToArray(), row =>
+            row.BeginSalePricePreview(labels[row].Text, "m_ucost", costMark: labels[row].Marked), current);
+    }
+
+    internal static SummaryMoneyDisplay.UnitCell? PreparedSummaryPlanClearLabel(SummaryRow row, IReadOnlyDictionary<long, bool> marks)
+    {
+        if (row.IsTransport || row.IsFact || row.HasKids || row.Kind is not ("pos" or "system") ||
+            row.MemberIds.Length == 0 || row.Kind == "pos" && row.MemberIds is [var sole] && row.PositionId != sole ||
+            !row.MemberIds.All(marks.ContainsKey)) return null;
+        return SummaryMoneyDisplay.Unit(null, false, false, forceMissing: row.Kind == "pos" && row.MemberIds.Any(id => marks[id]));
+    }
+
     private static bool IsOrdinarySummaryWorkRow(SummaryRow row) =>
         row is { Kind: "pos", PositionId: > 0, SystemId: > 0, IsTransport: false, IsFact: false, HasKids: false,
             SupplierMixed: false, SupplierGroupKey: null, SupplierRaw.Length: 0 } &&
@@ -494,8 +521,15 @@ public partial class EstimateView
                     cellOutcome: outcome => NotifyPendingCellOutcome(preview, outcome),
                     displayAccepted: () =>
                     {
+                        if (_summaryMissingOn) return;
+                        if (field == "purchase_price")
+                        {
+                            preview = BeginSummaryPlanClear(groupedPlan ? SummaryGrid.Items.OfType<SummaryRow>() : selection,
+                                targets, prepared, data, Current);
+                            return;
+                        }
                         var column = field switch { "work_cost" => "w_ucost", "work_sell" => "w_usell", "price" => "m_uprice", _ => null };
-                        if (column is null || _summaryMissingOn || groupedPlan) return;
+                        if (column is null || groupedPlan) return;
                         var edited = SummaryNativeClearRows(selection, field, prepared.Intent.Changes);
                         preview = BeginSummaryDisplay(edited, column, string.Empty, Current);
                     });

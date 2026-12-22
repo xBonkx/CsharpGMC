@@ -144,7 +144,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         var source=Source("EstimateView.CostSummary.cs");
         var modal=source[source.IndexOf("private async Task ApplyScopedSummaryMarkupAsync(",StringComparison.Ordinal)..
             source.IndexOf("private async Task SummaryMarkupAsync(",StringComparison.Ordinal)];
-        Assert.Contains("SubmitScopedCellAsync(prepared, planIds, caption, \"markup\", input, OwnerCurrent)",modal);
+        Assert.Contains("SubmitPreparedSummaryMarkupAsync(prepared, planIds, caption, input, OwnerCurrent,",modal);
         var owner=modal[modal.IndexOf("bool OwnerCurrent()",StringComparison.Ordinal)..
             modal.IndexOf("bool Ready()",StringComparison.Ordinal)];
         Assert.DoesNotContain("ScopedSummaryInputReady",owner);
@@ -160,7 +160,7 @@ public sealed class CostSummaryCommandScopeSourceTests
         var dialog=modal.IndexOf("dialog.ShowDialog()",StringComparison.Ordinal);
         var prepare=modal.IndexOf("CreateSummaryMarkup(financial.Original, planIds",StringComparison.Ordinal);
         var recheck=modal.LastIndexOf("if (!Ready())",StringComparison.Ordinal);
-        var dispatch=modal.IndexOf("SubmitScopedCellAsync(prepared, planIds",StringComparison.Ordinal);
+        var dispatch=modal.IndexOf("SubmitPreparedSummaryMarkupAsync(prepared, planIds",StringComparison.Ordinal);
         Assert.True(plan>=0 && dialog>plan && prepare>dialog && recheck>prepare && dispatch>recheck);
     }
 

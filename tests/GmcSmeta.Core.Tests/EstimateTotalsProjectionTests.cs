@@ -6,6 +6,39 @@ namespace GmcSmeta.Core.Tests;
 
 public sealed class EstimateTotalsProjectionTests
 {
+    [Theory]
+    [InlineData("main", "sum", "smr", true)]
+    [InlineData("dop", "percent", "trans", true)]
+    [InlineData("kp", "systems", "pnr", false)]
+    [InlineData("kp", "pos", "trans", false)]
+    public void LinkedArticlePreviewMatchesFullSelectedDocumentButNotAnUnprovenGroup(
+        string kind, string mode, string key, bool vatTop)
+    {
+        using var tags = new DataTable();
+        tags.Columns.Add("key", typeof(string)); tags.Columns.Add("rules", typeof(string));
+        tags.Rows.Add("test", vatTop ? "{\"vat_top\":true}" : "{}");
+        using var reader = tags.CreateDataReader();
+        var rules = TagRules.Read(reader);
+        var contract = new TotalsContract(15, kind, "test", 20m, mode, 11m, 4m, 10m, 7m, 3.5m);
+        CostTotalsData Full(TotalsContract c)
+        {
+            var amounts = Totals.CalculateOne(rules, c, [new(5, 23m)], [new(5, 3m, 25.225m, 1.53m, false, false)], 1);
+            return SqlServerCostTotals.ProjectTotals(new(12m, 0m, 4m, 0m, 0m, 0m, amounts.Materials, amounts.Smr),
+                amounts, 0, vatTop, false, mode == "sum", 0m, c.Pnr, 0m, c.Transport, 0m, 0m, 0m);
+        }
+        var shown = Full(contract);
+        var before = SqlWriteValue.From((double)(key == "smr" ? contract.SmrAmount : key == "pnr" ? contract.Pnr : contract.Transport));
+        var after = key switch { "smr" => contract with { SmrAmount = 20.125m },
+            "pnr" => contract with { Pnr = 20.125m }, _ => contract with { Transport = 20.125m } };
+        Assert.True(shown.MatchesShownArticle(key, "sell", before));
+        Assert.True(shown.PreviewLine(key, "sell", 20.125m).SameTotals(Full(after)));
+        Assert.False(shown.MatchesShownArticle(key, "sell", SqlWriteValue.From(40d)));
+        Assert.False((shown with { Total = shown.Total + .01m }).MatchesShownArticle(key, "sell", before));
+        Assert.False((shown with { Vat = shown.Vat + .01m }).MatchesShownArticle(key, "sell", before));
+        Assert.True(shown.MatchesShownArticle("other", "cost", SqlWriteValue.From(null)));
+        Assert.False(shown.MatchesShownArticle("absent", "sell", before));
+    }
+
     [Fact]
     public void PendingTransportPreservesOtherArticlesAndRecalculatesVatAndDiscount()
     {

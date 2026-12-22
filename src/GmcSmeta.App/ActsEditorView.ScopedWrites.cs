@@ -1296,11 +1296,25 @@ public partial class ActsEditorView
                 // Optional presentation must never change the commit/reconciliation outcome.
                 try
                 {
-                    if(KsQuantityPreview.PendingTotals(displayedAct,pending.Command) is { } amounts &&
-                        (amounts.Materials!=displayedAct.Materials || amounts.Gross!=displayedAct.Total || amounts.Vat!=displayedAct.Vat))
+                    var shownSheet=_sheet;
+                    KsFinancialPolicy.Amounts? Project()
+                    {
+                        try { return KsQuantityPreview.PendingTotals(displayedAct,pending.Command,shownSheet); }
+                        catch(Exception) { return null; } // A discarded draft must not fault an unobserved task.
+                    }
+                    // The native graph can contain thousands of lines. Let the receipt win
+                    // without waiting for a draft, and never repaint a newer or detached editor.
+                    var projection=pending.Command.Adapter is SqlActQuantityCommand or SqlActExtraCommand
+                        ? Task.Run(Project) : Task.FromResult(Project());
+                    if((projection.IsCompleted || await Task.WhenAny(projection,completion)==projection) &&
+                        (!completion.IsCompleted || completion.IsCompletedSuccessfully && completion.Result.Saved) &&
+                        ReferenceEquals(_scopedPending,pending) && ScopedPendingOwnerCurrent(pending) &&
+                        ReferenceEquals(ScopedReadCursor,pending.Cursor) && ReferenceEquals(Current,displayedAct) && ReferenceEquals(_sheet,shownSheet) &&
+                        await projection is { } amounts && (amounts.Materials!=displayedAct.Materials ||
+                            amounts.Smr!=displayedAct.Smr || amounts.Gross!=displayedAct.Total || amounts.Vat!=displayedAct.Vat))
                     {
                         previewedTotals=true;
-                        ShowProvisionalTotals(amounts,false);
+                        ShowProvisionalTotals(amounts,_isPosSmr);
                     }
                 }
                 catch(Exception) { /* An optional UI preview must never detach an admitted write from its receipt. */ }

@@ -341,6 +341,24 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         SqlWriteTarget Pos(string field)=>new(SqlWriteEntity.Position,positionId,field);
     }
 
+    internal decimal? PreviewMaterials(SqlServerActs.ActInfo act)
+    {
+        if(act.Signed || act.Id!=original.Header.ActId || act.ContractId!=original.Header.Identity.ContractId ||
+            action==Action.Move) return null;
+        var desired=Intent.Changes.Where(c=>c.Target.Entity==SqlWriteEntity.ActLine).ToDictionary(c=>c.Target,c=>c.Desired);
+        IEnumerable<(double Qty,double Price)> After()
+        {
+            foreach(var line in original.Lines)
+            {
+                SqlWriteValue? Field(string key)=>desired.GetValueOrDefault(new(SqlWriteEntity.ActLine,line.Id,key));
+                if(Field("extra_exists")?.Value is false || Field("line_exists")?.Value is false) continue;
+                yield return (Field("qty")?.Value as double? ?? line.Qty,Field("price")?.Value as double? ?? line.Price);
+            }
+            if(action==Action.Add) yield return (qty,price);
+        }
+        return KsQuantityPreview.ReplaceMaterials(act,original.Lines.Select(l=>(l.Qty,l.Price)),After(),true);
+    }
+
     internal bool IsCreation => action==Action.Add || clone;
     internal bool IsDeletion => action==Action.Delete;
     internal long? SpecialEmptyDeletionPositionId => IsDeletion && original.Header.NativeRequisites is not null ? positionId : null;

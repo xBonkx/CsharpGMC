@@ -215,6 +215,7 @@
 - <a id="s01-accept-777"></a>[№777 · Первый раздел и позиции](S1_ACCEPT_662.md#s01-accept-777)
 - <a id="s01-accept-778"></a>[№778 · Реквизиты ведомости](S1_ACCEPT_662.md#s01-accept-778)
 - <a id="s01-accept-779"></a>[№779 · Немедленное количество](S1_ACCEPT_662.md#s01-accept-779)
+- <a id="s01-accept-780"></a>[№780 · Немедленные Итоги](S1_ACCEPT_662.md#s01-accept-780)
 - <a id="s01-queue-r62"></a>[s01-queue-r62](S1_ACCEPT_657.md#s01-queue-r62)
 - <a id="s01-queue-r63"></a>[s01-queue-r63](S1_ACCEPT_657.md#s01-queue-r63)
 - <a id="s01-queue-r59"></a>[s01-queue-r59](S1_ACCEPT_659.md#s01-queue-r59)

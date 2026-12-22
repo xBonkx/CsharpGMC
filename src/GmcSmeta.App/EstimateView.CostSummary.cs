@@ -1148,24 +1148,30 @@ public partial class EstimateView
         return Match("system_id", row.SystemId) && Match("name", row.Name) && Match("unit", row.Unit) ? basis : null;
     }
 
-    // Only independent native root quantities and customer prices share the estimate FIFO. Financial
+    // Only independent native root scalars share the estimate FIFO. Financial
     // graphs, grouped rows and a second edit of the same target retain their fence.
     private bool SummaryBurstScalarReady(SummaryRow row, string column)
     {
         var field = ScopedSummaryNumericField(column);
-        if (column is not ("qty" or "m_uprice") || field is null || _summaryMode != "kp" || !_isKp || _doc.IsStage || _inlineStagesOn ||
+        var planning = field is "work_cost" or "work_sell";
+        if (column is not ("qty" or "m_uprice" or "w_ucost" or "w_usell") || field is null || _summaryMode != "kp" || !_isKp || _doc.IsStage || _inlineStagesOn ||
             _visibleEstimateMode != "summary" || !SummaryPanel.IsVisible || !SummaryDisplayCurrent || _summarySupplierDialogOpen ||
             _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
-            row.Kind != "pos" || row.IsTransport || row.IsWork || row.HasKids || row.IsFact ||
+            row.Kind != "pos" || row.IsTransport || row.IsWork && !planning || row.HasKids || row.IsFact ||
             row.SupplierGroupKey is not null || row.MemberIds is not [var id] || id != row.PositionId ||
             _estimate is not { Locked: false } document || _scopedCursor is not { IsPartial: false } owner ||
             _scopedSummaryCursor is not { IsPartial: false } cursor || !cursor.IsCompletedContinuationOf(owner) ||
             _summaryFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
             _scopedSummaryNumbers is not { } originals || !originals.Numbers.TryGetValue((id, field), out var source) ||
-            _scopedCells is not { } estimateCells || !estimateCells.Numbers.TryGetValue((id, field), out var basis) ||
+            _scopedCells is not { } estimateCells ||
+            !estimateCells.Numbers.TryGetValue((id, planning ? "purchase_price" : field), out var basis) ||
+            planning && (row.SupplierMixed || SingleSummaryWorkSupplier(row, column) is not null ||
+                _scopedSummarySuppliers?.GetValueOrDefault(id) is { IsProcurementAbsent: false }) ||
             source.Identity is not { ParentId: null, ComponentNumeric: false } || source.Identity.ProtocolEpoch != cursor.ProtocolEpoch ||
             !SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity) ||
-            !source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence)) return false;
+            // КП supplies only the row identity for planning fields; the editable
+            // native planning value is the one frozen by this Summary publication.
+            !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
         return _scopedCellBurst is { } burst
             ? ScopedCellBurstCurrent(burst, summary: true) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 !burst.Accepted.Any(item => item.Id == id)
@@ -1175,10 +1181,13 @@ public partial class EstimateView
     private static bool IsSummaryBurstScalarCommand(SqlWritePreparedCommand prepared, long id, string field) =>
         prepared.Adapter is SqlPurchasePriceKeyCommand { HasDisplayedGroup: false } number &&
         (field == "qty" && number.Field == SqlPositionNumericField.Quantity ||
-         field == "price" && number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency) &&
-        prepared.Intent.AtomicGroupId is null && prepared.Intent.Changes.Count == 2 &&
+         field == "price" && number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency ||
+         field is ("work_cost" or "work_sell") && number.RequiresOwnedSummaryWorkJournalProof &&
+            field == SqlPositionNumericPolicy.Column(number.Field)) &&
+        prepared.Intent.AtomicGroupId is null &&
+        prepared.Intent.Changes.Count == (SqlPositionNumericPolicy.HasFormula(number.Field) ? 2 : 1) &&
         prepared.Intent.Changes.All(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Id == id &&
-            (c.Target.Field == field || c.Target.Field == "formula_" + field));
+            (c.Target.Field == field || SqlPositionNumericPolicy.HasFormula(number.Field) && c.Target.Field == "formula_" + field));
 
     private bool AcceptSummaryScalar(ScopedSummaryInlineEdit edit, SqlWritePreparedCommand prepared, string input)
     {
@@ -1205,18 +1214,18 @@ public partial class EstimateView
         SqlWritePreparedCommand prepared)
     {
         if (!ScopedSummaryInlineAdmissionCurrent(edit)) return null;
-        var native = prepared.Intent.Changes.Single(c => c.Target.Field == "price").Desired.Value;
+        var native = prepared.Intent.Changes.Single(c => c.Target.Field == ScopedSummaryNumericField(edit.Field)).Desired.Value;
         var text = native switch { null => "", double v when double.IsFinite(v) => Money.Format(Money.FromDouble(v)), _ => null };
         if (text is null) return null;
         if (burst.SummaryPrices is not { } token)
         {
-            if (BeginSummaryDisplay(edit, "m_uprice", text) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
+            if (BeginSummaryDisplay(edit, edit.Field, text) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
             return first.Cells[0];
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
-        var complete = edit.Row.BeginSalePricePreview(text);
+        var complete = edit.Row.BeginSalePricePreview(text, edit.Field);
         if (!ReferenceEquals(token, _summarySalePreviewOwner) || !ScopedSummaryInlineAdmissionCurrent(edit))
         {
             complete(PendingCellOutcome.Rejected);
@@ -1822,14 +1831,14 @@ public partial class EstimateView
                 if (IsScopedSummaryRate(column))
                 {
                     var plan = SummaryRatePlan(edit);
-                    if (column == "m_uprice" && SummaryBurstScalarReady(row, column))
+                    if (SummaryBurstScalarReady(row, column))
                     {
-                        // This literal one-row route prepares two values, no graph or SQL.
-                        var sale = PrepareScopedSummaryRateCommand(plan, text, _scopedSession);
-                        if (IsSummaryBurstScalarCommand(sale, row.PositionId, "price"))
+                        // This literal one-row route prepares a scalar (and its formula if present), no graph or SQL.
+                        var rate = PrepareScopedSummaryRateCommand(plan, text, _scopedSession);
+                        if (IsSummaryBurstScalarCommand(rate, row.PositionId, plan.Field))
                         {
                             _scopedSummaryInlineEdit = null;
-                            if (!AcceptSummaryScalar(edit, sale, text))
+                            if (!AcceptSummaryScalar(edit, rate, text))
                             {
                                 e.Cancel = true;
                                 if (_scopedSummaryInlineEdit is null && ScopedSummaryInlineAdmissionCurrent(edit))
@@ -1856,6 +1865,11 @@ public partial class EstimateView
                 var field = row.IsTransport ? SqlTotalsArticlePolicy.Column(ScopedSummaryTransportArticle(column)!.Value) :
                     originalEdit?.IdentityTextField ?? (column == "markup" ? column : ScopedSummaryNumericField(column)!);
                 _scopedSummaryInlineEdit = null;
+                if (column == "markup")
+                {
+                    _ = SubmitPreparedSummaryMarkupAsync(edit, prepared, text, () => ScopedSummaryInlineAdmissionCurrent(edit));
+                    return;
+                }
                 if (column == "qty" && row.Kind == "pos" && row.MemberIds is [var position] && position == row.PositionId)
                 {
                     if (_scopedCellBurst?.SummaryOwner is not null ||
@@ -2328,7 +2342,8 @@ public partial class EstimateView
                 SetStatus("У выбранных строк с пустой розницей нет закупа СМР.", false);
                 return;
             }
-            await SubmitScopedCellAsync(prepared, planIds, caption, "markup", input, OwnerCurrent);
+            await SubmitPreparedSummaryMarkupAsync(prepared, planIds, caption, input, OwnerCurrent,
+                displayCurrent: () => filter == _summaryTransportFilterVersion && ReferenceEquals(items, SummaryGrid.ItemsSource));
         }
         catch (Exception ex)
         {

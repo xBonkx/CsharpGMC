@@ -7,9 +7,9 @@ namespace GmcSmeta.Core.Tests;
 public sealed class KsPendingFinancialTotalsTests
 {
     private static readonly DateTime Date=new(2026,1,1);
-    private static SqlActChargeOriginal Header()
+    private static SqlActChargeOriginal Header(string mode="sum")
     {
-        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",Date,Date,Date,"sum","main",null,"7",null,false);
+        var scope=new SqlActChargeOriginal.Scope(Guid.NewGuid(),7,41,31,"0000000000000001","X","","1",Date,Date,Date,mode,"main",null,"7",null,false);
         var ctor=typeof(SqlActChargeOriginal).GetConstructors(BindingFlags.Instance|BindingFlags.NonPublic).Single();
         return (SqlActChargeOriginal)ctor.Invoke([scope,51L,SqlActChargeField.Pnr,SqlWriteValue.From(0d),false,Array.Empty<SqlWriteValue>(),null,null]);
     }
@@ -37,6 +37,96 @@ public sealed class KsPendingFinancialTotalsTests
         Assert.Null(KsQuantityPreview.PendingTotals(act with {RowsExact=true},write));
         Assert.Null(KsQuantityPreview.PendingTotals(act with {Signed=true},write));
         Assert.Null(KsQuantityPreview.PendingTotals(act with {ContractId=42},write));
+    }
+
+    private static SqlWriteValue V(double value)=>SqlWriteValue.From(value);
+    private static SqlActQuantityCommand.Row NativeRow(long id,double quantity,double price,double work,string formula="")=>
+        new(51,id,71,V(quantity),V(50),V(price),V(work),formula);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PacketUsesCompleteNativeAmountsOrOnlySafeRoundedDelta(bool exact)
+    {
+        var rows=new[]{NativeRow(61,1,.004,0),NativeRow(62,1,.004,0)};
+        var command=SqlActQuantityCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),new(Header(),rows,[]),
+            Guid.NewGuid(),Guid.NewGuid(),new Dictionary<long,decimal>{[61]=2,[62]=2},Guid.NewGuid());
+        var write=SqlWriteExecutor.Prepare(command.Intent,command);
+        var act=Act(exact?.01m:0m) with {RowsExact=exact};
+        Assert.Equal(.02m,KsQuantityPreview.PendingTotals(act,write)!.Materials);
+        var more=act with {Materials=100.01m,Lines=3};
+        if(exact) Assert.Null(KsQuantityPreview.PendingTotals(more,write));
+        else Assert.Equal(100.03m,KsQuantityPreview.PendingTotals(more,write)!.Materials);
+        Assert.Null(KsQuantityPreview.PendingTotals(act with {Materials=100},write));
+    }
+
+    [Fact]
+    public void NarrowExactChangeUsesCompleteOwnedSheetNotVisibleDecimals()
+    {
+        var row=NativeRow(61,1,.004,0);
+        var command=SqlActQuantityCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),new(Header(),[row],[]),
+            Guid.NewGuid(),Guid.NewGuid(),new Dictionary<long,decimal>{[61]=3});
+        var write=SqlWriteExecutor.Prepare(command.Intent,command);
+        SqlServerActs.ActSheetRow Shown(long id,long line,double actual)=>new SqlServerActs.ActSheetRow(id,71,"","","",1,99,0,false,"",
+            line,1,"",99,0,0,0,false){NativeLineBits=(BitConverter.DoubleToInt64Bits(1d),BitConverter.DoubleToInt64Bits(actual),0)};
+        var selected=Shown(61,161,.004); var other=Shown(62,162,.003);
+        var sheet=new SqlServerActs.ActSheetData([], [selected,other],new Dictionary<long,string>(),new Dictionary<long,string>(),false,"")
+            {NativeOwner=(41,51)};
+        var act=Act(.01m) with {RowsExact=true};
+        Assert.Equal(.02m,KsQuantityPreview.PendingTotals(act,write,sheet)!.Materials);
+        foreach(var invalid in new[]{sheet with {NativeOwner=(42L,51L)},sheet with {NativeOwner=(41L,52L)},
+            sheet with {Positions=[selected,other with {NativeLineBits=null}]},sheet with {Positions=[selected,selected]},
+            sheet with {Positions=[Shown(61,161,.005),other]},sheet with {Positions=[selected]},
+            sheet with {Positions=[selected,Shown(62,161,.003)]}})
+            Assert.Null(KsQuantityPreview.PendingTotals(act,write,invalid));
+        Assert.Null(KsQuantityPreview.PendingTotals(act with {Materials=.02m},write,sheet));
+    }
+
+    [Fact]
+    public void FormulaAndPositionalSmrUsePreparedValuesAndIncludeUneditedExtra()
+    {
+        var rows=new[]{NativeRow(61,1,1.005,2),NativeRow(62,2,.004,1,"@61*2")};
+        var extra=new SqlActQuantityCommand.FixedExtra(80,90,V(1),V(3.33333),V(1));
+        var graph=new SqlActQuantityCommand.Original(Header("pos"),rows,[],true,V(5),[extra]);
+        var command=SqlActQuantityCommand.CreateFormulaOwnedSchema32(Guid.NewGuid().ToString("N"),graph,
+            Guid.NewGuid(),Guid.NewGuid(),[new(61,2m,"",false)],Guid.NewGuid());
+        var write=SqlWriteExecutor.Prepare(command.Intent,command);
+        var act=Act(4.35m) with {Lines=3,RowsExact=true,Smr=5};
+        Assert.Equal(KsFinancialPolicy.Calculate(5.36m,9,0,0,20,true),KsQuantityPreview.PendingTotals(act,write));
+        Assert.Null(KsQuantityPreview.PendingTotals(act with {Lines=4},write));
+    }
+
+    [Theory]
+    [InlineData("add",7.01)]
+    [InlineData("edit",4.01)]
+    [InlineData("quantity",6.02)]
+    [InlineData("delete",0.00)]
+    public void ExtraOperationUsesNativeActLinesWithoutChangingConfirmedFigures(string action,double expected)
+    {
+        var pos=new SqlActExtraCommand.Position(71,0,"Строка","шт.",1,2.006,true,true,false,true,true,"",false,0,"",true,SystemId:7);
+        var line=new SqlActExtraCommand.Line(161,71,1,"",2.005,0);
+        var other=new SqlActExtraCommand.Line(171,81,1,"",.004,0);
+        var basis=new SqlActExtraCommand.Original(Header(),7,"system",0,0,[pos],[line,other],[]);
+        var nonce=Guid.NewGuid().ToString("N"); var op=Guid.NewGuid(); var session=Guid.NewGuid();
+        var command=action switch {
+            "add"=>SqlActExtraCommand.Add(nonce,basis,"Новая","шт.",2,2.50m,op,session),
+            "edit"=>SqlActExtraCommand.Edit(nonce,basis,pos.Id,pos.Name,pos.Unit,4.006m,op,session),
+            "quantity"=>SqlActExtraCommand.SetQuantity(nonce,basis,pos.Id,3m,op,session),
+            _=>SqlActExtraCommand.Delete(nonce,basis,pos.Id,op,session)
+        };
+        var write=SqlWriteExecutor.Prepare(command.Intent,command);
+        var act=Act(2.01m) with {RowsExact=true};
+        Assert.Equal((decimal)expected,KsQuantityPreview.PendingTotals(act,write)!.Materials);
+        Assert.Equal(2.01m,act.Materials);
+        Assert.Null(KsQuantityPreview.PendingTotals(act with {Signed=true},write));
+        Assert.Null(KsQuantityPreview.PendingTotals(act with {Lines=3},write));
+    }
+
+    [Fact]
+    public void ExactAggregateDoesNotGuessWhenAdditionCouldDependOnReadOrder()
+    {
+        var act=Act(1000000000000m) with {RowsExact=true};
+        Assert.Null(KsQuantityPreview.ReplaceMaterials(act,[(1e12,1d),(1e-22,1d)],[(1e12,1d)],true));
     }
 
     [Fact]

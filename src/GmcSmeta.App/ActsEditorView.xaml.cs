@@ -501,7 +501,7 @@ public partial class ActsEditorView : UserControl
             ActDiscountMenuItem.IsEnabled=SectionAmountsMenuItem.IsEnabled=adjustmentAvailable&&!_signed&&!_contractLocked;
             RestAllMenuItem.IsEnabled=!_signed&&!_contractLocked&&!manualSections;
 
-            if (!BuildGrid(isCurrent)) return false;
+            if (!BuildGrid(isCurrent, loaded.PreparedRows)) return false;
             FillTiles();
             if (!isCurrent()) return false;
             // The complete header, rows and totals are prepared before reveal.
@@ -543,28 +543,36 @@ public partial class ActsEditorView : UserControl
 
     private static string Qty(decimal v) => KsQuantityDisplay.Display(v);
 
-    private decimal LineAmount(decimal qty, decimal price) => decimal.Round(qty * price, 2,
-        _roundRows ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
+    private decimal LineAmount(decimal qty, decimal price) => LineAmount(qty, price, _roundRows);
+
+    private static decimal LineAmount(decimal qty, decimal price, bool roundRows) => decimal.Round(qty * price, 2,
+        roundRows ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven);
 
     private ObservableCollection<KsRowVm>? _rows;
 
     private void BuildGrid() => BuildGrid(null);
 
-    private bool BuildGrid(Func<bool>? isCurrent)
+    private static ObservableCollection<KsRowVm> PrepareActGridRows(SqlServerActs.ActSheetData? sheet,
+        SqlServerActs.ActDetails? details, bool roundRows, CancellationToken token,
+        int limit = 0, Action<KsRowVm[]>? opening = null)
     {
-        if (isCurrent is not null && (!isCurrent() || GridEditInteraction.HasLayoutBlockingEdit(ActGrid)))
-            return false;
-        DetachQuantityEditor();
         var items = new ObservableCollection<KsRowVm>();
-        var sheet = _sheet;
+        void Add(KsRowVm row)
+        {
+            items.Add(row);
+            if (opening is not null && items.Count == limit)
+                opening(items.ToArray());
+        }
         if (sheet is not null)
         {
-            var sections = ProjectActSections(sheet);
+            token.ThrowIfCancellationRequested();
+            var sections = ProjectActSections(sheet, details, details?.SmrMode == "pos", roundRows);
             var positionsBySystem = sheet.Positions.ToLookup(p => p.SystemId);
             foreach (var section in sections)
             {
+                token.ThrowIfCancellationRequested();
                 var back = section.IsSub ? "#E8F5FC" : "#F1F4F9";
-                items.Add(new KsRowVm
+                Add(new KsRowVm
                 {
                     IsSection = true, IsSub = section.IsSub, SystemId = section.SystemId,
                     Name = section.Name, InAct = section.InAct,
@@ -572,9 +580,21 @@ public partial class ActsEditorView : UserControl
                 });
                 if (section.Unallocated) continue;
                 foreach (var position in positionsBySystem[section.SystemId])
-                    items.Add(PositionRow(position));
+                {
+                    token.ThrowIfCancellationRequested();
+                    Add(PositionRow(position, sheet, roundRows));
+                }
             }
         }
+        return items;
+    }
+
+    private bool BuildGrid(Func<bool>? isCurrent, ObservableCollection<KsRowVm>? prepared = null)
+    {
+        if (isCurrent is not null && (!isCurrent() || GridEditInteraction.HasLayoutBlockingEdit(ActGrid)))
+            return false;
+        DetachQuantityEditor();
+        var items = prepared ?? PrepareActGridRows(_sheet, _details, _roundRows, default);
         _rows = items;
         _referenceHighlights = null;
         // ItemsSource and Filter each raise synchronous WPF notifications.
@@ -588,7 +608,7 @@ public partial class ActsEditorView : UserControl
         return CurrentGrid();
     }
 
-    private KsRowVm PositionRow(SqlServerActs.ActSheetRow p)
+    private static KsRowVm PositionRow(SqlServerActs.ActSheetRow p, SqlServerActs.ActSheetData sheet, bool roundRows)
     {
         var name = p.Name;
         var tooltip = p.Name;
@@ -597,17 +617,17 @@ public partial class ActsEditorView : UserControl
             name += "   ·   Вне сметы";
             tooltip += "\nВне сметы";
         }
-        if (_form == "r4" && !string.IsNullOrEmpty(p.WorkCode))
+        if (sheet.Form == "r4" && !string.IsNullOrEmpty(p.WorkCode))
         {
             name += "   ·   " + p.WorkCode;
             tooltip += "\nКод работ: " + p.WorkCode;
         }
         var now = p.LineQty;
-        var displayed = ActQuantityFormulas.Display(p.LineFormula ?? "", RefNumbers());
+        var displayed = ActQuantityFormulas.Display(p.LineFormula ?? "", sheet.RefDisplay);
         var left = p.OutOfKp ? 0m : p.QtyByKp - p.ClosedByOthers - now;
         var inAct = p.LineId is not null;
         var warn = p.TrackIssues && p.ClosedByOthers + now - p.Issued > 0.000001m;
-        var amount = inAct ? LineAmount(now, p.LinePrice) : 0m;
+        var amount = inAct ? LineAmount(now, p.LinePrice, roundRows) : 0m;
         var nowText = now != 0m || displayed.Length > 0 ? Qty(now) : "";
         return new KsRowVm
         {

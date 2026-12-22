@@ -124,7 +124,7 @@ public partial class EstimateView
                 var command = SqlSchema32NoteCommand.CreateEstimateColor(nonce, selected.Originals,
                     Guid.NewGuid(), session, color, Guid.NewGuid(), [], []);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
-            }, OwnerCurrent, prepared => SubmitScopedCellAsync(prepared, ids, "Цвет материалов",
+            }, OwnerCurrent, prepared => SubmitMaterialsMenuEditAsync(prepared, ids, "Цвет материалов",
                 "cost_color", color, ownerBeforeAdmission: OwnerCurrent), progress: null);
         }
         catch (Exception ex)

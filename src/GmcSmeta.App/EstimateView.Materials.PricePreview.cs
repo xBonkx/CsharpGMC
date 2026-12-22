@@ -5,12 +5,13 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier, Markup }
+    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier, Markup, Color }
 
     public sealed partial class MaterialsRow
     {
         private PendingCellDisplay? _salePreview;
         private MaterialDisplayCell _displayCell;
+        private MaterialDisplayCell? _displacedCell;
         private string Display(MaterialDisplayCell cell, string original) =>
             _displayCell == cell ? _salePreview?.Text ?? original : original;
         private MaterialsRow? _markupDisplay;
@@ -36,6 +37,7 @@ public partial class EstimateView
 
         internal PendingCellDisplay.Edit BeginSalePreview(string text, MaterialDisplayCell cell, MaterialsRow? markup = null)
         {
+            _displacedCell = _salePreview?.Text is not null && _displayCell != cell ? _displayCell : null;
             _displayCell = cell;
             _markupDisplay = markup;
             return (_salePreview ??= new()).Begin(text);
@@ -52,20 +54,26 @@ public partial class EstimateView
         {
             try
             {
-                PropertyChanged?.Invoke(this, new(nameof(PendingSupplier)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingNoteText)));
-                PropertyChanged?.Invoke(this, new(nameof(NoteTooltip)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingMarkupText)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingMarkupWarn)));
-                PropertyChanged?.Invoke(this, new(nameof(MarkupTooltip)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingSaleText)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingCostText)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingFactText)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingCostMissing)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingCostTooltip)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingSaleStatus)));
-                PropertyChanged?.Invoke(this, new(nameof(PendingSaleMarker)));
-                PropertyChanged?.Invoke(this, new(nameof(PriceTooltip)));
+                if (PropertyChanged is not { } notify) return;
+                void Raise(string property) => notify(this, new(property));
+                void Fields(MaterialDisplayCell cell)
+                {
+                    switch (cell)
+                    {
+                        case MaterialDisplayCell.Color: Raise(nameof(RowBackground)); break;
+                        case MaterialDisplayCell.Note: Raise(nameof(PendingNoteText)); Raise(nameof(NoteTooltip)); break;
+                        case MaterialDisplayCell.Cost: Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); break;
+                        case MaterialDisplayCell.Fact: Raise(nameof(PendingFactText)); break;
+                        case MaterialDisplayCell.Supplier: Raise(nameof(PendingSupplier)); break;
+                        case MaterialDisplayCell.Markup: Raise(nameof(PendingMarkupText)); Raise(nameof(PendingMarkupWarn)); Raise(nameof(MarkupTooltip)); Raise(nameof(PendingSaleText)); break;
+                        case MaterialDisplayCell.Sale: Raise(nameof(PendingSaleText)); Raise(nameof(PriceTooltip)); break;
+                    }
+                }
+                var displaced = _displacedCell;
+                _displacedCell = null;
+                if (displaced.HasValue) Fields(displaced.Value);
+                Fields(_displayCell);
+                Raise(nameof(PendingSaleStatus)); Raise(nameof(PendingSaleMarker));
             }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }
@@ -146,15 +154,17 @@ public partial class EstimateView
             supplier = choices[0].Desired.Value;
         }
         else return null;
-        var text = supplier switch
-        {
-            null => "",
-            long id => prepared.Intent.Expectations.SingleOrDefault(e =>
-                e.Target is { Entity: SqlWriteEntity.Supplier, Field: "name" } && e.Target.Id == id)?.Expected.Value as string,
-            _ => null
-        };
+        var text = PreparedSupplierName(prepared, supplier);
         return text is null ? null : BeginMaterialsCellDisplay(editor, text, MaterialDisplayCell.Supplier);
     }
+
+    private static string? PreparedSupplierName(SqlWritePreparedCommand prepared, object? supplier) => supplier switch
+    {
+        null => "",
+        long id => prepared.Intent.Expectations.SingleOrDefault(e =>
+            e.Target is { Entity: SqlWriteEntity.Supplier, Field: "name" } && e.Target.Id == id)?.Expected.Value as string,
+        _ => null
+    };
 
     private Action<PendingCellOutcome>? BeginMaterialMarkupPreview(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared)
     {
@@ -207,23 +217,31 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginMaterialsCellDisplay(ScopedMaterialsEditor editor, string text, MaterialDisplayCell cell, MaterialsRow? markup = null)
     {
         var row = editor.Row;
-        if (row.IsSystemHeader || (row.IsGroup ? !row.MemberIds.Order().SequenceEqual(editor.Ids) :
-            editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId) ||
-            editor.Visit != _materialsFeedVisit || editor.Contract != _contractId ||
-            editor.Nonce != _scopedReadNonce || !ReferenceEquals(editor.Snapshot, _materialsData) ||
-            _detached || _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible ||
-            !GridSelectionScope.IsCurrentRow(MaterialsGrid, row))
-            return null;
+        var owner = new MaterialPaintOwner(editor.Visit, editor.Contract, editor.Nonce, editor.Snapshot);
+        if (!owner.Current(this) || row.IsSystemHeader || (row.IsGroup ? !row.MemberIds.Order().SequenceEqual(editor.Ids) :
+            editor.Ids.Length != 1 || editor.Ids[0] != row.PositionId) || !GridSelectionScope.IsCurrentRow(MaterialsGrid, row)) return null;
+        return PaintMaterialsCell(row, text, cell, owner, markup);
+    }
 
+    private readonly record struct MaterialPaintOwner(int Visit, int Contract, string? Nonce, CostMaterialsData? Snapshot)
+    {
+        internal bool SameVisit(EstimateView v) => Visit == v._materialsFeedVisit && Contract == v._contractId && Nonce == v._scopedReadNonce;
+        internal bool Current(EstimateView v) => SameVisit(v) && Snapshot is not null && ReferenceEquals(Snapshot, v._materialsData) &&
+            !v._detached && v._visibleEstimateMode == "materials" && v.MaterialsPanel.IsVisible;
+    }
+
+    private Action<PendingCellOutcome>? PaintMaterialsCell(MaterialsRow row, string text, MaterialDisplayCell cell,
+        MaterialPaintOwner owner, MaterialsRow? markup = null)
+    {
+        if (!owner.Current(this)) return null;
         var token = row.BeginSalePreview(text, cell, markup);
-        var preview = new MaterialsSalePreview(token, editor.Visit);
+        var preview = new MaterialsSalePreview(token, owner.Visit);
         _materialsSalePreviews[row] = preview;
         row.NotifySalePreview();
         // PropertyChanged may retire this grid or start a newer token.
         if (!_materialsSalePreviews.TryGetValue(row, out var shown) || !ReferenceEquals(shown, preview))
             return null;
-        if (editor.Visit != _materialsFeedVisit || editor.Contract != _contractId || editor.Nonce != _scopedReadNonce ||
-            !ReferenceEquals(editor.Snapshot, _materialsData) || _detached || _visibleEstimateMode != "materials")
+        if (!owner.Current(this))
         {
             _materialsSalePreviews.Remove(row);
             row.CompleteSalePreview(token, PendingCellOutcome.Rejected);
@@ -231,13 +249,84 @@ public partial class EstimateView
         }
         return outcome =>
         {
-            if (editor.Visit != _materialsFeedVisit || editor.Contract != _contractId || editor.Nonce != _scopedReadNonce ||
+            if (!owner.SameVisit(this) ||
                 !_materialsSalePreviews.TryGetValue(row, out var current) || !ReferenceEquals(current, preview))
                 return;
             if (outcome == PendingCellOutcome.Rejected) _materialsSalePreviews.Remove(row);
             else preview.SettledAfter = ++_materialsSalePreviewClock;
             row.CompleteSalePreview(token, outcome);
         };
+    }
+
+    // Menu operations use the same per-row tokens as inline edits. Validate the entire prepared
+    // target set before showing anything, including members hidden by a collapsed group.
+    private Task SubmitMaterialsMenuEditAsync(SqlWritePreparedCommand prepared, long[] ids, string caption, string field,
+        string input, Func<bool>? ownerBeforeAdmission = null)
+    {
+        var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);
+        var grid = MaterialsGrid;
+        var items = grid.ItemsSource;
+        var mode = _materialsMode;
+        List<Action<PendingCellOutcome>>? settle = null;
+        bool Current() => owner.Current(this) && mode == _materialsMode && ReferenceEquals(grid, MaterialsGrid) &&
+            ReferenceEquals(items, grid.ItemsSource);
+        void Paint()
+        {
+            if (!Current()) return;
+            var targets = ids.ToHashSet();
+            var physical = targets;
+            var procurement = field is "cost_price" or "supplier";
+            if (procurement)
+            {
+                if (field == "supplier" && mode is not ("kp" or "same")) return;
+                physical = new();
+                foreach (var id in targets)
+                    if (!_materialsById.TryGetValue(id, out var p) || p.NativeProcurementId is not long buy || !physical.Add(buy)) return;
+            }
+            var key = field == "supplier" ? "supplier_id" : field;
+            var entity = procurement ? SqlWriteEntity.Procurement : SqlWriteEntity.Position;
+            var changes = prepared.Intent.Changes.Where(c => c.Target.Entity == entity && c.Target.Field == key).ToArray();
+            if (changes.Length == 0 || changes.Length != physical.Count || !physical.SetEquals(changes.Select(c => c.Target.Id))) return;
+            var cell = field switch
+            {
+                "cost_color" when changes.All(c => Equals(c.Desired.Value, input)) => MaterialDisplayCell.Color,
+                "cost_note" when changes.All(c => c.Desired.Value is null or "") => MaterialDisplayCell.Note,
+                "price" when changes.All(c => c.Desired.Value is null or 0d) => MaterialDisplayCell.Sale,
+                "purchase_price" when changes.All(c => c.Desired.Value is null) => MaterialDisplayCell.Cost,
+                "cost_price" when changes.All(c => c.Desired.Value is null) => MaterialDisplayCell.Fact,
+                "supplier" when changes.All(c => c.Desired.Equals(changes[0].Desired)) => MaterialDisplayCell.Supplier,
+                _ => (MaterialDisplayCell?)null
+            };
+            if (cell is null) return;
+            var supplier = cell == MaterialDisplayCell.Supplier ? PreparedSupplierName(prepared, changes[0].Desired.Value) : "";
+            if (supplier is null) return;
+            var normalColor = cell == MaterialDisplayCell.Color ? GmcSmeta.Core.Domain.RowColorPalette.Background(input) : "";
+            var groupColor = cell == MaterialDisplayCell.Color ? GmcSmeta.Core.Domain.RowColorPalette.Background(input, "#E8F0FE") : "";
+            var saleZero = cell == MaterialDisplayCell.Sale ? MatMoney(0m) : "";
+            // Scan this publication once. Never call Grid.Items.IndexOf for each member.
+            var rows = grid.Items.OfType<MaterialsRow>().Where(r => !r.IsSystemHeader && (r.IsGroup
+                ? r.MemberIds.Length != 0 && r.MemberIds.All(targets.Contains) : targets.Contains(r.PositionId))).ToArray();
+            settle = new(rows.Length);
+            foreach (var row in rows)
+            {
+                if (!Current()) break;
+                if (cell == MaterialDisplayCell.Cost && (row.IsGroup ? row.MemberIds.Any(id =>
+                    !_materialsById.TryGetValue(id, out var p) || p.Fact.HasValue) : row.HasFact)) continue;
+                if (cell == MaterialDisplayCell.Fact && row.IsGroup || cell == MaterialDisplayCell.Sale && row.IsSub) continue;
+                var text = cell switch
+                {
+                    MaterialDisplayCell.Color => row.IsGroup ? groupColor : normalColor,
+                    MaterialDisplayCell.Cost when !row.IsGroup && !row.IsSub => MissingMaterialPurchaseText(row.Price),
+                    MaterialDisplayCell.Sale => saleZero,
+                    MaterialDisplayCell.Supplier => supplier,
+                    _ => ""
+                };
+                if (PaintMaterialsCell(row, text, cell.Value, owner) is { } finish) settle.Add(finish);
+            }
+        }
+        return SubmitScopedCellAsync(prepared, ids, caption, field, input, ownerBeforeAdmission,
+            cellOutcome: result => { if (settle is not null) foreach (var finish in settle) finish(result); },
+            displayAccepted: Paint);
     }
 
     // Only a new authoritative read started after a known SQL outcome may

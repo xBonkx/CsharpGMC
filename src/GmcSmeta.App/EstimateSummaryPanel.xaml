@@ -482,7 +482,7 @@
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding CostMark}" Value="True">
+                                        <DataTrigger Binding="{Binding PreviewCostMark}" Value="True">
                                             <Setter Property="Foreground" Value="#DC2626"/>
                                         </DataTrigger>
 

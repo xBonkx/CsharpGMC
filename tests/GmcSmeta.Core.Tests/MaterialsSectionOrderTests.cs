@@ -36,6 +36,21 @@ public sealed class MaterialsSectionOrderTests
     }
 
     [Fact]
+    public void LargeSectionUsesTheSameExactNativeScopeWithoutAnExtraUiCap()
+    {
+        var shown = Enumerable.Range(1, 2500).Select(i => (long)i).ToArray();
+        var moving = shown.Where(id => id % 4 == 0).ToArray();
+        var expected = moving.Concat(shown.Where(id => id % 4 != 0)).ToArray();
+        Assert.Equal(expected, MaterialsSectionOrder.Plan(shown, moving.Reverse().ToArray(), null));
+        Assert.Null(MaterialsSectionOrder.Plan(shown, moving.Concat([moving[0]]).ToArray(), null));
+        var oversized = Enumerable.Range(1, EstimateDragPlan.MaxPositions + 1).Select(i => (long)i).ToArray();
+        Assert.Null(MaterialsSectionOrder.Plan(oversized, [2L], null));
+        var route = AppResourceSource.ReadSource("EstimateView.Materials.Order.cs");
+        Assert.Contains("MaxMaterialsOrderPreviewRows = EstimateDragPlan.MaxPositions", route);
+        Assert.Contains("SequenceEqual(shown)", route);
+    }
+
+    [Fact]
     public void GripUsesOneWholeSelectionAndKeepsItAtAdmission()
     {
         var route = AppResourceSource.ReadSource("EstimateView.Materials.Order.cs");

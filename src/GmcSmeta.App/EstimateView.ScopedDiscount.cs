@@ -113,6 +113,8 @@ public partial class EstimateView
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
+        var planningReceipts = _scopedCellReadbacks.Values.Where(w =>
+            w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
             // Even a confirmed no-op cell has native evidence to reconcile.
@@ -258,6 +260,9 @@ public partial class EstimateView
             }
             // Planning columns are not part of the ordinary KP projection.
             // Verify only the confirmed targets inside this same readback Snapshot.
+            if (sparseCells is null && cells is not null && planningReceipts.Length != 0)
+                cells = ReadCellOriginals(conn, tx, nonce, new(document, cells, planningReceipts),
+                    cursor.ProtocolEpoch, ct, out _) ?? cells;
             if (sparseCells is null && pending?.Adapter is SqlPurchasePriceKeyCommand planning && !planning.IsOwnedSummarySupplierWorkCost &&
                 planning.Field is SqlPositionNumericField.WorkCost or SqlPositionNumericField.WorkSell)
             {

@@ -9,7 +9,8 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    private const int MaxMaterialsOrderPreviewRows = 256;
+    // Use the native writer's scope limit, not a smaller UI-only row cap.
+    private const int MaxMaterialsOrderPreviewRows = EstimateDragPlan.MaxPositions;
 
     private sealed record MaterialsOrderBasis(EstimateDocument Estimate, SqlSectionIdentity Identity,
         DataGrid Grid, ObservableCollection<MaterialsRow> PublishedRows, MaterialsRow[] Section, MaterialsRow[] Selection,
@@ -43,7 +44,7 @@ public partial class EstimateView
         // Reject hidden positions, components and group rows. Do not infer
         // their placement from the visible neighbours on a filtered grid.
         if (section.Length > MaxMaterialsOrderPreviewRows || selection.Length >= section.Length ||
-            !selection.All(section.Contains) ||
+            !section.ToHashSet(ReferenceEqualityComparer.Instance).IsSupersetOf(selection) ||
             section.Any(row => row.IsGroup || row.IsSub || row.HasChildren ||
                 row.Source is not { ParentId: null, IsAreaSummary: false } || row.Source.Id != row.PositionId) ||
             !section.Select(row => row.Source).SequenceEqual(data.Positions.Where(p => p.SystemId == system)) ||

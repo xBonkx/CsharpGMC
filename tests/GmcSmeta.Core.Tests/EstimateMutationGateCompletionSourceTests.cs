@@ -27,7 +27,7 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var summary = Source("EstimateView.CostSummary.cs");
         var gate = summary[summary.IndexOf("private bool SummaryBurstScalarReady", StringComparison.Ordinal)..
             summary.IndexOf("private bool ScopedSummaryNumericReady", StringComparison.Ordinal)];
-        AssertOrdered(gate, "column is not (\"qty\" or \"m_uprice\")", "_summaryMode != \"kp\"", "row.HasKids", "row.MemberIds is not [var id]",
+        AssertOrdered(gate, "column is not (\"qty\" or \"m_uprice\" or \"w_ucost\" or \"w_usell\")", "_summaryMode != \"kp\"", "row.HasKids", "row.MemberIds is not [var id]",
             "SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity)", "source.FormulaEvidence.Equals(basis.FormulaEvidence)",
             "ScopedCellBurstCurrent(burst, summary: true)", "!burst.Accepted.Any(item => item.Id == id)",
             "HasDisplayedGroup: false", "prepared.Intent.AtomicGroupId is null", "!ScopedSummaryInlineAdmissionCurrent(edit)",
@@ -36,6 +36,12 @@ public sealed class EstimateMutationGateCompletionSourceTests
         AssertOrdered(gate, "return EnqueueScopedBurstInput", "BeginSummaryBurstPrice(burst, edit, prepared)",
             "burst.SummaryPrices = first", "ReferenceEquals(token, _summarySalePreviewOwner)", "token.Cells.Add(complete)");
         var queue = Source("EstimateView.ScopedCells.cs");
+        AssertOrdered(gate, "SingleSummaryWorkSupplier(row, column) is not null", "IsProcurementAbsent: false", "number.RequiresOwnedSummaryWorkJournalProof");
+        AssertOrdered(queue, "var directWork = adapter is", "if (directWork) confirmedWorkKeys.Add", "fresh.MatchesReceipt",
+            "Overlay(basis.Cells.Numbers, fresh.Numbers, confirmedWorkKeys)", "addVerifiedKeys?.Contains(key) == true");
+        var reload = Source("EstimateView.ScopedDiscount.cs");
+        AssertOrdered(reload, "var planningReceipts = _scopedCellReadbacks.Values", "if (sparseCells is null && cells is not null && planningReceipts.Length != 0)",
+            "new(document, cells, planningReceipts)", "_scopedCellReadbacks.Values.All(cell =>");
         AssertOrdered(queue, "private bool EnqueueScopedBurstInput(", "_scopedOrder.Reserve()", "queue.EnqueueScoped(prepared, reservation)",
             "burst.Accepted.Add(accepted)", "accepted.PricePreview = beginPreview()", "var receipt = await item.Completion",
             "await queue.SealScopedAndDrainAsync()", "SqlWriteExecutor.ReconcileOwnedSchema32",

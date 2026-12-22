@@ -30,7 +30,7 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         var filter = owner.IndexOf("planIds = EmptySummaryWorkSellTargets(financial.Original, planIds).ToArray()", StringComparison.Ordinal);
         var prompt = owner.IndexOf("dialog.ShowDialog()", StringComparison.Ordinal);
         var compute = owner.IndexOf("CreateSummaryMarkup(financial.Original, planIds, percent", StringComparison.Ordinal);
-        var fifo = owner.IndexOf("SubmitScopedCellAsync(prepared, planIds", StringComparison.Ordinal);
+        var fifo = owner.IndexOf("SubmitPreparedSummaryMarkupAsync(prepared, planIds", StringComparison.Ordinal);
         Assert.True(capture >= 0 && filter > capture && prompt > filter && compute > prompt && fifo > compute);
         Assert.Contains("selectedIds.SetEquals(SummarySelectedIds())", owner[filter..fifo]);
         Assert.Contains("ReferenceEquals(financial, _scopedSummaryFinancial)", owner[filter..fifo]);
@@ -47,7 +47,7 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         var worker = owner.IndexOf("await Task.Run", StringComparison.Ordinal);
         var prepare = owner.IndexOf("SqlFinancialGraphCommand.CreateSummaryMarkup(financial.Original, planIds, percent", StringComparison.Ordinal);
         var release = owner.IndexOf("Interlocked.Decrement(ref _pendingWrites)", StringComparison.Ordinal);
-        var queue = owner.IndexOf("SubmitScopedCellAsync(prepared, planIds", StringComparison.Ordinal);
+        var queue = owner.IndexOf("SubmitPreparedSummaryMarkupAsync(prepared, planIds", StringComparison.Ordinal);
         Assert.True(accepted >= 0 && accepted < reserve && reserve < worker && worker < prepare &&
             prepare < release && release < queue);
         Assert.Contains("AttachSaveCloseGuard();", owner[accepted..reserve]);
@@ -55,7 +55,7 @@ public sealed class ScopedSummaryBulkMarkupOwnershipTests
         Assert.Contains("finally", owner[prepare..release]);
         Assert.Contains("_scopedWritePending = false;", owner[prepare..release]);
         Assert.Contains("if (!Ready())", owner[release..queue]);
-        Assert.Single(owner.Split("SubmitScopedCellAsync(", StringSplitOptions.None).Skip(1));
+        Assert.Single(owner.Split("SubmitPreparedSummaryMarkupAsync(", StringSplitOptions.None).Skip(1));
     }
 
     [Fact]
