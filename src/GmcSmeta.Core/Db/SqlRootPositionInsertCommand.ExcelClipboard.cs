@@ -132,6 +132,11 @@ internal sealed partial class SqlRootPositionInsertCommand
     private void VerifyNewExcelCatalogRows(SqlConnection conn, SqlTransaction tx, long[] catalog)
     {
         var created = catalog.Where((_, i) => batch![i].CatalogId == 0).Distinct().Order().ToArray();
+        VerifyCreatedExcelCatalog(conn,tx,created);
+    }
+
+    internal static void VerifyCreatedExcelCatalog(SqlConnection conn,SqlTransaction tx,long[] created)
+    {
         using var command = new SqlCommand("""
             SELECT masked.id
             FROM #copy_new_catalog masked

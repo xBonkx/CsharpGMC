@@ -87,8 +87,8 @@ public static partial class SqlServerDatabase
     // The final desired order includes the insertion gap, avoiding a second
     // UPDATE of the entire tail. Keep all membership/count checks and the
     // caller's transaction. No per-row commands or new writer gate.
-    private static void WritePositionOrderIds(SqlConnection conn, SqlTransaction tx, long systemId,
-        IReadOnlyList<long> ids, int gapAt = 0, int gapSize = 0)
+    internal static void WritePositionOrderIds(SqlConnection conn, SqlTransaction tx, long systemId,
+        IReadOnlyList<long> ids, int gapAt = 0, int gapSize = 0, IReadOnlyDictionary<long,int>? exact = null)
     {
         if (gapAt < 0 || gapAt > ids.Count || gapSize < 0)
             throw new ArgumentOutOfRangeException(nameof(gapAt));
@@ -109,7 +109,7 @@ public static partial class SqlServerDatabase
                 var index = offset + i;
                 fill.Parameters.Add($"@id{suffix}", SqlDbType.BigInt).Value = ids[index];
                 fill.Parameters.Add($"@ord{suffix}", SqlDbType.Int).Value =
-                    index >= gapAt ? checked(index + gapSize) : index;
+                    exact is null ? (index >= gapAt ? checked(index + gapSize) : index) : exact[ids[index]];
             }
             fill.CommandText = "INSERT INTO #position_order(id,ord) VALUES " + string.Join(",", values);
             fill.ExecuteNonQuery();

@@ -564,10 +564,13 @@ public static partial class SqlServerUndo
     }
 
     /// <summary>Восстановление исходных ID в транзакции вызывающей команды.</summary>
-    private static void InsertRows(SqlConnection conn, SqlTransaction tx, string table,
+    internal static void InsertRows(SqlConnection conn, SqlTransaction tx, string table,
         List<Dictionary<string, object?>> rows, Dictionary<string, object?>? overrides = null)
     {
         if (rows.Count == 0) return;
+        if (table is not ("systems" or "positions" or "procurement" or "movements" or "shipment_lines" or
+            "acts" or "smr_costs" or "spec_revisions" or "act_lines"))
+            throw new InvalidOperationException("Неизвестная таблица восстановления.");
         var batch = RestoreOrder(rows);
         var cols = batch[0].Keys.Concat(overrides?.Keys.AsEnumerable() ?? []).Distinct().ToList();
         if (batch.Any(row => row.Count != batch[0].Count || row.Keys.Any(k => !batch[0].ContainsKey(k))))

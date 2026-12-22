@@ -15,6 +15,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     internal SqlWriteReceipt ApplyAndRecord(SqlConnection conn, SqlTransaction tx, SqlWriteIntent intent)
     {
         Require(intent);
+        if (resize is not null) return ApplyResize(conn,tx);
         if (IsExcelReplacement) return ApplyExcelReplacementAndRecord(conn, tx, intent);
         if (excelQuantity is not null) return ApplyExcelQuantityAndRecord(conn, tx, intent);
         using (var slot = new SqlCommand(SqlWriteGeneratedIds.RequireFixtureColumnSql, conn, tx)) slot.ExecuteNonQuery();
@@ -317,6 +318,11 @@ internal sealed partial class SqlEstimateIdentityCommand
         if (contract != original.Owner.ContractId) return null;
         try
         {
+            if (resize is not null)
+            {
+                RequireResizeReceipt(conn,tx,new(Intent),resizeResult,token);
+                return Intent.Changes.ToDictionary(c=>c.Target,c=>c.Desired);
+            }
             var proof = ReadProof(conn, tx, new(Intent), token);
             RequireCurrent(conn, tx, after, proof.ToDictionary(p => p.Key, p => p.Value.After), token);
             if (IsExcelReplacement)
@@ -338,8 +344,8 @@ internal sealed partial class SqlEstimateIdentityCommand
             }
             return Intent.Changes.ToDictionary(c => c.Target, c => c.Desired);
         }
-        catch (SqlWriteDependencyException) when (IsExcelQuantityBatch || IsExcelReplacement) { return null; }
-        catch (SqlException error) when ((IsExcelQuantityBatch || IsExcelReplacement) && error.Number is 51007 or 8622)
+        catch (SqlWriteDependencyException) when (resize is not null || IsExcelQuantityBatch || IsExcelReplacement) { return null; }
+        catch (SqlException error) when ((resize is not null || IsExcelQuantityBatch || IsExcelReplacement) && error.Number is 51007 or 8622)
         {
             // A confirmed transaction can already have been superseded. Let
             // canonical readback retire this history rather than retrying SQL.

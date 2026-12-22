@@ -241,6 +241,7 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     internal SqlEstimateIdentityCommand CreateInverse(Guid session, SqlWriteExecutionResult result, Guid operation)
     {
         _ = SqlWriteUndoStep.FromConfirmed(session, Intent, result);
+        if (resize is not null) return InvertResize(session,operation);
         // Group membership and the document order were inputs to the forward
         // gesture. Undo owns those exact position IDs/native cells, not a
         // new selection or unrelated edits to the section tree.
@@ -256,6 +257,9 @@ internal sealed partial class SqlEstimateIdentityCommand : ISqlWriteAdapter
     public SqlWriteScopePlan PrepareScope(SqlWriteIntent intent)
     {
         Require(intent);
+        if (resize is not null) return new(original.Owner.IdentityScopes(exclusiveContract:true)
+            .Concat(resize.Systems.Select(id=>new SqlWriteScopeRequest(
+                new(SqlWriteEntity.System,id,SqlWriteScopeRole.Structure),SqlWriteLockMode.Exclusive))),false,financialSelection:true);
         var fields = before.Values.SelectMany(row => EvidenceFields(row.Id).Select(f =>
             SqlPlainPositionRead.FieldScope(Target(row.Id, f),
                 OwnedFields(row.Id).Contains(f) || IsExcelReplacement && f=="catalog_item_id" && GeneratedExcelCatalog(row.Id) || selectedIds.Contains(row.Id) && field is ("name" or "unit") && f == "catalog_item_id"

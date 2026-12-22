@@ -607,7 +607,7 @@ public static partial class SqlServerDatabase
     }
 
     /// <summary>Удалить заменённые строки: защита актов (любых) и выдач, детали и дети первыми.</summary>
-    private static void DeleteReplaced(SqlConnection conn, SqlTransaction tx, long contractId, IReadOnlyList<long> deleteIds)
+    internal static void DeleteReplaced(SqlConnection conn, SqlTransaction tx, long contractId, IReadOnlyList<long> deleteIds)
     {
         using (var table = new SqlCommand(
             "CREATE TABLE #replace_delete(id BIGINT NOT NULL PRIMARY KEY)", conn, tx))

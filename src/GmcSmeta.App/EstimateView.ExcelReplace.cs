@@ -55,18 +55,13 @@ public partial class EstimateView
         {
             var table=await Task.Run(()=>PastedPositions.Parse(text!));
             if(!Current()) return;
-            if(table.Count!=selected.Length)
-            {
-                SetStatus("Для замены выделите столько же строк, сколько скопировано в Excel. Ничего не изменено.",true);
-                return;
-            }
             var selection=selected.ToHashSet(ReferenceEqualityComparer.Instance);
             var ordered=_rows.Where(selection.Contains).ToArray();
             var ids=selected.Select(row=>row.Id).ToHashSet();
             // The pairs follow the estimate from top to bottom, as in the
             // old editor, even if rows were clicked in a different order.
             var shownIds=snapshot.PositionsInOrder.Where(row=>ids.Contains(row.Id)).Select(row=>row.Id);
-            if(ordered.Length!=table.Count || !ordered.Select(row=>row.Id).SequenceEqual(shownIds) ||
+            if(ordered.Length!=selected.Length || table.Count==0 || !ordered.Select(row=>row.Id).SequenceEqual(shownIds) ||
                 ordered.Any(row=>!orders.TryGetValue(row.Id,out var native) ||
                 native.Order is null || native.SystemId!=row.Source.SystemId))
                 throw new SqlWriteDependencyException("Изменился порядок выбранных строк.");
@@ -78,6 +73,16 @@ public partial class EstimateView
                     row.Price!=0m)).ToArray(), []) {Owner=window};
             if(dialog.ShowDialog()!=true || !Current()) return;
             var choices=dialog.ComputeResult();
+            if(!dialog.SameCount)
+            {
+                var incoming=choices.Select(r=>new CopiedRow(r.Name??"",r.Unit??"шт",r.Qty??0m,r.Price??0m,
+                    r.PurchasePrice,"","",null)).ToArray();
+                var replacement=await SqlEstimateIdentityCommand.PrepareResizeAsync(connection,original,
+                    ordered.Select(r=>((long)r.Id,orders[r.Id].Order!.Value)).ToArray(),incoming,cursor,owner,sections);
+                if(Current()) await SubmitScopedEstimateAsync(replacement,$"Замена строк из Excel: {ordered.Length} → {incoming.Length}",
+                    "excel_replace","Замена из буфера обмена",ownerBeforeAdmission:BeforeAdmission);
+                return;
+            }
             var updates=choices.Select((row,i)=>new SqlEstimateIdentityCommand.ExcelReplacement(
                 new(ordered[i].Id,row.Name,row.Unit,row.Qty,row.Price,row.PurchasePrice),orders[ordered[i].Id].Order!.Value)).ToArray();
             var command=await SqlEstimateIdentityCommand.PrepareExcelReplacementAsync(connection,original,financial.Original,

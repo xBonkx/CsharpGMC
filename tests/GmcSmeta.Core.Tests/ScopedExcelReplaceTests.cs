@@ -111,7 +111,8 @@ public sealed class ScopedExcelReplaceTests
     public void ScopedSameCountDoesNotInvokeLegacyReplacementAndHasOneTerminalJournal()
     {
         var app=AppResourceSource.ReadSource("EstimateView.ExcelReplace.cs");
-        Assert.Contains("table.Count!=selected.Length",app);
+        Assert.Contains("if(!dialog.SameCount)",app);
+        Assert.Contains("PrepareResizeAsync",app);
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission",app);
         Assert.DoesNotContain("SqlServerDatabase.ReplaceRows(",app);
         var sql=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.ExcelReplace.cs");
@@ -179,4 +180,62 @@ public sealed class ScopedExcelReplaceTests
     [InlineData(3)]
     public void FamilyEvidenceRejectsProtectedOrForeignDocuments(int set) =>
         Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(denied:set));
+
+    [Theory]
+    [InlineData(5,3)]
+    [InlineData(3,5)]
+    public void ResizeKeepsUnselectedPeersAndChecksExactOutput(int count,int incoming)
+    {
+        var old=Enumerable.Range(1,count+2).ToDictionary(i=>(long)i,i=>i*10);
+        var systems=old.Keys.ToDictionary(id=>id,_=>7L);
+        var removed=old.Keys.Where(id=>id!=1 && id!=3).ToHashSet();
+        var made=Enumerable.Range(20,incoming).Select(i=>(long)i).ToArray();
+        var output=new long[]{1}.Concat(made).Append(3).ToArray();
+        var actual=output.Select((id,i)=>(id,i)).ToDictionary(x=>x.id,x=>x.i);
+        var membership=output.ToDictionary(id=>id,_=>7L);
+        void Check()=>SqlEstimateIdentityCommand.RequireResizeOrder(old,systems,[7],removed,2,made,actual,membership);
+        Check();
+        Assert.Equal(30,old[3]);
+        actual[3]++;
+        Assert.Throws<SqlWriteDependencyException>(Check);
+        actual[3]--;
+        membership[20]=8;
+        Assert.Throws<SqlWriteDependencyException>(Check);
+        membership[20]=7;
+        actual.Remove(1);
+        Assert.Throws<SqlWriteDependencyException>(Check);
+    }
+
+    [Fact]
+    public void ResizeAcrossSectionsUsesFirstDisplayedSectionAndCompactsOthers()
+    {
+        Dictionary<long,int> old=new(){[1]=0,[2]=10,[3]=11,[4]=20};
+        Dictionary<long,long> sections=new(){[1]=8,[2]=7,[3]=7,[4]=8};
+        Dictionary<long,int> actual=new(){[9]=0,[3]=1,[4]=0};
+        Dictionary<long,long> membership=new(){[9]=7,[3]=7,[4]=8};
+        SqlEstimateIdentityCommand.RequireResizeOrder(old,sections,[7,8],new HashSet<long>{1,2},2,[9],actual,membership);
+    }
+
+    [Fact]
+    public void ResizeProofRejectsChangedRowsWrongIdOrderTruncationAndOtherOperation()
+    {
+        var nonce=Guid.NewGuid().ToString("N");
+        var intent=new SqlWriteIntent(Guid.NewGuid(),Guid.NewGuid(),SqlSchema32NoteCommand.CommandKind,
+            [new(new(SqlWriteEntity.System,17,"excel_resize"),SqlWriteValue.From("old"),SqlWriteValue.From("new"))],
+            atomicGroupId:Guid.NewGuid(),protocolEpoch:Guid.NewGuid());
+        var request=new SqlWriteGeneratedIds.RequestIdentity(intent);
+        var digest=new string('A',64);
+        long[] ids=[52,14,39];
+        var proof=SqlEstimateIdentityCommand.EncodeResizeProof(intent,nonce,ids,digest);
+        SqlEstimateIdentityCommand.VerifyResizeProof(proof,request,nonce,ids,digest);
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.VerifyResizeProof(
+            proof,request,nonce,[14,52,39],digest));
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.VerifyResizeProof(
+            proof[..^1],request,nonce,ids,digest));
+        Assert.Throws<InvalidDataException>(()=>SqlEstimateIdentityCommand.VerifyResizeProof(
+            proof,request with {OperationId=Guid.NewGuid()},nonce,ids,digest));
+        proof[^1]^=1;
+        Assert.Throws<SqlWriteDependencyException>(()=>SqlEstimateIdentityCommand.VerifyResizeProof(
+            proof,request,nonce,ids,digest));
+    }
 }
