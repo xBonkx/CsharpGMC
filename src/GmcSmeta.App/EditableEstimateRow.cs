@@ -81,6 +81,7 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     {
         if (IsVirtual || IsAmountPending || Source != row) return false;
         ClearPricePreview();
+        ClearColorPreview();
         Name = row.Name;
         Unit = row.Unit;
         if ((_dirtyText & DirtyText.Qty) != 0)
@@ -128,8 +129,37 @@ public sealed class EditableEstimateRow : INotifyPropertyChanged
     public bool IsSystem => Source.IsSystem;
     public bool IsSub => Source.IsSub;
     public bool OutOfKp => Source.OutOfKp;
-    public string RowColor => RowColorPalette.Normalize(Source.CostColor);
+    private PendingCellDisplay? _colorPreview;
+    public string RowColor => _colorPreview?.Text ?? RowColorPalette.Normalize(Source.CostColor);
     public bool HasRowColor => RowColor.Length != 0;
+    internal Action<PendingCellOutcome> BeginColorPreview(string? color)
+    {
+        var slot = _colorPreview ??= new();
+        var token = slot.Begin(RowColorPalette.Normalize(color));
+        NotifyColorPreview();
+        return outcome =>
+        {
+            // Colour has no uncertainty badge. Restore the last known display
+            // while the existing journal-only reconciliation remains pending.
+            if (slot.Complete(token, outcome == PendingCellOutcome.Uncertain ? PendingCellOutcome.Rejected : outcome))
+                NotifyColorPreview();
+        };
+    }
+
+    internal void ClearColorPreview()
+    {
+        if (_colorPreview?.Clear() == true) NotifyColorPreview();
+    }
+
+    private void NotifyColorPreview()
+    {
+        try
+        {
+            OnPropertyChanged(nameof(RowColor));
+            OnPropertyChanged(nameof(HasRowColor));
+        }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+    }
     public bool IsCollapsed
     {
         get => _isCollapsed;

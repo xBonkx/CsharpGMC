@@ -574,8 +574,8 @@ public partial class EstimateView
                     GridSelectionScope.Rows(MaterialsGrid).SequenceEqual(selection, ReferenceEqualityComparer.Instance);
                 var command = SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, assignment.Existing,
                     assignment.Missing, choice, name, Guid.NewGuid(), _scopedSession, wideMaterials: true, groupKey: groupKey);
-                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Поставщик материалов", "supplier", name, recoveryPositions: ids, ownerBeforeAdmission: OwnerCurrent);
+                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
+                    "Поставщик материалов", "supplier", name, ownerBeforeAdmission: OwnerCurrent);
                 return;
             }
             if (first is not null && dialog.Value.Trim().Length != 0)
@@ -588,8 +588,8 @@ public partial class EstimateView
                     : SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
                         ? SqlMaterialSupplierCreateCommand.Create(nonce, first, choice, operation, _scopedSession)
                         : SqlMaterialSupplierCreateCommand.CreateByName(nonce, first, dialog.Value, operation, _scopedSession);
-                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Поставщик материалов", "supplier", dialog.Value, recoveryPosition: first.PositionId,
+                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
+                    "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
                             .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
@@ -602,8 +602,8 @@ public partial class EstimateView
                 var command = SqlSupplierChoice.TryResolveDirectoryName(basis.Directory, dialog.Value, out var choice) && choice is not null
                     ? SqlMaterialSupplierCreateCommand.CreateBatch(nonce, firstBatch, choice, operation, _scopedSession, groupKey)
                     : SqlMaterialSupplierCreateCommand.CreateBatchByName(nonce, firstBatch, dialog.Value, operation, _scopedSession, groupKey);
-                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Поставщик материалов", "supplier", dialog.Value, recoveryPositions: ids,
+                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
+                    "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         ScopedMaterialsReassignmentGroup(basis, selection, ids, firstGroup: true) == groupKey &&
                         GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()

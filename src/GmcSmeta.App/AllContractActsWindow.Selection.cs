@@ -28,7 +28,7 @@ public partial class AllContractActsWindow
         if (_closed || (!_groupSelected && _selectedActId == actId)) return;
         _groupSelected = false;
         _selectedActId = actId;
-        _selectedGroupKey = _rowViews.TryGetValue(actId, out var row)
+        _selectedGroupKey = _treeRows.ById.TryGetValue(actId, out var row)
             ? GmcSmeta.Core.Domain.KsWorkspaceProjection.GroupKey(row.Info) : "";
         QueueTreeSelection();
     }

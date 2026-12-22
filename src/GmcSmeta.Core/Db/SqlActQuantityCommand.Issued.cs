@@ -28,40 +28,39 @@ internal sealed partial class SqlActQuantityCommand
     // Capture native source rows on demand, without slowing down every opening of a КС.
     // Compare the SQL aggregate actually used by the legacy sheet with the displayed one.
     // The original graph (including peers and formulas) is still the displayed graph, never a recapture.
-    internal static Task<SqlActQuantityCommand?> PrepareIssuedAsync(string cs,string nonce,Original graph,
-        IReadOnlyDictionary<long,decimal> displayed,SqlWriteFeedCursor observed,Guid session,CancellationToken token=default)
+    internal static async Task<SqlActQuantityCommand?> PrepareIssuedAsync(string cs,string nonce,Original graph,
+        IReadOnlyDictionary<long,decimal> displayed,SqlWriteFeedCursor observed,Guid session,CancellationToken token=default,
+        Func<IReadOnlyList<(long PositionId,decimal Qty)>,bool>? present=null)
     {
         var ids=Selection(displayed.Keys.Order(),true);
         var expected=ids.ToDictionary(id=>id,id=>displayed[id]);
-        return SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
+        var edits=await Task.Run(()=>IssuedEdits(graph,expected,ids),token);
+        if(present is not null && !present(edits.AsReadOnly())) return null;
+        return await SqlFeedSnapshot.RunOwnedSchema32Async(cs,nonce,(conn,tx,ct)=>
         {
             if(!SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct).IsCompletedContinuationOf(observed))
                 throw new SqlWriteDependencyException("История КС изменилась. Обновите её перед заполнением.");
             var native=ReadMovements(conn,tx,graph.Header.Identity.ContractId,ids,locked:false,ct);
             if(ids.Any(id=>native.Totals.GetValueOrDefault(id)!=expected[id]))
                 throw new SqlWriteDependencyException("Отображённая выдача изменилась. Обновите КС-2.");
-            return MakeIssuedCommand(nonce,graph,expected,native.Rows,session);
+            return MakeIssuedCommand(nonce,graph,expected,native.Rows,session,ids,edits);
         },token);
     }
 
     internal static SqlActQuantityCommand? MakeIssuedCommand(string nonce,Original graph,
         IReadOnlyDictionary<long,decimal> issuedTotals,IReadOnlyList<IssuedMovement> movements,Guid session)
     {
-        if(!graph.FullFormulaScope) throw new SqlWriteDependencyException("Нет полного снимка объёмов КС-2.");
         var ids=Selection(issuedTotals.Keys.Order(),true);
+        return MakeIssuedCommand(nonce,graph,issuedTotals,movements,session,ids,IssuedEdits(graph,issuedTotals,ids));
+    }
+
+    private static SqlActQuantityCommand? MakeIssuedCommand(string nonce,Original graph,
+        IReadOnlyDictionary<long,decimal> issuedTotals,IReadOnlyList<IssuedMovement> movements,Guid session,
+        long[] ids,List<(long PositionId,decimal Qty)> edits)
+    {
         if(movements.Count>SqlFeedSnapshot.MaxLargeRows || movements.Any(m=>m.Id<=0 || !issuedTotals.ContainsKey(m.Position)) ||
             movements.Select(m=>m.Id).Distinct().Count()!=movements.Count)
             throw new SqlWriteDependencyException("Недостоверный состав выдачи по выбранным позициям.");
-        var membership=graph.Rows.ToDictionary(row=>row.PositionId);
-        var closed=graph.ClosedTotals();
-        var states=ids.Select(id=>
-        {
-            if(!membership.TryGetValue(id,out var row) || row.Formula.Contains('@'))
-                throw new SqlWriteDependencyException("Выбор позиций акта изменился.");
-            return new KsBatchPosition(id,Amount(row.Limit),closed.GetValueOrDefault(id),
-                Amount(row.Quantity),Amount(row.Price),false,false);
-        }).ToArray();
-        var edits=KsBatchQuantities.FillIssued(states,issuedTotals);
         if(edits.Count==0) return null;
         var quantities=CreateFormulaOwnedSchema32(nonce,graph,Guid.NewGuid(),session,
             edits.Select(e=>new SqlServerActs.ActQuantityEdit(e.PositionId,e.Qty,"",false)).ToArray(),Guid.NewGuid());
@@ -73,6 +72,23 @@ internal sealed partial class SqlActQuantityCommand
         var intent=quantities.Intent;
         return new(nonce,quantities.original,new(intent.OperationId,session,FixtureKind,intent.Changes,
             intent.Expectations.Append(witness),intent.AtomicGroupId,intent.ProtocolEpoch),issued:basis);
+    }
+
+    // The preview and writer use the same historical balance, not the strings in the grid.
+    private static List<(long PositionId,decimal Qty)> IssuedEdits(Original graph,
+        IReadOnlyDictionary<long,decimal> issuedTotals,long[] ids)
+    {
+        if(!graph.FullFormulaScope) throw new SqlWriteDependencyException("Нет полного снимка объёмов КС-2.");
+        var membership=graph.Rows.ToDictionary(row=>row.PositionId);
+        var closed=graph.ClosedTotals();
+        var states=ids.Select(id=>
+        {
+            if(!membership.TryGetValue(id,out var row) || row.Formula.Contains('@'))
+                throw new SqlWriteDependencyException("Выбор позиций акта изменился.");
+            return new KsBatchPosition(id,Amount(row.Limit),closed.GetValueOrDefault(id),
+                Amount(row.Quantity),Amount(row.Price),false,false);
+        }).ToArray();
+        return KsBatchQuantities.FillIssued(states,issuedTotals);
     }
 
     private static (List<IssuedMovement> Rows,Dictionary<long,decimal> Totals) ReadMovements(

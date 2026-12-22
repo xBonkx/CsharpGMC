@@ -944,13 +944,15 @@ public partial class EstimateView
         SummaryRefreshExplicitView();
     }
 
-    // On large settled documents use the same detached projection as search.
+    // Beyond the visible screen on a settled S-01 document, reuse the detached search projection.
     // Keep desired mode/sort on UI so a newer search or readback sees the latest
     // choice. Dirty state blocks edits/exports against the old visible rows.
     private void SummaryRefreshExplicitView(bool forceRebind = true)
     {
         SummaryView?.ClearFirstPaint();
-        if (_costSummaryData is { } data && data.Rows.Count >= BackgroundSearchRowThreshold &&
+        if (_costSummaryData is { } data && SummaryGrid is { } grid &&
+            (_scopedReadNonce is null ? data.Rows.Count >= BackgroundSearchRowThreshold :
+                data.Rows.Count > EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, chrome: 38)) &&
             !_summaryCellWorkerActive && !_summaryProjection.IsPending &&
             !string.IsNullOrWhiteSpace(_summaryRevision) && _summaryRevision == _serverRevision &&
             CanPrepareCostViewInBackground("summary", _summaryLoading, _summaryBusy, HasGridEdit(SummaryGrid)))
@@ -1154,7 +1156,7 @@ public partial class EstimateView
     {
         var field = ScopedSummaryNumericField(column);
         var planning = field is "work_cost" or "work_sell";
-        if (column is not ("qty" or "m_uprice" or "w_ucost" or "w_usell") || field is null || _summaryMode != "kp" || !_isKp || _doc.IsStage || _inlineStagesOn ||
+        if (column is not ("qty" or "m_uprice" or "m_ucost" or "w_ucost" or "w_usell") || field is null || _summaryMode != "kp" || !_isKp || _doc.IsStage || _inlineStagesOn ||
             _visibleEstimateMode != "summary" || !SummaryPanel.IsVisible || !SummaryDisplayCurrent || _summarySupplierDialogOpen ||
             _summaryProjection.IsPending || _summarySearchProjection.IsPending || _summaryDeferredRows is not null ||
             row.Kind != "pos" || row.IsTransport || row.IsWork && !planning || row.HasKids || row.IsFact ||
@@ -1173,15 +1175,16 @@ public partial class EstimateView
             // native planning value is the one frozen by this Summary publication.
             !planning && (!source.Value.Equals(basis.Value) || !source.FormulaEvidence.Equals(basis.FormulaEvidence))) return false;
         return _scopedCellBurst is { } burst
-            ? ScopedCellBurstCurrent(burst, summary: true) && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+            ? ScopedCellBurstCurrent(burst, "summary") && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
                 !burst.Accepted.Any(item => item.Id == id)
             : ScopedEstimateReady(document);
     }
 
-    private static bool IsSummaryBurstScalarCommand(SqlWritePreparedCommand prepared, long id, string field) =>
+    private static bool IsDirectCostBurstScalarCommand(SqlWritePreparedCommand prepared, long id, string field) =>
         prepared.Adapter is SqlPurchasePriceKeyCommand { HasDisplayedGroup: false } number &&
         (field == "qty" && number.Field == SqlPositionNumericField.Quantity ||
          field == "price" && number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency ||
+         field == "purchase_price" && number.IsDirectMaterialsPurchasePrice && !number.HasMaterialFactMarkupDependency ||
          field is ("work_cost" or "work_sell") && number.RequiresOwnedSummaryWorkJournalProof &&
             field == SqlPositionNumericPolicy.Column(number.Field)) &&
         prepared.Intent.AtomicGroupId is null &&
@@ -1193,13 +1196,13 @@ public partial class EstimateView
     {
         if (!ScopedSummaryInlineAdmissionCurrent(edit) || !SummaryBurstScalarReady(edit.Row, edit.Field) ||
             _estimate is not { } document || edit.MemberIds is not [var id] ||
-            ScopedSummaryNumericField(edit.Field) is not { } field || !IsSummaryBurstScalarCommand(prepared, id, field) ||
+            ScopedSummaryNumericField(edit.Field) is not { } field || !IsDirectCostBurstScalarCommand(prepared, id, field) ||
             !ScopedQueueIntentCurrent(prepared, edit.Connection, edit.Nonce, edit.Owner.ProtocolEpoch)) return false;
         var source = SummaryGrid.ItemsSource;
         var filter = _summaryTransportFilterVersion;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, edit.Owner, edit.Nonce, edit.Connection, null)
         {
-            SummaryOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
+            CostTabOwner = () => filter == _summaryTransportFilterVersion && ReferenceEquals(source, SummaryGrid.ItemsSource) &&
                 ScopedSummaryInlineAdmissionCurrent(edit)
         };
         return EnqueueScopedBurstInput(burst, id, field, input, edit.Row.Name, prepared,
@@ -1237,7 +1240,7 @@ public partial class EstimateView
 
     private bool ScopedSummaryNumericReady(SummaryRow row, string column, EstimateDocument estimate)
     {
-        if (_scopedCellBurst?.SummaryOwner is not null) return SummaryBurstScalarReady(row, column);
+        if (_scopedCellBurst?.CostTabOwner is not null) return SummaryBurstScalarReady(row, column);
         if (ScopedSummarySingleWorkBasis(row, column, estimate) is not null) return true;
         if (ScopedSummaryCompanyQuantityBasis(row, column, estimate) is not null) return true;
         if (ScopedSummarySingleSaleBasis(row, column, estimate) is not null ||
@@ -1662,8 +1665,7 @@ public partial class EstimateView
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
-            row.IsTransport && _summaryMode == "kp" && _doc is { Kind: "kp", IsStage: false } &&
-                _scopedSummaryArticles is { LegalOwner: null, StageGroup: false } ? _summaryTransportFilterVersion : null,
+            row.IsTransport ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
                 SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
             singlePlan is null
@@ -1835,7 +1837,7 @@ public partial class EstimateView
                     {
                         // This literal one-row route prepares a scalar (and its formula if present), no graph or SQL.
                         var rate = PrepareScopedSummaryRateCommand(plan, text, _scopedSession);
-                        if (IsSummaryBurstScalarCommand(rate, row.PositionId, plan.Field))
+                        if (IsDirectCostBurstScalarCommand(rate, row.PositionId, plan.Field))
                         {
                             _scopedSummaryInlineEdit = null;
                             if (!AcceptSummaryScalar(edit, rate, text))
@@ -1847,7 +1849,7 @@ public partial class EstimateView
                             return;
                         }
                     }
-                    if (_scopedCellBurst?.SummaryOwner is not null) { e.Cancel = true; return; }
+                    if (_scopedCellBurst?.CostTabOwner is not null) { e.Cancel = true; return; }
                     _scopedSummaryInlineEdit = null;
                     _ = SubmitScopedSummarySinglePriceAsync(edit, text, plan);
                     return;
@@ -1872,8 +1874,8 @@ public partial class EstimateView
                 }
                 if (column == "qty" && row.Kind == "pos" && row.MemberIds is [var position] && position == row.PositionId)
                 {
-                    if (_scopedCellBurst?.SummaryOwner is not null ||
-                        IsSummaryBurstScalarCommand(prepared, position, "qty") && SummaryBurstScalarReady(row, column))
+                    if (_scopedCellBurst?.CostTabOwner is not null ||
+                        IsDirectCostBurstScalarCommand(prepared, position, "qty") && SummaryBurstScalarReady(row, column))
                     {
                         if (!AcceptSummaryScalar(edit, prepared, text))
                         {
@@ -1886,9 +1888,11 @@ public partial class EstimateView
                         _ = SubmitScalarCostTabQuantityAsync(prepared, ids, row.Name, text, row, () => ScopedSummaryInlineAdmissionCurrent(edit));
                     return;
                 }
+                Action<PendingCellOutcome>? transportDisplay = null;
                 _ = SubmitScopedCellAsync(prepared, ids, row.Name, field, text,
                     ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit),
-                    cellOutcome: row.IsTransport ? BeginSummaryTransportDisplay(edit, prepared) : null);
+                    cellOutcome: row.IsTransport ? outcome => NotifyPendingCellOutcome(transportDisplay, outcome) : null,
+                    displayAccepted: row.IsTransport ? () => transportDisplay = BeginSummaryTransportDisplay(edit, prepared) : null);
             }
             catch (Exception ex)
             {

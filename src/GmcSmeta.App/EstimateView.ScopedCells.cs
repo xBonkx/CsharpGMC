@@ -57,8 +57,8 @@ public partial class EstimateView
         string nonce, string connection, InlineStagesSnapshot? stageSnapshot)
     {
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
-        internal Func<bool>? SummaryOwner { get; init; }
-        internal Action? FinishSummaryRow { get; set; }
+        internal Func<bool>? CostTabOwner { get; init; }
+        internal Action? FinishCostRow { get; set; }
         internal SummarySalePreviewOwner? SummaryPrices { get; set; }
         internal EstimateDocument Document { get; } = document;
         internal SqlWriteFeedCursor Cursor { get; } = cursor;
@@ -162,14 +162,14 @@ public partial class EstimateView
          !_stageReadbackRequired && _stageCellConfirmation is null &&
          stages.Revision == _serverRevision && stageCursor.ProtocolEpoch == _scopedCursor?.ProtocolEpoch);
 
-    private bool ScopedCellBurstCurrent(ScopedCellBurst burst, bool summary = false) =>
+    private bool ScopedCellBurstCurrent(ScopedCellBurst burst, string? costMode = null) =>
         ReferenceEquals(burst, _scopedCellBurst) && ReferenceEquals(burst.Document, _estimate) &&
         ReferenceEquals(burst.Cursor, _scopedCursor) && burst.Nonce == _scopedReadNonce &&
         burst.Connection == _sqlConnectionString && !_detached && IsLoaded && IsVisible && IsEnabled &&
         !_serverConflict && _saveError is null && _scopedUnresolved is null && _scopedQueue?.Blocked != true &&
         !_refreshing && _reloadCancellation is null &&
-        (summary ? _visibleEstimateMode == "summary" && burst.SummaryOwner?.Invoke() == true
-                 : _visibleEstimateMode == "estimate" && burst.SummaryOwner is null) &&
+        (costMode is not null ? _visibleEstimateMode == costMode && burst.CostTabOwner?.Invoke() == true
+                              : _visibleEstimateMode == "estimate" && burst.CostTabOwner is null) &&
         ReferenceEquals(burst.StageSnapshot, _inlineStagesOn ? _inlineStagesData : null) && ScopedInlineNoteReady &&
         _publishedEstimateRevision == _serverRevision &&
         Volatile.Read(ref _pendingWrites) == (burst.Running ? 1 : 0);
@@ -230,7 +230,7 @@ public partial class EstimateView
         _scopedCellBurst = burst;
         var accepted = new ScopedCellInput(id, field, prepared, recovery, completion);
         burst.Accepted.Add(accepted);
-        burst.FinishSummaryRow = finishIdleRow;
+        burst.FinishCostRow = finishIdleRow;
         burst.Pending.Add((id, field));
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
         if (!burst.Running)
@@ -326,10 +326,10 @@ public partial class EstimateView
             // after the retry timer. If another editor owns the grid, the
             // ordinary timer still retries without interrupting that edit.
             if (_serverConflict) RunRequestedRefreshNow();
-            else if (burst.SummaryOwner is null) _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
+            else if (burst.CostTabOwner is null) _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RunRequestedRefreshNow));
             else _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
             {
-                if (ReferenceEquals(burst, _scopedCellBurst) && !burst.Running) burst.FinishSummaryRow?.Invoke();
+                if (ReferenceEquals(burst, _scopedCellBurst) && !burst.Running) burst.FinishCostRow?.Invoke();
                 RunRequestedRefreshNow();
             }));
             ShowPendingKpPriceReadback();
@@ -981,7 +981,7 @@ public partial class EstimateView
                 var command = SqlSchema32NoteCommand.CreateEstimateColor(nonce, rows, operation, session,
                     color, group, groupKeys, systemIds);
                 return SqlWriteExecutor.Prepare(command.Intent, command);
-            }, current, prepared => SubmitScopedCellAsync(prepared, ids, "Цвет строк", "cost_color", color));
+            }, current, prepared => SubmitScopedColorPreviewAsync(prepared, snapshot, ids, color));
         }
         catch (Exception ex)
         {

@@ -25,6 +25,8 @@ public sealed class SharedCostViewPreparationSourceTests
             "SummaryUpdateTransferButton();", "RequestSummarySearchProjection(explicitView: true)",
             "SummaryRebuild(forceRebind);" })
             Assert.Contains(guard, view);
+        Assert.Contains("_scopedReadNonce is null ? data.Rows.Count >= BackgroundSearchRowThreshold", view);
+        Assert.Contains("data.Rows.Count > EstimateRowViewIndex.OpeningViewportRowBudget(grid.ActualHeight, chrome: 38)", view);
         Assert.DoesNotContain("Task.Delay", view);
         Assert.DoesNotContain("Schedule(", view);
         var worker = Read("EstimateView.CostSummary.Projection.cs");

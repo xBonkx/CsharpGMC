@@ -92,7 +92,7 @@ public partial class EstimateView
                 foreach (var row in candidates)
                     if (PreparedSummaryMarkupLabel(row, prices) is { } label) labels[row] = label;
                 pending = BeginSummaryDisplay(labels.Keys.ToArray(), row =>
-                    row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup),
+                    row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup, marked: false),
                     () => current() && displayCurrent?.Invoke() != false);
             });
     }

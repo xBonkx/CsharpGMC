@@ -51,6 +51,17 @@ public static class MaterialsProjection
         return ReferenceEquals(next, data.Positions) ? data : data with { Positions = next };
     }
 
+    internal static CostMaterialsData PreviewTransfer(CostMaterialsData snapshot, IReadOnlyList<SqlWriteChange> changes)
+    {
+        // This is the existing writer's complete PlacePositions result, not a second move planner.
+        var systems = changes.Where(c => c.Target.Field == "system_id").ToDictionary(c => c.Target.Id, c => (long)c.Desired.Value!);
+        var order = changes.Where(c => c.Target.Field == "order").ToDictionary(c => c.Target.Id, c => (int)c.Desired.Value!);
+        var rank = snapshot.Systems.Select((sys, i) => (sys.Id, i)).ToDictionary(x => x.Id, x => x.i);
+        var positions = snapshot.Positions.OrderBy(p => rank[systems[p.Id]]).ThenBy(p => order[p.Id]).ThenBy(p => p.Id)
+            .Select(p => p.SystemId == systems[p.Id] ? p : p with { SystemId = systems[p.Id] }).ToArray();
+        return snapshot with { Positions = positions };
+    }
+
     /// <summary>Optimistic transport display only. Preserve the existing
     /// snapshot on an exact no-op; the caller must still submit its SQL command.</summary>
     public static CostMaterialsData PreviewTransport(CostMaterialsData data, decimal? cost,

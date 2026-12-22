@@ -68,6 +68,31 @@ public sealed class SqlActIssuedQuantityTests
     }
 
     [Fact]
+    public async Task PresentsTheSameNativeIssuedEditsBeforeConnectingAndCanAbandonAStaleView()
+    {
+        var g=Graph();
+        var shown=new Dictionary<long,decimal> { [31]=7m,[33]=0m };
+        var session=Guid.NewGuid();var nonce=Guid.NewGuid().ToString("N");
+        var expected=SqlActQuantityCommand.MakeIssuedCommand(nonce,g,shown,[],session)!;
+        bool presented=false;
+        var result=await SqlActQuantityCommand.PrepareIssuedAsync("not a connection string",nonce,g,shown,
+            new(g.Header.Identity.Epoch,1,1,1),session,present:edits=>
+            {
+                presented=true;
+                Assert.Equal(new[]{(31L,4m),(33L,0m)},edits);
+                foreach(var (id,qty) in edits)
+                {
+                    var target=g.Rows.Single(r=>r.PositionId==id).Target;
+                    Assert.Equal(qty==0 ? null : (double?)qty,
+                        expected.Intent.Changes.Single(c=>c.Target==target).Desired.Value as double?);
+                }
+                return false;
+            });
+        Assert.True(presented);
+        Assert.Null(result);
+    }
+
+    [Fact]
     public void GuardReadsSelectedMovementRangeBeforeMutationAndAfterProvisionalJournal()
     {
         DirectoryInfo? root=new(AppContext.BaseDirectory);

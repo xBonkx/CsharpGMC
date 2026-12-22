@@ -200,7 +200,7 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
         Assert.Contains("deletionInputFormula:parsed.Formula.Contains('@')?parsed.Formula:\"\"", method);
         Assert.Contains("SqlActExtraCommand.SetQuantity(target.ScopedNonce!,basis,row.PositionId", method);
         Assert.Contains("await SubmitScopedExtraQuantityInput(row,sheet,SqlWriteExecutor.Prepare(command.Intent,command),input)",method);
-        Assert.Contains("var completion=BeginScopedActWrite(prepared,row.Name+\": \"+input);",scoped);
+        Assert.Contains("BeginScopedActWrite(prepared,row.Name+\": \"+input,previewQuantities:true)",scoped);
         var extra = Read("GmcSmeta.Core/Db/SqlActExtraCommand.cs");
         Assert.Contains("if(formula.Contains('@'))", extra);
         Assert.Contains("original.LinkedDeletionTarget!=positionId || original.DeletionInputFormula!=formula", extra);

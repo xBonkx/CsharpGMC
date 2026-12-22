@@ -16,26 +16,31 @@ public partial class EstimateView
         if (_visibleEstimateMode != "summary" || positions is not { Count: > 0 } ||
             SummaryGrid is not { IsLoaded: true, IsVisible: true } grid ||
             grid.Items is not IEditableCollectionView
-                { IsEditingItem: true, IsAddingNew: false, CurrentEditItem: SummaryRow row } items ||
+                { IsEditingItem: true, IsAddingNew: false, CurrentEditItem: SummaryRow row } ||
             !positions.SequenceEqual(row.MemberIds) ||
             _scopedSummaryCursor is not { IsPartial: false } summary ||
             _costSummaryData is not { } data)
             return null;
 
-        var source = grid.ItemsSource;
-        var cell = grid.CurrentCell;
         var visit = _summaryFeedVisit;
         var load = _summaryLoadVersion;
         var session = _scopedSession;
         var nonce = _scopedReadNonce;
         var connection = _sqlConnectionString;
-        bool SameOwner() => !_detached && IsLoaded && _visibleEstimateMode == "summary" &&
+        return CaptureCostGridIdleRow(grid, row, () => !_detached && IsLoaded && _visibleEstimateMode == "summary" &&
             grid.IsLoaded && grid.IsVisible && ReferenceEquals(grid, SummaryGrid) &&
             session == _scopedSession && nonce == _scopedReadNonce && connection == _sqlConnectionString &&
             visit == _summaryFeedVisit && load == _summaryLoadVersion &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
-            ReferenceEquals(summary, _scopedSummaryCursor) && ReferenceEquals(data, _costSummaryData) &&
-            ReferenceEquals(grid.ItemsSource, source) && ReferenceEquals(grid.Items, items) &&
+            ReferenceEquals(summary, _scopedSummaryCursor) && ReferenceEquals(data, _costSummaryData));
+    }
+
+    private Action? CaptureCostGridIdleRow(DataGrid grid, object row, Func<bool> ownerCurrent)
+    {
+        if (grid.Items is not IEditableCollectionView { IsEditingItem: true, IsAddingNew: false } items ||
+            !ReferenceEquals(items.CurrentEditItem, row)) return null;
+        var source = grid.ItemsSource; var cell = grid.CurrentCell;
+        bool SameOwner() => ownerCurrent() && ReferenceEquals(grid.ItemsSource, source) && ReferenceEquals(grid.Items, items) &&
             grid.CurrentCell.Equals(cell) && _saveAwaitingReadback && !_serverConflict &&
             _saveError is null && _scopedUnresolved is null && !_scopedWritePending &&
             Volatile.Read(ref _pendingWrites) == 0 && ScopedQueuePending == 0 &&

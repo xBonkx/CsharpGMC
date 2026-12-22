@@ -6,6 +6,7 @@ namespace GmcSmeta.App;
 public partial class EstimateView
 {
     private EditableEstimateRow? _scopedGroupPricePreview;
+    private readonly HashSet<EditableEstimateRow> _scopedColorPreviewRows = new(ReferenceEqualityComparer.Instance);
 
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
@@ -57,12 +58,65 @@ public partial class EstimateView
             });
     }
 
+    private Task SubmitScopedColorPreviewAsync(SqlWritePreparedCommand prepared, EstimateDocument snapshot,
+        IReadOnlyList<long> ids, string color)
+    {
+        var visit = _scopedEstimateVisit;
+        var source = EstimateGrid.ItemsSource;
+        var settle = new List<Action<PendingCellOutcome>>();
+        bool OwnerCurrent() => !_detached && EstimateTablePanel.IsVisible &&
+            visit == _scopedEstimateVisit && ReferenceEquals(snapshot, _estimate) &&
+            ReferenceEquals(source, EstimateGrid.ItemsSource);
+        void Paint()
+        {
+            if (!OwnerCurrent()) return;
+            var targets = ids.ToHashSet();
+            // The prepared command, rather than a live selection, supplies every exact target.
+            var changes = prepared.Intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Position &&
+                c.Target.Field == "cost_color" && c.Desired.Value is null or string).ToDictionary(c => c.Target.Id,
+                    c => RowColorPalette.Normalize(c.Desired.Value as string));
+            if (!targets.SetEquals(changes.Keys)) return;
+            ClearScopedColorPreviews();
+            if (!OwnerCurrent()) return;
+            var rows = EstimateGrid.Items.OfType<EditableEstimateRow>().ToArray();
+            foreach (var row in rows)
+            {
+                if (!OwnerCurrent()) return;
+                if (row.IsSystem || row.IsTypeHeader || row.IsPendingInsert) continue;
+                string? value = null;
+                if (row.IsGroup)
+                {
+                    if (row.GroupMemberIds.All(changes.ContainsKey))
+                        value = RowColorPalette.Common(row.GroupMemberIds.Select(id => changes[id]));
+                }
+                else if (changes.TryGetValue(row.Id, out var own)) value = own;
+                if (value is null) continue;
+                _scopedColorPreviewRows.Add(row);
+                settle.Add(row.BeginColorPreview(value));
+            }
+        }
+        return SubmitScopedCellAsync(prepared, ids, "Цвет строк", "cost_color", color,
+            cellOutcome: outcome =>
+            {
+                if (!OwnerCurrent()) return;
+                foreach (var complete in settle) NotifyPendingCellOutcome(complete, outcome);
+            }, displayAccepted: Paint);
+    }
+
     private void ClearScopedEstimatePricePreviews()
     {
         var group = _scopedGroupPricePreview;
         _scopedGroupPricePreview = null;
         group?.ClearPricePreview();
         foreach (var row in _rows) row.ClearPricePreview();
+        ClearScopedColorPreviews();
+    }
+
+    private void ClearScopedColorPreviews()
+    {
+        var rows = _scopedColorPreviewRows.ToArray();
+        _scopedColorPreviewRows.Clear();
+        foreach (var row in rows) row.ClearColorPreview();
     }
 
     // Status publication cannot turn a successfully committed operation into a rejected write.

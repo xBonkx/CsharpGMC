@@ -36,6 +36,7 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     private readonly SqlClipboardPriceTargets? clipboardTargets;
     internal bool RequiresOwnedClipboardPriceJournalProof => clipboardTargets is not null;
     internal bool IsDirectExistingMaterialsPrice => directMaterialsPrice && HasMaterialFactMarkupDependency;
+    internal bool IsDirectMaterialsPurchasePrice => directMaterialsPrice && Field == SqlPositionNumericField.PurchasePrice;
     internal bool IsDirectMaterialsSalePrice => directMaterialsPrice && Field == SqlPositionNumericField.SalePrice;
     internal bool HasDisplayedGroup => displayGroup is not null;
 

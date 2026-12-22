@@ -147,10 +147,10 @@ public sealed class WorkspaceRefreshSourceTests
         Assert.Contains("_visibleGroups = null;", code);
         Assert.Contains("SameVisibleGroups(_visibleGroups, groups)", code);
         Assert.Contains("_visibleRows.ContainsKey(act.Id)", code);
-        Assert.Contains("var markableIds = rows.Where(r => r.CanMark).Select(r => r.Id);", code);
-        Assert.Contains("_markedIds.IntersectWith(markableIds);", code);
+        Assert.Contains("foreach (var id in _markedIds.ToArray())", code);
+        Assert.Contains("_markedIds.RemoveWhere(id => !visibleRows.TryGetValue(id, out var row) || !row.CanMark)", code);
         Assert.Contains("SetSelectedAct(act)", code);
-        Assert.Contains("_rowViews.Clear();", code);
+        Assert.Contains("_treeRows = new([], new());", code);
     }
 
 }

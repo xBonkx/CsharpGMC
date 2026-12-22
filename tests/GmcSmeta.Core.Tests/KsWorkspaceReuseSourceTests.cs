@@ -12,6 +12,21 @@ public sealed class KsWorkspaceReuseSourceTests
     }
 
     [Fact]
+    public void RepeatedColdOverviewNotificationKeepsItsActiveLaunchRead()
+    {
+        var tree = Source("AllContractActsWindow.xaml.cs");
+        var request = tree[tree.IndexOf("internal void RequestRefresh(", StringComparison.Ordinal)..
+            tree.IndexOf("internal Func<bool>? IsGroupHostReleased", StringComparison.Ordinal)];
+        Assert.Contains("if (!force && _scopedNonce is not null && OwnedLaunchCursor is not null)", request);
+        Assert.Contains("_readCancellation is { IsCancellationRequested:false }", request);
+        Assert.Contains("_readingLaunchCursor is { IsPartial:false } active", request);
+        Assert.Contains("? !ReferenceEquals(active, OwnedLaunchCursor())", request);
+        Assert.Contains("if (force || !string.IsNullOrEmpty(revision) || _readCancellation?.IsCancellationRequested == true)", request);
+        Assert.Contains("_readingLaunchCursor = prefetched is null ? launchCursor : null;", tree);
+        Assert.Contains("ReferenceEquals(launchCursor, OwnedLaunchCursor?.Invoke())", tree);
+    }
+
+    [Fact]
     public void SameDocumentReusesReadContextButStillChecksRevisionAndAccess()
     {
         var editor = Source("ActsEditorView.xaml.cs");

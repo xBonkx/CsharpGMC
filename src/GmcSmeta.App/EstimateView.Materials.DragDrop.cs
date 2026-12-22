@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -297,6 +298,65 @@ public partial class EstimateView
                 connection, contract, source.Roots, system, after, revision, baseline), "Строки перемещены; порядок сметы обновлён."));
     }
 
+    private static (bool, long) MaterialTransferKey(MaterialsRow row) =>
+        (row.IsSystemHeader, row.IsSystemHeader ? row.SystemId : row.PositionId);
+
+    // Keep write/display identities separate: this source is never published as Materials data.
+    private sealed record MaterialsTransferRows(DataGrid Grid, ObservableCollection<MaterialsRow> Shown, Func<bool> SameDocument) : IMaterialsOrderPreview
+    {
+        public bool IsDisplayed => ReferenceEquals(Grid.ItemsSource, Shown);
+    }
+
+    private HashSet<(bool, long)>? CaptureTransferExpansion(MaterialsDrag source, long target,
+        SqlPositionTransferOriginal original, ObservableCollection<MaterialsRow> before)
+    {
+        if (source.SourceSystems.Count != 1 || MaterialsSystemFilter?.SelectedItem is MatSystemOption { Id: not null } ||
+            _materialsPendingOrder is { IsDisplayed: true }) return null;
+        var from = source.SourceSystems.Single();
+        bool Touched(long id) => id == from || id == target;
+        if (original.Rows.Any(row => Touched(row.SystemId) && (row.ParentId is not null || row.Outside == true)))
+            return null;
+        foreach (var id in new[] { from, target })
+        {
+            var header = before.FirstOrDefault(row => row.IsSystemHeader && row.SystemId == id);
+            var positions = source.Snapshot.Positions.Where(p => p.SystemId == id).ToArray();
+            var members = before.Where(row => row.SystemId == id && !row.IsSystemHeader).ToArray();
+            if (header is not { IsExpanded: true } || members.Any(row => !ReferenceEquals(row.Parent, header)) || positions.Any(p => p.Work || p.IsAreaSummary) ||
+                !members.Select(row => row.Source).SequenceEqual(positions)) return null;
+        }
+        // Capture the real disclosure even for other sections, not their UI objects on the worker.
+        return _materialsBuilt.Where(row => row.HasChildren && !row.IsExpanded).Select(MaterialTransferKey).ToHashSet();
+    }
+
+    internal static ObservableCollection<MaterialsRow> BuildMaterialTransferRows(CostMaterialsData snapshot,
+        IReadOnlyList<SqlWriteChange> changes, IReadOnlySet<(bool, long)> collapsed)
+    {
+        var draft = MaterialsProjection.PreviewTransfer(snapshot, changes);
+        var positions = draft.Positions;
+        var rows = MaterialsBuildKp(draft, positions.Where(p => p.ParentId is null).ToList(),
+            MaterialsProjection.SystemLabels(draft.Systems), MaterialsTileTotals.CountBySystem(positions).BySystem, default);
+        var index = new MaterialsVisibleRows(rows);
+        foreach (var row in rows.Where(row => row.HasChildren)) row.IsExpanded = !collapsed.Contains(MaterialTransferKey(row));
+        return new(index.FilterCurrent("", false, false, null));
+    }
+
+    private static void SwapMaterialTransferRows(DataGrid grid, ObservableCollection<MaterialsRow> next,
+        Func<bool> owner)
+    {
+        if (!owner() || HasGridEdit(grid)) return;
+        var cells = GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid);
+        var anchor = grid.CurrentCell;
+        var scroll = GridViewportOffsets.Capture(grid);
+        var byKey = next.ToDictionary(MaterialTransferKey);
+        DataGridCellInfo? Resolve(DataGridCellInfo cell) => cell.Item is MaterialsRow row &&
+            byKey.TryGetValue(MaterialTransferKey(row), out var nextRow) ? new(nextRow, cell.Column) : null;
+        var selected = cells.Select(Resolve).OfType<DataGridCellInfo>().ToArray();
+        var current = GridSelectionScope.IsCurrentVisibleCell(grid, anchor) ? Resolve(anchor) : null;
+        grid.ItemsSource = next;
+        bool Current() => owner() && !HasGridEdit(grid) && ReferenceEquals(grid.ItemsSource, next);
+        if (GridSelectionScope.RestoreResolvedCells(grid, selected, Current, current)) scroll?.RestoreDeferred(grid, Current);
+    }
+
     private async Task PrepareReleasedMaterialsTransferAsync(MaterialsDrag source, ScopedMaterialsTransfer scoped,
         string nonce, long system, long? after, MaterialsRow destination)
     {
@@ -308,6 +368,28 @@ public partial class EstimateView
         var original = scoped.Original;
         var session = _scopedSession;
         var release = new object();
+        var gridAtDrop = MaterialsGrid!;
+        var before = gridAtDrop.ItemsSource as ObservableCollection<MaterialsRow>;
+        var collapsed = before is not null ? CaptureTransferExpansion(source, system, original, before) : null;
+        MaterialsTransferRows? display = null;
+        bool SameDocument() => !_detached && _visibleEstimateMode == "materials" && _materialsMode == "kp" && _materialsSort == "kp" && _contractId == source.Contract && _scopedReadNonce == nonce &&
+            _scopedSession == session && _materialsFeedVisit == source.Gesture.Visit &&
+            ReferenceEquals(MaterialsGrid, gridAtDrop) && ReferenceEquals(Window.GetWindow(this), source.Gesture.Window);
+        bool SameVisit() => SameDocument() && _materialsLoadVersion == source.Gesture.Load &&
+            _materialsOrderVersion == source.Gesture.Order && ReferenceEquals(_materialsData, source.Snapshot);
+        void BeginDisplay()
+        {
+            if (display is null || !ReleasedOwnerCurrent()) return;
+            _materialsPendingOrder = display;
+            SwapMaterialTransferRows(gridAtDrop, display.Shown, SameVisit);
+        }
+        void CompleteDisplay(PendingCellOutcome outcome)
+        {
+            if (outcome == PendingCellOutcome.Confirmed || display is null || !ReferenceEquals(_materialsPendingOrder, display)) return;
+            _materialsPendingOrder = null;
+            // An unknown commit is not replayed. Show the last confirmed layout until reconciliation.
+            if (SameVisit() && display.IsDisplayed && before is not null) SwapMaterialTransferRows(gridAtDrop, before, SameVisit);
+        }
 
         // DoDragDrop clears its live gesture in finally as soon as the drop
         // handler awaits. Keep the one accepted drop without rerunning hit tests.
@@ -327,12 +409,19 @@ public partial class EstimateView
             _scopedWritePending = true;
             Interlocked.Increment(ref _pendingWrites);
             SqlWritePreparedCommand prepared;
+            ObservableCollection<MaterialsRow>? projected = null;
             try
             {
                 prepared = await Task.Run(() =>
                 {
                     var command = SqlPositionTransferCommand.CreateOwnedSchema32(nonce, original,
                         Guid.NewGuid(), session, Guid.NewGuid(), roots, system, after);
+                    if (collapsed is not null)
+                    {
+                        try { projected = BuildMaterialTransferRows(source.Snapshot, command.Intent.Changes, collapsed); }
+                        catch (Exception ex) when (ex is ArithmeticException or InvalidOperationException or ArgumentException or KeyNotFoundException or InvalidCastException)
+                        { System.Diagnostics.Trace.WriteLine(ex); } // Visual fallback must never veto the actual transfer.
+                    }
                     return SqlWriteExecutor.Prepare(command.Intent, command);
                 });
             }
@@ -351,10 +440,11 @@ public partial class EstimateView
                 return;
             }
 
-            // Do not guess the new structure. The existing receipt and
-            // authoritative readback alone publish a cross-section move.
+            if (projected is not null) display = new(gridAtDrop, projected, SameDocument);
+            // Show only after the existing FIFO admits the exact draft; do not wait for SQL.
             await SubmitScopedEstimateAsync(prepared, "Перемещение материалов", "system_id", "",
-                recoveryPositions: roots, ownerBeforeAdmission: ReleasedOwnerCurrent);
+                recoveryPositions: roots, ownerBeforeAdmission: ReleasedOwnerCurrent,
+                cellOutcome: CompleteDisplay, displayAccepted: BeginDisplay);
         }
         finally
         {

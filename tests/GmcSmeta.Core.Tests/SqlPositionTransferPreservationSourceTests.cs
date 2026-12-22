@@ -174,6 +174,12 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("(_materialsDrag is null || ReferenceEquals(_materialsDrag, source))", release);
         Assert.Contains("GridSelectionScope.IsCurrentRow(grid, destination)", release);
         Assert.Contains("ownerBeforeAdmission: ReleasedOwnerCurrent", release[fifo..]);
+        Assert.Contains("BuildMaterialTransferRows(source.Snapshot, command.Intent.Changes, collapsed)", release[worker..prepared]);
+        Assert.Contains("cellOutcome: CompleteDisplay, displayAccepted: BeginDisplay", release[fifo..]);
+        Assert.Contains("SameVisit() && display.IsDisplayed && before is not null", release);
+        Assert.Contains("ReferenceEquals(_materialsPendingOrder, display)", release);
+        Assert.Contains("MaterialsProjection.PreviewTransfer(snapshot, changes)", route);
+        Assert.Contains("MaterialsBuildKp(draft", route);
         Assert.Contains("sameSystem ? source.Order?.DragCurrent() != true : source.Scoped?.Current() != true", source);
     }
 

@@ -1,9 +1,29 @@
 using GmcSmeta.App;
+using GmcSmeta.Core.Domain;
 
 namespace GmcSmeta.Core.Tests;
 
 public sealed class PendingEstimatePriceTests
 {
+    [Fact]
+    public void EstimateColorPreviewDoesNotChangeSourceAndRestoresOnUncertainty()
+    {
+        var source = new EstimateRow(RowKind.Position, 1, 1, 1, false, "1", "x", "шт", 1, 1, 1, 1, false, "")
+            { CostColor = "#FFF1A8" };
+        var row = new EditableEstimateRow(source);
+        var first = row.BeginColorPreview("#d4f0c8");
+        Assert.Equal("#D4F0C8", row.RowColor);
+        Assert.Equal("#FFF1A8", row.Source.CostColor);
+        var clear = row.BeginColorPreview("");
+        first(PendingCellOutcome.Rejected);
+        Assert.False(row.HasRowColor);
+        clear(PendingCellOutcome.Uncertain);
+        Assert.Equal("#FFF1A8", row.RowColor);
+        row.BeginColorPreview("#D4F0C8")(PendingCellOutcome.Confirmed);
+        Assert.True(row.TryReuseAuthoritative(source));
+        Assert.Equal("#FFF1A8", row.RowColor);
+    }
+
     [Fact]
     public void ImmediatelyShowsValueThenRestoresConfirmedOnRefusal()
     {

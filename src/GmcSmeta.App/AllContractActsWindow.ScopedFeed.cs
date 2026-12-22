@@ -11,9 +11,33 @@ namespace GmcSmeta.App;
 public partial class AllContractActsWindow
 {
     private sealed record OverviewLoad(SqlServerKsContractScope.Scope Scope,
-        IReadOnlyList<KsWorkspaceProjection.Ks3Group>? Groups, Dictionary<long,Ks2RowVm>? Views,
+        IReadOnlyList<KsWorkspaceProjection.Ks3Group>? Groups, TreeRows? Views,
         SqlKsGroupCommand.Original? Basis, SqlWriteFeedCursor? Cursor, bool Editable,
         IReadOnlySet<string>? EnabledKinds);
+
+    internal sealed record TreeRows(Ks3GroupVm[] Groups, Dictionary<long,Ks2RowVm> ById)
+    {
+        internal static TreeRows Prepare(IReadOnlyList<KsWorkspaceProjection.Ks3Group> groups, CancellationToken token)
+        {
+            // Insert into ById in displayed group/order, not in raw SQL order:
+            // multi-selection operations enumerate this dictionary in tree order.
+            var views = new Ks3GroupVm[groups.Count];
+            var byId = new Dictionary<long,Ks2RowVm>();
+            for (var i = 0; i < groups.Count; i++)
+            {
+                var group = groups[i];
+                var rows = new Ks2RowVm[group.Acts.Count];
+                for (var j = 0; j < rows.Length; j++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var row = rows[j] = new(group.Acts[j]);
+                    byId.Add(row.Id, row);
+                }
+                views[i] = new(group, rows);
+            }
+            return new(views, byId);
+        }
+    }
 
     // The embedded KS workspace owns the admitted launch floor; a standalone
     // overview has no external floor. Do not copy it into a second owner.
@@ -105,7 +129,7 @@ public partial class AllContractActsWindow
         // Grouping and view-model construction are part of the read worker,
         // not part of acquiring the live tree/report publication gate.
         var groups=KsWorkspaceProjection.Build(scope.Acts);
-        var views=scope.Acts.ToDictionary(a=>a.Id,a=>new Ks2RowVm(a));
+        var views=TreeRows.Prepare(groups,token);
         token.ThrowIfCancellationRequested();
         return new(scope,groups,views,owned.Basis,owned.Cursor,owned.Editable,owned.EnabledKinds);
     }

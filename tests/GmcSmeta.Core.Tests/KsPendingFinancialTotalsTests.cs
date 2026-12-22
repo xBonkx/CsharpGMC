@@ -116,6 +116,17 @@ public sealed class KsPendingFinancialTotalsTests
         };
         var write=SqlWriteExecutor.Prepare(command.Intent,command);
         var act=Act(2.01m) with {RowsExact=true};
+        var shown=new SqlServerActs.ActSheetRow(pos.Id,7,"1",pos.Name,pos.Unit,100,999,0,true,"",line.Id,100,"",
+            999,0,0,0,false) {NativeLineBits=(BitConverter.DoubleToInt64Bits(line.Qty),BitConverter.DoubleToInt64Bits(line.Price),0)};
+        (double Qty,double Price)? projected=action switch {
+            "quantity"=>(3d,2.005d),"edit"=>(1d,4.006d),"delete"=>(0d,0d),_=>(ValueTuple<double,double>?)null };
+        Assert.Equal(projected,KsQuantityPreview.PreparedExtraCell(act,shown,write));
+        Assert.Null(KsQuantityPreview.PreparedExtraCell(act with {Signed=true},shown,write));
+        Assert.Null(KsQuantityPreview.PreparedExtraCell(act with {Id=52},shown,write));
+        Assert.Null(KsQuantityPreview.PreparedExtraCell(act with {ContractId=42},shown,write));
+        Assert.Null(KsQuantityPreview.PreparedExtraCell(act,shown with {LineId=null},write));
+        if(action is "quantity" or "edit")
+            Assert.Null(KsQuantityPreview.PreparedExtraCell(act,shown with {NativeLineBits=(0,0,0)},write));
         Assert.Equal((decimal)expected,KsQuantityPreview.PendingTotals(act,write)!.Materials);
         Assert.Equal(2.01m,act.Materials);
         Assert.Null(KsQuantityPreview.PendingTotals(act with {Signed=true},write));

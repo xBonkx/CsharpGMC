@@ -70,7 +70,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private IReadOnlyList<SqlServerActs.ActInfo> _acts = Array.Empty<SqlServerActs.ActInfo>();
     private IReadOnlyList<KsWorkspaceProjection.Ks3Group> _groups =
         Array.Empty<KsWorkspaceProjection.Ks3Group>();
-    private Dictionary<long, Ks2RowVm> _rowViews = new();
+    private TreeRows _treeRows = new([], new());
     private Dictionary<long, Ks2RowVm> _visibleRows = new();
     private IReadOnlyList<KsWorkspaceProjection.Ks3Group>? _visibleGroups;
     private int _requestVersion;
@@ -80,6 +80,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
     private bool _loading;
     private readonly CancellationTokenSource _readLifetime = new();
     private CancellationTokenSource? _readCancellation;
+    private SqlWriteFeedCursor? _readingLaunchCursor;
     internal event EventHandler<SqlServerActs.ActInfo>? ActRequested;
     internal event EventHandler<TreeActCommand>? ActCommandRequested;
     internal event EventHandler<KsGroupReportWindow>? ReportRequested;
@@ -162,7 +163,15 @@ public partial class AllContractActsWindow : UserControl, IDisposable
 
         if (!_initialized || _closed || !IsLoaded || !CanRead) return;
         StartScopedOverviewPolling();
-        if(_scopedNonce is not null && !CoversOwnedLaunch(_scopedCursor)) force=true;
+        if (!force && _scopedNonce is not null && OwnedLaunchCursor is not null)
+        {
+            // Loaded, visibility and host refresh can all fire before the first
+            // cursor is published. Only another floor (or explicit refresh) needs a replay.
+            force = !_mutating && _loading && _readCancellation is { IsCancellationRequested:false } &&
+                _readingLaunchCursor is { IsPartial:false } active
+                ? !ReferenceEquals(active, OwnedLaunchCursor())
+                : !CoversOwnedLaunch(_scopedCursor);
+        }
         if(_pendingScopedGroup is not null && !_mutating && !_loading)
         {
             if(force) _=RecoverScopedGroupAsync();
@@ -261,6 +270,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         var displayedCursor = _scopedCursor;
         var observedCursor = _scopedOverviewFeedCursor;
         var launchCursor = OwnedLaunchCursor?.Invoke();
+        _readingLaunchCursor = prefetched is null ? launchCursor : null;
         SqlWriteFeedCursor? acceptedCursor = null;
         bool? completed = null;
         var incompleteOwnedBind = false;
@@ -295,7 +305,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 }
                 var snapshot = SqlServerKsContractScope.ReadOverview(_connectionString, _contractId, token);
                 var grouped = KsWorkspaceProjection.Build(snapshot.Acts);
-                var rows = snapshot.Acts.ToDictionary(a => a.Id, a => new Ks2RowVm(a));
+                var rows = TreeRows.Prepare(grouped, token);
                 token.ThrowIfCancellationRequested();
 
                 return new OverviewLoad(snapshot,grouped,rows,null,null,false,null);
@@ -337,7 +347,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
             var acts = scope.Acts;
             _acts = acts;
             _groups = groups!;
-            _rowViews = views!;
+            _treeRows = views!;
             _visibleGroups = null;
             if (prefetched is null) PublishTreeRows();
             else PublishTreeRows(RequestCurrent);
@@ -370,7 +380,7 @@ public partial class AllContractActsWindow : UserControl, IDisposable
                 _scopedOverviewFeedKinds=null;
                 _acts = Array.Empty<SqlServerActs.ActInfo>();
                 _groups = Array.Empty<KsWorkspaceProjection.Ks3Group>();
-                _rowViews.Clear();
+                _treeRows = new([], new());
                 _visibleGroups = null;
                 _selectedActId = 0;
                 _selectedGroupKey = "";
@@ -388,7 +398,11 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         }
         finally
         {
-            if (ReferenceEquals(_readCancellation, cancellation)) _readCancellation = null;
+            if (ReferenceEquals(_readCancellation, cancellation))
+            {
+                _readCancellation = null;
+                _readingLaunchCursor = null;
+            }
             if (!_closed && version == _requestVersion)
             {
                 if (incompleteOwnedBind)
@@ -422,32 +436,30 @@ public partial class AllContractActsWindow : UserControl, IDisposable
         // The tree always displays the full legal-agreement snapshot.
         var groups = _groups;
         if (_visibleGroups is not null && SameVisibleGroups(_visibleGroups, groups)) return;
-        var viewModels = groups.Select(g => new Ks3GroupVm(g,
-            g.Acts.Select(a => _rowViews[a.Id]).ToList())).ToList();
-        var rows = viewModels.SelectMany(g => g.Acts).ToList();
-        var visibleRows = rows.ToDictionary(r => r.Id);
-        var markableIds = rows.Where(r => r.CanMark).Select(r => r.Id);
-        if (publicationCurrent is null) _markedIds.IntersectWith(markableIds);
-        foreach (var row in _rowViews.Values)
+        var visibleRows = _treeRows.ById;
+        // A fresh prepared tree starts unmarked. Restore today's selection;
+        // the usual empty selection must not scan the whole agreement on the UI.
+        void PruneMarks() => _markedIds.RemoveWhere(id => !visibleRows.TryGetValue(id, out var row) || !row.CanMark);
+        if (publicationCurrent is null) PruneMarks();
+        foreach (var id in _markedIds.ToArray())
         {
-            var marked = row.CanMark && _markedIds.Contains(row.Id);
-            if (row.Marked == marked) continue;
+            if (!visibleRows.TryGetValue(id, out var row) || !row.CanMark) continue;
             if (publicationCurrent?.Invoke() == false) return;
-            row.Marked = marked;
+            row.Marked = true;
         }
         CaptureExpansion();
         if (publicationCurrent?.Invoke() == false) return;
         _visibleRows = visibleRows;
         _visibleGroups = groups;
         _updatingSelection = true;
-        try { ActsTree.ItemsSource = viewModels; }
+        try { ActsTree.ItemsSource = _treeRows.Groups; }
         finally { _updatingSelection = false; }
         if (publicationCurrent?.Invoke() == false) return;
         if (publicationCurrent is null) QueueTreeSelection(restoreExpansion: true);
         UpdateSelectedButtons();
         if (publicationCurrent?.Invoke() == true)
         {
-            _markedIds.IntersectWith(markableIds);
+            PruneMarks();
             QueueTreeSelection(restoreExpansion: true, idleRefresh: true);
         }
     }

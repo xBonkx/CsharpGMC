@@ -75,14 +75,16 @@ public partial class EstimateView
         return DragCurrent() ? new(estimate, identity, grid, published, section, selection, OwnerCurrent, DragCurrent) : null;
     }
 
+    private interface IMaterialsOrderPreview { bool IsDisplayed { get; } }
+
     private sealed record MaterialsOrderPreview(MaterialsOrderBasis Basis,
         ObservableCollection<MaterialsRow> Rows, GridViewportOffsets? Viewport,
-        DataGridCellInfo[] Cells, DataGridCellInfo? Anchor, int First)
+        DataGridCellInfo[] Cells, DataGridCellInfo? Anchor, int First) : IMaterialsOrderPreview
     {
-        internal bool IsDisplayed => ReferenceEquals(Basis.Grid.ItemsSource, Rows);
+        public bool IsDisplayed => ReferenceEquals(Basis.Grid.ItemsSource, Rows);
     }
 
-    private MaterialsOrderPreview? _materialsPendingOrder;
+    private IMaterialsOrderPreview? _materialsPendingOrder;
 
     private MaterialsOrderPreview? CreateMaterialsOrderPreview(MaterialsOrderBasis basis, IReadOnlyList<long> requested)
     {

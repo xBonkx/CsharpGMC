@@ -117,6 +117,32 @@ public sealed class KsQuantityPreview
         return act.Materials-old.Total+next.Total;
     }
 
+    // Existing saved extra only. A generated line/clone is never keyed by a guessed ID.
+    internal static (double Qty,double Price)? PreparedExtraCell(SqlServerActs.ActInfo act,
+        SqlServerActs.ActSheetRow row,SqlWritePreparedCommand write)
+    {
+        if(act.Signed || write.Adapter is not (SqlActQuantityCommand or SqlActExtraCommand) ||
+            row is not {OutOfKp:true,LineId:long id,NativeLineBits:{ } bits} ||
+            !write.DomainScope.TryGetMode(new(SqlWriteEntity.Act,act.Id,SqlWriteScopeRole.State),out _) ||
+            !write.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,act.ContractId,SqlWriteScopeRole.State),out _))
+            return null;
+        SqlWriteChange? Field(string key)
+        {
+            var i=SqlWriteReceipt.FindTarget(write.Intent,new(SqlWriteEntity.ActLine,id,key));
+            return i<0 ? null : write.Intent.Changes[i];
+        }
+        // Shared-row renames can create a private identity; wait for its receipt.
+        if(Field("extra_clone") is not null || Field("position_id") is not null) return null;
+        if(Field("extra_exists")?.Desired.Value is false || Field("line_exists")?.Desired.Value is false) return (0d,0d);
+        var qty=Field("qty"); var price=Field("price");
+        if(qty is null && price is null) return null;
+        static bool Matches(SqlWriteChange? c,long old)=>c is null ||
+            c.Expected.Value is double previous && BitConverter.DoubleToInt64Bits(previous)==old && c.Desired.Value is double;
+        if(!Matches(qty,bits.Qty) || !Matches(price,bits.Price)) return null;
+        return (qty?.Desired.Value as double? ?? BitConverter.Int64BitsToDouble(bits.Qty),
+            price?.Desired.Value as double? ?? BitConverter.Int64BitsToDouble(bits.Price));
+    }
+
     // Display only, based on the exact prepared values. No storage/history or printable act is changed.
     internal static KsFinancialPolicy.Amounts? PendingTotals(SqlServerActs.ActInfo act,SqlWritePreparedCommand write,
         SqlServerActs.ActSheetData? sheet=null)

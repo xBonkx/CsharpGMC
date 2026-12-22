@@ -27,11 +27,11 @@ public sealed class EstimateMutationGateCompletionSourceTests
         var summary = Source("EstimateView.CostSummary.cs");
         var gate = summary[summary.IndexOf("private bool SummaryBurstScalarReady", StringComparison.Ordinal)..
             summary.IndexOf("private bool ScopedSummaryNumericReady", StringComparison.Ordinal)];
-        AssertOrdered(gate, "column is not (\"qty\" or \"m_uprice\" or \"w_ucost\" or \"w_usell\")", "_summaryMode != \"kp\"", "row.HasKids", "row.MemberIds is not [var id]",
+        AssertOrdered(gate, "column is not (\"qty\" or \"m_uprice\" or \"m_ucost\" or \"w_ucost\" or \"w_usell\")", "_summaryMode != \"kp\"", "row.HasKids", "row.MemberIds is not [var id]",
             "SqlPlainPositionRead.SameIdentity(source.Identity, basis.Identity)", "source.FormulaEvidence.Equals(basis.FormulaEvidence)",
-            "ScopedCellBurstCurrent(burst, summary: true)", "!burst.Accepted.Any(item => item.Id == id)",
+            "ScopedCellBurstCurrent(burst, \"summary\")", "!burst.Accepted.Any(item => item.Id == id)",
             "HasDisplayedGroup: false", "prepared.Intent.AtomicGroupId is null", "!ScopedSummaryInlineAdmissionCurrent(edit)",
-            "!IsSummaryBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "return EnqueueScopedBurstInput");
+            "!IsDirectCostBurstScalarCommand(prepared, id, field)", "!ScopedQueueIntentCurrent", "ReferenceEquals(source, SummaryGrid.ItemsSource)", "return EnqueueScopedBurstInput");
         Assert.Contains("number.IsDirectMaterialsSalePrice && !number.HasMaterialFactMarkupDependency", gate);
         AssertOrdered(gate, "return EnqueueScopedBurstInput", "BeginSummaryBurstPrice(burst, edit, prepared)",
             "burst.SummaryPrices = first", "ReferenceEquals(token, _summarySalePreviewOwner)", "token.Cells.Add(complete)");
@@ -46,6 +46,22 @@ public sealed class EstimateMutationGateCompletionSourceTests
             "burst.Accepted.Add(accepted)", "accepted.PricePreview = beginPreview()", "var receipt = await item.Completion",
             "await queue.SealScopedAndDrainAsync()", "SqlWriteExecutor.ReconcileOwnedSchema32",
             "RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true)");
+    }
+
+    [Fact]
+    public void MaterialsBurstKeepsTargetPlannerNativeWitnessAndRowOwner()
+    {
+        var file = Source("EstimateView.Materials.cs");
+        AssertOrdered(file, "inline && _scopedCellBurst is { CostTabOwner: not null }", "MaterialsBurstScalarReady(row, field)",
+            "bool Eligible(long id)", "private bool MaterialsBurstScalarReady", "NativeProcurementId: null",
+            "SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity)", "cell.FormulaEvidence.Equals(reference.FormulaEvidence)",
+            """ScopedCellBurstCurrent(burst, "materials")""", "!burst.Accepted.Any(item => item.Id == source.Id)",
+            "ReferenceEquals(editor, _scopedMaterialsEditor)", "ScopedQueueIntentCurrent(prepared,", "ReferenceEquals(editor.Snapshot, _materialsData)",
+            "GridSelectionScope.IsCurrentRow(grid, row)", "CostTabOwner = Owns", "return EnqueueScopedBurstInput",
+            "BeginPreparedCostTabQuantityPreview(", "BeginMaterialsPreparedPreview(", "CaptureCostGridIdleRow(grid, row",
+            "private bool TrySubmitScopedMaterialsCell(", "ScopedMaterialsTargets(row, editor.Field, inline: true)",
+            "IsDirectCostBurstScalarCommand(prepared, row.PositionId, field)", "return AcceptMaterialsScalar(editor, prepared, input)",
+            "if (_scopedCellBurst?.CostTabOwner is not null) return false", "SubmitScalarCostTabQuantityAsync(prepared, ids");
     }
 
     [Fact]

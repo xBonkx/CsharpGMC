@@ -149,6 +149,46 @@ public sealed class SqlPositionTransferReadbackTests
         Assert.All(inverse.Intent.Changes,c=>Assert.Equal(c.Desired,inverseValues[c.Target]));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void MaterialsTransferPreviewUsesWriterPostimageWithoutChangingTheOriginal(bool entireSection, bool append)
+    {
+        const int contract = 41;
+        var identity = new SqlSectionIdentity(contract,8,Guid.NewGuid(),"","kp",null,null,null,"",null,null,null,false,true);
+        Position[] rows = [new(21,10,null,0,false),new(22,10,null,1,false),new(23,10,null,2,false),new(33,20,null,0,false)];
+        var original = SqlPositionTransferOriginal.FromDisplayed(identity, Project(contract, rows));
+        var data = new CostMaterialsData([(10,"A",false,null),(20,"B",false,null)],
+            rows.Select(p => new CostMaterialsPosition(p.Id,p.Section,p.Parent,"A","шт",1.3m,p.Id,3.8m,null,"S","Note","",false)).ToArray(),12,3,false);
+        Assert.True(original.MatchesMaterialsProjection(data));
+        long[] moving = entireSection ? [23,21,22] : [23,21];
+        var owner = Guid.NewGuid();
+        var command = SqlPositionTransferCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"), original,
+            Guid.NewGuid(), owner, Guid.NewGuid(), moving, 20, append ? 33 : null);
+        var draft = MaterialsProjection.PreviewTransfer(data, command.Intent.Changes);
+        var moved = moving.Select(id => data.Positions.Single(p => p.Id == id)).ToList();
+        var expected = data.Positions.Where(p => p.SystemId==10 && !moving.Contains(p.Id))
+            .Concat(append ? data.Positions.Skip(3).Concat(moved) : moved.Concat(data.Positions.Skip(3)));
+        Assert.Equal(expected.Select(p => p.Id), draft.Positions.Select(p => p.Id));
+        Assert.Equal(new long[] {10,10,10,20}, data.Positions.Select(p => p.SystemId));
+        Assert.Equal(data, draft with { Positions = data.Positions });
+        foreach (var row in draft.Positions)
+        {
+            var old = data.Positions.Single(p => p.Id == row.Id);
+            if (moving.Contains(row.Id)) Assert.Equal(old with { SystemId = 20 }, row);
+            else Assert.Same(old, row);
+        }
+        var totals = MaterialsTileTotals.CountBySystem(draft.Positions);
+        Assert.Equal(MaterialsTileTotals.Count(data.Positions), totals.Total);
+        Assert.Equal(MaterialsTileTotals.Count(moved.Concat(data.Positions.Skip(3))), totals.BySystem[20]);
+        Assert.Equal(!entireSection, totals.BySystem.ContainsKey(10));
+        var receipt = new SqlWriteReceipt(command.Intent,command.Intent.Changes.Select(c=>new SqlWriteAppliedChange(c.Target,c.Expected,c.Desired)));
+        var undo = command.CreateInverse(owner,new(SqlWriteExecutionState.ConfirmedApplied,receipt),Guid.NewGuid());
+        Assert.Equal(data.Positions.ToArray(), MaterialsProjection.PreviewTransfer(draft, undo.Intent.Changes).Positions.ToArray());
+    }
+
     private sealed record Position(int Id,int Section,int? Parent,int Order,bool? Outside);
 
     private static EstimateDocument Project(int contract,Position[] positions,int targetOrder=1,bool peerEdit=false)

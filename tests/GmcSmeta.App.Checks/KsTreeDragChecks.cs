@@ -25,9 +25,10 @@ internal static class KsTreeDragChecks
             { CanReadOverview = () => false, CanNavigate = () => true };
         Set(view, "_scope", scope);
         Set(view, "_acts", acts);
-        Set(view, "_groups", KsWorkspaceProjection.Build(acts));
-        Set(view, "_rowViews", acts.ToDictionary(a => a.Id, a => new Ks2RowVm(a)));
-        Call(view, "PublishTreeRows");
+        var groups = KsWorkspaceProjection.Build(acts);
+        Set(view, "_groups", groups);
+        Set(view, "_treeRows", AllContractActsWindow.TreeRows.Prepare(groups, default));
+        Call(view, "PublishTreeRows", Type.Missing);
         var tree = (TreeView)view.FindName("ActsTree");
         var host = new Window { Content = view, Width = 350, Height = 460,
             ShowActivated = false, ShowInTaskbar = false, Left = -20000, Top = -20000 };

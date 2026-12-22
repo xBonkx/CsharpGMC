@@ -36,14 +36,14 @@ public sealed class CostSummaryCommandScopeSourceTests
     }
 
     [Fact]
-    public void PlainTransportPinsTheFilterVisitEvenWhenBothProjectionsKeepTheSameRows()
+    public void TransportPinsTheFilterVisitEvenWhenBothProjectionsKeepTheSameRows()
     {
         var source = Source("EstimateView.CostSummary.cs");
         var same = source.IndexOf("if (_summarySelectedSystems.SetEquals(selected)) return true;", StringComparison.Ordinal);
         var advance = source.IndexOf("++_summaryTransportFilterVersion;", same, StringComparison.Ordinal);
         var publish = source.IndexOf("SummarySyncSystemFilter();", same, StringComparison.Ordinal);
         Assert.True(same >= 0 && advance > same && advance < publish);
-        Assert.Contains("row.IsTransport && _summaryMode == \"kp\" && _doc is { Kind: \"kp\", IsStage: false }", source);
+        Assert.Contains("row.IsTransport ? _summaryTransportFilterVersion : null", source);
         Assert.Contains("edit.TransportFilterVersion is null || edit.TransportFilterVersion == _summaryTransportFilterVersion", source);
         Assert.Contains("ownerBeforeAdmission: () => ScopedSummaryInlineAdmissionCurrent(edit)", source);
         var equal = source.IndexOf("if (text == SummaryInlineText(row, column))", StringComparison.Ordinal);

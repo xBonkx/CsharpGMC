@@ -513,7 +513,7 @@
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding PriceMark}" Value="True">
+                                            <DataTrigger Binding="{Binding PreviewPriceMark}" Value="True">
                                                 <Setter Property="Foreground" Value="#DC2626"/>
                                             </DataTrigger>
                                         </Style.Triggers>
@@ -600,7 +600,7 @@
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding WorkCostMark}" Value="True">
+                                        <DataTrigger Binding="{Binding PreviewWorkCostMark}" Value="True">
                                             <Setter Property="Foreground" Value="#DC2626"/>
                                         </DataTrigger>
 
@@ -630,7 +630,7 @@
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding WorkSellMark}" Value="True">
+                                        <DataTrigger Binding="{Binding PreviewWorkSellMark}" Value="True">
                                             <Setter Property="Foreground" Value="#DC2626"/>
                                         </DataTrigger>
 

@@ -278,7 +278,9 @@ public partial class EstimateView
     private long[]? ScopedMaterialsTargets(MaterialsRow row, string field, bool inline = false,
         bool clearExistingPlan = false, IReadOnlySet<MaterialsRow>? visibleRows = null, bool supplierGroupCreation = false)
     {
-        if (_estimate is not { } estimate || !ScopedEstimateReady(estimate) ||
+        if (_estimate is not { } estimate ||
+            !(ScopedEstimateReady(estimate) || inline && _scopedCellBurst is { CostTabOwner: not null } &&
+                MaterialsBurstScalarReady(row, field)) ||
             (estimate.Locked && field is not ("purchase_price" or "cost_note" or "cost_color" or "supplier")) ||
             _visibleEstimateMode != "materials" || _materialsLoading || _materialsBusy ||
             _materialsSearchDirty || _materialsViewProjection.IsPending ||
@@ -428,6 +430,52 @@ public partial class EstimateView
         return ids;
     }
 
+    // Only the literal, native root value can follow another row through the КП
+    // FIFO. The ordinary target planner still proves the displayed value and ID.
+    private bool MaterialsBurstScalarReady(MaterialsRow row, string field)
+    {
+        if (field is not ("qty" or "price" or "purchase_price") || _materialsMode != "kp" ||
+            _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible || _inlineStagesOn || _doc.IsStage || !_isKp ||
+            _materialsFilterDeferred || row.IsGroup || row.IsSub || row.IsSystemHeader || row.HasChildren || row.HasFact ||
+            row.Source is not { ParentId: null, NativeProcurementId: null, Fact: null, Work: false, IsAreaSummary: false } source ||
+            row.PositionId != source.Id || !_materialsById.TryGetValue(source.Id, out var shown) || !ReferenceEquals(source, shown) ||
+            _estimate is not { Locked: false } document || _scopedCursor is not { IsPartial: false } owner ||
+            _scopedMaterialsCursor is not { IsPartial: false } cursor || !cursor.IsCompletedContinuationOf(owner) ||
+            _materialsFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true ||
+            _scopedMaterialsCells is not { } originals || !originals.Numbers.TryGetValue((source.Id, field), out var cell) ||
+            _scopedCells is not { } basis || !basis.Numbers.TryGetValue((source.Id, field), out var reference) ||
+            cell.Identity is not { ParentId: null, ComponentNumeric: false } || cell.Identity.ProtocolEpoch != cursor.ProtocolEpoch ||
+            !SqlPlainPositionRead.SameIdentity(cell.Identity, reference.Identity) ||
+            !cell.Value.Equals(reference.Value) || !cell.FormulaEvidence.Equals(reference.FormulaEvidence)) return false;
+        return _scopedCellBurst is { } burst
+            ? ScopedCellBurstCurrent(burst, "materials") && burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands &&
+                !burst.Accepted.Any(item => item.Id == source.Id)
+            : ScopedEstimateReady(document);
+    }
+
+    private bool AcceptMaterialsScalar(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared, string input)
+    {
+        var row = editor.Row;
+        if (_estimate is not { } document || _scopedCursor is not { } owner || MaterialsGrid is not { } grid ||
+            !ReferenceEquals(editor, _scopedMaterialsEditor) || editor.Ids is not [var id] || row.PositionId != id ||
+            !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, editor.Nonce, owner.ProtocolEpoch)) return false;
+        var source = grid.ItemsSource; var original = row.Source; var observed = _materialsFeedObserved;
+        var order = _materialsOrderVersion; var load = _materialsLoadVersion;
+        bool Owns() => !_detached && _visibleEstimateMode == "materials" && MaterialsPanel.IsVisible &&
+            _materialsMode == "kp" && editor.Visit == _materialsFeedVisit && editor.Contract == _contractId &&
+            ReferenceEquals(editor.Snapshot, _materialsData) && ReferenceEquals(editor.Originals, _scopedMaterialsCells) &&
+            ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
+            ReferenceEquals(original, row.Source) && ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(source, grid.ItemsSource) &&
+            order == _materialsOrderVersion && load == _materialsLoadVersion && GridSelectionScope.IsCurrentRow(grid, row);
+        if (!Owns()) return false;
+        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
+        return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
+            () => editor.Field == "qty" ? BeginPreparedCostTabQuantityPreview(row, editor.Ids, prepared) :
+                BeginMaterialsPreparedPreview(editor, input, prepared), CaptureCostGridIdleRow(grid, row, () =>
+                    Owns() && ReferenceEquals(document, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
+                    ScopedQueueIntentCurrent(prepared, burst.Connection, burst.Nonce, owner.ProtocolEpoch)));
+    }
+
     private bool TrySubmitScopedMaterialsCell(ScopedMaterialsEditor editor, MaterialsRow row,
         DataGridColumn column, string input)
     {
@@ -487,6 +535,9 @@ public partial class EstimateView
         try
         {
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
+            if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field))
+                return AcceptMaterialsScalar(editor, prepared, input);
+            if (_scopedCellBurst?.CostTabOwner is not null) return false;
             if (field == "qty" && !row.IsSub && !row.IsGroup && ids is [var position] && position == row.PositionId)
             {
                 var source = row.Source;
@@ -1482,6 +1533,12 @@ public partial class EstimateView
         }
         _materialsFilterDeferred = false;
         _materialsVisibleRows.UpdateDisplayedExpansion(MaterialsSearch.Text, _materialsSearchDisclosure.SearchCollapsed);
+        if (_materialsPendingOrder is MaterialsTransferRows { IsDisplayed: true } transfer &&
+            transfer.SameDocument() && !HasGridEdit(grid))
+        {
+            SwapMaterialTransferRows(grid, new(result), transfer.SameDocument);
+            return;
+        }
         // A search/filter changes membership, not the identity of surviving
         // rows. Restore only those exact references; never select a deleted row.
         var selected = GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid);
@@ -2427,22 +2484,26 @@ public partial class EstimateView
             var onlyEmpty = dialog.OnlyEmpty;
             var wholeRubles = dialog.WholeRubles;
             var selectedOriginals = markup.Ids.Select(id => basis.Originals[id]).ToArray();
-            var prepared = await Task.Run(() =>
+            var sources = markup.Ids.ToDictionary(id => id, id => _materialsById[id]);
+            var displayed = grid.Items.OfType<MaterialsRow>().ToArray();
+            var (prepared, preview) = await Task.Run(() =>
             {
                 var command = SqlPurchasePriceKeyCommand.CreateOwnedMaterialMarkup(nonce, selectedOriginals,
                     Guid.NewGuid(), session, factor, direction, onlyEmpty, wholeRubles, out _,
                     fullRootMembership: basis.FullRootMembership, fullRootSelectionDigest: basis.SelectionDigest)!;
                 var graphCommand = SqlFinancialGraphCommand.CreateMaterialMarkup(financial.Original, command);
-                return SqlWriteExecutor.Prepare(graphCommand.Intent, graphCommand);
+                var writer = SqlWriteExecutor.Prepare(graphCommand.Intent, graphCommand);
+                var paint = ProjectMaterialsBulkMarkup(writer.Intent.Changes, direction ? "price" : "purchase_price", sources, displayed);
+                return (writer, paint);
             });
             if (!Current() || ScopedMaterialsMarkupSelection() is not { } latestSelection ||
                 !latestSelection.Rows.SequenceEqual(rows) || !latestSelection.Ids.SequenceEqual(markup.Ids))
                 throw new SqlWriteDependencyException("Данные или выбор изменились во время подготовки наценки.");
             var input = FormattableString.Invariant(
                 $"Коэффициент {dialog.Factor}; только пустые: {dialog.OnlyEmpty}; округлить до рубля: {dialog.WholeRubles}");
-            await SubmitScopedCellAsync(prepared, markup.Ids, "Массовая наценка материалов", "material_fact_markup", input,
+            await SubmitMaterialsMenuEditAsync(prepared, markup.Ids, "Массовая наценка материалов", "material_fact_markup", input,
                 ownerBeforeAdmission: () => Current() && ScopedMaterialsMarkupSelection() is { } latest &&
-                    latest.Rows.SequenceEqual(rows) && latest.Ids.SequenceEqual(markup.Ids));
+                    latest.Rows.SequenceEqual(rows) && latest.Ids.SequenceEqual(markup.Ids), markup: preview);
         }
         catch (Exception ex)
         {

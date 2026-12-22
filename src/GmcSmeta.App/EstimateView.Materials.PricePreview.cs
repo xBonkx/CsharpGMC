@@ -19,13 +19,13 @@ public partial class EstimateView
         public string PendingSaleText => VisibleMarkup?.PriceText ?? Display(MaterialDisplayCell.Sale, PriceText);
         public string PendingMarkupText => Display(MaterialDisplayCell.Markup, MarkupText);
         public bool PendingMarkupWarn => VisibleMarkup?.MarkupWarn ?? MarkupWarn;
-        public string PendingCostText => Display(MaterialDisplayCell.Cost, CostText);
+        public string PendingCostText => VisibleMarkup?.CostText ?? Display(MaterialDisplayCell.Cost, CostText);
         public string PendingFactText => Display(MaterialDisplayCell.Fact, FactText);
         public string PendingSupplier => Display(MaterialDisplayCell.Supplier, Supplier);
         public string PendingNoteText => Display(MaterialDisplayCell.Note, NoteText);
-        public bool PendingCostMissing => _displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
-            ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing;
-        public string PendingCostTooltip => _displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is not null ? "" : CostTooltip;
+        public bool PendingCostMissing => VisibleMarkup?.CostMissing ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
+            ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing);
+        public string PendingCostTooltip => VisibleMarkup?.CostTooltip ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is not null ? "" : CostTooltip);
         public string PendingSaleStatus => _salePreview?.Status ?? "";
         public string PendingSaleMarker => PendingSaleStatus switch
         {
@@ -65,7 +65,8 @@ public partial class EstimateView
                         case MaterialDisplayCell.Cost: Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); break;
                         case MaterialDisplayCell.Fact: Raise(nameof(PendingFactText)); break;
                         case MaterialDisplayCell.Supplier: Raise(nameof(PendingSupplier)); break;
-                        case MaterialDisplayCell.Markup: Raise(nameof(PendingMarkupText)); Raise(nameof(PendingMarkupWarn)); Raise(nameof(MarkupTooltip)); Raise(nameof(PendingSaleText)); break;
+                        case MaterialDisplayCell.Markup: Raise(nameof(PendingMarkupText)); Raise(nameof(PendingMarkupWarn)); Raise(nameof(MarkupTooltip)); Raise(nameof(PendingSaleText));
+                            Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); break;
                         case MaterialDisplayCell.Sale: Raise(nameof(PendingSaleText)); Raise(nameof(PriceTooltip)); break;
                     }
                 }
@@ -258,10 +259,48 @@ public partial class EstimateView
         };
     }
 
+    // Build display-only values on the same worker as the prepared financial command. Skipped
+    // inputs remain original; group rounding, actual-vs-plan and effective markup use the normal renderer.
+    internal static IReadOnlyDictionary<MaterialsRow, MaterialsRow> ProjectMaterialsBulkMarkup(
+        IEnumerable<SqlWriteChange> changes, string column, IReadOnlyDictionary<long, CostMaterialsPosition> sources,
+        IReadOnlyList<MaterialsRow> displayed)
+    {
+        var result = new Dictionary<MaterialsRow, MaterialsRow>();
+        if (column is not ("price" or "purchase_price")) return result;
+        var projected = new Dictionary<long, CostMaterialsPosition>();
+        var modified = new HashSet<long>();
+        foreach (var c in changes)
+        {
+            if (c.Target.Entity != SqlWriteEntity.Position || c.Target.Field != column ||
+                !sources.TryGetValue(c.Target.Id, out var source)) continue;
+            if (c.Desired.Value is not (null or double) ||
+                c.Desired.Value is double raw && (!double.IsFinite(raw) || Math.Abs(raw) >= (double)decimal.MaxValue))
+                return result;
+            var value = c.Desired.Value is double d ? (decimal?)Money.FromDouble(d) : null;
+            var next = column == "price" ? source with { Price = value ?? 0m } : source with { Plan = value };
+            if (source != next) modified.Add(source.Id);
+            projected.Add(source.Id, next);
+        }
+        if (modified.Count == 0 || sources.Count != projected.Count) return result;
+        Dictionary<long, string> labels = [];
+        foreach (var row in displayed)
+        {
+            if (row.IsSystemHeader) continue;
+            if (row.IsGroup)
+            {
+                if (row.MemberIds.Any(modified.Contains) && row.MemberIds.All(projected.ContainsKey))
+                    result[row] = MaterialsMergedHeader(row.MemberIds.Select(id => projected[id]).ToArray(), labels, parent: null);
+            }
+            else if (modified.Contains(row.PositionId))
+                result[row] = MaterialsPositionRow(projected[row.PositionId], "");
+        }
+        return result;
+    }
+
     // Menu operations use the same per-row tokens as inline edits. Validate the entire prepared
     // target set before showing anything, including members hidden by a collapsed group.
     private Task SubmitMaterialsMenuEditAsync(SqlWritePreparedCommand prepared, long[] ids, string caption, string field,
-        string input, Func<bool>? ownerBeforeAdmission = null)
+        string input, Func<bool>? ownerBeforeAdmission = null, IReadOnlyDictionary<MaterialsRow, MaterialsRow>? markup = null)
     {
         var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);
         var grid = MaterialsGrid;
@@ -273,19 +312,34 @@ public partial class EstimateView
         void Paint()
         {
             if (!Current()) return;
+            if (markup is not null)
+            {
+                settle = new(markup.Count);
+                foreach (var row in grid.Items.OfType<MaterialsRow>().Where(markup.ContainsKey).ToArray())
+                {
+                    if (!Current()) break;
+                    var next = markup[row];
+                    if (PaintMaterialsCell(row, next.MarkupText, MaterialDisplayCell.Markup, owner, next) is { } finish)
+                        settle.Add(finish);
+                }
+                return;
+            }
             var targets = ids.ToHashSet();
             var physical = targets;
-            var procurement = field is "cost_price" or "supplier";
+            if (field == "supplier" && mode is not ("kp" or "same")) return;
+            var creation = field == "supplier" && prepared.Adapter is SqlMaterialSupplierCreateCommand;
+            var procurement = !creation && field is ("cost_price" or "supplier");
             if (procurement)
             {
-                if (field == "supplier" && mode is not ("kp" or "same")) return;
                 physical = new();
                 foreach (var id in targets)
                     if (!_materialsById.TryGetValue(id, out var p) || p.NativeProcurementId is not long buy || !physical.Add(buy)) return;
             }
             var key = field == "supplier" ? "supplier_id" : field;
             var entity = procurement ? SqlWriteEntity.Procurement : SqlWriteEntity.Position;
-            var changes = prepared.Intent.Changes.Where(c => c.Target.Entity == entity && c.Target.Field == key).ToArray();
+            var changes = prepared.Intent.Changes.Where(c => c.Target.Entity == entity && (creation
+                ? c.Target.Field is "material_supplier_creation" or "material_supplier_reassignment"
+                : c.Target.Field == key)).ToArray();
             if (changes.Length == 0 || changes.Length != physical.Count || !physical.SetEquals(changes.Select(c => c.Target.Id))) return;
             var cell = field switch
             {
@@ -298,6 +352,7 @@ public partial class EstimateView
                 _ => (MaterialDisplayCell?)null
             };
             if (cell is null) return;
+            if (creation && changes[0].Desired.Value is not long) return; // SQL decides canonical free-text spelling.
             var supplier = cell == MaterialDisplayCell.Supplier ? PreparedSupplierName(prepared, changes[0].Desired.Value) : "";
             if (supplier is null) return;
             var normalColor = cell == MaterialDisplayCell.Color ? GmcSmeta.Core.Domain.RowColorPalette.Background(input) : "";

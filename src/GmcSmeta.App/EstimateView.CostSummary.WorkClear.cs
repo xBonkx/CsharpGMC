@@ -14,6 +14,18 @@ public partial class EstimateView
         return selection.Where(r => r.Kind == "pos" && r.MemberIds is [var id] && id == r.PositionId && cleared.Contains(id)).ToArray();
     }
 
+    internal static (string Column, SummaryMoneyDisplay.UnitCell Cell)? PreparedSummaryClearCell(
+        string field, IReadOnlySet<string>? missingKinds)
+    {
+        var spec = field switch
+        {
+            "work_cost" => ("w_ucost", "nowcost"), "work_sell" => ("w_usell", "nowsell"),
+            "price" => ("m_uprice", "noprice"), _ => default
+        };
+        return spec.Item1 is null ? null : (spec.Item1,
+            SummaryMoneyDisplay.Unit(null, false, field == "price", missingKinds?.Contains(spec.Item2) == true));
+    }
+
     private Action<PendingCellOutcome>? BeginSummaryPlanClear(IEnumerable<SummaryRow> candidates, long[] targets,
         SqlWritePreparedCommand prepared, CostSummaryData data, Func<bool> current)
     {
@@ -30,7 +42,7 @@ public partial class EstimateView
         foreach (var row in candidates)
             if (PreparedSummaryPlanClearLabel(row, marks) is { } label) labels[row] = label;
         return BeginSummaryDisplay(labels.Keys.ToArray(), row =>
-            row.BeginSalePricePreview(labels[row].Text, "m_ucost", costMark: labels[row].Marked), current);
+            row.BeginSalePricePreview(labels[row].Text, "m_ucost", marked: labels[row].Marked), current);
     }
 
     internal static SummaryMoneyDisplay.UnitCell? PreparedSummaryPlanClearLabel(SummaryRow row, IReadOnlyDictionary<long, bool> marks)
@@ -521,17 +533,19 @@ public partial class EstimateView
                     cellOutcome: outcome => NotifyPendingCellOutcome(preview, outcome),
                     displayAccepted: () =>
                     {
-                        if (_summaryMissingOn) return;
+                        // Paint only admitted members of this frozen view. Membership, sort,
+                        // missing counts and editor originals remain owned by the confirmed projection.
                         if (field == "purchase_price")
                         {
                             preview = BeginSummaryPlanClear(groupedPlan ? SummaryGrid.Items.OfType<SummaryRow>() : selection,
                                 targets, prepared, data, Current);
                             return;
                         }
-                        var column = field switch { "work_cost" => "w_ucost", "work_sell" => "w_usell", "price" => "m_uprice", _ => null };
-                        if (column is null || groupedPlan) return;
+                        if (groupedPlan || PreparedSummaryClearCell(field, _summaryMissingOn ? SummaryMissingSelected() : null)
+                            is not { } display) return;
                         var edited = SummaryNativeClearRows(selection, field, prepared.Intent.Changes);
-                        preview = BeginSummaryDisplay(edited, column, string.Empty, Current);
+                        preview = BeginSummaryDisplay(edited, row => row.BeginSalePricePreview(display.Cell.Text, display.Column,
+                            markup: field == "price" ? null : "", marked: display.Cell.Marked), Current);
                     });
             }
             catch (Exception ex)

@@ -145,7 +145,7 @@ public partial class ActsEditorView
     }
 
     private Task SubmitScopedExtraAsync(SqlActExtraCommand command,string input) =>
-        BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),input);
+        BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),input,previewQuantities:true);
 
     private async Task DeleteScopedExtraAsync(KsRowVm row,ActCommandTarget target,Func<bool> current)
     {
@@ -492,7 +492,7 @@ public partial class ActsEditorView
             box.Text=row.Now;
             DetachQuantityEditor();
             _moveAfter=0;
-            ScopedWriteCompletion=ShowScopedQuantityInputAsync(row,input,CommitScopedExtraQuantityAsync(sheet,row,input,SameView));
+            ScopedWriteCompletion=CommitScopedExtraQuantityAsync(sheet,row,input,SameView);
             return;
         }
         if(_scopedInputs?.Quantities.TryGetValue(row.PositionId,out var basis)!=true)
@@ -754,19 +754,13 @@ public partial class ActsEditorView
         }
     }
 
-    private Task SubmitScopedExtraQuantityInput(KsRowVm row,SqlServerActs.ActSheetData sheet,SqlWritePreparedCommand prepared,string input)
-    {
-        var saved=sheet.Positions.FirstOrDefault(p=>p.PositionId==row.PositionId && p.OutOfKp);
-        var target=saved?.LineId is long lineId ? new SqlWriteTarget(SqlWriteEntity.ActLine,lineId,"qty") : null;
-        var index=target is null ? -1 : SqlWriteReceipt.FindTarget(prepared.Intent,target);
-        var completion=BeginScopedActWrite(prepared,row.Name+": "+input);
-        // Missing/structural postimages wait for the real snapshot. Never multiply raw formula text.
-        if(index<0 || prepared.Intent.Changes[index].Desired.Value is not double qty || qty<=0) return completion;
-        return ShowScopedQuantityInputAsync(row,Qty(Money.FromDouble(qty)),completion,PreviewLineAmount(qty,saved!.LinePrice));
-    }
+    private Task SubmitScopedExtraQuantityInput(KsRowVm row,SqlServerActs.ActSheetData sheet,SqlWritePreparedCommand prepared,string input) =>
+        ReferenceEquals(sheet,_sheet) ? BeginScopedActWrite(prepared,row.Name+": "+input,previewQuantities:true) :
+            throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
 
     private async Task CommitScopedExtraQuantityAsync(SqlServerActs.ActSheetData sheet,KsRowVm row,string input,Func<bool> SameView)
     {
+        PendingCellDisplay.Edit? draft=null;
         _scopedExtraQuantityPreparing=true;
         try
         {
@@ -778,8 +772,16 @@ public partial class ActsEditorView
                 !ScopedExtraQuantityRowAvailable(row) || !SameView() || CaptureScopedReadTarget() is not { } target)
                 throw new InvalidOperationException("Контекст доппозиции изменился. Обновите КС.");
             var parsed=ActQuantityInput.Parse(input,RefNumbers());
-            if(parsed.Quantity==row.NowValue &&
-                parsed.Formula==(sheet.Positions.Single(p=>p.PositionId==row.PositionId).LineFormula??"")) return;
+            var saved=sheet.Positions.Single(p=>p.PositionId==row.PositionId);
+            if(parsed.Quantity==row.NowValue && parsed.Formula==(saved.LineFormula??"")) return;
+            // A linked expression parses to a placeholder zero; wait for its prepared graph.
+            if(!parsed.Formula.Contains('@') && sheet.NativeOwner==(target.ContractId,target.ActId) &&
+                saved is {OutOfKp:true,LineId:>0,NativeLineBits:{ } native} && saved.SystemId==row.SystemId)
+            {
+                var qty=(double)parsed.Quantity;
+                draft=row.BeginQuantityPreview(qty<=0.000001d ? "" : Qty(Money.FromDouble(qty)),
+                    qty<=0.000001d ? "" : PreviewLineAmount(qty,Money.FromDouble(BitConverter.Int64BitsToDouble(native.Price))));
+            }
             var displayedGraph=_scopedInputs?.FormulaGraph;
             var graphOnly=!ScopedExtraRowAvailable(row) || sheet.Form.Length!=0 ||
                 displayedGraph is {HasManualFinancialSettings:true} or {AllowExtraFinancialMetadata:true} or {AllowChildStage:true};
@@ -829,7 +831,11 @@ public partial class ActsEditorView
             SetStatus("Объём доппозиции не сохранён: "+ex.Message,true);
             ShowActRecoveryText(row.Name+": "+input+"\n"+ex.Message);
         }
-        finally { _scopedExtraQuantityPreparing=false; }
+        finally
+        {
+            if(draft is not null) row.CompleteQuantityPreview(draft,PendingCellOutcome.Rejected);
+            _scopedExtraQuantityPreparing=false;
+        }
     }
 
     private bool NeedsScopedQuantityGraph(IReadOnlyList<SqlServerActs.ActQuantityEdit> edits) =>
@@ -910,7 +916,7 @@ public partial class ActsEditorView
             if(!own()) return null;
             var command=await Task.Run(() => PrepareScopedFormulaQuantity(nonce,session,graph,QuantityBatchEdits(requests)));
             return (command,"Удаление выделенных строк: "+requests.Length);
-        });
+        },requests);
     }
 
     private async Task SaveScopedBatchAsync(ActCommandTarget target,List<(long PositionId,decimal Qty)> edits,
@@ -931,7 +937,7 @@ public partial class ActsEditorView
                 ? inputs with { FormulaGraph=CaptureFormulaPreparationInput(graph) } : inputs;
             return await Task.Run(() => (PrepareScopedQuantityEdits(nonce,session,frozen,needsGraph,QuantityBatchEdits(requests)),
                 string.Join("\n",requests.Select(edit=>$"{edit.PositionId}: {edit.Qty}"))));
-        });
+        },requests);
     }
 
     private static SqlServerActs.ActQuantityEdit[] QuantityBatchEdits((long PositionId,decimal Qty)[] requests) =>
@@ -939,7 +945,8 @@ public partial class ActsEditorView
 
     private async Task RunScopedQuantityBatchAsync(ActCommandTarget target,SqlServerActs.ActSheetData sheet,
         ScopedActInputs inputs,KsRowVm[]? selection,
-        Func<Func<bool>,Task<(SqlWritePreparedCommand Command,string Input)?>> build)
+        Func<Func<bool>,Task<(SqlWritePreparedCommand Command,string Input)?>> build,
+        IReadOnlyList<(long PositionId,decimal Qty)>? requested=null)
     {
         if(!ScopedCanSubmit || Window.GetWindow(this) is not { IsLoaded:true } owner) return;
         var observed = _scopedActFeedCursor;
@@ -957,23 +964,41 @@ public partial class ActsEditorView
         var preparation = new object();
         bool OwnView() => ReferenceEquals(_scopedFormulaQuantityPreparation,preparation) && SameView();
         _scopedFormulaQuantityPreparation = preparation;
+        Action? clearDraft=null;
         try
         {
             AttachScopedWriteCloseGuards(owner);
+            if(requested is not null) clearDraft=PaintScopedRequestedVolumes(requested);
             var prepared = await build(OwnView);
             if(!OwnView() || prepared is not { } batch) return;
             // Release our exact reservation and enter the existing FIFO on the same dispatcher turn.
+            clearDraft?.Invoke();
             _scopedFormulaQuantityPreparation = null;
             await BeginScopedActWrite(batch.Command,batch.Input,previewQuantities:true);
         }
         catch(Exception ex) { if(SameView()) ShowActBatchWarning(ex.Message); }
         finally
         {
+            clearDraft?.Invoke();
             if(ReferenceEquals(_scopedFormulaQuantityPreparation,preparation))
                 _scopedFormulaQuantityPreparation = null;
             if(_scopedPending is null && _scopedFormulaQuantityPreparation is null)
                 DetachScopedWriteCloseGuards();
         }
+    }
+
+    // Presentation only; retain confirmed fields, selection, print data and undo. A late
+    // preparation cannot clear a successor's token, even when both edits display the same number.
+    private Action PaintScopedRequestedVolumes(IReadOnlyList<(long PositionId,decimal Qty)> edits)
+    {
+        var visible=GridViewportOffsets.RealizedRows(ActGrid).Select(c=>c.Item).OfType<KsRowVm>()
+            .Where(r=>!r.IsSection).ToDictionary(r=>r.PositionId);
+        var tokens=new List<(KsRowVm Row,PendingCellDisplay.Edit Token)>();
+        foreach(var (id,qty) in edits)
+            if(visible.TryGetValue(id,out var row))
+                tokens.Add((row,row.BeginQuantityPreview(qty<=0.000001m ? "" : Qty(Money.FromDouble((double)qty)),
+                    qty<=0.000001m ? "" : null)));
+        return () => { foreach(var (row,token) in tokens) row.CompleteQuantityPreview(token,PendingCellOutcome.Rejected); };
     }
 
     private bool _issuedPreparing;
@@ -988,20 +1013,28 @@ public partial class ActsEditorView
         var ids=SelectedPositionStates(selection).Where(row=>!row.OutOfKp && !row.Linked).Select(row=>row.PositionId).ToHashSet();
         if(ids.Count==0) { SetStatus("Выделите обычные строки или систему."); return; }
         var shown=sheet.Positions.Where(p=>ids.Contains(p.PositionId)).ToDictionary(p=>p.PositionId,p=>p.Issued);
+        bool CurrentSelection()=>ScopedCanSubmit && IsCurrentReadCommand(target) && ReferenceEquals(graph,_scopedInputs?.FormulaGraph) &&
+            ReferenceEquals(sheet,_sheet) && _details is {Signed:false,ContractLocked:false} &&
+            GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) &&
+            !GridEditInteraction.HasPendingEdit(ActGrid) && !ScopedChargeHasPendingInput();
+        Action? clearDraft=null;
         _issuedPreparing=true;
         try
         {
             var command=await SqlActQuantityCommand.PrepareIssuedAsync(target.ConnectionString,target.ScopedNonce!,
-                graph,shown,target.ScopedCursor!,_scopedSession);
-            if(!ScopedCanSubmit || !IsCurrentReadCommand(target) || !ReferenceEquals(graph,_scopedInputs?.FormulaGraph) ||
-                !ReferenceEquals(sheet,_sheet) || _details is not {Signed:false,ContractLocked:false} ||
-                !GridSelectionScope.Rows(ActGrid).OfType<KsRowVm>().SequenceEqual(selection) ||
-                GridEditInteraction.HasPendingEdit(ActGrid) || ScopedChargeHasPendingInput()) return;
+                graph,shown,target.ScopedCursor!,_scopedSession,present:edits=>
+                {
+                    if(!CurrentSelection()) return false;
+                    clearDraft=PaintScopedRequestedVolumes(edits);
+                    return true;
+                });
+            if(!CurrentSelection()) return;
+            clearDraft?.Invoke();
             if(command is null) { SetStatus("Нечего добавлять: всё уже сдано или не выдано."); return; }
             await BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),"Сдать выданное на объект",previewQuantities:true);
         }
         catch(Exception ex) { if(IsVisible && IsCurrentReadCommand(target)) ShowActBatchWarning(ex.Message); }
-        finally { _issuedPreparing=false; }
+        finally { clearDraft?.Invoke(); _issuedPreparing=false; }
     }
 
     private async Task FillScopedAllRestAsync()
@@ -1166,6 +1199,19 @@ public partial class ActsEditorView
                let value=PreparedQuantityText(command,inputs.Quantities[row.PositionId].Rows[0].Target,row.Now)
                where value!=row.Now
                select (Row:row,Value:value)).ToArray() : [];
+        var extras=new List<(KsRowVm Row,string Value,string? Amount)>();
+        if(previewQuantities && Current is {Signed:false} act && _sheet is { } sheet &&
+            sheet.NativeOwner==(act.ContractId,act.Id) && command.Intent.Changes.Any(c=>c.Target.Entity==SqlWriteEntity.ActLine))
+        {
+            var visible=GridViewportOffsets.RealizedRows(ActGrid).Select(c=>c.Item).OfType<KsRowVm>()
+                .Where(r=>r.OutOfKp && !r.IsSection).ToDictionary(r=>r.PositionId);
+            if(visible.Count>0)
+                foreach(var saved in sheet.Positions)
+                    if(visible.TryGetValue(saved.PositionId,out var row) && row.SystemId==saved.SystemId &&
+                        KsQuantityPreview.PreparedExtraCell(act,saved,command) is { } cell)
+                        extras.Add((row,cell.Qty==0d ? "" : Qty(Money.FromDouble(cell.Qty)),
+                            cell.Qty==0d ? "" : PreviewLineAmount(cell.Qty,Money.FromDouble(cell.Price))));
+        }
         _scopedPending=pending;
         var completion=RunScopedActWriteAsync(pending,reconcileOnly:false);
         if(previewQuantities && _scopedInputs is { } shown)
@@ -1175,8 +1221,9 @@ public partial class ActsEditorView
                 if(index>=0 && command.Intent.Changes[index].Desired.Value is double amount)
                     ChargeEditor(kind).Text=FormatChargeInput(Money.FromDouble(amount));
             }
-        return ScopedWriteCompletion=previews.Length==0 ? completion : Task.WhenAll(previews.Select(
-            p=>ShowScopedQuantityInputAsync(p.Row,p.Value,completion)));
+        return ScopedWriteCompletion=previews.Length==0 && extras.Count==0 ? completion : Task.WhenAll(previews.Select(
+            p=>ShowScopedQuantityInputAsync(p.Row,p.Value,completion)).Concat(extras.Select(
+            p=>ShowScopedQuantityInputAsync(p.Row,p.Value,completion,p.Amount))));
     }
 
     // An owned window cannot cancel an ancestor's close by cancelling its

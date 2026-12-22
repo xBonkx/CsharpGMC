@@ -111,8 +111,8 @@ public sealed class KsPersistentTreeSourceTests
             overview.IndexOf("private static bool SameVisibleGroups", StringComparison.Ordinal)];
         Assert.Contains("CaptureExpansion();\n        if (publicationCurrent?.Invoke() == false) return;", bind);
         Assert.Contains("finally { _updatingSelection = false; }\n        if (publicationCurrent?.Invoke() == false) return;", bind);
-        Assert.Contains("if (publicationCurrent?.Invoke() == false) return;\n            row.Marked = marked;", bind);
-        Assert.Contains("if (publicationCurrent?.Invoke() == true)\n        {\n            _markedIds.IntersectWith(markableIds);\n            QueueTreeSelection(restoreExpansion: true, idleRefresh: true);", bind);
+        Assert.Contains("if (publicationCurrent?.Invoke() == false) return;\n            row.Marked = true;", bind);
+        Assert.Contains("if (publicationCurrent?.Invoke() == true)\n        {\n            PruneMarks();\n            QueueTreeSelection(restoreExpansion: true, idleRefresh: true);", bind);
     }
 
     [Fact]
@@ -179,7 +179,7 @@ public sealed class KsPersistentTreeSourceTests
         var code = Source("AllContractActsWindow.xaml.cs");
         Assert.Contains("_markedIds.Contains(r.Id)", selection);
         Assert.Contains("ReferenceEquals(row, current)", multi);
-        Assert.Contains("_markedIds.IntersectWith", code);
+        Assert.Contains("_markedIds.RemoveWhere(id => !visibleRows.TryGetValue(id, out var row) || !row.CanMark)", code);
         Assert.Contains("SetEquals(ids)", code);
         Assert.Contains("CanUseTree", code);
         Assert.Contains("version != _selectionVersion", selection);

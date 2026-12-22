@@ -76,6 +76,8 @@ internal static class UiResponseChecks
         Require(EstimateView.SummaryMarkupText(0m, 4m) == "", "Undefined markup must stay blank");
         CheckPreparedSummaryClear();
         CheckPreparedSummaryGroupDisplay();
+        CheckMaterialsBulkMarkup();
+        CheckFilteredSummaryClearAndTransport();
         var material = new EstimateView.MaterialsRow { PriceText = "1", MarkupText = "5", Supplier = "старый" };
         var projection = new EstimateView.MaterialsRow { PriceText = "14", MarkupText = "350", MarkupWarn = true };
         var mark = material.BeginSalePreview(projection.MarkupText, EstimateView.MaterialDisplayCell.Markup, projection);
@@ -134,6 +136,39 @@ internal static class UiResponseChecks
             "Supplier preview invalidated unrelated columns or repainted on unknown outcome");
     }
 
+    private static void CheckMaterialsBulkMarkup()
+    {
+        var a = new CostMaterialsPosition(1, 8, null, "A", "м", 1m, 4m, 2m, null, "", "", "", false);
+        var b = a with { Id = 2, Fact = 0m };
+        var detail = new EstimateView.MaterialsRow { PositionId = 1, PriceText = "4,00", CostText = "2,00" };
+        var other = new EstimateView.MaterialsRow { PositionId = 2 };
+        var group = new EstimateView.MaterialsRow { IsGroup = true, MemberIds = [1, 2] };
+        var partial = new EstimateView.MaterialsRow { IsGroup = true, MemberIds = [1, 3] };
+        var header = new EstimateView.MaterialsRow { IsSystemHeader = true, IsGroup = true, MemberIds = [1, 2] };
+        var sources = new Dictionary<long, CostMaterialsPosition> { [1] = a, [2] = b };
+        EstimateView.MaterialsRow[] shown = [detail, other, group, partial, header];
+        SqlWriteChange Change(long id, string field, double expected, double desired) =>
+            new(new(SqlWriteEntity.Position, id, field), SqlWriteValue.From(expected), SqlWriteValue.From(desired));
+        var sale = EstimateView.ProjectMaterialsBulkMarkup(
+            [Change(1, "price", 4, 6), Change(2, "price", 4, 4)], "price", sources, shown);
+        Require(sale.Count == 2 && sale[detail].PriceText == "6,00" && sale[detail].MarkupText == "200" &&
+            sale[group].PriceText == "разные", "Bulk markup lost differing prices, or painted skipped, partial or header rows.");
+        var plan = EstimateView.ProjectMaterialsBulkMarkup(
+            [Change(1, "purchase_price", 2, 1), Change(2, "purchase_price", 2, 1)], "purchase_price", sources, shown);
+        Require(plan[other].CostText == "0,00" && plan[group].CostText == "разные",
+            "A planned price overrode an actual zero or hid a mixed group.");
+        var projected = plan[detail];
+        var token = detail.BeginSalePreview(projected.MarkupText, EstimateView.MaterialDisplayCell.Markup, projected);
+        Require(detail.PendingCostText == "1,00" && detail.PendingMarkupText == "300" && detail.CostText == "2,00",
+            "Reverse markup changed authoritative data or did not paint the purchase price.");
+        detail.CompleteSalePreview(token, PendingCellOutcome.Uncertain);
+        Require(detail.PendingCostText == "1,00", "Unknown commit discarded the projected markup.");
+        detail.CompleteSalePreview(token, PendingCellOutcome.Rejected);
+        Require(detail.PendingCostText == "2,00", "Rejected bulk markup did not restore the prior purchase price.");
+        Require(EstimateView.ProjectMaterialsBulkMarkup([Change(1, "price", 4, 6)], "price", sources, shown).Count == 0,
+            "Incomplete money witnesses must not paint.");
+    }
+
     private static void CheckPreparedSummaryGroupDisplay()
     {
         var group = new EstimateView.SummaryRow { Kind = "system", MemberIds = [1, 2] };
@@ -150,7 +185,7 @@ internal static class UiResponseChecks
         Require(EstimateView.PreparedSummaryPlanClearLabel(group, marks) is null, "Partial plan must not clear group");
         var missing = EstimateView.PreparedSummaryPlanClearLabel(detail, marks);
         Require(missing is { Marked: true, Text: "—" }, "A missing planned cost with retail must show a dash");
-        var receipt = detail.BeginSalePricePreview(missing!.Value.Text, "m_ucost", costMark: missing.Value.Marked);
+        var receipt = detail.BeginSalePricePreview(missing!.Value.Text, "m_ucost", marked: missing.Value.Marked);
         receipt(PendingCellOutcome.Uncertain);
         Require(detail.PreviewCostMark && detail.PreviewCostText == "—" && detail.CostUnitText == "8,00",
             "Pending plan clear changed the confirmed row");
@@ -161,6 +196,39 @@ internal static class UiResponseChecks
             "Headers with all plan values cleared stay blank, not missing");
         Require(EstimateView.PreparedSummaryPlanClearLabel(detail with { IsFact = true }, marks) is null,
             "An invoice fact must never be shown as cleared");
+    }
+
+    private static void CheckFilteredSummaryClearAndTransport()
+    {
+        var mask = new HashSet<string> { "nowcost", "noprice" };
+        var row = new EstimateView.SummaryRow { WorkCostText = "8,00", MarkupText = "25,00" };
+        foreach (var (field, marked) in new[] { ("work_cost", true), ("price", true), ("work_sell", false) })
+        {
+            var display = EstimateView.PreparedSummaryClearCell(field, mask)!.Value;
+            Require(display.Cell.Marked == marked && display.Cell.Text == (marked ? "—" : ""), field + " wrong filtered label");
+        }
+        var cost = EstimateView.PreparedSummaryClearCell("work_cost", mask)!.Value;
+        var receipt = row.BeginSalePricePreview(cost.Cell.Text, cost.Column, "", cost.Cell.Marked);
+        receipt(PendingCellOutcome.Uncertain);
+        Require(row.PreviewWorkCostText == "—" && row.PreviewWorkCostMark && row.PreviewMarkupText == "" &&
+            row.WorkCostText == "8,00" && !row.WorkCostMark, "Unknown clear rewrote the confirmed basis");
+        receipt(PendingCellOutcome.Rejected);
+        Require(row.PreviewWorkCostText == "8,00" && !row.PreviewWorkCostMark && row.PreviewMarkupText == "25,00",
+            "Rejected clear lost the confirmed color or markup");
+
+        var transport = new EstimateView.SummaryRow { Kind = "extra", Name = "Транспорт", IsTransport = true,
+            TotalCostText = "", TotalSellText = "12,00" };
+        var extras = new[] { (transport.Name, 0m, 12m, "trans") };
+        SqlWriteChange Move(object? before, object? after, bool cost = false) => new(new(SqlWriteEntity.Contract, 12, cost ? "transport_cost" : "transport_amount"),
+            SqlWriteValue.From(before), SqlWriteValue.From(after));
+        Require(EstimateView.PreparedSummaryTransportText(transport, extras, false, Move(12d, 15.15d)) == "15,15",
+            "Special transport must paint the admitted customer amount, not the cost");
+        Require(EstimateView.PreparedSummaryTransportText(transport, extras, true, Move(null, 0d, cost: true)) == "",
+            "Zero and cleared cost must use the normal transport presentation");
+        Require(EstimateView.PreparedSummaryTransportText(transport, extras, false, Move(13d, 99d)) is null &&
+            EstimateView.PreparedSummaryTransportText(transport, [extras[0], extras[0]], false, Move(12d, 99d)) is null &&
+            EstimateView.PreparedSummaryTransportText(transport with { TotalSellText = "" }, extras, false, Move(12d, 99d)) is null,
+            "Ambiguous/mismatched transport must wait for readback");
     }
 
     private static void CheckOrder()
