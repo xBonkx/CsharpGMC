@@ -9,6 +9,29 @@ namespace GmcSmeta.Core.Tests;
 public sealed class SqlServerCostSummaryProjectionTests
 {
     [Fact]
+    public void PreparedMoneyIsScopedToMatchingNativeBeforeImagesAndUsesReaderRounding()
+    {
+        var row = new CostSummaryRow(1, 6, "X", "м", 1.5m, "", 3.17m, 1.5m, 3m, 6m,
+            false, false, false, false, 2m, 1m, 2m, 4m, false, 2m, true, false)
+            { ComponentCost = .17m, ProcurementIdentityKnown = true };
+        var data = new CostSummaryData([], [row], [], [], 0);
+        SqlWriteChange Change(string field, double? before, double? after, long id = 1) =>
+            new(new(SqlWriteEntity.Position, id, field), SqlWriteValue.From(before), SqlWriteValue.From(after));
+        var input = new[] { Change("qty", 1.5, 2.5), Change("price", 1, 1.005), Change("work_sell", 4, null) };
+        var image = Assert.Single(SqlServerCostSummary.PreparedMoneyRows(data, [1], input)).Value;
+        Assert.Equal(5.17m, image.MCost); Assert.Equal(2.51m, image.MSell);
+        Assert.Equal(5m, image.WCost); Assert.Equal(0m, image.WSell); Assert.True(image.NowSell);
+        Assert.Equal(3.17m, row.MCost); Assert.Equal(4m, row.UWsell);
+        Assert.Empty(SqlServerCostSummary.PreparedMoneyRows(data, [1], [Change("price", 3, 5)]));
+        Assert.Empty(SqlServerCostSummary.PreparedMoneyRows(data, [1], [Change("price", 1, 5), Change("purchase_price", 2, 1, 2)]));
+        Assert.Empty(SqlServerCostSummary.PreparedMoneyRows(data with { Rows = [row, row] }, [1], input));
+        var fact = row with { Kids = false, Fact = true, FactPrice = 0m, UCost = 0m, ComponentCost = 0m };
+        var zero = Assert.Single(SqlServerCostSummary.PreparedMoneyRows(data with { Rows = [fact] }, [1],
+            [Change("purchase_price", 2, null)])).Value;
+        Assert.Null(zero.Plan); Assert.Equal(0m, zero.UCost); Assert.Equal(0m, zero.MCost); Assert.False(zero.NoCost);
+    }
+
+    [Fact]
     public void BackgroundSummaryViewPublishesOnlyToItsOriginalUneditedGrid()
     {
         const string file = "src/GmcSmeta.App/EstimateView.CostSummary.Projection.cs";

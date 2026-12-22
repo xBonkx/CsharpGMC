@@ -27,7 +27,7 @@ public partial class EstimateView
     }
 
     private Action<PendingCellOutcome>? BeginSummaryPlanClear(IEnumerable<SummaryRow> candidates, long[] targets,
-        SqlWritePreparedCommand prepared, CostSummaryData data, Func<bool> current)
+        SqlWritePreparedCommand prepared, CostSummaryData data, IReadOnlyDictionary<long, CostSummaryRow> money, Func<bool> current)
     {
         var ids = targets.ToHashSet();
         var cleared = prepared.Intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Position &&
@@ -42,7 +42,7 @@ public partial class EstimateView
         foreach (var row in candidates)
             if (PreparedSummaryPlanClearLabel(row, marks) is { } label) labels[row] = label;
         return BeginSummaryDisplay(labels.Keys.ToArray(), row =>
-            row.BeginSalePricePreview(labels[row].Text, "m_ucost", marked: labels[row].Marked), current);
+            row.BeginSalePricePreview(labels[row].Text, "m_ucost", marked: labels[row].Marked, money: SummaryMoneyForDisplay(row, money)), current);
     }
 
     internal static SummaryMoneyDisplay.UnitCell? PreparedSummaryPlanClearLabel(SummaryRow row, IReadOnlyDictionary<long, bool> marks)
@@ -515,9 +515,14 @@ public partial class EstimateView
                 _scopedWritePending = true;
                 Interlocked.Increment(ref _pendingWrites);
                 SqlWritePreparedCommand prepared;
+                IReadOnlyDictionary<long, CostSummaryRow> money;
                 try
                 {
-                    prepared = await Task.Run(prepare);
+                    (prepared, money) = await Task.Run(() =>
+                    {
+                        var command = prepare();
+                        return (command, SqlServerCostSummary.PreparedMoneyRows(data, targets, command.Intent.Changes));
+                    });
                 }
                 finally
                 {
@@ -538,14 +543,14 @@ public partial class EstimateView
                         if (field == "purchase_price")
                         {
                             preview = BeginSummaryPlanClear(groupedPlan ? SummaryGrid.Items.OfType<SummaryRow>() : selection,
-                                targets, prepared, data, Current);
+                                targets, prepared, data, money, Current);
                             return;
                         }
                         if (groupedPlan || PreparedSummaryClearCell(field, _summaryMissingOn ? SummaryMissingSelected() : null)
                             is not { } display) return;
                         var edited = SummaryNativeClearRows(selection, field, prepared.Intent.Changes);
                         preview = BeginSummaryDisplay(edited, row => row.BeginSalePricePreview(display.Cell.Text, display.Column,
-                            markup: field == "price" ? null : "", marked: display.Cell.Marked), Current);
+                            markup: field == "price" ? null : "", marked: display.Cell.Marked, money: SummaryMoneyForDisplay(row, money)), Current);
                     });
             }
             catch (Exception ex)

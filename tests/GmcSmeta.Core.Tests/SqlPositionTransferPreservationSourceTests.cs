@@ -174,10 +174,14 @@ public sealed class SqlPositionTransferPreservationSourceTests
         Assert.Contains("(_materialsDrag is null || ReferenceEquals(_materialsDrag, source))", release);
         Assert.Contains("GridSelectionScope.IsCurrentRow(grid, destination)", release);
         Assert.Contains("ownerBeforeAdmission: ReleasedOwnerCurrent", release[fifo..]);
-        Assert.Contains("BuildMaterialTransferRows(source.Snapshot, command.Intent.Changes, collapsed)", release[worker..prepared]);
+        Assert.Contains("BuildMaterialTransferRows(source.Snapshot, command.Intent.Changes, collapsed, filterSystem)", release[worker..prepared]);
         Assert.Contains("cellOutcome: CompleteDisplay, displayAccepted: BeginDisplay", release[fifo..]);
         Assert.Contains("SameVisit() && display.IsDisplayed && before is not null", release);
         Assert.Contains("ReferenceEquals(_materialsPendingOrder, display)", release);
+        Assert.Contains("MaterialsVisibleRows.SameReferences(before,", route);
+        Assert.Contains("index.FilterCurrent(\"\", false, false, system)", route);
+        Assert.Contains("projectedSelection?.Unchanged(gridAtDrop) == true ? originalSelection : null", release);
+        Assert.DoesNotContain("source.SourceSystems.Count != 1", route[route.IndexOf("private HashSet", StringComparison.Ordinal)..route.IndexOf("internal static ObservableCollection", StringComparison.Ordinal)]);
         Assert.Contains("MaterialsProjection.PreviewTransfer(snapshot, changes)", route);
         Assert.Contains("MaterialsBuildKp(draft", route);
         Assert.Contains("sameSystem ? source.Order?.DragCurrent() != true : source.Scoped?.Current() != true", source);

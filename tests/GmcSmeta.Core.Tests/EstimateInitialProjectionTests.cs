@@ -58,6 +58,27 @@ public sealed class EstimateInitialProjectionTests
         Assert.DoesNotContain("_publishedEstimateRevision", show);
     }
 
+    [Fact]
+    public void OrdinaryColdKpMayPreviewBeforeWriteWitnessesButCannotPublishEditableRows()
+    {
+        var scoped = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        int data = scoped.IndexOf("document ??= EstimateReader.LoadSqlAsync", StringComparison.Ordinal);
+        int owner = scoped.IndexOf("Workspace.ReadDocumentMetadata", data, StringComparison.Ordinal);
+        int preview = scoped.IndexOf("openingReady?.Invoke(document, metadata, cursor)", owner, StringComparison.Ordinal);
+        int witness = scoped.IndexOf("SqlContractDiscountCommand.CaptureInSnapshot", owner, StringComparison.Ordinal);
+        Assert.True(owner > data && preview > owner && witness > preview);
+        Assert.Contains("IsStage: false, StageRest: false, IsKpArchived: false", scoped[owner..preview]);
+        var ui = AppResourceSource.ReadSource("EstimateView.xaml.cs");
+        int early = ui.IndexOf("await Task.WhenAny(readTask, opening.Task)", StringComparison.Ordinal);
+        int show = ui.IndexOf("ShowInitialEstimateViewport(request, viewport)", early, StringComparison.Ordinal);
+        int join = ui.IndexOf("await Task.WhenAll(readTask, PrepareOpeningAsync())", show, StringComparison.Ordinal);
+        int publish = ui.IndexOf("rowsPublished = SetDocument", join, StringComparison.Ordinal);
+        Assert.True(show > early && join > show && publish > join);
+        Assert.Contains("!readTask.IsFaulted && !readTask.IsCanceled", ui[early..show]);
+        Assert.Contains("!ReferenceEquals(preparedDocument, loaded.Estimate)", ui[join..publish]);
+        Assert.Contains("IsCompletedContinuationOf(attachFloor)", ui[early..show]);
+    }
+
     [Theory]
     [InlineData(0, 38, 0)]
     [InlineData(30, 38, 0)]

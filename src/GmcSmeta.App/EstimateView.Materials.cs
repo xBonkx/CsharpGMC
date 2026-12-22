@@ -29,6 +29,7 @@ public partial class EstimateView
     public sealed partial class MaterialsRow : INotifyPropertyChanged
     {
         internal MaterialsRow? Parent { get; set; }
+        public string? SupplierBranch { get; init; }
         public bool HasChildren { get; internal set; }
         private bool _expanded = true;
         public bool IsExpanded
@@ -1442,6 +1443,7 @@ public partial class EstimateView
     {
         return new MaterialsRow
         {
+            SupplierBranch = supplier,
             IsGroup = true,
             IsSystemHeader = true,   // жирная шапка, не редактируется
             Name = (supplier.Length == 0 ? "Поставщик не указан" : supplier) + "  ·  " + members.Count + " поз.",
@@ -1537,6 +1539,11 @@ public partial class EstimateView
             transfer.SameDocument() && !HasGridEdit(grid))
         {
             SwapMaterialTransferRows(grid, new(result), transfer.SameDocument);
+            return;
+        }
+        if (grid.ItemsSource is SupplierDisplayTree preview && preview.SameVisit() && !HasGridEdit(grid))
+        {
+            SupplierSelection.Capture(grid).Swap(grid, preview.Refilter(), preview.SameVisit);
             return;
         }
         // A search/filter changes membership, not the identity of surviving

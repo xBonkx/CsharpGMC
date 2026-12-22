@@ -158,8 +158,14 @@ public sealed class KsSelectedGroupPreviewTests
         SqlServerKsExplicitGroups.GroupPlan Order(SqlServerKsContractScope.Scope snapshot, long[] requested) =>
             SqlServerKsExplicitGroups.Plan(snapshot, SqlServerKsExplicitGroups.GroupOperation.Order,
                 "9", requested, order: new Dictionary<string, long[]>());
+        var idsBeforePreview=owned.Acts.Select(a=>a.Id).ToArray();
         var plan = Order(owned, orderIds);
         Assert.Equal(orderIds, plan.Members.Select(a => a.Id));
+        var originalBasis=new SqlKsGroupCommand.Original(Guid.NewGuid(),7,"v1",owned,null,null,null,"digest");
+        var command=SqlKsGroupCommand.CreateOwnedSchema32(Guid.NewGuid().ToString("N"),originalBasis,
+            SqlServerKsExplicitGroups.GroupOperation.Order,"9",orderIds,Guid.NewGuid(),Guid.NewGuid());
+        Assert.Equal(plan.Members.ToArray(),command.PreparedOrder!.ToArray());
+        Assert.Equal(idsBeforePreview, owned.Acts.Select(a=>a.Id));
         Assert.Equal(orderIds, SqlServerKsExplicitGroups.ParseOrder(plan.Json)["9"]);
         Assert.Throws<InvalidOperationException>(() => Order(owned, new long[] { 109, 110 }));
         Assert.Throws<InvalidOperationException>(() => Order(owned, new long[] { 109, 109, 111 }));

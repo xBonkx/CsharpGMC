@@ -307,29 +307,17 @@ public partial class EstimateView
         public bool IsDisplayed => ReferenceEquals(Grid.ItemsSource, Shown);
     }
 
-    private HashSet<(bool, long)>? CaptureTransferExpansion(MaterialsDrag source, long target,
-        SqlPositionTransferOriginal original, ObservableCollection<MaterialsRow> before)
+    private HashSet<(bool, long)>? CaptureTransferExpansion(ObservableCollection<MaterialsRow> before, long? system)
     {
-        if (source.SourceSystems.Count != 1 || MaterialsSystemFilter?.SelectedItem is MatSystemOption { Id: not null } ||
-            _materialsPendingOrder is { IsDisplayed: true }) return null;
-        var from = source.SourceSystems.Single();
-        bool Touched(long id) => id == from || id == target;
-        if (original.Rows.Any(row => Touched(row.SystemId) && (row.ParentId is not null || row.Outside == true)))
-            return null;
-        foreach (var id in new[] { from, target })
-        {
-            var header = before.FirstOrDefault(row => row.IsSystemHeader && row.SystemId == id);
-            var positions = source.Snapshot.Positions.Where(p => p.SystemId == id).ToArray();
-            var members = before.Where(row => row.SystemId == id && !row.IsSystemHeader).ToArray();
-            if (header is not { IsExpanded: true } || members.Any(row => !ReferenceEquals(row.Parent, header)) || positions.Any(p => p.Work || p.IsAreaSummary) ||
-                !members.Select(row => row.Source).SequenceEqual(positions)) return null;
-        }
-        // Capture the real disclosure even for other sections, not their UI objects on the worker.
+        // The entire native tree has already matched the frozen snapshot, including hidden children.
+        // Match the currently published filtered presentation, not its count to the physical row count.
+        if (_materialsPendingOrder is { IsDisplayed: true } || !MaterialsVisibleRows.SameReferences(before,
+                _materialsVisibleRows.FilterCurrent("", false, false, system))) return null;
         return _materialsBuilt.Where(row => row.HasChildren && !row.IsExpanded).Select(MaterialTransferKey).ToHashSet();
     }
 
     internal static ObservableCollection<MaterialsRow> BuildMaterialTransferRows(CostMaterialsData snapshot,
-        IReadOnlyList<SqlWriteChange> changes, IReadOnlySet<(bool, long)> collapsed)
+        IReadOnlyList<SqlWriteChange> changes, IReadOnlySet<(bool, long)> collapsed, long? system)
     {
         var draft = MaterialsProjection.PreviewTransfer(snapshot, changes);
         var positions = draft.Positions;
@@ -337,21 +325,32 @@ public partial class EstimateView
             MaterialsProjection.SystemLabels(draft.Systems), MaterialsTileTotals.CountBySystem(positions).BySystem, default);
         var index = new MaterialsVisibleRows(rows);
         foreach (var row in rows.Where(row => row.HasChildren)) row.IsExpanded = !collapsed.Contains(MaterialTransferKey(row));
-        return new(index.FilterCurrent("", false, false, null));
+        return new(index.FilterCurrent("", false, false, system));
+    }
+
+    private sealed record TransferSelection(DataGridCellInfo[] Cells, DataGridCellInfo? Anchor)
+    {
+        internal static TransferSelection Capture(DataGrid grid) =>
+            new(GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid),
+                GridSelectionScope.IsCurrentVisibleCell(grid, grid.CurrentCell) ? grid.CurrentCell : null);
+        internal bool Unchanged(DataGrid grid)
+        {
+            var now = Capture(grid);
+            return Nullable.Equals(Anchor, now.Anchor) && Cells.SequenceEqual(now.Cells);
+        }
     }
 
     private static void SwapMaterialTransferRows(DataGrid grid, ObservableCollection<MaterialsRow> next,
-        Func<bool> owner)
+        Func<bool> owner, TransferSelection? restore = null)
     {
         if (!owner() || HasGridEdit(grid)) return;
-        var cells = GridSelectionScope.CaptureVisibleCells<MaterialsRow>(grid);
-        var anchor = grid.CurrentCell;
+        var selection = restore ?? TransferSelection.Capture(grid);
         var scroll = GridViewportOffsets.Capture(grid);
         var byKey = next.ToDictionary(MaterialTransferKey);
         DataGridCellInfo? Resolve(DataGridCellInfo cell) => cell.Item is MaterialsRow row &&
             byKey.TryGetValue(MaterialTransferKey(row), out var nextRow) ? new(nextRow, cell.Column) : null;
-        var selected = cells.Select(Resolve).OfType<DataGridCellInfo>().ToArray();
-        var current = GridSelectionScope.IsCurrentVisibleCell(grid, anchor) ? Resolve(anchor) : null;
+        var selected = selection.Cells.Select(Resolve).OfType<DataGridCellInfo>().ToArray();
+        var current = selection.Anchor is { } anchor ? Resolve(anchor) : null;
         grid.ItemsSource = next;
         bool Current() => owner() && !HasGridEdit(grid) && ReferenceEquals(grid.ItemsSource, next);
         if (GridSelectionScope.RestoreResolvedCells(grid, selected, Current, current)) scroll?.RestoreDeferred(grid, Current);
@@ -370,7 +369,9 @@ public partial class EstimateView
         var release = new object();
         var gridAtDrop = MaterialsGrid!;
         var before = gridAtDrop.ItemsSource as ObservableCollection<MaterialsRow>;
-        var collapsed = before is not null ? CaptureTransferExpansion(source, system, original, before) : null;
+        var filterSystem = CaptureMaterialsFilter().SystemId;
+        var collapsed = before is not null ? CaptureTransferExpansion(before, filterSystem) : null;
+        TransferSelection? originalSelection = null, projectedSelection = null;
         MaterialsTransferRows? display = null;
         bool SameDocument() => !_detached && _visibleEstimateMode == "materials" && _materialsMode == "kp" && _materialsSort == "kp" && _contractId == source.Contract && _scopedReadNonce == nonce &&
             _scopedSession == session && _materialsFeedVisit == source.Gesture.Visit &&
@@ -379,16 +380,22 @@ public partial class EstimateView
             _materialsOrderVersion == source.Gesture.Order && ReferenceEquals(_materialsData, source.Snapshot);
         void BeginDisplay()
         {
-            if (display is null || !ReleasedOwnerCurrent()) return;
+            if (display is null || !ReleasedOwnerCurrent() || CaptureMaterialsFilter().SystemId != filterSystem) return;
             _materialsPendingOrder = display;
-            SwapMaterialTransferRows(gridAtDrop, display.Shown, SameVisit);
+            // Only a collapsed destination can hide selected roots in this admitted, non-search view.
+            if (collapsed!.Contains((true, system))) originalSelection = TransferSelection.Capture(gridAtDrop);
+            SwapMaterialTransferRows(gridAtDrop, display.Shown, SameVisit, originalSelection);
+            if (originalSelection is not null && SameVisit() && display.IsDisplayed)
+                projectedSelection = TransferSelection.Capture(gridAtDrop);
         }
         void CompleteDisplay(PendingCellOutcome outcome)
         {
             if (outcome == PendingCellOutcome.Confirmed || display is null || !ReferenceEquals(_materialsPendingOrder, display)) return;
             _materialsPendingOrder = null;
             // An unknown commit is not replayed. Show the last confirmed layout until reconciliation.
-            if (SameVisit() && display.IsDisplayed && before is not null) SwapMaterialTransferRows(gridAtDrop, before, SameVisit);
+            if (SameVisit() && display.IsDisplayed && before is not null)
+                SwapMaterialTransferRows(gridAtDrop, before, SameVisit,
+                    projectedSelection?.Unchanged(gridAtDrop) == true ? originalSelection : null);
         }
 
         // DoDragDrop clears its live gesture in finally as soon as the drop
@@ -418,7 +425,7 @@ public partial class EstimateView
                         Guid.NewGuid(), session, Guid.NewGuid(), roots, system, after);
                     if (collapsed is not null)
                     {
-                        try { projected = BuildMaterialTransferRows(source.Snapshot, command.Intent.Changes, collapsed); }
+                        try { projected = BuildMaterialTransferRows(source.Snapshot, command.Intent.Changes, collapsed, filterSystem); }
                         catch (Exception ex) when (ex is ArithmeticException or InvalidOperationException or ArgumentException or KeyNotFoundException or InvalidCastException)
                         { System.Diagnostics.Trace.WriteLine(ex); } // Visual fallback must never veto the actual transfer.
                     }

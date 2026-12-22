@@ -203,10 +203,15 @@ public partial class ActsEditorView
                 throw new InvalidOperationException("Снимок акта изменился. Повторите команду.");
             if(scoped)
             {
-                var basis=await ReadScopedExtraAsync(target,sheet,value.SystemId);
-                if (!GridEditInteraction.TryCommitEditor(ActGrid) || !CanAddHere()) return;
-                await SubmitScopedExtraAsync(SqlActExtraCommand.Add(target.ScopedNonce!,basis,value.Name,value.Unit,
-                    value.Qty,value.Price,Guid.NewGuid(),_scopedSession),value.Name);
+                var clear=ShowExtraCreationDraft(sheet,value.Name,value.Unit,value.Qty,value.Price,copy:false);
+                try
+                {
+                    var basis=await ReadScopedExtraAsync(target,sheet,value.SystemId);
+                    if (!GridEditInteraction.TryCommitEditor(ActGrid) || !CanAddHere()) return;
+                    await SubmitScopedExtraAsync(SqlActExtraCommand.Add(target.ScopedNonce!,basis,value.Name,value.Unit,
+                        value.Qty,value.Price,Guid.NewGuid(),_scopedSession),value.Name);
+                }
+                finally { clear?.Invoke(); }
                 return;
             }
         }

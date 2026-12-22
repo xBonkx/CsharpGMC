@@ -5,7 +5,7 @@ namespace GmcSmeta.App;
 
 public partial class EstimateView
 {
-    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier, Markup, Color }
+    internal enum MaterialDisplayCell { Sale, Cost, Fact, Note, Supplier, SupplierRequest, Markup, Color }
 
     public sealed partial class MaterialsRow
     {
@@ -21,7 +21,8 @@ public partial class EstimateView
         public bool PendingMarkupWarn => VisibleMarkup?.MarkupWarn ?? MarkupWarn;
         public string PendingCostText => VisibleMarkup?.CostText ?? Display(MaterialDisplayCell.Cost, CostText);
         public string PendingFactText => Display(MaterialDisplayCell.Fact, FactText);
-        public string PendingSupplier => Display(MaterialDisplayCell.Supplier, Supplier);
+        public string PendingSupplier => _displayCell == MaterialDisplayCell.SupplierRequest && _salePreview?.Text is { } request
+            ? request + (PendingSaleStatus == "Исход неизвестен" ? " ?" : " …") : Display(MaterialDisplayCell.Supplier, Supplier);
         public string PendingNoteText => Display(MaterialDisplayCell.Note, NoteText);
         public bool PendingCostMissing => VisibleMarkup?.CostMissing ?? (_displayCell == MaterialDisplayCell.Cost && _salePreview?.Text is { } pending
             ? pending == "—" || IsGroup && pending.Length == 0 : CostMissing);
@@ -64,7 +65,7 @@ public partial class EstimateView
                         case MaterialDisplayCell.Note: Raise(nameof(PendingNoteText)); Raise(nameof(NoteTooltip)); break;
                         case MaterialDisplayCell.Cost: Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); break;
                         case MaterialDisplayCell.Fact: Raise(nameof(PendingFactText)); break;
-                        case MaterialDisplayCell.Supplier: Raise(nameof(PendingSupplier)); break;
+                        case MaterialDisplayCell.SupplierRequest: case MaterialDisplayCell.Supplier: Raise(nameof(PendingSupplier)); break;
                         case MaterialDisplayCell.Markup: Raise(nameof(PendingMarkupText)); Raise(nameof(PendingMarkupWarn)); Raise(nameof(MarkupTooltip)); Raise(nameof(PendingSaleText));
                             Raise(nameof(PendingCostText)); Raise(nameof(PendingCostMissing)); Raise(nameof(PendingCostTooltip)); break;
                         case MaterialDisplayCell.Sale: Raise(nameof(PendingSaleText)); Raise(nameof(PriceTooltip)); break;
@@ -132,8 +133,10 @@ public partial class EstimateView
 
     private Action<PendingCellOutcome>? BeginMaterialsSupplierPreview(ScopedMaterialsEditor editor, SqlWritePreparedCommand prepared)
     {
-        if (_materialsMode is not ("kp" or "same") || editor.Row.IsSystemHeader || editor.SupplierBasis is not { } basis ||
+        if (editor.Row.IsSystemHeader || editor.SupplierBasis is not { } basis ||
             !ReferenceEquals(basis, _scopedMaterialsSupplier)) return null;
+        if (_materialsMode is "sup" or "sup_same" && prepared.Adapter is SqlProcurementFieldCommand)
+            return BeginMaterialSupplierTree(prepared, editor.Ids);
         object? supplier;
         if (prepared.Adapter is SqlMaterialSupplierCreateCommand && editor.Row.IsSub &&
             editor.Ids is [var position] && editor.Row.Source is { NativeProcurementId: null } source && source.Id == position)
@@ -141,7 +144,10 @@ public partial class EstimateView
             // A new/free-form name can resolve to a differently spelled existing SQL name.
             // Only a directory ID has an exact pre-commit display.
             if (prepared.Intent.Changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "material_supplier_creation" } target,
-                    Desired.Value: long selected }] || target.Id != position) return null;
+                    Desired.Value: var selected }] || target.Id != position) return null;
+            if (selected is string request && request.Length != 0)
+                return BeginMaterialsCellDisplay(editor, request, MaterialDisplayCell.SupplierRequest);
+            if (_materialsMode is not ("kp" or "same") || selected is not long) return null;
             supplier = selected;
         }
         else if (prepared.Adapter is SqlProcurementFieldCommand { IsMaterialSupplier: true, Field: SqlProcurementField.Supplier })
@@ -326,7 +332,11 @@ public partial class EstimateView
             }
             var targets = ids.ToHashSet();
             var physical = targets;
-            if (field == "supplier" && mode is not ("kp" or "same")) return;
+            if (field == "supplier" && mode is ("sup" or "sup_same") && prepared.Adapter is SqlProcurementFieldCommand)
+            {
+                if (BeginMaterialSupplierTree(prepared, ids) is { } finish) settle = [finish];
+                return;
+            }
             var creation = field == "supplier" && prepared.Adapter is SqlMaterialSupplierCreateCommand;
             var procurement = !creation && field is ("cost_price" or "supplier");
             if (procurement)
@@ -352,8 +362,10 @@ public partial class EstimateView
                 _ => (MaterialDisplayCell?)null
             };
             if (cell is null) return;
-            if (creation && changes[0].Desired.Value is not long) return; // SQL decides canonical free-text spelling.
-            var supplier = cell == MaterialDisplayCell.Supplier ? PreparedSupplierName(prepared, changes[0].Desired.Value) : "";
+            var request = creation ? changes[0].Desired.Value as string : null;
+            if (request is not null) cell = MaterialDisplayCell.SupplierRequest;
+            else if (creation && (changes[0].Desired.Value is not long || mode is not ("kp" or "same"))) return;
+            var supplier = request ?? (cell == MaterialDisplayCell.Supplier ? PreparedSupplierName(prepared, changes[0].Desired.Value) : "");
             if (supplier is null) return;
             var normalColor = cell == MaterialDisplayCell.Color ? GmcSmeta.Core.Domain.RowColorPalette.Background(input) : "";
             var groupColor = cell == MaterialDisplayCell.Color ? GmcSmeta.Core.Domain.RowColorPalette.Background(input, "#E8F0FE") : "";
@@ -373,7 +385,7 @@ public partial class EstimateView
                     MaterialDisplayCell.Color => row.IsGroup ? groupColor : normalColor,
                     MaterialDisplayCell.Cost when !row.IsGroup && !row.IsSub => MissingMaterialPurchaseText(row.Price),
                     MaterialDisplayCell.Sale => saleZero,
-                    MaterialDisplayCell.Supplier => supplier,
+                    MaterialDisplayCell.Supplier or MaterialDisplayCell.SupplierRequest => supplier,
                     _ => ""
                 };
                 if (PaintMaterialsCell(row, text, cell.Value, owner) is { } finish) settle.Add(finish);

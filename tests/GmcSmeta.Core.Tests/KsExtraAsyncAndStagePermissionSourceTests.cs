@@ -12,6 +12,28 @@ public sealed class KsExtraAsyncAndStagePermissionSourceTests
     }
 
     [Fact]
+    public void CreationDraftBeforeSourceReadNeverEntersGridAndIsRemovedOnOwnerChangeOrTerminalResult()
+    {
+        var more=Read("GmcSmeta.App/ActsEditorView.MoreCommands.cs");
+        var confirmed=more.IndexOf("dialog.ShowDialog() != true || draft is not",StringComparison.Ordinal);
+        var draft=more.IndexOf("ShowExtraCreationDraft(sheet,value.Name",confirmed,StringComparison.Ordinal);
+        var proof=more.IndexOf("await ReadScopedExtraAsync(target,sheet,value.SystemId)",draft,StringComparison.Ordinal);
+        var submit=more.IndexOf("await SubmitScopedExtraAsync",proof,StringComparison.Ordinal);
+        Assert.True(confirmed>=0 && draft>confirmed && proof>draft && submit>proof);
+        var scoped=Read("GmcSmeta.App/ActsEditorView.ScopedWrites.cs");
+        var overlay=scoped[scoped.IndexOf("private Action? ShowExtraCreationDraft",StringComparison.Ordinal)..
+            scoped.IndexOf("private async Task SubmitScopedExtraAsync",StringComparison.Ordinal)];
+        Assert.Contains("IsHitTestVisible=false,Focusable=false",overlay);
+        Assert.Contains("ReferenceEquals(ScopedReadCursor,cursor)",overlay);
+        Assert.Contains("ReferenceEquals(_sheet,sheet)",overlay);
+        Assert.Contains("EditorRoot.Children.Remove(label)",overlay);
+        Assert.DoesNotContain("new KsRowVm",overlay);
+        Assert.DoesNotContain("_rows.",overlay);
+        Assert.DoesNotContain("BeginScopedActWrite",overlay);
+        Assert.DoesNotContain("SqlWriteExecutor",overlay);
+    }
+
+    [Fact]
     public void ExtraEditDoesNotBlockDispatcherAndReloadsReturnedPositionId()
     {
         var code = Read("GmcSmeta.App/ActsEditorView.xaml.cs");

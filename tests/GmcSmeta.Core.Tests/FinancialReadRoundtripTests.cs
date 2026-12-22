@@ -59,6 +59,20 @@ public sealed class FinancialReadRoundtripTests
     }
 
     [Fact]
+    public void WarmSummaryTotalsUseTheSameStageProofWithoutProbingPlainOriginalFirst()
+    {
+        var text = Source("Db/SqlServerCostTotals.cs");
+        var start = text.IndexOf("private static OwnedTotals ReadOwnedTotalsFromSummary(", StringComparison.Ordinal);
+        var end = text.IndexOf("// Shared scalar projection", start, StringComparison.Ordinal);
+        var warm = text[start..end];
+        Assert.Contains("var summary = source.Summary.Data", warm);
+        Assert.Contains("ReadTotalsMetadata(conn, contractId, ct, tx)", warm);
+        Assert.Contains("BuildTotalsFromMetadata(summary, document, source.Rules, metadata, ct, source.Summary)", warm);
+        Assert.Contains("stageGroupHint: metadata.StageOf is not null || metadata.FromStages", warm);
+        Assert.DoesNotContain("new SqlCommand(", warm);
+    }
+
+    [Fact]
     public void OwnedTotalsMayBorrowOnlyAfterACompleteUnchangedSummaryFeedWindow()
     {
         var text = Source("Db/SqlServerCostTotals.cs");

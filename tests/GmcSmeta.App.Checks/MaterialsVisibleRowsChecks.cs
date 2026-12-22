@@ -52,8 +52,44 @@ internal static class MaterialsVisibleRowsChecks
         CheckSparsePredicateRefresh();
         CheckAcceptedSearchMemo();
         CheckDetachedInitialVisibility();
+        CheckTransferFamilies();
         CheckEqualSnapshotSource();
         Console.WriteLine("Materials 25,000 positions: filter parity, nested disclosure and reference checks OK.");
+    }
+
+    internal static void CheckTransferFamilies()
+    {
+        CostMaterialsPosition P(long id, long sys, long? parent = null, bool area = false, bool work = false) =>
+            new(id,sys,parent,$"P{id}","шт",2,3,1,null,"","","",work) { IsAreaSummary = area };
+        var data = new CostMaterialsData([(10,"A",false,null),(20,"B",false,null),(30,"C",false,null)],
+            [P(101,10,area:true),P(102,10,101),P(201,20,work:true),P(202,20),P(301,30)],0,null,false);
+        // 103 is outside the estimate: the native writer preserves it but the Materials read omits it.
+        EstimateDragPlan.Position[] native = [new(101,10,null,0),new(102,10,101,1),new(103,10,null,2),
+            new(201,20,null,0),new(202,20,null,1),new(301,30,null,0)];
+        var plan = EstimateDragPlan.PlacePositions(native,data.Systems.Select((s,i) =>
+            new EstimateDragPlan.Section(s.Id,s.ParentId,i,s.Name)).ToArray(),[101,201],30,301);
+        var changes = plan.Assignments.SelectMany(p => new SqlWriteChange[] {
+            new(new(SqlWriteEntity.Position,p.Id,"system_id"),SqlWriteValue.From(null),SqlWriteValue.From(p.SystemId)),
+            new(new(SqlWriteEntity.Position,p.Id,"order"),SqlWriteValue.From(null),SqlWriteValue.From(p.Order)) }).ToArray();
+        List<Row> Show(long? filter, params (bool,long)[] collapsed) =>
+            EstimateView.BuildMaterialTransferRows(data,changes,collapsed.ToHashSet(),filter).ToList();
+        void Expect(List<Row> rows, params long[] ids)
+        {
+            if (!rows.Select(r => r.IsSystemHeader ? -r.SystemId : r.PositionId).SequenceEqual(ids))
+                throw new Exception("Transfer changed visible order, family membership or disclosure.");
+        }
+        var expanded = Show(null);
+        Expect(expanded,-20,202,-30,301,101,102,201);
+        var family = expanded.Single(r => r.PositionId == 101);
+        var child = expanded.Single(r => r.PositionId == 102);
+        if (!ReferenceEquals(child.Parent,family) || child.SystemId != 30 || !child.IsSub ||
+            family.Source?.IsAreaSummary != true || !expanded.Single(r => r.PositionId == 201).IsWork ||
+            data.Positions[0].SystemId != 10 || data.Positions[2].SystemId != 20)
+            throw new Exception("Transfer lost parent, area/work type or mutated its confirmed snapshot.");
+        Expect(Show(null,(false,101)),-20,202,-30,301,101,201);
+        Expect(Show(null,(true,30)),-20,202,-30);
+        Expect(Show(20),-20,202);
+        Expect(Show(10));
     }
 
     internal static void CheckEqualSnapshotSource()

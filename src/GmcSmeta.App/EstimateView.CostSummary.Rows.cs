@@ -26,9 +26,7 @@ public partial class EstimateView
         var workSell = SummaryMoneyDisplay.Unit(r.UWsell, r.UWsellDiff, isPrice: false,
             markMissing: kinds.Contains("nowsell") && r.NowSell);
         var qty = NumberText.QtyText(r.Qty);
-        var matMargin = SummaryMoneyDisplay.Margin(r.MCost, r.MSell);
-        var workMargin = SummaryMoneyDisplay.Margin(r.WCost, r.WSell);
-        return new SummaryRow
+        return SetSummaryAmounts(new SummaryRow
         {
             Kind = "pos", IsOdd = odd, IsIndented = indented,
             SystemId = r.SystemId,
@@ -53,34 +51,19 @@ public partial class EstimateView
             WorkCostRaw = workCost.Raw,
             WorkSellText = workSell.Text,
             WorkSellRaw = workSell.Raw,
-            MCostText = SumText(r.MCost), MSellText = SumText(r.MSell),
-            WCostText = SumText(r.WCost), WSellText = SumText(r.WSell),
-            TotalCostText = SumText(r.Cost), TotalSellText = SumText(r.Sell),
-            MatLegacyMargin = r.MSell - r.MCost, WorkLegacyMargin = r.WSell - r.WCost,
-            MatMarginText = matMargin.Text,
-            WorkMarginText = workMargin.Text,
-            MatMarginNeg = matMargin.Negative,
-            WorkMarginNeg = workMargin.Negative,
             MarkupUnitCost = r.UWcost, MarkupText = SummaryMarkupText(r.UWcost, r.UWsell),
             NoCost = r.NoCost, NoPrice = r.NoPrice, NowCost = r.NowCost, NowSell = r.NowSell,
             CostMark = cost.Marked,
             PriceMark = price.Marked,
             WorkCostMark = workCost.Marked,
             WorkSellMark = workSell.Marked,
-        };
+        }, r.MCost, r.MSell, r.WCost, r.WSell);
     }
 
     /// <summary>Шапка системы / поставщика: суммы группы и цены, вписываемые во все строки.</summary>
     private static SummaryRow SummaryRowFromGroup(long systemId, string? supplierKey, string title,
         List<SummaryRec> items, SummaryGroupAccumulator amounts, bool collapsed)
     {
-        var mCost = amounts.MaterialCost;
-        var mSell = amounts.MaterialSell;
-        var wCost = amounts.WorkCost;
-        var wSell = amounts.WorkSell;
-        var matMargin = SummaryMoneyDisplay.Margin(mCost, mSell);
-        var workMargin = SummaryMoneyDisplay.Margin(wCost, wSell);
-
         static (string Text, string Raw, bool Uniform) Price(SummaryGroupAccumulator.UniformPrice price)
         {
             if (price.Value is decimal v)
@@ -97,7 +80,7 @@ public partial class EstimateView
         static string Tip(string what, bool uniform, int n) =>
             $"Впишите {what} — получат все {n} строк этой группы" + (uniform ? "" : " (сейчас цены у них разные)");
 
-        return new SummaryRow
+        return SetSummaryAmounts(new SummaryRow
         {
             Kind = "system",
             SystemId = systemId,
@@ -116,18 +99,21 @@ public partial class EstimateView
             WorkCostTip = Tip("затраты на работу за ед.", wcost.Uniform, items.Count),
             WorkSellText = wsell.Text, WorkSellRaw = wsell.Raw,
             WorkSellTip = Tip("розница работы за ед.", wsell.Uniform, items.Count),
-            MCostText = SumText(mCost), MSellText = SumText(mSell),
-            WCostText = SumText(wCost), WSellText = SumText(wSell),
-            TotalCostText = SumText(mCost + wCost), TotalSellText = SumText(mSell + wSell),
-            MatLegacyMargin = mSell - mCost, WorkLegacyMargin = wSell - wCost,
-            MatMarginText = matMargin.Text,
-            WorkMarginText = workMargin.Text,
-            MatMarginNeg = matMargin.Negative,
-            WorkMarginNeg = workMargin.Negative,
             NoCost = amounts.NoCost,
             NoPrice = amounts.NoPrice,
             NowCost = amounts.NowCost,
             NowSell = amounts.NowSell,
-        };
+        }, amounts.MaterialCost, amounts.MaterialSell, amounts.WorkCost, amounts.WorkSell);
     }
+    private static SummaryRow SetSummaryAmounts(SummaryRow row, decimal mCost, decimal mSell, decimal wCost, decimal wSell)
+    {
+        row.MCostText = SumText(mCost); row.MSellText = SumText(mSell);
+        row.WCostText = SumText(wCost); row.WSellText = SumText(wSell);
+        row.TotalCostText = SumText(mCost + wCost); row.TotalSellText = SumText(mSell + wSell);
+        row.MatLegacyMargin = mSell - mCost; row.WorkLegacyMargin = wSell - wCost;
+        (row.MatMarginText, row.MatMarginNeg) = SummaryMoneyDisplay.Margin(mCost, mSell);
+        (row.WorkMarginText, row.WorkMarginNeg) = SummaryMoneyDisplay.Margin(wCost, wSell);
+        return row;
+    }
+
 }

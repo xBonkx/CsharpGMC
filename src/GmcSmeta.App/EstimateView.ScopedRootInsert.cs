@@ -171,9 +171,29 @@ public partial class EstimateView
                 :root.CreateUndo(owner,previous.Result,Guid.NewGuid(),id)):
             root.CreateRedo(owner,previous.Result,Guid.NewGuid());
         if (!undo && !root.IsCatalogInsert && !root.IsClipboardInsert) CaptureScopedInsertFocus(command.Intent.OperationId, visit);
+        // A single own insertion has a confirmed native ID. Reuse the ordinary
+        // delete presentation, not a local deletion of the authoritative document.
+        // First-section and clipboard packages need their own complete projection.
+        var previewId = undo && firstIds is null && !root.IsClipboardInsert ? id : 0;
+        EstimateDocument? shownDelete = null;
+        bool DisplayCurrent() => !_detached && visit == _scopedEstimateVisit &&
+            EstimateTablePanel.IsVisible && ReferenceEquals(snapshot, _estimate);
+        void BeginDeleteDisplay()
+        {
+            if (previewId <= 0 || !DisplayCurrent() || _deletePreview is not null) return;
+            try { ShowDeletePreview(snapshot, [previewId]); }
+            finally { shownDelete = _deletePreview; }
+        }
+        void CompleteDeleteDisplay(PendingCellOutcome outcome)
+        {
+            if (outcome != PendingCellOutcome.Confirmed && shownDelete is not null &&
+                ReferenceEquals(shownDelete, _deletePreview) && DisplayCurrent())
+                RestoreRejectedDelete(snapshot, selection.OfType<EditableEstimateRow>().ToArray());
+        }
         await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent,command),
             undo?"Отмена вставки":"Повтор вставки","root_position_creation","",undo?-1:1,
-            ownerBeforeAdmission: OwnerBeforeAdmission);
+            ownerBeforeAdmission: OwnerBeforeAdmission, displayAccepted: BeginDeleteDisplay,
+            cellOutcome: CompleteDeleteDisplay);
         return true;
     }
 }

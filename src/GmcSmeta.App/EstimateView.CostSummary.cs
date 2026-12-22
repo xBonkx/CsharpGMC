@@ -1220,15 +1220,16 @@ public partial class EstimateView
         var native = prepared.Intent.Changes.Single(c => c.Target.Field == ScopedSummaryNumericField(edit.Field)).Desired.Value;
         var text = native switch { null => "", double v when double.IsFinite(v) => Money.Format(Money.FromDouble(v)), _ => null };
         if (text is null) return null;
+        var money = SqlServerCostSummary.PreparedMoneyRows(edit.Data!, edit.MemberIds, prepared.Intent.Changes);
         if (burst.SummaryPrices is not { } token)
         {
-            if (BeginSummaryDisplay(edit, edit.Field, text) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
+            if (BeginSummaryDisplay(edit, edit.Field, text, money) is null || _summarySalePreviewOwner is not { Cells.Count: 1 } first)
                 return null;
             burst.SummaryPrices = first;
             return first.Cells[0];
         }
         if (!ReferenceEquals(token, _summarySalePreviewOwner)) return null;
-        var complete = edit.Row.BeginSalePricePreview(text, edit.Field);
+        var complete = edit.Row.BeginSalePricePreview(text, edit.Field, money: SummaryMoneyForDisplay(edit.Row, money));
         if (!ReferenceEquals(token, _summarySalePreviewOwner) || !ScopedSummaryInlineAdmissionCurrent(edit))
         {
             complete(PendingCellOutcome.Rejected);
@@ -1555,23 +1556,29 @@ public partial class EstimateView
             preparing = true;
             Interlocked.Increment(ref _pendingWrites);
             pricePreview = BeginScopedSummarySalePreview(edit, input);
-            var prepared = await Task.Run(() =>
+            var (prepared, money) = await Task.Run(() =>
             {
-                if (native is not null) return PrepareScopedSummaryRateCommand(native, input, session);
-                var position = ids.Single();
-                var command = field is "work_cost" or "work_sell"
-                    ? SqlFinancialGraphCommand.CreateSummaryWork(basis!.Original, position, field, input, Guid.NewGuid(), session)
-                    : edit.SinglePlanOriginal is { } operand
-                    ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(basis!.Original, operand,
-                        input, Guid.NewGuid(), session)
-                    : SqlFinancialGraphCommand.CreateCells(basis!.Original, "price",
-                        new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
-                return SqlWriteExecutor.Prepare(command.Intent, command);
+                SqlWritePreparedCommand Prepare()
+                {
+                    if (native is not null) return PrepareScopedSummaryRateCommand(native, input, session);
+                    var position = ids.Single();
+                    var command = field is "work_cost" or "work_sell"
+                        ? SqlFinancialGraphCommand.CreateSummaryWork(basis!.Original, position, field, input, Guid.NewGuid(), session)
+                        : edit.SinglePlanOriginal is { } operand
+                        ? SqlFinancialGraphCommand.CreateMaterialsPlannedPurchase(basis!.Original, operand,
+                            input, Guid.NewGuid(), session)
+                        : SqlFinancialGraphCommand.CreateCells(basis!.Original, "price",
+                            new Dictionary<long, string> { [position] = input }, Guid.NewGuid(), session);
+                    return SqlWriteExecutor.Prepare(command.Intent, command);
+                }
+                var command = Prepare();
+                return (command, SqlServerCostSummary.PreparedMoneyRows(edit.Data!, ids, command.Intent.Changes));
             });
             _scopedWritePending = false;
             Interlocked.Decrement(ref _pendingWrites);
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Сводная изменилась во время подготовки цены.");
+            if (money.Count != 0) pricePreview = BeginScopedSummarySalePreview(edit, input, money) ?? pricePreview;
             await SubmitScopedCellAsync(prepared, ids, name, field, input, ownerBeforeAdmission: Current,
                 cellOutcome: pricePreview);
         }

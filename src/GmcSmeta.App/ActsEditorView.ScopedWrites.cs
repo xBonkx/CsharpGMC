@@ -144,8 +144,63 @@ public partial class ActsEditorView
         return basis;
     }
 
-    private Task SubmitScopedExtraAsync(SqlActExtraCommand command,string input) =>
-        BeginScopedActWrite(SqlWriteExecutor.Prepare(command.Intent,command),input,previewQuantities:true);
+    private Action? _removeExtraCreationDraft;
+
+    // A passive overlay, not a row: it has no position ID, editor, selection, print or undo route.
+    private Action? ShowExtraCreationDraft(SqlServerActs.ActSheetData sheet,string name,string unit,
+        decimal qty,decimal price,bool copy)
+    {
+        if(Current is not { Signed:false } act || _scopedReadNonce is null ||
+            sheet.NativeOwner!=(_contractId,act.Id) || Window.GetWindow(this) is not {IsLoaded:true} owner) return null;
+        var source=ActGrid.ItemsSource; var cursor=ScopedReadCursor;
+        bool CurrentView()=>IsVisible && EditorRoot.IsVisible && ReferenceEquals(Window.GetWindow(this),owner) &&
+            ReferenceEquals(Current,act) && ReferenceEquals(_sheet,sheet) && ReferenceEquals(ScopedReadCursor,cursor) &&
+            ReferenceEquals(ActGrid.ItemsSource,source);
+        if(!CurrentView()) return null;
+
+        _removeExtraCreationDraft?.Invoke();
+        var label=new TextBlock {
+            Text=(copy ? "Черновик копии: " : "Черновик доппозиции: ")+name+" · "+Qty(qty)+" "+unit+" · "+Money.Format(price)+" ₽/ед.",
+            TextTrimming=TextTrimming.CharacterEllipsis, Padding=new Thickness(7,3,7,3),
+            VerticalAlignment=VerticalAlignment.Bottom, HorizontalAlignment=HorizontalAlignment.Left,
+            Margin=new Thickness(6,0,SystemParameters.VerticalScrollBarWidth+5,SystemParameters.HorizontalScrollBarHeight+3),
+            IsHitTestVisible=false,Focusable=false };
+        label.SetResourceReference(TextBlock.BackgroundProperty,SystemColors.InfoBrushKey);
+        label.SetResourceReference(TextBlock.ForegroundProperty,SystemColors.InfoTextBrushKey);
+        Grid.SetRow(label,Grid.GetRow(ActGrid));
+        Panel.SetZIndex(label,1);
+        void Clear()
+        {
+            label.LayoutUpdated-=Check;
+            label.IsVisibleChanged-=VisibilityChanged;
+            label.Unloaded-=UnloadedDraft;
+            if(_removeExtraCreationDraft==Clear) _removeExtraCreationDraft=null;
+            EditorRoot.Children.Remove(label);
+        }
+        void Check(object? sender,EventArgs e) { if(!CurrentView()) Clear(); }
+        void VisibilityChanged(object sender,DependencyPropertyChangedEventArgs e) { if(!label.IsVisible) Clear(); }
+        void UnloadedDraft(object sender,RoutedEventArgs e)=>Clear();
+        _removeExtraCreationDraft=Clear;
+        label.LayoutUpdated+=Check;
+        label.IsVisibleChanged+=VisibilityChanged;
+        label.Unloaded+=UnloadedDraft;
+        EditorRoot.Children.Add(label);
+        return Clear;
+    }
+
+    private async Task SubmitScopedExtraAsync(SqlActExtraCommand command,string input)
+    {
+        var prepared=SqlWriteExecutor.Prepare(command.Intent,command);
+        Action? clear=null;
+        try
+        {
+            if(command.CreationDraft is { } draft && _sheet is { } sheet)
+                clear=ShowExtraCreationDraft(sheet,draft.Name,draft.Unit,Money.FromDouble(draft.Qty),
+                    Money.FromDouble(draft.Price),command.RequiresTerminalClone);
+            await BeginScopedActWrite(prepared,input,previewQuantities:true);
+        }
+        finally { clear?.Invoke(); }
+    }
 
     private async Task DeleteScopedExtraAsync(KsRowVm row,ActCommandTarget target,Func<bool> current)
     {

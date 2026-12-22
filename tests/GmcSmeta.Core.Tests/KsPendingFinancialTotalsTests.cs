@@ -134,6 +134,24 @@ public sealed class KsPendingFinancialTotalsTests
     }
 
     [Fact]
+    public void ExtraCreationDraftCarriesOnlyEnteredOrClonedValuesAndNeverAnotherActsVolume()
+    {
+        var pos=new SqlActExtraCommand.Position(71,0,"Строка","шт.",3,8.5,true,true,false,true,true,"",true,2,"",true,SystemId:7);
+        var line=new SqlActExtraCommand.Line(161,71,1,"",2.005,0);
+        var peer=new SqlActExtraCommand.PeerLine(52,41,true,new(171,71,2,"",11,0));
+        var original=new SqlActExtraCommand.Original(Header(),7,"system",0,0,[pos],[line],[peer]);
+        var nonce=Guid.NewGuid().ToString("N");var session=Guid.NewGuid();
+        var add=SqlActExtraCommand.Add(nonce,original,"Новая","м",2.75m,120.05m,Guid.NewGuid(),session);
+        Assert.Equal(("Новая","м",2.75d,120.05d),add.CreationDraft!.Value);
+        var clone=SqlActExtraCommand.Edit(nonce,original,71,"Копия","м",0m,Guid.NewGuid(),session,preservePrice:true);
+        Assert.True(clone.RequiresTerminalClone);
+        Assert.Equal(("Копия","м",1d,2.005d),clone.CreationDraft!.Value);
+        var priceOnly=SqlActExtraCommand.Edit(nonce,original,71,pos.Name,pos.Unit,5m,Guid.NewGuid(),session);
+        Assert.Null(priceOnly.CreationDraft);
+        Assert.Equal(2d,peer.Line.Qty);
+    }
+
+    [Fact]
     public void ExactAggregateDoesNotGuessWhenAdditionCouldDependOnReadOrder()
     {
         var act=Act(1000000000000m) with {RowsExact=true};

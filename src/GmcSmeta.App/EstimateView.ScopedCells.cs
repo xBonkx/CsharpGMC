@@ -95,6 +95,8 @@ public partial class EstimateView
             _scopedCellReadbackEpoch != cursor.ProtocolEpoch || !ReferenceEquals(burst.Document, document) ||
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
+        // Contract articles require their native financial postimage, not position cells.
+        if (_scopedCellReadbacks.Values.Any(w => w.Adapter is SqlTotalsArticleCommand)) return null;
         return new(document, cells, _scopedCellReadbacks.Values.ToArray());
     }
 
@@ -210,7 +212,8 @@ public partial class EstimateView
             SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);
             return false;
         }
-        var recovery = _cellRecovery.Begin([id], field, input, name);
+        var recovery = prepared.Adapter is SqlTotalsArticleCommand
+            ? _cellRecovery.BeginContract(_contractId, field, input, name) : _cellRecovery.Begin([id], field, input, name);
         var queue = GetOrCreateScopedQueue(burst.Connection, burst.Cursor.ProtocolEpoch);
         OrderedWriteGate.Ticket? reservation = null;
         Task<ContractCellSaveQueue.Receipt> completion;
@@ -235,6 +238,9 @@ public partial class EstimateView
         burst.Bytes += prepared.Intent.EncodedPayloadBytes;
         if (!burst.Running)
         {
+            // An editor can own the next input while the previous receipt finishes.
+            // Retain every receipt; the renewed FIFO will request one combined proof.
+            if (prepared.Adapter is SqlTotalsArticleCommand) _saveAwaitingReadback = false;
             _reloadTimer.Stop();
             AttachSaveCloseGuard();
             burst.Running = true;

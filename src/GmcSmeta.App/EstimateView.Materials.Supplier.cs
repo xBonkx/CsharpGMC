@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Collections.ObjectModel;
+using System.Windows.Controls;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
@@ -490,6 +492,166 @@ public partial class EstimateView
         ScopedMaterialsSupplierTargets(group, basis.Cursor, firstGroup) is { } complete && complete.SequenceEqual(ids)
         ? (group.Name, group.Unit) : null;
 
+    // This temporary ItemsSource has NO MaterialsRow items. Even a re-entrant command
+    // cannot mistake its visual identities or uncommitted group membership for SQL evidence.
+    internal sealed class SupplierDisplayRow(MaterialsRow row) : System.Dynamic.DynamicObject
+    {
+        internal MaterialsRow Display { get; } = row;
+        private static readonly Dictionary<string, System.Reflection.PropertyInfo> Fields =
+            typeof(MaterialsRow).GetProperties().ToDictionary(p => p.Name, StringComparer.Ordinal);
+        public override bool TryGetMember(System.Dynamic.GetMemberBinder binder, out object? result)
+        {
+            if (Fields.TryGetValue(binder.Name, out var property)) { result = property.GetValue(Display); return true; }
+            result = null; return false;
+        }
+    }
+
+    private sealed class SupplierDisplayTree(IEnumerable<MaterialsRow> rows, Func<bool> sameVisit, Func<System.Collections.IEnumerable> refilter)
+        : List<SupplierDisplayRow>(rows.Select(r => new SupplierDisplayRow(r)))
+    {
+        internal Func<bool> SameVisit { get; } = sameVisit;
+        internal Func<System.Collections.IEnumerable> Refilter { get; } = refilter;
+    }
+
+    private static (bool Header, string Supplier, string Name, string Unit) SupplierFoldKey(MaterialsRow row)
+    {
+        var key = MaterialsMerge.IdentityKey(row.Name, row.Unit);
+        return (row.IsSystemHeader, row.SupplierBranch ?? row.Parent?.SupplierBranch ?? "",
+            row.IsSystemHeader ? "" : key.Name, row.IsSystemHeader ? "" : key.Unit);
+    }
+
+    internal static (List<MaterialsRow> Rows, MaterialsVisibleRows Index) BuildSupplierDisplayTree(CostMaterialsData snapshot, IReadOnlySet<long> ids,
+        string name, int contract, string mode, string sort, MaterialsOrder order)
+    {
+        var top = snapshot.Positions.Where(p => p.ParentId is null)
+            .Select(p => ids.Contains(p.Id) ? p with { Supplier = name } : p).ToList();
+        var rows = MaterialsBuildOrderedRows(order.Order(contract, mode, sort, top, MatRowColors),
+            MaterialsProjection.SystemLabels(snapshot.Systems), mode, default);
+        return (rows, new MaterialsVisibleRows(rows));
+    }
+
+    private static HashSet<MaterialsRow> ApplySupplierFolds(List<MaterialsRow> rows,
+        IReadOnlyDictionary<(bool, string, string, string), bool> expansion, IReadOnlySet<(bool, string, string, string)> searchFolds)
+    {
+        var folded = new HashSet<MaterialsRow>();
+        foreach (var row in rows.Where(row => row.HasChildren))
+        {
+            var key = SupplierFoldKey(row);
+            if (expansion.TryGetValue(key, out var open)) row.IsExpanded = open;
+            if (searchFolds.Contains(key)) folded.Add(row);
+        }
+        return folded;
+    }
+
+    private sealed record SupplierSelection((string Id, DataGridColumn Column)[] Cells,
+        (string Id, DataGridColumn Column)? Current, GridViewportOffsets? Scroll)
+    {
+        private static string Key(object item)
+        {
+            var r = item is SupplierDisplayRow shadow ? shadow.Display : (MaterialsRow)item;
+            return !r.IsGroup ? "p" + r.PositionId : (r.IsSystemHeader ? "s:" + r.SupplierBranch : "g") +
+                ":" + string.Join(",", r.MemberIds.Order());
+        }
+
+        internal static SupplierSelection Capture(DataGrid grid)
+        {
+            var active = grid.CurrentCell;
+            return new(GridSelectionScope.CaptureVisibleCells<object>(grid).Select(c => (Key(c.Item), c.Column)).ToArray(),
+                GridSelectionScope.IsCurrentVisibleCell(grid, active) ? (Key(active.Item), active.Column) : null,
+                GridViewportOffsets.Capture(grid));
+        }
+
+        internal void Swap(DataGrid grid, System.Collections.IEnumerable next, Func<bool> current)
+        {
+            if (!current() || HasGridEdit(grid)) return;
+            grid.ItemsSource = next;
+            bool Owns() => current() && ReferenceEquals(grid.ItemsSource, next) && !HasGridEdit(grid);
+            GridSelectionScope.RestoreKeyedCellsAndCurrent(grid, next.Cast<object>(), Cells, Key, Current, isCurrent: Owns);
+            if (Owns()) Scroll?.RestoreDeferred(grid, Owns);
+        }
+    }
+
+    private Action<PendingCellOutcome>? BeginMaterialSupplierTree(SqlWritePreparedCommand prepared, long[] ids)
+    {
+        var grid = MaterialsGrid;
+        var mode = _materialsMode; var sort = _materialsSort;
+        if (mode is not ("sup" or "sup_same") || grid?.ItemsSource is not ObservableCollection<MaterialsRow> before ||
+            _materialsData is not { } snapshot || _scopedMaterialsSupplier is not { } basis ||
+            prepared.Adapter is not SqlProcurementFieldCommand { MaterialSupplierTransition: not null } command)
+            return null;
+        var keys = command.ReadbackKeys();
+        var targets = ids.ToHashSet();
+        if (keys.Length != targets.Count || !targets.SetEquals(keys.Select(k => k.PositionId)) ||
+            keys.Any(k => !basis.Originals.TryGetValue(k.PositionId, out var orig) || orig.ProcurementId != k.ProcurementId))
+            return null;
+        var requested = prepared.Intent.Changes.Where(c => c.Target.Entity == SqlWriteEntity.Procurement &&
+            c.Target.Field == "supplier_id").ToArray();
+        if (requested.Length != keys.Length || requested.Length == 0 || !keys.Select(k => k.ProcurementId).ToHashSet()
+            .SetEquals(requested.Select(c => c.Target.Id)) || requested.Any(c => !c.Desired.Equals(requested[0].Desired)) ||
+            PreparedSupplierName(prepared, requested[0].Desired.Value) is not { } name) return null;
+        var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, snapshot);
+        var filter = ExportFilter(); var order = _materialsOrder.Fork(); var orderVersion = _materialsOrderVersion;
+        var expansion = _materialsBuilt.Where(r => r.HasChildren).ToDictionary(SupplierFoldKey, r => r.IsExpanded);
+        var folds = _materialsSearchDisclosure.SearchCollapsed.Select(SupplierFoldKey).ToHashSet();
+        bool SameVisit() => owner.SameVisit(this) && !_detached && mode == _materialsMode && sort == _materialsSort &&
+            _visibleEstimateMode == "materials" && ReferenceEquals(grid, MaterialsGrid);
+        Func<bool> sameOwner = SameVisit;
+        SupplierSelection? originalSelection = null;
+        var rejected = false;
+        _ = PaintAsync();
+        return outcome =>
+        {
+            if (outcome != PendingCellOutcome.Rejected) return;
+            rejected = true;
+            if (SameVisit() && grid.ItemsSource is SupplierDisplayTree current && ReferenceEquals(current.SameVisit, sameOwner))
+                originalSelection?.Swap(grid, current.Refilter(), sameOwner);
+        };
+        async Task PaintAsync()
+        {
+            try
+            {
+                var (projection, shown) = await Task.Run(() =>
+                {
+                    var detached = BuildSupplierDisplayTree(snapshot, targets, name, owner.Contract, mode, sort, order);
+                    var f = ApplySupplierFolds(detached.Rows, expansion, folds);
+                    detached.Index.UpdateDisplayedExpansion(filter.Query, f);
+                    return (detached, detached.Index.FilterCurrent(filter.Query, filter.NoCost, filter.NoPrice, filter.SystemId, f));
+                });
+                if (rejected || !owner.Current(this) || !SameVisit() || !ReferenceEquals(grid.ItemsSource, before) ||
+                    orderVersion != _materialsOrderVersion || filter != ExportFilter() || HasGridEdit(grid) ||
+                    !_materialsBuilt.Where(r => r.HasChildren).All(r => expansion.TryGetValue(SupplierFoldKey(r), out var open) && open == r.IsExpanded) ||
+                    !folds.SetEquals(_materialsSearchDisclosure.SearchCollapsed.Select(SupplierFoldKey))) return;
+                originalSelection = SupplierSelection.Capture(grid);
+                originalSelection.Swap(grid, new SupplierDisplayTree(shown, sameOwner, Refilter), () => SameVisit() && !rejected);
+                System.Collections.IEnumerable Refilter()
+                {
+                    var f = ExportFilter();
+                    if (ReferenceEquals(snapshot, _materialsData) && !rejected)
+                    {
+                        expansion = _materialsBuilt.Where(r => r.HasChildren).ToDictionary(SupplierFoldKey, r => r.IsExpanded);
+                        folds = _materialsSearchDisclosure.SearchCollapsed.Select(SupplierFoldKey).ToHashSet();
+                        filter = f;
+                        var folded = ApplySupplierFolds(projection.Rows, expansion, folds);
+                        projection.Index.UpdateDisplayedExpansion(f.Query, folded);
+                        return new SupplierDisplayTree(projection.Index.FilterCurrent(f.Query, f.NoCost, f.NoPrice, f.SystemId, folded), sameOwner, Refilter);
+                    }
+                    // Restore surviving semantic folds, not row references which may have changed.
+                    var nativeFolds = ApplySupplierFolds(_materialsBuilt, expansion, folds);
+                    if (GridSearchQuery.EquivalentQueries(filter.Query, f.Query))
+                    {
+                        _materialsSearchDisclosure.ExpandSearchSections();
+                        foreach (var header in nativeFolds) _materialsSearchDisclosure.TryToggleSearch(header);
+                    }
+                    var active = _materialsSearchDisclosure.SearchCollapsed;
+                    _materialsVisibleRows.UpdateDisplayedExpansion(f.Query, active);
+                    return new ObservableCollection<MaterialsRow>(_materialsVisibleRows.FilterCurrent(
+                        f.Query, f.NoCost, f.NoPrice, f.SystemId, active));
+                }
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); } // a view failure cannot affect the reserved SQL command
+        }
+    }
+
     private async Task AssignScopedMaterialsSupplierAsync()
     {
         var ids = ScopedMaterialsSupplierSelectedIds();
@@ -616,8 +778,8 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
                 var command = SqlMaterialSupplierCreateCommand.ReassignComponentByName(nonce, existingComponent,
                     dialog.Value, Guid.NewGuid(), _scopedSession);
-                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Поставщик материалов", "supplier", dialog.Value, recoveryPositions: ids,
+                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
+                    "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()
                             .SequenceEqual(selection, ReferenceEqualityComparer.Instance));
@@ -629,8 +791,8 @@ public partial class EstimateView
                     throw new SqlWriteDependencyException("Изменился режим записи. Повторите действие.");
                 var command = SqlMaterialSupplierCreateCommand.ReassignByName(nonce, existing, dialog.Value,
                     Guid.NewGuid(), _scopedSession, groupKey);
-                await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
-                    "Поставщик материалов", "supplier", dialog.Value, recoveryPositions: ids,
+                await SubmitMaterialsMenuEditAsync(SqlWriteExecutor.Prepare(command.Intent, command), ids,
+                    "Поставщик материалов", "supplier", dialog.Value,
                     ownerBeforeAdmission: () => contextCurrent() && _visibleEstimateMode == "materials" &&
                         ScopedMaterialsReassignmentGroup(basis, selection, ids) == groupKey &&
                         GridSelectionScope.Rows(MaterialsGrid).OfType<MaterialsRow>()

@@ -83,6 +83,60 @@ public static partial class SqlServerCostSummary
         });
     }
 
+    // Display only: project all monetary native targets of each admitted visible position.
+    // The SQL reader's finalizer owns rounding, component costs, and invoice-over-plan priority.
+    internal static IReadOnlyDictionary<long, CostSummaryRow> PreparedMoneyRows(CostSummaryData data,
+        IReadOnlyCollection<long> ids, IReadOnlyList<SqlWriteChange> changes)
+    {
+        var selected = ids.ToHashSet();
+        var numeric = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position && selected.Contains(c.Target.Id) &&
+            c.Target.Field is "qty" or "price" or "purchase_price" or "work_cost" or "work_sell").ToLookup(c => c.Target.Id);
+        var found = new Dictionary<long, CostSummaryRow>();
+        if (numeric.Count == 0) return found;
+        var touched = changes.Where(c => c.Target.Entity == SqlWriteEntity.Position).Select(c => c.Target.Id).Distinct().Take(2).Count();
+        void Project(CostSummaryRow original)
+        {
+            if (original.Kids && touched != 1) return; // Cannot infer whether a folded child's cost changed.
+            var row = original with { MCost = original.ComponentCost };
+            try
+            {
+                foreach (var c in numeric[row.Id])
+                {
+                    if (c.Expected.Value is not (null or double) || c.Desired.Value is not (null or double) ||
+                        c.Expected.Value is double a && !double.IsFinite(a) || c.Desired.Value is double b && !double.IsFinite(b)) return;
+                    decimal? before = c.Expected.Value is double old ? Money.FromDouble(old) : null;
+                    decimal? next = c.Desired.Value is double value ? Money.FromDouble(value) : null;
+                    switch (c.Target.Field)
+                    {
+                        case "qty" when original.Qty == (before ?? 0m): row = row with { Qty = next ?? 0m }; break;
+                        case "price" when original.UPrice == (before ?? 0m): row = row with { UPrice = next ?? 0m }; break;
+                        case "purchase_price" when original.ProcurementIdentityKnown && original.Plan == before:
+                            row = row with { Plan = next, UCost = EffectiveUnitCost(original.FactPrice, next) }; break;
+                        case "work_cost" when original.UWcost == before: row = row with { UWcost = next }; break;
+                        case "work_sell" when original.UWsell == before: row = row with { UWsell = next }; break;
+                        default: return; // This displayed snapshot does not match the command's before-image.
+                    }
+                }
+                found[row.Id] = FinalizeRow(row);
+            }
+            catch (OverflowException) { } // An unrepresentable preview must never veto or replay a write.
+        }
+        if (numeric.Count == 1)
+        {
+            if (CostRowPreview.TryGetUniqueById(data.Rows, numeric.First().Key, PreviewRowId, out var row) && row is not null) Project(row);
+        }
+        else
+        {
+            var seen = new HashSet<long>();
+            foreach (var row in data.Rows)
+                if (numeric.Contains(row.Id))
+                {
+                    if (seen.Add(row.Id)) Project(row); else found.Remove(row.Id);
+                }
+        }
+        return found;
+    }
+
     // Only changed records are replaced. An unchanged projection keeps its
     // exact identity, so the UI can avoid rebuilding it while SQL still saves.
     private static readonly Func<CostSummaryRow, long> PreviewRowId = static row => row.Id;

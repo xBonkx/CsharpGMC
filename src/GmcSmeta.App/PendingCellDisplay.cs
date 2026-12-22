@@ -13,6 +13,7 @@ internal sealed class PendingCellDisplay
 
     private Edit? _edit;
     private PendingCellOutcome? _outcome;
+    internal Edit? Current => _edit;
     internal string? Text => _edit?.Text;
     internal string Status => _edit is null ? "" : _outcome switch
     {

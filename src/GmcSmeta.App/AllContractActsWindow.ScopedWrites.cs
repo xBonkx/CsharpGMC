@@ -30,7 +30,8 @@ public partial class AllContractActsWindow
     // Existing tree mutation gate serializes dialogs and readback. Dispatch
     // through the common scoped FIFO; no new SQL worker or automatic replay.
     private async Task RunGroupWriteAsync(SqlServerKsContractScope.Scope scope,
-        Func<SqlServerDatabase.SaveResult> legacy,Func<SqlKsGroupCommand.Original,SqlKsGroupCommand> build)
+        Func<SqlServerDatabase.SaveResult> legacy,Func<SqlKsGroupCommand.Original,SqlKsGroupCommand> build,
+        Action<SqlKsGroupCommand>? present=null)
     {
         if(_scopedNonce is not { } nonce)
         {
@@ -72,7 +73,12 @@ public partial class AllContractActsWindow
             try
             {
                 reservation=_groupOrder.Reserve();
-                var ack=await queue.EnqueueScoped(prepared,reservation);
+                var receipt=queue.EnqueueScoped(prepared,reservation);
+                if(present is not null && reservation.HasQueueAdmission && (!receipt.IsCompleted ||
+                    receipt.IsCompletedSuccessfully && receipt.Result.Saved))
+                    try { present(command); }
+                    catch(Exception) { /* Optional display cannot lose an admitted receipt. */ }
+                var ack=await receipt;
                 result=ack.ScopedResult;
                 failure=ack.Error;
                 if(ack.RequiresScopedReconciliation(_groupSession,command.Intent)) result=null;

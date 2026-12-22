@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using GmcSmeta.Core.Db;
@@ -232,25 +233,58 @@ public partial class AllContractActsWindow
             OverviewStatus.Text = "Завершите редактирование или дождитесь сохранения.";
             return;
         }
+        Action? restore=null;
         try
         {
             OverviewStatus.Text = "Сохраняю порядок КС-2…";
             await RunGroupWriteAsync(scope,()=>SqlServerKsExplicitGroups.SaveActOrder(
                 _connectionString,_contractId,payload.From,ids,scope.Revision!,scope),
                 basis=>SqlKsGroupCommand.CreateOwnedSchema32(_scopedNonce!,basis,
-                    SqlServerKsExplicitGroups.GroupOperation.Order,payload.From,ids,Guid.NewGuid(),_groupSession));
+                    SqlServerKsExplicitGroups.GroupOperation.Order,payload.From,ids,Guid.NewGuid(),_groupSession),
+                command=>restore=ShowPreparedActOrder(payload.From,command));
             RememberGroupMutationResult(scope, payload.From, ids);
         }
         catch (Exception ex)
         {
+            restore?.Invoke();
             if (!_closed) MessageBox.Show(Window.GetWindow(this),
                 "Изменение не подтверждено. Будет выполнена сверка без повтора.\n" + ex.Message,
                 "Порядок КС-2", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
-            if (_mutating) await FinishGroupMutationAsync();
+            try { if (_mutating) await FinishGroupMutationAsync(); }
+            finally { restore?.Invoke(); }
         }
+    }
+
+    // Sort only the current visual collection, never the authoritative group members or print order.
+    private Action? ShowPreparedActOrder(string key,SqlKsGroupCommand command)
+    {
+        if(!_mutating || _closed || command.PreparedOrder is not {Count:>1} order ||
+            !ReferenceEquals(ActsTree.ItemsSource,_treeRows.Groups) ||
+            _treeRows.Groups.FirstOrDefault(g=>g.Info.Key==key) is not { } group || group.Acts.Count!=order.Count ||
+            CollectionViewSource.GetDefaultView(group.Acts) is not ListCollectionView view || !view.CanSort ||
+            view.CustomSort is not null || view.SortDescriptions.Count!=0 || view.Filter is not null ||
+            view.GroupDescriptions.Count!=0 || view.Count!=order.Count) return null;
+        var ranks=order.Select((a,i)=>(a.Id,Index:i)).ToDictionary(x=>x.Id,x=>x.Index);
+        if(group.Acts.Any(row=>!ranks.TryGetValue(row.Id,out var i) || row.Info!=order[i] || row.Info.Signed)) return null;
+        var sort=Comparer<Ks2RowVm>.Create((a,b)=>ranks[a!.Id].CompareTo(ranks[b!.Id]));
+        void Set(System.Collections.IComparer? value)
+        {
+            var wasUpdating=_updatingSelection;
+            _updatingSelection=true;
+            try { view.CustomSort=value; }
+            finally { _updatingSelection=wasUpdating; }
+        }
+        void Restore()
+        {
+            // A detached view must not interrupt refusal handling or terminal readback.
+            try { if(ReferenceEquals(view.CustomSort,sort)) Set(null); }
+            catch(InvalidOperationException) { }
+        }
+        try { Set(sort); } catch { Restore(); throw; }
+        return Restore;
     }
 
     private void ClearTreeDragMarker()

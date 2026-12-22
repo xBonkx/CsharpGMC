@@ -109,7 +109,11 @@ public partial class EstimateView
             (row is MaterialsRow m ? m.PositionId : row is SummaryRow s ? s.PositionId : 0) != id)
             return null;
         var text = MaterialsMerge.PreparedCellText(prepared.Intent.Changes, ids, "qty");
-        return text is null ? null : BeginCostTabIdentityPreview(row, "qty", text);
+        if (text is null) return null;
+        if (row is SummaryRow summary && _costSummaryData is { } data)
+            return BeginCostTabIdentityPreview(row, "qty", text, SummaryMoneyForDisplay(summary,
+                SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes)));
+        return BeginCostTabIdentityPreview(row, "qty", text);
     }
 
     // A prepared scalar already has its original native value. Paint only when the

@@ -359,6 +359,22 @@ internal sealed partial class SqlActExtraCommand : ISqlWriteAdapter
         return KsQuantityPreview.ReplaceMaterials(act,original.Lines.Select(l=>(l.Qty,l.Price)),After(),true);
     }
 
+    // Display what was prepared, never the temporary nonce or an invented generated ID.
+    internal (string Name,string Unit,double Qty,double Price)? CreationDraft
+    {
+        get
+        {
+            if(!IsCreation) return null;
+            object? Desired(string key)
+            {
+                var i=SqlWriteReceipt.FindTarget(Intent,new(SqlWriteEntity.Act,original.Header.ActId,key));
+                return i<0 ? null : Intent.Changes[i].Desired.Value;
+            }
+            return Desired("extra_name") is string n && Desired("extra_unit") is string u &&
+                Desired("extra_qty") is double q && Desired("extra_price") is double p ? (n,u,q,p) : null;
+        }
+    }
+
     internal bool IsCreation => action==Action.Add || clone;
     internal bool IsDeletion => action==Action.Delete;
     internal long? SpecialEmptyDeletionPositionId => IsDeletion && original.Header.NativeRequisites is not null ? positionId : null;

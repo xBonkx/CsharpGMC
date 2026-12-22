@@ -142,6 +142,63 @@ public sealed class VisibleTotalsTransportSubmitTests
         Assert.Contains("e.Cancel = true; return;", beginning[held..reset]);
     }
 
+    [Fact]
+    public void IndependentCostsReuseCellFifoAndOnlySettleFromEveryNativeArticle()
+    {
+        var helper = AppResourceSource.ReadSource("EstimateView.CostTotals.Queue.cs");
+        var pane = AppResourceSource.ReadSource("EstimateView.CostTotals.cs");
+        var readback = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
+        Assert.Contains("!TotalsCostBurstOpen || e.Row.Item is not TotalsRow next || !TotalsCostBurstField", pane);
+        Assert.Contains("Accepted.Any(i => i.Field == TotalsField(row.Key, column))", helper);
+        Assert.Contains("CostTabOwner = transport.OwnerCurrent", helper);
+        Assert.Contains("return EnqueueScopedBurstInput(burst, transport.Original.ContractId", helper);
+        Assert.Contains("preview = preview.PreviewLine(item.Row.Key", helper);
+        Assert.Contains("batch.All(c => c.Outcome.HasValue)", helper);
+        Assert.Contains("article.MatchesIndependentCost(cell.Receipt, observed)", readback);
+    }
+
+    [Fact]
+    public void AllFiveIndependentCostsCanShareOriginalButCannotShareReceipts()
+    {
+        var epoch = Guid.NewGuid(); var owner = Guid.NewGuid(); var nonce = Guid.NewGuid().ToString("N");
+        SqlTotalsArticleOriginal Capture(SqlWriteValue[] values, Guid? generation = null) =>
+            (SqlTotalsArticleOriginal)typeof(SqlTotalsArticleOriginal).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)
+                .Single().Invoke([10L, 20L, generation ?? epoch, SqlWriteValue.From(""), values, SqlWriteValue.From(false),
+                    SqlWriteValue.From("sum"), true, null, null, false, false, false, false]);
+        var before = Enum.GetValues<SqlTotalsArticle>().Select(_ => SqlWriteValue.From(null)).ToArray();
+        var original = Capture(before);
+        var selected = SqlTotalsArticlePolicy.Articles.Where(a => !SqlTotalsArticlePolicy.IsClient(a)).ToArray();
+        Assert.Equal(5, selected.Length);
+        var after = before.ToArray();
+        var saved = selected.Select((article, i) =>
+        {
+            var command = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), owner,
+                new Dictionary<SqlTotalsArticle, decimal?> { [article] = i }); // first NULL -> zero
+            var change = Assert.Single(command.Intent.Changes);
+            Assert.True(command.IsIndependentCost(change.Target.Field));
+            Assert.DoesNotContain(command.Intent.Expectations, e => e.Target != change.Target && selected.Any(a => original.Target(a) == e.Target));
+            after[(int)article] = change.Desired;
+            return (command, receipt: new SqlWriteReceipt(command.Intent, [new(change.Target, change.Expected, change.Desired)]));
+        }).ToArray();
+        var observed = Capture(after);
+        foreach (var (command, receipt) in saved)
+        {
+            Assert.True(command.MatchesIndependentCost(receipt, observed));
+            Assert.False(command.MatchesIndependentCost(receipt, Capture(after, Guid.NewGuid())));
+            Assert.False(command.MatchesIndependentCost(saved.First(s => s.command != command).receipt, observed));
+            var changed = Assert.Single(receipt.Changes);
+            var inverse = command.CreateInverse(owner, new(SqlWriteExecutionState.ConfirmedApplied, receipt, alreadyRecorded: true), Guid.NewGuid());
+            Assert.Equal(changed.After, Assert.Single(inverse.Intent.Changes).Expected);
+            Assert.Equal(changed.Before, Assert.Single(inverse.Intent.Changes).Desired);
+        }
+        after[(int)selected[0]] = SqlWriteValue.From(null);
+        Assert.False(saved[0].command.MatchesIndependentCost(saved[0].receipt, Capture(after)));
+        Assert.True(saved[1].command.MatchesIndependentCost(saved[1].receipt, Capture(after)));
+        var sale = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, original, Guid.NewGuid(), owner,
+            new Dictionary<SqlTotalsArticle, decimal?> { [SqlTotalsArticle.TransportAmount] = 20 });
+        Assert.False(sale.IsIndependentCost("transport_amount"));
+    }
+
     [Theory]
     [InlineData(123.45)]
     [InlineData(null)]

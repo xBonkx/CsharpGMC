@@ -195,6 +195,19 @@ public sealed class StructuralKeyboardScopeSourceTests
     }
 
     [Fact]
+    public void OwnSingleInsertUndoUsesExactNativeDeletePreviewWithoutChangingTheWriter()
+    {
+        var route = Source("EstimateView.ScopedRootInsert.cs").Split("private async Task<bool> TryRunScopedRootHistoryAsync")[1];
+        Assert.Contains("undo && firstIds is null && !root.IsClipboardInsert ? id : 0", route);
+        Assert.Contains("ShowDeletePreview(snapshot, [previewId])", route);
+        Assert.Contains("ReferenceEquals(shownDelete, _deletePreview) && DisplayCurrent()", route);
+        Assert.Contains("outcome != PendingCellOutcome.Confirmed", route);
+        Assert.Contains("RestoreRejectedDelete(snapshot", route);
+        Assert.Contains("ownerBeforeAdmission: OwnerBeforeAdmission, displayAccepted: BeginDeleteDisplay", route);
+        Assert.Contains("cellOutcome: CompleteDeleteDisplay", route);
+    }
+
+    [Fact]
     public void OrdinaryRootInsertPinsThePreCommitVisitAndExactAnchorThroughFifoAdmission()
     {
         var route = Source("EstimateView.ScopedRootInsert.cs").Split("private async Task InsertScopedPositionAsync")[1]

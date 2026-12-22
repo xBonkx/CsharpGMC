@@ -9,7 +9,8 @@ public partial class EstimateView
     private sealed record SummarySalePreviewOwner(List<Action<PendingCellOutcome>> Cells);
     private SummarySalePreviewOwner? _summarySalePreviewOwner;
 
-    private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input)
+    private Action<PendingCellOutcome>? BeginScopedSummarySalePreview(ScopedSummaryInlineEdit edit, string input,
+        IReadOnlyDictionary<long, CostSummaryRow>? money = null)
     {
         var row = edit.Row;
         if (!IsScopedSummaryRate(edit.Field) || row.Kind is not ("pos" or "system") || row.IsTransport ||
@@ -19,7 +20,7 @@ public partial class EstimateView
             SqlServerDatabase.ValidateCellInput(ScopedSummaryNumericField(edit.Field)!, input, out _, out _, out var value) is not null)
             return null;
 
-        return BeginSummaryDisplay(edit, edit.Field, value is decimal rate ? Money.Format(rate) : "");
+        return BeginSummaryDisplay(edit, edit.Field, value is decimal rate ? Money.Format(rate) : "", money);
     }
 
     private Action<PendingCellOutcome>? BeginSummaryTransportDisplay(ScopedSummaryInlineEdit edit,
@@ -52,8 +53,10 @@ public partial class EstimateView
         catch (OverflowException) { return null; } // Display conversion never vetoes the writer.
     }
 
-    private Action<PendingCellOutcome>? BeginSummaryDisplay(ScopedSummaryInlineEdit edit, string field, string text) =>
-        BeginSummaryDisplay([edit.Row], field, text, () => ScopedSummaryInlineAdmissionCurrent(edit));
+    private Action<PendingCellOutcome>? BeginSummaryDisplay(ScopedSummaryInlineEdit edit, string field, string text,
+        IReadOnlyDictionary<long, CostSummaryRow>? money = null) =>
+        BeginSummaryDisplay([edit.Row], row => row.BeginSalePricePreview(text, field,
+            money: SummaryMoneyForDisplay(row, money)), () => ScopedSummaryInlineAdmissionCurrent(edit));
 
     private Action<PendingCellOutcome>? BeginSummaryDisplay(SummaryRow[] rows, string field, string text, Func<bool> current) =>
         BeginSummaryDisplay(rows, row => row.BeginSalePricePreview(text, field), current);
@@ -97,13 +100,41 @@ public partial class EstimateView
         foreach (var complete in pending.Cells) complete(PendingCellOutcome.Rejected);
     }
 
+    // A group in a missing-price filter can change membership after this edit.
+    // Do not display a recalculated header for a set that may no longer be the group.
+    private Lazy<SummaryRow?>? SummaryMoneyForDisplay(SummaryRow row, IReadOnlyDictionary<long, CostSummaryRow>? rows) =>
+        rows is null || rows.Count == 0 || _summaryMissingOn && (row.Kind == "system" || row.MemberIds.Length != 1) ? null :
+            new(() => PreparedSummaryMoneyLabel(row, rows));
+
+    internal static SummaryRow? PreparedSummaryMoneyLabel(SummaryRow row, IReadOnlyDictionary<long, CostSummaryRow> images)
+    {
+        if (row.Kind is not ("pos" or "system") || row.IsTransport || row.MemberIds.Length == 0 ||
+            row.Kind == "pos" && row.MemberIds is [var id] && row.PositionId != id) return null;
+        try
+        {
+            decimal mCost = 0, mSell = 0, wCost = 0, wSell = 0;
+            foreach (var member in row.MemberIds)
+            {
+                if (!images.TryGetValue(member, out var next)) return null;
+                mCost += next.MCost; mSell += next.MSell; wCost += next.WCost; wSell += next.WSell;
+            }
+            return SetSummaryAmounts(new(), mCost, mSell, wCost, wSell);
+        }
+        catch (OverflowException) { return null; }
+    }
+
+    // One binding source for the financial columns; no mutable Pending values on the row.
+    // The small non-record wrapper also avoids recursive record equality / ToString on its owner.
+    private static readonly ConditionalWeakTable<PendingCellDisplay.Edit, Lazy<SummaryRow?>> SummaryQuantityMoney = new();
+    public readonly struct SummaryMoneySource(SummaryRow value) { public SummaryRow Value { get; } = value; }
+
     public sealed partial record SummaryRow
     {
         // Keep transient labels out of record equality, the clipboard, and
         // raw editor bindings. A display row is not a monetary data source.
         private static readonly ConditionalWeakTable<SummaryRow, PendingCellDisplay> SalePreviews = new();
         private static readonly ConditionalWeakTable<SummaryRow, PreviewField> PreviewFields = new();
-        private sealed class PreviewField { internal string Key = "m_uprice"; internal string? Markup; internal bool? Marked; }
+        private sealed class PreviewField { internal string Key = "m_uprice"; internal string? Markup; internal bool? Marked; internal Lazy<SummaryRow?>? Money; }
         private string PreviewText(string field, string fallback) =>
             PreviewFields.TryGetValue(this, out var key) && key.Key == field && SalePreviews.TryGetValue(this, out var slot)
                 ? slot.Text ?? fallback : fallback;
@@ -111,8 +142,12 @@ public partial class EstimateView
         public string PreviewMarkupText => PreviewFields.TryGetValue(this, out var key) && key.Markup is { } markup &&
             SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null ? markup : MarkupText;
         public string PreviewSupplierText => PreviewText("supplier", SupplierText);
-        public string PreviewTotalCostText => PreviewText("t_cost", TotalCostText);
-        public string PreviewTotalSellText => PreviewText("t_sell", TotalSellText);
+        public SummaryMoneySource ShownMoney => new(QuantityPreviews.TryGetValue(this, out var qty) && qty.Current is { } edit &&
+            SummaryQuantityMoney.TryGetValue(edit, out var amounts) ? amounts.Value ?? this :
+            PreviewFields.TryGetValue(this, out var key) && SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null
+                ? key.Money?.Value ?? this : this);
+        public string PreviewTotalCostText => PreviewText("t_cost", ShownMoney.Value.TotalCostText);
+        public string PreviewTotalSellText => PreviewText("t_sell", ShownMoney.Value.TotalSellText);
         private bool PreviewUnitMark(string field, bool fallback) =>
             PreviewFields.TryGetValue(this, out var key) && key.Key == field && key.Marked is bool mark &&
             SalePreviews.TryGetValue(this, out var slot) && slot.Text is not null ? mark : fallback;
@@ -125,27 +160,46 @@ public partial class EstimateView
         public string PreviewWorkSellText => PreviewText("w_usell", WorkSellText);
         public string PreviewSalePriceText => PreviewText("m_uprice", PriceUnitText);
 
-        internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null, bool? marked = null)
+        internal Action<PendingCellOutcome> BeginSalePricePreview(string text, string field = "m_uprice", string? markup = null, bool? marked = null,
+            Lazy<SummaryRow?>? money = null)
         {
             var slot = SalePreviews.GetValue(this, static _ => new PendingCellDisplay());
             var key = PreviewFields.GetValue(this, static _ => new());
             var previous = slot.Text is not null ? key.Key : null;
+            var moneyChanged = money is not null || key.Money is not null;
+            key.Money = money;
             key.Key = field;
             key.Markup = markup;
             key.Marked = marked;
             var edit = slot.Begin(text);
             if (previous is not null && previous != field) NotifySalePricePreview(previous);
             NotifySalePricePreview(field);
+            if (moneyChanged) NotifyMoneyPreview();
             return outcome =>
             {
-                if (slot.Complete(edit, outcome) && outcome == PendingCellOutcome.Rejected) NotifySalePricePreview(field);
+                if (!slot.Complete(edit, outcome) || outcome != PendingCellOutcome.Rejected) return;
+                var hadMoney = key.Money is not null;
+                key.Money = null;
+                NotifySalePricePreview(field);
+                if (hadMoney) NotifyMoneyPreview();
             };
         }
 
         internal void ClearSalePricePreview()
         {
             if (SalePreviews.TryGetValue(this, out var slot) && slot.Clear() && PreviewFields.TryGetValue(this, out var key))
+            {
+                var hadMoney = key.Money is not null;
+                key.Money = null;
                 NotifySalePricePreview(key.Key);
+                if (hadMoney) NotifyMoneyPreview();
+            }
+        }
+
+        private void NotifyMoneyPreview()
+        {
+            try { Notify(nameof(ShownMoney)); Notify(nameof(PreviewTotalCostText)); Notify(nameof(PreviewTotalSellText)); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }
 
         private void NotifySalePricePreview(string field)

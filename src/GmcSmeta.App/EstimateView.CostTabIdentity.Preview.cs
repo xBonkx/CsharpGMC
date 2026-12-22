@@ -17,7 +17,7 @@ public partial class EstimateView
     // may settle its token, never the next edit or a second visible row.
     private readonly Dictionary<PendingCellDisplay, CostTabIdentityPreview> _costTabPreviews = new();
 
-    private Action<PendingCellOutcome> BeginCostTabIdentityPreview(object row, string field, string text)
+    private Action<PendingCellOutcome> BeginCostTabIdentityPreview(object row, string field, string text, Lazy<SummaryRow?>? summaryMoney = null)
     {
         var (slots, property) = field switch
         {
@@ -28,6 +28,7 @@ public partial class EstimateView
         };
         var display = slots.GetValue(row, static _ => new());
         var pending = _costTabPreviews[display] = new(row, property, display, display.Begin(text));
+        if (summaryMoney is not null) SummaryQuantityMoney.Add(pending.Edit, summaryMoney);
         NotifyCostTabIdentityPreview(pending);
         return outcome =>
         {
@@ -86,6 +87,10 @@ public partial class EstimateView
         public string PreviewIdentityName => IdentityNamePreviews.TryGetValue(this, out var slot) ? slot.Text ?? Name : Name;
         public string PreviewIdentityUnit => IdentityUnitPreviews.TryGetValue(this, out var slot) ? slot.Text ?? Unit : Unit;
 
-        internal void NotifyIdentityPreview(string property) => Notify(property);
+        internal void NotifyIdentityPreview(string property)
+        {
+            Notify(property);
+            if (property == nameof(PreviewQtyText)) NotifyMoneyPreview();
+        }
     }
 }

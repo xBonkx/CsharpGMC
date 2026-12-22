@@ -504,7 +504,7 @@ public sealed class SummaryViewSourceTests
         Assert.Contains("Kind = \"pos\", IsOdd = odd, IsIndented = indented,", rows);
         Assert.Contains("QtyRaw = r.Ids.Count == 1 ? qty : \"\"", rows);
         Assert.Contains("PriceMark = price.Marked", rows);
-        Assert.Contains("MatMarginNeg = matMargin.Negative", rows);
+        Assert.Contains("(row.MatMarginText, row.MatMarginNeg) = SummaryMoneyDisplay.Margin(mCost, mSell)", rows);
     }
 
     [Fact]

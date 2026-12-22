@@ -539,7 +539,7 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding MCostText}" Style="{StaticResource SummaryMoney}"/>
+                        <TextBlock Text="{Binding ShownMoney.Value.MCostText}" Style="{StaticResource SummaryMoney}"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
@@ -558,7 +558,7 @@
                 </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
-                        <TextBlock Text="{Binding MSellText}" Style="{StaticResource SummaryMoney}"/>
+                        <TextBlock Text="{Binding ShownMoney.Value.MSellText}" Style="{StaticResource SummaryMoney}"/>
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
@@ -574,14 +574,14 @@
                                 local:TableColumnMenu.MenuTitle="Материалы · маржа" local:TableColumnMenu.DefaultHidden="True"
                                 Visibility="Collapsed" IsReadOnly="True"
                                 CellStyle="{StaticResource SumCellMat}" HeaderStyle="{StaticResource SumHdrMat}"
-                                Binding="{Binding MatLegacyMarginText}">
+                                ClipboardContentBinding="{Binding MatLegacyMarginText}" Binding="{Binding ShownMoney.Value.MatLegacyMarginText}">
                 <DataGridTextColumn.Header>
                     <TextBlock Text="Маржа" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="NoWrap" TextTrimming="None"/>
                 </DataGridTextColumn.Header>
                 <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding MatLegacyMarginNeg}" Value="True">
+                            <DataTrigger Binding="{Binding ShownMoney.Value.MatLegacyMarginNeg}" Value="True">
                                 <Setter Property="Foreground" Value="#DC2626"/>
                             </DataTrigger>
                         </Style.Triggers>
@@ -651,7 +651,7 @@
             <DataGridTextColumn Width="80" MinWidth="64" SortMemberPath="w_wcost" local:TableColumnMenu.MenuTitle="СМР · закупка ∑" IsReadOnly="True"
                                 CellStyle="{StaticResource SumCellWork}"
                                 HeaderStyle="{StaticResource SumHdrWork}"
-                                Binding="{Binding WCostText}"
+                                ClipboardContentBinding="{Binding WCostText}" Binding="{Binding ShownMoney.Value.WCostText}"
                                 ElementStyle="{StaticResource SummaryMoney}">
                 <DataGridTextColumn.Header>
                     <TextBlock Text="Закупка ∑" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="NoWrap" TextTrimming="None"/>
@@ -660,7 +660,7 @@
             <DataGridTextColumn Width="80" MinWidth="64" SortMemberPath="w_wsell" local:TableColumnMenu.MenuTitle="СМР · клиенту ∑" IsReadOnly="True"
                                 CellStyle="{StaticResource SumCellWork}"
                                 HeaderStyle="{StaticResource SumHdrWork}"
-                                Binding="{Binding WSellText}"
+                                ClipboardContentBinding="{Binding WSellText}" Binding="{Binding ShownMoney.Value.WSellText}"
                                 ElementStyle="{StaticResource SummaryMoney}">
                 <DataGridTextColumn.Header>
                     <TextBlock Text="Клиенту ∑" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="NoWrap" TextTrimming="None"/>
@@ -670,14 +670,14 @@
                                 local:TableColumnMenu.MenuTitle="СМР · маржа" local:TableColumnMenu.DefaultHidden="True"
                                 Visibility="Collapsed" IsReadOnly="True"
                                 CellStyle="{StaticResource SumCellWork}" HeaderStyle="{StaticResource SumHdrWork}"
-                                Binding="{Binding WorkLegacyMarginText}">
+                                ClipboardContentBinding="{Binding WorkLegacyMarginText}" Binding="{Binding ShownMoney.Value.WorkLegacyMarginText}">
                 <DataGridTextColumn.Header>
                     <TextBlock Text="Маржа" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="NoWrap" TextTrimming="None"/>
                 </DataGridTextColumn.Header>
                 <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding WorkLegacyMarginNeg}" Value="True">
+                            <DataTrigger Binding="{Binding ShownMoney.Value.WorkLegacyMarginNeg}" Value="True">
                                 <Setter Property="Foreground" Value="#DC2626"/>
                             </DataTrigger>
                         </Style.Triggers>
@@ -746,14 +746,14 @@
                                 local:TableColumnMenu.MenuTitle="Итого · общая маржа" local:TableColumnMenu.DefaultHidden="True"
                                 Visibility="Collapsed" IsReadOnly="True"
                                 CellStyle="{StaticResource SumCellMarg}" HeaderStyle="{StaticResource SumHdrMarg}"
-                                Binding="{Binding TotalLegacyMarginText}">
+                                ClipboardContentBinding="{Binding TotalLegacyMarginText}" Binding="{Binding ShownMoney.Value.TotalLegacyMarginText}">
                 <DataGridTextColumn.Header>
                     <TextBlock Text="Маржа ∑" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="NoWrap" TextTrimming="None"/>
                 </DataGridTextColumn.Header>
                 <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding TotalLegacyMarginNeg}" Value="True">
+                            <DataTrigger Binding="{Binding ShownMoney.Value.TotalLegacyMarginNeg}" Value="True">
                                 <Setter Property="Foreground" Value="#DC2626"/>
                             </DataTrigger>
                         </Style.Triggers>
@@ -763,14 +763,14 @@
             <DataGridTextColumn Width="90" MinWidth="72" SortMemberPath="mat_margin" local:TableColumnMenu.MenuTitle="Маржа материалов, ₽" IsReadOnly="True"
                                 CellStyle="{StaticResource SumCellMarg}"
                                 HeaderStyle="{StaticResource SumHdrMarg}"
-                                Binding="{Binding MatMarginText}">
+                                ClipboardContentBinding="{Binding MatMarginText}" Binding="{Binding ShownMoney.Value.MatMarginText}">
                 <DataGridTextColumn.Header>
                     <TextBlock Text="Маржа, ₽&#10;материалов" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="NoWrap" TextTrimming="None"/>
                 </DataGridTextColumn.Header>
                 <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding MatMarginNeg}" Value="True">
+                            <DataTrigger Binding="{Binding ShownMoney.Value.MatMarginNeg}" Value="True">
                                 <Setter Property="Foreground" Value="#DC2626"/>
                             </DataTrigger>
 
@@ -781,14 +781,14 @@
             <DataGridTextColumn Width="90" MinWidth="72" SortMemberPath="work_margin" local:TableColumnMenu.MenuTitle="Маржа работ, ₽" IsReadOnly="True"
                                 CellStyle="{StaticResource SumCellMarg}"
                                 HeaderStyle="{StaticResource SumHdrMarg}"
-                                Binding="{Binding WorkMarginText}">
+                                ClipboardContentBinding="{Binding WorkMarginText}" Binding="{Binding ShownMoney.Value.WorkMarginText}">
                 <DataGridTextColumn.Header>
                     <TextBlock Text="Маржа, ₽&#10;работ" TextAlignment="Center" HorizontalAlignment="Center" TextWrapping="NoWrap" TextTrimming="None"/>
                 </DataGridTextColumn.Header>
                 <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource SummaryMoney}">
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding WorkMarginNeg}" Value="True">
+                            <DataTrigger Binding="{Binding ShownMoney.Value.WorkMarginNeg}" Value="True">
                                 <Setter Property="Foreground" Value="#DC2626"/>
                             </DataTrigger>
 

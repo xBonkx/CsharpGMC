@@ -105,7 +105,8 @@ public partial class EstimateView
     private Task<EstimateLoad> ReadOwnedEstimateSnapshotAsync(string nonce, CancellationToken token,
         SqlWriteFeedCursor? probeCursor = null, IReadOnlySet<string>? probeKinds = null, string publishedRevision = "",
         SqlWriteFeedCursor? requiredDisplayed = null, SqlWriteFeedCursor? requiredObserved = null,
-        SqlWriteFeedCursor? attachFloor = null, CellReadback? sparse = null)
+        SqlWriteFeedCursor? attachFloor = null, CellReadback? sparse = null,
+        Action<EstimateDocument, DocRow, SqlWriteFeedCursor>? openingReady = null)
     {
         var pendingReadback = _scopedConfirmedReadback;
         var pending = pendingReadback?.Command;
@@ -165,6 +166,11 @@ public partial class EstimateView
                 .GetAwaiter().GetResult();
             var metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)
                 ?? throw new InvalidOperationException("Документ удалён или недоступен.");
+            // The immutable rows and exact KP owner are known. Allow passive first-frame
+            // preparation alongside edit witnesses; the full read alone can authorize writes.
+            if (metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } &&
+                document.ContractId == _contractId && metadata.Id == _contractId)
+                openingReady?.Invoke(document, metadata, cursor);
             // As in the legacy header, resolve only this linked child's parent
             // in the same Snapshot; no parent read for an ordinary document.
             var stageParent = metadata is { Kind: "kp", StageOf: int parentId } && parentId > 0 && parentId != metadata.Id &&
@@ -1221,8 +1227,9 @@ public partial class EstimateView
         if (_scopedCellReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
-                loaded.Cells is { } burstCells && _scopedCellReadbacks.Values.All(cell =>
-                    burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));
+                _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlTotalsArticleCommand article
+                    ? loaded.ArticleOriginal is { } observed && article.MatchesIndependentCost(cell.Receipt, observed)
+                    : loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)

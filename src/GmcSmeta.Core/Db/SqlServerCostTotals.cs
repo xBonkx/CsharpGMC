@@ -200,8 +200,15 @@ public static class SqlServerCostTotals
         var document = summary.DocumentTotals!;
         // The shared data contributes amounts only. The new Snapshot reads
         // the seven article inputs and current native authorisation separately.
-        var totals = BuildTotals(conn, contractId, summary, document, source.Rules, ct, tx, source.Summary);
-        return CompleteOwnedTotals(conn, tx, contractId, document.Kind, totals, checkpoint, ct);
+        CostTotalsData totals;
+        DisplayMetadata metadata;
+        using (StartupTrace.Measure("cost_totals_projection_and_metadata"))
+        {
+            metadata = ReadTotalsMetadata(conn, contractId, ct, tx);
+            totals = BuildTotalsFromMetadata(summary, document, source.Rules, metadata, ct, source.Summary);
+        }
+        return CompleteOwnedTotals(conn, tx, contractId, document.Kind, totals, checkpoint, ct,
+            stageGroupHint: metadata.StageOf is not null || metadata.FromStages);
     }
 
     // Shared scalar projection for canonical full read and scoped readback.
@@ -278,7 +285,13 @@ public static class SqlServerCostTotals
         if (prepared is not null && !ReferenceEquals(prepared.Data, summary))
             throw new ArgumentException("Prepared amounts belong to another summary.", nameof(prepared));
         using var timing = StartupTrace.Measure("cost_totals_projection_and_metadata");
-        DisplayMetadata metadata;
+        var metadata = ReadTotalsMetadata(conn, contractId, token, transaction);
+        return BuildTotalsFromMetadata(summary, totals, rules, metadata, token, prepared);
+    }
+
+    private static DisplayMetadata ReadTotalsMetadata(SqlConnection conn, int contractId, CancellationToken token,
+        SqlTransaction? transaction)
+    {
         using (var read = new SqlCommand(TotalsMetadataReadSql, conn))
         {
             if (transaction is not null) read.Transaction = transaction;
@@ -288,9 +301,8 @@ public static class SqlServerCostTotals
             var found = r.Read();
             token.ThrowIfCancellationRequested();
             if (!found) throw new ArgumentException("Документ не найден.");
-            metadata = ReadDisplayMetadata(r, token);
+            return ReadDisplayMetadata(r, token);
         }
-        return BuildTotalsFromMetadata(summary, totals, rules, metadata, token, prepared);
     }
 
     internal static CostTotalsData BuildTotalsFromMetadata(CostSummaryData summary, ContractTotals? totals,

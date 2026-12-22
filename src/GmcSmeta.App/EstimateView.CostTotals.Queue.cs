@@ -23,14 +23,25 @@ public partial class EstimateView
         internal PendingCellOutcome? Outcome { get; set; }
         internal Action? ClearFigures { get; set; }
         internal Action? RestoreTiles { get; set; }
+        internal List<TotalsBatchCell>? Batch { get; init; }
     }
+    private sealed record TotalsBatchCell(TotalsRow Row, decimal? NativeDisplay)
+    {
+        internal PendingCellOutcome? Outcome { get; set; }
+    }
+
     private TotalsPendingDisplay? _totalsPendingDisplay;
 
     private void ClearTotalsPendingDisplay(TotalsPendingDisplay? pending)
     {
         if (!ReferenceEquals(_totalsPendingDisplay, pending)) return;
         _totalsPendingDisplay = null;
-        pending?.Row.SetPendingDisplay(null, "");
+        if (pending?.Batch is { } batch)
+        {
+            foreach (var item in batch)
+                if (_totalsPendingDisplay is null) item.Row.SetPendingDisplay(null, "");
+        }
+        else pending?.Row.SetPendingDisplay(null, "");
         pending?.ClearFigures?.Invoke();
         pending?.RestoreTiles?.Invoke();
     }
@@ -73,6 +84,72 @@ public partial class EstimateView
         }
     }
 
+    // Internal costs on distinct lines of an ordinary unsigned КП have no
+    // dependency on each other's values. Customer amounts, modes and stage money
+    // retain the original one-command fence; even an ACK does not reopen a line.
+    private bool TotalsCostBurstField(TotalsRow row, string column) => column == "cost" &&
+        _doc is { Kind: "kp", IsStage: false } && !_inlineStagesOn &&
+        _estimate is { Locked: false, MoneyFromStages: false } && _scopedTotalsGridOriginal is
+            { LegalOwner: null, StageGroup: false, Locked.Value: false } original &&
+        PlainTotalsArticle(row, column) is { } article && ScopedArticleAvailable(original, article) &&
+        _costTotalsData?.MatchesShownArticle(row.Key, column, original.Value(article)) == true &&
+        _totalsFeedKinds?.Contains(SqlTotalsArticleCommand.FixtureKind) == true &&
+        _scopedCellBurst?.Accepted.Any(i => i.Field == TotalsField(row.Key, column)) != true;
+
+    private bool TotalsCostBurstOpen => _totalsPendingDisplay?.Batch is not null &&
+        _scopedCellBurst is { } burst && (burst.Running || _saveAwaitingReadback) &&
+        burst.Accepted.Count < SqlWriteQueueMode.MaxPendingCommands && ScopedCellBurstCurrent(burst, "totals");
+
+    private bool TrySubmitTotalsCost(TotalsTransportInput transport, string field, decimal? value, string input)
+    {
+        if (!transport.Direct || !TotalsCostBurstField(transport.Row, "cost") ||
+            !ReferenceEquals(transport, _totalsTransportInput) || !transport.Current() ||
+            _scopedReadNonce is not { } nonce || _scopedCursor is not { IsPartial: false } cursor ||
+            _estimate is not { } document || TotalsGrid is not { } grid ||
+            (_scopedCellBurst is null ? !ScopedEstimateReady(document) : !TotalsCostBurstOpen)) return false;
+        var command = SqlTotalsArticleCommand.CreateOwnedSchema32(nonce, transport.Original, Guid.NewGuid(), _scopedSession,
+            new Dictionary<SqlTotalsArticle, decimal?> { [transport.Article] = value });
+        var prepared = SqlWriteExecutor.Prepare(command.Intent, command);
+        if (!command.IsIndependentCost(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
+            return false;
+        var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
+            { CostTabOwner = transport.OwnerCurrent };
+        var connection = _sqlConnectionString; var session = _scopedSession;
+        var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
+        return EnqueueScopedBurstInput(burst, transport.Original.ContractId, field, input, "Итоги", prepared,
+            () => BeginTotalsCostPreview(transport, value),
+            CaptureCostGridIdleRow(grid, transport.Row, () => !_detached && IsLoaded && _visibleEstimateMode == "totals" &&
+                grid.IsVisible && ReferenceEquals(grid, TotalsGrid) && _sqlConnectionString == connection &&
+                _scopedReadNonce == nonce && _scopedSession == session && visit == _totalsFeedVisit && load == _totalsLoadVersion &&
+                ReferenceEquals(_estimate, document) && ReferenceEquals(_scopedCursor, cursor) && ReferenceEquals(grid.ItemsSource, source)));
+    }
+
+    private Action<PendingCellOutcome> BeginTotalsCostPreview(TotalsTransportInput transport, decimal? amount)
+    {
+        var pending = _totalsPendingDisplay ??= new(transport.Row) { Batch = [] };
+        var batch = pending.Batch!;
+        var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
+        var item = new TotalsBatchCell(transport.Row, value);
+        batch.Add(item);
+        pending.Outcome = null;
+        bool Owned() => ReferenceEquals(pending, _totalsPendingDisplay);
+        var display = amount is decimal n ? GmcSmeta.Core.Money.Format(n) : "—";
+        transport.Row.SetPendingDisplay("cost", display);
+        if (Owned() && transport.OwnerCurrent()) PreviewDirectTotalsTiles(transport, "cost", amount, pending, Owned);
+        return outcome =>
+        {
+            if (!Owned()) return;
+            item.Outcome = outcome;
+            pending.Outcome = batch.All(c => c.Outcome.HasValue) ? outcome : null;
+            if (outcome == PendingCellOutcome.Confirmed) return;
+            item.Row.SetPendingDisplay(outcome == PendingCellOutcome.Uncertain ? "cost" : null,
+                outcome == PendingCellOutcome.Uncertain ? display + " ?" : "");
+            // On refusal/unknown show only the confirmed totals until publication.
+            if (Owned()) pending.ClearFigures?.Invoke();
+            if (Owned()) pending.RestoreTiles?.Invoke();
+        };
+    }
+
     // Only the edited document is on this grid. Group writers change its selected
     // scalar as entered; shares and parent reconciliation belong to OTHER document IDs.
     // Never project those from this table, or change which writer/Undo is used.
@@ -95,6 +172,10 @@ public partial class EstimateView
             // Round-trip the native SQL FLOAT using the same conversion as the reader.
             var value = amount is decimal input ? GmcSmeta.Core.Money.FromDouble((double)input) : (decimal?)null;
             var preview = data.PreviewLine(transport.Row.Key, column, value);
+            if (pending.Batch is { } batch)
+                foreach (var item in batch)
+                    if (!ReferenceEquals(item.Row, transport.Row))
+                        preview = preview.PreviewLine(item.Row.Key, "cost", item.NativeDisplay);
             var (cost, sell) = preview.ArticleSubtotals();
             var (oldCost, oldSell) = data.ArticleSubtotals();
             pending.RestoreTiles = () => RenderTotalsTiles(data, view, oldCost, oldSell,
@@ -105,7 +186,7 @@ public partial class EstimateView
                 if (rows.Select(r => r.Key).SequenceEqual(projected.Select(r => r.Key)))
                 {
                     var changed = rows.Zip(projected).Where(pair => ReferenceEquals(pair.First, transport.Row) ||
-                        pair.First.IsSubtotal || pair.First.Kind is "vat" or "grand").ToArray();
+                        pending.Batch?.Any(item => ReferenceEquals(item.Row, pair.First)) == true || pair.First.IsSubtotal || pair.First.Kind is "vat" or "grand").ToArray();
                     pending.ClearFigures = () =>
                     {
                         foreach (var (row, next) in changed) row.ClearPendingFigures(next);
@@ -176,7 +257,8 @@ public partial class EstimateView
         // Submit sets its own pending flag before calling the admission guard.
         bool CurrentOwner() => !_detached && IsLoaded && IsVisible && IsEnabled &&
             TotalsPanel.IsVisible && _visibleEstimateMode == "totals" && !_totalsLoading && !_totalsBindingIncomplete && !_totalsProjection.IsPending &&
-            !_serverConflict && !_saveAwaitingReadback && _saveError is null && !_refreshing &&
+            !_serverConflict && (!_saveAwaitingReadback || _scopedCellBurst is { Running: false } && _totalsPendingDisplay?.Batch is not null) &&
+            _saveError is null && !_refreshing &&
             visit == _totalsFeedVisit && load == _totalsLoadVersion &&
             _totalsRevision.Length != 0 && _totalsRevision == _serverRevision && _publishedEstimateRevision == _serverRevision &&
             ReferenceEquals(document, _estimate) && ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(cursor, _totalsFeedOwner) &&
@@ -216,6 +298,11 @@ public partial class EstimateView
     {
         try
         {
+            if (column == "cost" && transport.Direct && TotalsCostBurstField(transport.Row, column))
+            {
+                if (TrySubmitTotalsCost(transport, field, value, input) || _scopedCellBurst is not null) return;
+                // Unsupported first input retains the original protected single-command route.
+            }
             var grid = TotalsGrid!;
             var destination = grid.CurrentCell;
             await ShowTotalsPendingAsync(transport, column, value, (isOwned, complete) =>

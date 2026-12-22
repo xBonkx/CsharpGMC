@@ -77,7 +77,9 @@ internal static class UiResponseChecks
         CheckPreparedSummaryClear();
         CheckPreparedSummaryGroupDisplay();
         CheckMaterialsBulkMarkup();
+        CheckMaterialsSupplierTree();
         CheckFilteredSummaryClearAndTransport();
+        CheckPreparedSummaryDependentAmounts();
         var material = new EstimateView.MaterialsRow { PriceText = "1", MarkupText = "5", Supplier = "старый" };
         var projection = new EstimateView.MaterialsRow { PriceText = "14", MarkupText = "350", MarkupWarn = true };
         var mark = material.BeginSalePreview(projection.MarkupText, EstimateView.MaterialDisplayCell.Markup, projection);
@@ -134,6 +136,40 @@ internal static class UiResponseChecks
         receipt(PendingCellOutcome.Rejected);
         Require(notifications.SequenceEqual(new[] { "PreviewSupplierText", "PreviewSupplierText" }),
             "Supplier preview invalidated unrelated columns or repainted on unknown outcome");
+    }
+
+    private static void CheckMaterialsSupplierTree()
+    {
+        var a = new CostMaterialsPosition(1, 8, null, "A", "м", 1m, 4m, 2m, null, "Старый", "", "", false);
+        var b = a with { Id = 2, Supplier = "Другой" };
+        var hidden = b with { Id = 3, ParentId = 2 };
+        var snapshot = new CostMaterialsData([(8, "S", false, null)], [a, b, hidden], 0m, null, false);
+        var target = new HashSet<long> { 1 };
+        var (rows, index) = EstimateView.BuildSupplierDisplayTree(snapshot, target, "Другой", 2, "sup_same", "name", new());
+        var header = rows.Single(r => r.IsSystemHeader);
+        Require(header.SupplierBranch == "Другой" && header.MemberIds.SequenceEqual(new long[] { 1, 2 }) &&
+            rows.Count == 4 && rows.Count(r => r.IsGroup && !r.IsSystemHeader) == 1 &&
+            snapshot.Positions[0].Supplier == "Старый", "Supplier draft split the wrong groups or mutated originals.");
+        var moved = rows.Single(r => r.PositionId == 1);
+        Require(moved.Parent is { IsGroup: true } merged && ReferenceEquals(merged.Parent, header),
+            "Merged supplier preview did not restore both tree levels.");
+        Require(index.FilterCurrent("Несуществующее", false, false, null).Count == 0 &&
+            index.FilterCurrent("", false, false, 8).Count == 2, "Supplier projection lost search or nested disclosure.");
+        var (cleared, _) = EstimateView.BuildSupplierDisplayTree(snapshot, target, "", 2, "sup", "kp", new());
+        Require(cleared.Where(r => r.IsSystemHeader).Select(r => r.SupplierBranch).SequenceEqual(new[] { "Другой", "" }) &&
+            cleared.All(r => r.PositionId != 3), "Clearing must put only moved roots in the final unspecified group.");
+        object displayOnly = new EstimateView.SupplierDisplayRow(moved);
+        var cell = new TextBlock();
+        cell.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("PendingSupplier") { Source = displayOnly });
+        Require(displayOnly is not EstimateView.MaterialsRow && cell.Text == "Другой",
+            "Detached rows must support the real WPF binding without being accepted by editors.");
+        var row = new EstimateView.MaterialsRow { Supplier = "Старый" };
+        var edit = row.BeginSalePreview("Ввод", EstimateView.MaterialDisplayCell.SupplierRequest);
+        Require(row.PendingSupplier == "Ввод …" && row.Supplier == "Старый", "Unconfirmed supplier text resembled a canonical name.");
+        row.CompleteSalePreview(edit, PendingCellOutcome.Uncertain);
+        Require(row.PendingSupplier == "Ввод ?", "Unknown supplier request lost its ambiguity.");
+        row.CompleteSalePreview(edit, PendingCellOutcome.Rejected);
+        Require(row.PendingSupplier == "Старый", "Rejected free-form supplier did not restore the previous name.");
     }
 
     private static void CheckMaterialsBulkMarkup()
@@ -196,6 +232,26 @@ internal static class UiResponseChecks
             "Headers with all plan values cleared stay blank, not missing");
         Require(EstimateView.PreparedSummaryPlanClearLabel(detail with { IsFact = true }, marks) is null,
             "An invoice fact must never be shown as cleared");
+    }
+
+    private static void CheckPreparedSummaryDependentAmounts()
+    {
+        var native = new CostSummaryRow(1, 2, "X", "м", 2m, "", 0m, 2.51m, 5m, 0m,
+            true, false, false, true, null, 1.255m, 2.5m, null, false, null, false, false);
+        var row = new EstimateView.SummaryRow { PositionId = 1, MemberIds = [1], TotalSellText = "1,23" };
+        var rows = new Dictionary<long, CostSummaryRow> { [1] = native, [2] = native with { Id = 2 } };
+        var complete = row.BeginSalePricePreview("1,26", money: new(() => EstimateView.PreparedSummaryMoneyLabel(row, rows)));
+        Require(row.ShownMoney.Value.MatMarginText == "—" && row.ShownMoney.Value.WorkMarginNeg &&
+            row.ShownMoney.Value.TotalLegacyMarginText == "-2,49" &&
+            row.PreviewTotalSellText == "2,51" && row.TotalSellText == "1,23", "Financial label overwrote raw values or rounded from visible unit price");
+        complete(PendingCellOutcome.Uncertain);
+        Require(row.PreviewTotalSellText == "2,51", "Unknown dropped the pending monetary row");
+        complete(PendingCellOutcome.Rejected);
+        Require(ReferenceEquals(row.ShownMoney.Value, row) && row.PreviewTotalSellText == "1,23", "Refused preview should show confirmed totals again");
+        var group = new EstimateView.SummaryRow { Kind = "system", MemberIds = [1, 2] };
+        Require(EstimateView.PreparedSummaryMoneyLabel(group, rows)?.TotalSellText == "5,02", "Group must sum rounded position values");
+        rows.Remove(2);
+        Require(EstimateView.PreparedSummaryMoneyLabel(group, rows) is null, "Do not replace an incomplete group");
     }
 
     private static void CheckFilteredSummaryClearAndTransport()

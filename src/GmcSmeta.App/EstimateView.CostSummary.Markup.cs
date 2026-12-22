@@ -87,12 +87,13 @@ public partial class EstimateView
                     c.Target.Field == "work_sell" && members.Contains(c.Target.Id) && c.Desired.Value is null or double)
                     .ToDictionary(c => c.Target.Id, c => c.Desired.Value is double value ? Money.FromDouble(value) : (decimal?)null);
                 if (prices.Count == 0) return;
+                var money = _costSummaryData is { } data ? SqlServerCostSummary.PreparedMoneyRows(data, ids, prepared.Intent.Changes) : null;
                 IEnumerable<SummaryRow> candidates = hit is { Kind: "pos" } ? [hit] : SummaryGrid.Items.OfType<SummaryRow>();
                 var labels = new Dictionary<SummaryRow, (string Sell, string? Markup)>(ReferenceEqualityComparer.Instance);
                 foreach (var row in candidates)
                     if (PreparedSummaryMarkupLabel(row, prices) is { } label) labels[row] = label;
                 pending = BeginSummaryDisplay(labels.Keys.ToArray(), row =>
-                    row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup, marked: false),
+                    row.BeginSalePricePreview(labels[row].Sell, "w_usell", labels[row].Markup, marked: false, money: SummaryMoneyForDisplay(row, money)),
                     () => current() && displayCurrent?.Invoke() != false);
             });
     }

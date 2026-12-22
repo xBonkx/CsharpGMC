@@ -20,6 +20,7 @@ internal sealed class SqlKsGroupCommand : ISqlWriteAdapter
     }
     private readonly Original original;
     private readonly SqlServerKsExplicitGroups.GroupPlan? group;
+    internal IReadOnlyList<SqlServerActs.ActInfo>? PreparedOrder=>group is {Field:"ks3_act_order"} ? group.Members : null;
     private readonly Ks3InitialCosts? correction;
     private readonly string? firstKey;
     private readonly string key;

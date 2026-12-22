@@ -1249,7 +1249,10 @@ public partial class EstimateView : UserControl
                 var scopedObserved = _scopedFeedCursor;
                 var cellReadback = scopedNonce is null ? null : CaptureCellReadback();
                 var attachFloor = _scopedAttachFloor;
-                var loaded = prefetchedScoped ?? await Task.Run(async () =>
+                var opening = prepareInitialRows && scopedNonce is not null && prefetchedScoped is null
+                    ? new TaskCompletionSource<(EstimateDocument, DocRow, SqlWriteFeedCursor)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                var readTask = prefetchedScoped is not null ? Task.FromResult(prefetchedScoped) : Task.Run(async () =>
                 {
                     // Explicit owned route: no legacy connection, revision or
                     // writer is opened beside the scoped protocol fixture.
@@ -1257,7 +1260,8 @@ public partial class EstimateView : UserControl
                         return await ReadOwnedEstimateSnapshotAsync(scopedNonce, token, scopedProbeCursor,
                             scopedProbeKinds, reusableRevision, requiredDisplayed: scopedDisplayed,
                             requiredObserved: scopedObserved, attachFloor: attachFloor,
-                            sparse: cellReadback).ConfigureAwait(false);
+                            sparse: cellReadback, openingReady: opening is null ? null :
+                                (doc, owner, cursor) => opening.TrySetResult((doc, owner, cursor))).ConfigureAwait(false);
                     StartupTrace.Mark("estimate_sql_slot_wait_begin");
                     using (StartupTrace.MeasureElapsed("estimate_sql_slot_wait"))
                         await ReloadSqlSlots.WaitAsync(token).ConfigureAwait(false);
@@ -1364,12 +1368,25 @@ public partial class EstimateView : UserControl
                     finally { ReloadSqlSlots.Release(); }
                 }, token);
 
-                // SQL resources and the read slot have already been released.
-                // No live view model or WPF object is touched by this worker.
+                EstimateDocument? preparedDocument = null;
                 List<EditableEstimateRow>? initialRows = null;
                 EstimateRowViewIndex.InitialProjection? initialProjection = null;
-                if (prepareInitialRows && loaded.Estimate is { } initial)
+                async Task PrepareOpeningAsync()
                 {
+                    if (!prepareInitialRows) return;
+                    if (opening is not null) await Task.WhenAny(readTask, opening.Task);
+                    // Do not miss the first visual attachment if SQL supplied rows before layout.
+                    EstimateDocument? initial;
+                    DocRow? metadata;
+                    SqlWriteFeedCursor? cursor;
+                    if (opening?.Task.IsCompletedSuccessfully == true && !readTask.IsCompleted && IsLoaded)
+                        (initial, metadata, cursor) = await opening.Task;
+                    else
+                    {
+                        var complete = await readTask;
+                        (initial, metadata, cursor) = (complete.Estimate, complete.Metadata, complete.ScopedCursor);
+                    }
+                    if (initial is null) return;
                     var prepareProjection = CanPrepareInitialEstimateProjection();
                     var collapsed = prepareProjection ? new HashSet<int>(_collapsedSectionIds) : null;
                     var expanded = prepareProjection ? new HashSet<int>(_expandedAreaSummaries) : null;
@@ -1377,7 +1394,7 @@ public partial class EstimateView : UserControl
                     var viewportVisit = _scopedEstimateVisit;
                     var viewportDocument = _doc;
                     bool ViewportOwnerCurrent() =>
-                        _reloadGate.IsLatest(request) && !token.IsCancellationRequested &&
+                        !readTask.IsFaulted && !readTask.IsCanceled && _reloadGate.IsLatest(request) && !token.IsCancellationRequested &&
                         (visit == viewportVisit || startingBeforeFirstAttach && viewportVisit == 1) &&
                         viewportVisit == _scopedEstimateVisit && IsLoaded && EstimateTablePanel.IsVisible &&
                         _estimate is null && _rows.Count == 0 && _positionFromSearch is null &&
@@ -1385,13 +1402,13 @@ public partial class EstimateView : UserControl
                         CanPrepareInitialEstimateProjection() && !HasUnsettledCacheWrites &&
                         !HasActiveEstimateEdit() && !HasActiveCostGridEdit() &&
                         ReferenceEquals(viewportDocument, _doc) &&
-                        loaded.Metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } previewMetadata &&
+                        metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } previewMetadata &&
                         MatchesDocumentIdentity(previewMetadata) && initial.ContractId == _contractId &&
                         Window.GetWindow(this) is MainWindow shell && shell.IsCurrentEstimatePage(_contractId, _objectId, this) &&
                         scopedNonce is not null && scopedNonce == _scopedReadNonce &&
                         ReferenceEquals(scopedDisplayed, _scopedCursor) && ReferenceEquals(scopedObserved, _scopedFeedCursor) &&
                         ReferenceEquals(attachFloor, _scopedAttachFloor) &&
-                        loaded.ScopedCursor is { IsPartial: false } previewCursor &&
+                        cursor is { IsPartial: false } previewCursor &&
                         (attachFloor is null || previewCursor.IsCompletedContinuationOf(attachFloor)) &&
                         (scopedDisplayed is null || previewCursor.IsCompletedContinuationOf(scopedDisplayed)) &&
                         (scopedObserved is null || previewCursor.IsCompletedContinuationOf(scopedObserved)) &&
@@ -1426,7 +1443,7 @@ public partial class EstimateView : UserControl
                         // A cancelled or failed worker may finish without a
                         // prefix. Never wait for that missing notification.
                         await Task.WhenAny(viewportReady.Task, preparation);
-                        if (!preparation.IsCompleted && viewportReady.Task.IsCompletedSuccessfully && ViewportOwnerCurrent())
+                        if ((!preparation.IsCompleted || !readTask.IsCompleted) && viewportReady.Task.IsCompletedSuccessfully && ViewportOwnerCurrent())
                         {
                             var viewport = await viewportReady.Task;
                             ShowInitialEstimateViewport(request, viewport);
@@ -1434,7 +1451,13 @@ public partial class EstimateView : UserControl
                         }
                     }
                     (initialRows, initialProjection) = await preparation;
+                    preparedDocument = initial;
                 }
+
+                // Join both branches even on failure. No partial data or cursor enters the live grid.
+                await Task.WhenAll(readTask, PrepareOpeningAsync());
+                var loaded = await readTask;
+                if (!ReferenceEquals(preparedDocument, loaded.Estimate)) (initialRows, initialProjection) = (null, null);
 
                 // Scoped Pilot-only test seam. SQL resources are already released.
                 if (DelayedReadCheck is { } pause)
