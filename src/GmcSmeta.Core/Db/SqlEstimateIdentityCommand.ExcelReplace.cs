@@ -159,7 +159,7 @@ internal sealed partial class SqlEstimateIdentityCommand
             if(children.Length!=0 && checkpoint.Cursor.Version!=shown.Version)
                 throw new SqlWriteDependencyException("Изменился исходный снимок комплектующих. Откройте замену заново.");
             var family=children.Length==0?null:new ExcelReplacementFamily(Array.AsReadOnly(children),
-                ReadExcelReplacementFamily(conn,tx,original.Owner.ContractId,children,ct,pin:false));
+                ReadExcelReplacementFamily(conn,tx,original.Owner,children,ct,pin:false));
             var command=new SqlEstimateIdentityCommand(original,ExcelReplaceKind,ids,before,after,null,Guid.NewGuid(),session,
                 excelReplacementSections:sections,excelReplacementFamily:family);
             command.RequireExcelReplacementSections(conn,tx,ct);
@@ -193,11 +193,12 @@ internal sealed partial class SqlEstimateIdentityCommand
         return result;
     }
 
-    private static string ReadExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,long contract,
+    private static string ReadExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,SqlSectionIdentity owner,
         IReadOnlyList<Row> children,CancellationToken ct,bool pin)
     {
         using var cmd=new SqlCommand {Connection=conn,Transaction=tx};
-        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=contract;
+        cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=owner.ContractId;
+        cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=owner.ObjectId;
         var ids=BindExcelReplacementIds(cmd,children.Select(r=>r.Id).ToArray());
         var hold=pin?" WITH(ROWLOCK,HOLDLOCK,FORCESEEK)":"";
         cmd.CommandText=$"""
@@ -205,14 +206,26 @@ internal sealed partial class SqlEstimateIdentityCommand
             WHERE sy.contract_id=@contract AND p.id IN ({ids}) AND p.out_of_kp=0 AND p.stage_src IS NULL
               AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.parent_id=p.id AND c.id NOT IN ({ids}))
               AND NOT EXISTS(SELECT 1 FROM dbo.positions c{hold} WHERE c.stage_src=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a{hold} WHERE a.position_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.procurement q{hold} WHERE q.position_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.movements m{hold} WHERE m.position_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines s{hold} WHERE s.position_id=p.id)
             ORDER BY p.id;
+            SELECT q.* FROM dbo.procurement q{hold} WHERE q.position_id IN ({ids}) ORDER BY q.id;
+            SELECT m.*,CASE WHEN m.shipment_id IS NULL OR (h.object_id=@object AND h.fixed=0) THEN 1 ELSE 0 END AS allowed
+            FROM dbo.movements m{hold} LEFT JOIN dbo.shipments h{hold} ON h.id=m.shipment_id
+            WHERE m.position_id IN ({ids}) ORDER BY m.id;
+            SELECT s.*,CASE WHEN h.object_id=@object AND h.fixed=0 THEN 1 ELSE 0 END AS allowed
+            FROM dbo.shipment_lines s{hold} LEFT JOIN dbo.shipments h{hold} ON h.id=s.shipment_id
+            WHERE s.position_id IN ({ids}) ORDER BY s.id;
+            SELECT a.*,CASE WHEN h.contract_id=@contract AND h.signed = 0 THEN 1 ELSE 0 END AS allowed
+            FROM dbo.act_lines a{hold} LEFT JOIN dbo.acts h{hold} ON h.id=a.act_id
+            WHERE a.position_id IN ({ids}) ORDER BY a.id;
             """;
         using var cancel=SqlReadCancellation.Register(cmd,ct);
         using var reader=SqlReadCancellation.ExecuteReader(cmd,ct);
+        return ExcelFamilyDigest(reader,children,ct);
+    }
+
+    internal static string ExcelFamilyDigest(System.Data.Common.DbDataReader reader,
+        IReadOnlyList<Row> children,CancellationToken ct)
+    {
         using var hash=SHA256.Create();
         using var stream=new CryptoStream(Stream.Null,hash,CryptoStreamMode.Write);
         using var writer=new BinaryWriter(stream);
@@ -220,13 +233,25 @@ internal sealed partial class SqlEstimateIdentityCommand
         var system=reader.GetOrdinal("system_id");
         var parent=reader.GetOrdinal("parent_id");
         var budget=new SqlFeedProjectionBudget();
-        if(reader.FieldCount is <3 or >128) throw new SqlWriteDependencyException("Не подтверждена структура комплектующих.");
-        writer.Write(reader.FieldCount);
-        for(var i=0;i<reader.FieldCount;i++)
+        void Header()
         {
-            writer.Write(reader.GetName(i));
-            writer.Write(reader.GetDataTypeName(i));
+            if(reader.FieldCount is <3 or >128) throw new SqlWriteDependencyException("Не подтверждена структура комплектующих.");
+            writer.Write(reader.FieldCount);
+            for(var i=0;i<reader.FieldCount;i++)
+            {
+                writer.Write(reader.GetName(i));
+                writer.Write(reader.GetDataTypeName(i));
+            }
         }
+        void WriteRow()
+        {
+            for(var i=0;i<reader.FieldCount;i++)
+            {
+                if(reader.GetFieldType(i)==typeof(string)) budget.Charge(reader,i);
+                SqlNativeValueWitness.WriteEvidence(writer,reader,i,ct);
+            }
+        }
+        Header();
         foreach(var child in children)
         {
             ct.ThrowIfCancellationRequested();
@@ -234,13 +259,25 @@ internal sealed partial class SqlEstimateIdentityCommand
                 SqlInteger.ReadInt64(reader,system)!=child.System || reader.IsDBNull(parent) ||
                 SqlInteger.ReadInt64(reader,parent)!=child.Parent)
                 throw new SqlWriteDependencyException("Изменились состав или связи комплектующих; замена отменена.");
-            for(var i=0;i<reader.FieldCount;i++)
-            {
-                if(reader.GetFieldType(i)==typeof(string)) budget.Charge(reader,i);
-                SqlNativeValueWitness.WriteEvidence(writer,reader,i,ct);
-            }
+            WriteRow();
         }
-        if(reader.Read() || reader.NextResult()) throw new SqlWriteDependencyException("Не подтверждён весь состав комплектующих.");
+        if(reader.Read()) throw new SqlWriteDependencyException("Не подтверждён весь состав комплектующих.");
+        for(var set=0;set<4;set++)
+        {
+            if(!reader.NextResult()) throw new SqlWriteDependencyException("Нет снимка связей комплектующих.");
+            Header();
+            var count=0;
+            while(reader.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                if(set!=0 && reader.GetInt32(reader.FieldCount-1)!=1)
+                    throw new SqlWriteDependencyException("Комплектующая связана с чужим, подписанным или закреплённым документом.");
+                writer.Write(++count);
+                WriteRow();
+            }
+            writer.Write(0);
+        }
+        if(reader.NextResult()) throw new SqlWriteDependencyException("Лишний снимок связей комплектующих.");
         writer.Flush();
         stream.FlushFinalBlock();
         return Convert.ToHexString(hash.Hash!);
@@ -249,7 +286,7 @@ internal sealed partial class SqlEstimateIdentityCommand
     private void RequireExcelReplacementFamily(SqlConnection conn,SqlTransaction tx,CancellationToken ct,bool pin)
     {
         if(excelReplacementFamily is { } family &&
-            ReadExcelReplacementFamily(conn,tx,original.Owner.ContractId,family.Children,ct,pin)!=family.Digest)
+            ReadExcelReplacementFamily(conn,tx,original.Owner,family.Children,ct,pin)!=family.Digest)
             throw new SqlWriteDependencyException("Данные комплектующих изменились; замена отменена.");
     }
 

@@ -1,3 +1,4 @@
+using System.Data;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 
@@ -127,7 +128,8 @@ public sealed class ScopedExcelReplaceTests
             .Split("private void RequireExcelReplacementFamily(",2)[0];
         foreach(var edge in new[]{"c.parent_id=p.id","c.stage_src=p.id","dbo.act_lines","dbo.procurement","dbo.movements","dbo.shipment_lines"})
             Assert.Contains(edge,family);
-        Assert.DoesNotContain("signed=0",family);
+        Assert.Contains("h.contract_id=@contract AND h.signed = 0",family);
+        Assert.Contains("h.object_id=@object AND h.fixed=0",family);
         Assert.Contains("sy.contract_id=@contract",family);
         Assert.Contains("SqlInteger.ReadInt64(reader,parent)!=child.Parent",family);
         Assert.Contains("SqlNativeValueWitness.WriteEvidence",family);
@@ -139,4 +141,42 @@ public sealed class ScopedExcelReplaceTests
         var read=AppResourceSource.ReadSource("../GmcSmeta.Core/Db/SqlEstimateIdentityCommand.Sql.cs");
         Assert.Contains("RequireExcelReplacementFamily(conn, tx, token, pin:false)",read);
     }
+
+    private static string FamilyDigest(int? purchase=100,int denied=-1,int sets=4,int parent=10)
+    {
+        var data=new DataSet();
+        DataTable Table(params string[] fields)
+        {
+            var table=data.Tables.Add();
+            foreach(var field in fields) table.Columns.Add(field,typeof(int));
+            return table;
+        }
+        Table("id","system_id","parent_id").Rows.Add(11,17,parent);
+        for(int i=0;i<sets;i++)
+        {
+            var table=Table("id","position_id",i==0?"amount":"allowed");
+            if(i!=0 || purchase.HasValue) table.Rows.Add(42,11,i==0?purchase!.Value:i==denied?0:1);
+        }
+        using var reader=data.CreateDataReader();
+        return SqlEstimateIdentityCommand.ExcelFamilyDigest(reader,[Row(11,17,10)],default);
+    }
+
+    [Fact]
+    public void FamilyEvidenceDetectsPurchaseChangesAndRemovedLinks()
+    {
+        var baseline=FamilyDigest();
+        Assert.Equal(baseline,FamilyDigest());
+        Assert.NotEqual(baseline,FamilyDigest(101));
+        Assert.NotEqual(baseline,FamilyDigest(null));
+        Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(parent:12));
+        Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(sets:3));
+        Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(sets:5));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void FamilyEvidenceRejectsProtectedOrForeignDocuments(int set) =>
+        Assert.Throws<SqlWriteDependencyException>(()=>FamilyDigest(denied:set));
 }
