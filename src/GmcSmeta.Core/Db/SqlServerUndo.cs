@@ -535,40 +535,50 @@ public static partial class SqlServerUndo
             throw new InvalidOperationException("Документ исчез во время отмены.");
     }
 
-    /// <summary>Вставить строки с исходными id: IDENTITY_INSERT на время операции; подразделы после родителей.</summary>
+    // Validate the entire forest before enabling IDENTITY_INSERT. SQL int,
+    // smallint and bigint may all occur in snapshots from earlier deployments.
+    internal static List<Dictionary<string, object?>> RestoreOrder(List<Dictionary<string, object?>> rows)
+    {
+        var roots = new List<Dictionary<string, object?>>(rows.Count);
+        var children = new Dictionary<long, List<Dictionary<string, object?>>>();
+        var ids = new HashSet<long>();
+        foreach (var row in rows)
+        {
+            if (!ids.Add(SqlInteger.RequireInt64(row["id"])))
+                throw new InvalidOperationException("Повторяющийся ID в снимке.");
+            if (!row.TryGetValue("parent_id", out var value) || value is null or DBNull)
+                roots.Add(row);
+            else
+            {
+                var parent = SqlInteger.RequireInt64(value);
+                if (!children.TryGetValue(parent, out var group)) children[parent] = group = [];
+                group.Add(row);
+            }
+        }
+        for (var i = 0; i < roots.Count; i++)
+            if (children.TryGetValue(SqlInteger.RequireInt64(roots[i]["id"]), out var group))
+                roots.AddRange(group);
+        if (roots.Count != rows.Count)
+            throw new InvalidOperationException("Цикл или отсутствующий родитель в снимке.");
+        return roots;
+    }
+
+    /// <summary>Восстановление исходных ID в транзакции вызывающей команды.</summary>
     private static void InsertRows(SqlConnection conn, SqlTransaction tx, string table,
         List<Dictionary<string, object?>> rows, Dictionary<string, object?>? overrides = null)
     {
         if (rows.Count == 0) return;
-        // Дерево (systems/positions) нельзя вставить в произвольном порядке — FK на parent_id.
-        var pending = new Queue<Dictionary<string, object?>>(rows);
-        var inserted = new HashSet<long?> { null };
-        var guard = 0;
-        while (pending.Count > 0)
+        var batch = RestoreOrder(rows);
+        var cols = batch[0].Keys.Concat(overrides?.Keys.AsEnumerable() ?? []).Distinct().ToList();
+        if (batch.Any(row => row.Count != batch[0].Count || row.Keys.Any(k => !batch[0].ContainsKey(k))))
+            throw new InvalidOperationException("Неодинаковые поля строк в снимке.");
+        using (var on = new SqlCommand($"SET IDENTITY_INSERT dbo.[{table}] ON", conn, tx))
+            on.ExecuteNonQuery();
+        try
         {
-            if (++guard > rows.Count + 1)
-                throw new InvalidOperationException("Испорченные ссылки на родителей в снимке.");
-            var batch = new List<Dictionary<string, object?>>();
-            var count = pending.Count;
-            for (var i = 0; i < count; i++)
-            {
-                var row = pending.Dequeue();
-                object? parent = row.TryGetValue("parent_id", out var value) ? value : null;
-                var parentKey = parent is long l ? l : (long?)null;
-                if (inserted.Contains(parentKey)) batch.Add(row);
-                else pending.Enqueue(row);
-            }
-            if (batch.Count == 0) continue;   // защита циклом выше
-
-            var cols = (overrides is null
-                    ? batch[0].Keys
-                    : batch[0].Keys.Concat(overrides.Keys))
-                .Distinct().ToList();
-            using (var on = new SqlCommand($"SET IDENTITY_INSERT dbo.[{table}] ON", conn, tx))
-                on.ExecuteNonQuery();
             foreach (var row in batch)
             {
-                var names = string.Join(", ", cols.Select(c => $"[{c}]"));
+                var names = string.Join(", ", cols.Select(c => "[" + c.Replace("]", "]]") + "]"));
                 var pars = string.Join(", ", cols.Select((c, i) => $"@p{i}"));
                 using var cmd = new SqlCommand(
                     $"INSERT dbo.[{table}] ({names}) VALUES ({pars})", conn, tx);
@@ -587,10 +597,20 @@ public static partial class SqlServerUndo
                 }
                 cmd.ExecuteNonQuery();
             }
-            using (var off = new SqlCommand($"SET IDENTITY_INSERT dbo.[{table}] OFF", conn, tx))
+        }
+        finally
+        {
+            try
+            {
+                using var off = new SqlCommand($"SET IDENTITY_INSERT dbo.[{table}] OFF", conn, tx);
                 off.ExecuteNonQuery();
-            foreach (var row in batch)
-                inserted.Add(SqlInteger.RequireInt64(row["id"]));
+            }
+            catch
+            {
+                // A failed session reset must not leak into a later pooled write.
+                SqlConnection.ClearPool(conn);
+                throw;
+            }
         }
     }
 
