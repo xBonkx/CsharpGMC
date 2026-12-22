@@ -444,7 +444,7 @@ public partial class EstimateView
     {
         if (row.IsSub && field == "qty") return MaterialsComponentBurstReady(row);
         if (_scopedCellBurst is { } active && ContainsMaterialComponent(active) &&
-            (field != "price" || !MaterialsMixedSaleSourceReady(active, row))) return false;
+            (field is not ("price" or "purchase_price") || !MaterialsMixedRootPriceSourceReady(active,row))) return false;
         if (field is "name" or "unit")
             return !_materialsFilterDeferred && MaterialsPanel.IsVisible && _scopedMaterialsCursor is { } visible &&
                 (_materialsMode != "sup" || row.Parent is { } header && GridSelectionScope.IsCurrentRow(MaterialsGrid, header)) &&
@@ -492,8 +492,8 @@ public partial class EstimateView
         if (!Owns() || row.IsSub && (!MaterialsComponentBurstReady(row) ||
             !MaterialsComponentIntentReady(row, prepared))) return false;
         if (!row.IsSub && _scopedCellBurst is { } active && ContainsMaterialComponent(active) &&
-            (!MaterialsMixedSaleSourceReady(active,row) || !SqlServerCostSummary.IndependentMaterialComponentSale(active.Accepted[0].Command,prepared) ||
-             row.Source is not { } native || !SqlServerCostSummary.MatchesRootSaleSnapshot(prepared,native))) return false;
+            (!MaterialsMixedRootPriceSourceReady(active,row) || !SqlServerCostSummary.IndependentMaterialComponentPrice(active.Accepted[0].Command,prepared) ||
+             row.Source is not { } native || !SqlServerCostSummary.MatchesRootPriceSnapshot(prepared,native))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         if (!CostRowPriceIntentReady(burst, id, prepared, () => CanComposeMaterialsPricePreview(row, prepared))) return false;
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
@@ -567,7 +567,8 @@ public partial class EstimateView
                 QueueMaterialsCostTabIdentity(editor, identity, input);
                 return true;
             }
-            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
+            var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row,
+                unsignedMixedPlan: !row.IsSub && field == "purchase_price" && _scopedCellBurst is { } series && ContainsMaterialComponent(series));
             if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field) &&
                 (!row.IsSub || MaterialsComponentIntentReady(row, prepared)))
                 return AcceptMaterialsScalar(editor, prepared, input);
@@ -668,7 +669,7 @@ public partial class EstimateView
     }
 
     private SqlWritePreparedCommand PrepareScopedMaterialsEdit(ScopedCells? originals, string nonce,
-        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups, bool clearSalePrice = false, MaterialsRow? markupRow = null)
+        string field, long[] ids, string input, IReadOnlyList<MaterialsRow> groups, bool clearSalePrice = false, MaterialsRow? markupRow = null, bool unsignedMixedPlan = false)
     {
         var operation = Guid.NewGuid();
         var value = input.Trim();
@@ -751,6 +752,7 @@ public partial class EstimateView
                     ? SqlPurchasePriceKeyCommand.CreateOwnedMaterialsRootPrice(nonce, rows[0], operation, _scopedSession, value)
                     : SqlPurchasePriceKeyCommand.CreateOwnedLogical(nonce, rows[0], operation, _scopedSession, value,
                         requireInEstimate: true, clearMaterialsPrice: clearSalePrice);
+            if (unsignedMixedPlan) command = command.WithUnsignedComponentPlan();
             return SqlWriteExecutor.Prepare(command.Intent, command);
         }
     }

@@ -162,7 +162,7 @@ public partial class EstimateView
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
             {
-                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Sale);
+                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Projection);
                 if (sparseCells is not null)
                     document = EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
                         .GetAwaiter().GetResult();
@@ -400,7 +400,7 @@ public partial class EstimateView
                 // The exact sparse owned-only window cannot change the confirmed membership.
                 // A full fallback must resolve the key against every visible and hidden root.
                 EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document)) &&
-                    (purchasePair.Sale is null || purchasePair.Sale.Matches(cells) && purchasePair.Sale.MatchesDisplay(document))
+                    (purchasePair.Projection is null || purchasePair.Projection.Matches(cells) && purchasePair.Projection.MatchesDisplay(document))
                     ? purchasePair.Operation : null,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
@@ -947,6 +947,7 @@ public partial class EstimateView
     {
         var queue = _scopedQueue;
         _scopedQueue = null;
+        _clearPreparedPurchasePreview?.Invoke();
         _scopedCellBurst = null;
         if (queue is not null) _ = queue.SealScopedAndDrainAsync();
     }

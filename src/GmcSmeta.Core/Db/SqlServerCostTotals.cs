@@ -46,9 +46,10 @@ public sealed record CostTotalsData(
             ? line with { Cost = CostArticleProjection.DisplayCost(value) } : line).ToArray()
     };
 
-    internal CostTotalsData WithClientLine(string key, decimal? value) => this with
+    internal CostTotalsData WithClientLine(string key, decimal? value, (string Key, decimal Value)? second = null) => this with
     {
-        Lines = Lines.Select(line => line.Key == key ? line with { Sell = value ?? 0m } : line).ToArray()
+        Lines = Lines.Select(line => line.Key == key ? line with { Sell = value ?? 0m }
+            : second is { } next && line.Key == next.Key ? line with { Sell = next.Value } : line).ToArray()
     };
 
     public CostTotalsData PreviewLine(string key, string column, decimal? value)
@@ -187,8 +188,7 @@ public static class SqlServerCostTotals
 
             string? Key(SqlTotalsArticle a) => a switch
             {
-                SqlTotalsArticle.PnrCost or SqlTotalsArticle.PnrAmount => "pnr",
-                SqlTotalsArticle.TransportCost or SqlTotalsArticle.TransportAmount => "trans",
+                SqlTotalsArticle.PnrCost => "pnr", SqlTotalsArticle.TransportCost => "trans",
                 SqlTotalsArticle.ConsumablesCost => "consumables", SqlTotalsArticle.OtherCost => "other",
                 SqlTotalsArticle.ReserveCost => "reserve", _ => null
             };
@@ -203,10 +203,12 @@ public static class SqlServerCostTotals
             if (projected is not null && other is { } cost && !SqlTotalsArticlePolicy.IsClient(cost))
                 projected = ApplyExpense(projected, cost);
             if (projected is null) return null;
-            var sale = SqlTotalsArticlePolicy.IsClient(selected) ? selected : other;
-            if (sale is not { } client || !SqlTotalsArticlePolicy.IsClient(client)) return projected;
-            if (Key(client) is not { } key || fresh.Value(client).Value is not (null or double)) return null;
-            var value = Native(client);
+            bool Changed(SqlTotalsArticle a) => a == selected || a == other;
+            var transportChanged = Changed(SqlTotalsArticle.TransportAmount);
+            var pnrChanged = Changed(SqlTotalsArticle.PnrAmount);
+            if (!transportChanged && !pnrChanged) return projected;
+            if (transportChanged && fresh.Value(SqlTotalsArticle.TransportAmount).Value is not (null or double) ||
+                pnrChanged && fresh.Value(SqlTotalsArticle.PnrAmount).Value is not (null or double)) return null;
 
             // Both the stored scalar and the client subtotal have an exact native
             // witness. Nothing in this window can change the material/SMR basis,
@@ -223,9 +225,13 @@ public static class SqlServerCostTotals
                 GmcSmeta.Core.Domain.Totals.WithClientArticles(basis, Data.VatTop, basis.Transport, basis.Pnr) != basis)
                 return null;
             document = GmcSmeta.Core.Domain.Totals.WithClientArticles(basis, Data.VatTop,
-                client == SqlTotalsArticle.TransportAmount ? value ?? 0m : basis.Transport,
-                client == SqlTotalsArticle.PnrAmount ? value ?? 0m : basis.Pnr);
-            return projected.WithClientLine(key, value) with { Vat = DisplayVat(document, Data.VatTop), Total = document.Total };
+                transportChanged ? Native(SqlTotalsArticle.TransportAmount) ?? 0m : basis.Transport,
+                pnrChanged ? Native(SqlTotalsArticle.PnrAmount) ?? 0m : basis.Pnr);
+            // Both native inputs must enter the SAME calculation. Never accumulate
+            // VAT/discount from a partial client postimage between two receipts.
+            var lines = transportChanged ? projected.WithClientLine("trans", document.Transport,
+                pnrChanged ? ("pnr", document.Pnr) : null) : projected.WithClientLine("pnr", document.Pnr);
+            return lines with { Vat = DisplayVat(document, Data.VatTop), Total = document.Total };
         }
     }
 

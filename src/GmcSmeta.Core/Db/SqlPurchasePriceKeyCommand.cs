@@ -59,11 +59,46 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     internal bool TryGetInteractiveEstimatePurchase(out decimal price) =>
         TryGetInteractiveEstimatePrice(SqlPositionNumericField.PurchasePrice, out price);
 
-    internal bool TryGetInteractiveEstimatePrice(SqlPositionNumericField field, out decimal price)
+    internal bool TryGetInteractiveEstimatePrice(SqlPositionNumericField field, out decimal price) =>
+        TryGetEstimateGroupPrice(field, MaxInteractivePurchaseMembers, out price);
+
+    // Prepared only by the background group editor, against its immutable whole-contract identity.
+    // The established direct-adapter budget is distinct from the synchronous editor budget.
+    internal sealed class PreparedPurchase
+    {
+        private PreparedPurchase(SqlPurchasePriceKeyCommand command, decimal price) => (Command,Price) = (command,price);
+        internal SqlPurchasePriceKeyCommand Command { get; }
+        internal decimal Price { get; }
+        internal static PreparedPurchase? From(SqlPurchasePriceKeyCommand command, SqlEstimateIdentityOriginal identity, string key) =>
+            command.ProvesPreparedPurchase(identity,key,out var price) ? new(command,price) : null;
+    }
+
+    private bool ProvesPreparedPurchase(SqlEstimateIdentityOriginal identity, string key, out decimal price)
+    {
+        price = 0m;
+        if (originals.Length <= MaxInteractivePurchaseMembers ||
+            !TryGetEstimateGroupPrice(SqlPositionNumericField.PurchasePrice, SqlPurchasePriceWriteCommand.MaxPositions, out price) ||
+            identity.Nonce != FixtureNonce || identity.Owner is not { Locked: false, Kind: "kp", BaseContractId: null, StageOf: null } owner ||
+            owner.ContractId != originals[0].Identity.ContractId || owner.ObjectId != originals[0].Identity.ObjectId ||
+            owner.ProtocolEpoch != Intent.ProtocolEpoch || !MatchesOwnedGroupComposition(identity.Group(key))) return false;
+        var desired = Changes(0).Price.Desired;
+        for (var i = 0; i < originals.Length; i++)
+        {
+            var n = originals[i].Identity;
+            if (!identity.Rows.TryGetValue(n.PositionId, out var root) ||
+                root is not { Parent: null, StageSource: null, Outside: not true } || identity.HasChildren(root.Id) ||
+                root.System != n.SystemId || !root.Name.Equals(n.Name) || !root.Unit.Equals(n.Unit) || !root.Catalog.Equals(n.CatalogId) ||
+                !n.Form.Equals(SqlWriteValue.From(owner.Form)) || SqlEstimateIdentityOriginal.Summary(root) ||
+                !Changes(i).Price.Desired.Equals(desired)) return false;
+        }
+        return true;
+    }
+
+    private bool TryGetEstimateGroupPrice(SqlPositionNumericField field, int limit, out decimal price)
     {
         price = 0m;
         if (field is not (SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) || Field != field || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
-            originals.Length is < 2 or > MaxInteractivePurchaseMembers || Intent.AtomicGroupId is null ||
+            originals.Length < 2 || originals.Length > limit || Intent.AtomicGroupId is null ||
             !RequiresInEstimate || FixtureNonce is null) return false;
         for (var i = 0; i < originals.Length; i++)
         {
@@ -126,11 +161,12 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
 
     internal bool TryComposeIndependentEstimateNumber(SqlPurchasePriceKeyCommand next, IReadOnlyList<SqlScopedNumericCell> groupQty,
         IReadOnlyDictionary<(long Id,string Field),SqlScopedNumericCell> current,
-        out EstimateLeafProof proof, out decimal value)
+        out EstimateLeafProof proof, out decimal value, PreparedPurchase? purchase = null)
     {
         proof = null!; value = 0m;
-        if (!TryGetInteractiveEstimatePrice(SqlPositionNumericField.SalePrice,out _) || !HasIndependentEstimateIntent(next) ||
-            !MatchesSaleGroupQuantities(groupQty,current)) return false;
+        if (!(purchase is null ? TryGetInteractiveEstimatePrice(SqlPositionNumericField.SalePrice,out _) &&
+                MatchesSaleGroupQuantities(groupQty,current) : ReferenceEquals(purchase.Command,this) && groupQty.Count == 0) ||
+            !HasIndependentEstimateIntent(next)) return false;
         var leaf = next.originals[0].Identity;
         var change = next.Changes(0);
         if (displayGroup!.Matches(leaf.SystemId,leaf.Name.Value as string,leaf.Unit.Value as string,null) ||

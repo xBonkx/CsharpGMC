@@ -181,10 +181,9 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
         var folds = new DocumentFolds();
         var areaIds = new HashSet<int>();
         var seenPositions = new HashSet<int>();
-        // Document order emits a parent before its components. A malformed
-        // prefix with a forward dependency must not display a partial view.
-        // This runs on the opening worker: skip even very large folded
-        // sections, but format only the visible rows plus the viewport reserve.
+        var bounds = sources as EstimateReader.OpeningRows;
+        // Generic/sparse sources still verify every parent. An owned list can jump
+        // a whole known-hidden branch; the next section resets the same fold flags.
         for (var i = 0; i < sources.Count && visible.Count < rowBudget; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -193,8 +192,13 @@ internal sealed class EstimateRowViewIndex(IReadOnlyList<EditableEstimateRow> ro
                 return Array.Empty<InitialViewportRow>();
             if (!row.IsSystem) seenPositions.Add(row.Id);
             if (row.IsAreaSummary) areaIds.Add(row.Id);
-            if (!folds.Includes(row, row.IsSystem && collapsedSections.Contains(row.SystemId),
-                areaIds, expandedAreas, ordinaryComponentsCollapsed)) continue;
+            var collapsed = row.IsSystem && collapsedSections.Contains(row.SystemId);
+            var included = folds.Includes(row, collapsed, areaIds, expandedAreas, ordinaryComponentsCollapsed);
+            if (bounds is not null && bounds.TryLastInBranch(i, out var end) &&
+                (collapsed || !row.IsSystem && !EstimateNestedVisibility.ShowComponents(row.IsAreaSummary,
+                    expandedAreas.Contains(row.Id), ordinaryComponentsCollapsed)))
+                i = end;
+            if (!included) continue;
             visible.Add(new(row.Num, row.Name, row.Unit,
                 row.IsSystem ? "" : EstimateVisualPolicy.Quantity(row.Qty), row.IsSystem, row.IsSub));
         }

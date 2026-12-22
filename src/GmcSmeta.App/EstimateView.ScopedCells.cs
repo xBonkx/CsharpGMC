@@ -55,19 +55,19 @@ public partial class EstimateView
         internal SqlWriteReceipt? ConfirmedReceipt { get; set; }
     }
 
-    private sealed record GroupSalePreview(decimal Price, decimal Amount, SqlPurchasePriceKeyCommand Command,
-        SqlScopedNumericCell[] Quantities, string SmrMode, bool? RoundRows)
+    private sealed record GroupPriceProjection(decimal Price, decimal Amount, SqlPurchasePriceKeyCommand Command,
+        SqlScopedNumericCell[] Quantities, string SmrMode, bool? RoundRows, SqlPurchasePriceKeyCommand.PreparedPurchase? Purchase = null)
     {
         internal ImmutableStack<SqlPurchasePriceKeyCommand.EstimateLeafProof> Following { get; init; } =
             ImmutableStack<SqlPurchasePriceKeyCommand.EstimateLeafProof>.Empty;
-        internal bool Matches(ScopedCells? cells) => cells is not null && Command.MatchesSaleGroupQuantities(Quantities,cells.Numbers) &&
+        internal bool Matches(ScopedCells? cells) => cells is not null && (Purchase is not null || Command.MatchesSaleGroupQuantities(Quantities,cells.Numbers)) &&
             Following.All(leaf => leaf.Matches(cells.Numbers));
         internal bool MatchesDisplay(EstimateDocument document) => Following.IsEmpty ||
             document.SmrMode == SmrMode && document.RoundRows == RoundRows && !document.Locked && !document.MoneyFromStages;
     }
 
     // The group and a following independent sale own separate native price/amount evidence.
-    private sealed record EstimatePurchasePair(Guid Operation, string Key, long[] Members, GroupSalePreview? Sale = null)
+    private sealed record EstimatePurchasePair(Guid Operation, string Key, long[] Members, GroupPriceProjection? Projection = null)
     {
         internal bool AllowsNext(long id, string? field) => field == "note" && !Members.Contains(id);
         internal bool Matches(EstimateDocument document) => EstimateGroups.SameMembers(
@@ -138,7 +138,7 @@ public partial class EstimateView
 
     private ScopedCells? ReadCellOriginals(SqlConnection conn, SqlTransaction tx, string nonce,
         CellReadback basis, Guid epoch, CancellationToken token, out HashSet<long> ids, out Guid? materialNoteReadback,
-        GroupSalePreview? sale = null)
+        GroupPriceProjection? sale = null)
     {
         ids = [];
         materialNoteReadback = null;
@@ -155,7 +155,8 @@ public partial class EstimateView
             materialNoteReadback = own.OperationId;
             return basis.Cells with { AdditionalText = Overlay(basis.Cells.AdditionalText, exact.AdditionalText) };
         }
-        var fields = sale is null ? (SqlPositionFeedFields)0 : SqlPositionFeedFields.Quantity;
+        var fields = sale is null || sale.Purchase is not null && sale.Following.IsEmpty
+            ? (SqlPositionFeedFields)0 : SqlPositionFeedFields.Quantity;
         var plainAreaIds = sale?.Following.Where(leaf => leaf.Field == SqlPositionNumericField.Quantity).Select(leaf => leaf.Id).ToHashSet();
         if (plainAreaIds is { Count: > 0 }) fields |= SqlPositionFeedFields.SalePrice | SqlPositionFeedFields.WorkPrice;
         else plainAreaIds = null;
@@ -267,7 +268,7 @@ public partial class EstimateView
         cells.Numbers.TryGetValue((row.Id, field), out var number) && number.FormulaEvidence.Value is null &&
         HasPublishedIndependentLeaf(row.Id, burst.Cursor, burst.Nonce) &&
         !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlPurchasePriceKeyCommand) &&
-        (pair.Sale is null || burst.CanProjectEstimateMoney &&
+        (pair.Projection is null || burst.CanProjectEstimateMoney &&
             !_cellMoneyUnknown && _temporaryGroupMode == EstimateGroups.Same &&
             EstimateGrid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow &&
             // Non-singletons in Same mode can expose a physical row only while expanded.
@@ -327,7 +328,7 @@ public partial class EstimateView
                 field == "price" ? SqlPositionNumericField.SalePrice : SqlPositionNumericField.PurchasePrice, out var price) ||
             !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch) ||
             ownerBeforeAdmission?.Invoke() == false) return false;
-        GroupSalePreview? sale = null;
+        GroupPriceProjection? sale = null;
         if (field == "price")
         {
             var members = ids.Select(id => RowViewIndex.ByPositionId[(int)id].Source).ToArray();
@@ -345,6 +346,24 @@ public partial class EstimateView
             { PurchasePair = new(prepared.Intent.OperationId, key, ids, sale) };
         return EnqueueScopedBurstInput(burst, ids[0], field, input, row.Source.Name, prepared,
             () => BeginScopedPricePreview(row, field, input, preparedPrice: price, groupAmount: sale?.Amount));
+    }
+
+    private bool AcceptPreparedPurchase(EditableEstimateRow row, long[] ids, string input, string nonce,
+        SqlWritePreparedCommand prepared, SqlPurchasePriceKeyCommand.PreparedPurchase purchase,
+        CellEditRecoveryLedger.Attempt recovery)
+    {
+        if (_scopedCellBurst is not null || _scopedWritePending || _estimate is not { } document ||
+            _scopedCursor is not { IsPartial: false } cursor || !ScopedEstimateReady(document) || _scopedUnresolved is not null ||
+            !OrdinaryEstimateMoneyOwner || _temporaryGroupMode != EstimateGroups.Same || !EstimateTablePanel.IsVisible ||
+            _visibleEstimateMode != "estimate" || !EstimateGrid.Items.Contains(row) || !row.GroupMemberIds.SequenceEqual(ids) ||
+            _scopedFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true || !ReferenceEquals(prepared.Adapter,purchase.Command) ||
+            !ScopedQueueIntentCurrent(prepared,_sqlConnectionString,nonce,cursor.ProtocolEpoch))
+            return false;
+        var projection = new GroupPriceProjection(purchase.Price,row.Source.Amount,purchase.Command,[],document.SmrMode,document.RoundRows,purchase);
+        var burst = new ScopedCellBurst(document,cursor,nonce,_sqlConnectionString,null)
+            { PurchasePair = new(prepared.Intent.OperationId,row.GroupKey,ids,projection) };
+        return EnqueueScopedBurstInput(burst,ids[0],"purchase_price",input,row.Source.Name,prepared,
+            () => BeginPreparedPurchasePreview(row,burst,purchase.Price), preparedRecovery: recovery);
     }
 
     // Before opening the next editor only its frozen source is known. Before
@@ -370,7 +389,7 @@ public partial class EstimateView
 
     private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,
         SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null,
-        EditableEstimateRow? estimateRow = null)
+        EditableEstimateRow? estimateRow = null, CellEditRecoveryLedger.Attempt? preparedRecovery = null)
     {
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
@@ -392,13 +411,13 @@ public partial class EstimateView
                 prepared.Adapter is SqlPurchasePriceKeyCommand next && SqlPositionNumericPolicy.Column(next.Field) == field &&
                 next.PositionIds.SequenceEqual([id]))
             {
-                if (pair.Sale is null) independent = first.AllowsIndependentEstimateNumber(next);
-                else if (pair.Sale is { } sale && ReferenceEquals(sale.Command,first) &&
+                if (pair.Projection is null) independent = first.AllowsIndependentEstimateNumber(next);
+                else if (pair.Projection is { } sale && ReferenceEquals(sale.Command,first) &&
                     _scopedGroupPricePreview is { } held && EstimateGrid.Items.Contains(held) && _scopedCells is { } cells &&
-                    first.TryComposeIndependentEstimateNumber(next,sale.Quantities,cells.Numbers,out var proof,out var value))
+                    first.TryComposeIndependentEstimateNumber(next,sale.Quantities,cells.Numbers,out var proof,out var value,sale.Purchase))
                 {
                     independent = true;
-                    composed = pair with { Sale = sale with { Following = sale.Following.Push(proof) } };
+                    composed = pair with { Projection = sale with { Following = sale.Following.Push(proof) } };
                     composedValue = value;
                 }
             }
@@ -408,8 +427,8 @@ public partial class EstimateView
                 return false;
             }
         }
-        var recovery = groupPrice ? _cellRecovery.Begin(pair!.Members, field, input, name) : prepared.Adapter is SqlTotalsArticleCommand
-            ? _cellRecovery.BeginContract(_contractId, field, input, name) : _cellRecovery.Begin([id], field, input, name);
+        var recovery = preparedRecovery ?? (groupPrice ? _cellRecovery.Begin(pair!.Members, field, input, name) : prepared.Adapter is SqlTotalsArticleCommand
+            ? _cellRecovery.BeginContract(_contractId, field, input, name) : _cellRecovery.Begin([id], field, input, name));
         var queue = GetOrCreateScopedQueue(burst.Connection, burst.Cursor.ProtocolEpoch);
         OrderedWriteGate.Ticket? reservation = null;
         Task<ContractCellSaveQueue.Receipt> completion;
@@ -453,10 +472,10 @@ public partial class EstimateView
             if (burst.CostTabOwner is null && EstimateEditPreview.AffectsMoney(field))
             {
                 burst.CanProjectEstimateMoney &= ScopedCellBurstCurrent(burst) && OrdinaryEstimateMoneyOwner &&
-                    (groupPrice && pair!.Sale is not null || estimateRow is
+                    (groupPrice && pair!.Projection is not null || estimateRow is
                         { IsGroup: false, IsVirtual: false, IsSub: false, IsAreaSummary: false, OutOfKp: false } &&
                      prepared.Adapter is SqlPurchasePriceKeyCommand && field is ("qty" or "price" or "work_price"));
-                if (burst.CanProjectEstimateMoney && groupPrice && pair!.Sale is { } sale)
+                if (burst.CanProjectEstimateMoney && groupPrice && pair!.Projection is { } sale)
                     TrackGroupMoneyEdit(pair.Members, field, sale.Price.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 else if (burst.CanProjectEstimateMoney)
                     TrackCellMoneyEdit(estimateRow!.Id, field, composedInput ?? input);
@@ -468,7 +487,7 @@ public partial class EstimateView
                 // this group's exact amount did not change.
                 if (ScopedCellBurstCurrent(burst) && !_cellMoneyUnknown && _scopedGroupPricePreview is { } header &&
                     header.GroupKey == composed!.Key && header.GroupMemberIds.SequenceEqual(composed.Members) && EstimateGrid.Items.Contains(header))
-                    header.SetEditAmountPreview(false,composed.Sale!.Amount);
+                    header.SetEditAmountPreview(false,composed.Projection!.Amount);
                 accepted.PricePreview = BeginScopedPricePreview(estimateRow,field,composedInput,preparedPrice: composedValue);
             }
             else accepted.PricePreview = beginPreview();
@@ -485,6 +504,7 @@ public partial class EstimateView
     private void InvalidateScopedBurstMoney(ScopedCellBurst burst)
     {
         InvalidateMaterialsComponentBurstMoney(burst);
+        if (_serverConflict && ReferenceEquals(burst,_scopedCellBurst)) _clearPreparedPurchasePreview?.Invoke();
         if (burst.CostTabOwner is null && ReferenceEquals(burst.Document, _estimate) && !_detached &&
             _visibleEstimateMode == "estimate" && _cellMoneyPreviewActive && !_cellMoneyUnknown)
             InvalidateCellMoneyPreview();
@@ -1007,6 +1027,9 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
+        // A worker still proving its group has no FIFO ticket: don't let another
+        // cell reserve ahead of it. Once admitted, the normal burst gate below applies.
+        if (_scopedWritePending && _scopedCellBurst is null) return false;
         if (_scopedCellBurst is { PurchasePair: { } pair } groupBurst &&
             (row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary ||
                 !pair.AllowsNext(row.Id, field) && !HasIndependentPairNumberSource(groupBurst, pair, row, field))) return false;

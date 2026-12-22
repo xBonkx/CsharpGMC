@@ -69,15 +69,15 @@ internal sealed partial class SqlRootPositionInsertCommand
             new SqlWriteScopeRequest(new(SqlWriteEntity.CatalogItem,data.Pick.CatalogId,SqlWriteScopeRole.Membership),SqlWriteLockMode.Shared)
         });
 
-    private void RequireCurrentFirstSectionPicks(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long>? excludePositions)
+    private void RequireCurrentFirstSectionPicks(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long>? excludePositions,CancellationToken token=default)
     {
         if(firstSectionCatalog is null) return;
-        var quotedIndex=ReadCatalogDonorIndex(conn,tx,default);
+        var quotedIndex=ReadCatalogDonorIndex(conn,tx,token);
         for(var i=0;i<firstSectionCatalog.Count;i++)
         {
             var data=firstSectionCatalog[i];
             var current=ReadCatalogPick(conn,tx,data.Pick.Owner,data.Pick.CatalogId,
-                excludePositions?[i],token:default,quotedIndex:quotedIndex);
+                excludePositions?[i],token,quotedIndex);
             if(current!=data.Pick)
                 throw new SqlWriteDependencyException("Запись справочника или источник цены изменились. Ничего не добавлено.");
         }
@@ -399,8 +399,12 @@ internal sealed partial class SqlRootPositionInsertCommand
         return new(sectionId,ids.AsReadOnly());
     }
 
-    internal Task<FirstSectionIds> ResolveConfirmedFirstSectionAsync(string cs,Guid owner,
-        SqlWriteExecutionResult result,SqlWriteFeedCursor displayed,CancellationToken token=default)
+    internal async Task<FirstSectionIds> ResolveConfirmedFirstSectionAsync(string cs,Guid owner,
+        SqlWriteExecutionResult result,SqlWriteFeedCursor displayed,CancellationToken token=default) =>
+        (await ResolveFirstSectionHistoryAsync(cs,owner,result,displayed,false,token)).Ids;
+
+    internal Task<(FirstSectionIds Ids,bool RedoOffersCurrent)> ResolveFirstSectionHistoryAsync(string cs,Guid owner,
+        SqlWriteExecutionResult result,SqlWriteFeedCursor displayed,bool checkRedoOffers,CancellationToken token=default)
     {
         if(firstSectionCatalog is null) throw new InvalidOperationException("Команда не создаёт первый раздел.");
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
@@ -409,12 +413,17 @@ internal sealed partial class SqlRootPositionInsertCommand
             var current=SqlFeedSnapshot.CaptureSchema32ReadCursor(conn,tx,ct,displayed);
             if(current.ProtocolEpoch!=Intent.ProtocolEpoch)
                 throw new SqlWriteDependencyException("The historical root journal generation changed.");
-            return RemovesRoot
+            var ids=RemovesRoot
                 ?ReadRemovedFirstSection(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(Intent),
                     reverse?.SectionId,reverse?.PositionIds,ct)
                 :ReadCreatedFirstSection(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(Intent),
                     requireProtected:original.RequiresProtectedIdentity,emitted:receipt.GeneratedIdentity,
                     lockForRemoval:false,ct);
+            if (!RemovesRoot || !checkRedoOffers || !current.IsCompletedContinuationOf(displayed) || current.Version != displayed.Version) return (ids,false);
+            // Optional display evidence from this same snapshot, never a substitute for the
+            // actual writer's locked check. Do not change admission when an offer drifted.
+            try { RequireCurrentFirstSectionPicks(conn,tx,null,ct); return (ids,true); }
+            catch (SqlWriteDependencyException) { return (ids,false); }
         },token);
     }
 

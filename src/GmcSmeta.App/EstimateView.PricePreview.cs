@@ -1,3 +1,4 @@
+using System.Windows.Controls;
 using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
@@ -53,6 +54,70 @@ public partial class EstimateView
             }
             if (members is not null && ReferenceEquals(rows, _rows))
                 foreach (var settle in members) NotifyPendingCellOutcome(settle, outcome);
+        };
+    }
+
+    private Action? _clearPreparedPurchasePreview;
+    private Action<PendingCellOutcome> BeginPreparedPurchasePreview(EditableEstimateRow header, ScopedCellBurst burst, decimal price)
+    {
+        _clearPreparedPurchasePreview?.Invoke();
+        var pair = burst.PurchasePair!;
+        var visit = _scopedEstimateVisit;
+        var rows = _rows;
+        var text = EstimateVisualPolicy.Money(price);
+        var active = true;
+        var confirmed = false;
+        var painted = new Dictionary<DataGridRow,(EditableEstimateRow Item, Action<PendingCellOutcome> Settle)>();
+        bool Current() => active && visit == _scopedEstimateVisit && !_detached && !_serverConflict &&
+            ReferenceEquals(rows,_rows) && ReferenceEquals(burst,_scopedCellBurst) && ReferenceEquals(burst.Document,_estimate) &&
+            ReferenceEquals(burst.Cursor,_scopedCursor) && _temporaryGroupMode == EstimateGroups.Same && EstimateTablePanel.IsVisible;
+        void Remove(DataGridRow container)
+        {
+            if (painted.Remove(container,out var old)) NotifyPendingCellOutcome(old.Settle,PendingCellOutcome.Rejected);
+        }
+        void Paint(DataGridRow container)
+        {
+            if (painted.TryGetValue(container,out var old) && ReferenceEquals(old.Item,container.Item)) return;
+            Remove(container);
+            if (!Current() || container.Item is not EditableEstimateRow item) return;
+            if (item.IsGroup)
+            {
+                if (item.GroupKey != pair.Key || !item.GroupMemberIds.SequenceEqual(pair.Members)) return;
+                _scopedGroupPricePreview = item;
+            }
+            else if (item.IsVirtual || item.IsSub || item.IsSystem || item.IsAreaSummary || item.OutOfKp ||
+                !pair.Members.Contains(item.Id) || !RowViewIndex.ByPositionId.TryGetValue(item.Id,out var own) ||
+                !ReferenceEquals(own,item)) return;
+            var settle = item.BeginNumericPreview("purchase_price",text,price);
+            if (!Current() || !ReferenceEquals(container.Item,item) || !painted.TryAdd(container,(item,settle)))
+                NotifyPendingCellOutcome(settle,PendingCellOutcome.Rejected);
+            else if (confirmed) NotifyPendingCellOutcome(settle,PendingCellOutcome.Confirmed);
+        }
+        void Loading(object? sender, DataGridRowEventArgs e) => Paint(e.Row);
+        void Unloading(object? sender, DataGridRowEventArgs e) => Remove(e.Row);
+        void Clear()
+        {
+            if (!active) return;
+            active = false;
+            _clearPreparedPurchasePreview = null;
+            var group = _scopedGroupPricePreview;
+            _scopedGroupPricePreview = null;
+            EstimateGrid.LoadingRow -= Loading;
+            EstimateGrid.UnloadingRow -= Unloading;
+            foreach (var old in painted.Values.ToArray()) NotifyPendingCellOutcome(old.Settle,PendingCellOutcome.Rejected);
+            painted.Clear();
+            group?.SetEditAmountPreview(false);
+        }
+        _clearPreparedPurchasePreview = Clear;
+        _scopedGroupPricePreview = header;
+        EstimateGrid.LoadingRow += Loading;
+        EstimateGrid.UnloadingRow += Unloading;
+        foreach (var container in GridViewportOffsets.RealizedRows(EstimateGrid).ToArray()) Paint(container);
+        return outcome =>
+        {
+            if (outcome != PendingCellOutcome.Confirmed || !Current()) { Clear(); return; }
+            confirmed = true;
+            foreach (var old in painted.Values.ToArray()) NotifyPendingCellOutcome(old.Settle,outcome);
         };
     }
 
@@ -137,6 +202,7 @@ public partial class EstimateView
 
     private void ClearScopedEstimatePricePreviews()
     {
+        _clearPreparedPurchasePreview?.Invoke();
         var group = _scopedGroupPricePreview;
         _scopedGroupPricePreview = null;
         group?.ClearPricePreview();

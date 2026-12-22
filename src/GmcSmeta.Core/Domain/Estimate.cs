@@ -286,7 +286,9 @@ public static partial class EstimateReader
         sqlTiming?.Dispose();
         GmcSmeta.Core.StartupTrace.Mark("estimate_sql_batch_end");
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_worker_dto_projection");
-        return (BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders), metadata);
+        var scopedOpening = withMetadata && captureNativeSectionOrders && head.Kind == "kp" &&
+            transaction?.IsolationLevel == System.Data.IsolationLevel.Snapshot;
+        return (BuildDocument(contractId, head, rules, systems, positions, token, captureNativeSectionOrders, scopedOpening), metadata);
     }
 
     private static DbCommand CreateLoadCommand(DbConnection conn, int contractId, bool? includeDiscount = null)
@@ -312,9 +314,35 @@ public static partial class EstimateReader
             ? sql.Replace("c.declared_total ", "c.declared_total, c.discount_percent ", StringComparison.Ordinal)
             : sql;
 
+    // Structural bounds belong to this exact private row list, never to a cursor, ID,
+    // revision or another list with the same count. Sparse/synthetic Rows cannot inherit them.
+    internal sealed class OpeningRows : System.Collections.ObjectModel.ReadOnlyCollection<EstimateRow>
+    {
+        private readonly Dictionary<int, int> _last;
+        private OpeningRows(List<EstimateRow> owned, Dictionary<int, int> last) : base(owned) => _last = last;
+        internal bool TryLastInBranch(int header, out int end) => _last.TryGetValue(header, out end);
+
+        internal sealed class Builder(List<EstimateRow> owned)
+        {
+            private Dictionary<int, int>? _last;
+            internal void FinishBranch(int header)
+            {
+                // Keep only long runs: one entry per large group, not per position.
+                if (owned.Count - header > 16) (_last ??= new()).Add(header, owned.Count - 1);
+            }
+
+            internal IReadOnlyList<EstimateRow> Seal()
+            {
+                if (_last is not { } last) return owned;
+                _last = null; // transfer the index; no mutable map escapes with the rows
+                return new OpeningRows(owned, last);
+            }
+        }
+    }
+
     private static EstimateDocument BuildDocument(int contractId, Head head, TagRules rules,
         List<SystemRow> systems, List<PositionRow> positions, CancellationToken token = default,
-        bool captureNativeSectionOrders = false)
+        bool captureNativeSectionOrders = false, bool openingBounds = false)
     {
         token.ThrowIfCancellationRequested();
         var roundRows = rules.Has(head.Form, "round_rows");
@@ -355,6 +383,7 @@ public static partial class EstimateReader
         var systemsByParent = systems.ToLookup(system => system.ParentId);
 
         var rows = new List<EstimateRow>();
+        var bounds = openingBounds ? new OpeningRows.Builder(rows) : null;
         var inOrder = new List<EstimateRow>();
         var sort = 0;
         var num = 1;   // сквозная нумерация документа, как в Python: разделы и позиции подряд
@@ -427,19 +456,24 @@ public static partial class EstimateReader
                     rows.Add(child);
                     inOrder.Add(child);
                 }
+                bounds?.FinishBranch(row.SortKey);
             }
         }
 
         var top = systemsByParent[null].OrderBy(s => s.Order).ThenBy(s => s.Id);
         foreach (var system in top)
         {
+            var rootStart = rows.Count;
             AddSystem(system, 0);
             AddPositions(system, 1);
             foreach (var sub in systemsByParent[system.Id].OrderBy(s => s.Order).ThenBy(s => s.Id))
             {
+                var subStart = rows.Count;
                 AddSystem(sub, 1);
                 AddPositions(sub, 2);
+                bounds?.FinishBranch(subStart);
             }
+            bounds?.FinishBranch(rootStart);
         }
 
         token.ThrowIfCancellationRequested();
@@ -448,7 +482,7 @@ public static partial class EstimateReader
             contractId, head.Title, head.KindTitle, head.ObjectName, head.Company,
             head.Form, head.VatRate, vatTop, head.Locked, head.LockedBy,
             rows.Count - inOrder.Count, inOrder.Count,
-            rows, inOrder, totals)
+            bounds?.Seal() ?? rows, inOrder, totals)
         {
             AnnexDisplayTitle = head.Kind == "main" ? AgreementPresentation.AnnexTitle(contractId, head.Name) : null,
             SmrMode = head.SmrMode,

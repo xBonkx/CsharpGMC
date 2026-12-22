@@ -97,6 +97,11 @@ public partial class EstimateView
         var preparing = false;
         Action<PendingCellOutcome>? pricePreview = null;
         var groupWork = ordinaryGroup || row.IsGroup && field == "work_price";
+        var purchaseIdentity = ordinaryGroup && field == "purchase_price" && OrdinaryEstimateMoneyOwner &&
+            _temporaryGroupMode == EstimateGroups.Same && ids.Count is > SqlPurchasePriceKeyCommand.MaxInteractivePurchaseMembers
+                and <= SqlPurchasePriceWriteCommand.MaxPositions && input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
+            ReferenceEquals(cursor,_scopedIdentityCursor) ? _scopedEstimateIdentity : null;
+        SqlPurchasePriceKeyCommand.PreparedPurchase? purchase = null;
         var groupDisplayedAmount = row.Source.Amount;
         decimal? groupAmount = null;
         var metadata = _doc;
@@ -137,6 +142,8 @@ public partial class EstimateView
                 if (ordinaryGroup)
                 {
                     var groupedCommand = PrepareScopedNumeric(field, inputs, cells!, nonce!, session, key, formulaCreationFromEstimateEditor: true);
+                    if (purchaseIdentity is not null && groupedCommand.Adapter is SqlPurchasePriceKeyCommand group)
+                        purchase = SqlPurchasePriceKeyCommand.PreparedPurchase.From(group,purchaseIdentity,key);
                     if (field == "price" && document is not null)
                         groupAmount = EstimateGroups.PreviewPreparedPriceAmount(document, ids, groupDisplayedAmount, groupedCommand.Intent.Changes);
                     return groupedCommand;
@@ -149,6 +156,13 @@ public partial class EstimateView
             _scopedWritePending = false;
             preparing = false;
             if (!Current()) throw new SqlWriteDependencyException("Данные или редактор изменились во время подготовки. Ввод сохранён для восстановления.");
+            if (purchase is not null)
+            {
+                if (!ReferenceEquals(purchaseIdentity,_scopedEstimateIdentity) || !ReferenceEquals(cursor,_scopedIdentityCursor) ||
+                    ids is not long[] members || !AcceptPreparedPurchase(row,members,input,nonce!,prepared,purchase,recovery))
+                    throw new SqlWriteDependencyException("Изменился исходный состав группы закупки. Ввод не отправлен.");
+                return;
+            }
             if (groupWork)
                 await SubmitScopedGroupedPriceAsync(prepared, row, ids, field, input, HandoffCurrent, groupAmount);
             else

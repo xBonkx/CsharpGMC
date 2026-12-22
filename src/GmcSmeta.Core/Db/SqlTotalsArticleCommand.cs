@@ -37,9 +37,10 @@ internal static class SqlTotalsArticlePolicy
     internal static bool IsOwnReadbackArticle(SqlTotalsArticle a) => a is
         SqlTotalsArticle.PnrCost or SqlTotalsArticle.TransportCost or SqlTotalsArticle.ConsumablesCost or
         SqlTotalsArticle.OtherCost or SqlTotalsArticle.ReserveCost or SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount;
+    // The only possible two-client pair is PNR + transport. Never accept a
+    // repeated field (or the SMR inputs, which have a different calculation).
     internal static bool IsOwnReadbackPair(SqlTotalsArticle first, SqlTotalsArticle second) =>
-        first != second && IsOwnReadbackArticle(first) && IsOwnReadbackArticle(second) &&
-        !(IsClient(first) && IsClient(second));
+        first != second && IsOwnReadbackArticle(first) && IsOwnReadbackArticle(second);
 
     internal static string? RequiredMode(SqlTotalsArticle article) => article switch
     {

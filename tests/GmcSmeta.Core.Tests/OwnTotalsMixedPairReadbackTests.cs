@@ -89,7 +89,7 @@ public sealed class OwnTotalsMixedPairReadbackTests
             Assert.Null(pair.ProvenField(Window(firstEvent, lastEvent, Event(Write(cost, 6m), 12))));
             Assert.Null(first.PairWith(last with { Result = new(SqlWriteExecutionState.Unconfirmed) }));
             Assert.Null(expense.PairWith(client with { Document = null }));
-            Assert.Null(client.PairWith(Write(sale == SqlTotalsArticle.PnrAmount ? SqlTotalsArticle.TransportAmount : SqlTotalsArticle.PnrAmount, 99m)));
+            Assert.Null(client.PairWith(Write(SqlTotalsArticle.SmrAmount, 99m)));
             Assert.Null(expense.PairWith(Write(SqlTotalsArticle.SmrAmount, 45m)));
             foreach (var e in new[] { first, last })
                 Assert.Equal(e.Command.Intent.Changes[0].Desired, Assert.Single(e.Command.CreateInverse(session, e.Result, Guid.NewGuid()).Intent.Changes).Expected);

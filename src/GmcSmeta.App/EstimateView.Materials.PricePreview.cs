@@ -283,7 +283,7 @@ public partial class EstimateView
                 !editor.Row.HasChildren && IsMaterialsLiteralPairCommand(prepared, scalarSource.Id, editor.Field))
             {
                 batch.Scalar = sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost;
-                if (sale) batch.NativeWriter = prepared;
+                batch.NativeWriter = prepared;
             }
             return BeginMaterialsCellDisplay(editor, sale ? display.PriceText : display.CostText,
                 sale ? MaterialDisplayCell.Sale : MaterialDisplayCell.Cost, display);
@@ -416,7 +416,7 @@ public partial class EstimateView
     private static bool ContainsMaterialComponent(ScopedCellBurst burst) => burst.Accepted.Any(a =>
         a.Command.Adapter is SqlPurchasePriceKeyCommand number && SqlServerCostSummary.LiteralMaterialComponent(number) is not null);
 
-    private bool MaterialsMixedSaleSourceReady(ScopedCellBurst burst, MaterialsRow row) =>
+    private bool MaterialsMixedRootPriceSourceReady(ScopedCellBurst burst, MaterialsRow row) =>
         OrdinaryEstimateMoneyOwner && ScopedCellBurstCurrent(burst,"materials") && burst.Accepted is [var first] &&
         first.ConfirmedReceipt is null && first.PricePreview is not null && burst.Pending.Contains((first.Id,"qty")) &&
         first.Command.Adapter is SqlPurchasePriceKeyCommand number && SqlServerCostSummary.LiteralMaterialComponent(number) is { } part &&

@@ -69,17 +69,17 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     internal static SqlMaterialSupplierCreateCommand CreateSummaryBatch(string nonce,
         (SqlMaterialSupplierAbsence Original, long? CatalogId)[] selection, SqlSupplierChoice? choice,
-        string proposedName, Guid operation, Guid session)
+        string proposedName, Guid operation, Guid session, bool exactFirstName = false)
     {
         proposedName = RequireName(proposedName);
         if (selection.Length is < 2 or > SqlProcurementFieldCommand.MaxPositions ||
             selection.Any(row => row.CatalogId is <= 0) ||
             selection.Select(row => row.Original.PositionId).Distinct().Count() != selection.Length ||
-            choice is not null && !string.Equals(choice.Name, proposedName, StringComparison.Ordinal))
+            choice is not null && (exactFirstName || !string.Equals(choice.Name, proposedName, StringComparison.Ordinal)))
             throw new SqlWriteDependencyException("Изменился исходный снимок закупок Сводной.");
         return CreateBatchCore(nonce, selection.Select(row => row.Original).ToArray(), choice,
             choice is null ? proposedName : null, operation, session, proposedName,
-            selection.ToDictionary(row => row.Original.PositionId, row => row.CatalogId));
+            selection.ToDictionary(row => row.Original.PositionId, row => row.CatalogId), exactFirstName: exactFirstName);
     }
 
     // Keep every original per-row lock. Reserve five shared owner/directory keys;
@@ -90,7 +90,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
 
     private static SqlMaterialSupplierCreateCommand CreateBatchCore(string nonce, SqlMaterialSupplierAbsence[] selection,
         SqlSupplierChoice? choice, string? name, Guid operation, Guid session, string? summaryName = null,
-        IReadOnlyDictionary<long, long?>? summaryCatalogs = null, (string Name, string Unit)? groupKey = null)
+        IReadOnlyDictionary<long, long?>? summaryCatalogs = null, (string Name, string Unit)? groupKey = null, bool exactFirstName = false)
     {
         if (selection.Length < 2 || !FitsCreationScope(0, selection.Length))
             throw new SqlWriteDependencyException("Недопустимый размер группы первого назначения.");
@@ -106,7 +106,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         return new(nonce, first, choice is null ? null : new SqlServerSuppliers.Identity(choice.Id, choice.Name), name,
             operation, session, null, false, creation: targets, summaryLeaves: summaryName is not null,
             summaryFirstName: summaryName, summaryCatalogId: summaryCatalogs?.GetValueOrDefault(first.PositionId),
-            summaryBatchCatalogIds: summaryCatalogs, materialGroup: group);
+            summaryBatchCatalogIds: summaryCatalogs, materialGroup: group, exactFirstName: exactFirstName);
     }
 
     internal static SqlMaterialSupplierCreateCommand CreateByName(string nonce, SqlMaterialSupplierAbsence original,
@@ -475,7 +475,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         if (delete && prior is null || !ReadNativeBatch(conn, tx, delete ? prior : null, default, known, requireKeyShape: true))
             throw new SqlWriteDependencyException("Изменились позиция, поставщик или назначение закупок.");
         // Undo/Redo must keep the original physical directory ID, never resolve the typed name again.
-        var supplier = known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!);
+        var supplier = CheckFirstSpelling(known ?? SqlServerSuppliers.ReuseOrCreateScoped(conn, tx, requestedName!));
         var proofs = WriteCreatedBatch(conn, tx, supplier, prior);
         if (summaryFirstName is not null)
             SqlServerCostSummary.LogSupplierAssignments(conn, tx, createTargets.Select(row => row.PositionId).ToArray(),
@@ -826,7 +826,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         using var stream = new MemoryStream(payload, writable: false) { Position = GeneratedIdBytes };
         using var proof = new BinaryReader(stream);
         var (at, by) = ReadTouch(proof);
-        return new(id, at, by, CheckFirstSpelling(ReadSupplierProof(proof)));
+        return new(id, at, by, ReadSupplierProof(proof));
     }
 
     // A native name key can equate different Unicode spellings. Only this narrow
@@ -837,18 +837,19 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
             ? actual : throw new SqlWriteDependencyException("Имя в справочнике отличается. Выберите его точное написание.");
 
     internal string? PreviewFirstSpelling(long contract, long position, SqlServerCostSummary.SummarySupplierWitness witness) =>
-        exactFirstName && previous is null && witness.CatalogId == summaryCatalogId &&
+        exactFirstName && previous is null && createTargets.Length == 0 && witness.CatalogId == summaryCatalogId &&
         witness.MatchesAbsence(original, original.ProtocolEpoch, contract, position) ? requestedName : null;
 
     // A displayed selection is not the supplier group's membership. The preview must
-    // cover exactly these create targets in the forward, ID-backed Summary command.
-    internal bool MatchesFirstSummaryBatch(long contract, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> witnesses) =>
-        previous is null && selected is { } exact && exact.Name == summaryFirstName && rows.Length == 0 &&
+    // cover every forward target; a typed name is available only when SQL will enforce the spelling.
+    internal string? PreviewFirstSummaryBatch(long contract, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> witnesses) =>
+        previous is null && summaryFirstName is { Length: > 0 } name &&
+        (selected is { } exact ? exact.Name == name : exactFirstName && requestedName == name) && rows.Length == 0 &&
         summaryBatchCatalogIds is not null && createTargets.Length >= 2 && createTargets.Length == witnesses.Count &&
         createTargets.All(t => witnesses.TryGetValue(t.PositionId, out var w) && w is
             { ProcurementId: 0, SupplierId: null, SupplierName: null, NativeInvoiceFact: null, Source.Length: 0 } &&
             summaryBatchCatalogIds.TryGetValue(t.PositionId, out var catalog) && w.CatalogId == catalog &&
-            w.MatchesAbsence(t, original.ProtocolEpoch, contract, t.PositionId));
+            w.MatchesAbsence(t, original.ProtocolEpoch, contract, t.PositionId)) ? name : null;
 
     private SqlServerSuppliers.Identity ReadSupplierProof(BinaryReader proof)
     {
@@ -862,7 +863,7 @@ internal sealed partial class SqlMaterialSupplierCreateCommand : ISqlWriteAdapte
         for (var i = 0; i < supplierLength; i++) nativeName[i] = (char)proof.ReadUInt16();
         for (var i = supplierLength; i < SqlServerSuppliers.NameLimit; i++)
             if (proof.ReadUInt16() != 0) throw new InvalidDataException("Неверное имя поставщика.");
-        return new(supplierId, new string(nativeName));
+        return CheckFirstSpelling(new(supplierId, new string(nativeName)));
     }
 
     private static void WriteTouch(BinaryWriter writer, CreatedProof proof)

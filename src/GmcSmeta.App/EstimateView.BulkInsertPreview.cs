@@ -222,7 +222,7 @@ public partial class EstimateView
     {
         var enabled = CanShowPendingInsert;
         var section = enabled && systemId is int sid ? RowViewIndex.FindSection(sid)?.Source : null;
-        var snapshot = projectBatchMoney && section is not null && CanShowScopedPriceDiscount ? _estimate : null;
+        var snapshot = projectBatchMoney && enabled && (section is not null || !systemId.HasValue) && CanShowScopedPriceDiscount ? _estimate : null;
         var cursor = _scopedCursor;
         var visit = _scopedEstimateVisit;
         var session = _scopedSession;
@@ -256,7 +256,9 @@ public partial class EstimateView
             // because its existing writer accepts a value outside the UI decimal range.
             try { block = BuildValidatedBulkInsertRows(header, roots, ref nextId, nativeAmounts: true); }
             catch (OverflowException) { return; }
-            if (snapshot is not null && (SqlRootPositionInsertCommand.PlainDisplayRows(roots) ||
+            if (section is null && snapshot is not null)
+                money = SqlRootPositionInsertCommand.PreviewFirstCatalogMoney(snapshot,header,roots,block.Select(r=>r.Source).ToArray());
+            else if (snapshot is not null && (SqlRootPositionInsertCommand.PlainDisplayRows(roots) ||
                 SqlRootPositionInsertCommand.SingleDisplayFamily(roots)) &&
                 SqlRootPositionInsertCommand.BatchMoneyBasis(snapshot))
                 money = EstimateEditPreview.TryCreate(snapshot, block.Select(r => r.Source).ToArray(), []);
@@ -282,7 +284,9 @@ public partial class EstimateView
         {
             display.Begin();
             if (snapshot is null || money is null || detached is not { Count: > 0 } || !MoneyOwner() ||
-                !EstimateGrid.Items.Contains(detached[0])) return;
+                !CanShowScopedPriceDiscount || !EstimateGrid.Items.Contains(detached[0])) return;
+            if (section is null && detached[0].IsSystem && money.Rows[0].SystemId == detached[0].Source.SystemId)
+                detached[0].SetEditAmountPreview(false,money.Rows[0].Amount);
             var overlay = ScopedDocumentMoneyDisplay(snapshot, money, MoneyOwner, row =>
                 money.Rows[row.SortKey] is { IsSystem: true } projected && projected.SystemId == row.Source.SystemId
                     ? projected.Amount : null);

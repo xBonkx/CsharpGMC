@@ -44,12 +44,12 @@ public partial class EstimateView
         SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> selected,
         bool groupedSelection = false)
     {
-        if (groupedSelection && (data.Origin is not { } owner ||
-            prepared.Adapter is not SqlMaterialSupplierCreateCommand group || !ReferenceEquals(prepared.Intent, group.Intent) ||
-            !group.MatchesFirstSummaryBatch(owner.ContractId, selected))) return null;
-        var name = KnownFirstSupplierTreeName(prepared, selected.Keys.ToHashSet(), id =>
-            selected.TryGetValue(id, out var witness) && VacantSummarySupplier(witness));
-        if (name is null && selected.Count == 1 && data.Origin is { } origin &&
+        var name = groupedSelection
+            ? data.Origin is { } owner && prepared.Adapter is SqlMaterialSupplierCreateCommand group &&
+                ReferenceEquals(prepared.Intent, group.Intent) ? group.PreviewFirstSummaryBatch(owner.ContractId, selected) : null
+            : KnownFirstSupplierTreeName(prepared, selected.Keys.ToHashSet(), id =>
+                selected.TryGetValue(id, out var witness) && VacantSummarySupplier(witness));
+        if (name is null && !groupedSelection && selected.Count == 1 && data.Origin is { } origin &&
             prepared.Adapter is SqlMaterialSupplierCreateCommand create && ReferenceEquals(prepared.Intent, create.Intent))
         {
             var (position, witness) = selected.Single();
@@ -278,7 +278,7 @@ public partial class EstimateView
         {
             var currentNames = batch.Select(row => row.SelectedOriginal.SupplierName ?? "").Distinct(StringComparer.Ordinal).ToArray();
             var dialog = new PromptDialog("Поставщик",
-                groupedSelection ? $"Первое назначение для {batch.Length} выбранных позиций. Введите точное имя из справочника." :
+                groupedSelection ? $"Первое назначение для {batch.Length} выбранных позиций. Введите новое имя или точное имя из справочника." :
                 mixedAssignment ? $"Поставщик для {batch.Length} позиций. Для {missing.Length} строк создастся закупка. Можно ввести новое имя." :
                     firstAssignment ? $"Первое назначение для {batch.Length} позиций. Введите имя поставщика, можно нового." :
                     allowNewName ? $"Поставщик для {batch.Length} позиций. Можно ввести новое имя; пустое поле — снять назначение." :
@@ -323,14 +323,14 @@ public partial class EstimateView
                             firstDirectory.Any(item => string.Equals(item.Name.Trim(), input, StringComparison.OrdinalIgnoreCase)))
                             throw new SqlWriteDependencyException("Имя поставщика неоднозначно. Проверьте справочник.");
                         var exact = string.Equals(known?.Name, input, StringComparison.Ordinal) ? known : null;
-                        if (groupedSelection && exact is null)
-                            throw new SqlWriteDependencyException("Для выбранных позиций требуется точное имя существующего поставщика.");
+                        if (groupedSelection && exact is null && (known is not null || !allowNewName))
+                            throw new SqlWriteDependencyException("Введите новое имя или точное имя существующего поставщика.");
                         var creationTargets = missing.Select(target => (absences[target.Id], target.SelectedOriginal.CatalogId)).ToArray();
                         var create = mixedAssignment
                             ? SqlMaterialSupplierCreateCommand.AssignSummaryMixed(nonce, ReadExisting().ToArray(),
                                 creationTargets, exact, input, Guid.NewGuid(), session)
                             : SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce, creationTargets,
-                                exact, input, Guid.NewGuid(), session);
+                                exact, input, Guid.NewGuid(), session, exactFirstName: groupedSelection && exact is null);
                         return SqlWriteExecutor.Prepare(create.Intent, create);
                     }
                     var native = ReadExisting();

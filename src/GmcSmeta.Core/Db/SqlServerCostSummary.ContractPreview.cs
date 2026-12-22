@@ -78,33 +78,43 @@ public static partial class SqlServerCostSummary
         return true;
     }
 
-    private static SqlWriteChange? LiteralRootSale(SqlWritePreparedCommand cmd)
+    private static SqlWriteChange? LiteralRootPrice(SqlWritePreparedCommand cmd)
     {
-        if (cmd.Adapter is not SqlPurchasePriceKeyCommand { IsDirectMaterialsSalePrice: true, IsIndependentLiteralPrice: true,
-                HasDisplayedGroup: false } sale || !ReferenceEquals(sale.Intent, cmd.Intent) || cmd.Intent.AtomicGroupId is not null ||
-            cmd.Intent.Changes.Count != 2 || sale.ComponentPositionIds.Length != 0) return null;
-        var price = cmd.Intent.Changes.SingleOrDefault(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == "price");
-        return price is not null && price.Target.Id is > 0 and <= int.MaxValue && price.Desired.Value is double &&
-            !price.Expected.Equals(price.Desired) && cmd.Intent.Changes.Any(c => c.Target ==
-                new SqlWriteTarget(SqlWriteEntity.Position, price.Target.Id, "formula_price") && c.Expected.Value is null &&
-                c.Desired.Value is null) ? price : null;
+        if (cmd.Adapter is not SqlPurchasePriceKeyCommand { IsIndependentLiteralPrice: true, HasDisplayedGroup: false } price ||
+            (!price.IsDirectMaterialsSalePrice && !price.IsDirectMaterialsPurchasePrice) || !ReferenceEquals(price.Intent,cmd.Intent) ||
+            cmd.Intent.AtomicGroupId is not null || cmd.Intent.Changes.Count != 2 || price.ComponentPositionIds.Length != 0) return null;
+        var column = SqlPositionNumericPolicy.Column(price.Field);
+        var value = cmd.Intent.Changes.SingleOrDefault(c => c.Target.Entity == SqlWriteEntity.Position && c.Target.Field == column);
+        return value is not null && value.Target.Id is > 0 and <= int.MaxValue && value.Desired.Value is double &&
+            !value.Expected.Equals(value.Desired) && cmd.Intent.Changes.Any(c => c.Target ==
+                new SqlWriteTarget(SqlWriteEntity.Position,value.Target.Id,SqlPositionNumericPolicy.FormulaTarget(price.Field)) &&
+                c.Expected.Value is null && c.Desired.Value is null) ? value : null;
     }
 
-    internal static bool IndependentMaterialComponentSale(SqlWritePreparedCommand component, SqlWritePreparedCommand sale)
+    internal static bool IndependentMaterialComponentPrice(SqlWritePreparedCommand component, SqlWritePreparedCommand root)
     {
-        return component.Adapter is SqlPurchasePriceKeyCommand child && ReferenceEquals(component.Intent, child.Intent) &&
-            LiteralMaterialComponent(child) is { } pair && LiteralRootSale(sale) is { } price &&
-            price.Target.Id != pair.Child && price.Target.Id != pair.Parent && DisjointMaterialScopes(component, sale);
+        return component.Adapter is SqlPurchasePriceKeyCommand child && ReferenceEquals(component.Intent,child.Intent) &&
+            LiteralMaterialComponent(child) is { } pair && LiteralRootPrice(root) is { } price &&
+            price.Target.Id != pair.Child && price.Target.Id != pair.Parent && DisjointMaterialScopes(component,root);
     }
 
-    internal static bool MatchesRootSaleSnapshot(SqlWritePreparedCommand writer, CostMaterialsPosition source,
+    internal static bool MatchesRootPriceSnapshot(SqlWritePreparedCommand writer, CostMaterialsPosition source,
         CostMaterialsPosition? painted = null)
     {
-        return source is { ParentId: null, Fact: null, NativeProcurementId: null, IsAreaSummary: false, Work: false } &&
-            LiteralRootSale(writer) is { } price && price.Target.Id == source.Id && TryDecode(price.Expected.Value, out var before) &&
-            before == source.Price && TryDecode(price.Desired.Value, out var after) && (painted is null || painted == (source with { Price = after })) &&
-            MatchesMaterialIdentity(writer, source);
+        if (source is not { ParentId: null, Fact: null, NativeProcurementId: null, IsAreaSummary: false, Work: false } ||
+            LiteralRootPrice(writer) is not { } price || price.Target.Id != source.Id ||
+            !TryDecode(price.Expected.Value,out var before) || !TryDecode(price.Desired.Value,out var after) ||
+            !MatchesMaterialIdentity(writer,source)) return false;
+        // A missing plan and a real zero can have different coverage and margin.
+        return price.Target.Field == "purchase_price"
+            ? source.Plan == (price.Expected.Value is null ? (decimal?)null : before) && (painted is null || painted == (source with { Plan = after }))
+            : source.Price == before && (painted is null || painted == (source with { Price = after }));
     }
+
+    internal static bool IndependentMaterialComponentSale(SqlWritePreparedCommand component, SqlWritePreparedCommand sale) =>
+        sale.Adapter is SqlPurchasePriceKeyCommand { IsDirectMaterialsSalePrice: true } && IndependentMaterialComponentPrice(component,sale);
+    internal static bool MatchesRootSaleSnapshot(SqlWritePreparedCommand writer, CostMaterialsPosition source, CostMaterialsPosition? painted = null) =>
+        writer.Adapter is SqlPurchasePriceKeyCommand { IsDirectMaterialsSalePrice: true } && MatchesRootPriceSnapshot(writer,source,painted);
 
     // Only three different, fully witnessed operations. This is not a general batch admission.
     internal static bool IndependentMaterialTrio(SqlWritePreparedCommand a, SqlWritePreparedCommand b, SqlWritePreparedCommand c) =>
@@ -137,7 +147,7 @@ public static partial class SqlServerCostSummary
     internal static long[]? MaterialComponentReceiptIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts,
         IReadOnlyList<SqlWritePreparedCommand>? admitted)
     {
-        if (admitted is [var component, var sale] && IndependentMaterialComponentSale(component, sale))
+        if (admitted is [var component, var sale] && IndependentMaterialComponentPrice(component, sale))
         {
             // The root already belongs to the ordinary full Snapshot. Add only the child
             // witness; the existing verifier still matches both complete receipts.
@@ -170,7 +180,7 @@ public static partial class SqlServerCostSummary
     // Every edit has its own admitted writer and exact native parent. The family is taken
     // from the two complete snapshots, not the visible rows or the edit selection.
     internal static ContractTotals? PreviewMaterialsComponentFamily(EstimateDocument estimate, CostMaterialsData materials,
-        IEnumerable<MaterialsComponentInput> inputs, CancellationToken token, SqlWritePreparedCommand? rootSale = null)
+        IEnumerable<MaterialsComponentInput> inputs, CancellationToken token, SqlWritePreparedCommand? rootPrice = null)
     {
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport || estimate.Locked ||
@@ -199,24 +209,28 @@ public static partial class SqlServerCostSummary
         if (parents.Count == 0 || parents.Count == 3 && (edits.Count != 3 || witnesses.Count != 3 ||
             !IndependentMaterialTrio(witnesses[0], witnesses[1], witnesses[2]))) return null;
         EstimateEditPreview.Edit? saleEdit = null;
-        if (rootSale is not null)
+        int? priceId = null;
+        if (rootPrice is not null)
         {
-            if (edits.Count != 1 || witnesses.Count != 1 || !IndependentMaterialComponentSale(witnesses[0],rootSale) ||
-                LiteralRootSale(rootSale) is not { } sale || !TryDecode(sale.Desired.Value,out var price)) return null;
-            saleEdit = new((int)sale.Target.Id,"price",price.ToString(CultureInfo.InvariantCulture));
-            parents.Add(sale.Target.Id);
+            if (edits.Count != 1 || witnesses.Count != 1 || !IndependentMaterialComponentPrice(witnesses[0],rootPrice) ||
+                LiteralRootPrice(rootPrice) is not { } money || !TryDecode(money.Desired.Value,out var price)) return null;
+            priceId = (int)money.Target.Id;
+            // Procurement affects Materials tiles, never contractual revenue. Check the
+            // complete family and native plan below, but never turn it into a sale edit.
+            if (money.Target.Field == "price") saleEdit = new(priceId.Value,"price",price.ToString(CultureInfo.InvariantCulture));
+            parents.Add(money.Target.Id);
         }
         var family = new Dictionary<long, CostMaterialsPosition>();
         foreach (var p in materials.Positions)
         {
             token.ThrowIfCancellationRequested();
             if (!parents.Contains(p.Id) && !(p.ParentId is long owner && parents.Contains(owner))) continue;
-            if (saleEdit is not null && p.ParentId == saleEdit.PositionId || p.Id is <= 0 or > int.MaxValue || p.IsAreaSummary || p.Work ||
+            if (priceId is int targetRoot && p.ParentId == targetRoot || p.Id is <= 0 or > int.MaxValue || p.IsAreaSummary || p.Work ||
                 (parents.Contains(p.Id) && p.ParentId is not null) || !family.TryAdd(p.Id, p)) return null;
         }
         if (parents.Any(parent => !family.ContainsKey(parent))) return null;
-        if (saleEdit is not null && !MatchesRootSaleSnapshot(rootSale!, family[saleEdit.PositionId])) return null;
-        if (parents.Count == 3 || rootSale is not null)
+        if (priceId is int priceRow && !MatchesRootPriceSnapshot(rootPrice!,family[priceRow])) return null;
+        if (parents.Count == 3 || rootPrice is not null)
             foreach (var writer in witnesses)
                 if (!family.TryGetValue(writer.Intent.Changes[0].Target.Id, out var source) ||
                     !MatchesComponentSnapshot(writer, source) || !writer.Intent.Expectations.Any(e => e.Target ==

@@ -62,32 +62,31 @@ public partial class EstimateView
                 if (!choices[i].Item.MatchesEstimateOffer(picks[i]))
                     throw new SqlWriteDependencyException("Позиция или цены изменились. Откройте справочник снова.");
 
-            var display = ScopedPasteDisplay(BeforeAdmission, systemId: null);
+            var display = ScopedPasteDisplay(BeforeAdmission, systemId: null, projectBatchMoney: true);
             var quantities = choices.Select(choice => choice.Quantity).ToArray();
-            var prepared = await Task.Run(() =>
+            var (prepared,message) = await Task.Run(() =>
             {
                 var data = picks.Select((pick, i) => (Pick: pick, Quantity: quantities[i])).ToArray();
                 var command = SqlRootPositionInsertCommand.CreateOwnedCatalogFirstSection(
                     nonce, firstSection, data, Guid.NewGuid(), session);
                 display.Prepare(CatalogDisplayRows(data), null);
-                return SqlWriteExecutor.Prepare(command.Intent, command);
+                var preview = new List<string>();
+                decimal total = 0m;
+                for (var i = 0; i < picks.Count; i++)
+                {
+                    var pick = picks[i];
+                    var quantity = quantities[i];
+                    var price = Convert.ToDecimal(pick.Price.Value);
+                    total += price * quantity;
+                    if (i < 5)
+                        preview.Add($"• {pick.Name}, {quantity:G} {pick.Unit} — {Money.Format(price)}");
+                }
+                if (picks.Count > 5) preview.Add($"… и ещё {picks.Count - 5} поз.");
+                var confirmation = $"Создать первый раздел «{SqlServerDatabase.FirstSectionName}» и добавить {picks.Count} поз. из справочника?\n" +
+                    string.Join("\n", preview) + $"\nСумма: {Money.Format(total)}. Операцию можно отменить.";
+                return (SqlWriteExecutor.Prepare(command.Intent, command),confirmation);
             });
             if (!SameOwner()) return;
-
-            var preview = new List<string>();
-            decimal total = 0m;
-            for (var i = 0; i < picks.Count; i++)
-            {
-                var pick = picks[i];
-                var quantity = choices[i].Quantity;
-                var price = Convert.ToDecimal(pick.Price.Value);
-                total += price * quantity;
-                if (i < 5)
-                    preview.Add($"• {pick.Name}, {quantity:G} {pick.Unit} — {Money.Format(price)}");
-            }
-            if (picks.Count > 5) preview.Add($"… и ещё {picks.Count - 5} поз.");
-            var message = $"Создать первый раздел «{SqlServerDatabase.FirstSectionName}» и добавить {picks.Count} поз. из справочника?\n" +
-                string.Join("\n", preview) + $"\nСумма: {Money.Format(total)}. Операцию можно отменить.";
             if (MessageBox.Show(shell, message, "Из справочника", MessageBoxButton.YesNo,
                 MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;

@@ -184,6 +184,8 @@ public partial class EstimateView
             var batches = pending.Select(v => v.Batch!).Distinct().ToArray();
             bool AllPending() => pending.All(v => v.SettledAfter == long.MaxValue);
             var componentFamily = batches.All(b => b.DirectComponent.HasValue);
+            var componentPlan = batches.Length == 2 && batches.Any(b => b.DirectComponent.HasValue) &&
+                batches.Any(b => b.Scalar == MaterialDisplayCell.Cost);
             var projectContract = AllPending() && SameContractBasis() && batches.All(b => b.Inputs is not null);
             var (projected, contract) = await Task.Run(() =>
             {
@@ -201,10 +203,10 @@ public partial class EstimateView
                     if (componentFamily)
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,batches.Select(Component),request.Token);
                     else if (batches.Length == 2 && Array.Find(batches,b => b.DirectComponent.HasValue) is { } child &&
-                        Array.Find(batches,b => b.Scalar == MaterialDisplayCell.Sale) is { NativeWriter: { } writer } sale &&
-                        ReferenceEquals(sale.Inputs,writer.Intent.Changes) && sale.Before.Count == 1 && sale.After.Count == 1 &&
-                        sale.Before.Values.Single() is { } original && sale.After.TryGetValue(original.Id,out var next) &&
-                        SqlServerCostSummary.MatchesRootSaleSnapshot(writer,original,next))
+                        Array.Find(batches,b => b.Scalar is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost) is { NativeWriter: { } writer } price &&
+                        ReferenceEquals(price.Inputs,writer.Intent.Changes) && price.Before.Count == 1 && price.After.Count == 1 &&
+                        price.Before.Values.Single() is { } original && price.After.TryGetValue(original.Id,out var next) &&
+                        SqlServerCostSummary.MatchesRootPriceSnapshot(writer,original,next))
                         total = SqlServerCostSummary.PreviewMaterialsComponentFamily(estimate!,data,[Component(child)],request.Token,writer);
                     else total = SqlServerCostSummary.PreviewMaterialsContract(estimate!,data,batches.Select(b => b.Inputs!),request.Token);
                 }
@@ -215,7 +217,7 @@ public partial class EstimateView
             if (Current() && contract is not null && AllPending() && SameContractBasis() && MaterialsView is { } view)
             {
                 var label = view.MatContractPreview;
-                label.Text = componentFamily
+                label.Text = componentFamily || componentPlan && contract == estimate!.Totals
                     ? $"К оплате без изменения: {MatMoney(contract.Total)} ₽ · предварительно"
                     : $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
                 var vatLabel = estimate!.VatTop ? "НДС сверху" : "в том числе НДС";

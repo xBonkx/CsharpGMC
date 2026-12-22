@@ -151,8 +151,12 @@ public partial class EstimateView
             ReferenceEquals(source[^1].Result, previous.Result);
         SqlRootPositionInsertCommand.FirstSectionIds? firstIds=null;
         long id=0;
+        var wantFirstDisplay = root.CreatesFirstSection && root.FixtureNonce == nonce &&
+            root.Intent.ProtocolEpoch == cursor.ProtocolEpoch && CanShowScopedPriceDiscount;
+        bool redoOffersCurrent = false;
         if (root.CreatesFirstSection)
-            firstIds=await root.ResolveConfirmedFirstSectionAsync(cs,owner,previous.Result,cursor);
+            (firstIds,redoOffersCurrent)=await root.ResolveFirstSectionHistoryAsync(cs,owner,previous.Result,cursor,
+                checkRedoOffers: !undo && wantFirstDisplay);
         else
             id=await root.ResolveConfirmedNativeIdAsync(cs,owner,previous.Result,cursor);
         if(!ScopedHistoryReady(undo) || !SameHistoryOwner() || !ScopedStructureContextReady(snapshot) ||
@@ -192,7 +196,8 @@ public partial class EstimateView
         Action? beginRedo = null;
         Action<PendingCellOutcome>? settleRedo = null;
         var originals = _scopedPositionInsertOriginals;
-        bool BatchViewCurrent() => SameHistoryOwner() && ReferenceEquals(originals, _scopedPositionInsertOriginals) &&
+        var emptyOriginal = _scopedFirstSectionOriginal;
+        bool BatchViewCurrent() => SameHistoryOwner() && ReferenceEquals(emptyOriginal, _scopedFirstSectionOriginal) && ReferenceEquals(originals, _scopedPositionInsertOriginals) &&
             CanShowPendingInsert && _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true &&
             _scopedFeedCursor.Version == cursor.Version && _publishedEstimateRevision == _serverRevision;
         if (root.DisplayBatchSection is int system && originals?.TryGetValue(system,out var basis) == true && BatchViewCurrent())
@@ -217,6 +222,27 @@ public partial class EstimateView
             });
             if (!SameHistoryOwner() || !ScopedHistoryReady(undo) || !OwnerBeforeAdmission()) throw new SqlWriteDependencyException("Undo/Redo context changed before admission.");
         }
+        else if (wantFirstDisplay && firstIds is { } first && BatchViewCurrent())
+        {
+            var firstBasis = undo ? originals?.GetValueOrDefault(first.SectionId) : emptyOriginal;
+            if (firstBasis is not null)
+            {
+                var display = ScopedPasteDisplay(OwnerBeforeAdmission, systemId: null, projectBatchMoney: true);
+                await Task.Run(() =>
+                {
+                    var projection = root.PreviewFirstSectionHistory(snapshot,firstBasis,owner,previous.Result,first,redoOffersCurrent);
+                    if (projection?.Redo is { } rows)
+                    {
+                        display.Prepare(rows,null);
+                        beginRedo = display.Begin;
+                        settleRedo = display.Settle;
+                    }
+                    else batchDelete = projection?.Removed;
+                });
+                if (!SameHistoryOwner() || !ScopedHistoryReady(undo) || !OwnerBeforeAdmission())
+                    throw new SqlWriteDependencyException("Контекст отмены первого раздела изменился.");
+            }
+        }
         var previewId = undo && firstIds is null && !root.IsClipboardInsert ? id : 0;
         EstimateDocument? shownDelete = null;
         EditableEstimateRow[]? afterBatchSelection = null;
@@ -225,7 +251,7 @@ public partial class EstimateView
         void BeginDeleteDisplay()
         {
             if (!DisplayCurrent() || _deletePreview is not null) return;
-            if (BatchViewCurrent())
+            if (BatchViewCurrent() && (!root.CreatesFirstSection || CanShowScopedPriceDiscount))
             {
                 if (beginRedo is not null) { beginRedo(); return; }
                 if (batchDelete is not null)
