@@ -14,13 +14,17 @@ public partial class EstimateView
     {
         if (button.ContextMenu is not { IsOpen: true } menu || _estimate is not { Locked: false } estimate ||
             _doc is not { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false } document ||
-            _scopedSummaryFinancial is not { } basis || _costSummaryData is not { } data ||
-            _scopedReadNonce is not { } nonce || basis.Original.FixtureNonce != nonce ||
-            basis.Original.Identity.ObjectId != _objectId || estimate.MoneyFromStages ||
-            _scopedSummaryCursor is not { IsPartial:false } cursor || !FinancialBasisCurrent(basis,cursor) ||
-            _scopedCursor is not { IsPartial:false } owner || _summaryFeedObserved is not { IsPartial:false } observed ||
-            !observed.IsCompletedContinuationOf(cursor) || _summaryFeedKinds is not { } kinds ||
-            !kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind)) return;
+            _costSummaryData is not { } data || _scopedReadNonce is not { } nonce || estimate.MoneyFromStages ||
+            _scopedSummaryCursor is not { IsPartial:false } cursor || _scopedCursor is not { IsPartial:false } owner ||
+            _summaryFeedObserved is not { IsPartial:false } observed || !observed.IsCompletedContinuationOf(cursor) ||
+            _summaryFeedKinds is not { } kinds) return;
+        var basis = _scopedSummaryFinancial;
+        var articles = _scopedSummaryArticles;
+        bool SaleAvailable() => kinds.Contains(SqlPurchasePriceKeyCommand.FixtureKind) &&
+            FinancialBasisCurrent(basis,cursor) && basis!.Original.Identity.ObjectId==_objectId && basis.Original.FixtureNonce==nonce;
+        bool TransportAvailable() => kinds.Contains(SqlTotalsArticleCommand.FixtureKind) && articles is not null &&
+            articles.ObjectId==_objectId && articles.ContractId==_contractId && articles.ProtocolEpoch==cursor.ProtocolEpoch;
+        if (!SaleAvailable() && !TransportAvailable()) return;
         var window = Window.GetWindow(this);
         var connection = _sqlConnectionString;
         var session = _scopedSession;
@@ -37,7 +41,7 @@ public partial class EstimateView
             load == _summaryLoadVersion && filter == _summaryTransportFilterVersion &&
             nonce == _scopedReadNonce && session == _scopedSession && connection == _sqlConnectionString &&
             ReferenceEquals(estimate,_estimate) && ReferenceEquals(document,_doc) && ReferenceEquals(data,_costSummaryData) &&
-            ReferenceEquals(basis,_scopedSummaryFinancial) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
+            ReferenceEquals(basis,_scopedSummaryFinancial) && ReferenceEquals(articles,_scopedSummaryArticles) && ReferenceEquals(cursor,_scopedSummaryCursor) &&
             ReferenceEquals(cursor,_summaryFeedBasis) && ReferenceEquals(owner,_scopedCursor) &&
             ReferenceEquals(kinds,_summaryFeedKinds) && _summaryFeedObserved is { } current &&
             current.Version == observed.Version && current.IsCompletedContinuationOf(observed);
@@ -46,37 +50,51 @@ public partial class EstimateView
         try
         {
             var settings = new SqlConnectionStringBuilder(connection);
-            var source = await Task.Run(() => SqlSummaryPriceExchange.Capture(basis.Original,data,cursor,
-                settings.DataSource,settings.InitialCatalog));
-            if (source is null || !Ready() || !menu.IsOpen || !ReferenceEquals(menu,button.ContextMenu)) return;
-            SummaryRoundTripUi.AddPriceExchange(menu,() => _ = Exchange(false),() => _ = Exchange(true));
+            void Offer(SqlSummaryPriceExchange.Source? s)
+            {
+                if (s is not null && Ready() && menu.IsOpen && ReferenceEquals(menu,button.ContextMenu))
+                    SummaryRoundTripUi.AddPriceExchange(menu,() => _ = Exchange(s,false),() => _ = Exchange(s,true),s.Transport is not null);
+            }
+            // Small contract-only evidence does not require the material graph or any positions.
+            if (TransportAvailable())
+                Offer(SqlSummaryPriceExchange.CaptureTransport(articles!,data,cursor,settings.DataSource,settings.InitialCatalog,nonce));
+            if (SaleAvailable())
+                Offer(await Task.Run(() => SqlSummaryPriceExchange.Capture(basis!.Original,data,cursor,settings.DataSource,settings.InitialCatalog)));
 
-            async Task Exchange(bool import)
+            async Task Exchange(SqlSummaryPriceExchange.Source source,bool import)
             {
                 if (_summaryExcelCancellation is not null || !Ready()) return;
                 using var cancel = new CancellationTokenSource();
                 _summaryExcelCancellation = cancel;
                 var ct = cancel.Token;
+                var caption = source.Transport is null ? "Цены материалов КП" : "Транспорт КП";
                 bool Current() => !ct.IsCancellationRequested && Ready();
                 SqlWriteFeedCursor? verified = null;
                 bool Verified() => Current() && (verified is null || verified.IsCompletedContinuationOf(_summaryFeedObserved) &&
                     verified.IsCompletedContinuationOf(_scopedCursor));
                 async Task RequireFresh(CancellationToken token)
                 {
+                    if (source.Transport is { } transport)
+                    {
+                        verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
+                            (conn,tx,ct) => SqlTotalsArticleOriginal.ReadDirectOwned(conn,tx,source.Contract,"kp",ct,includeTransportNote:true),
+                            fresh => transport.SameTransportEvidence(fresh),token);
+                        return;
+                    }
                     verified = await SqlKpExportProjection.VerifyAsync(connection,nonce,observed,kinds,
                         (conn,tx,_) => SqlFinancialGraphOriginal.Capture(conn,tx,source.Contract,nonce),
-                        fresh => fresh.Identity == basis.Original.Identity &&
+                        fresh => fresh.Identity == basis!.Original.Identity &&
                             SqlLinkedFinancialGraph.Digest(fresh.Graph) == source.Graph,token);
                 }
                 try
                 {
                     if (!import)
                     {
-                        await ContractDocumentSave.XlsxAsync(window,$"Цены материалов КП {source.Contract}",
+                        await ContractDocumentSave.XlsxAsync(window,$"{caption} {source.Contract}",
                             () => SummaryPriceExchangeWorkbook.Create(source),ct,Verified,RequireFresh);
                         return;
                     }
-                    var picker = new OpenFileDialog { Title = "Загрузить цены материалов КП (S-01)",
+                    var picker = new OpenFileDialog { Title = caption + ": загрузить изменения (S-01)",
                         Filter = "Excel (*.xlsx)|*.xlsx", CheckFileExists = true, Multiselect = false };
                     if (picker.ShowDialog(window) != true || !Current()) return;
                     var path = picker.FileName;
@@ -85,17 +103,23 @@ public partial class EstimateView
                         var changes = SummaryPriceExchangeWorkbook.Read(path,source);
                         var display = SummaryPriceExchangeWorkbook.Preview(source,changes);
                         if (changes.Count == 0) return (changes,display,(SqlWritePreparedCommand?)null);
-                        var command = SqlFinancialGraphCommand.CreateCells(basis.Original,"price",changes,Guid.NewGuid(),session);
+                        if (source.Transport is not null)
+                        {
+                            var transport = SqlSummaryPriceExchange.TransportCommand(source,changes,nonce,session);
+                            return (changes,display,SqlWriteExecutor.Prepare(transport.Intent,transport));
+                        }
+                        var command = SqlFinancialGraphCommand.CreateCells(basis!.Original,"price",changes,Guid.NewGuid(),session);
                         return (changes,display,SqlWriteExecutor.Prepare(command.Intent,command));
                     },ct);
                     if (!Current()) throw new SqlWriteDependencyException("Снимок КП изменился. Откройте обмен заново.");
-                    if (prepared is null) { SetStatus("В книге нет изменений цен.",false); return; }
+                    if (prepared is null) { SetStatus("В книге нет изменений.",false); return; }
                     await RequireFresh(ct);
-                    if (!Verified()) throw new SqlWriteDependencyException("Изменились исходные цены КП; обновите Сводную.");
+                    if (!Verified()) throw new SqlWriteDependencyException("Изменились исходные данные КП; обновите Сводную.");
                     if (!SummaryRoundTripUi.Confirm(window,preview)) return;
-                    if (!Current()) throw new SqlWriteDependencyException("КП изменилось после предпросмотра; цены не отправлены.");
-                    await SubmitScopedCellAsync(prepared,prices.Keys.ToArray(),"Импорт цен материалов КП","price",
-                        $"Изменено цен: {prices.Count}",ownerBeforeAdmission:OwnerCurrent);
+                    if (!Current()) throw new SqlWriteDependencyException("КП изменилось после предпросмотра; запись не отправлена.");
+                    await SubmitScopedCellAsync(prepared,source.Transport is null ? prices.Keys.ToArray() : [],
+                        caption,source.Transport is null ? "price" : "transport_amount",
+                        $"Изменено значений: {prices.Count}",ownerBeforeAdmission:OwnerCurrent);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
                 catch (Exception ex) { if (!_detached) SetStatus("Обмен ценами: " + ex.Message,true); }

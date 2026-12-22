@@ -413,30 +413,68 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
     private static void RequirePlainCrossSource(SqlConnection conn, SqlTransaction tx, DisplayedShape shown, CancellationToken ct,bool acrossObjects)
     {
         using var cmd = new SqlCommand("""
-            SELECT TOP(@limit) p.id,p.name,p.unit FROM dbo.positions p WITH (FORCESEEK)
+            SELECT TOP(@limit) p.id,p.name,p.unit,p.formulas,p.qty,p.price,p.purchase_price FROM dbo.positions p WITH (FORCESEEK)
             WHERE p.system_id=@sys AND p.area_manual IS NULL
                 AND (@across=0 OR (p.catalog_item_id IS NULL AND p.source_row IS NULL AND
                     (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR ISJSON(p.extra_json)=1 AND
                      NOT EXISTS(SELECT 1 FROM OPENJSON(CASE WHEN ISJSON(p.extra_json)=1 THEN p.extra_json ELSE N'{}' END)))))
-                AND (p.formulas IS NULL OR DATALENGTH(p.formulas)=0 OR ISJSON(p.formulas)=1 AND
-                     NOT EXISTS(SELECT 1 FROM OPENJSON(CASE WHEN ISJSON(p.formulas)=1 THEN p.formulas ELSE N'{}' END)))
+                AND (p.formulas IS NULL OR DATALENGTH(p.formulas)=0 OR
+                    (DATALENGTH(p.formulas)<=@mapBytes AND ISJSON(p.formulas)=1 AND (@across=0 OR
+                     NOT EXISTS(SELECT 1 FROM OPENJSON(CASE WHEN ISJSON(p.formulas)=1 THEN p.formulas ELSE N'{}' END)))))
             ORDER BY p.id;
             """,conn,tx);
+        cmd.Parameters.Add("@mapBytes",SqlDbType.Int).Value=2*SqlWriteBinaryCodec.MaxTextLength;
         cmd.Parameters.Add("@across",SqlDbType.Bit).Value=acrossObjects;
         cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=shown.Source;
         cmd.Parameters.Add("@limit",SqlDbType.Int).Value=shown.Positions.Count+1;
         using var cancel=SqlReadCancellation.Register(cmd,ct);
         using var rows=SqlReadCancellation.ExecuteReader(cmd,ct);
         var budget=new SqlFeedProjectionBudget();
+        var parents=shown.Positions.Where(p => p.ParentId.HasValue).Select(p => p.ParentId!.Value).ToHashSet();
         foreach (var e in shown.Positions)
         {
             ct.ThrowIfCancellationRequested();
             if (!rows.Read() || SqlInteger.ReadInt64(rows,0)!=e.Id) throw Changed();
             budget.Charge(rows,1); budget.Charge(rows,2);
+            budget.Charge(rows,3);
+            double? Number(int i) => rows.IsDBNull(i) ? null : rows.GetDouble(i);
+            if (!rows.IsDBNull(3) && !CopyFormulaValuesMatch(rows.GetString(3),
+                !acrossObjects && e.ParentId is null && !parents.Contains(e.Id),Number(4),Number(5),Number(6)))
+                throw new SqlWriteDependencyException("Формула позиции не подтверждена исходным значением или зависит от неподдерживаемой строки.");
             if (Area.AutoArea(rows.IsDBNull(1)?null:rows.GetString(1),rows.IsDBNull(2)?null:rows.GetString(2)).Value.HasValue)
                 throw Changed();
         }
         if (rows.Read() || rows.NextResult()) throw Changed();
+    }
+
+    // Only the existing literal-arithmetic editor grammar: no cell, catalog or
+    // external references. Do not repair/recalculate a stale native value or
+    // normalize the stored map. The copy writer preserves the original bytes.
+    internal static bool CopyFormulaValuesMatch(string? raw,bool ordinarySameObjectLeaf,double? qty,double? price,double? purchase)
+    {
+        if (raw is null or "" or "{}" or "[]") return true;
+        if (raw.Length > SqlWriteBinaryCodec.MaxTextLength) return false;
+        try
+        {
+            using var json=JsonDocument.Parse(raw);
+            var map=json.RootElement;
+            if (map.ValueKind==JsonValueKind.Array) return map.GetArrayLength()==0; // existing empty map
+            if (map.ValueKind!=JsonValueKind.Object) return false;
+            var seen=0;
+            foreach (var entry in map.EnumerateObject())
+            {
+                var (bit,native)=entry.Name switch { "qty" => (1,qty),"price" => (2,price),
+                    "purchase_price" => (4,purchase),_ => (0,(double?)null) };
+                if (!ordinarySameObjectLeaf || bit==0 || (seen & bit)!=0 || native is null ||
+                    entry.Value.ValueKind!=JsonValueKind.String || entry.Value.GetString() is not { } expression ||
+                    NumberText.FormulaText(expression)!=expression ||
+                    SqlServerDatabase.ValidateCellInput(entry.Name,expression,out _,out _,out var evaluated) is not null ||
+                    evaluated is not decimal value || !SqlWriteValue.From((double)value).MatchesNative(native.Value)) return false;
+                seen |= bit;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or OverflowException) { return false; }
     }
 
     private static void RequireDestination(Basis source, SqlSectionCreateCommand.Original target)

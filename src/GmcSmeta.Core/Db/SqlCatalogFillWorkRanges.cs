@@ -33,10 +33,7 @@ internal static class SqlCatalogFillWorkRanges
 
     private static Indexes Prove(SqlConnection connection, SqlTransaction transaction)
     {
-        using var select = new SqlCommand(IndexProofSql, connection, transaction);
-        using var r = select.ExecuteReader();
-        var result = new Dictionary<int, string>();
-        while (r.Read()) result.Add(r.GetInt32(0), r.GetString(1));
+        var result = IndexNames(connection,transaction,IndexProofSql,default);
         if (!result.TryGetValue(1, out var systems) || !result.TryGetValue(2, out var positions) ||
             !result.TryGetValue(3, out var catalog) || !result.TryGetValue(4, out var acts) ||
             !result.TryGetValue(5, out var procurement))
@@ -44,7 +41,18 @@ internal static class SqlCatalogFillWorkRanges
         return new(systems, positions, catalog, acts, procurement);
     }
 
-    private static string Seek(string index, string key, bool hold)
+    internal static Dictionary<int,string> IndexNames(SqlConnection connection, SqlTransaction transaction,
+        string proofSql,CancellationToken token)
+    {
+        using var select = new SqlCommand(proofSql,connection,transaction);
+        using var cancel = SqlReadCancellation.Register(select,token);
+        using var r = SqlReadCancellation.ExecuteReader(select,token);
+        var names = new Dictionary<int,string>();
+        while (r.Read()) names.Add(r.GetInt32(0),r.GetString(1));
+        return names;
+    }
+
+    internal static string Seek(string index, string key, bool hold)
     {
         if (index.Length is < 1 or > 128) throw new InvalidDataException("Invalid range index name.");
         return $"WITH ({(hold ? "HOLDLOCK,ROWLOCK," : "")}FORCESEEK ([{index.Replace("]", "]]", StringComparison.Ordinal)}] ({key})))";
@@ -65,7 +73,7 @@ internal static class SqlCatalogFillWorkRanges
         FROM bounded ORDER BY display_order,system_id,position_order,id;
         """;
 
-    private static string Values(int count) => string.Join(",", Enumerable.Range(0, count).Select(i => "(@id" + i + ")"));
+    internal static string Values(int count) => string.Join(",", Enumerable.Range(0, count).Select(i => "(@id" + i + ")"));
 
     internal static string CatalogSql(Indexes indexes, int count, bool hold) => $"""
         SELECT TOP(@totalTake) wanted.id,h.id,h.work_price
@@ -187,7 +195,7 @@ internal static class SqlCatalogFillWorkRanges
         }
     }
 
-    private static void BindKeys(SqlCommand command, IReadOnlyList<long> keys)
+    internal static void BindKeys(SqlCommand command, IReadOnlyList<long> keys)
     {
         for (var i = 0; i < keys.Count; i++)
             command.Parameters.Add("@id" + i, SqlDbType.BigInt).Value = keys[i];

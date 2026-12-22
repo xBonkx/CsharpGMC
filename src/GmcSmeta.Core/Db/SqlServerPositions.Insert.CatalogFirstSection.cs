@@ -16,7 +16,7 @@ public static partial class SqlServerDatabase
         IReadOnlyList<SqlCatalogRootInsert>? picks, Guid operation,
         IReadOnlyList<CopiedRow>? copies = null, long[]? copyCatalog = null)
     {
-        var count = picks?.Count ?? copies?.Count ?? 0;
+        var count = picks?.Count ?? copies?.Sum(r=>1+(r.Children?.Count??0)) ?? 0;
         if (contractId is <= 0 or > int.MaxValue || objectId <= 0 || count is 0 or >= SqlPositionOrderOriginal.MaxPositions ||
             (copies is null) != (copyCatalog is null) || copies is not null && (picks is not null || copyCatalog!.Length!=count))
             return (null, "Не подтверждены первый раздел или выбранные позиции справочника.");

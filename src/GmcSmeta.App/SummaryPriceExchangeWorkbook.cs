@@ -15,26 +15,36 @@ internal static class SummaryPriceExchangeWorkbook
     private const string Sheet = "Цены материалов";
     private const string Format = "GMC:S01:summary-material-client-price:1";
     private static readonly string[] Headers = ["Позиция", "Раздел", "Наименование", "Ед.", "Было", "Новая цена клиенту", "Система"];
-    private static string[] Metadata(SqlSummaryPriceExchange.Source s) =>
-        [Format, $"КП:{s.Contract.ToString(CultureInfo.InvariantCulture)}", $"Объект:{s.Object.ToString(CultureInfo.InvariantCulture)}",
+    private static readonly string[] TransportHeaders = ["Ключ статьи", "Статья", "Сумма", "Ед.", "Было", "Новая сумма", "Документ"];
+    private static string SheetName(SqlSummaryPriceExchange.Source s) => s.Transport is null ? Sheet : "Транспорт КП";
+    private static string[] Metadata(SqlSummaryPriceExchange.Source s)
+    {
+        string[] fields = [s.Transport is null ? Format : "GMC:S01:summary-transport:1",
+            $"КП:{s.Contract.ToString(CultureInfo.InvariantCulture)}", $"Объект:{s.Object.ToString(CultureInfo.InvariantCulture)}",
             "Форма:" + s.Form, s.Owner, s.Graph];
-    private static string[] Originals(SqlSummaryPriceExchange.Row r) =>
-        ["P:" + r.Id.ToString(CultureInfo.InvariantCulture), r.Section, r.Name, r.Unit,
-            r.Price is decimal p ? SqlSummaryPriceExchange.PriceText(p) : "нет цены", "S:" + r.System.ToString(CultureInfo.InvariantCulture)];
+        // Do not put private supplier/calculator text in a hidden Excel cell.
+        // Its exact typed original (including NULL versus "") already participates in s.Graph.
+        return s.Transport is null ? fields : [..fields,"manual-cost:clear-calculation"];
+    }
+    private static string[] Originals(SqlSummaryPriceExchange.Row r,bool transport) =>
+        [transport ? SqlTotalsArticlePolicy.Column((SqlTotalsArticle)r.Id) : "P:" + r.Id.ToString(CultureInfo.InvariantCulture),
+            r.Section,r.Name,r.Unit,r.Price is decimal p ? SqlSummaryPriceExchange.PriceText(p) : "нет цены",
+            (transport ? "КП:" : "S:") + r.System.ToString(CultureInfo.InvariantCulture)];
 
     internal static XLWorkbook Create(SqlSummaryPriceExchange.Source source)
     {
         var book = new XLWorkbook();
-        var sheet = book.AddWorksheet(Sheet);
+        var sheet = book.AddWorksheet(SheetName(source));
+        var headers = source.Transport is null ? Headers : TransportHeaders;
         var meta = Metadata(source);
         for (var c = 0; c < meta.Length; c++) sheet.Cell(1,c+1).Value = meta[c];
         sheet.Row(1).Hide();
-        for (var c = 0; c < Headers.Length; c++) sheet.Cell(2,c+1).Value = Headers[c];
+        for (var c = 0; c < headers.Length; c++) sheet.Cell(2,c+1).Value = headers[c];
         sheet.Row(2).Style.Font.Bold = true;
         for (var i = 0; i < source.Rows.Length; i++)
         {
             var r = source.Rows[i];
-            var fields = Originals(r);
+            var fields = Originals(r,source.Transport is not null);
             for (var c = 0; c < fields.Length; c++) sheet.Cell(i+3,c == 5 ? 7 : c+1).Value = fields[c];
             // Plain text preserves significant digits when Excel re-saves an untouched workbook.
             if (r.Price is decimal p) sheet.Cell(i+3,6).Value = SqlSummaryPriceExchange.PriceText(p);
@@ -61,19 +71,20 @@ internal static class SummaryPriceExchangeWorkbook
 
     internal static IReadOnlyDictionary<long,string> Changes(XLWorkbook book, SqlSummaryPriceExchange.Source source)
     {
-        if (book.Worksheets.Count != 1 || !book.Worksheets.TryGetWorksheet(Sheet, out var sheet) ||
+        if (book.Worksheets.Count != 1 || !book.Worksheets.TryGetWorksheet(SheetName(source), out var sheet) ||
             sheet.MergedRanges.Any() || sheet.LastRowUsed()?.RowNumber() != 2+source.Rows.Length ||
-            sheet.LastColumnUsed()?.ColumnNumber() != 7 || !sheet.Cell(1,7).IsEmpty()) throw Invalid();
+            sheet.LastColumnUsed()?.ColumnNumber() != 7 || source.Transport is null && !sheet.Cell(1,7).IsEmpty()) throw Invalid();
         static string Text(IXLCell cell) => cell.HasFormula ? throw Invalid() : cell.DataType switch
         { XLDataType.Blank => "", XLDataType.Text => cell.GetString(), _ => throw Invalid() };
         var meta = Metadata(source);
         for (var c = 0; c < meta.Length; c++) if (Text(sheet.Cell(1,c+1)) != meta[c]) throw Invalid();
-        for (var c = 0; c < Headers.Length; c++) if (Text(sheet.Cell(2,c+1)) != Headers[c]) throw Invalid();
+        var headers = source.Transport is null ? Headers : TransportHeaders;
+        for (var c = 0; c < headers.Length; c++) if (Text(sheet.Cell(2,c+1)) != headers[c]) throw Invalid();
         var changes = new Dictionary<long,string>();
         for (var i = 0; i < source.Rows.Length; i++)
         {
             var r = source.Rows[i];
-            var fields = Originals(r);
+            var fields = Originals(r,source.Transport is not null);
             for (var c = 0; c < fields.Length; c++)
                 if (Text(sheet.Cell(i+3,c == 5 ? 7 : c+1)) != fields[c]) throw Invalid();
             var cell = sheet.Cell(i+3,6);
@@ -91,11 +102,22 @@ internal static class SummaryPriceExchangeWorkbook
         return changes;
     }
 
-    internal static SummaryRoundTripPlan.Preview Preview(SqlSummaryPriceExchange.Source s, IReadOnlyDictionary<long,string> prices) =>
-        new(new(s.Contract,s.Object,""),"",s.Rows.Where(r => prices.ContainsKey(r.Id)).Select(r =>
-            new SummaryRoundTripPlan.Change(new(r.Id,r.System,r.Name,r.Unit,"price",r.Price,prices[r.Id]),
-                r.Section + ": " + r.Name,r.Price,SummaryRoundTripPlan.Status.Apply)).ToArray());
+    internal static SummaryRoundTripPlan.Preview Preview(SqlSummaryPriceExchange.Source s, IReadOnlyDictionary<long,string> prices)
+    {
+        var transport = s.Transport is not null;
+        var rows=s.Rows.Where(r => prices.ContainsKey(r.Id)).Select(r => new SummaryRoundTripPlan.Change(
+            new(transport ? null : r.Id,transport ? null : r.System,r.Name,r.Unit,
+                transport ? SqlTotalsArticlePolicy.Column((SqlTotalsArticle)r.Id) : "price",r.Price,prices[r.Id]),
+            r.Section + ": " + r.Name,r.Price,SummaryRoundTripPlan.Status.Apply)).ToList();
+        if (s.Transport is { } original && prices.ContainsKey((long)SqlTotalsArticle.TransportCost) &&
+            !original.TransportNote!.MatchesNative(""))
+        {
+            var old = original.TransportNote.Value;
+            rows.Add(new(new(null,null,null,null,"transport_note",old,"Очистить"),"Транспорт",old,SummaryRoundTripPlan.Status.Apply));
+        }
+        return new(new(s.Contract,s.Object,""),"",rows);
+    }
 
     private static InvalidDataException Invalid() =>
-        new("Нужна исходная S-01 книга цен этого КП. Состав, реквизиты или исходные цены отличаются; ничего не загружено.");
+        new("Нужна исходная S-01 книга выбранного вида для этого КП. Состав, реквизиты или исходные цены отличаются; ничего не загружено.");
 }

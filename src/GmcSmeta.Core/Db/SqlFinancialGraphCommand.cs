@@ -84,8 +84,9 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         IEnumerable<SqlWriteExpectation>? extraDependencies=null,IReadOnlyList<SqlWriteChange>? witnesses=null,
         long? estimateRootQuantity=null,IReadOnlyCollection<long>? summaryMarkupActWrites=null,bool numberedMainPrice=false,
         SqlMaterialMarkupOriginal? materialsPlannedPurchase=null,bool directCompanyQuantity=false,
-        SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false,bool summaryMainSaleClear=false)
+        SummaryPlanClearTarget[]? summaryPlanClear=null,bool summaryWorkClear=false,bool summaryMainSaleClear=false,bool catalogPurchase=false)
     {
+        this.catalogPurchase=catalogPurchase;
         this.materialsPlannedPurchase=materialsPlannedPurchase;
         this.summaryPlanClear=summaryPlanClear;
         IsSummaryWorkClear=summaryWorkClear;
@@ -396,12 +397,12 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
         Require(intent);
         // Acquire the exact root's range before validating its graph original,
         // so no intervening native quantity/role write can become our baseline.
-        if (estimateRootQuantity is not null) externalGuard?.Invoke(conn,tx);
+        if (estimateRootQuantity is not null || catalogPurchase) externalGuard?.Invoke(conn,tx);
         if(ReadCurrentIdentity(conn,tx)!=original.Identity ||
             !SqlLinkedFinancialGraph.Same(original.Graph,SqlLinkedFinancialGraph.Read(conn,tx,original.Identity.ContractId)))
             throw new SqlWriteDependencyException("Финансовый оригинал изменился.");
         group?.RequireCurrent(conn,tx);
-        if (estimateRootQuantity is null) externalGuard?.Invoke(conn,tx);
+        if (estimateRootQuantity is null && !catalogPurchase) externalGuard?.Invoke(conn,tx);
         var money=new List<SqlServerStages.StageMoneyRefresh>();
         if(inverse)
         {
@@ -429,7 +430,7 @@ internal sealed partial class SqlFinancialGraphCommand : ISqlWriteAdapter
             witnesses:Intent.Changes.Select(c=>new SqlWriteChange(c.Target,c.Desired,c.Expected)).ToArray(),
             estimateRootQuantity:estimateRootQuantity,numberedMainPrice:numberedMainPrice,
             materialsPlannedPurchase:materialsPlannedPurchase,directCompanyQuantity:directCompanyQuantity,
-            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear);
+            summaryPlanClear:summaryPlanClear,summaryWorkClear:IsSummaryWorkClear,summaryMainSaleClear:IsSummaryMainSaleClear,catalogPurchase:catalogPurchase);
     }
     internal SqlFinancialGraphOriginal Advance(Guid ownerSession,SqlWriteExecutionResult result)
     {

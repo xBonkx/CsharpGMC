@@ -62,6 +62,7 @@ public sealed class ParentTotalsExpenseSeriesReadbackTests
         {
             var sale = f.Write(client,900m);
             var mixed = Assert.IsType<SqlServerCostTotals.OwnExpense>(batch.PairWith(sale));
+            // A client reprice requires the real published parent statistics, not this incomplete synthetic model.
             Assert.False(mixed.CanRetainParent(parent,floor,nonce,[..submitted,(sale.Command,sale.Result.Receipt!)]));
         }
     }

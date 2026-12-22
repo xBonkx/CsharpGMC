@@ -211,6 +211,12 @@ public partial class EstimateView
         if (!isInternal) ClipboardIsOurs = false;
         if (scoped && clipboardAnchor is null && ReferenceEquals(snapshot,clipboardDocument) && snapshot.Systems==0)
         {
+            // A stale GMC marker is not an external TSV table: flattening it would lose the family.
+            if (clipboardToken is not null && !isInternal)
+            {
+                SetStatus("Внутренний буфер строк изменился. Скопируйте позиции заново.",true);
+                return;
+            }
             await PasteScopedFirstClipboardAsync(snapshot,expectedClipboardSequence,isInternal,systemText,clipboardToken);
             return;
         }

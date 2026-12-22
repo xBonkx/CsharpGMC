@@ -241,10 +241,14 @@ internal sealed partial class SqlRootPositionInsertCommand
             throw new SqlWriteDependencyException("Раздел или справочник не позволяют вставить все комплектующие.");
         // The DML receives the original grouped shape; protected identity and
         // native proof use its exact flattened parent and child ordinals.
-        var frozen=roots.Select(row=>row with {Children=row.Children is { } parts?Array.AsReadOnly(parts.ToArray()):null}).ToArray();
         return new(nonce,section with {Members=Array.AsReadOnly(Members(section).ToArray())},operation,owner,
-            afterId:anchor,batch:FlattenClipboardFamilies(frozen).Select((r,i)=>new ClipboardRoot(r.Row,catalog[i],r.Parent)).ToArray(),
-            clipboardSources:clipboardSources);
+            afterId:anchor,batch:FreezeClipboardGraph(roots,catalog),clipboardSources:clipboardSources);
+    }
+
+    private static ClipboardRoot[] FreezeClipboardGraph(IReadOnlyList<CopiedRow> roots,IReadOnlyList<long> catalog)
+    {
+        var frozen=roots.Select(row=>row with {Children=row.Children is { } parts?Array.AsReadOnly(parts.ToArray()):null}).ToArray();
+        return FlattenClipboardFamilies(frozen).Select((r,i)=>new ClipboardRoot(r.Row,catalog[i],r.Parent)).ToArray();
     }
 
     private long? ExpectedClipboardParent(IReadOnlyList<long> ids,int ordinal) =>
@@ -370,12 +374,12 @@ internal sealed partial class SqlRootPositionInsertCommand
         return DecodeClipboardBatchIdentity(payload,source);
     }
 
-    private SqlCommand BatchCommand(SqlConnection conn,SqlTransaction tx,Guid op)
+    private SqlCommand BatchCommand(SqlConnection conn,SqlTransaction tx,Guid op,long? targetSystem=null)
     {
         var cmd=new SqlCommand {Connection=conn,Transaction=tx};
         cmd.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
         cmd.Parameters.Add("@contract",SqlDbType.BigInt).Value=original.Identity.ContractId;
-        cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=original.SystemId;
+        cmd.Parameters.Add("@system",SqlDbType.BigInt).Value=targetSystem??original.SystemId;
         cmd.Parameters.Add("@marker",SqlDbType.NVarChar,64).Value=SqlActLifecycleCommand.CreationMarker(op);
         return cmd;
     }
@@ -455,13 +459,13 @@ internal sealed partial class SqlRootPositionInsertCommand
         return "(VALUES "+string.Join(",",names)+") e(id)";
     }
 
-    private void ChangeBatchRows(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,long[] ids,bool remove)
+    private void ChangeBatchRows(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,long[] ids,bool remove,long? targetSystem=null)
     {
         if(remove && IsClipboardFamily)
         {
             // One statement owns the complete family; giving an external row
             // the same parent never entitles this operation to delete it.
-            using var cmd=BatchCommand(conn,tx,intent.OperationId);
+            using var cmd=BatchCommand(conn,tx,intent.OperationId,targetSystem);
             cmd.Parameters.Add("@n",SqlDbType.Int).Value=ids.Length;
             cmd.CommandText="CREATE TABLE #gmc_owned_clipboard_undo (id bigint PRIMARY KEY,parent_id bigint NULL);";
             cmd.ExecuteNonQuery();
@@ -487,7 +491,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         else if(remove)
             foreach(var group in ids.Chunk(ParameterChunk))
             {
-                using var cmd=BatchCommand(conn,tx,intent.OperationId);
+                using var cmd=BatchCommand(conn,tx,intent.OperationId,targetSystem);
                 cmd.Parameters.Add("@n",SqlDbType.Int).Value=group.Length;
                 cmd.CommandText="DELETE p FROM dbo.positions p JOIN "+BatchIdTable(cmd,group)+
                     " ON e.id=p.id WHERE p.system_id=@system AND p.parent_id IS NULL AND "+NoReferences+

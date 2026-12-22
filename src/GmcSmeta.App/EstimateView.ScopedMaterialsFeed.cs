@@ -140,6 +140,7 @@ public partial class EstimateView
         _materialsFeedBasis = scoped.Cursor;
         _materialsFeedObserved = scoped.Cursor;
         _materialsFeedKinds = scoped.EnabledKinds;
+        _ = ProbeMaterialsCatalogAsync(scoped);
     }
 
     private static SqlFeedSnapshot.OwnedProjectionCheckpoint CaptureMaterialsRecoveryCheckpoint(

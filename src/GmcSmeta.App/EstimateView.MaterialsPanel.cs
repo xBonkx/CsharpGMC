@@ -28,7 +28,9 @@ public partial class EstimateView
         using var timing = GmcSmeta.Core.StartupTrace.Measure("estimate_lazy_materials");
         var view = new EstimateMaterialsPanel { Owner = this };
         view.MaterialsMarkupButton.Click += MaterialsMarkup_Click;
-        view.MaterialsCatalogButton.Click += MaterialsCatalog_Click;
+        view.MaterialsCatalogButton.Command = MaterialsCatalogCommand;
+        view.CommandBindings.Add(new System.Windows.Input.CommandBinding(MaterialsCatalogCommand, MaterialsCatalog_Click,
+            (_, e) => e.CanExecute = _scopedReadNonce is null ? MaterialsSnapshotReady && !MaterialsLocked : CatalogFillReady));
         view.MaterialsRequestButton.Click += MaterialsRequest_Click;
         view.MaterialsColorButton.Click += MaterialsColor_Click;
         view.MaterialsGroupingButton.Click += MaterialsGrouping_Click;

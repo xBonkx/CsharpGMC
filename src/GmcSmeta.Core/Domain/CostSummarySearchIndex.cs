@@ -9,6 +9,7 @@ namespace GmcSmeta.Core.Domain;
 public sealed class CostSummarySearchIndex
 {
     private readonly GridSnapshotBuffer<Entry> _entries;
+    private readonly SqlServerCostSummary.OpeningRows? _openingRows;
     // Keep provenance only for privately owned immutable preview lists.
     // Labels are copied so a caller mutating a dictionary cannot invalidate
     // the proof used to skip unchanged row slots.
@@ -20,6 +21,7 @@ public sealed class CostSummarySearchIndex
         System.Threading.CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        _openingRows = rows as SqlServerCostSummary.OpeningRows;
         _entries = GridSnapshotBuffer<Entry>.TakeArray(rows.Select(row =>
         {
             token.ThrowIfCancellationRequested();
@@ -36,6 +38,7 @@ public sealed class CostSummarySearchIndex
         IReadOnlyDictionary<long, string> labels, IReadOnlyDictionary<long, string>? reusableLabels)
     {
         _entries = entries;
+        _openingRows = rows as SqlServerCostSummary.OpeningRows;
         if (CostRowPreview.IsOwnedSnapshot(rows))
         {
             _ownedSource = rows;
@@ -84,8 +87,43 @@ public sealed class CostSummarySearchIndex
         return new(next?.Freeze() ?? _entries, rows, labels, sameLabels ? _labelSnapshot : null);
     }
 
+    // A cold owned SQL Summary already certified the contiguous system ranges while
+    // finalizing precisely these rows. Never infer them from IDs or equal contents.
+    private IEnumerable<Entry> SearchEntries(IReadOnlySet<long>? systems, CostSummaryData? owner,
+        System.Threading.CancellationToken token)
+    {
+        if (owner is null || _openingRows is not { } native || !ReferenceEquals(owner.Rows, native) ||
+            !native.IsOwner(owner) || systems is null || systems.Count > 64) return _entries;
+
+        var ranges = new List<(int Start, int Count)>(systems.Count);
+        var selected = 0;
+        foreach (var system in systems)
+        {
+            token.ThrowIfCancellationRequested();
+            var range = native.For(system);
+            if (range.Count == 0) continue;
+            selected += range.Count;
+            if (selected > _entries.Count / 2) return _entries; // broad filter: sequential pages
+            ranges.Add(range);
+        }
+        token.ThrowIfCancellationRequested();
+        // Picker order is not document order (a parent may add more selected systems).
+        if (ranges.Count > 1) ranges.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+        return InSourceOrder();
+
+        IEnumerable<Entry> InSourceOrder()
+        {
+            foreach (var (start, count) in ranges)
+                for (var i = start; i < start + count; i++) yield return _entries[i];
+        }
+    }
+
     public IEnumerable<CostSummaryRow> Filter(string? query, IReadOnlySet<long>? systems,
-        bool missingOnly, CostMissingPrice missingMask, System.Threading.CancellationToken token = default)
+        bool missingOnly, CostMissingPrice missingMask, System.Threading.CancellationToken token = default) =>
+        Filter(query, systems, missingOnly, missingMask, token, owner: null);
+
+    internal IEnumerable<CostSummaryRow> Filter(string? query, IReadOnlySet<long>? systems,
+        bool missingOnly, CostMissingPrice missingMask, System.Threading.CancellationToken token, CostSummaryData? owner)
     {
         token.ThrowIfCancellationRequested();
         // Impossible filters must not scan the snapshot or tokenize the query.
@@ -93,7 +131,7 @@ public sealed class CostSummarySearchIndex
             (missingOnly && missingMask == CostMissingPrice.None)) yield break;
 
         var words = GridSearchQuery.Words(query);
-        foreach (var entry in _entries)
+        foreach (var entry in SearchEntries(systems, owner, token))
         {
             token.ThrowIfCancellationRequested();
             if (systems is not null && !systems.Contains(entry.Row.SystemId)) continue;

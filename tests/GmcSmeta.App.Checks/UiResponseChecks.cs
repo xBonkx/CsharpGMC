@@ -18,6 +18,7 @@ internal static class UiResponseChecks
         SummarySelectedTypedSupplierChecks.Run();
         SummaryVacantAddendumClearChecks.Run();
         SummaryPriceExchangeChecks.Run();
+        SummaryTransportExchangeChecks.Run();
         SummaryWorkRenamePreviewChecks.Run();
         SummaryMaterialRenamePreviewChecks.Run();
         SummaryFoldedFilterOwnerChecks.Run();

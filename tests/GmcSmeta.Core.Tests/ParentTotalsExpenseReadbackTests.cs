@@ -60,7 +60,7 @@ public sealed class ParentTotalsExpenseReadbackTests
         Assert.False(Retains(e, parent with { SmrMode = "pos" }));
         Assert.False(Retains(e, parent with { Totals = header with { Total = 39m } }));
         Assert.False(Retains(e, parent with { VatTop = true }));
-        Assert.False(Retains(Write(SqlTotalsArticle.PnrAmount), parent));
+        Assert.False(Retains(Write(SqlTotalsArticle.PnrAmount), parent)); // synthetic parent has no matching published material/SMR statistics
         Assert.False(Retains(e with { Result = new(SqlWriteExecutionState.ConfirmedApplied, own, alreadyRecorded: true) }, parent));
         Assert.False((e with { Result = new(SqlWriteExecutionState.Unconfirmed) }).CanRetainParent(parent, floor, nonce, [(e.Command, own)]));
         var pair = Assert.IsType<SqlServerCostTotals.OwnExpense>(e.PairWith(Write(cost == SqlTotalsArticle.PnrCost ? SqlTotalsArticle.OtherCost : SqlTotalsArticle.PnrCost)));
@@ -84,9 +84,9 @@ public sealed class ParentTotalsExpenseReadbackTests
     public void ParentReusesOnlyAfterNativeReadAndKeepsWriterAuthoritySeparate()
     {
         var app = AppResourceSource.ReadSource("EstimateView.ScopedDiscount.cs");
-        var start = app.IndexOf("SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct)", StringComparison.Ordinal);
+        var start = app.IndexOf("SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct,", StringComparison.Ordinal);
         var metadata = app.IndexOf("Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx)", start, StringComparison.Ordinal);
-        var reuse = app.IndexOf("document = sparse.Document", metadata, StringComparison.Ordinal);
+        var reuse = app.IndexOf("document = verifiedParent", metadata, StringComparison.Ordinal);
         var cells = app.IndexOf("sparseCells = sparse.Cells", reuse, StringComparison.Ordinal);
         var fallback = app.IndexOf("EstimateReader.ReadSqlDocumentAsync", cells, StringComparison.Ordinal);
         Assert.True(start > 0 && metadata > start && reuse > metadata && cells > reuse && fallback > cells);

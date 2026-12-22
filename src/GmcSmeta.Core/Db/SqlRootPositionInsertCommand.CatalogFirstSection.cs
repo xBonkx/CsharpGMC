@@ -112,7 +112,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         RequireCurrentFirstSectionPicks(conn,tx,null);
         var applied=SqlServerDatabase.ApplyAddCatalogFirstSection(conn,tx,original.Identity.ContractId,
             original.Identity.ObjectId,original.ContractName,firstSectionCatalog,intent.OperationId,
-            batch?.Select(x=>x.Row).ToArray(),batch?.Select(x=>x.CatalogId).ToArray());
+            batch?.Where(x=>x.ParentOrdinal is null).Select(x=>x.Row).ToArray(),batch?.Select(x=>x.CatalogId).ToArray());
         if(applied.Error is not null || applied.Applied is not { } result)
             throw new SqlWriteDependencyException(applied.Error??"Не удалось создать первый раздел и позиции.");
         if(result.SectionId<=0 || result.PositionIds.Count!=FirstSectionCount)
@@ -147,7 +147,9 @@ internal sealed partial class SqlRootPositionInsertCommand
         var marker=SqlActLifecycleCommand.CreationMarker(intent.OperationId);
         var now=DateTime.Now;
         var user=Environment.UserName;
-        foreach(var positionId in positionIds)
+        if (IsClipboardFamily)
+            ChangeBatchRows(conn,tx,intent,positionIds.ToArray(),remove:true,targetSystem:sectionId);
+        else foreach(var positionId in positionIds)
         {
             using var delete=new SqlCommand("""
                 SET NOCOUNT ON;
@@ -288,7 +290,9 @@ internal sealed partial class SqlRootPositionInsertCommand
               AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
               AND p.system_id=@section AND p.out_of_kp=0 AND p.stage_src IS NULL
               {NewFirstRowDefaultsSql}
-              AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WITH (HOLDLOCK) WHERE linked.parent_id=p.id OR linked.stage_src=p.id)
+              AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WITH (HOLDLOCK)
+                  WHERE linked.stage_src=p.id OR (linked.parent_id=p.id AND
+                    {(IsClipboardFamily ? "(linked.system_id IS NULL OR linked.system_id<>@section)" : "1=1")}))
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.movements m WITH (HOLDLOCK) WHERE m.position_id=p.id)
@@ -327,7 +331,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             var pick = firstSectionCatalog?[i];
             var copy = batch?[i];
             var input = copy?.Row;
-            if(row.Order!=i || row.ParentId is not null || row.CatalogId!=(pick?.Pick.CatalogId ?? copy!.CatalogId) ||
+            if(row.Order!=i || row.ParentId!=ExpectedClipboardParent(ids,i) || row.CatalogId!=(pick?.Pick.CatalogId ?? copy!.CatalogId) ||
                 row.Name!=(pick?.Pick.Name ?? input!.Name) || row.Unit!=(pick?.Pick.Unit ?? input!.Unit) ||
                 row.Note!=(input?.Note ?? "") || row.Formulas!=(input?.Formulas ?? "") ||
                 !SqlWriteValue.From((double?)input?.WorkPrice).MatchesNative(row.Work) ||
@@ -341,6 +345,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         }
         if(ids.Any(id=>id<=0 || id>int.MaxValue) || ids.Distinct().Count()!=ids.Count)
             throw new InvalidDataException("Некорректные ID созданных позиций первого раздела.");
+        if (IsClipboardFamily) RequireBatchMarkers(conn,tx,source.OperationId,false,ids.ToArray(),token);
         if (batch is not null) RequireCurrentFirstSectionPicks(conn,tx,null,token);
         return new(sectionId,ids.AsReadOnly());
     }
@@ -375,6 +380,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(expectedSection is long wantedSection && wantedSection!=sectionId)
             throw new SqlWriteDependencyException("Удалённый первый раздел не совпал с подтверждённой отменой.");
         var ids=new List<long>(count);
+        var seen=new HashSet<long>(count);
         using(var positions=new SqlCommand("""
             SELECT TOP(@limit) l.entity_id,CASE WHEN NOT EXISTS(SELECT 1 FROM dbo.positions p WITH (HOLDLOCK)
                     WHERE p.id=l.entity_id OR p.parent_id=l.entity_id OR p.stage_src=l.entity_id)
@@ -399,7 +405,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 if(ids.Count==count || r.IsDBNull(0) || r.GetInt32(1)!=1)
                     throw new SqlWriteDependencyException("Лишние записи удаления позиций первого раздела.");
                 var id=SqlInteger.ReadInt64(r,0);
-                if(id<=0 || id>int.MaxValue || ids.Contains(id))
+                if(id<=0 || id>int.MaxValue || !seen.Add(id))
                     throw new SqlWriteDependencyException("Некорректные записи удаления позиций первого раздела.");
                 ids.Add(id);
             }
@@ -410,7 +416,9 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,SqlWriteGeneratedIds.PayloadBytes(count+1),token)
                 ?? throw new SqlWriteDependencyException("Нет защищённых ID собственной отмены первой вставки.");
-            VerifyProtectedFirstSectionIds(source,payload,null,new(sectionId,ids));
+            if (IsClipboardFamily)
+                ids=OrderRemovedFirstFamily(source,payload,sectionId,seen);
+            else VerifyProtectedFirstSectionIds(source,payload,null,new(sectionId,ids));
         }
         if(expectedPositions is not null &&
             (ids.Count!=expectedPositions.Count || (batch is not null ? !ids.SequenceEqual(expectedPositions) :
@@ -427,6 +435,21 @@ internal sealed partial class SqlRootPositionInsertCommand
         if(!SameOriginal(ReadEmptyContract(conn,tx,original.Identity.ContractId,token),original))
             throw new SqlWriteDependencyException("Изменился исходный документ после отмены первого раздела.");
         return new(sectionId,ids.AsReadOnly());
+    }
+
+    // SQL audit identities have no guaranteed insertion order. Only the durable ordinal payload
+    // assigns parent/child; the independently verified markers must prove the exact same ID set.
+    internal List<long> OrderRemovedFirstFamily(SqlWriteGeneratedIds.RequestIdentity source,byte[] payload,
+        long sectionId,IReadOnlySet<long> markers)
+    {
+        if (!CreatesFirstSection || !IsClipboardFamily ||
+            !(RemovesRoot && source==new SqlWriteGeneratedIds.RequestIdentity(Intent) ||
+              reverse is {Delete:false} redo && source==redo.ConfirmedIdentity))
+            throw new SqlWriteDependencyException("Не подтверждён источник отмены первой вставки.");
+        var ordered=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,FirstSectionCount+1,independentParent:true);
+        if (ordered[0]!=sectionId || !markers.SetEquals(ordered.Skip(1)))
+            throw new SqlWriteDependencyException("Удалённый состав не совпал с защищённой квитанцией.");
+        return ordered.Skip(1).ToList();
     }
 
     internal async Task<FirstSectionIds> ResolveConfirmedFirstSectionAsync(string cs,Guid owner,

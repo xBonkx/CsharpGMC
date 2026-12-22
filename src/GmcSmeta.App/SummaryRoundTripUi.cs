@@ -42,12 +42,12 @@ internal static class SummaryRoundTripUi
         menu.IsOpen = true;
     }
 
-    internal static void AddPriceExchange(ContextMenu menu, Action export, Action import)
+    internal static void AddPriceExchange(ContextMenu menu, Action export, Action import, bool transport = false)
     {
-        var group = new MenuItem { Header = "Цены обычных материалов КП (обмен S-01)",
-            ToolTip = "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
-        var download = new MenuItem { Header = "Выгрузить цены клиенту для правки…" };
-        var upload = new MenuItem { Header = "Загрузить изменения цен…" };
+        var group = new MenuItem { Header = transport ? "Транспорт КП (обмен S-01)" : "Цены обычных материалов КП (обмен S-01)",
+            ToolTip = transport ? "Закуп и сумма клиенту вместе. Ручная смена закупа очищает прежний расчёт транспорта." : "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
+        var download = new MenuItem { Header = transport ? "Выгрузить суммы транспорта для правки…" : "Выгрузить цены клиенту для правки…" };
+        var upload = new MenuItem { Header = transport ? "Загрузить суммы транспорта…" : "Загрузить изменения цен…" };
         download.Click += (_, _) => export();
         upload.Click += (_, _) => import();
         group.Items.Add(download); group.Items.Add(upload); menu.Items.Insert(1,group);
@@ -95,7 +95,7 @@ internal static class SummaryRoundTripUi
         "name" => "Наименование", "unit" => "Ед.", "qty" => "Количество", "supplier" => "Поставщик",
         "purchase_price" => "Материалы: план закупа", "price" => "Материалы: клиенту",
         "work_cost" => "СМР: закуп", "work_sell" => "СМР: клиенту",
-        "transport_cost" => "Транспорт: закуп", "transport_amount" => "Транспорт: клиенту",
+        "transport_note" => "Транспорт: примечание расчёта", "transport_cost" => "Транспорт: закуп", "transport_amount" => "Транспорт: клиенту",
         _ => field
     };
     private static string Status(SummaryRoundTripPlan.Status status) => status switch

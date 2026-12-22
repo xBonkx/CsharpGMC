@@ -107,10 +107,14 @@ public static class SqlServerCostTotals
     // delta owner and its retained root/procurement/client-basis maps.
     // Always read the canonical projection, including protected documents.
     // The optional writer original is independently admitted in this Snapshot.
+    internal sealed record ParentBasis(EstimateDocument Document, SqlWriteFeedCursor Floor, string Nonce,
+        IReadOnlyList<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> Writes);
+
     internal sealed record OwnedTotals(CostTotalsData Totals, SqlTotalsArticleOriginal? Original,
         SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds, bool HistoryLost)
     {
         internal ContractTotals? Document { get; init; }
+        internal EstimateDocument? Parent { get; init; }
     }
 
     internal sealed record OwnedSummarySource(CostSummaryAmounts.Snapshot Summary, TagRules Rules,
@@ -153,9 +157,9 @@ public static class SqlServerCostTotals
             ReferenceEquals(Kinds, next.Kinds) && ReferenceEquals(Document, next.Document) && Session == next.Session &&
             Command.FixtureNonce == next.Command.FixtureNonce && Command.Intent.ProtocolEpoch == next.Command.Intent.ProtocolEpoch;
 
-        // None of the five internal costs occurs in EstimateDocument or its
-        // position originals. The retained parent and Totals must start at the
-        // same complete floor, and carry the exact same FIFO (not just IDs).
+        // Both views must start at the same complete floor with the same FIFO.
+        // None of these seven scalars changes a position. PNR/transport sales
+        // do change the parent header; it must come from the verified native row.
         internal bool CanRetainParent(EstimateDocument parent, SqlWriteFeedCursor floor, string nonce,
             IReadOnlyList<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> submitted)
         {
@@ -167,9 +171,10 @@ public static class SqlServerCostTotals
                 Document is not { Kind: "kp" } client || client.Id != parent.ContractId || client.Form != form ||
                 parent.VatTop != Data.VatTop || parent.VatRate != client.VatRate || client != parent.Totals ||
                 Reviewed() is not { } steps) return false;
+            if (steps.Any(s => SqlTotalsArticlePolicy.IsClient(s.Article)) &&
+                (parent.Statistics.Materials != client.Materials || parent.Statistics.Smr != client.Smr)) return false;
             for (var i = 0; i < steps.Length; i++)
-                if (SqlTotalsArticlePolicy.IsClient(steps[i].Article) ||
-                    !ReferenceEquals(steps[i].Step.Command, submitted[i].Adapter) ||
+                if (!ReferenceEquals(steps[i].Step.Command, submitted[i].Adapter) ||
                     !ReferenceEquals(steps[i].Step.Result.Receipt, submitted[i].Receipt)) return false;
             return true;
         }
@@ -206,6 +211,24 @@ public static class SqlServerCostTotals
                 Reviewed() is not { } steps) return null;
             return page.ProvesCellWrites(Published, steps.Select(s => s.Step.Result.Receipt!).ToArray(),
                 articles: steps.Select(s => s.Article).ToArray()) ? SqlTotalsArticlePolicy.Column(steps[0].Article) : null;
+        }
+
+        internal OwnedTotals? ProjectPublication(SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+            Func<SqlTotalsArticleOriginal> readNative, ParentBasis? basis = null)
+        {
+            if (basis is not null && !CanRetainParent(basis.Document, basis.Floor, basis.Nonce, basis.Writes) ||
+                ProvenField(checkpoint) is not { } field) return null;
+            var fresh = readNative();
+            if (Project(field, fresh, out var header) is not { } totals) return null;
+            var parent = basis?.Document;
+            // BuildDocument stores these two client scalars only in ContractTotals.
+            // Statistics uses Materials/SMR; SourceCheck reads Totals on demand.
+            return new(totals, fresh, checkpoint.Cursor, checkpoint.EnabledKinds, false)
+            {
+                Document = header,
+                Parent = parent is null || header is null ? null :
+                    ReferenceEquals(header, Document) ? parent : parent with { Totals = header }
+            };
         }
 
         internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh) => Project(field, fresh, out _);
@@ -288,14 +311,13 @@ public static class SqlServerCostTotals
     // Shared Snapshot-local readback. A missing proof is not an edit or a
     // request to replay a write: both readers go back to their full projection.
     internal static OwnedTotals? TryReadOwnArticle(SqlConnection conn, SqlTransaction tx, int contract,
-        OwnExpense expense, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct)
+        OwnExpense expense, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint, CancellationToken ct, ParentBasis? basis = null)
     {
-        if (expense.Before.ContractId != contract || expense.ProvenField(checkpoint) is not { } field) return null;
+        if (expense.Before.ContractId != contract) return null;
         try
         {
-            var fresh = SqlTotalsArticleOriginal.Read(conn, tx, contract, ct, schema32Fixture: true);
-            return expense.Project(field, fresh, out var document) is { } data
-                ? new OwnedTotals(data, fresh, checkpoint.Cursor, checkpoint.EnabledKinds, false) { Document = document } : null;
+            return expense.ProjectPublication(checkpoint,
+                () => SqlTotalsArticleOriginal.Read(conn, tx, contract, ct, schema32Fixture: true), basis);
         }
         catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException) { return null; }
     }

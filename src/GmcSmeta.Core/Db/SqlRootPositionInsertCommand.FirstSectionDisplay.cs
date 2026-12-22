@@ -6,12 +6,13 @@ internal sealed partial class SqlRootPositionInsertCommand
 {
     internal sealed record FirstSectionDisplay(EstimateDocument? Removed, CopiedRow[]? Redo);
 
-    private CopiedRow FirstSectionRow(int index) => firstSectionCatalog is { } picks ?
-        new SqlCatalogCopiedRow(picks[index].Pick,Money.FromDouble(picks[index].Quantity)) : batch![index].Row;
+    private CopiedRow[] FirstSectionRoots() => firstSectionCatalog is { } picks ?
+        picks.Select(p=>(CopiedRow)new SqlCatalogCopiedRow(p.Pick,Money.FromDouble(p.Quantity))).ToArray() :
+        batch!.Where(p=>p.ParentOrdinal is null).Select(p=>p.Row).ToArray();
 
-    private static bool MatchesFirstCopy(EstimateRow row,int system,CopiedRow input) =>
-        input.GetType()==typeof(CopiedRow) && input.Children is not {Count:>0} && PlainDisplayRoot(input) &&
-        !EstimateStatistics.IsWorkName(input.Name) && MatchesDisplayRow(row,input,system,null);
+    private static bool MatchesFirstCopy(EstimateRow row,int system,CopiedRow input,long? parent) =>
+        input.GetType()==typeof(CopiedRow) && PlainDisplayRoot(input) &&
+        !EstimateStatistics.IsWorkName(input.Name) && MatchesDisplayRow(row,input,system,parent);
 
     private static bool FirstDisplayBasis(EstimateDocument d) =>
         BatchMoneyBasis(d) && (d.SmrMode != "systems" || d.Totals.Smr == 0m);
@@ -34,20 +35,23 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         if (!EmptyFirstDisplay(empty) || !heading.IsSystem || heading.SystemId >= 0 || heading.Id != heading.SystemId ||
             heading.ParentSystemId.HasValue || heading.Name != SqlServerDatabase.FirstSectionName ||
-            picks.Count is 0 or >= SqlPositionOrderOriginal.MaxPositions || picks.Count != drafts.Count) return null;
+            picks.Count == 0 || drafts.Count is 0 or >= SqlPositionOrderOriginal.MaxPositions) return null;
         try
         {
             var ids = new HashSet<int> {heading.SystemId};
-            for (int i=0;i<drafts.Count;i++)
+            int i=0;
+            foreach (var (pick,parent) in FlattenClipboardFamilies(picks))
             {
-                if (drafts[i].Id >= 0 || !ids.Add(drafts[i].Id)) return null;
-                if (picks[i] is SqlCatalogCopiedRow p)
+                if (i>=drafts.Count || drafts[i].Id >= 0 || !ids.Add(drafts[i].Id)) return null;
+                if (pick is SqlCatalogCopiedRow p)
                 {
                     if (ordinaryClipboard || !Admitted(p.Source.Owner) || p.Source.Owner.ContractId != empty.ContractId ||
                         !MatchesFirstDisplayRow(drafts[i],heading.SystemId,p.Source,(double)p.Quantity)) return null;
                 }
-                else if (!ordinaryClipboard || !MatchesFirstCopy(drafts[i],heading.SystemId,picks[i])) return null;
+                else if (!ordinaryClipboard || !MatchesFirstCopy(drafts[i],heading.SystemId,pick,parent is int at ? drafts[at].Id : null)) return null;
+                i++;
             }
+            if (i!=drafts.Count) return null;
             // The common calculator independently reproduces the empty contract's existing
             // transport/discount/SMR/VAT before adding any drafts; an empty КП need not cost zero.
             var result=EstimateEditPreview.TryCreate(empty with {Systems=1,Rows=[heading],
@@ -55,8 +59,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             // The generic draft path round-trips SQL FLOAT once. It must still match
             // the native reader values which were just proved against the offers.
             return result is not null && result.PositionsInOrder.Count==drafts.Count &&
-                !result.PositionsInOrder.Where((r,i)=>r.Qty!=drafts[i].Qty || r.Price!=drafts[i].Price ||
-                    r.WorkPrice!=drafts[i].WorkPrice).Any() ? result : null;
+                !result.PositionsInOrder.Where((r,n)=>r.Qty!=drafts[n].Qty || r.Price!=drafts[n].Price ||
+                    r.WorkPrice!=drafts[n].WorkPrice).Any() ? result : null;
         }
         catch (OverflowException) { return null; }
     }
@@ -78,7 +82,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                     reverse is not { PositionIds: { } ordered } || reverse.SectionId != ids.SectionId || !ordered.SequenceEqual(ids.PositionIds)) return null;
                 if (batch is not null && result.Receipt?.GeneratedIdentity is { } emitted)
                     VerifyProtectedFirstSectionIds(new(Intent),emitted,null,ids);
-                return new(null,Enumerable.Range(0,FirstSectionCount).Select(FirstSectionRow).ToArray());
+                return new(null,FirstSectionRoots());
             }
             if (result.Receipt?.GeneratedIdentity is not { } payload ||
                 !SameOwner(shown,original with { SystemId=ids.SectionId, Name=SqlServerDatabase.FirstSectionName }) ||
@@ -87,14 +91,14 @@ internal sealed partial class SqlRootPositionInsertCommand
                 section.Name != SqlServerDatabase.FirstSectionName || document.NativeSectionOrders![section.SystemId] != 0)
                 return null;
             VerifyProtectedFirstSectionIds(new(Intent),payload,null,ids);
-            if (!Members(shown).SequenceEqual(ids.PositionIds.Select((id,i)=>new SqlSectionOrderOriginal.Entry(id,null,i,null,false)).OrderBy(e=>e.Id)))
+            if (!Members(shown).SequenceEqual(InsertedMembers(ids.PositionIds)))
                 return null;
             for (int i=0;i<FirstSectionCount;i++)
             {
                 var row=document.Rows[i+1];
                 if (row.Id != ids.PositionIds[i] || document.NativePositionOrders![row.Id].Order != i ||
                     document.NativePositionOrders[row.Id].Outside != false ||
-                    !(batch is not null ? MatchesFirstCopy(row,section.SystemId,batch[i].Row) :
+                    !(batch is not null ? MatchesFirstCopy(row,section.SystemId,batch[i].Row,ExpectedClipboardParent(ids.PositionIds,i)) :
                         MatchesFirstDisplayRow(row,section.SystemId,firstSectionCatalog![i].Pick,firstSectionCatalog[i].Quantity)))
                     return null;
             }

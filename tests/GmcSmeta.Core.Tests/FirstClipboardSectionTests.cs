@@ -114,10 +114,11 @@ public sealed class FirstClipboardSectionTests
         var paste=AppResourceSource.ReadSource("EstimateView.Clipboard.cs");
         Assert.Contains("await PasteScopedFirstClipboardAsync(snapshot,expectedClipboardSequence,isInternal,systemText,clipboardToken)",paste);
         var source=AppResourceSource.ReadSource("EstimateView.ExcelClipboard.cs");
-        Assert.Contains("token==ClipboardTokenAtCopy && ClipboardFamilyAtCopy is null",source);
+        Assert.Contains("sequence==ClipboardSequenceAtCopy && token==ClipboardTokenAtCopy",source);
+        Assert.Contains("family is null ? ClipboardFamilyAtCopy is null : family.Token==token && IsCurrentClipboardFamily(family)",source);
         Assert.Contains("ReferenceEquals(empty,_scopedFirstSectionOriginal)",source);
         var branch=source[source.IndexOf("private async Task PasteScopedFirstClipboardAsync",StringComparison.Ordinal)..];
-        Assert.Contains("CaptureClipboardBatchCatalogAsync(cs,nonce,rows,cursor)",branch);
+        Assert.Contains("CaptureClipboardBatchCatalogAsync(cs,nonce,catalogRows,cursor)",branch);
         Assert.Contains("ownerBeforeAdmission:BeforeAdmission,displayAccepted:display.Begin,cellOutcome:display.Settle",branch);
         Assert.DoesNotContain("display.Begin();",branch);
     }

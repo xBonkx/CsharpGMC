@@ -11,9 +11,13 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal bool IsClipboardInsert => clipboard is not null || batch is not null;
 
     internal static bool SupportsFirstClipboard(Original empty,IReadOnlyList<CopiedRow> rows) =>
+        rows.All(r=>r.Children is not {Count:>0}) && SupportsFirstClipboardShape(empty,rows);
+
+    private static bool SupportsFirstClipboardShape(Original empty,IReadOnlyList<CopiedRow> rows) =>
         empty.SystemId==0 && empty.ParentSystemId is null && Members(empty).Count==0 && empty.RequiresProtectedIdentity &&
         Admitted(empty.Identity) && rows.Count is >0 and <SqlPositionOrderOriginal.MaxPositions &&
-        rows.All(r=>r.GetType()==typeof(CopiedRow) && r.Children is not {Count:>0} && PlainDisplayRoot(r)) &&
+        rows.Sum(r=>1L+(r.Children?.Count??0))<SqlPositionOrderOriginal.MaxPositions &&
+        rows.All(r=>r.GetType()==typeof(CopiedRow) && PlainDisplayRoot(r)) &&
         SqlServerDatabase.ValidateCopiedRows(rows) is null;
 
     internal static SqlRootPositionInsertCommand CreateOwnedFirstClipboard(string nonce,Original empty,IReadOnlyList<CopiedRow> rows,
@@ -23,6 +27,25 @@ internal sealed partial class SqlRootPositionInsertCommand
             throw new SqlWriteDependencyException("Для первого раздела нужны плоские обычные строки с существующей номенклатурой.");
         return new(nonce,empty with {Members=null},operation,owner,
             batch:rows.Select((r,i)=>new ClipboardRoot(r with {Children=null},catalog[i])).ToArray());
+    }
+
+    internal static bool SupportsFirstClipboardFamilies(Original empty,IReadOnlyList<CopiedRow> roots) =>
+        roots.Any(r=>r.Children is {Count:>0}) && SupportsFirstClipboardShape(empty,roots);
+
+    internal static SqlRootPositionInsertCommand CreateOwnedFirstClipboardFamilies(string nonce,Original empty,IReadOnlyList<CopiedRow> roots,
+        IReadOnlyList<long> catalog,Guid operation,Guid owner)
+    {
+        if (!SupportsFirstClipboardFamilies(empty,roots) || catalog.Count!=roots.Sum(r=>1+(r.Children?.Count??0)) || catalog.Any(id=>id<=0))
+            throw new SqlWriteDependencyException("Для первого раздела не подтверждены комплектующие или их номенклатура.");
+        return new(nonce,empty with {Members=null},operation,owner,batch:FreezeClipboardGraph(roots,catalog));
+    }
+
+    private bool ValidFirstClipboardBatch()
+    {
+        if (batch is null || batch.Any(r=>r.CatalogId<=0)) return false;
+        var roots=batch.Where(r=>r.ParentOrdinal is null).Select(r=>r.Row).ToArray();
+        return SupportsFirstClipboardShape(original,roots) &&
+            FlattenClipboardFamilies(roots).SequenceEqual(batch.Select(e=>(e.Row,e.ParentOrdinal)));
     }
 
     internal static bool SupportsClipboardRoot(Original original, CopiedRow row, long anchor)

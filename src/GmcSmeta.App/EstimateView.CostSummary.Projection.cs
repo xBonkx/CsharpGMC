@@ -289,7 +289,7 @@ public partial class EstimateView
         IReadOnlyList<CostSummaryRow> rows = input.SystemIds is null && !input.MissingOnly &&
             string.IsNullOrWhiteSpace(input.Search)
             ? data.Rows
-            : input.Index.Filter(input.Search, input.SystemIds, input.MissingOnly, input.MissingMask, token).ToList();
+            : input.Index.Filter(input.Search, input.SystemIds, input.MissingOnly, input.MissingMask, token, owner: data).ToList();
         bool filtered = rows.Count != data.Rows.Count;
 
         var built = new List<SummaryRow>();

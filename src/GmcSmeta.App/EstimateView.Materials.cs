@@ -2107,6 +2107,7 @@ public partial class EstimateView
                 Source.NativeProcurementId: > 0 };
         var scopedRequest = scoped && (ids.Count > 0 || componentRequest) && ScopedMaterialsRequestReady;
         var scopedMarkup = scoped && ScopedMaterialsMarkupSelection() is not null;
+        var scopedCatalog = scoped && CatalogFillReady;
         var markupView = scopedMarkup ? CaptureMaterialsMarkupView() : null;
         var supplierIds = scoped ? ScopedMaterialsSupplierSelectedIds() : [];
         var scopedSupplier = scoped && ScopedMaterialsSupplierActionSelection(supplierIds) is not null;
@@ -2114,7 +2115,7 @@ public partial class EstimateView
             ScopedMaterialsSupplierClearOnly(menuSupplierBasis, supplierIds);
         var supplierCurrent = scopedSupplier || scoped && clearField?.Field == "supplier"
             ? CaptureScopedMaterialsSupplierContext() : null;
-        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest && !scopedMarkup && !scopedSupplier)
+        if ((scoped || ids.Count == 0) && clearIds.Length == 0 && colorIds.Length == 0 && !scopedRequest && !scopedMarkup && !scopedSupplier && !scopedCatalog)
         {
             e.Handled = true;
             return;
@@ -2173,10 +2174,11 @@ public partial class EstimateView
                 MaterialsSupplier_Click, "Building");
             Add("Заявка поставщику…", MaterialsRequest_Click, "File");
         }
-        else if (scopedMarkup || scopedRequest || scopedSupplier)
+        else if (scopedMarkup || scopedRequest || scopedSupplier || scopedCatalog)
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
             if (scopedMarkup) Add("Наценка для выделенных…", MaterialsMarkup_Click, "List", markupView);
+            if (scopedCatalog) Add("Подставить закуп из справочника (где пусто)", MaterialsCatalog_Click, "Book", () => CatalogFillReady);
             if (scopedSupplier) Add(supplierClearOnly ? "Очистить поставщика для выделенных…" :
                 supplierIds.Length > 1 ? $"Поставщик для выделенных… ({supplierIds.Length})" : "Поставщик для выделенных…",
                 MaterialsSupplier_Click, "Building", supplierCurrent);
@@ -2463,6 +2465,11 @@ public partial class EstimateView
 
     private async void MaterialsCatalog_Click(object sender, RoutedEventArgs e)
     {
+        if (_scopedReadNonce is not null)
+        {
+            await FillMaterialsCatalogAsync();
+            return;
+        }
         if (!MaterialsSnapshotReady || MaterialsLocked) return;
         await QueueMaterialsChange(data => data, (connection, contract, expected) =>
         {

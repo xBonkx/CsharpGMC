@@ -44,8 +44,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                 throw new SqlWriteDependencyException("Не подтверждён пустой документ для создания первого раздела.");
             if (this.firstSectionCatalog is { } picks) ValidateFirstSectionCatalog(picks,original.Identity);
             else if (batch is null || clipboardSources is not null || clipboard is not null || catalog is not null ||
-                !SupportsFirstClipboard(original,batch.Select(p=>p.Row).ToArray()) ||
-                batch.Any(p=>p.CatalogId<=0 || p.ParentOrdinal.HasValue))
+                !ValidFirstClipboardBatch())
                 throw new SqlWriteDependencyException("Нет полного состава обычных строк для первого раздела.");
             ValidateFirstSectionReverse(FirstSectionCount,reverse);
             insertionOrder=0;

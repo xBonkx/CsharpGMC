@@ -163,15 +163,16 @@ public partial class EstimateView
             DocRow? metadata = null;
             ((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlTotalsArticleOriginal Original)? expenseReadback = null;
             if (checkCells && pending is null && sparse is { Expense: { } expense } &&
-                enabled.SetEquals(probeKinds!) && expense.CanRetainParent(sparse.Document, requiredDisplayed!, nonce, sparse.Writes) &&
-                SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct) is { Original: { } fresh } verified &&
-                ReferenceEquals(verified.Document, expense.Document))
+                enabled.SetEquals(probeKinds!) && SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct,
+                    new(sparse.Document, requiredDisplayed!, nonce, sparse.Writes)) is
+                    { Original: { } fresh, Parent: { } verifiedParent })
             {
                 metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx);
                 if (metadata is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false,
-                    BaseContractId: null, CompanyId: null } && metadata.Id == _contractId && metadata.ObjectId == fresh.ObjectId)
+                    BaseContractId: null, CompanyId: null } && metadata.Id == _contractId && metadata.ObjectId == fresh.ObjectId &&
+                    metadata.Title == verifiedParent.Title && metadata.KindTitle == verifiedParent.KindTitle && metadata.KpPhase == verifiedParent.KpPhase)
                 {
-                    document = sparse.Document;
+                    document = verifiedParent;
                     sparseCells = sparse.Cells;
                     expenseReadback = (sparse.Writes, fresh);
                 }
