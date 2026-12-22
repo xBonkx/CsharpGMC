@@ -7,11 +7,12 @@ using Microsoft.Data.SqlClient;
 // All SQL connections use the explicitly selected existing database and verified TLS.
 try
 {
-    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section", _, _, _];
+    var upgrade = args is ["--enable-object-create" or "--enable-empty-dop" or "--enable-kp-application" or "--enable-procurement-first-receipt" or "--enable-system-copy" or "--enable-position-to-section" or "--prepare-catalog-purchase", _, _, _];
+    var catalogStatus = args is ["--catalog-purchase-status", _, _, _];
     var optionalStatus = args is ["--optional-kinds-status", _, _, _];
-    if (!upgrade && !optionalStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
-        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--optional-kinds-status <approved target json> <deployment> <epoch>");
-    var optionalBinding = optionalStatus ? SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
+    if (!upgrade && !optionalStatus && !catalogStatus && args is not ["--inspect" or "--install" or "--status" or "--object-create-status", _])
+        throw new InvalidOperationException("Usage: --inspect|--install|--status|--object-create-status <approved target json> OR --enable-object-create|--enable-empty-dop|--enable-kp-application|--enable-procurement-first-receipt|--enable-system-copy|--enable-position-to-section|--prepare-catalog-purchase|--catalog-purchase-status|--optional-kinds-status <approved target json> <deployment> <epoch>");
+    var optionalBinding = optionalStatus || catalogStatus ? SqlRuntimeOptionalAdapterStatus.ParseBinding(args[2], args[3]) : default;
     var configPath = args[1];
     var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(configPath))
         ?? throw new InvalidOperationException("Missing configuration.");
@@ -28,6 +29,20 @@ try
     }
     using var conn = new SqlConnection(target.ConnectionString);
     conn.Open(); target.RequireIdentity(conn);
+    if (catalogStatus)
+    {
+        using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+        target.RequireIdentity(conn, tx);
+        if (!SqlRuntimeObjectCreateUpgrade.HasExactInstallation(conn, tx, optionalBinding.Deployment!, optionalBinding.Epoch))
+            throw new InvalidOperationException("The selected S-01 installation does not match.");
+        var found = SqlCatalogFillWorkRanges.IndexNames(conn, tx, SqlCatalogPurchaseSource.IndexSql, default);
+        var missing = SqlCatalogPurchaseIndexes.Ranges.Select((r,i) => (r,i))
+            .Where(x => !found.ContainsKey(x.i+1)).Select(x => $"{x.r.Table}.{x.r.Key}").ToArray();
+        tx.Commit();
+        Console.WriteLine(JsonSerializer.Serialize(new { Scope="DATABASE_METADATA_ONLY", Missing=missing,
+            Ready=missing.Length == 0, RuntimeStartupVerified=false }));
+        return missing.Length == 0 ? 0 : 1;
+    }
     if (args[0] == "--object-create-status")
     {
         // Metadata only: do not activate the capability, touch the journal,
@@ -76,6 +91,7 @@ try
         var operation = args[0];
         var added = operation switch
         {
+            "--prepare-catalog-purchase" => SqlRuntimeObjectCreateUpgrade.PrepareCatalogPurchase(conn, tx, target, args[2], upgradeEpoch),
             "--enable-object-create" => SqlRuntimeObjectCreateUpgrade.Enable(conn, tx, target, args[2], upgradeEpoch),
             "--enable-procurement-first-receipt" => SqlRuntimeObjectCreateUpgrade.EnableFirstReceipt(conn, tx, target, args[2], upgradeEpoch),
             "--enable-system-copy" => SqlRuntimeObjectCreateUpgrade.EnableSystemCopy(conn, tx, target, args[2], upgradeEpoch),
@@ -83,8 +99,16 @@ try
             _ => SqlRuntimeObjectCreateUpgrade.EnableDocumentAction(conn, tx, target, args[2], upgradeEpoch,
                 kpApplication: operation == "--enable-kp-application")
         };
-        tx.Commit();
-        if (operation == "--enable-object-create")
+        try { tx.Commit(); }
+        catch when (operation == "--prepare-catalog-purchase")
+        {
+            Console.Error.WriteLine("UNKNOWN_COMMIT_REQUIRES_INSPECTION");
+            throw;
+        }
+        if (operation == "--prepare-catalog-purchase")
+            Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "CATALOG_INDEXES_CREATED" : "CATALOG_INDEXES_PRESENT",
+                target.Database, Backup = backupPath }));
+        else if (operation == "--enable-object-create")
             Console.WriteLine(JsonSerializer.Serialize(new { Status = added ? "OBJECT_CREATE_ENABLED" : "OBJECT_CREATE_ALREADY_ENABLED",
                 target.Database, Backup = backupPath }));
         else

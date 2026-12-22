@@ -127,4 +127,64 @@ public sealed class ScopedCatalogPurchaseFillTests
         Assert.DoesNotContain("price>0",history); Assert.DoesNotContain("purchase_price IS NOT NULL",history);
         Assert.DoesNotContain("HOLDLOCK",SqlCatalogPurchaseSource.HistorySql("sku",1,false));
     }
+    [Fact]
+    public void LargeEstimateChecksAllRowsButStillChangesOnlyMissingPrices()
+    {
+        var rows=Enumerable.Range(1,2500).Select(i=>Row(i,81,i==2500?null:i%2==0?0:12));
+        var source=new SqlCatalogPurchaseSource(77,rows,[Price(3000,81,12,16)]);
+        Assert.Equal(new KeyValuePair<long,double>(2500,16),Assert.Single(source.Choices()));
+        Assert.Throws<SqlWriteDependencyException>(()=>new SqlCatalogPurchaseSource(77,
+            Enumerable.Range(1,SqlCatalogPurchaseSource.MaxMembers+1).Select(i=>Row(i,81,0)),[]));
+    }
+
+    [Fact]
+    public void EachMissingRangeGetsOneExactIndexAndPhysicalKeysAreNeverRebuilt()
+    {
+        var all=Enumerable.Range(1,12).ToArray();
+        Assert.Empty(SqlCatalogPurchaseIndexes.Missing(all));
+        Assert.Equal(Enumerable.Range(1,9),SqlCatalogPurchaseIndexes.Missing([10,11,12]));
+        foreach (var slot in all)
+        {
+            var remaining=all.Where(i=>i!=slot);
+            var (table,key)=SqlCatalogPurchaseIndexes.Ranges[slot-1];
+            Assert.Contains($"({slot},N'dbo.{table}',N'{key}')",SqlCatalogPurchaseSource.IndexSql);
+            if (slot>=10)
+            {
+                Assert.Throws<InvalidOperationException>(()=>SqlCatalogPurchaseIndexes.Missing(remaining));
+                Assert.Throws<ArgumentOutOfRangeException>(()=>SqlCatalogPurchaseIndexes.CreateSql(slot));
+                continue;
+            }
+            Assert.Equal(slot,Assert.Single(SqlCatalogPurchaseIndexes.Missing(remaining)));
+            var sql=SqlCatalogPurchaseIndexes.CreateSql(slot);
+            Assert.Contains($" ON dbo.{table}({key});",sql);
+            Assert.Contains("sys.indexes",sql);
+            Assert.Contains("TYPE_ID(N'bigint')",sql);
+            foreach (var forbidden in new[]{"DROP ","ALTER ","GRANT ","INSERT ","UPDATE ","DELETE "})
+                Assert.DoesNotContain(forbidden,sql,StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.DoesNotContain("shipment_lines",SqlCatalogFillWorkRanges.IndexProofSql);
+    }
+
+    [Fact]
+    public void DdlIsConfinedToAdministrativeSetupAndFollowedByTheRuntimeProof()
+    {
+        var root=new DirectoryInfo(AppContext.BaseDirectory);
+        while (root!=null && !File.Exists(Path.Combine(root.FullName,"GmcSmeta.slnx"))) root=root.Parent;
+        string Read(string path)=>File.ReadAllText(Path.Combine(root!.FullName,path));
+        var program=Read("tools/runtime-setup/GmcSmeta.RuntimeSetup/Program.cs");
+        var backup=program.IndexOf("var backupPath = Backup(",StringComparison.Ordinal);
+        Assert.True(backup>0 && program.IndexOf("=> SqlRuntimeObjectCreateUpgrade.PrepareCatalogPurchase",StringComparison.Ordinal)>backup);
+        Assert.Contains("UNKNOWN_COMMIT_REQUIRES_INSPECTION",program);
+        var status=program.Split("if (catalogStatus)")[1].Split("if (args[0]")[0];
+        Assert.Contains("IsolationLevel.Snapshot",status);
+        Assert.DoesNotContain("Ensure(",status);
+        var installer=Read("src/GmcSmeta.Core/Db/SqlRuntimeInstaller.cs");
+        Assert.Contains("SqlCatalogPurchaseIndexes.Ensure(conn, tx)",installer);
+        var ddl=Read("src/GmcSmeta.Core/Db/SqlCatalogPurchaseIndexes.cs");
+        Assert.True(ddl.IndexOf("SqlCatalogPurchaseSource.CanSeek",StringComparison.Ordinal)>
+            ddl.IndexOf("create.ExecuteNonQuery()",StringComparison.Ordinal));
+        var ui=Read("src/GmcSmeta.App/EstimateView.Materials.Catalog.cs");
+        Assert.DoesNotContain("SqlCatalogPurchaseIndexes.Ensure",ui);
+        Assert.DoesNotContain("CREATE INDEX",ui);
+    }
 }

@@ -52,7 +52,9 @@ public sealed class ScopedDocumentActionUpgradeTests
         DirectoryInfo? root = new(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "GmcSmeta.slnx"))) root = root.Parent;
         var program = File.ReadAllText(Path.Combine(root!.FullName, "tools/runtime-setup/GmcSmeta.RuntimeSetup/Program.cs"));
-        Assert.Contains("or \"--enable-position-to-section\", _, _, _]", program);
+        var options = program.Split("var upgrade = args is [")[1].Split(", _, _, _]")[0];
+        Assert.Contains("or \"--enable-position-to-section\"", options);
+        Assert.Contains("or \"--prepare-catalog-purchase\"", options);
         var route = program.IndexOf("\"--enable-position-to-section\" => SqlRuntimeObjectCreateUpgrade.EnablePositionToSection", StringComparison.Ordinal);
         var backup = program.IndexOf("var backupPath = Backup(conn, target", StringComparison.Ordinal);
         var commit = program.IndexOf("tx.Commit();", backup, StringComparison.Ordinal);

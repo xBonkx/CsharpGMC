@@ -21,19 +21,30 @@ public partial class EstimateView
     private async Task ProbeMaterialsCatalogAsync(ScopedMaterialsSnapshot displayed)
     {
         _catalogIndexCursor=null;
+        if (MaterialsView is { } panel)
+            panel.MaterialsCatalogButton.ToolTip="Заполнение доступно в обычном неподписанном КП после загрузки Материалов.";
         if (_scopedReadNonce is not { } nonce || displayed.Financial is not { } basis || displayed.Cursor.IsPartial ||
             !displayed.EnabledKinds.Contains(SqlFinancialGraphCommand.FixtureKind) ||
             !SqlFinancialGraphCommand.SupportsCatalogPurchase(basis.Original)) return;
         var connection=_sqlConnectionString;
+        bool Current()=>!_detached && ReferenceEquals(displayed.Cursor,_scopedMaterialsCursor) &&
+            ReferenceEquals(basis,_scopedMaterialsFinancial) && nonce==_scopedReadNonce && connection==_sqlConnectionString;
         try
         {
             var ready=await SqlFeedSnapshot.RunOwnedSchema32Async(connection,nonce,(c,tx,ct)=>
                 SqlCatalogPurchaseSource.CanSeek(c,tx,ct),default);
-            if (ready && !_detached && ReferenceEquals(displayed.Cursor,_scopedMaterialsCursor) &&
-                ReferenceEquals(basis,_scopedMaterialsFinancial) && nonce==_scopedReadNonce && connection==_sqlConnectionString)
-                _catalogIndexCursor=displayed.Cursor;
+            if (!Current()) return;
+            if (ready) _catalogIndexCursor=displayed.Cursor;
+            if (MaterialsView is { } view)
+                view.MaterialsCatalogButton.ToolTip=ready
+                    ? "Заполнить пустые закупочные цены из справочника. Нули и заданные цены сохранятся."
+                    : "Не подтверждены индексы справочника. Администратору нужно проверить подготовку базы S-01.";
         }
-        catch (Exception) { /* unavailable optional access path must not withhold the Materials publication */ }
+        catch (Exception)
+        {
+            if (Current() && MaterialsView is { } view)
+                view.MaterialsCatalogButton.ToolTip="Не удалось проверить справочник. Обновите Материалы.";
+        }
         finally { CommandManager.InvalidateRequerySuggested(); }
     }
 

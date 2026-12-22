@@ -83,7 +83,18 @@ public sealed class ScopedObjectCreateSourceTests
         Assert.Contains("p.epoch=@epoch", source);
         Assert.Contains("CONVERT(varbinary(64),@deployment)", source);
         Assert.Contains("CompleteGuardCoveragePredicate", source);
-        Assert.Equal(2, source.Split("RequireExactInstallation(conn, tx, deployment, epoch);").Length - 1);
+        var common = source.Split("private static void RequireUpgrade(")[1].Split("private static void RequireExactInstallation(")[0];
+        Assert.Contains("RequireExactInstallation(conn, tx, deployment, epoch);",common);
+        foreach (var (method,mutation) in new[] {
+            ("private static bool EnableKind(", "SqlDmlCount.Execute(cmd)"),
+            ("internal static bool PrepareCatalogPurchase(", "SqlCatalogPurchaseIndexes.Ensure(conn, tx)") })
+        {
+            var body=source.Split(method)[1].Split("\n    }")[0];
+            var check=body.IndexOf("RequireUpgrade(conn, tx, target, deployment, epoch);",StringComparison.Ordinal);
+            var change=body.IndexOf(mutation,StringComparison.Ordinal);
+            Assert.True(check>=0 && change>check &&
+                body.IndexOf("RequireExactInstallation(conn, tx, deployment, epoch);",StringComparison.Ordinal)>change);
+        }
         Assert.Contains("INSERT dbo.gmc_write_adapters(kind,protocol_version,enabled) VALUES(@kind,2,1)", source);
         Assert.DoesNotContain("UPDATE dbo.gmc_write_adapters", source);
         Assert.DoesNotContain("ALTER DATABASE", source);

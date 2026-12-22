@@ -13,11 +13,22 @@ internal static class SqlCatalogFillWorkRanges
     internal const int MaxHistoryTotal = 2048;
 
     internal sealed record Indexes(string Systems, string Positions, string Catalog, string Acts, string Procurement);
-    internal const string IndexProofSql = """
+    // Only compile-time table/column pairs are used to construct these probes.
+    internal static readonly string IndexProofSql = BuildIndexProof(purchase: false);
+    internal static string BuildIndexProof(bool purchase)
+    {
+        var ranges = purchase ? SqlCatalogPurchaseIndexes.Ranges : SqlCatalogPurchaseIndexes.Ranges.Take(5);
+        var values = string.Join(",", ranges.Select((r,i) => $"({i+1},N'dbo.{r.Table}',N'{r.Key}')"));
+        var physical = purchase ? """
+                AND i.allow_row_locks=1 AND EXISTS(SELECT 1 FROM sys.tables st
+                    WHERE st.object_id=i.object_id AND st.is_memory_optimized=0)
+                AND (wanted.slot<10 OR (i.type=1 AND i.is_unique=1 AND c.is_nullable=0 AND NOT EXISTS(
+                    SELECT 1 FROM sys.index_columns more WHERE more.object_id=i.object_id
+                    AND more.index_id=i.index_id AND more.key_ordinal>1)))
+            """ : "";
+        return $"""
         SELECT wanted.slot,found.name
-        FROM (VALUES (1,N'dbo.systems',N'contract_id'),(2,N'dbo.positions',N'system_id'),
-            (3,N'dbo.positions',N'catalog_item_id'),(4,N'dbo.act_lines',N'position_id'),
-            (5,N'dbo.procurement',N'position_id')) AS wanted(slot,table_name,column_name)
+        FROM (VALUES {values}) AS wanted(slot,table_name,column_name)
         CROSS APPLY (
             SELECT TOP(1) i.name FROM sys.indexes AS i
             JOIN sys.index_columns AS k ON k.object_id=i.object_id AND k.index_id=i.index_id
@@ -27,9 +38,11 @@ internal static class SqlCatalogFillWorkRanges
                 AND i.has_filter=0 AND i.is_disabled=0 AND i.is_hypothetical=0
                 AND c.name=wanted.column_name AND c.system_type_id=TYPE_ID(N'bigint')
                 AND c.user_type_id=c.system_type_id AND c.max_length=8 AND c.is_computed=0
+            {physical}
             ORDER BY i.index_id
         ) AS found;
         """;
+    }
 
     private static Indexes Prove(SqlConnection connection, SqlTransaction transaction)
     {

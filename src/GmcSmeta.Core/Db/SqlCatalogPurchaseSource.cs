@@ -8,6 +8,7 @@ namespace GmcSmeta.Core.Db;
 // a newly inserted/retagged row, an earlier donor or a changed retail qualifies.
 internal sealed class SqlCatalogPurchaseSource
 {
+    internal const int MaxMembers = 4096;
     internal sealed record Row(long Id,long System,long? Sku,double? Purchase,bool Included,bool Plain);
     internal sealed record Candidate(long Sku,long Id,long System,double? Retail,double? Purchase);
     internal readonly long Owner;
@@ -17,7 +18,7 @@ internal sealed class SqlCatalogPurchaseSource
     {
         Owner=owner; rows=members.OrderBy(r=>r.Id).ToArray();
         history=candidates.OrderBy(r=>r.Sku).ThenBy(r=>r.Id).ToArray();
-        if (owner<=0 || rows.Length>SqlCatalogFillWorkSource.MaxRows || rows.Select(r=>r.Id).Distinct().Count()!=rows.Length ||
+        if (owner<=0 || rows.Length>MaxMembers || rows.Select(r=>r.Id).Distinct().Count()!=rows.Length ||
             rows.Any(r=>r.Id<=0 || r.System<=0 || r.Sku is <=0) || history.Length>SqlCatalogFillWorkRanges.MaxHistoryTotal ||
             history.Select(r=>r.Id).Distinct().Count()!=history.Length || history.Any(r=>r.Id<=0 || r.System<=0 || r.Sku<=0) ||
             history.GroupBy(r=>r.Sku).Any(g=>g.Count()>SqlCatalogFillWorkRanges.MaxHistoryPerKey))
@@ -49,13 +50,7 @@ internal sealed class SqlCatalogPurchaseSource
         foreach (var r in history) { w.Write(r.Sku); w.Write(r.Id); w.Write(r.System); Value(r.Retail); Value(own.Contains(r.Id)?null:r.Purchase); }
     });
 
-    internal static readonly string IndexSql=SqlCatalogFillWorkRanges.IndexProofSql
-        .Replace("(5,N'dbo.procurement',N'position_id')","(5,N'dbo.procurement',N'position_id'),(6,N'dbo.positions',N'parent_id'),"+
-            "(7,N'dbo.positions',N'stage_src'),(8,N'dbo.shipment_lines',N'position_id'),(9,N'dbo.movements',N'position_id'),"+
-            "(10,N'dbo.contracts',N'id'),(11,N'dbo.objects',N'id'),(12,N'dbo.positions',N'id')",StringComparison.Ordinal)
-        .Replace("ORDER BY i.index_id","AND (wanted.slot<10 OR (i.type=1 AND i.is_unique=1 AND c.is_nullable=0 AND NOT EXISTS("+
-            "SELECT 1 FROM sys.index_columns more WHERE more.object_id=i.object_id AND more.index_id=i.index_id AND more.key_ordinal>1))) ORDER BY i.index_id",StringComparison.Ordinal)
-        .Replace("AND i.has_filter=0","AND i.allow_row_locks=1 AND EXISTS(SELECT 1 FROM sys.tables st WHERE st.object_id=i.object_id AND st.is_memory_optimized=0) AND i.has_filter=0",StringComparison.Ordinal);
+    internal static readonly string IndexSql = SqlCatalogFillWorkRanges.BuildIndexProof(purchase: true);
 
     internal static bool CanSeek(SqlConnection c,SqlTransaction tx,CancellationToken token) =>
         SqlCatalogFillWorkRanges.IndexNames(c,tx,IndexSql,token).Count==12;
@@ -109,14 +104,14 @@ internal sealed class SqlCatalogPurchaseSource
             """,c,tx))
         {
             q.Parameters.Add("@owner",SqlDbType.BigInt).Value=owner;
-            q.Parameters.Add("@take",SqlDbType.Int).Value=SqlCatalogFillWorkSource.MaxRows+1;
+            q.Parameters.Add("@take",SqlDbType.Int).Value=MaxMembers+1;
             using var cancel=SqlReadCancellation.Register(q,token); using var r=SqlReadCancellation.ExecuteReader(q,token);
             while (r.Read()) members.Add(new(r.GetInt64(0),r.GetInt64(1),r.IsDBNull(2)?null:r.GetInt64(2),
                 r.IsDBNull(3)?null:r.GetDouble(3),r.GetBoolean(4),r.GetBoolean(5)));
         }
         var keys=members.Where(r=>r.Included && (r.Purchase is null || own?.Contains(r.Id)==true) && r.Sku.HasValue)
             .Select(r=>r.Sku!.Value).Distinct().Order().ToArray();
-        if (members.Count>SqlCatalogFillWorkSource.MaxRows || keys.Length>SqlCatalogFillWorkRanges.MaxCatalogKeys)
+        if (members.Count>MaxMembers || keys.Length>SqlCatalogFillWorkRanges.MaxCatalogKeys)
             throw new SqlWriteDependencyException("Состав пустых цен слишком велик для адресного заполнения.");
         var candidates=new List<Candidate>();
         if (keys.Length>0)

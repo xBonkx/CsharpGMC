@@ -76,13 +76,7 @@ internal static class SqlRuntimeObjectCreateUpgrade
         string deployment, Guid epoch, string exactKind, Func<SqlConnection, SqlTransaction, bool>? reviewedShape,
         Action<SqlConnection, SqlTransaction>? prepareMissing = null)
     {
-        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted ||
-            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
-            throw new InvalidOperationException("Explicit transaction, deployment and epoch required.");
-        target.RequireIdentity(conn, tx);
-        SqlRuntimeInstaller.RequireIdle(conn, tx);
-        SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
-        RequireExactInstallation(conn, tx, deployment, epoch);
+        RequireUpgrade(conn, tx, target, deployment, epoch);
         using var cmd = new SqlCommand("""
             SELECT protocol_version,enabled FROM dbo.gmc_write_adapters WITH(UPDLOCK,HOLDLOCK)
             WHERE DATALENGTH(kind)=DATALENGTH(@kind) AND CONVERT(varbinary(128),kind)=CONVERT(varbinary(128),@kind);
@@ -104,6 +98,27 @@ internal static class SqlRuntimeObjectCreateUpgrade
             throw new InvalidOperationException("Expected one new adapter row.");
         RequireExactInstallation(conn, tx, deployment, epoch);
         return true;
+    }
+
+    internal static bool PrepareCatalogPurchase(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch)
+    {
+        RequireUpgrade(conn, tx, target, deployment, epoch);
+        var added = SqlCatalogPurchaseIndexes.Ensure(conn, tx);
+        RequireExactInstallation(conn, tx, deployment, epoch);
+        return added;
+    }
+
+    private static void RequireUpgrade(SqlConnection conn, SqlTransaction tx, SqlRuntimeInstallTarget target,
+        string deployment, Guid epoch)
+    {
+        if (!ReferenceEquals(tx.Connection, conn) || tx.IsolationLevel != IsolationLevel.ReadCommitted ||
+            !SqlWriteClientAdmission.IsCanonicalOwnedFixtureNonce(deployment) || epoch == Guid.Empty)
+            throw new InvalidOperationException("Explicit transaction, deployment and epoch required.");
+        target.RequireIdentity(conn, tx);
+        SqlRuntimeInstaller.RequireIdle(conn, tx);
+        SqlWriteScopeLocks.Acquire(conn, tx, new([new(SqlWriteScopeKey.ForProtocol(), SqlWriteLockMode.Exclusive)]), 0);
+        RequireExactInstallation(conn, tx, deployment, epoch);
     }
 
     private static void RequireExactInstallation(SqlConnection conn, SqlTransaction tx, string deployment, Guid epoch)

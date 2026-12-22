@@ -19,7 +19,7 @@
             </StackPanel>
         </Button>
         <Button x:Name="MaterialsCatalogButton" Style="{StaticResource PythonToolbarMain}" 
-                Margin="0,0,2,0" ToolTip="Где закупочная цена пустая — подставить последнюю цену из справочника">
+                Margin="0,0,2,0" ToolTipService.ShowOnDisabled="True" ToolTip="Где закупочная цена пустая — подставить последнюю цену из справочника">
             <StackPanel Orientation="Horizontal">
                 <Viewbox Style="{StaticResource SvgGlyphViewbox}" Margin="0,0,6,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource SvgGlyphPath}" Data="{StaticResource GlyphBook}" Stroke="#2563EB"/></Canvas></Viewbox>
                 <TextBlock Text="Закуп из справочника" VerticalAlignment="Center"/>

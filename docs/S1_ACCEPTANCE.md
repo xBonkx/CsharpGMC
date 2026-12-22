@@ -320,6 +320,7 @@
 - <a id="s01-accept-882"></a>[№882 · Копия дерева системы и м²](S1_ACCEPT_662.md#s01-accept-882)
 - <a id="s01-accept-883"></a>[№883 · Столбцы первого экрана КП](S1_ACCEPT_662.md#s01-accept-883)
 - <a id="s01-accept-884"></a>[№884 · Копирование системы с этапами, м² и формулами](S1_ACCEPT_662.md#s01-accept-884)
+- <a id="s01-accept-885"></a>[№885 · Подстановка пустых закупочных цен на стандартной схеме](S1_ACCEPT_662.md#s01-accept-885)
 - <a id="s01-queue-r62"></a>[s01-queue-r62](S1_ACCEPT_657.md#s01-queue-r62)
 - <a id="s01-queue-r63"></a>[s01-queue-r63](S1_ACCEPT_657.md#s01-queue-r63)
 - <a id="s01-queue-r59"></a>[s01-queue-r59](S1_ACCEPT_659.md#s01-queue-r59)
