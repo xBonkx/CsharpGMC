@@ -11,9 +11,25 @@ public static partial class SqlServerCostSummary
         IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (source.DocumentTotals != estimate.Totals || source.SmrContract != estimate.Totals.Smr) return null;
+        return PreviewContractInputs(estimate, operations, token);
+    }
+
+    // Materials has no independent document-total field. Its caller has matched the
+    // complete batch postimages to the original rows and both feed checkpoints.
+    internal static ContractTotals? PreviewMaterialsContract(EstimateDocument estimate, CostMaterialsData materials,
+        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport) return null;
+        return PreviewContractInputs(estimate, operations, token, materials);
+    }
+
+    private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
+        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token, CostMaterialsData? materials = null)
+    {
         if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId ||
-            estimate.Locked || estimate.MoneyFromStages || source.DocumentTotals != estimate.Totals ||
-            source.SmrContract != estimate.Totals.Smr) return null;
+            estimate.Locked || estimate.MoneyFromStages) return null;
         var edits = new List<EstimateEditPreview.Edit>();
         var originals = new Dictionary<(int Id, string Field), decimal>();
         foreach (var operation in operations)
@@ -34,10 +50,25 @@ public static partial class SqlServerCostSummary
         if (edits.Count is 0 or > 10_000) return null;
         // Never reconstruct the document from filtered/merged Summary rows. Match each
         // edited native input in the complete estimate before reusing its calculator.
+        Dictionary<int, CostMaterialsPosition>? materialInputs = null;
+        if (materials is not null)
+        {
+            var ids = originals.Keys.Select(key => key.Id).ToHashSet();
+            materialInputs = new(ids.Count);
+            foreach (var p in materials.Positions)
+            {
+                token.ThrowIfCancellationRequested();
+                if (p.Id is > 0 and <= int.MaxValue && ids.Contains((int)p.Id) &&
+                    (p.ParentId is not null || p.IsAreaSummary || p.Work || !materialInputs.TryAdd((int)p.Id, p))) return null;
+            }
+            if (materialInputs.Count != ids.Count) return null;
+        }
         foreach (var row in estimate.Rows)
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
+            if (materialInputs?.TryGetValue(row.Id, out var item) == true &&
+                (item.SystemId != row.SystemId || item.Qty != row.Qty || item.Price != row.Price)) return null;
             if (originals.Remove((row.Id, "qty"), out var qty) && (row.Qty != qty || !Ordinary(row)) ||
                 originals.Remove((row.Id, "price"), out var price) && (row.Price != price || !Ordinary(row))) return null;
         }

@@ -230,6 +230,25 @@ internal sealed class SqlPositionOrderCommand : ISqlWriteAdapter
             SqlWriteUndoStep.FromConfirmed(owner,Intent,result).CreateInverse(operation,FixtureKind));
     }
 
+    // Display only. The owner and every native order/parent must match this
+    // prepared inverse before projecting its desired order over the live rows.
+    internal EstimateDocument? PreviewOrder(EstimateDocument document, SqlSectionIdentity identity)
+    {
+        if (identity != original.Identity || original.SystemId is <= 0 or > int.MaxValue) return null;
+        var system = (int)original.SystemId;
+        try
+        {
+            if (!original.SameScope(SqlPositionOrderOriginal.FromDisplayed(identity, document, system))) return null;
+            var order = Intent.Changes.OrderBy(c => (int)c.Desired.Value!).ThenBy(c => c.Target.Id)
+                .Select(c => c.Target.Id).ToArray();
+            // Old native ranks can be sparse or tied. When their flat sort
+            // would split a parent from a child, keep the normal SQL/readback.
+            RequireComponentOrder(original.Entries, order);
+            return EstimateMovePreview.TryCreatePositionOrder(document, system, order);
+        }
+        catch (SqlWriteDependencyException) { return null; }
+    }
+
     // Readback reuses the already loaded complete native tree. The receipt
     // comparison proves every order; this proves all non-order dependencies,
     // including membership added or removed after our confirmed COMMIT.

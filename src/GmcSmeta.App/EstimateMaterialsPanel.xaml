@@ -412,6 +412,7 @@
             <StackPanel>
                 <TextBlock x:Name="MatTileRevCaption" Text="Цена клиенту (материалы)" Style="{StaticResource PythonTileLabel}" TextWrapping="Wrap"/>
                 <TextBlock x:Name="MatTileRevValue" Style="{StaticResource PythonTileValue}"/>
+                <TextBlock x:Name="MatContractPreview" Visibility="Collapsed" TextWrapping="Wrap" Style="{StaticResource PythonTileLabel}"/>
             </StackPanel>
         </Border>
         <Border Style="{StaticResource PythonTile}" Margin="0,0,10,0">

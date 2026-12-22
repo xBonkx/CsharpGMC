@@ -1703,7 +1703,7 @@ public partial class EstimateView
             nonce, _sqlConnectionString, _contractId, _summaryFeedVisit, _summaryLoadVersion, identityTextField, identityTextOriginal,
             column == "supplier" ? ScopedSummarySupplierOriginal(row) : null, column,
             _costSummaryData, _scopedSummaryNumbers, _scopedSummaryArticles, ScopedSummaryUnfiltered,
-            row.IsTransport ? _summaryTransportFilterVersion : null,
+            row.IsTransport || column == "supplier" && _summaryMode == "sup" ? _summaryTransportFilterVersion : null,
             IsScopedSummarySupplierMarkup(row, column) || row.SupplierGroupKey is not null && column is ("w_ucost" or "w_usell") ||
                 SingleSummaryWorkSupplier(row, column) is not null ? _scopedSummarySuppliers : null,
             singlePlan is null
@@ -2188,7 +2188,7 @@ public partial class EstimateView
             supplier.Click += async (_, _) =>
             {
                 if (!Ready()) { SetStatus("Выбор или данные изменились. Откройте меню снова.", true); return; }
-                var value = PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name);
+                var value = PromptSummarySupplier(1, [hit.SupplierRaw], null, hit.Name, firstKnown: edit.Mode == "sup");
                 if (value is null || value == edit.OriginalText) return;
                 if (!Ready()) { SetStatus("Выбор или данные изменились. Откройте меню снова.", true); return; }
                 await SubmitScopedSummarySupplierAsync(edit, value, Current);
@@ -2243,13 +2243,14 @@ public partial class EstimateView
     }
 
     private string? PromptSummarySupplier(int count, string[] suppliers, string? connection,
-        string? positionName = null)
+        string? positionName = null, bool firstKnown = false)
     {
         var initial = suppliers.Length == 1 ? suppliers[0] : "";
         var target = count == 1 && !string.IsNullOrWhiteSpace(positionName)
             ? $"позиции “{positionName}”"
             : count == 1 ? "одной позиции" : $"{count} позиций";
         var dialog = new PromptDialog("Поставщик",
+            firstKnown ? $"Первый поставщик для {target}. Введите точное имя из справочника:" :
             $"Поставщик для {target} (пусто — убрать поставщика):" +
             (suppliers.Length > 1 ? "\nСейчас поставщики различаются." : ""), initial)
         { Owner = Window.GetWindow(this) };
@@ -2265,6 +2266,7 @@ public partial class EstimateView
                 SetStatus("Слишком длинное имя поставщика.", true);
                 return null;
             }
+            if (firstKnown && value.Length == 0) return null;
             if (value.Length == 0 && MessageBox.Show(Window.GetWindow(this),
                 $"Убрать поставщика у {target}?", "Очистка поставщика",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)

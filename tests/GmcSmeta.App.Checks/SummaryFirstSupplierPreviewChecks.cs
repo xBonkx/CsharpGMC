@@ -1,0 +1,71 @@
+using GmcSmeta.App;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.App.Checks;
+
+internal static class SummaryFirstSupplierPreviewChecks
+{
+    internal static void Run()
+    {
+        const string nonce = "abcdef0123456789abcdef0123456789";
+        var epoch = Guid.NewGuid();
+        var absent = new SqlMaterialSupplierAbsence(2, 1, epoch, 8, 4, null, "А", "м", false, null, null)
+            { OrdinaryRootForm = "kp" };
+        var chosen = new SqlSupplierChoice(55, "Завод", epoch);
+        var witness = new SqlServerCostSummary.SummarySupplierWitness(0, null, "", null, 8, 4, "А", "м", "kp", null);
+        var row = new CostSummaryRow(1, 8, "А", "м", 1.5m, "", 3m, 4.5m, 0m, 0m,
+            false, false, true, true, 2m, 3m, null, null, false, 2m, false, false)
+            { ProcurementIdentityKnown = true };
+        var selected = new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness> { [1] = witness };
+        var data = new CostSummaryData([(8, "Раздел", false)], [row, row with { Id = 2, Supplier = chosen.Name }], [], [], 0m);
+        SqlWritePreparedCommand Prepare(SqlSupplierChoice? choice, bool batch = false)
+        {
+            var cmd = batch
+                ? SqlMaterialSupplierCreateCommand.CreateSummaryBatch(nonce, [(absent, null), (absent with {PositionId = 2}, null)],
+                    choice, chosen.Name, Guid.NewGuid(), Guid.NewGuid())
+                : SqlMaterialSupplierCreateCommand.CreateSummary(nonce, absent, null, choice, chosen.Name, Guid.NewGuid(), Guid.NewGuid());
+            return SqlWriteExecutor.Prepare(cmd.Intent, cmd);
+        }
+
+        var command = Prepare(chosen);
+        var images = EstimateView.SummaryFirstSupplierPreview(data, command, selected)!;
+        var next = SqlServerCostSummary.OverlaySummaryMoney(data, [images], CostMissingPrice.None, out _, default)!;
+        EstimateView.SummaryProjection View(CostSummaryData snapshot, string search = "")
+        {
+            var labels = new Dictionary<long, string> { [8] = "Раздел" };
+            return EstimateView.BuildSummaryProjection(new(snapshot, new CostSummarySearchIndex(snapshot.Rows, labels), labels,
+                null, search, "sup", "kp", false, CostMissingPrice.None, new(), new(), new()), default);
+        }
+        var original = View(data);
+        var position = original.Rows.Single(r => r.IsPositionRow && r.PositionId == 1);
+        var preview = View(next);
+        var target = preview.Rows.Single(r => r.IsSystemHeader);
+        var layout = SummaryRowSequence.PreviewOrder(original.Rows, preview.Rows, out var same);
+        if (same || layout is null || !layout.Any(r => ReferenceEquals(r, position)) ||
+            target.SupplierGroupKey != chosen.Name || !target.MemberIds.SequenceEqual(new long[] {1, 2}) ||
+            View(data, chosen.Name).Shown != 1 || View(next, chosen.Name).Shown != 2 ||
+            original.Amounts != preview.Amounts || data.Rows[0] != row || position.SupplierRaw != "" ||
+            images[1].ProcurementIdentityKnown || images[1].NativeProcurementId is not null)
+            throw new Exception("First assignment lost membership, money, identity or the confirmed supplier.");
+
+        if (!EstimateView.SummarySupplierLeafMode("sup", true, position, witness) ||
+            EstimateView.SummarySupplierLeafMode("sup", false, position, witness) ||
+            EstimateView.SummarySupplierLeafMode("sup", true, target, witness) ||
+            EstimateView.SummarySupplierLeafMode("sup", true, position, witness with { ProcurementId = 7 }))
+            throw new Exception("Supplier grouping must admit only the explicitly selected vacant leaf.");
+        foreach (var opaque in new[] { row with { Kids = true }, row with { FactPrice = 0m },
+                     row with { ProcurementIdentityKnown = false }, row with { NativeProcurementId = 7 } })
+            if (EstimateView.SummaryFirstSupplierPreview(data with { Rows = [opaque] }, command, selected) is not null)
+                throw new Exception("An incomplete procurement image was guessed.");
+        var two = new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness>(selected) { [2] = witness };
+        var bothVacant = data with { Rows = [row, row with { Id = 2 }] };
+        var batch = Prepare(chosen, true);
+        if (EstimateView.SummaryFirstSupplierPreview(bothVacant, batch, two)?.Count != 2 ||
+            EstimateView.SummaryFirstSupplierPreview(data, batch, two) is not null ||
+            EstimateView.SummaryFirstSupplierPreview(bothVacant, batch, selected) is not null ||
+            EstimateView.SummaryFirstSupplierPreview(data with { Rows = [row, row] }, command, selected) is not null ||
+            EstimateView.SummaryFirstSupplierPreview(data, Prepare(null), selected) is not null)
+            throw new Exception("Partial scope, duplicate row or free text supplied an unproven canonical name.");
+    }
+}

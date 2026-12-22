@@ -135,6 +135,34 @@ public static class EstimateMovePreview
         return Renumber(source, next);
     }
 
+    // Display a complete, already-proved order of one section. Reuse the same
+    // canonical numbering as a forward move; the confirmed source is untouched.
+    internal static EstimateDocument? TryCreatePositionOrder(EstimateDocument source, int system,
+        IReadOnlyList<long> order)
+    {
+        if (order.Count is < 2 or > EstimateDragPlan.MaxPositions) return null;
+        var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
+        if (!CompleteSnapshot(source, source.Rows.Where(r => r.IsSystem).ToArray(), positions,
+                allowLargePositionCount: true)) return null;
+        var members = positions.Where(r => r.SystemId == system).ToDictionary(r => (long)r.Id);
+        if (members.Count != order.Count) return null;
+        var rows = source.Rows.ToList();
+        var header = rows.FindIndex(r => r.IsSystem && r.SystemId == system);
+        if (header < 0 || order.Count > rows.Count - header - 1) return null;
+        long? parent = null;
+        for (var i = 0; i < order.Count; i++)
+        {
+            var slot = header + 1 + i;
+            if (source.Rows[slot].IsSystem || source.Rows[slot].SystemId != system ||
+                !members.Remove(order[i], out var row) || order[i] <= 0 ||
+                row.IsSub != row.ParentPositionId.HasValue ||
+                row.ParentPositionId is int ancestor && ancestor != parent) return null;
+            if (!row.IsSub) parent = row.Id;
+            rows[slot] = row;
+        }
+        return Renumber(source, rows);
+    }
+
     // A queued arrow step owns immutable IDs/anchor and its display snapshot.
     // None of these plans changes financial ownership or crosses a parent boundary.
     public abstract record ArrowStep(EstimateDocument Preview)

@@ -11,6 +11,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long, CostMaterialsPosition> After)
     {
         internal MaterialDisplayCell? Scalar { get; set; }
+        internal IReadOnlyList<SqlWriteChange>? Inputs { get; init; }
         // Only two independently admitted, literal prices on the same immutable ordinary row may compose.
         internal static CostMaterialsPosition? Join(long id, MaterialMoneyBatch a, MaterialMoneyBatch b)
         {
@@ -99,13 +100,24 @@ public partial class EstimateView
         if (_materialsAggregateQueued) return;
         _materialsAggregateQueued = true;
         _materialsAggregateWork.Cancel();
+        HideMaterialsContractPreview();
         Dispatcher.InvokeAsync(RefreshMaterialsAggregate, System.Windows.Threading.DispatcherPriority.DataBind);
+    }
+
+    private void HideMaterialsContractPreview()
+    {
+        if (MaterialsView?.MatContractPreview is { Visibility: System.Windows.Visibility.Visible } label)
+        {
+            label.Visibility = System.Windows.Visibility.Collapsed;
+            label.Text = ""; label.ToolTip = null;
+        }
     }
 
     // A native publication/revisit wins even if the same editable row instances were reused.
     private void ResetMaterialsAggregate(bool restoreTiles = false)
     {
         _materialsAggregateWork.Cancel();
+        HideMaterialsContractPreview();
         var wasPainted = _materialsAggregatePainted;
         _materialsAggregatePainted = false;
         if (restoreTiles && wasPainted && !_detached && _materialsData is {} data)
@@ -131,6 +143,18 @@ public partial class EstimateView
         var ordered = ReferenceEquals(data, _materialsOrderedPublished?.Data) ? _materialsOrderedPublished?.Counts : null;
         if (grouped is null && ordered is null) return;
         var baseline = grouped?.Total ?? ordered!.Total;
+        var estimate = _estimate; var owner = _scopedCursor;
+        var cursor = _scopedMaterialsCursor; var observed = _materialsFeedObserved;
+        bool SameContractBasis() => estimate is not null && estimate.ContractId == _contractId &&
+            !_doc.IsStage && !_doc.StageRest && !_inlineStagesOn &&
+            !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+            _scopedReadNonce is not null && _publishedEstimateRevision == _serverRevision &&
+            _materialsRevision.Length != 0 && _materialsRevision == _serverRevision &&
+            ReferenceEquals(estimate, _estimate) && ReferenceEquals(owner, _scopedCursor) &&
+            ReferenceEquals(cursor, _scopedMaterialsCursor) && ReferenceEquals(cursor, _materialsFeedBasis) &&
+            ReferenceEquals(observed, _materialsFeedObserved) && cursor is not null && observed is not null &&
+            owner is not null && cursor.IsCompletedContinuationOf(owner) && cursor.Version == owner.Version &&
+            observed.IsCompletedContinuationOf(cursor) && observed.Version == cursor.Version;
         void Paint(MaterialAggregate? projected)
         {
             var fresh = projected?.Headers;
@@ -149,10 +173,33 @@ public partial class EstimateView
         }
         try
         {
-            if (pending.Length == 0 || pending.Any(v => v.Batch is null)) { if (_materialsAggregatePainted) Paint(null); return; }
+            if (pending.Length == 0 || pending.Any(v => v.Batch is null || v.Uncertain || v.SupersededFinancial))
+            {
+                if (_materialsAggregatePainted) Paint(null);
+                return;
+            }
             var batches = pending.Select(v => v.Batch!).Distinct().ToArray();
-            var projected = await Task.Run(() => ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token), request.Token);
-            if (Current()) Paint(projected);
+            bool AllPending() => pending.All(v => v.SettledAfter == long.MaxValue);
+            var projectContract = AllPending() && SameContractBasis() && batches.All(b => b.Inputs is not null);
+            var (projected, contract) = await Task.Run(() =>
+            {
+                var aggregate = ProjectMaterialsAggregate(data, mode, built, batches, grouped, ordered, request.Token);
+                // Only complete batches with the original immutable rows contribute. Never infer
+                // the contract total from the visible group, formatted cells or Materials tiles.
+                var total = aggregate is not null && projectContract ?
+                    SqlServerCostSummary.PreviewMaterialsContract(estimate!, data, batches.Select(b => b.Inputs!), request.Token) : null;
+                return (aggregate, total);
+            }, request.Token);
+            if (!Current()) return;
+            Paint(projected);
+            if (Current() && contract is not null && AllPending() && SameContractBasis() && MaterialsView is { } view)
+            {
+                var label = view.MatContractPreview;
+                label.Text = $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
+                label.ToolTip = $"До подтверждения записи: СМР {MatMoney(contract.Smr)} ₽, НДС {MatMoney(contract.Vat)} ₽, " +
+                    $"скидка {MatMoney(contract.DiscountAmount)} ₽.";
+                label.Visibility = System.Windows.Visibility.Visible;
+            }
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); if (Current() && _materialsAggregatePainted) Paint(null); }

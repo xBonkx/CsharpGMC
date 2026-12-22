@@ -136,6 +136,8 @@ public partial class EstimateView
         internal int Visit { get; } = visit;
         internal CostMaterialsData? Snapshot { get; init; }
         internal bool Financial { get; init; }
+        internal bool SupersededFinancial { get; init; }
+        internal bool Uncertain { get; set; }
         internal MaterialMoneyBatch? Batch { get; init; }
         internal long SettledAfter { get; set; } = long.MaxValue;
     }
@@ -333,7 +335,7 @@ public partial class EstimateView
         var token = scalar is not null ? row.BeginScalarPrice(text, cell, markup!) : row.BeginSalePreview(text, cell, markup);
         var wasFinancial = _materialsSalePreviews.TryGetValue(key, out var previous) && previous.Financial;
         var preview = new MaterialsSalePreview(token, owner.Visit) { Snapshot = owner.Snapshot, Batch = markup?.PreparedMoneyBatch,
-            Financial = cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or MaterialDisplayCell.Fact or MaterialDisplayCell.Markup };
+            SupersededFinancial = wasFinancial, Financial = wasFinancial || cell is MaterialDisplayCell.Sale or MaterialDisplayCell.Cost or MaterialDisplayCell.Fact or MaterialDisplayCell.Markup };
         _materialsSalePreviews[key] = preview;
         if (wasFinancial || preview.Financial) QueueMaterialsAggregate();
         row.NotifySalePreview();
@@ -352,9 +354,17 @@ public partial class EstimateView
                 !_materialsSalePreviews.TryGetValue(key, out var current) || !ReferenceEquals(current, preview))
                 return;
             if (outcome == PendingCellOutcome.Rejected) _materialsSalePreviews.Remove(key);
-            else preview.SettledAfter = ++_materialsSalePreviewClock;
+            else
+            {
+                preview.Uncertain = outcome == PendingCellOutcome.Uncertain;
+                preview.SettledAfter = ++_materialsSalePreviewClock;
+            }
             row.CompleteSalePreview(token, outcome);
-            if (outcome == PendingCellOutcome.Rejected && preview.Financial) QueueMaterialsAggregate();
+            if (preview.Financial)
+            {
+                if (outcome == PendingCellOutcome.Confirmed) HideMaterialsContractPreview(); // now await native publication
+                else QueueMaterialsAggregate();
+            }
         };
     }
 
@@ -379,7 +389,7 @@ public partial class EstimateView
     // Build display-only values on the same worker as the prepared financial command. Skipped
     // inputs remain original; group rounding, actual-vs-plan and effective markup use the normal renderer.
     internal static IReadOnlyDictionary<MaterialsRow, MaterialsRow> ProjectMaterialsMoney(
-        IEnumerable<SqlWriteChange> changes, string column, IReadOnlyDictionary<long, CostMaterialsPosition> sources,
+        IReadOnlyList<SqlWriteChange> changes, string column, IReadOnlyDictionary<long, CostMaterialsPosition> sources,
         IReadOnlyList<MaterialsRow> displayed)
     {
         var result = new Dictionary<MaterialsRow, MaterialsRow>();
@@ -452,7 +462,7 @@ public partial class EstimateView
         catch (OverflowException) { result.Clear(); }
         if (complete && result.Count != 0)
         {
-            var batch = new MaterialMoneyBatch(sources, projected);
+            var batch = new MaterialMoneyBatch(sources, projected) { Inputs = changes };
             foreach (var shown in result.Values) shown.PreparedMoneyBatch = batch;
         }
         return result;

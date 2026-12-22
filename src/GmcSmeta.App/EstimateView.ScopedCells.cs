@@ -54,11 +54,21 @@ public partial class EstimateView
         internal SqlWriteReceipt? ConfirmedReceipt { get; set; }
     }
 
+    // One ordinary purchase-price pair may be followed only by notes outside
+    // both member rows. No group member is rebased from a scalar receipt.
+    private sealed record EstimatePurchasePair(Guid Operation, string Key, long[] Members)
+    {
+        internal bool AllowsNext(long id, string? field) => field == "note" && !Members.Contains(id);
+        internal bool Matches(EstimateDocument document) => EstimateGroups.SameMembers(
+            document.PositionsInOrder.Select(r => ((long)r.Id, r.Name, r.Unit, !r.IsSub, r.OutOfKp)), Key, Members);
+    }
+
     private sealed class ScopedCellBurst(EstimateDocument document, SqlWriteFeedCursor cursor,
         string nonce, string connection, InlineStagesSnapshot? stageSnapshot)
     {
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? CostTabOwner { get; init; }
+        internal EstimatePurchasePair? PurchasePair { get; init; }
         internal Action? FinishCostRow { get; set; }
         internal SummarySalePreviewOwner? SummaryPrices { get; set; }
         internal EstimateDocument Document { get; } = document;
@@ -234,6 +244,40 @@ public partial class EstimateView
             () => BeginScopedPricePreview(row, field, input), estimateRow: row);
     }
 
+    private bool IsOrdinaryEstimatePurchasePair(EditableEstimateRow row, string field, string input,
+        long[] ids, ScopedCells cells) =>
+        _scopedCellBurst is null && !_scopedWritePending && OrdinaryEstimateMoneyOwner && field == "purchase_price" &&
+        ids is [> 0 and <= int.MaxValue, > 0 and <= int.MaxValue] && ids[0] != ids[1] &&
+        input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
+        SqlFormulaKeyEvidence.FromInput(field, input).Value is null && !row.IsAreaSummary &&
+        ids.All(id => cells.Numbers.TryGetValue((id, field), out var n) &&
+            n.Identity is { ParentId: null, ComponentNumeric: false } && n.FormulaEvidence.Value is null &&
+            RowViewIndex.ByPositionId.TryGetValue((int)id, out var member) &&
+            !member.IsSub && !member.IsAreaSummary && !member.OutOfKp);
+
+    private bool AcceptEstimatePurchasePair(EditableEstimateRow row, string field, string input,
+        long[] ids, ScopedCells cells, string nonce, Func<bool>? ownerBeforeAdmission)
+    {
+        // Exactly two bounded literals: never scan/format the document or run
+        // SQL here. The normal group factory keeps its native membership fence.
+        var key = row.GroupKey;
+        var document = _estimate;
+        var cursor = _scopedCursor;
+        var prepared = PrepareScopedNumeric(field, ids.ToDictionary(id => id, _ => input), cells, nonce,
+            _scopedSession, key, formulaCreationFromEstimateEditor: true);
+        if (document is null || cursor is null || _scopedCellBurst is not null || _scopedWritePending || !ScopedEstimateReady(document) ||
+            !EstimateTablePanel.IsVisible || _visibleEstimateMode != "estimate" || !OrdinaryEstimateMoneyOwner ||
+            !ReferenceEquals(cells, _scopedCells) || !ReferenceEquals(cursor, _scopedCursor) ||
+            !EstimateGrid.Items.Contains(row) || row.GroupKey != key || !row.GroupMemberIds.SequenceEqual(ids) ||
+            prepared.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
+            !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch) ||
+            ownerBeforeAdmission?.Invoke() == false) return false;
+        var burst = new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
+            { PurchasePair = new(prepared.Intent.OperationId, key, ids) };
+        return EnqueueScopedBurstInput(burst, ids[0], field, input, row.Source.Name, prepared,
+            () => BeginScopedPricePreview(row, field, input));
+    }
+
     // Before opening the next editor only its frozen source is known. Before
     // reserving its FIFO slot, validate both actual intents and the joined display.
     private static bool CostRowPriceInputReady(ScopedCellBurst burst, SqlScopedNumericCell source) =>
@@ -264,7 +308,13 @@ public partial class EstimateView
             SetStatus("Достигнут предел пакета S-01. Дождитесь сверки.", true);
             return false;
         }
-        var recovery = prepared.Adapter is SqlTotalsArticleCommand
+        var pair = burst.PurchasePair;
+        var groupPrice = pair?.Operation == prepared.Intent.OperationId;
+        if (pair is not null && !groupPrice && !(pair.AllowsNext(id, field) &&
+            prepared.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } &&
+            prepared.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Position, Field: "note" } target }] &&
+            target.Id == id)) return false;
+        var recovery = groupPrice ? _cellRecovery.Begin(pair!.Members, field, input, name) : prepared.Adapter is SqlTotalsArticleCommand
             ? _cellRecovery.BeginContract(_contractId, field, input, name) : _cellRecovery.Begin([id], field, input, name);
         var queue = GetOrCreateScopedQueue(burst.Connection, burst.Cursor.ProtocolEpoch);
         OrderedWriteGate.Ticket? reservation = null;
@@ -371,7 +421,7 @@ public partial class EstimateView
                         // original. A later same-cell input never rebases from SQL.
                         try
                         {
-                            if (item.Command.Adapter is SqlPurchasePriceKeyCommand number)
+                            if (item.Command.Adapter is SqlPurchasePriceKeyCommand number && burst.PurchasePair?.Operation != item.Command.Intent.OperationId)
                                 burst.Numbers[(item.Id, item.Field)] = number.AdvanceOwnedLogical(_scopedSession, confirmed);
                             else if (item.Command.Adapter is SqlSchema32NoteCommand note)
                                 burst.Text[(item.Id, item.Field)] = note.AdvanceConfirmed(confirmed).Single();
@@ -847,6 +897,8 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
+        if (_scopedCellBurst?.PurchasePair is { } pair &&
+            (row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary || !pair.AllowsNext(row.Id, field))) return false;
         if (field is "name" or "unit") return CanEditIdentityCell(row, field);
         if (CanEditIdentityCell(row, field) || CanEditFinancialCell(row, field)) return true;
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||
@@ -1025,6 +1077,8 @@ public partial class EstimateView
                 return true;
             }
             var ordinaryGroup = row.IsGroup && !NeedsFinancialGraph(ids, field);
+            if (ordinaryGroup && originals is not null && IsOrdinaryEstimatePurchasePair(row, field, input, ids, originals))
+                return AcceptEstimatePurchasePair(row, field, input, ids, originals, nonce, ownerBeforeAdmission);
             if (row.IsGroup || NeedsFinancialEditorGraph(ids, field))
             {
                 _ = SubmitFinancialInputAsync(row, field, input, ids, ownerBeforeAdmission, ordinaryGroup);

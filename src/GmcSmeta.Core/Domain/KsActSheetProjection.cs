@@ -13,78 +13,79 @@ public static class KsActSheetProjection
             IReadOnlyList<SqlServerActs.ActSheetRow> positions, bool numManual, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        // «№» позиции сметы (kp_numbers): «Без системы» не считается, вне КП пропускается
         var positionsBySystem = positions.ToLookup(p => p.SystemId);
         var kpNumbers = new Dictionary<long, int>();
+        var extras = new Dictionary<long, (SqlServerActs.ActSheetRow? Anchor, int Suffix)>();
+        SqlServerActs.ActSheetRow? anchor = null;
         var num = 1;
-        foreach (var sy in systemRows)
-        {
-            token.ThrowIfCancellationRequested();
-            if (sy.Name != "Без системы")
-                num += 1;
-            foreach (var p in positionsBySystem[sy.Id])
-            {
-                token.ThrowIfCancellationRequested();
-                if (p.OutOfKp)
-                    continue;
-                kpNumbers[p.PositionId] = num;
-                num += 1;
-            }
-        }
-
-        // номера строк вне сметы этого акта (extra_numbers): «якорь.счётчик»
-        var extraNumbers = new Dictionary<long, string>();
-        var anchorNumber = "";
         var suffix = 0;
+        // Walk system order once. Remember the anchor row, not a provisional number:
+        // repeated native position IDs retain their final KP number, as in the two-pass projection.
         foreach (var sy in systemRows)
         {
             token.ThrowIfCancellationRequested();
+            if (sy.Name != "Без системы") num++;
             foreach (var p in positionsBySystem[sy.Id])
             {
                 token.ThrowIfCancellationRequested();
                 if (!p.OutOfKp)
                 {
-                    anchorNumber = (numManual ? p.NumText.Trim() : "") is { Length: > 0 } m ? m
-                        : kpNumbers.GetValueOrDefault(p.PositionId).ToString(CultureInfo.InvariantCulture);
+                    kpNumbers[p.PositionId] = num++;
+                    anchor = p;
                     suffix = 0;
                 }
-                else if (p.LineId is not null)
-                {
-                    suffix += 1;
-                    extraNumbers[p.PositionId] = $"{anchorNumber}.{suffix}";
-                }
+                else if (p.LineId is not null) extras[p.PositionId] = (anchor, ++suffix);
             }
         }
 
-        // Ссылки формул «КN»: только однозначные, целиком числовые номера
+        string AnchorText(SqlServerActs.ActSheetRow p) =>
+            numManual && p.NumText.Trim() is { Length: > 0 } manual ? manual :
+                kpNumbers.GetValueOrDefault(p.PositionId).ToString(CultureInfo.InvariantCulture);
+
+        // Output stays in source order. The ordinary automatic display and its K-reference
+        // share one formatted string. Manual display deliberately retains its original spelling.
         var refNumbers = new Dictionary<long, string>();
+        var rows = new List<SqlServerActs.ActSheetRow>(positions.Count);
+        SqlServerActs.ActSheetRow? lastAnchor = null;
+        var lastAnchorText = "";
         foreach (var p in positions)
         {
             token.ThrowIfCancellationRequested();
+            string text;
             if (p.OutOfKp)
-                continue;
-            var manual = numManual ? p.NumText.Trim() : "";
-            refNumbers[p.PositionId] = (manual.Length > 0 ? manual
-                    : kpNumbers.GetValueOrDefault(p.PositionId).ToString(CultureInfo.InvariantCulture))
-                .Replace(',', '.').Trim();
+            {
+                text = "";
+                if (extras.TryGetValue(p.PositionId, out var extra))
+                {
+                    if (!ReferenceEquals(lastAnchor, extra.Anchor))
+                    {
+                        lastAnchor = extra.Anchor;
+                        lastAnchorText = lastAnchor is null ? "" : AnchorText(lastAnchor);
+                    }
+                    text = $"{lastAnchorText}.{extra.Suffix}";
+                }
+            }
+            else
+            {
+                var number = AnchorText(p);
+                refNumbers[p.PositionId] = numManual ? number.Replace(',', '.') : number;
+                text = numManual ? p.NumText : number;
+            }
+            rows.Add(string.Equals(p.NumText, text, StringComparison.Ordinal) ? p : p with { NumText = text });
         }
+
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var v in refNumbers.Values)
             counts[v] = counts.GetValueOrDefault(v) + 1;
         var refDisplay = new Dictionary<long, string>();
         foreach (var (pid, v) in refNumbers)
-            if (counts[v] == 1 && System.Text.RegularExpressions.Regex.IsMatch(v, @"^\d+(\.\d+)*$"))
-                refDisplay[pid] = v;
-
-        var rows = new List<SqlServerActs.ActSheetRow>(positions.Count);
-        foreach (var p in positions)
         {
             token.ThrowIfCancellationRequested();
-            var numText = p.OutOfKp
-                ? extraNumbers.GetValueOrDefault(p.PositionId, "")
-                : (numManual ? p.NumText : kpNumbers.GetValueOrDefault(p.PositionId).ToString(CultureInfo.InvariantCulture));
-            rows.Add(string.Equals(p.NumText, numText, StringComparison.Ordinal)
-                ? p : p with { NumText = numText });
+            // The automatic case only contains invariant Int32 strings; no regex per row.
+            if (counts[v] == 1 && (numManual
+                ? System.Text.RegularExpressions.Regex.IsMatch(v, @"^\d+(\.\d+)*$")
+                : char.IsAsciiDigit(v[0])))
+                refDisplay[pid] = v;
         }
         token.ThrowIfCancellationRequested();
         return (rows, refNumbers, refDisplay);

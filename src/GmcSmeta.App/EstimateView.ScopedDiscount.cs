@@ -98,7 +98,7 @@ public partial class EstimateView
         Guid? MaterialNoteReadbackOperation = null, Guid? SummarySupplierWorkCostReadbackOperation = null,
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
-        ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null);
+        ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -114,6 +114,7 @@ public partial class EstimateView
         var areaRedo = CaptureScopedAreaHistoryProbe(undo: false);
         var stageReadbacks = _scopedStageReadbacks.Values.ToArray();
         var hasCellReadbacks = _scopedCellReadbacks.Count != 0;
+        var purchasePair = _scopedCellBurst?.PurchasePair;
         var identityReceipts = _scopedCellReadbacks.Values.Where(w => w.Adapter is SqlEstimateIdentityCommand)
             .Select(w => ((SqlEstimateIdentityCommand)w.Adapter, w.Receipt)).ToArray();
         var planningReceipts = _scopedCellReadbacks.Values.Where(w =>
@@ -395,6 +396,10 @@ public partial class EstimateView
                 Financial: ReadScopedFinancialBasisForMarkupPublication(conn, tx, nonce, _contractId, cursor, enabled, ct, pendingReadback),
                 IdentityCells: identityCells, RateTransferReadbackOperation: rateTransferReadback,
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
+                // The exact sparse owned-only window cannot change the confirmed membership.
+                // A full fallback must resolve the key against every visible and hidden root.
+                EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document))
+                    ? purchasePair.Operation : null,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },
                     pendingReadback, areaUndo, areaRedo, ct));
@@ -682,6 +687,7 @@ public partial class EstimateView
             if (await TryRunScopedRootHistoryAsync(undo, previous)) return;
             if (await TryRunScopedPositionToSectionHistoryAsync(undo,previous)) return;
             if (await TryRunScopedSystemCopyHistoryAsync(undo, previous)) return;
+            if (await TryRunScopedPositionOrderHistoryAsync(undo, previous)) return;
             if (await TryRunScopedAreaHistoryAsync(undo, previous)) return;
             if (await TryRunScopedRateTransferHistoryAsync(undo, previous)) return;
             if (await TryRunScopedExcelQuantityHistoryAsync(undo, previous)) return;
@@ -829,8 +835,8 @@ public partial class EstimateView
         if (cellBurst)
         {
             _scopedCellReadbackEpoch = prepared.Intent.ProtocolEpoch;
-            // A burst admits single logical cells only. Keep the latest receipt
-            // per cell (a numeric cell includes both scalar and formula evidence).
+            // Single logical cells keep their latest receipt. The estimate pair
+            // keeps one complete atomic receipt; all its member rows are fenced.
             // Reuse the adapter's identity-aware proof instead of comparing only
             // target values: a peer may move/rename the row after our COMMIT.
             _scopedCellReadbacks[receipt.Changes[0].Target] = (prepared.Adapter, receipt);
@@ -1240,7 +1246,9 @@ public partial class EstimateView
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
                     ? loaded.ArticleOriginal is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
-                    : loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));
+                    : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
+                        loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
+                        loaded.Cells is { } burstCells && burstCells.MatchesReceipt(cell.Adapter, cell.Receipt));
             _scopedCellReadbacks.Clear();
             _scopedCellReadbackEpoch = null;
             if (!matches)

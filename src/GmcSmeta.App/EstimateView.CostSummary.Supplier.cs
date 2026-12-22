@@ -10,14 +10,25 @@ public partial class EstimateView
 
     private SqlServerCostSummary.SummarySupplierWitness? ScopedSummarySupplierOriginal(SummaryRow row)
     {
-        if (_summaryMode != "kp" || _estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
+        if (_estimate is not { Locked: false } estimate || !ScopedSummaryInputReady(estimate) ||
             _summaryFeedKinds?.Contains(SqlProcurementFieldCommand.FixtureKind) != true ||
             _scopedSummarySuppliers is not { } originals || !originals.TryGetValue(row.PositionId, out var witness) ||
             witness.IsProcurementAbsent && _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) != true ||
-            !MatchesScopedSummarySupplierRow(row, witness))
+            !SummarySupplierLeafMode(_summaryMode, SummarySupplierSelectionDocument, row, witness))
             return null;
         return witness;
     }
+
+    // A supplier branch is a view, not a selection or write scope. In that view
+    // only first assignment of the explicitly chosen, ordinary vacant leaf is admitted.
+    internal static bool SummarySupplierLeafMode(string mode, bool plainDocument, SummaryRow row,
+        SqlServerCostSummary.SummarySupplierWitness witness) => MatchesScopedSummarySupplierRow(row, witness) &&
+        (mode == "kp" || mode == "sup" && plainDocument && row is
+            { IsIndented: true, IsFact: false, IsTransport: false, SupplierGroupKey: null, SupplierRaw.Length: 0 } &&
+            VacantSummarySupplier(witness));
+
+    private static bool VacantSummarySupplier(SqlServerCostSummary.SummarySupplierWitness witness) => witness is
+        { IsProcurementAbsent: true, SupplierId: null, SupplierName: null, NativeInvoiceFact: null, Form: "" or "kp" };
 
     private static bool MatchesScopedSummarySupplierRow(SummaryRow row, SqlServerCostSummary.SummarySupplierWitness witness)
     {
@@ -25,6 +36,24 @@ public partial class EstimateView
             row.MemberIds.Length != 1 || row.MemberIds[0] != row.PositionId) return false;
         return witness.SystemId == row.SystemId && (witness.PositionName ?? "") == row.Name &&
             (witness.Unit ?? "") == row.Unit && (witness.SupplierName ?? "") == row.SupplierRaw;
+    }
+
+    // A first assignment has no native procurement ID until SQL returns. Project only
+    // the canonical directory name of the exact admitted targets, never a write witness.
+    internal static IReadOnlyDictionary<long, CostSummaryRow>? SummaryFirstSupplierPreview(CostSummaryData data,
+        SqlWritePreparedCommand prepared, IReadOnlyDictionary<long, SqlServerCostSummary.SummarySupplierWitness> selected)
+    {
+        var name = KnownFirstSupplierTreeName(prepared, selected.Keys.ToHashSet(), id =>
+            selected.TryGetValue(id, out var witness) && VacantSummarySupplier(witness));
+        if (string.IsNullOrEmpty(name)) return null;
+        var rows = new Dictionary<long, CostSummaryRow>(selected.Count);
+        foreach (var row in data.Rows)
+            if (selected.TryGetValue(row.Id, out var witness) &&
+                (row is not { ProcurementIdentityKnown: true, NativeProcurementId: null, Supplier.Length: 0,
+                    Work: false, Kids: false, Fact: false, FactPrice: null } || row.UCost != row.Plan ||
+                 row.SystemId != witness.SystemId || row.Name != witness.PositionName || row.Unit != witness.Unit ||
+                 !rows.TryAdd(row.Id, row with { Supplier = name, ProcurementIdentityKnown = false }))) return null;
+        return rows.Count == selected.Count ? rows : null;
     }
 
     private async Task SubmitScopedSummarySupplierAsync(ScopedSummaryInlineEdit edit, string input,
@@ -78,6 +107,8 @@ public partial class EstimateView
                 if (createByName && (!creationAdmitted || directory is null ||
                     directory.Any(s => string.Equals(s.Name.Trim(), proposedName, StringComparison.OrdinalIgnoreCase))))
                     throw new InvalidOperationException("Поставщик отсутствует или имя неоднозначно. Проверьте справочник.");
+                if (edit.Mode == "sup" && (absence is null || createByName || choice?.Name != proposedName))
+                    throw new InvalidOperationException("Для первого назначения в этом виде выберите точное имя из справочника.");
                 return (Original: original, Absence: absence, Choice: choice, CreateByName: createByName);
             }, CancellationToken.None);
 
@@ -88,12 +119,23 @@ public partial class EstimateView
             var prepared = result.Absence is { } absence
                 ? PrepareFirstSupplier(absence)
                 : result.CreateByName ? PrepareNewSupplier() : PrepareKnownSupplier();
+            IReadOnlyDictionary<long, CostSummaryRow>? labels = null;
+            if (edit.Data is { } data)
+            {
+                if (result.Absence is not null && result.Choice is not null)
+                {
+                    labels = await Task.Run(() => SummaryFirstSupplierPreview(data, prepared,
+                        new Dictionary<long, SqlServerCostSummary.SummarySupplierWitness> { [position] = frozen }));
+                    if (!Current()) return;
+                }
+                else if (result.Original is not null && !result.CreateByName)
+                    labels = SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes,
+                        [(position, frozen.ProcurementId, frozen.SupplierId, frozen.SupplierName)],
+                        result.Choice?.Id, result.Choice?.Name ?? "");
+            }
+            if (edit.Mode == "sup" && labels is null)
+                throw new SqlWriteDependencyException("Не подтверждён исходный состав закупок. Обновите Сводную.");
             var cellOutcome = pending;
-            if (result.Original is not null && !result.CreateByName && edit.Data is { } data &&
-                SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes,
-                    [(position, frozen.ProcurementId, frozen.SupplierId, frozen.SupplierName)],
-                    result.Choice?.Id, result.Choice?.Name ?? "") is { } labels)
-                cellOutcome = WithSummaryDraft(pending, prepared, new(labels, true, true, Text: true));
             pending = null; // From handoff on, only the FIFO/readback may settle this display.
             await SubmitScopedCellAsync(prepared, [position], row.Name, "supplier", input,
                 ownerBeforeAdmission: () => selectionCurrent?.Invoke() != false && session == _scopedSession && window is { IsLoaded: true, IsActive: true } &&
@@ -101,7 +143,12 @@ public partial class EstimateView
                     ReferenceEquals(_scopedSummarySuppliers?.GetValueOrDefault(position), frozen) &&
                     (!(result.CreateByName || result.Absence is not null) ||
                         _summaryFeedKinds?.Contains(SqlMaterialSupplierCreateCommand.FixtureKind) == true),
-                cellOutcome: cellOutcome);
+                cellOutcome: outcome => NotifyPendingCellOutcome(cellOutcome, outcome),
+                displayAccepted: () =>
+                {
+                    if (labels is not null && ReferenceEquals(edit.Data, _costSummaryData))
+                        cellOutcome = WithSummaryDraft(cellOutcome, prepared, new(labels, true, true, Text: true));
+                });
 
             SqlWritePreparedCommand PrepareFirstSupplier(SqlMaterialSupplierAbsence absence)
             {
@@ -148,7 +195,7 @@ public partial class EstimateView
 
     private SummarySupplierTarget[]? CaptureScopedSummarySupplierSelection(SummaryRow[] selection)
     {
-        if (_scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
+        if (_summaryMode != "kp" || _scopedReadNonce is null || _summarySupplierReadPending || _scopedWritePending ||
             !SummarySupplierSelectionDocument || selection.Length is < 2 or > SqlProcurementFieldCommand.MaxOwnedPositions)
             return null;
         var seen = new HashSet<long>();
@@ -232,6 +279,8 @@ public partial class EstimateView
             if (!Ready()) throw new SqlWriteDependencyException("Изменилось выделение. Откройте меню снова.");
 
             pending = BeginSummaryDisplay(rows, "supplier", input, OwnerCurrent);
+            var capturedData = _costSummaryData;
+            IReadOnlyDictionary<long, CostSummaryRow>? labels = null;
             string? resolvedName = null;
             long? resolvedId = null;
             var prepared = await Task.Run(() =>
@@ -294,6 +343,9 @@ public partial class EstimateView
                         return current;
                     }
                 }, CancellationToken.None);
+                if (firstAssignment && captured is not null && capturedData is not null)
+                    labels = SummaryFirstSupplierPreview(capturedData, captured,
+                        witnesses.ToDictionary(t => t.Id, t => t.SelectedOriginal));
                 return captured;
             });
             if (prepared is null) return;
@@ -309,15 +361,19 @@ public partial class EstimateView
                 }
                 return;
             }
-            var cellOutcome = pending;
-            if (resolvedName is not null && _costSummaryData is { } data &&
-                SqlServerCostSummary.PreparedSummarySupplierRows(data, prepared.Intent.Changes,
+            if (resolvedName is not null && capturedData is not null)
+                labels = SqlServerCostSummary.PreparedSummarySupplierRows(capturedData, prepared.Intent.Changes,
                     batch.Select(t => (t.Id, t.SelectedOriginal.ProcurementId, t.SelectedOriginal.SupplierId,
-                        t.SelectedOriginal.SupplierName)), resolvedId, resolvedName) is { } labels)
-                cellOutcome = WithSummaryDraft(pending, prepared, new(labels, true, true, Text: true));
+                        t.SelectedOriginal.SupplierName)), resolvedId, resolvedName);
+            var cellOutcome = pending;
             pending = null;
             await SubmitScopedCellAsync(prepared, ids, "Поставщик выбранных позиций", "supplier", input,
-                ownerBeforeAdmission: OwnerCurrent, cellOutcome: cellOutcome);
+                ownerBeforeAdmission: OwnerCurrent, cellOutcome: outcome => NotifyPendingCellOutcome(cellOutcome, outcome),
+                displayAccepted: () =>
+                {
+                    if (labels is not null && ReferenceEquals(capturedData, _costSummaryData))
+                        cellOutcome = WithSummaryDraft(cellOutcome, prepared, new(labels, true, true, Text: true));
+                });
         }
         catch (Exception ex)
         {
