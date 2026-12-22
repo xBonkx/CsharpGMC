@@ -165,7 +165,8 @@ internal sealed class SystemCopyDialog : Window
 {
     private readonly TextBox _name = new() { MaxLength = 255 };
     private readonly ComboBox _targets = new() { DisplayMemberPath = nameof(DocRow.Title) };
-    public DocRow? Target => _targets.SelectedItem as DocRow;
+    private sealed record Choice(DocRow Document,string Label);
+    public DocRow? Target => _targets.SelectedItem is Choice choice ? choice.Document : _targets.SelectedItem as DocRow;
     public string NewName => _name.Text.Trim();
     internal SqlSystemCopyCommand.Basis? CheckedDestination { get; private set; }
 
@@ -187,8 +188,28 @@ internal sealed class SystemCopyDialog : Window
         panel.Children.Add(WorkspaceWindowUi.Heading("Копирование системы"));
         panel.Children.Add(WorkspaceWindowUi.Hint("Источник: " + sourceName));
         panel.Children.Add(new TextBlock { Text = "Документ назначения", Margin = LayoutSpacing.Get("LayoutFormFieldCaptionGap") });
-        _targets.ItemsSource = destinations;
-        _targets.SelectedItem = destinations.FirstOrDefault(d => d.Id == sourceContractId) ?? destinations.FirstOrDefault();
+        var from = destinations.FirstOrDefault(d => d.Id == sourceContractId);
+        var across = new CheckBox { Content = "Показать КП других объектов", IsChecked = false };
+        if (checkDestination is not null && from is not null)
+        {
+            void Choices()
+            {
+                var choices = destinations.Where(d => d.ObjectId == from.ObjectId || across.IsChecked == true)
+                    .Select(d => new Choice(d,$"Объект №{d.ObjectId} · КП №{d.Id} · {d.Title}")).ToArray();
+                _targets.DisplayMemberPath = nameof(Choice.Label);
+                _targets.ItemsSource = choices;
+                _targets.SelectedItem = choices.FirstOrDefault(d => d.Document.Id == sourceContractId);
+            }
+            if (destinations.Any(d => d.ObjectId != from.ObjectId)) panel.Children.Add(across);
+            across.Checked += (_,_) => Choices();
+            across.Unchecked += (_,_) => Choices();
+            Choices();
+        }
+        else
+        {
+            _targets.ItemsSource = destinations;
+            _targets.SelectedItem = from ?? destinations.FirstOrDefault();
+        }
         panel.Children.Add(_targets);
         panel.Children.Add(new TextBlock { Text = "Название новой системы", Margin = LayoutSpacing.Get("LayoutFormFieldCaptionGap") });
         _name.Text = suggested;
@@ -205,7 +226,9 @@ internal sealed class SystemCopyDialog : Window
         WorkspaceWindowUi.StyleButton(ok, primary: true);
         CancellationTokenSource? checking = null;
         void Validate() => ok.IsEnabled = Target is { } target && NewName.Length is >= 1 and <= 255 &&
-            (checkDestination is null || target.Id == sourceContractId || CheckedDestination?.Destination?.Identity.ContractId == target.Id);
+            (checkDestination is null || target.Id == sourceContractId || CheckedDestination?.Destination?.Identity.ContractId == target.Id &&
+             CheckedDestination?.Destination?.Identity.ObjectId == target.ObjectId &&
+             (target.ObjectId == from?.ObjectId || across.IsChecked == true && CheckedDestination?.CrossObjects is not null));
         _name.TextChanged += (_, _) => Validate();
         _targets.SelectionChanged += async (_, _) =>
         {
@@ -237,7 +260,22 @@ internal sealed class SystemCopyDialog : Window
             }
         };
         Closed += (_,_) => { checking?.Cancel(); checking = null; };
-        ok.Click += (_, _) => { if (ok.IsEnabled) DialogResult = true; };
+        ok.Click += (_, _) =>
+        {
+            if (!ok.IsEnabled || Target is not { } target) return;
+            if (checkDestination is not null && from is not null && target.ObjectId != from.ObjectId)
+            {
+                var proof = CheckedDestination;
+                if (across.IsChecked != true || proof?.CrossObjects is not { } owners || proof.Destination is not { } to ||
+                    !owners.Matches(proof.Owner,to.Identity) || owners.FromContract != from.Id || owners.FromObject != from.ObjectId ||
+                    owners.ToContract != target.Id || owners.ToObject != target.ObjectId) return;
+                if (MessageBox.Show(this,$"Скопировать систему «{sourceName}» из объекта №{from.ObjectId}, КП №{from.Id} «{from.Title}» " +
+                    $"в объект №{target.ObjectId}, КП №{target.Id} «{target.Title}», под названием «{NewName}»? Исходное КП не изменится.",
+                    "Копирование в другой объект",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No) != MessageBoxResult.Yes ||
+                    !ReferenceEquals(Target,target) || !ReferenceEquals(CheckedDestination,proof)) return;
+            }
+            DialogResult = true;
+        };
         buttons.Children.Add(cancel); buttons.Children.Add(ok);
         Content = DynamicFormLayout.WithFooter(panel, buttons);
         _targets.TabIndex = 0;

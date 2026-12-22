@@ -469,7 +469,8 @@ public partial class EstimateView
             return key == Key.V && modifiers == ModifierKeys.Control &&
                 ReferenceEquals(Keyboard.FocusedElement, EstimateGrid) &&
                 _rows.Count == 0 && EstimateGrid.SelectedItems.Count == 0 &&
-                CanAppendImport(_serverRevision);
+                (_scopedReadNonce is null ? CanAppendImport(_serverRevision) :
+                    FirstClipboardShortcutReady());
 
         var cell = ContextMenuTarget.KeyboardCell(EstimateGrid);
         if (!cell.IsValid || cell.Item is not EditableEstimateRow anchor) return false;

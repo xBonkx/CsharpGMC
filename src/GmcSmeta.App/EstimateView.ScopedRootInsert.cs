@@ -227,7 +227,7 @@ public partial class EstimateView
             var firstBasis = undo ? originals?.GetValueOrDefault(first.SectionId) : emptyOriginal;
             if (firstBasis is not null)
             {
-                var display = ScopedPasteDisplay(OwnerBeforeAdmission, systemId: null, projectBatchMoney: true);
+                var display = ScopedPasteDisplay(OwnerBeforeAdmission, systemId: null, projectBatchMoney: true, firstClipboard: root.IsClipboardInsert);
                 await Task.Run(() =>
                 {
                     var projection = root.PreviewFirstSectionHistory(snapshot,firstBasis,owner,previous.Result,first,redoOffersCurrent);

@@ -33,6 +33,7 @@ public partial class EstimateView
             SummaryRoundTripUi.OpenMenu(button, false,
                 () => { if (Current()) _ = ExportSummaryExcelAsync(calculation: true); },
                 import: null, report: () => { if (Current()) SummaryExcel_Click(sender, e); });
+            _ = AddScopedPriceExchangeAsync(button, Current);
             return;
         }
         var target = new SummaryRoundTripUi.Target(_sqlConnectionString, _contractId, _summaryRevision);

@@ -99,7 +99,7 @@ public partial class EstimateView
         ScopedFinancialBasis? Financial = null, SqlEstimateIdentityOriginal? IdentityCells = null,
         Guid? RateTransferReadbackOperation = null,
         ScopedAreaPublication? Area = null, Guid? SystemCopyReadbackOperation = null, IReadOnlySet<Guid>? IdentityBurstProof = null, Guid? EstimatePurchasePairProof = null,
-        (SqlWriteReceipt Receipt, SqlTotalsArticleOriginal Original)? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null);
+        ((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlTotalsArticleOriginal Original)? ParentExpenseReadback = null, SqlWriteReceipt? VerifiedBulkGroup = null);
 
     // The displayed document and the exact discount original come from one
     // owned Snapshot and cursor. The dialog never guesses a rate or member set.
@@ -161,10 +161,11 @@ public partial class EstimateView
             ScopedCells? sparseCells = null;
             Guid? materialNoteReadback = null;
             DocRow? metadata = null;
-            (SqlWriteReceipt Receipt, SqlTotalsArticleOriginal Original)? expenseReadback = null;
-            if (checkCells && pending is null && sparse is { Expense: { } expense, Writes: [(SqlTotalsArticleCommand article, var own)] } &&
-                enabled.SetEquals(probeKinds!) && expense.CanRetainParent(sparse.Document, requiredDisplayed!, nonce, article, own) &&
-                SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct) is { Original: { } fresh })
+            ((ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlTotalsArticleOriginal Original)? expenseReadback = null;
+            if (checkCells && pending is null && sparse is { Expense: { } expense } &&
+                enabled.SetEquals(probeKinds!) && expense.CanRetainParent(sparse.Document, requiredDisplayed!, nonce, sparse.Writes) &&
+                SqlServerCostTotals.TryReadOwnArticle(conn, tx, _contractId, expense, checkpoint, ct) is { Original: { } fresh } verified &&
+                ReferenceEquals(verified.Document, expense.Document))
             {
                 metadata = Workspace.ReadDocumentMetadata(conn, _contractId, ct, tx);
                 if (metadata is { Kind: "kp", Locked: false, IsStage: false, StageRest: false, IsKpArchived: false,
@@ -172,7 +173,7 @@ public partial class EstimateView
                 {
                     document = sparse.Document;
                     sparseCells = sparse.Cells;
-                    expenseReadback = (own, fresh);
+                    expenseReadback = (sparse.Writes, fresh);
                 }
             }
             if (checkCells && sparse is { Expense: null } && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
@@ -304,12 +305,12 @@ public partial class EstimateView
                 var field = planning.Field == SqlPositionNumericField.WorkCost
                     ? SqlPositionFeedFields.WorkCost : SqlPositionFeedFields.WorkSell;
                 if (planning.HasMarkupCostDependency) field |= SqlPositionFeedFields.WorkCost;
-                var verified = ReadScopedCellsForIds(conn, tx, nonce, _contractId,
+                var verifiedPlanning = ReadScopedCellsForIds(conn, tx, nonce, _contractId,
                     pending.Intent.Changes.Select(change => change.Target.Id), field, ct, expectedEpoch: cursor.ProtocolEpoch);
-                if (verified is not null)
-                    cells = cells is null ? verified : cells with
+                if (verifiedPlanning is not null)
+                    cells = cells is null ? verifiedPlanning : cells with
                     {
-                        Numbers = cells.Numbers.Concat(verified.Numbers).ToDictionary(pair => pair.Key, pair => pair.Value)
+                        Numbers = cells.Numbers.Concat(verifiedPlanning.Numbers).ToDictionary(pair => pair.Key, pair => pair.Value)
                     };
             }
             (long ObjectId, long? DocumentId)? restoredIdentity = null;
@@ -606,7 +607,7 @@ public partial class EstimateView
         if (adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true } bulk &&
             (!OrdinaryEstimateMoneyOwner || _inlineStagesOn || _visibleEstimateMode != "estimate" || !EstimateTablePanel.IsVisible ||
              bulk.Field == SqlPositionNumericField.WorkPrice && estimate.SmrMode != "pos")) return false;
-        if (adapter is SqlSystemCopyCommand { OtherContract: long other } && !ScopedCopyHistoryTargetCurrent(other)) return false;
+        if (adapter is SqlSystemCopyCommand { OtherContract: not null } other && !ScopedCopyHistoryTargetCurrent(other)) return false;
         if (adapter is SqlAreaBySystemCommand && !OwnAreaHistoryStepCurrent(undo, steps[^1])) return false;
         if (adapter is SqlContractDiscountCommand discount &&
             (!ScopedDiscountReady(estimate) || _scopedDiscountOriginal is not { } basis ||
@@ -1306,11 +1307,14 @@ public partial class EstimateView
         if (_scopedCellReadbacks.Count != 0)
         {
             var matches = scopedContinuation && loaded.ScopedCursor?.ProtocolEpoch == _scopedCellReadbackEpoch &&
+                (loaded.ParentExpenseReadback is not { } parent || parent.Writes.Length == _scopedCellReadbacks.Count &&
+                    parent.Writes.All(w => w.Receipt.Changes is [var delta] &&
+                        _scopedCellReadbacks.TryGetValue(delta.Target,out var cell) &&
+                        ReferenceEquals(w.Adapter,cell.Adapter) && ReferenceEquals(w.Receipt,cell.Receipt))) &&
                 _scopedCellReadbacks.Values.All(cell => cell.Adapter is SqlEstimateIdentityCommand
                     ? loaded.IdentityBurstProof?.Contains(cell.Receipt.OperationId) == true
                     : cell.Adapter is SqlTotalsArticleCommand article
-                    ? (loaded.ParentExpenseReadback is { } proof && ReferenceEquals(proof.Receipt, cell.Receipt)
-                        ? proof.Original : loaded.ArticleOriginal) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
+                    ? (loaded.ParentExpenseReadback?.Original ?? loaded.ArticleOriginal) is { } observed && article.MatchesIndependentArticle(cell.Receipt, observed)
                     : (cell.Adapter is not SqlPurchasePriceKeyCommand { HasDisplayedGroup: true } ||
                         loaded.EstimatePurchasePairProof == cell.Receipt.OperationId) &&
                         (cell.Adapter is SqlPurchasePriceKeyCommand { IsPreparedBulkEstimate: true }

@@ -38,9 +38,9 @@ public static partial class SqlServerRateTransfer
         ) ORDER BY w.tbl,w.col;
         """;
 
-    private static readonly string PurchaseRateIndexedRangesSql = OwnedRateIndexedRangesSql.Replace(
+    internal static readonly string PurchaseRateIndexedRangesSql = OwnedRateIndexedRangesSql.Replace(
         "(N'procurement',N'position_id',127,1)", "(N'procurement',N'position_id',127,1)," +
-        "(N'positions',N'parent_id',127,0),(N'movements',N'position_id',127,0),(N'shipment_lines',N'position_id',127,0)",
+        "(N'suppliers',N'id',127,1),(N'positions',N'parent_id',127,0),(N'movements',N'position_id',127,0),(N'shipment_lines',N'position_id',127,0)",
         StringComparison.Ordinal);
 
     private static void RequireOwnedRateIndexedRanges(SqlConnection conn, SqlTransaction tx, CancellationToken token, bool purchase = false)

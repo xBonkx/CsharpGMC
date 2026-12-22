@@ -42,6 +42,17 @@ internal static class SummaryRoundTripUi
         menu.IsOpen = true;
     }
 
+    internal static void AddPriceExchange(ContextMenu menu, Action export, Action import)
+    {
+        var group = new MenuItem { Header = "Цены обычных материалов КП (обмен S-01)",
+            ToolTip = "Только числовая цена клиенту. Строки с комплектующими или формулой цены не входят в обмен." };
+        var download = new MenuItem { Header = "Выгрузить цены клиенту для правки…" };
+        var upload = new MenuItem { Header = "Загрузить изменения цен…" };
+        download.Click += (_, _) => export();
+        upload.Click += (_, _) => import();
+        group.Items.Add(download); group.Items.Add(upload); menu.Items.Insert(1,group);
+    }
+
     internal static Task<bool> ExportAsync(Window? owner, Target target, CancellationToken token,
         Func<bool> isCurrent) =>
         ContractDocumentSave.XlsxAsync(owner, $"Сводная для правки — {target.ContractId}", () =>

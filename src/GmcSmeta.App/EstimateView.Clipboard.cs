@@ -209,6 +209,11 @@ public partial class EstimateView
             return;
         }
         if (!isInternal) ClipboardIsOurs = false;
+        if (scoped && clipboardAnchor is null && ReferenceEquals(snapshot,clipboardDocument) && snapshot.Systems==0)
+        {
+            await PasteScopedFirstClipboardAsync(snapshot,expectedClipboardSequence,isInternal,systemText,clipboardToken);
+            return;
+        }
         if (systemText is not null && !isInternal)
         {
             var text = systemText;

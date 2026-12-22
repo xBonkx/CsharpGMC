@@ -129,17 +129,24 @@ public static class SqlServerSystemCopy
             refusal = "КП в архиве. Сначала верните его в работу.";
             return null;
         }
-        // One database and one object only. Destination stages are managed by
-        // their allocation editor, not by inserting unlinked copied positions.
+        // The legacy invocation and the original scoped invocation remain
+        // same-object only. Only a scoped command can supply the two pinned owners.
+        var reviewed = scoped?.CrossObjects;
         long objectId;
         using (var document = new SqlCommand(
             "SELECT target.object_id FROM dbo.contracts target WITH (UPDLOCK,HOLDLOCK) " +
-            "JOIN dbo.contracts source WITH (HOLDLOCK) ON source.object_id=target.object_id " +
+            "JOIN dbo.contracts source WITH (HOLDLOCK) ON source.id=@source " +
+            "JOIN dbo.objects so WITH (HOLDLOCK) ON so.id=source.object_id AND ISNULL(so.archived,0)=0 " +
             "JOIN dbo.objects o WITH (HOLDLOCK) ON o.id=target.object_id " +
-            "WHERE target.id=@target AND source.id=@source AND ISNULL(o.archived,0)=0 " +
+            "WHERE target.id=@target AND ISNULL(o.archived,0)=0 " +
+            "AND ((@cross=0 AND source.object_id=target.object_id) OR " +
+            "(@cross=1 AND source.object_id=@fromObject AND target.object_id=@toObject AND source.object_id<>target.object_id)) " +
             "AND ISNULL(target.locked,0)=0 AND target.stage_of IS NULL AND ISNULL(target.stage_rest,0)=0 " +
             "AND ISNULL(source.stage_rest,0)=0 AND target.kind IN (N'kp',N'main',N'dop')", conn, tx))
         {
+            document.Parameters.Add("@cross",SqlDbType.Bit).Value = reviewed.HasValue;
+            document.Parameters.Add("@fromObject",SqlDbType.BigInt).Value = reviewed?.FromObject ?? 0L;
+            document.Parameters.Add("@toObject",SqlDbType.BigInt).Value = reviewed?.ToObject ?? 0L;
             document.Parameters.Add("@target", SqlDbType.BigInt).Value = targetContractId;
             document.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceContractId;
             var owner = document.ExecuteScalar();

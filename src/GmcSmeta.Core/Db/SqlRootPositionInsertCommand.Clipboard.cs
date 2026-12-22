@@ -10,6 +10,21 @@ internal sealed partial class SqlRootPositionInsertCommand
     private readonly ClipboardRoot? clipboard;
     internal bool IsClipboardInsert => clipboard is not null || batch is not null;
 
+    internal static bool SupportsFirstClipboard(Original empty,IReadOnlyList<CopiedRow> rows) =>
+        empty.SystemId==0 && empty.ParentSystemId is null && Members(empty).Count==0 && empty.RequiresProtectedIdentity &&
+        Admitted(empty.Identity) && rows.Count is >0 and <SqlPositionOrderOriginal.MaxPositions &&
+        rows.All(r=>r.GetType()==typeof(CopiedRow) && r.Children is not {Count:>0} && PlainDisplayRoot(r)) &&
+        SqlServerDatabase.ValidateCopiedRows(rows) is null;
+
+    internal static SqlRootPositionInsertCommand CreateOwnedFirstClipboard(string nonce,Original empty,IReadOnlyList<CopiedRow> rows,
+        IReadOnlyList<long> catalog,Guid operation,Guid owner)
+    {
+        if (!SupportsFirstClipboard(empty,rows) || rows.Count!=catalog.Count || catalog.Any(id=>id<=0))
+            throw new SqlWriteDependencyException("Для первого раздела нужны плоские обычные строки с существующей номенклатурой.");
+        return new(nonce,empty with {Members=null},operation,owner,
+            batch:rows.Select((r,i)=>new ClipboardRoot(r with {Children=null},catalog[i])).ToArray());
+    }
+
     internal static bool SupportsClipboardRoot(Original original, CopiedRow row, long anchor)
     {
         if (!Admitted(original.Identity) || !original.RequiresProtectedIdentity || original.SystemId<=0 ||

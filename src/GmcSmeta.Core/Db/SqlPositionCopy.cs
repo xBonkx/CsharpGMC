@@ -43,12 +43,21 @@ internal static class SqlPositionCopy
             wholeContract: false, null, map);
 
     internal static void VerifySectionMap(SqlConnection conn, SqlTransaction tx,
-        long sourceContract, long targetContract, long objectId, int expectedCount)
+        long sourceContract, long targetContract, long objectId, int expectedCount, SqlSystemCopyCommand? scope = null)
     {
+        var toObject = objectId;
+        if (scope?.CrossObjects is { } pair)
+        {
+            if (scope.IsUndo || sourceContract != pair.FromContract || objectId != pair.FromObject ||
+                targetContract != pair.ToContract || !scope.OwnsHistoryDestination(sourceContract,objectId,targetContract,pair.ToObject))
+                throw new SqlWriteDependencyException("Изменились владельцы копии системы.");
+            toObject = pair.ToObject;
+        }
         using var proof = new SqlCommand("""
             IF NOT EXISTS(
                 SELECT 1 FROM dbo.contracts s
-                JOIN dbo.contracts d ON d.id=@target AND d.object_id=s.object_id
+                JOIN dbo.contracts d ON d.id=@target AND d.object_id=@toObject
+                JOIN dbo.objects targetObject ON targetObject.id=d.object_id AND ISNULL(targetObject.archived,0)=0
                 JOIN dbo.objects o ON o.id=s.object_id
                 WHERE s.id=@source AND s.object_id=@object AND ISNULL(o.archived,0)=0
                   AND ISNULL(s.stage_rest,0)=0 AND ISNULL(d.locked,0)=0
@@ -116,6 +125,7 @@ internal static class SqlPositionCopy
         proof.Parameters.Add("@source", SqlDbType.BigInt).Value = sourceContract;
         proof.Parameters.Add("@target", SqlDbType.BigInt).Value = targetContract;
         proof.Parameters.Add("@object", SqlDbType.BigInt).Value = objectId;
+        proof.Parameters.Add("@toObject", SqlDbType.BigInt).Value = toObject;
         proof.Parameters.Add("@expected", SqlDbType.Int).Value = expectedCount;
         proof.ExecuteNonQuery();
     }

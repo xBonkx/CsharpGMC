@@ -91,6 +91,7 @@ public partial class EstimateView
     {
         internal InlineStagesSnapshot? StageSnapshot { get; } = stageSnapshot;
         internal Func<bool>? CostTabOwner { get; init; }
+        internal ScopedCells? ParentTotalsCells { get; init; }
         internal EstimatePurchasePair? PurchasePair { get; set; }
         internal Action? FinishCostRow { get; set; }
         internal SummarySalePreviewOwner? SummaryPrices { get; set; }
@@ -136,14 +137,26 @@ public partial class EstimateView
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         var latest = _scopedCellReadbacks.Values.ToArray();
-        // Keep the exact settled Totals publication and direct ACK. No paired,
-        // reconciled or pending operation is evidence for reusing parent rows.
+        // The parent collector indexes terminal targets, not FIFO positions.
+        // Match every accepted adapter/receipt by its target, then freeze them
+        // in submission order alongside the unchanged displayed parent cells.
         if (OrdinaryEstimateMoneyOwner && _visibleEstimateMode == "totals" && _doc.ObjectId > 0 &&
-            burst.CostTabOwner is not null && burst.Accepted is [var input] &&
-            latest is [(SqlTotalsArticleCommand article, var own)] && ReferenceEquals(input.Command.Adapter, article) &&
-            ReferenceEquals(input.ConfirmedReceipt, own) && OwnExpenseReadback(CaptureTotalsPendingReadback()) is { } expense &&
-            expense.Before.ObjectId == _doc.ObjectId && expense.CanRetainParent(document, cursor, burst.Nonce, article, own))
-            return new(document, cells, latest, Expense: expense);
+            burst.CostTabOwner is not null && ReferenceEquals(burst.ParentTotalsCells, cells) &&
+            latest.Length == burst.Accepted.Count && OwnExpenseReadback(CaptureTotalsPendingReadback()) is { } expense &&
+            expense.Before.ObjectId == _doc.ObjectId && expense.ReceiptCount == latest.Length)
+        {
+            var fifo = new (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[latest.Length];
+            for (var i = 0; i < fifo.Length; i++)
+            {
+                var input = burst.Accepted[i];
+                if (input.ConfirmedReceipt is not { Changes: [var delta] } own ||
+                    !_scopedCellReadbacks.TryGetValue(delta.Target, out fifo[i]) ||
+                    !ReferenceEquals(fifo[i].Adapter, input.Command.Adapter) || !ReferenceEquals(fifo[i].Receipt, own))
+                    return null;
+            }
+            if (expense.CanRetainParent(document, cursor, burst.Nonce, fifo))
+                return new(document, cells, fifo, Expense: expense);
+        }
         if (latest.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
         if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);
         // Final native values cannot prove the intermediate operations. Preserve the

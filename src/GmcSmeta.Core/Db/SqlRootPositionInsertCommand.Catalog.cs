@@ -14,7 +14,8 @@ internal sealed partial class SqlRootPositionInsertCommand
 {
     private readonly SqlCatalogRootInsert? catalog;
     internal bool IsCatalogInsert => catalog is not null || firstSectionCatalog is not null;
-    internal bool CreatesFirstSection => firstSectionCatalog is not null;
+    internal bool CreatesFirstSection => firstSectionCatalog is not null || original.SystemId == 0 && batch is not null;
+    private int FirstSectionCount => firstSectionCatalog?.Count ?? batch!.Length;
     private const int MaxCatalogDonors = 256;
 
     internal static Task<SqlCatalogRootPick> CaptureCatalogPickAsync(string cs, string nonce, Original section,

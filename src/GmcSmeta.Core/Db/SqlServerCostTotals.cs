@@ -153,20 +153,26 @@ public static class SqlServerCostTotals
             ReferenceEquals(Kinds, next.Kinds) && ReferenceEquals(Document, next.Document) && Session == next.Session &&
             Command.FixtureNonce == next.Command.FixtureNonce && Command.Intent.ProtocolEpoch == next.Command.Intent.ProtocolEpoch;
 
-        // A direct internal cost is absent from both EstimateDocument and the
-        // position-cell originals. Require a common complete publication floor:
-        // the Totals window alone cannot explain a gap in the parent rows.
+        // None of the five internal costs occurs in EstimateDocument or its
+        // position originals. The retained parent and Totals must start at the
+        // same complete floor, and carry the exact same FIFO (not just IDs).
         internal bool CanRetainParent(EstimateDocument parent, SqlWriteFeedCursor floor, string nonce,
-            SqlTotalsArticleCommand submitted, SqlWriteReceipt receipt) =>
-            Tail.Length == 0 && Article is { } a && !SqlTotalsArticlePolicy.IsClient(a) &&
-            ReferenceEquals(Command, submitted) && ReferenceEquals(Result.Receipt, receipt) &&
-            nonce == Command.FixtureNonce && Before.ProtocolEpoch == floor.ProtocolEpoch &&
-            Command.Intent.ProtocolEpoch == floor.ProtocolEpoch && Published.Version == floor.Version &&
-            Published.IsCompletedContinuationOf(floor) && parent.ContractId == Before.ContractId &&
-            parent is { Locked: false, MoneyFromStages: false, SmrMode: "sum", RoundRows: not null } &&
-            Before.SmrMode.Value is "sum" && Before.Form.Value is string form && parent.Form == form &&
-            Document is { Kind: "kp" } client && client.Id == parent.ContractId && client.Form == form &&
-            parent.VatTop == Data.VatTop && parent.VatRate == client.VatRate && client == parent.Totals;
+            IReadOnlyList<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> submitted)
+        {
+            if (submitted.Count != ReceiptCount || Data.Locked || nonce != Command.FixtureNonce ||
+                Before.ProtocolEpoch != floor.ProtocolEpoch || Command.Intent.ProtocolEpoch != floor.ProtocolEpoch ||
+                Published.Version != floor.Version || !Published.IsCompletedContinuationOf(floor) ||
+                parent.ContractId != Before.ContractId || parent is not { Locked: false, MoneyFromStages: false, SmrMode: "sum", RoundRows: not null } ||
+                Before.SmrMode.Value is not "sum" || Before.Form.Value is not string form || parent.Form != form ||
+                Document is not { Kind: "kp" } client || client.Id != parent.ContractId || client.Form != form ||
+                parent.VatTop != Data.VatTop || parent.VatRate != client.VatRate || client != parent.Totals ||
+                Reviewed() is not { } steps) return false;
+            for (var i = 0; i < steps.Length; i++)
+                if (SqlTotalsArticlePolicy.IsClient(steps[i].Article) ||
+                    !ReferenceEquals(steps[i].Step.Command, submitted[i].Adapter) ||
+                    !ReferenceEquals(steps[i].Step.Result.Receipt, submitted[i].Receipt)) return false;
+            return true;
+        }
 
         // The domain limit is the distinct, explicitly supported native fields,
         // not an arbitrary number of successful acknowledgements.

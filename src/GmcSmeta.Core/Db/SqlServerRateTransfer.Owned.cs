@@ -48,12 +48,24 @@ public static partial class SqlServerRateTransfer
         cmd.Parameters.Add("@target", SqlDbType.BigInt).Value = targetId;
     }
 
+    // The remaining persisted columns of this canonical buy/plan row have exact
+    // constants (including NULL vs empty), checked by PlannedPurchaseEligibility.
+    internal sealed record RetainedRatePlan(string ItemName, string? SupplierName);
+
     internal sealed record NativeRateRow(int Owner, long Id, double? WorkCost, double? WorkSell,
         double? PurchasePrice, double? Price, string? Formulas, long? ProcurementId, long? Supplier,
         DateTime? UpdatedAt, string? UpdatedBy, long System = 0, long? Parent = null, long? StageSource = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        bool? PlannedPurchaseEligible = null)
+        bool? PlannedPurchaseEligible = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        RetainedRatePlan? RetainedPlan = null)
     {
+        internal bool CanKeepPurchase => PlannedPurchaseEligible == true &&
+            (ProcurementId is null ? Supplier is null && RetainedPlan is null :
+             ProcurementId > 0 && UpdatedAt is not null && UpdatedBy is { Length: > 0 and <= 64 } &&
+             RetainedPlan is { ItemName.Length: > 0 and <= 256 } plan &&
+             (Supplier is null ? plan.SupplierName is null : Supplier > 0 && plan.SupplierName is { Length: > 0 and <= 256 }));
+
         internal object? Value(string field) => field switch
         {
             "work_cost" => WorkCost, "work_sell" => WorkSell, "purchase_price" => PurchasePrice,
@@ -83,14 +95,33 @@ public static partial class SqlServerRateTransfer
         LegalIdentity: { AgreementId: null, ActiveCard: false, AnnexNumber: "" }
     };
 
-    // These are the same exclusions as a plain planned purchase write. Purchase
-    // mode copies the price only where the old transfer has no supplier to move.
-    private const string PlannedPurchaseEligibility = """
-        pr.id IS NULL AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
+    // A transfer writes only positions.purchase_price. Existing procurement is
+    // eligible solely when its entire business tuple is the untouched buy/plan
+    // shape. Names, SQL IDs and touch fields are retained and compared separately.
+    internal const string PlannedPurchaseEligibility = """
+        (pr.id IS NULL OR (
+          pr.id>0 AND pr.source COLLATE Latin1_General_100_BIN2=N'buy' AND DATALENGTH(pr.source)=DATALENGTH(N'buy')
+          AND pr.stage COLLATE Latin1_General_100_BIN2=N'plan' AND DATALENGTH(pr.stage)=DATALENGTH(N'plan')
+          AND DATALENGTH(pr.order_ref)=0 AND DATALENGTH(pr.invoice_ref)=0 AND pr.paid_date IS NULL AND pr.due_date IS NULL
+          AND pr.cost_price IS NULL AND DATALENGTH(pr.responsible)=0 AND DATALENGTH(pr.replacement)=0
+          AND pr.direct_to_site=0 AND DATALENGTH(pr.note)=0 AND pr.updated_at IS NOT NULL AND DATALENGTH(pr.updated_by) BETWEEN 2 AND 128
+          AND DATALENGTH(pr.buy_name) BETWEEN 2 AND 512 AND DATALENGTH(pr.buy_name)=DATALENGTH(p.name)
+          AND pr.buy_name COLLATE Latin1_General_100_BIN2=p.name COLLATE Latin1_General_100_BIN2
+          AND (pr.supplier_id IS NULL OR (sp.id=pr.supplier_id AND sp.id>0 AND DATALENGTH(sp.name) BETWEEN 2 AND 512))
+          AND (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR (DATALENGTH(p.extra_json)=4 AND p.extra_json=N'{}'))
+        )) AND p.parent_id IS NULL AND p.stage_src IS NULL AND ISNULL(p.out_of_kp,0)=0
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions child WHERE child.parent_id=p.id)
+        AND NOT EXISTS(SELECT 1 FROM dbo.positions allocated WHERE allocated.stage_src=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.act_lines al WHERE al.position_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.movements m WHERE m.position_id=p.id)
         AND NOT EXISTS(SELECT 1 FROM dbo.shipment_lines sl WHERE sl.position_id=p.id)
         """;
+    private const string PlanSupplierJoin = " LEFT JOIN dbo.suppliers sp ON sp.id=pr.supplier_id ";
+    private const string PlanNames = ",CASE WHEN DATALENGTH(pr.buy_name) BETWEEN 2 AND 512 THEN pr.buy_name END," +
+        "CASE WHEN DATALENGTH(sp.name) BETWEEN 2 AND 512 THEN sp.name END";
+
+    private static RetainedRatePlan? ReadRetainedPlan(System.Data.Common.DbDataReader reader, int names, bool eligible, long? procurement) =>
+        !eligible || procurement is null ? null : new(reader.GetString(names),reader.IsDBNull(names+1) ? null : reader.GetString(names+1));
 
     internal readonly record struct ReviewedRateObjects(long Source, long Target)
     {
@@ -153,9 +184,9 @@ public static partial class SqlServerRateTransfer
         var nativeSql = $"""
             SELECT TOP (@limit) sy.contract_id,p.id,p.work_cost,p.work_sell,p.purchase_price,p.price,
                 p.formulas,pr.id,pr.supplier_id,pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src,
-                CONVERT(bit,{purchaseEvidence})
+                CONVERT(bit,{purchaseEvidence}){(purchase ? PlanNames : "")}
             FROM dbo.systems sy JOIN dbo.positions p ON p.system_id=sy.id
-            LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
+            LEFT JOIN dbo.procurement pr ON pr.position_id=p.id {(purchase ? PlanSupplierJoin : "")}
             WHERE sy.contract_id IN (@source,@target) ORDER BY sy.contract_id,p.id
             """;
         var rows = new List<NativeRateRow>();
@@ -171,9 +202,10 @@ public static partial class SqlServerRateTransfer
                 double? Number(int i) => r.IsDBNull(i) ? null : r.GetDouble(i);
                 long? Id(int i) => r.IsDBNull(i) ? null : SqlInteger.ReadInt64(r, i);
                 string? Text(int i) => r.IsDBNull(i) ? null : r.GetString(i);
+                var eligible = r.IsDBNull(14) ? (bool?)null : SqlFlag.Read(r,14);
                 rows.Add(new(SqlInteger.ReadInt32(r, 0), SqlInteger.ReadInt64(r, 1), Number(2), Number(3), Number(4), Number(5),
                     Text(6), Id(7), Id(8), r.IsDBNull(9) ? null : r.GetDateTime(9), Text(10), SqlInteger.ReadInt64(r, 11), Id(12), Id(13),
-                    r.IsDBNull(14) ? null : SqlFlag.Read(r, 14)));
+                    eligible, ReadRetainedPlan(r,15,eligible == true,Id(7))));
             }
         }
         if (rows.Count > MaxReadRows || rows.Select(row => row.Id).Distinct().Count() != rows.Count)

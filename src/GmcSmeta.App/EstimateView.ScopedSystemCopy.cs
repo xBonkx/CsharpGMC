@@ -59,7 +59,8 @@ public partial class EstimateView
                 if (target.Id != _contractId)
                 {
                     if (choose.CheckedDestination is not { Destination: { } other } external ||
-                        other.Identity.ContractId != target.Id || !DestinationCurrent(target) || !ScopedStructureContextReady(snapshot)) return;
+                        other.Identity.ContractId != target.Id || other.Identity.ObjectId != target.ObjectId ||
+                        target.ObjectId != owner.ObjectId && external.CrossObjects?.Matches(owner,other.Identity) != true || !DestinationCurrent(target) || !ScopedStructureContextReady(snapshot)) return;
                     var command = await Task.Run(() =>
                     {
                         var copy = SqlSystemCopyCommand.Create(nonce,external,name,Guid.NewGuid(),session);
@@ -136,7 +137,9 @@ public partial class EstimateView
         if (!current() || !ScopedStructureContextReady(snapshot)) return null;
         var shape = await Task.Run(() => SqlSystemCopyCommand.CaptureDisplayed(snapshot,source),ct);
         if (!current() || !ScopedStructureContextReady(snapshot)) return null;
-        var basis = await SqlSystemCopyCommand.CaptureAsync(connection,nonce,owner,shape,cursor,ct,target);
+        SqlSystemCopyCommand.ReviewedOwners? pair = target.ObjectId == owner.ObjectId ? null :
+            new(owner.ContractId,owner.ObjectId,target.Id,target.ObjectId);
+        var basis = await SqlSystemCopyCommand.CaptureAsync(connection,nonce,owner,shape,cursor,ct,target,pair);
         return !ct.IsCancellationRequested && current() && ScopedStructureContextReady(snapshot) ? basis : null;
     }
 
@@ -254,8 +257,8 @@ public partial class EstimateView
         catch (Exception ex) { if (TargetCurrent()) SetStatus(ex.Message, true); }
     }
 
-    private bool ScopedCopyHistoryTargetCurrent(long id) => Window.GetWindow(this) is MainWindow shell &&
-        shell.ScopedSystemCopyHistoryTargetCurrent(_doc,this,id);
+    private bool ScopedCopyHistoryTargetCurrent(SqlSystemCopyCommand copy) => Window.GetWindow(this) is MainWindow shell &&
+        shell.ScopedSystemCopyHistoryTargetCurrent(_doc,this,copy);
 
     private async Task<bool> TryRunScopedSystemCopyHistoryAsync(bool undo,
         (SqlWritePreparedCommand Command, SqlWriteExecutionResult Result) previous,
@@ -269,8 +272,8 @@ public partial class EstimateView
         var snapshot = _estimate;
         var cursor = _scopedCursor;
         var shell = Window.GetWindow(this) as MainWindow;
-        bool DestinationCurrent() => command.OtherContract is not long id || shell is not null &&
-            ReferenceEquals(shell,Window.GetWindow(this)) && ScopedCopyHistoryTargetCurrent(id);
+        bool DestinationCurrent() => command.OtherContract is null || shell is not null &&
+            ReferenceEquals(shell,Window.GetWindow(this)) && ScopedCopyHistoryTargetCurrent(command);
         if (!DestinationCurrent()) { SetStatus("Назначение недоступно для истории копирования. Сверьте оба КП.",true); return true; }
         bool Current() => commandOwner?.Invoke() != false && DestinationCurrent() && steps.Count != 0 &&
             ReferenceEquals(steps[^1].Command, previous.Command) &&

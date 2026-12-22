@@ -115,7 +115,7 @@ public partial class EstimateView
         if (!command.IsIndependentArticle(field) || !ScopedQueueIntentCurrent(prepared, _sqlConnectionString, nonce, cursor.ProtocolEpoch))
             return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString, null)
-            { CostTabOwner = transport.OwnerCurrent };
+            { CostTabOwner = transport.OwnerCurrent, ParentTotalsCells = _scopedCells };
         var connection = _sqlConnectionString; var session = _scopedSession;
         var source = grid.ItemsSource; var visit = _totalsFeedVisit; var load = _totalsLoadVersion;
         return EnqueueScopedBurstInput(burst, transport.Original.ContractId, field, input, "Итоги", prepared,

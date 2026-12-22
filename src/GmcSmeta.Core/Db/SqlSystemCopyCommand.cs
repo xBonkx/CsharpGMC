@@ -7,7 +7,7 @@ using Entry = GmcSmeta.Core.Db.SqlSectionOrderOriginal.Entry;
 namespace GmcSmeta.Core.Db;
 
 // A leaf inside its own standalone KP, or an ordinary root appended to another KP
-// of the same object. The physical copy, journal and generated-ID inverse are shared.
+// after verifying both document owners. The physical copy, journal and generated-ID inverse are shared.
 internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
 {
     internal const string FixtureKind = "fixture32_system_copy";
@@ -21,12 +21,25 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
     private readonly Inverse? inverse;
 
     internal readonly record struct Position(long Id, long? ParentId, int Order);
+    // Displayed selection, not inferred from a later DB read. A different
+    // object is never admitted through the original same-object route.
+    internal readonly record struct ReviewedOwners(long FromContract,long FromObject,long ToContract,long ToObject)
+    {
+        internal bool Matches(SqlSectionIdentity from,SqlSectionIdentity to) =>
+            FromContract > 0 && ToContract > 0 && FromObject > 0 && ToObject > 0 && FromObject != ToObject && FromContract != ToContract &&
+            from.ContractId == FromContract && from.ObjectId == FromObject && to.ContractId == ToContract && to.ObjectId == ToObject;
+    }
     internal sealed record Basis(SqlSectionIdentity Owner, long Source, IReadOnlyList<Entry> Order,
         IReadOnlyList<Position> Positions, string NativeDigest)
     {
         internal SqlSectionCreateCommand.Original? Destination { get; init; }
+        internal ReviewedOwners? CrossObjects { get; init; }
     }
     internal long? OtherContract => original.Destination?.Identity.ContractId;
+    internal ReviewedOwners? CrossObjects => original.CrossObjects;
+    internal bool OwnsHistoryDestination(long source,long sourceObject,long target,long targetObject) =>
+        original.Owner.ContractId == source && original.Owner.ObjectId == sourceObject && OtherContract == target &&
+        DestinationOwner.ObjectId == targetObject;
     private SqlSectionIdentity DestinationOwner => original.Destination?.Identity ?? original.Owner;
     private sealed record Inverse(SqlWriteIntent Forward, SqlKpCopyReceiptMap Map, byte[] Payload);
     internal bool IsUndo => inverse is not null;
@@ -186,7 +199,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
     }
 
     internal static Task<Basis> CaptureAsync(string connection, string nonce, SqlSectionIdentity owner,
-        DisplayedShape shown, SqlWriteFeedCursor displayed, CancellationToken token = default, DocRow? destination = null) =>
+        DisplayedShape shown, SqlWriteFeedCursor displayed, CancellationToken token = default, DocRow? destination = null, ReviewedOwners? reviewed = null) =>
         SqlFeedSnapshot.RunOwnedSchema32Async(connection, nonce, (conn, tx, ct) =>
         {
             var cursor = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, ct, displayed);
@@ -195,7 +208,8 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
                 SqlSectionOrderOriginal.ReadOwnedIdentity(conn, tx, owner.ContractId, ct) != owner ||
                 !SqlKpCopyUndoSql.IsSystemSchemaEligible(conn, tx, ct)) throw Changed();
             RequireOrder(conn, tx, owner.ContractId, shown.Order, ct);
-            if (destination is not null) RequirePlainCrossSource(conn,tx,shown,ct);
+            if (reviewed is not null && destination is null) throw Changed();
+            if (destination is not null) RequirePlainCrossSource(conn,tx,shown,ct,reviewed is not null);
             var basis = new Basis(owner, shown.Source, shown.Order, shown.Positions,
                 ReadNative(conn, tx, owner, shown.Source, shown.Order.Single(e => e.Id == shown.Source).ParentId, shown.Positions,ct,standalone: destination is not null));
             if (destination is null) return basis;
@@ -204,8 +218,9 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
                 !SqlServerRateTransfer.IsOwnedOrdinaryRateKp(native) || native != (destination with { Materials=0, Smr=0, Total=0, Positions=0 }))
                 throw Changed();
             var target = SqlSectionCreateCommand.Read(conn,tx,destination.Id,ct,targetOwner);
-            RequireDestination(basis,target);
-            return basis with { Destination = target };
+            var both = basis with { Destination = target,CrossObjects = reviewed };
+            RequireDestination(both,target);
+            return both;
         }, token);
 
     internal static SqlSystemCopyCommand Create(string nonce, Basis basis, string name, Guid operation, Guid session) =>
@@ -220,6 +235,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         original = basis with { Order = Array.AsReadOnly(basis.Order.ToArray()), Positions = Array.AsReadOnly(basis.Positions.ToArray()),
             Destination = basis.Destination is { } dest ? dest with { Sections = Array.AsReadOnly(dest.Sections.ToArray()) } : null };
         if (original.Destination is { } destination) RequireDestination(original,destination);
+        else if (original.CrossObjects is not null) throw Changed();
         this.name = name;
         sourceParent = basis.Order.Single(e => e.Id == basis.Source).ParentId;
         this.inverse = inverse;
@@ -328,7 +344,7 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
             var terminal = new SqlWriteReceipt(intent, receipt.Changes)
                 { GeneratedIdentity = map.WithDestinationProof(digest).Encode(intent, FixtureNonce) };
             SqlWriteReceiptStore.Record(conn, tx, intent, terminal);
-            SqlPositionCopy.VerifySectionMap(conn, tx, owner.ContractId, contract, owner.ObjectId, positions.Length);
+            SqlPositionCopy.VerifySectionMap(conn, tx, owner.ContractId, contract, owner.ObjectId, positions.Length, this);
             if (sourceParent is not null || original.Destination is not null)
                 RequireDestinationState(conn,tx,graph.RootId,default);
             SqlKpCopyUndoSql.RequireSystemEdgesUnoccupied(conn, tx, map, positions, removed: false);
@@ -394,15 +410,19 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
 
     // Only the chosen source leaf, once in the same Snapshot as NativeDigest. A
     // change to any of these fields is then caught by the existing writer digest.
-    private static void RequirePlainCrossSource(SqlConnection conn, SqlTransaction tx, DisplayedShape shown, CancellationToken ct)
+    private static void RequirePlainCrossSource(SqlConnection conn, SqlTransaction tx, DisplayedShape shown, CancellationToken ct,bool acrossObjects)
     {
         using var cmd = new SqlCommand("""
             SELECT TOP(@limit) p.id,p.name,p.unit FROM dbo.positions p WITH (FORCESEEK)
             WHERE p.system_id=@sys AND p.area_manual IS NULL
+                AND (@across=0 OR (p.catalog_item_id IS NULL AND p.source_row IS NULL AND
+                    (p.extra_json IS NULL OR DATALENGTH(p.extra_json)=0 OR ISJSON(p.extra_json)=1 AND
+                     NOT EXISTS(SELECT 1 FROM OPENJSON(CASE WHEN ISJSON(p.extra_json)=1 THEN p.extra_json ELSE N'{}' END)))))
                 AND (p.formulas IS NULL OR DATALENGTH(p.formulas)=0 OR ISJSON(p.formulas)=1 AND
                      NOT EXISTS(SELECT 1 FROM OPENJSON(CASE WHEN ISJSON(p.formulas)=1 THEN p.formulas ELSE N'{}' END)))
             ORDER BY p.id;
             """,conn,tx);
+        cmd.Parameters.Add("@across",SqlDbType.Bit).Value=acrossObjects;
         cmd.Parameters.Add("@sys",SqlDbType.BigInt).Value=shown.Source;
         cmd.Parameters.Add("@limit",SqlDbType.Int).Value=shown.Positions.Count+1;
         using var cancel=SqlReadCancellation.Register(cmd,ct);
@@ -422,7 +442,8 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
     private static void RequireDestination(Basis source, SqlSectionCreateCommand.Original target)
     {
         if (!Supports(target.Identity) || target.Identity.ContractId == source.Owner.ContractId ||
-            target.Identity.ObjectId != source.Owner.ObjectId || target.Identity.ProtocolEpoch != source.Owner.ProtocolEpoch ||
+            !(source.CrossObjects?.Matches(source.Owner,target.Identity) ?? (target.Identity.ObjectId == source.Owner.ObjectId)) ||
+            target.Identity.ProtocolEpoch != source.Owner.ProtocolEpoch ||
             source.Order.Single(e => e.Id == source.Source).ParentId is not null ||
             target.Sections.Count >= SqlKpCopySourceSnapshot.MaxSystems ||
             target.Sections.Any(e => e.Id <= 0 || e.ParentId is not null || e.Native is not { StageSource: null }) ||

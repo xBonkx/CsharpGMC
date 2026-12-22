@@ -218,7 +218,7 @@ public partial class EstimateView
     // Called on the dispatcher once. Prepare uses only immutable input on the existing
     // worker; Begin publishes passive rows only for the same document, view and ID range.
     private (Action<IReadOnlyList<CopiedRow>, long?> Prepare, Action Begin, Action<PendingCellOutcome> Settle, Action BeginRows)
-        ScopedPasteDisplay(Func<bool> owner, int? systemId, bool projectBatchMoney = false)
+        ScopedPasteDisplay(Func<bool> owner, int? systemId, bool projectBatchMoney = false, bool firstClipboard = false)
     {
         var enabled = CanShowPendingInsert;
         var section = enabled && systemId is int sid ? RowViewIndex.FindSection(sid)?.Source : null;
@@ -257,7 +257,7 @@ public partial class EstimateView
             try { block = BuildValidatedBulkInsertRows(header, roots, ref nextId, nativeAmounts: true); }
             catch (OverflowException) { return; }
             if (section is null && snapshot is not null)
-                money = SqlRootPositionInsertCommand.PreviewFirstCatalogMoney(snapshot,header,roots,block.Select(r=>r.Source).ToArray());
+                money = SqlRootPositionInsertCommand.PreviewFirstCatalogMoney(snapshot,header,roots,block.Select(r=>r.Source).ToArray(),firstClipboard);
             else if (section is not null && snapshot is not null)
                 money = SqlRootPositionInsertCommand.PreviewBatchMoney(snapshot,section.SystemId,roots,block.Select(r=>r.Source).ToArray());
             if (hideParts) block.RemoveAll(r => r.IsSub);

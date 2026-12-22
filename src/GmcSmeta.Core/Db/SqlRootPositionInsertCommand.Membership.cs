@@ -89,11 +89,11 @@ internal sealed partial class SqlRootPositionInsertCommand
     // represents. The SQL receipt remains the authority for commit and Undo.
     internal bool MatchesCreatedPositionProjection(EstimateDocument document,long createdId)
     {
-        if(firstSectionCatalog is not null)
+        if(CreatesFirstSection)
         {
             if(RemovesRoot || createdId is <=0 or >int.MaxValue ||
                 document.ContractId!=original.Identity.ContractId || document.Locked ||
-                document.Systems!=1 || document.Positions!=firstSectionCatalog.Count ||
+                document.Systems!=1 || document.Positions!=FirstSectionCount ||
                 document.NativePositionOrders is not { } createdOrders)
                 return false;
             var sections=document.Rows.Where(row=>row.IsSystem).ToArray();
@@ -102,7 +102,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                 return false;
             var sectionId=sections[0].SystemId;
             var rows=document.Rows.Where(row=>!row.IsSystem && row.SystemId==sectionId).ToArray();
-            if(rows.Length!=firstSectionCatalog.Count || !rows.Any(row=>row.Id==createdId &&
+            if(rows.Length!=FirstSectionCount || !rows.Any(row=>row.Id==createdId &&
                 !row.IsAreaSummary && row.ParentPositionId is null && !row.OutOfKp))
                 return false;
             return createdOrders.TryGetValue((int)createdId,out var native) &&

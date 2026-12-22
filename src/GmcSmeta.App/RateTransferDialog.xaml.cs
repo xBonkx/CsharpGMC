@@ -94,7 +94,7 @@ public partial class RateTransferDialog : Window
         if (_owned is not null)
         {
             AllObjects.Visibility = _docs.Any(d => d.ObjectId != _targetObject) ? Visibility.Visible : Visibility.Collapsed;
-            MaterialsCheck.Content = "Закупочные цены без поставщиков";
+            MaterialsCheck.Content = "Закупочные цены без смены поставщика";
             PreviewGrid.SelectionMode = DataGridSelectionMode.Extended;
             SmrCheck.IsChecked = false;
             SmrCheck.Content = "Вместо цены клиента: расценки СМР";
@@ -339,7 +339,7 @@ public partial class RateTransferDialog : Window
                 CurrentPrice = row.Target is null ? "—" : Prices(row.Target, _fields),
                 SourcePrice = Prices(row.Source, _fields),
                 ResultText = _excluded.Contains(sourceId) ? "Исключено" :
-                    OwnedPairUnavailable(row) && OwnedPurchaseMode ? "Нет безопасной пары без закупки, связей или формулы" :
+                    OwnedPairUnavailable(row) && OwnedPurchaseMode ? "Нужен тот же поставщик и чистый план без счёта, связей и формулы получателя" :
                     OwnedPairUnavailable(row) ? OwnedPairUnavailableText : row.Status,
                 NeedsReview = NeedsReview(row),
             };
@@ -377,10 +377,17 @@ public partial class RateTransferDialog : Window
         UpdateReviewActions();
     }
 
-    private static string Prices(RateRow row, int[] fields) =>
+    private string PurchaseSupplier(RateRow row)
+    {
+        if (_ownedOriginal is { } reviewed && reviewed.Rows.TryGetValue(row.Id,out var native) && native.Supplier is long id)
+            return native.RetainedPlan?.SupplierName is { } name ? $"{name} (№{id})" : $"№{id} (не подтверждён)";
+        return string.IsNullOrWhiteSpace(row.Supplier) ? "—" : row.Supplier;
+    }
+
+    private string Prices(RateRow row, int[] fields) =>
         string.Join("\n", fields.Select(f =>
             $"{RateFields.Short[f]}: {(row.Rate(f) is { } v ? Money.Format(v) : "—")}"))
-        + (fields.Contains(RateFields.PurchasePrice) ? "\nПоставщик: " + (string.IsNullOrWhiteSpace(row.Supplier) ? "—" : row.Supplier) : "");
+        + (fields.Contains(RateFields.PurchasePrice) ? "\nПоставщик: " + PurchaseSupplier(row) : "");
 
     private sealed record ComboItem(int? Id, string Title)
     {

@@ -13,10 +13,12 @@ public static partial class SqlServerDatabase
     // exact readback, the protected journal receipt and the inverse operation.
     internal static (CatalogFirstSectionApplied? Applied, string? Error) ApplyAddCatalogFirstSection(
         SqlConnection conn, SqlTransaction tx, long contractId, long objectId, string contractName,
-        IReadOnlyList<SqlCatalogRootInsert> picks, Guid operation)
+        IReadOnlyList<SqlCatalogRootInsert>? picks, Guid operation,
+        IReadOnlyList<CopiedRow>? copies = null, long[]? copyCatalog = null)
     {
-        if (contractId is <= 0 or > int.MaxValue || objectId <= 0 || picks is not { Count: > 0 } ||
-            picks.Count >= SqlPositionOrderOriginal.MaxPositions)
+        var count = picks?.Count ?? copies?.Count ?? 0;
+        if (contractId is <= 0 or > int.MaxValue || objectId <= 0 || count is 0 or >= SqlPositionOrderOriginal.MaxPositions ||
+            (copies is null) != (copyCatalog is null) || copies is not null && (picks is not null || copyCatalog!.Length!=count))
             return (null, "Не подтверждены первый раздел или выбранные позиции справочника.");
         if (SqlServerWorkspace.IsKpArchived(conn, tx, contractId))
             return (null, "КП в архиве. Сначала верните его в работу.");
@@ -62,8 +64,18 @@ public static partial class SqlServerDatabase
         var sectionDetails = $"{documentName}: {FirstSectionName}{marker}";
         InsertSectionAudit(conn, tx, contractId, objectId, section.Id, sectionDetails);
 
-        var ids = new List<long>(picks.Count);
-        foreach (var data in picks)
+        if (copies is not null)
+        {
+            var actualCatalog = new long[count];
+            var copied = InsertCopiedRootsInScopedTransaction(conn,tx,contractId,section.Id,0,copies,actualCatalog);
+            if (!actualCatalog.SequenceEqual(copyCatalog!) || copied.Count!=count || copied.Any(id=>id is <=0 or >int.MaxValue))
+                throw new DBConcurrencyException("Состав первой вставки или записи справочника изменились.");
+            LogPositionChanges(conn,tx,contractId,objectId,"create",
+                copied.Select(id=>(id,$"{documentName}: добавлена позиция{marker}")));
+            return (new CatalogFirstSectionApplied(section.Id,copied),null);
+        }
+        var ids = new List<long>(count);
+        foreach (var data in picks!)
         {
             var id = InsertCatalogFirstSectionPosition(conn, tx, section.Id, ids.Count, data);
             if (id is <= 0 or > int.MaxValue)

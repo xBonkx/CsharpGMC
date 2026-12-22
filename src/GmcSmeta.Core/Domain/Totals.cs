@@ -223,7 +223,8 @@ public static partial class Totals
         TotalsContract contract, IEnumerable<TotalsSystem> systems,
         IReadOnlyList<TPosition> positions, Func<TPosition, int> systemId,
         Func<TPosition, bool> included, Func<TPosition, TotalsPosition> project,
-        int positionCount, CancellationToken token = default, Dictionary<int, decimal>? systemMaterials = null)
+        int positionCount, CancellationToken token = default, Dictionary<int, decimal>? systemMaterials = null,
+        Func<int, List<TPosition>?>? ownedCandidates = null)
     {
         token.ThrowIfCancellationRequested();
         var contractRow = new ContractRow
@@ -239,15 +240,23 @@ public static partial class Totals
             Pnr = contract.Pnr,
             DiscountPercent = contract.DiscountPercent,
         };
-        var positionsMap = new Dictionary<int, List<TPosition>>();
-        foreach (var p in positions)
+        // A private estimate opening already grouped this exact source while assembling
+        // its hierarchy. Consume its original-order root candidates before any display sort.
+        // Borrowed sources still build the canonical filtered index here.
+        var bySystem = ownedCandidates;
+        if (bySystem is null)
         {
-            token.ThrowIfCancellationRequested();
-            if (!included(p)) continue;
-            var id = systemId(p);
-            if (!positionsMap.TryGetValue(id, out var list))
-                positionsMap[id] = list = new List<TPosition>();
-            list.Add(p);
+            var positionsMap = new Dictionary<int, List<TPosition>>();
+            foreach (var p in positions)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!included(p)) continue;
+                var id = systemId(p);
+                if (!positionsMap.TryGetValue(id, out var list))
+                    positionsMap[id] = list = new List<TPosition>();
+                list.Add(p);
+            }
+            bySystem = id => positionsMap.GetValueOrDefault(id);
         }
 
         var roundRows = tags.Has(contract.Form, "round_rows");
@@ -256,14 +265,18 @@ public static partial class Totals
         {
             token.ThrowIfCancellationRequested();
             systemsSmr += sys.SmrAmount;
-            if (!positionsMap.TryGetValue(sys.Id, out var list)) continue;
+            if (bySystem(sys.Id) is not { } list) continue;
             decimal systemSum = 0m;
+            var hasIncluded = false;
             foreach (var row in list)
             {
                 token.ThrowIfCancellationRequested();
+                if (ownedCandidates is not null && !included(row)) continue;
+                hasIncluded = true;
                 var p = project(row);
                 AccumulatePosition(ref systemSum, ref workSum, p.Qty, p.Price, p.WorkPrice, roundRows);
             }
+            if (!hasIncluded) continue; // all roots outside KP: no subtotal entry, as before
             if (systemMaterials is not null) systemMaterials[sys.Id] = systemSum;
             materials += systemSum;
         }

@@ -37,12 +37,17 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
         var firstSection=firstSectionCatalog is not null || original.SystemId==0 && catalog is not null;
         this.firstSectionCatalog=firstSection ? (firstSectionCatalog ?? new[] { catalog! }) : null;
         this.catalog=firstSection ? null : catalog;
-        if(this.firstSectionCatalog is not null)
+        if(CreatesFirstSection)
         {
             if(!Guid.TryParseExact(nonce,"N",out _) || original.SystemId!=0 || !original.RequiresProtectedIdentity ||
                 !Admitted(original.Identity) || afterId is not null || parentPositionId is not null)
                 throw new SqlWriteDependencyException("Не подтверждён пустой документ для создания первого раздела.");
-            ValidateFirstSectionCatalog(this.firstSectionCatalog,original.Identity,reverse);
+            if (this.firstSectionCatalog is { } picks) ValidateFirstSectionCatalog(picks,original.Identity);
+            else if (batch is null || clipboardSources is not null || clipboard is not null || catalog is not null ||
+                !SupportsFirstClipboard(original,batch.Select(p=>p.Row).ToArray()) ||
+                batch.Any(p=>p.CatalogId<=0 || p.ParentOrdinal.HasValue))
+                throw new SqlWriteDependencyException("Нет полного состава обычных строк для первого раздела.");
+            ValidateFirstSectionReverse(FirstSectionCount,reverse);
             insertionOrder=0;
             var contractTarget=new SqlWriteTarget(SqlWriteEntity.Contract,original.Identity.ContractId,"root_position_creation");
             var contractChange=reverse is { Delete:true }
@@ -64,11 +69,11 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
                     new(new(SqlWriteEntity.Contract,original.Identity.ContractId,"root_section_name"),
                         SqlWriteValue.From(SqlServerDatabase.FirstSectionName))
                 ]).Concat(firstReverseEvidence).Concat(firstProtectedEvidence)
-                  .Concat(FirstSectionCatalogDependencies(this.firstSectionCatalog)),
+                  .Concat(this.firstSectionCatalog is { } entries ? FirstSectionCatalogDependencies(entries) : ClipboardDependencies()),
                 protocolEpoch:original.Identity.ProtocolEpoch);
             scope=new(original.Identity.IdentityScopes().Concat([
                 new(new(SqlWriteEntity.Contract,original.Identity.ContractId,SqlWriteScopeRole.Aggregate),
-                    SqlWriteLockMode.Exclusive)]).Concat(FirstSectionCatalogScopes(this.firstSectionCatalog)));
+                    SqlWriteLockMode.Exclusive)]).Concat(this.firstSectionCatalog is { } items ? FirstSectionCatalogScopes(items) : ClipboardScopes()));
             return;
         }
         var members=Members(original);
@@ -231,7 +236,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     private SqlWriteReceipt ApplyCore(SqlConnection conn,SqlTransaction tx,SqlWriteIntent intent,bool record)
     {
         RequireIntent(intent);
-        if(firstSectionCatalog is not null) return ApplyFirstSectionCore(conn,tx,intent,record);
+        if(CreatesFirstSection) return ApplyFirstSectionCore(conn,tx,intent,record);
         if((catalog is not null || IsClipboardInsert) && !record)
             throw new InvalidOperationException("Populated insertion requires its protected journal receipt.");
         if(batch is not null) return ApplyClipboardBatch(conn,tx,intent);
@@ -350,7 +355,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
 
     internal SqlRootPositionInsertCommand CreateUndo(Guid owner,SqlWriteExecutionResult result,Guid operation,long createdId)
     {
-        if(firstSectionCatalog is not null)
+        if(CreatesFirstSection)
             throw new ArgumentException("Для первого раздела требуется точный идентификатор раздела и позиций.");
         if(reverse is { Delete:true } || createdId<=0 || operation==Intent.OperationId)
             throw new ArgumentException("Expected a confirmed new own root and a fresh operation.");
@@ -366,8 +371,8 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal SqlRootPositionInsertCommand CreateUndo(Guid owner,SqlWriteExecutionResult result,Guid operation,
         FirstSectionIds created)
     {
-        if(firstSectionCatalog is null || reverse is { Delete:true } || created.SectionId<=0 ||
-            created.PositionIds is null || created.PositionIds.Count!=firstSectionCatalog.Count ||
+        if(!CreatesFirstSection || reverse is { Delete:true } || created.SectionId<=0 ||
+            created.PositionIds is null || created.PositionIds.Count!=FirstSectionCount ||
             created.PositionIds.Any(id=>id<=0) || operation==Intent.OperationId)
             throw new ArgumentException("Ожидалась подтверждённая первая вставка и новая операция отмены.");
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
@@ -376,21 +381,23 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
             VerifyProtectedFirstSectionIds(identity,payload,null,created);
         return new(FixtureNonce,original,operation,owner,
             new(identity,created.PositionIds[0],Delete:true,created.SectionId,created.PositionIds.ToArray()),
-            afterId,parentPositionId,null,clipboard,firstSectionCatalog:firstSectionCatalog);
+            afterId,parentPositionId,null,clipboard,batch,firstSectionCatalog:firstSectionCatalog);
     }
 
     internal SqlRootPositionInsertCommand CreateRedo(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
-        if(firstSectionCatalog is not null)
+        if(CreatesFirstSection)
         {
             if(reverse is not { Delete:true } firstRemoval || operation==Intent.OperationId ||
                 operation==firstRemoval.ConfirmedOperation)
                 throw new ArgumentException("Ожидалась подтверждённая отмена первого раздела и новая операция повтора.");
-            _=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+            var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
+            if (batch is not null && receipt.GeneratedIdentity is { } emitted)
+                VerifyProtectedFirstSectionIds(new(Intent),emitted,null,new(firstRemoval.SectionId!.Value,firstRemoval.PositionIds!));
             return new(FixtureNonce,original,operation,owner,
                 new(new SqlWriteGeneratedIds.RequestIdentity(Intent),firstRemoval.PositionIds![0],Delete:false,
                     firstRemoval.SectionId,firstRemoval.PositionIds),
-                afterId,parentPositionId,null,clipboard,firstSectionCatalog:firstSectionCatalog);
+                afterId,parentPositionId,null,clipboard,batch,firstSectionCatalog:firstSectionCatalog);
         }
         if(reverse is not { Delete:true } removal || operation==Intent.OperationId ||
             operation==removal.ConfirmedOperation)
@@ -496,7 +503,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal async Task<long> ResolveConfirmedNativeIdAsync(string cs,Guid owner,SqlWriteExecutionResult result,
         SqlWriteFeedCursor displayed,CancellationToken token=default)
     {
-        if(firstSectionCatalog is not null)
+        if(CreatesFirstSection)
         {
             var ids=await ResolveConfirmedFirstSectionAsync(cs,owner,result,displayed,token);
             return RemovesRoot?ids.SectionId:ids.PositionIds[0];
@@ -515,7 +522,7 @@ internal sealed partial class SqlRootPositionInsertCommand : ISqlWriteAdapter
     internal IReadOnlyDictionary<SqlWriteTarget,SqlWriteValue> ReadReceiptValues(
         SqlConnection conn,SqlTransaction tx,CancellationToken token,out long positionId)
     {
-        if(firstSectionCatalog is not null)
+        if(CreatesFirstSection)
         {
             var ids=RemovesRoot
                 ? ReadRemovedFirstSection(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(Intent),

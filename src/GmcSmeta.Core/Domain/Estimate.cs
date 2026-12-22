@@ -372,12 +372,6 @@ public static partial class EstimateReader
             }
             list.Add(p);
         }
-        foreach (var key in needsSort)
-        {
-            token.ThrowIfCancellationRequested();
-            siblings[key] = siblings[key].OrderBy(p => p.Order).ThenBy(p => p.Id).ToList();
-        }
-
         // One parent index for the whole snapshot. Lookup groups preserve
         // source order for monetary sums; display order is sorted explicitly.
         var systemsByParent = systems.ToLookup(system => system.ParentId);
@@ -394,11 +388,16 @@ public static partial class EstimateReader
         // Сумма материалов системы: только её верхние позиции (подпозиции входят в цену родителя),
         // без «вне КП». Как System.material_sum в Python.
         var sumBySystem = new Dictionary<int, decimal>();
-        var totals = CalculateTotals(head, rules, systems, positions, token, sumBySystem);
+        // The private sibling lists still preserve native input order here. Totals can
+        // consume roots without scanning every child or building another root index.
+        var totals = CalculateTotals(head, rules, systems, positions, token, sumBySystem,
+            ownedCandidates: id => siblings.GetValueOrDefault((id, null)));
         // Usually input and display order coincide: reuse the exact canonical subtotal.
         // Preserve the previous decimal addition order for groups reordered after NULL normalization.
         foreach (var key in needsSort)
         {
+            token.ThrowIfCancellationRequested();
+            siblings[key] = siblings[key].OrderBy(p => p.Order).ThenBy(p => p.Id).ToList();
             if (key.ParentId is not null) continue;
             decimal sum = 0m;
             foreach (var p in siblings[key])

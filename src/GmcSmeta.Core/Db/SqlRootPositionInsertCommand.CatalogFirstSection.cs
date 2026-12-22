@@ -7,7 +7,7 @@ namespace GmcSmeta.Core.Db;
 internal sealed partial class SqlRootPositionInsertCommand
 {
     private static void ValidateFirstSectionCatalog(IReadOnlyList<SqlCatalogRootInsert> picks,
-        SqlSectionIdentity owner,Reverse? reverse)
+        SqlSectionIdentity owner)
     {
         if(picks.Count is < 1 or >= SqlPositionOrderOriginal.MaxPositions)
             throw new SqlWriteDependencyException("Выберите допустимое число позиций справочника.");
@@ -18,9 +18,13 @@ internal sealed partial class SqlRootPositionInsertCommand
                 !ValidCatalogPick(data.Pick) || !seen.Add(data.Pick.CatalogId))
                 throw new SqlWriteDependencyException("Не подтверждены выбранные позиции справочника для первого раздела.");
         }
+    }
+
+    private static void ValidateFirstSectionReverse(int count,Reverse? reverse)
+    {
         if(reverse is not null &&
             (reverse.SectionId is not >0 || reverse.PositionIds is not { Count: >0 } positionIds ||
-             positionIds.Count!=picks.Count || positionIds.Any(id=>id<=0) ||
+             positionIds.Count!=count || positionIds.Any(id=>id<=0) ||
              positionIds.Distinct().Count()!=positionIds.Count))
             throw new SqlWriteDependencyException("Не подтверждён собственный первый раздел для истории.");
     }
@@ -71,6 +75,13 @@ internal sealed partial class SqlRootPositionInsertCommand
 
     private void RequireCurrentFirstSectionPicks(SqlConnection conn,SqlTransaction tx,IReadOnlyList<long>? excludePositions,CancellationToken token=default)
     {
+        if (batch is not null)
+        {
+            var ids = ReadBatchCatalog(conn,tx,batch.Select(x=>x.Row).ToArray(),tx.IsolationLevel==IsolationLevel.ReadCommitted,token);
+            if (!ids.SequenceEqual(batch.Select(x=>x.CatalogId)))
+                throw new SqlWriteDependencyException("Связь строк буфера со справочником изменилась.");
+            return;
+        }
         if(firstSectionCatalog is null) return;
         var quotedIndex=ReadCatalogDonorIndex(conn,tx,token);
         for(var i=0;i<firstSectionCatalog.Count;i++)
@@ -100,11 +111,15 @@ internal sealed partial class SqlRootPositionInsertCommand
         }
         RequireCurrentFirstSectionPicks(conn,tx,null);
         var applied=SqlServerDatabase.ApplyAddCatalogFirstSection(conn,tx,original.Identity.ContractId,
-            original.Identity.ObjectId,original.ContractName,firstSectionCatalog!,intent.OperationId);
+            original.Identity.ObjectId,original.ContractName,firstSectionCatalog,intent.OperationId,
+            batch?.Select(x=>x.Row).ToArray(),batch?.Select(x=>x.CatalogId).ToArray());
         if(applied.Error is not null || applied.Applied is not { } result)
             throw new SqlWriteDependencyException(applied.Error??"Не удалось создать первый раздел и позиции.");
-        if(result.SectionId<=0 || result.PositionIds.Count!=firstSectionCatalog!.Count)
+        if(result.SectionId<=0 || result.PositionIds.Count!=FirstSectionCount)
             throw new InvalidDataException("Созданный первый раздел не совпал с планом вставки.");
+        if (batch is not null && reverse is { SectionId:long old,PositionIds:{ } retired } &&
+            (old==result.SectionId || retired.Intersect(result.PositionIds).Any()))
+            throw new SqlWriteDependencyException("ID прежней первой вставки занят повторно.");
         var ids=new List<long>(1+result.PositionIds.Count){result.SectionId};
         ids.AddRange(result.PositionIds);
         var receipt=ExactReceipt(intent,original.RequiresProtectedIdentity
@@ -115,7 +130,7 @@ internal sealed partial class SqlRootPositionInsertCommand
             lockForRemoval:false,default);
         if(verified.SectionId!=result.SectionId || !verified.PositionIds.SequenceEqual(result.PositionIds))
             throw new InvalidDataException("Созданный первый раздел не совпал с собственной квитанцией.");
-        RequireCurrentFirstSectionPicks(conn,tx,result.PositionIds);
+        if (firstSectionCatalog is not null) RequireCurrentFirstSectionPicks(conn,tx,result.PositionIds);
         return receipt;
     }
 
@@ -123,7 +138,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         Reverse removal,bool record)
     {
         if(removal.SectionId is not long sectionId || removal.PositionIds is not { } positionIds ||
-            positionIds.Count!=firstSectionCatalog!.Count)
+            positionIds.Count!=FirstSectionCount)
             throw new SqlWriteDependencyException("Не подтверждён собственный первый раздел для отмены.");
         var created=ReadCreatedFirstSection(conn,tx,removal.ConfirmedIdentity,
             requireProtected:original.RequiresProtectedIdentity,emitted:null,lockForRemoval:true,default);
@@ -171,7 +186,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             deleteSection.Parameters.Add("@object",SqlDbType.BigInt).Value=original.Identity.ObjectId;
             deleteSection.ExecuteNonQuery();
         }
-        var receipt=ExactReceipt(intent);
+        var receipt=ExactReceipt(intent,batch is null ? null : SqlWriteGeneratedIds.Encode(intent,FixtureNonce,
+            [sectionId,..positionIds],independentParent:true));
         if(record) SqlWriteReceiptStore.Record(conn,tx,intent,receipt);
         var removed=ReadRemovedFirstSection(conn,tx,new SqlWriteGeneratedIds.RequestIdentity(intent),
             removal.SectionId,removal.PositionIds,default);
@@ -180,11 +196,15 @@ internal sealed partial class SqlRootPositionInsertCommand
         return receipt;
     }
 
+    private string NewFirstRowDefaultsSql => batch is null ? NewPositionDefaultsSql :
+        "AND p.source_row IS NULL AND DATALENGTH(p.name)<=4000 AND DATALENGTH(p.unit)<=64 " +
+        "AND DATALENGTH(p.note)<=20000 AND DATALENGTH(p.formulas)<=20000 AND " + SqlServerDatabase.PlainInsertedPositionDefaultsSql;
+
     private FirstSectionIds ReadCreatedFirstSection(SqlConnection conn,SqlTransaction tx,
         SqlWriteGeneratedIds.RequestIdentity source,bool requireProtected,byte[]? emitted,bool lockForRemoval,
         CancellationToken token)
     {
-        var count=firstSectionCatalog!.Count;
+        var count=FirstSectionCount;
         long[]? expected=null;
         if(requireProtected || emitted is not null)
         {
@@ -257,17 +277,17 @@ internal sealed partial class SqlRootPositionInsertCommand
                 throw new SqlWriteDependencyException("Состав позиций первого раздела изменился.");
         }
         var rows=new List<(long Id,long? ParentId,long? CatalogId,string Name,string Unit,double Qty,
-            double Price,double? Purchase,int Order)>();
+            double Price,double? Purchase,int Order,string Note,string Formulas,double? Work)>();
         using(var positions=new SqlCommand($"""
             SELECT TOP(@limit) p.id,p.parent_id,p.catalog_item_id,p.name,p.unit,p.qty,p.price,p.purchase_price,
-                   p.[order]
+                   p.[order],p.note,p.formulas,p.work_price
             FROM dbo.change_log l WITH (HOLDLOCK)
             JOIN dbo.positions p {(lockForRemoval ? "WITH (UPDLOCK,HOLDLOCK)" : "WITH (HOLDLOCK)")} ON p.id=l.entity_id
             WHERE l.contract_id=@contract AND l.object_id=@object
               AND l.entity=N'position' AND l.action=N'create'
               AND RIGHT(l.details,LEN(@marker)) COLLATE Latin1_General_100_BIN2=@marker
               AND p.system_id=@section AND p.out_of_kp=0 AND p.stage_src IS NULL
-              {NewPositionDefaultsSql}
+              {NewFirstRowDefaultsSql}
               AND NOT EXISTS(SELECT 1 FROM dbo.positions linked WITH (HOLDLOCK) WHERE linked.parent_id=p.id OR linked.stage_src=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.act_lines a WITH (HOLDLOCK) WHERE a.position_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM dbo.procurement q WITH (HOLDLOCK) WHERE q.position_id=p.id)
@@ -294,7 +314,7 @@ internal sealed partial class SqlRootPositionInsertCommand
                     r.IsDBNull(1)?null:SqlInteger.ReadInt64(r,1),
                     r.IsDBNull(2)?null:SqlInteger.ReadInt64(r,2),
                     Text(3),Text(4),r.GetDouble(5),r.GetDouble(6),NullableDouble(7),
-                    SqlInteger.ReadInt32(r,8)));
+                    SqlInteger.ReadInt32(r,8),Text(9),Text(10),NullableDouble(11)));
             }
             if(r.NextResult()) throw new InvalidDataException("Неожиданный результат чтения первого раздела.");
         }
@@ -304,21 +324,24 @@ internal sealed partial class SqlRootPositionInsertCommand
         for(var i=0;i<rows.Count;i++)
         {
             var row=rows[i];
-            var data=firstSectionCatalog![i];
-            var pick=data.Pick;
-            SqlWriteValue Purchase(double? value)=>value is double v?SqlWriteValue.From(v):SqlWriteValue.From(null);
-            if(row.Order!=i || row.ParentId is not null || row.CatalogId!=pick.CatalogId ||
-                row.Name!=pick.Name || row.Unit!=pick.Unit ||
-                !SqlWriteValue.From(row.Qty).Equals(SqlWriteValue.From(data.Quantity)) ||
-                !SqlWriteValue.From(row.Price).Equals(pick.Price) ||
-                !Purchase(row.Purchase).Equals(pick.PurchasePrice))
-                throw new SqlWriteDependencyException("Созданная позиция первого раздела не совпала со справочником.");
+            var pick = firstSectionCatalog?[i];
+            var copy = batch?[i];
+            var input = copy?.Row;
+            if(row.Order!=i || row.ParentId is not null || row.CatalogId!=(pick?.Pick.CatalogId ?? copy!.CatalogId) ||
+                row.Name!=(pick?.Pick.Name ?? input!.Name) || row.Unit!=(pick?.Pick.Unit ?? input!.Unit) ||
+                row.Note!=(input?.Note ?? "") || row.Formulas!=(input?.Formulas ?? "") ||
+                !SqlWriteValue.From((double?)input?.WorkPrice).MatchesNative(row.Work) ||
+                !SqlWriteValue.From(pick?.Quantity ?? (double)input!.Qty).MatchesNative(row.Qty) ||
+                !(pick?.Pick.Price ?? SqlWriteValue.From((double)input!.Price)).MatchesNative(row.Price) ||
+                !(pick?.Pick.PurchasePrice ?? SqlWriteValue.From((double?)input!.PurchasePrice)).MatchesNative(row.Purchase))
+                throw new SqlWriteDependencyException("Созданная позиция первого раздела не совпала с исходными данными.");
             if(expected is not null && row.Id!=expected[i+1])
                 throw new InvalidDataException("ID созданной позиции не совпал с защищённой квитанцией.");
             ids.Add(row.Id);
         }
         if(ids.Any(id=>id<=0 || id>int.MaxValue) || ids.Distinct().Count()!=ids.Count)
             throw new InvalidDataException("Некорректные ID созданных позиций первого раздела.");
+        if (batch is not null) RequireCurrentFirstSectionPicks(conn,tx,null,token);
         return new(sectionId,ids.AsReadOnly());
     }
 
@@ -326,7 +349,7 @@ internal sealed partial class SqlRootPositionInsertCommand
         SqlWriteGeneratedIds.RequestIdentity source,long? expectedSection,IReadOnlyList<long>? expectedPositions,
         CancellationToken token)
     {
-        var count=firstSectionCatalog!.Count;
+        var count=FirstSectionCount;
         var marker=SqlActLifecycleCommand.CreationMarker(source.OperationId);
         var expectedDetails=$"{original.ContractName}: {SqlServerDatabase.FirstSectionName}{marker}";
         long sectionId;
@@ -383,8 +406,15 @@ internal sealed partial class SqlRootPositionInsertCommand
         }
         if(ids.Count!=count)
             throw new SqlWriteDependencyException("Удалённые позиции первого раздела не совпали с планом.");
+        if(batch is not null)
+        {
+            var payload=SqlWriteGeneratedIds.ReadPayload(conn,tx,source,SqlWriteGeneratedIds.PayloadBytes(count+1),token)
+                ?? throw new SqlWriteDependencyException("Нет защищённых ID собственной отмены первой вставки.");
+            VerifyProtectedFirstSectionIds(source,payload,null,new(sectionId,ids));
+        }
         if(expectedPositions is not null &&
-            (ids.Count!=expectedPositions.Count || !ids.OrderBy(x=>x).SequenceEqual(expectedPositions.OrderBy(x=>x))))
+            (ids.Count!=expectedPositions.Count || (batch is not null ? !ids.SequenceEqual(expectedPositions) :
+                !ids.OrderBy(x=>x).SequenceEqual(expectedPositions.OrderBy(x=>x)))))
             throw new SqlWriteDependencyException("Удалённые позиции не совпали с подтверждённой отменой.");
         using(var systems=new SqlCommand(
             "SELECT COUNT_BIG(*) FROM dbo.systems WITH (HOLDLOCK) WHERE contract_id=@contract OR id=@section OR parent_id=@section OR stage_sys_src=@section",conn,tx))
@@ -406,7 +436,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal Task<(FirstSectionIds Ids,bool RedoOffersCurrent)> ResolveFirstSectionHistoryAsync(string cs,Guid owner,
         SqlWriteExecutionResult result,SqlWriteFeedCursor displayed,bool checkRedoOffers,CancellationToken token=default)
     {
-        if(firstSectionCatalog is null) throw new InvalidOperationException("Команда не создаёт первый раздел.");
+        if(!CreatesFirstSection) throw new InvalidOperationException("Команда не создаёт первый раздел.");
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);
         return SqlFeedSnapshot.RunOwnedSchema32Async(cs,FixtureNonce,(conn,tx,ct)=>
         {
@@ -432,7 +462,7 @@ internal sealed partial class SqlRootPositionInsertCommand
     {
         if(emitted is not null && !payload.AsSpan().SequenceEqual(emitted))
             throw new InvalidDataException("Защищённая квитанция первого раздела не совпала с журналом.");
-        var decoded=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1+firstSectionCatalog!.Count,independentParent:true);
+        var decoded=SqlWriteGeneratedIds.Decode(payload,source,FixtureNonce,1+FirstSectionCount,independentParent:true);
         if(decoded[0]!=created.SectionId || !decoded.Skip(1).SequenceEqual(created.PositionIds))
             throw new InvalidDataException("ID первого раздела или позиций не совпали с защищённой квитанцией.");
     }

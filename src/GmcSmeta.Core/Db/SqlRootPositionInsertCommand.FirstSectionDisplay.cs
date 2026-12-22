@@ -6,6 +6,13 @@ internal sealed partial class SqlRootPositionInsertCommand
 {
     internal sealed record FirstSectionDisplay(EstimateDocument? Removed, CopiedRow[]? Redo);
 
+    private CopiedRow FirstSectionRow(int index) => firstSectionCatalog is { } picks ?
+        new SqlCatalogCopiedRow(picks[index].Pick,Money.FromDouble(picks[index].Quantity)) : batch![index].Row;
+
+    private static bool MatchesFirstCopy(EstimateRow row,int system,CopiedRow input) =>
+        input.GetType()==typeof(CopiedRow) && input.Children is not {Count:>0} && PlainDisplayRoot(input) &&
+        !EstimateStatistics.IsWorkName(input.Name) && MatchesDisplayRow(row,input,system,null);
+
     private static bool FirstDisplayBasis(EstimateDocument d) =>
         BatchMoneyBasis(d) && (d.SmrMode != "systems" || d.Totals.Smr == 0m);
 
@@ -20,10 +27,10 @@ internal sealed partial class SqlRootPositionInsertCommand
         row.Basis == "" && row.Note == "" && row.Formulas == "" && row.CostColor == "" &&
         row.AreaManual is null && row.WorkPrice is null && !EstimateStatistics.IsWorkName(row.Name);
 
-    // Only the protected catalog picker supplies these detached rows. A local negative
+    // The protected catalog picker or admitted plain clipboard supplies detached rows. A local negative
     // section is a calculation input, never a native identity or a replacement for the empty snapshot.
     internal static EstimateDocument? PreviewFirstCatalogMoney(EstimateDocument empty,EstimateRow heading,
-        IReadOnlyList<CopiedRow> picks,IReadOnlyList<EstimateRow> drafts)
+        IReadOnlyList<CopiedRow> picks,IReadOnlyList<EstimateRow> drafts,bool ordinaryClipboard=false)
     {
         if (!EmptyFirstDisplay(empty) || !heading.IsSystem || heading.SystemId >= 0 || heading.Id != heading.SystemId ||
             heading.ParentSystemId.HasValue || heading.Name != SqlServerDatabase.FirstSectionName ||
@@ -32,9 +39,15 @@ internal sealed partial class SqlRootPositionInsertCommand
         {
             var ids = new HashSet<int> {heading.SystemId};
             for (int i=0;i<drafts.Count;i++)
-                if (picks[i] is not SqlCatalogCopiedRow p || !Admitted(p.Source.Owner) ||
-                    p.Source.Owner.ContractId != empty.ContractId || drafts[i].Id >= 0 || !ids.Add(drafts[i].Id) ||
-                    !MatchesFirstDisplayRow(drafts[i],heading.SystemId,p.Source,(double)p.Quantity)) return null;
+            {
+                if (drafts[i].Id >= 0 || !ids.Add(drafts[i].Id)) return null;
+                if (picks[i] is SqlCatalogCopiedRow p)
+                {
+                    if (ordinaryClipboard || !Admitted(p.Source.Owner) || p.Source.Owner.ContractId != empty.ContractId ||
+                        !MatchesFirstDisplayRow(drafts[i],heading.SystemId,p.Source,(double)p.Quantity)) return null;
+                }
+                else if (!ordinaryClipboard || !MatchesFirstCopy(drafts[i],heading.SystemId,picks[i])) return null;
+            }
             // The common calculator independently reproduces the empty contract's existing
             // transport/discount/SMR/VAT before adding any drafts; an empty КП need not cost zero.
             var result=EstimateEditPreview.TryCreate(empty with {Systems=1,Rows=[heading],
@@ -42,7 +55,8 @@ internal sealed partial class SqlRootPositionInsertCommand
             // The generic draft path round-trips SQL FLOAT once. It must still match
             // the native reader values which were just proved against the offers.
             return result is not null && result.PositionsInOrder.Count==drafts.Count &&
-                !result.PositionsInOrder.Where((r,i)=>r.Qty!=drafts[i].Qty || r.Price!=drafts[i].Price).Any() ? result : null;
+                !result.PositionsInOrder.Where((r,i)=>r.Qty!=drafts[i].Qty || r.Price!=drafts[i].Price ||
+                    r.WorkPrice!=drafts[i].WorkPrice).Any() ? result : null;
         }
         catch (OverflowException) { return null; }
     }
@@ -50,9 +64,9 @@ internal sealed partial class SqlRootPositionInsertCommand
     internal FirstSectionDisplay? PreviewFirstSectionHistory(EstimateDocument document,Original shown,Guid session,
         SqlWriteExecutionResult result,FirstSectionIds ids,bool redoOffersCurrent)
     {
-        if (firstSectionCatalog is not { Count: > 0 } picks || !original.RequiresProtectedIdentity ||
+        if (!CreatesFirstSection || !original.RequiresProtectedIdentity ||
             !FirstDisplayBasis(document) || original.Identity.ContractId != document.ContractId ||
-            ids.SectionId is <= 0 or > int.MaxValue || ids.PositionIds.Count != picks.Count ||
+            ids.SectionId is <= 0 or > int.MaxValue || ids.PositionIds.Count != FirstSectionCount ||
             !SqlWriteReceipt.IsConfirmed(session,Intent,result)) return null;
         try
         {
@@ -62,23 +76,26 @@ internal sealed partial class SqlRootPositionInsertCommand
                 // markers and current catalog donors were read together by the history resolver.
                 if (!redoOffersCurrent || !EmptyFirstDisplay(document) || !SameOriginal(shown,original) ||
                     reverse is not { PositionIds: { } ordered } || reverse.SectionId != ids.SectionId || !ordered.SequenceEqual(ids.PositionIds)) return null;
-                return new(null,picks.Select(p=>(CopiedRow)new SqlCatalogCopiedRow(p.Pick,Money.FromDouble(p.Quantity))).ToArray());
+                if (batch is not null && result.Receipt?.GeneratedIdentity is { } emitted)
+                    VerifyProtectedFirstSectionIds(new(Intent),emitted,null,ids);
+                return new(null,Enumerable.Range(0,FirstSectionCount).Select(FirstSectionRow).ToArray());
             }
             if (result.Receipt?.GeneratedIdentity is not { } payload ||
                 !SameOwner(shown,original with { SystemId=ids.SectionId, Name=SqlServerDatabase.FirstSectionName }) ||
-                document.Systems != 1 || document.Positions != picks.Count || document.Rows.Count != picks.Count+1 ||
+                document.Systems != 1 || document.Positions != FirstSectionCount || document.Rows.Count != FirstSectionCount+1 ||
                 document.Rows[0] is not { IsSystem:true,ParentSystemId:null } section || section.SystemId != ids.SectionId ||
                 section.Name != SqlServerDatabase.FirstSectionName || document.NativeSectionOrders![section.SystemId] != 0)
                 return null;
             VerifyProtectedFirstSectionIds(new(Intent),payload,null,ids);
             if (!Members(shown).SequenceEqual(ids.PositionIds.Select((id,i)=>new SqlSectionOrderOriginal.Entry(id,null,i,null,false)).OrderBy(e=>e.Id)))
                 return null;
-            for (int i=0;i<picks.Count;i++)
+            for (int i=0;i<FirstSectionCount;i++)
             {
                 var row=document.Rows[i+1];
                 if (row.Id != ids.PositionIds[i] || document.NativePositionOrders![row.Id].Order != i ||
                     document.NativePositionOrders[row.Id].Outside != false ||
-                    !MatchesFirstDisplayRow(row,section.SystemId,picks[i].Pick,picks[i].Quantity))
+                    !(batch is not null ? MatchesFirstCopy(row,section.SystemId,batch[i].Row) :
+                        MatchesFirstDisplayRow(row,section.SystemId,firstSectionCatalog![i].Pick,firstSectionCatalog[i].Quantity)))
                     return null;
             }
             var empty=EstimateDeletePreview.TryCreate(document,ids.PositionIds);

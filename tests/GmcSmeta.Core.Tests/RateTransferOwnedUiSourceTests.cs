@@ -102,7 +102,7 @@ public sealed class RateTransferOwnedUiSourceTests
     public void PurchaseModeCapturesItsOwnProtectedPreviewAndUsesTheOwnedWriterForOneOrMany()
     {
         var dialog = AppResourceSource.ReadSource("RateTransferDialog.xaml.cs");
-        Assert.Contains("Закупочные цены без поставщиков", dialog);
+        Assert.Contains("Закупочные цены без смены поставщика", dialog);
         Assert.Contains("if (purchase != OwnedPurchaseMode)", dialog);
         Assert.Contains("original.HasOwnedPurchaseRatePair(row.Source.Id, target.Id)", dialog);
         Assert.Contains("reviewed.PreparePurchaseRates([new(row.Source.Id, target.Id, row.Changes)]", dialog);

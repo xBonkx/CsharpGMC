@@ -96,4 +96,81 @@ public partial class EstimateView
         }
         catch (Exception ex) { if (Current()) SetStatus("Вставка Excel: " + ex.Message, true); }
     }
+
+    private bool CanStartScopedFirstClipboard() =>
+        _estimate is { } snapshot && _scopedFirstSectionOriginal is { } empty && IsEmptyScopedDocument(snapshot,empty) &&
+        ScopedStructureContextReady(snapshot) && ScopedOrderViewReady && !HasNestedCacheActivity &&
+        _scopedStructureIdentity==empty.Identity && empty.Identity.ObjectId==_objectId &&
+        _doc is {Kind:"kp",IsStage:false,StageRest:false,IsKpArchived:false} && !snapshot.MoneyFromStages &&
+        _scopedFeedCursor?.IsCompletedContinuationOf(_scopedCursor!)==true &&
+        _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true &&
+        EstimateGrid.SelectedItems.Count==0 && EstimateGrid.SelectedItem is null;
+
+    private bool FirstClipboardShortcutReady()
+    {
+        if (!CanStartScopedFirstClipboard()) return false;
+        var clipboard=ReadClipboardMenuAvailability();
+        return clipboard.Kind!=ClipboardMenuKind.Unavailable && (clipboard.Kind!=ClipboardMenuKind.InternalHint ||
+            ClipboardFamilyAtCopy is null && ClipboardRows.Count is >0 and <=PastedPositions.MaxRows &&
+            (ClipboardRows.Count==1 || ClipboardOrdinaryBundle));
+    }
+
+    private async Task PasteScopedFirstClipboardAsync(EstimateDocument snapshot,uint sequence,bool internalCopy,string? text,string? token)
+    {
+        if (!CanStartScopedFirstClipboard() || _scopedFirstSectionOriginal is not { } empty ||
+            _scopedCursor is not {IsPartial:false} cursor || _scopedReadNonce is not { } nonce ||
+            Window.GetWindow(this) is not MainWindow shell || sequence==0) return;
+        var owner=_scopedSession;
+        var visit=_scopedEstimateVisit;
+        var cs=_sqlConnectionString;
+        var doc=_doc;
+        bool ClipboardCurrent() => sequence==ClipboardMenuMetadata.Sequence && (!internalCopy ||
+            (ClipboardIsOurs && sequence==ClipboardSequenceAtCopy && token==ClipboardTokenAtCopy && ClipboardFamilyAtCopy is null));
+        bool BeforeAdmission() => ClipboardCurrent() && !_detached && IsLoaded && IsVisible && IsEnabled &&
+            ReferenceEquals(snapshot,_estimate) && ReferenceEquals(empty,_scopedFirstSectionOriginal) &&
+            ReferenceEquals(doc,_doc) && ReferenceEquals(shell,Window.GetWindow(this)) && shell.IsCurrentEstimatePage(_contractId,_objectId,this) &&
+            ReferenceEquals(cursor,_scopedCursor) && _scopedFeedCursor?.IsCompletedContinuationOf(cursor)==true &&
+            _scopedFeedCursor.Version==cursor.Version && _scopedStructureIdentity==empty.Identity && _scopedSession==owner &&
+            _scopedReadNonce==nonce && _sqlConnectionString==cs && _scopedEstimateVisit==visit && IsEmptyScopedDocument(snapshot,empty) &&
+            !_serverConflict && _publishedEstimateRevision==_serverRevision && !_inlineStagesOn &&
+            _visibleEstimateMode=="estimate" && EstimateTablePanel.IsVisible && EstimateWriteStateCurrent() &&
+            ScopedOrderViewReady && !HasActiveEstimateEdit() && !HasNestedCacheActivity && EstimateGrid.SelectedItems.Count==0 &&
+            _scopedFeedKinds?.Contains(SqlRootPositionInsertCommand.FixtureKind)==true;
+        if (internalCopy && (ClipboardFamilyAtCopy is not null || ClipboardRows.Count!=1 && !ClipboardOrdinaryBundle))
+        {
+            SetStatus("В первый раздел можно вставить только целиком скопированные обычные строки без комплектующих.",true);
+            return;
+        }
+        try
+        {
+            if (!BeforeAdmission()) return;
+            var frozen=internalCopy ? ClipboardRows.ToArray() : null;
+            var (table,rows)=await Task.Run(() =>
+            {
+                if (frozen is not null) return ((IReadOnlyList<PastedPosition>?)null,frozen);
+                if (string.IsNullOrWhiteSpace(text) || EstimateClipboardPolicy.ClassifyNumberColumn(text,out _)!=EstimateClipboardPolicy.NumberColumnKind.Other)
+                    throw new SqlWriteDependencyException("В пустом КП нет числовой ячейки. Скопируйте таблицу с наименованиями.");
+                var parsed=PastedPositions.Parse(text);
+                return ((IReadOnlyList<PastedPosition>?)parsed,PastedPositions.AsOrdinaryCopyRows(parsed));
+            });
+            if (!BeforeAdmission()) return;
+            if (!await Task.Run(()=>SqlRootPositionInsertCommand.SupportsFirstClipboard(empty,rows)))
+                throw new SqlWriteDependencyException("Для первого раздела нужны плоские обычные строки без формул и комплектующих.");
+            var ids=await SqlRootPositionInsertCommand.CaptureClipboardBatchCatalogAsync(cs,nonce,rows,cursor);
+            if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
+            var display=ScopedPasteDisplay(BeforeAdmission,systemId:null,projectBatchMoney:true,firstClipboard:true);
+            var prepared=await Task.Run(() =>
+            {
+                var command=SqlRootPositionInsertCommand.CreateOwnedFirstClipboard(nonce,empty,rows,ids,Guid.NewGuid(),owner);
+                display.Prepare(rows,null);
+                return SqlWriteExecutor.Prepare(command.Intent,command);
+            });
+            if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
+            if (table is not null && !ConfirmExcelPaste(table,SqlServerDatabase.FirstSectionName,"Будет создан первый раздел КП")) return;
+            if (!BeforeAdmission() || !ScopedEstimateReady(snapshot)) return;
+            await SubmitScopedEstimateAsync(prepared,$"Первый раздел из буфера: {rows.Length} поз.","root_position_creation",
+                rows[0].Name,ownerBeforeAdmission:BeforeAdmission,displayAccepted:display.Begin,cellOutcome:display.Settle);
+        }
+        catch (Exception ex) { if (BeforeAdmission()) SetStatus("Вставка в первый раздел: "+ex.Message,true); }
+    }
 }

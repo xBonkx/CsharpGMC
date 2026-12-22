@@ -29,13 +29,13 @@ public static partial class SqlServerRateTransfer
                 targetParameters.Add(name);
                 cmd.Parameters.Add(name, SqlDbType.BigInt).Value = position;
             }
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT p.id,p.work_cost,p.work_sell,p.purchase_price,p.price,p.formulas,pr.id,pr.supplier_id,
-                    pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src
+                    pr.updated_at,pr.updated_by,p.system_id,p.parent_id,p.stage_src{(purchase ? PlanNames : "")}
                 FROM dbo.positions p JOIN dbo.systems sy ON sy.id=p.system_id
                 JOIN dbo.contracts c ON c.id=sy.contract_id AND c.object_id=@object
                 JOIN dbo.objects o ON o.id=c.object_id
-                LEFT JOIN dbo.procurement pr ON pr.position_id=p.id
+                LEFT JOIN dbo.procurement pr ON pr.position_id=p.id {(purchase ? PlanSupplierJoin : "")}
                 WHERE sy.contract_id=@contract AND ISNULL(c.locked,0)=0
                     AND (c.company_id=@company OR (c.company_id IS NULL AND @company IS NULL))
                     AND
@@ -53,7 +53,7 @@ public static partial class SqlServerRateTransfer
                 var id = SqlInteger.ReadInt64(r, 0);
                 if (!rows.TryAdd(id, new(contract, id, Number(1), Number(2), Number(3), Number(4), Text(5), Id(6), Id(7),
                         r.IsDBNull(8) ? null : r.GetDateTime(8), Text(9), SqlInteger.ReadInt64(r, 10), Id(11), Id(12),
-                        purchase ? true : null)))
+                        purchase ? true : null, ReadRetainedPlan(r,13,purchase,Id(6)))))
                     return false;
             }
             return MatchesTargetReadbackRows(receipt, rows);

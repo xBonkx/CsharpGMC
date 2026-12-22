@@ -46,15 +46,15 @@ public sealed class ParentTotalsExpenseReadbackTests
         SqlFeedSnapshot.OwnedProjectionCheckpoint Window(params SqlWriteNotification[] events) =>
             new(end, kinds, false, false) { Window = new(end, events) };
         bool Retains(SqlServerCostTotals.OwnExpense w, EstimateDocument d) =>
-            w.CanRetainParent(d, floor, nonce, w.Command, w.Result.Receipt!);
+            w.CanRetainParent(d, floor, nonce, [(w.Command, w.Result.Receipt!)]);
         Assert.True(Retains(e, parent));
-        Assert.True(e.CanRetainParent(parent, new(epoch, 10, 1, 7), nonce, e.Command, own));
-        Assert.False(e.CanRetainParent(parent, new(epoch, 9, 1, 7), nonce, e.Command, own));
-        Assert.False(e.CanRetainParent(parent, end, nonce, e.Command, own));
-        Assert.False(e.CanRetainParent(parent, new(epoch, 10, 1, 8), nonce, e.Command, own));
-        Assert.False(e.CanRetainParent(parent, floor, "different", e.Command, own));
-        Assert.False(e.CanRetainParent(parent, floor, nonce, Write(cost).Command, own));
-        Assert.False(e.CanRetainParent(parent, floor, nonce, e.Command, Write(cost).Result.Receipt!));
+        Assert.True(e.CanRetainParent(parent, new(epoch, 10, 1, 7), nonce, [(e.Command, own)]));
+        Assert.False(e.CanRetainParent(parent, new(epoch, 9, 1, 7), nonce, [(e.Command, own)]));
+        Assert.False(e.CanRetainParent(parent, end, nonce, [(e.Command, own)]));
+        Assert.False(e.CanRetainParent(parent, new(epoch, 10, 1, 8), nonce, [(e.Command, own)]));
+        Assert.False(e.CanRetainParent(parent, floor, "different", [(e.Command, own)]));
+        Assert.False(e.CanRetainParent(parent, floor, nonce, [(Write(cost).Command, own)]));
+        Assert.False(e.CanRetainParent(parent, floor, nonce, [(e.Command, Write(cost).Result.Receipt!)]));
         Assert.False(Retains(e, parent with { Locked = true }));
         Assert.False(Retains(e, parent with { MoneyFromStages = true }));
         Assert.False(Retains(e, parent with { SmrMode = "pos" }));
@@ -62,7 +62,7 @@ public sealed class ParentTotalsExpenseReadbackTests
         Assert.False(Retains(e, parent with { VatTop = true }));
         Assert.False(Retains(Write(SqlTotalsArticle.PnrAmount), parent));
         Assert.False(Retains(e with { Result = new(SqlWriteExecutionState.ConfirmedApplied, own, alreadyRecorded: true) }, parent));
-        Assert.False((e with { Result = new(SqlWriteExecutionState.Unconfirmed) }).CanRetainParent(parent, floor, nonce, e.Command, own));
+        Assert.False((e with { Result = new(SqlWriteExecutionState.Unconfirmed) }).CanRetainParent(parent, floor, nonce, [(e.Command, own)]));
         var pair = Assert.IsType<SqlServerCostTotals.OwnExpense>(e.PairWith(Write(cost == SqlTotalsArticle.PnrCost ? SqlTotalsArticle.OtherCost : SqlTotalsArticle.PnrCost)));
         Assert.False(Retains(pair, parent));
 
@@ -91,7 +91,8 @@ public sealed class ParentTotalsExpenseReadbackTests
         var fallback = app.IndexOf("EstimateReader.ReadSqlDocumentAsync", cells, StringComparison.Ordinal);
         Assert.True(start > 0 && metadata > start && reuse > metadata && cells > reuse && fallback > cells);
         Assert.Contains("if (mode is not null && !transportReadback) articles = mode.Identity;", app);
-        Assert.Contains("ReferenceEquals(proof.Receipt, cell.Receipt)", app);
+        Assert.Contains("parent.Writes.Length == _scopedCellReadbacks.Count", app);
+        Assert.Contains("ReferenceEquals(w.Adapter,cell.Adapter) && ReferenceEquals(w.Receipt,cell.Receipt)", app);
         Assert.Contains("article.MatchesIndependentArticle(cell.Receipt, observed)", app);
     }
 }
