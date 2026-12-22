@@ -322,33 +322,32 @@ public static partial class EstimateReader
         // Форма «ДНС» (r4) и теги с num_manual: номер в колонке «№» — из документа заказчика.
         var numManual = string.Equals(head.Form, "r4", StringComparison.Ordinal) ||
                         rules.Has(head.Form, "num_manual");
-        if (string.Equals(head.Form, "r4", StringComparison.OrdinalIgnoreCase))
-            foreach (var p in positions)
-                p.Basis = AreaCellPresentation.WorkCode(p.Basis, p.ExtraJson);
-        // SQL rows normally already arrive in native order. Build the final
-        // per-system lists directly, without the temporary LINQ Lookup.
-        // NULL order is normalized by the reader; an out-of-order group
-        // retains the exact previous stable Order/Id ordering.
-        var bySystem = new Dictionary<int, List<PositionRow>>();
-        var needsSort = new HashSet<int>();
+        var workCodes = string.Equals(head.Form, "r4", StringComparison.OrdinalIgnoreCase);
+        // Emit roots and immediate children directly from their final sibling lists.
+        // Include the system in the key: a component pointing across sections never belongs
+        // to the displayed parent. SQL order is usually sufficient within each list.
+        var siblings = new Dictionary<(int SystemId, int? ParentId), List<PositionRow>>();
+        var needsSort = new HashSet<(int SystemId, int? ParentId)>();
         foreach (var p in positions)
         {
             token.ThrowIfCancellationRequested();
-            if (!bySystem.TryGetValue(p.SystemId, out var list))
-                bySystem.Add(p.SystemId, list = new List<PositionRow>());
+            if (workCodes) p.Basis = AreaCellPresentation.WorkCode(p.Basis, p.ExtraJson);
+            var key = (p.SystemId, p.ParentId);
+            if (!siblings.TryGetValue(key, out var list))
+                siblings.Add(key, list = new List<PositionRow>());
             if (list.Count > 0)
             {
                 var previous = list[^1];
                 if (previous.Order > p.Order ||
                     (previous.Order == p.Order && previous.Id > p.Id))
-                    needsSort.Add(p.SystemId);
+                    needsSort.Add(key);
             }
             list.Add(p);
         }
-        foreach (var systemId in needsSort)
+        foreach (var key in needsSort)
         {
             token.ThrowIfCancellationRequested();
-            bySystem[systemId] = bySystem[systemId].OrderBy(p => p.Order).ThenBy(p => p.Id).ToList();
+            siblings[key] = siblings[key].OrderBy(p => p.Order).ThenBy(p => p.Id).ToList();
         }
 
         // One parent index for the whole snapshot. Lookup groups preserve
@@ -369,16 +368,18 @@ public static partial class EstimateReader
         var totals = CalculateTotals(head, rules, systems, positions, token, sumBySystem);
         // Usually input and display order coincide: reuse the exact canonical subtotal.
         // Preserve the previous decimal addition order for groups reordered after NULL normalization.
-        foreach (var systemId in needsSort)
+        foreach (var key in needsSort)
         {
-            var list = bySystem[systemId];
+            if (key.ParentId is not null) continue;
             decimal sum = 0m;
-            foreach (var p in list.Where(p => p.ParentId is null && !p.OutOfKp))
+            foreach (var p in siblings[key])
             {
+                token.ThrowIfCancellationRequested();
+                if (p.OutOfKp) continue;
                 var amount = p.Qty * p.Price;
                 sum += roundRows ? Money.Round2(amount) : amount;
             }
-            sumBySystem[systemId] = sum;
+            sumBySystem[key.SystemId] = sum;
         }
 
         decimal GroupMaterial(SystemRow system) =>
@@ -410,21 +411,16 @@ public static partial class EstimateReader
 
         void AddPositions(SystemRow system, int level)
         {
-            if (!bySystem.TryGetValue(system.Id, out var list)) return;
-
-            // bySystem is already ordered by Order, then Id. ToLookup
-            // retains that order inside each group; no second sort needed.
-            var children = list.Where(p => p.ParentId is not null)
-                               .ToLookup(p => p.ParentId!.Value);
-
-            foreach (var p in list.Where(p => p.ParentId is null))
+            if (!siblings.TryGetValue((system.Id, null), out var roots)) return;
+            foreach (var p in roots)
             {
                 token.ThrowIfCancellationRequested();
                 var rowNum = numManual ? p.Num : p.OutOfKp ? "" : (num++).ToString();
                 var row = MakeRow(p, level, roundRows, sort++, rowNum);
                 rows.Add(row);
                 inOrder.Add(row);
-                foreach (var s in children[p.Id])
+                if (!siblings.TryGetValue((system.Id, p.Id), out var children)) continue;
+                foreach (var s in children)
                 {
                     token.ThrowIfCancellationRequested();
                     var child = MakeRow(s, level + 1, roundRows, sort++, numManual ? s.Num : "");

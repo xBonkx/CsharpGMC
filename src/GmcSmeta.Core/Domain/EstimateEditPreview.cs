@@ -16,7 +16,17 @@ public static class EstimateEditPreview
 
     public static EstimateDocument? TryCreate(EstimateDocument source,
         IReadOnlyList<EstimateRow> drafts, IReadOnlyList<Edit> edits,
-        IReadOnlySet<int>? deletedDraftIds = null, CancellationToken token = default)
+        IReadOnlySet<int>? deletedDraftIds = null, CancellationToken token = default) =>
+        TryCreateCore(source, drafts, edits, deletedDraftIds, token, null);
+
+    // Private to the checked Materials component-quantity projection. Normal estimate edits,
+    // groups, drafts and writes cannot opt into dependent existing positions.
+    internal static EstimateDocument? TryComponentQuantity(EstimateDocument source, Edit quantity,
+        int parent, CancellationToken token) => quantity.Field == "qty" && quantity.PositionId > 0 && parent > 0
+            ? TryCreateCore(source, [], [quantity], null, token, parent) : null;
+
+    private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,
+        IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, int? componentParent)
     {
         token.ThrowIfCancellationRequested();
         if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
@@ -84,11 +94,16 @@ public static class EstimateEditPreview
                     SqlServerDatabase.ValidateCellInput(edit.Field, edit.Input,
                         out _, out var trimmed, out var value) is not null) return null;
                 if (!AffectsMoney(edit.Field)) continue;
-                // Existing components/area summaries may affect a different
-                // position. For ordinary new components the parent was validated
-                // above, and they contribute no independent money.
-                if (row.IsAreaSummary || (row.Id > 0 && (row.IsSub || row.ParentPositionId is not null)))
-                    return null;
+                // Default to rejecting dependent existing rows. Only the checked Materials
+                // path supplies a parent, and only for a quantity on that exact direct child.
+                if (row.IsAreaSummary) return null;
+                if (componentParent is int parentId)
+                {
+                    if (!row.IsSub || row.ParentPositionId != parentId || row.OutOfKp || edit.Field != "qty" ||
+                        !byId.TryGetValue(parentId, out var owner) || owner.IsSub || owner.ParentPositionId is not null ||
+                        owner.IsAreaSummary || owner.OutOfKp || owner.SystemId != row.SystemId) return null;
+                }
+                else if (row.Id > 0 && (row.IsSub || row.ParentPositionId is not null)) return null;
                 if (edit.Field is "name" or "unit")
                 {
                     row = edit.Field == "name" ? row with { Name = trimmed } : row with { Unit = trimmed };

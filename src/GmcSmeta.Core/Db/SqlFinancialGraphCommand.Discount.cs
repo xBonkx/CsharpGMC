@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
 
 namespace GmcSmeta.Core.Db;
@@ -17,6 +18,65 @@ internal sealed partial class SqlFinancialGraphCommand
             o.Graph.Cells.ContainsKey(new(contract, o.Identity.ContractId, "smr_mode")) &&
             o.Graph.Cells.ContainsKey(new(contract, o.Identity.ContractId, "smr_amount")) &&
             o.Graph.Cells.ContainsKey(new(contract, o.Identity.ContractId, "name"));
+    }
+
+    internal sealed record DiscountPriceDisplay(EstimateDocument Money, IReadOnlyDictionary<int,decimal> Prices);
+
+    // Only the ordinary, entirely represented KP: no formulas, linked financial
+    // graph, area or separate SMR write. Project prepared FLOATs, never reapply
+    // the percentage or use the approximation displayed by the discount dialog.
+    internal DiscountPriceDisplay? PreviewEstimatePriceDiscount(EstimateDocument source)
+    {
+        if (!SupportsEstimatePriceDiscount(original) || original.Identity is not
+                { Kind: "kp", StageOf: null, AgreementId: null, BaseContractId: null } ||
+            source.Locked || source.MoneyFromStages || source.RoundRows is null ||
+            source.ContractId != original.Identity.ContractId || source.Totals.Id != source.ContractId ||
+            source.Totals.Kind != "kp" || source.Totals.DiscountPercent != 0m) return null;
+        var cells = original.Graph.Cells;
+        if (cells.Keys.Any(k => k.Entity is SqlWriteEntity.Act or SqlWriteEntity.ActLine ||
+                k.Entity == SqlWriteEntity.Contract && k.Id != source.ContractId)) return null;
+        var nativeSystems = cells.Where(p => p.Key.Entity == SqlWriteEntity.System && p.Key.Field == "contract_id" &&
+                p.Value.MatchesNative((long)source.ContractId)).Select(p => p.Key.Id).ToHashSet();
+        if (!nativeSystems.SetEquals(source.Rows.Where(r => r.IsSystem).Select(r => (long)r.SystemId))) return null;
+        var ids = cells.Keys.Where(k => k.Entity == SqlWriteEntity.Position && k.Field == "system_id")
+            .Select(k => k.Id).ToHashSet();
+        var rows = new Dictionary<long, EstimateRow>();
+        foreach (var row in source.Rows.Where(r => !r.IsSystem))
+        {
+            bool Match(string field, object? value) => cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, field),
+                out var native) && native.MatchesNative(value);
+            if (!ids.Remove(row.Id) || !rows.TryAdd(row.Id, row) || row.IsSub || row.IsAreaSummary ||
+                row.OutOfKp || row.ParentPositionId is not null || !EmptyFormula(row.Formulas) ||
+                !Match("parent_id", null) || !Match("out_of_kp", false) || !Match("system_id", (long)row.SystemId) ||
+                !cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, "formulas"), out var formula) ||
+                formula.Value is not (null or string) || !EmptyFormula(formula.Value as string) ||
+                !cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, "qty"), out var qty) ||
+                !TryAmount(qty.Value, out var quantity) || quantity != row.Qty ||
+                !cells.TryGetValue(new(SqlWriteEntity.Position, row.Id, "price"), out var price) ||
+                !TryAmount(price.Value, out var amount) || amount != row.Price) return null;
+        }
+        if (ids.Count != 0) return null;
+        var prices = new Dictionary<int, decimal>();
+        var edits = new List<EstimateEditPreview.Edit>();
+        foreach (var change in Intent.Changes)
+        {
+            if (change.Expected.Equals(change.Desired)) continue;
+            if (change.Target is not { Entity: SqlWriteEntity.Position, Field: "price" } ||
+                !rows.TryGetValue(change.Target.Id, out var row) ||
+                !TryAmount(change.Desired.Value, out var price) || !prices.TryAdd(row.Id, price)) return null;
+            edits.Add(new(row.Id, "price", price.ToString(CultureInfo.InvariantCulture)));
+        }
+        return edits.Count > 0 && EstimateEditPreview.TryCreate(source, edits) is { } money ? new(money, prices) : null;
+
+        static bool EmptyFormula(string? value) => string.IsNullOrWhiteSpace(value) || value.Trim() == "{}";
+        static bool TryAmount(object? value, out decimal amount)
+        {
+            amount = 0m;
+            if (value is null) return true;
+            if (value is not double d || !double.IsFinite(d) || d < 0 || d > (double)NumberText.MaxNumber) return false;
+            amount = Money.FromDouble(d);
+            return true;
+        }
     }
 
     internal static SqlFinancialGraphCommand CreateEstimatePriceDiscount(SqlFinancialGraphOriginal o,

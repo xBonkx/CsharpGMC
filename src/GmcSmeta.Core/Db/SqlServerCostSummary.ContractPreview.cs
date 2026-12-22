@@ -18,11 +18,59 @@ public static partial class SqlServerCostSummary
     // Materials has no independent document-total field. Its caller has matched the
     // complete batch postimages to the original rows and both feed checkpoints.
     internal static ContractTotals? PreviewMaterialsContract(EstimateDocument estimate, CostMaterialsData materials,
-        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token)
+        IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token,
+        (int Child, int Parent)? directComponent = null)
     {
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport) return null;
-        return PreviewContractInputs(estimate, operations, token, materials);
+        return directComponent is { } pair
+            ? PreviewComponent(estimate, materials, pair.Child, pair.Parent, operations, token)
+            : PreviewContractInputs(estimate, operations, token, materials);
+    }
+
+    private static ContractTotals? PreviewComponent(EstimateDocument estimate, CostMaterialsData materials,
+        int child, int parent, IEnumerable<IReadOnlyList<SqlWriteChange>> operations, CancellationToken token)
+    {
+        if (estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId || child <= 0 ||
+            parent <= 0 || child == parent || estimate.Locked || estimate.MoneyFromStages ||
+            operations.Take(2).ToArray() is not [var operation] || operation.Count != 2) return null;
+        // The owned component writer emits exactly the logical quantity and its own formula key.
+        // No guessed side effects or other members of an active burst. Formula replacements wait.
+        var quantity = operation.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty"));
+        if (quantity is null || !operation.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty") &&
+            c.Expected.Equals(c.Desired)) || quantity.Expected.Equals(quantity.Desired) ||
+            !TryDecode(quantity.Expected.Value, out var before) || !TryDecode(quantity.Desired.Value, out var after)) return null;
+
+        // Both readers must agree on this exact simple family, including invisible children.
+        // Never mistake an area, a moved row, a nested or an extra child for the proven pair.
+        CostMaterialsPosition? leaf = null, root = null;
+        foreach (var p in materials.Positions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (p.ParentId == child || p.ParentId == parent && p.Id != child) return null;
+            if (p.Id == parent) { if (root is not null) return null; root = p; }
+            if (p.Id == child) { if (leaf is not null) return null; leaf = p; }
+        }
+        if (root is not { ParentId: null, IsAreaSummary: false, Work: false } ||
+            leaf is not { IsAreaSummary: false, Work: false } || leaf.ParentId != parent ||
+            leaf.SystemId != root.SystemId || leaf.Qty != before) return null;
+        var seen = 0;
+        foreach (var row in estimate.Rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.IsSystem) continue;
+            if (row.ParentPositionId == child || row.ParentPositionId == parent && row.Id != child) return null;
+            var material = row.Id == child ? leaf : row.Id == parent ? root : null;
+            if (material is null) continue;
+            if (row.ParentPositionId != material.ParentId || row.IsSub != material.ParentId.HasValue ||
+                row.IsAreaSummary || row.OutOfKp || row.SystemId != material.SystemId || row.Qty != material.Qty ||
+                row.Price != material.Price || row.Name != material.Name || row.Unit != material.Unit) return null;
+            seen++;
+        }
+        if (seen != 2) return null;
+        var projected = EstimateEditPreview.TryComponentQuantity(estimate, new(child, "qty",
+            after.ToString(CultureInfo.InvariantCulture)), parent, token);
+        return projected?.Totals == estimate.Totals ? estimate.Totals : null;
     }
 
     private static ContractTotals? PreviewContractInputs(EstimateDocument estimate,
@@ -75,13 +123,14 @@ public static partial class SqlServerCostSummary
         return originals.Count == 0 ? EstimateEditPreview.TryCreate(estimate, [], edits, token: token)?.Totals : null;
 
         static bool Ordinary(EstimateRow row) => !row.IsSub && row.ParentPositionId is null && !row.IsAreaSummary && !row.OutOfKp;
-        static bool TryDecode(object? raw, out decimal value)
-        {
-            value = 0m;
-            if (raw is null) return true;
-            if (raw is not double number || !double.IsFinite(number) || number < 0 || number > (double)NumberText.MaxNumber)
-                return false;
-            value = Money.FromDouble(number); return true;
-        }
+    }
+
+    private static bool TryDecode(object? raw, out decimal value)
+    {
+        value = 0m;
+        if (raw is null) return true;
+        if (raw is not double number || !double.IsFinite(number) || number < 0 || number > (double)NumberText.MaxNumber)
+            return false;
+        value = Money.FromDouble(number); return true;
     }
 }

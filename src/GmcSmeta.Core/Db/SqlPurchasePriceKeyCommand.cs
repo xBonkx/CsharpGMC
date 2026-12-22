@@ -52,6 +52,26 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
         Intent.OperationId != other.Intent.OperationId && SqlPlainPositionRead.SameIdentity(originals[0].Identity, other.originals[0].Identity) &&
         !WritesDependency(Intent, other.Intent) && !WritesDependency(other.Intent, Intent);
 
+    // Admission only. The existing FIFO, group fence, SQL CAS and both inverse
+    // factories still execute independently against their own originals.
+    internal bool AllowsIndependentEstimateNumber(SqlPurchasePriceKeyCommand next)
+    {
+        if (Field != SqlPositionNumericField.PurchasePrice || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
+            originals.Length != 2 || Intent.AtomicGroupId is null || !RequiresInEstimate || FixtureNonce is null ||
+            next.FixtureNonce != FixtureNonce || Intent.ProtocolEpoch != next.Intent.ProtocolEpoch ||
+            Intent.ClientSessionId != next.Intent.ClientSessionId || Intent.OperationId == next.Intent.OperationId ||
+            next.Field is not (SqlPositionNumericField.Quantity or SqlPositionNumericField.SalePrice or SqlPositionNumericField.WorkPrice) ||
+            next.originals is not [var cell] || next.Intent.AtomicGroupId is not null || !next.RequiresInEstimate ||
+            next.HasDisplayedGroup || next.RequiresOwnedMaterialsJournalProof || next.RequiresOwnedClipboardPriceJournalProof ||
+            cell.Identity is not { ParentId: null, StageSourceId: null, ComponentNumeric: false } ||
+            cell.Identity.ContractId != originals[0].Identity.ContractId || cell.Identity.ObjectId != originals[0].Identity.ObjectId ||
+            originals.Any(row => row.Identity.PositionId == cell.Identity.PositionId)) return false;
+        static bool Literal(SqlPurchasePriceKeyCommand c, int i) =>
+            c.Changes(i) is { Formula: { Expected.Value: null, Desired.Value: null }, Price.Desired.Value: double };
+        return Literal(this, 0) && Literal(this, 1) && Literal(next, 0) &&
+            !WritesDependency(Intent, next.Intent) && !WritesDependency(next.Intent, Intent);
+    }
+
     private static bool WritesDependency(SqlWriteIntent first, SqlWriteIntent second) =>
         first.Changes.Any(write => second.Changes.Any(c => c.Target == write.Target) ||
             second.Expectations.Any(read => read.Target == write.Target));

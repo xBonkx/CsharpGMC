@@ -944,6 +944,23 @@ internal sealed class SqlActChargeCommand : ISqlWriteAdapter
     internal static SqlWriteTarget Target(SqlActChargeOriginal original) =>
         new(SqlWriteEntity.Act,original.ActId,SqlActChargeOriginal.Column(original.Field));
 
+    // ReadPlainBatches and the formula graph both capture a native PNR header in
+    // the same SQL Snapshot as the published sheet. It proves only this one
+    // scalar, never other charges or the financial/linked opening graph.
+    internal bool ProvesPlainPnrReadback(long contractId,long actId,SqlWriteReceipt receipt,
+        SqlActChargeOriginal? observed) =>
+        originals is [var before] && before.Field==SqlActChargeField.Pnr &&
+        !before.SpecialFinancialCharge && !RequiresTerminalGraph &&
+        before.Identity is {Signed:false,Form:"",DocumentKind:"main",LinkedInitialNet:null,
+            GrossAdjustmentCents:0,ExplicitGroup:null,GroupFingerprint:null} &&
+        before.ActId==actId && before.Identity.ContractId==contractId &&
+        observed is {Field:SqlActChargeField.Pnr,FullRestOnly:false,SpecialFinancialCharge:false,
+            ExtraFinancialStorageDigest:null,OrdinaryInitialSignedPeer:null} &&
+        observed.ActId==actId && observed.Identity.SameNative(before.Identity) &&
+        receipt.OperationId==Intent.OperationId && receipt.ClientSessionId==Intent.ClientSessionId &&
+        receipt.RequestFingerprint==Intent.RequestFingerprint && receipt.Changes is [var change] &&
+        change.Target==Target(before) && change.Before.Equals(before.Value) && change.After.Equals(observed.Value);
+
     internal SqlActChargeCommand CreateInverse(Guid owner,SqlWriteExecutionResult result,Guid operation)
     {
         var receipt=SqlWriteReceipt.RequireConfirmed(owner,Intent,result);

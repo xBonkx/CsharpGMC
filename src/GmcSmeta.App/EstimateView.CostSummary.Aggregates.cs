@@ -18,7 +18,8 @@ public partial class EstimateView
                 row.NoCost, row.NoPrice, row.NowCost, row.NowSell);
         return amounts;
     }
-    private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null, SummaryRow? PriceOwner = null, IReadOnlyList<SqlWriteChange>? Inputs = null);
+    private sealed record SummaryMoneyDraft(IReadOnlyDictionary<long, CostSummaryRow> Rows, bool Complete, bool FixedDocument, bool Text = false, Action? FinishIdleRow = null, SummaryRow? PriceOwner = null, IReadOnlyList<SqlWriteChange>? Inputs = null,
+        Func<CancellationToken, IReadOnlyDictionary<long, CostSummaryRow>?>? TextRows = null);
     // Each admitted burst member owns its own entry; a rejected/late reply may only remove that entry.
     private readonly Dictionary<Guid, SummaryMoneyDraft> _summaryMoneyDrafts = new();
     private readonly GridSearchRequestSlot _summaryMoneyRequest = new();
@@ -182,8 +183,16 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? WithSummaryText(Action<PendingCellOutcome>? cell, SqlWritePreparedCommand prepared)
     {
         if (_costSummaryData is not { } data) return cell;
-        var rows = SqlServerCostSummary.PreparedSummaryTextRows(data, prepared.Intent.Changes);
-        return WithSummaryDraft(cell, prepared, new(rows ?? new Dictionary<long, CostSummaryRow>(), rows is not null, rows is not null, Text: true));
+        var identity = prepared.Adapter as SqlEstimateIdentityCommand;
+        var vacant = identity is { IsCostTabRootText: true } && prepared.Intent.Changes is [{ Target.Id: var position }] &&
+            _scopedCellBurst is { Running: true, CostTabOwner: not null } burst &&
+            burst.Accepted.Any(c => ReferenceEquals(c.Command, prepared)) && SummarySupplierSelectionDocument
+            ? _scopedSummarySuppliers?.GetValueOrDefault(position) : null;
+        // The label is already painted. Resolve even an unindexed snapshot on the projection
+        // worker; the next independent editor need not wait for a scan or for the SQL receipt.
+        return WithSummaryDraft(cell, prepared, new(new Dictionary<long, CostSummaryRow>(), true, true, Text: true,
+            Inputs: [], TextRows: token => SqlServerCostSummary.PreparedSummaryTextRows(data,
+                prepared.Intent.Changes, identity, vacant, token)));
     }
 
     private Action<PendingCellOutcome>? WithSummaryDraft(Action<PendingCellOutcome>? cell,
@@ -284,6 +293,19 @@ public partial class EstimateView
             ReferenceEquals(observed, _summaryFeedObserved) && ReferenceEquals(data, _costSummaryData) &&
             ReferenceEquals(baseline, _summaryAggregateBaseline) && _summaryDeferredRows is null;
 
+        void RestoreFrame(bool retryOnIdle, bool afterIdle = false)
+        {
+            if (!Current()) return;
+            RestoreSummaryMoneyShape(Current);
+            if (!Current()) return;
+            ClearSummaryAggregateLabels();
+            if (Current()) PaintSummaryTileValues(baseline, _summaryMissingIndex);
+            if (Current()) ShowSummaryMissingCaption();
+            if (!retryOnIdle || !Current() || _summaryConfirmedOrder is null) return;
+            _summaryRetryFrame = () => RestoreFrame(true, true);
+            if (!afterIdle) ScheduleSummaryDeferredFrame();
+        }
+
         if (!Current()) return;
         try
         {
@@ -291,20 +313,25 @@ public partial class EstimateView
             var cannotProject = drafts.Length == 0 || drafts.Any(d => !d.Complete);
             if (discardPrevious || cannotProject)
             {
-                RestoreSummaryMoneyShape(Current);
-                ClearSummaryAggregateLabels();
-                if (Current()) PaintSummaryTileValues(baseline, _summaryMissingIndex);
-                if (Current()) ShowSummaryMissingCaption();
+                RestoreFrame(retryOnIdle: cannotProject);
                 if (cannotProject || !Current()) return;
             }
             var options = CaptureSummaryProjectionOptions();
             var cache = CaptureSummaryPreparationCache();
-            var rowImages = drafts.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner))
-                .Select(d => d.Rows).Concat(_summaryCombinedPrices.Values).ToArray();
+            var singles = drafts.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner)).ToArray();
+            var combined = _summaryCombinedPrices.Values.ToArray();
             var stableDocument = drafts.All(d => d.FixedDocument);
             var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null);
             var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups, bool SameMembers, ContractTotals? Contract)>(() =>
             {
+                var rowImages = new List<IReadOnlyDictionary<long, CostSummaryRow>>(combined);
+                foreach (var draft in singles)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var rows = draft.TextRows is null ? draft.Rows : draft.TextRows(token);
+                    if (rows is null) return default;
+                    rowImages.Add(rows);
+                }
                 var next = SqlServerCostSummary.OverlaySummaryMoney(data, rowImages, options.MissingMask,
                     out var sameMembers, token);
                 if (next is null) return default;
@@ -314,7 +341,7 @@ public partial class EstimateView
                     next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
                 var projected = PrepareSummaryProjection(next, options, token, cache);
                 // Only monetary labels from the detached projection; never publish its editors, positions or cursors.
-                var touched = drafts.SelectMany(d => d.Rows.Keys).ToHashSet();
+                var touched = rowImages.SelectMany(rows => rows.Keys).ToHashSet();
                 var groups = projected.Result.Rows.Where(r => r.IsTotalRow ||
                     (r.IsSystemHeader || r.IsMerged) && r.MemberIds.Any(touched.Contains))
                     .ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
@@ -325,13 +352,13 @@ public partial class EstimateView
             void Apply(bool afterIdle)
             {
                 if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
-                ClearSummaryAggregateLabels();
-                if (!Current()) return;
-                if (computed.Contract is not null && !SameContractBasis())
+                if (computed.View is null || computed.Contract is not null && !SameContractBasis())
                 {
-                    PaintSummaryTileValues(baseline, _summaryMissingIndex);
+                    RestoreFrame(retryOnIdle: true, afterIdle);
                     return;
                 }
+                ClearSummaryAggregateLabels();
+                if (!Current()) return;
                 var knownDocument = stableDocument || computed.Contract is not null;
                 var textMoved = drafts.Any(d => d.Text);
                 bool cohortShown = computed.SameMembers && !textMoved;
@@ -345,7 +372,7 @@ public partial class EstimateView
                             draft.FinishIdleRow?.Invoke();
                             if (!HasGridEdit(grid!)) break;
                         }
-                    var layoutApplied = TryShowSummaryMoneyShape(view.Result, stableDocument, Current, out var shown);
+                    var layoutApplied = TryShowSummaryMoneyShape(view.Result, knownDocument, Current, out var shown);
                     cohortShown = layoutApplied || computed.SameMembers && !textMoved && !_summaryReadOnlyShape;
                     if (layoutApplied) _summaryDraftShown = shown;
                     else if (Current())
@@ -387,11 +414,7 @@ public partial class EstimateView
         catch (Exception ex)
         {
             System.Diagnostics.Trace.WriteLine(ex);
-            if (!Current()) return;
-            RestoreSummaryMoneyShape(Current);
-            ClearSummaryAggregateLabels();
-            if (Current()) PaintSummaryTileValues(baseline, _summaryMissingIndex);
-            if (Current()) ShowSummaryMissingCaption();
+            RestoreFrame(retryOnIdle: true);
         }
     }
 

@@ -992,11 +992,25 @@ public partial class EstimateView
         }
         try
         {
-            var command = SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis.Original,
-                result.Percent, result.Smr, result.WholeRubles, Guid.NewGuid(), _scopedSession);
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command), "Скидка на расценки",
+            var session = _scopedSession;
+            bool Current() => ownerCurrent() && session == _scopedSession && nonce == _scopedReadNonce &&
+                ReferenceEquals(cursor, _scopedCursor) && ReferenceEquals(basis, _scopedEstimateFinancial) &&
+                ReferenceEquals(estimate, _estimate) && connectionString == _sqlConnectionString &&
+                !_serverConflict && _publishedEstimateRevision == _serverRevision;
+            var paint = CanShowScopedPriceDiscount && !result.Smr;
+            var (prepared, projection) = await Task.Run(() =>
+            {
+                var command = SqlFinancialGraphCommand.CreateEstimatePriceDiscount(basis.Original,
+                    result.Percent, result.Smr, result.WholeRubles, Guid.NewGuid(), session);
+                return (SqlWriteExecutor.Prepare(command.Intent, command),
+                    paint ? command.PreviewEstimatePriceDiscount(estimate) : null);
+            });
+            if (!Current() || !ScopedPriceDiscountReady(estimate))
+                throw new SqlWriteDependencyException("Смета изменилась во время подготовки скидки. Обновите смету.");
+            var display = ScopedPriceDiscountDisplay(estimate, projection, Current);
+            await SubmitScopedEstimateAsync(prepared, "Скидка на расценки",
                 "price", result.Percent.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ownerBeforeAdmission: ownerCurrent);
+                ownerBeforeAdmission: Current, cellOutcome: display.Complete, displayAccepted: display.Begin);
         }
         catch (Exception ex) { SetStatus(ex.Message, true); }
     }

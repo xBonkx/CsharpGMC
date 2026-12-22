@@ -11,6 +11,7 @@ public partial class EstimateView
         IReadOnlyDictionary<long, CostMaterialsPosition> After)
     {
         internal MaterialDisplayCell? Scalar { get; set; }
+        internal (int Child, int Parent)? DirectComponent { get; set; }
         internal IReadOnlyList<SqlWriteChange>? Inputs { get; init; }
         // Only two independently admitted, literal prices on the same immutable ordinary row may compose.
         internal static CostMaterialsPosition? Join(long id, MaterialMoneyBatch a, MaterialMoneyBatch b)
@@ -180,6 +181,7 @@ public partial class EstimateView
             }
             var batches = pending.Select(v => v.Batch!).Distinct().ToArray();
             bool AllPending() => pending.All(v => v.SettledAfter == long.MaxValue);
+            var directComponent = batches is [var only] ? only.DirectComponent : null;
             var projectContract = AllPending() && SameContractBasis() && batches.All(b => b.Inputs is not null);
             var (projected, contract) = await Task.Run(() =>
             {
@@ -187,7 +189,7 @@ public partial class EstimateView
                 // Only complete batches with the original immutable rows contribute. Never infer
                 // the contract total from the visible group, formatted cells or Materials tiles.
                 var total = aggregate is not null && projectContract ?
-                    SqlServerCostSummary.PreviewMaterialsContract(estimate!, data, batches.Select(b => b.Inputs!), request.Token) : null;
+                    SqlServerCostSummary.PreviewMaterialsContract(estimate!, data, batches.Select(b => b.Inputs!), request.Token, directComponent) : null;
                 return (aggregate, total);
             }, request.Token);
             if (!Current()) return;
@@ -195,8 +197,11 @@ public partial class EstimateView
             if (Current() && contract is not null && AllPending() && SameContractBasis() && MaterialsView is { } view)
             {
                 var label = view.MatContractPreview;
-                label.Text = $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
-                label.ToolTip = $"До подтверждения записи: СМР {MatMoney(contract.Smr)} ₽, НДС {MatMoney(contract.Vat)} ₽, " +
+                label.Text = directComponent is not null
+                    ? $"К оплате без изменения: {MatMoney(contract.Total)} ₽ · предварительно"
+                    : $"По договору к оплате: {MatMoney(contract.Total)} ₽ · предварительно";
+                var vatLabel = estimate!.VatTop ? "НДС сверху" : "в том числе НДС";
+                label.ToolTip = $"До подтверждения записи: СМР {MatMoney(contract.Smr)} ₽, {vatLabel} {MatMoney(contract.Vat)} ₽, " +
                     $"скидка {MatMoney(contract.DiscountAmount)} ₽.";
                 label.Visibility = System.Windows.Visibility.Visible;
             }

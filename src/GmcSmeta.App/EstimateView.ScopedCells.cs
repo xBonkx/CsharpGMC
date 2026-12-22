@@ -54,8 +54,8 @@ public partial class EstimateView
         internal SqlWriteReceipt? ConfirmedReceipt { get; set; }
     }
 
-    // One ordinary purchase-price pair may be followed only by notes outside
-    // both member rows. No group member is rebased from a scalar receipt.
+    // The pair owns both member rows. A subsequent direct numeric edit needs
+    // a separate ordinary leaf, its own literal basis and disjoint intents.
     private sealed record EstimatePurchasePair(Guid Operation, string Key, long[] Members)
     {
         internal bool AllowsNext(long id, string? field) => field == "note" && !Members.Contains(id);
@@ -244,6 +244,17 @@ public partial class EstimateView
             () => BeginScopedPricePreview(row, field, input), estimateRow: row);
     }
 
+    private bool HasIndependentPairNumberSource(ScopedCellBurst burst, EstimatePurchasePair pair,
+        EditableEstimateRow row, string? field) =>
+        OrdinaryEstimateMoneyOwner && field is ("qty" or "price" or "work_price") &&
+        !row.IsVirtual && !row.IsSub && !row.IsSystem && !row.IsAreaSummary && !row.OutOfKp &&
+        !pair.Members.Contains(row.Id) && _scopedCells is { } cells &&
+        cells.Numbers.TryGetValue((row.Id, field), out var number) && number.FormulaEvidence.Value is null &&
+        _scopedEstimateIdentity is { } identity && ReferenceEquals(_scopedIdentityCursor, burst.Cursor) &&
+        identity.Nonce == burst.Nonce && identity.Owner.ContractId == _contractId &&
+        identity.Rows.TryGetValue(row.Id, out var leaf) && leaf is { Parent: null, StageSource: null } &&
+        !identity.HasChildren(row.Id) && !burst.Accepted.Any(a => a.Id == row.Id && a.Command.Adapter is SqlPurchasePriceKeyCommand);
+
     private bool IsOrdinaryEstimatePurchasePair(EditableEstimateRow row, string field, string input,
         long[] ids, ScopedCells cells) =>
         _scopedCellBurst is null && !_scopedWritePending && OrdinaryEstimateMoneyOwner && field == "purchase_price" &&
@@ -310,10 +321,20 @@ public partial class EstimateView
         }
         var pair = burst.PurchasePair;
         var groupPrice = pair?.Operation == prepared.Intent.OperationId;
-        if (pair is not null && !groupPrice && !(pair.AllowsNext(id, field) &&
-            prepared.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } &&
-            prepared.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Position, Field: "note" } target }] &&
-            target.Id == id)) return false;
+        if (pair is not null && !groupPrice)
+        {
+            var note = pair.AllowsNext(id, field) && prepared.Adapter is SqlSchema32NoteCommand { IsDirectEstimateTextReadback: true } &&
+                prepared.Intent.Changes is [{ Target: { Entity: SqlWriteEntity.Position, Field: "note" } target }] && target.Id == id;
+            if (!note && !(estimateRow is not null && estimateRow.Id == id && input.Length is > 0 and <= 32 && !string.IsNullOrWhiteSpace(input) &&
+                HasIndependentPairNumberSource(burst, pair, estimateRow, field) &&
+                burst.Accepted[0].Command.Adapter is SqlPurchasePriceKeyCommand first && first.Intent.OperationId == pair.Operation &&
+                prepared.Adapter is SqlPurchasePriceKeyCommand next && SqlPositionNumericPolicy.Column(next.Field) == field &&
+                next.PositionIds.SequenceEqual([id]) && first.AllowsIndependentEstimateNumber(next)))
+            {
+                SetStatus("Для этой правки дождитесь сверки групповой закупочной цены.", true);
+                return false;
+            }
+        }
         var recovery = groupPrice ? _cellRecovery.Begin(pair!.Members, field, input, name) : prepared.Adapter is SqlTotalsArticleCommand
             ? _cellRecovery.BeginContract(_contractId, field, input, name) : _cellRecovery.Begin([id], field, input, name);
         var queue = GetOrCreateScopedQueue(burst.Connection, burst.Cursor.ProtocolEpoch);
@@ -897,8 +918,9 @@ public partial class EstimateView
 
     private bool CanEditScopedCell(EditableEstimateRow row, string? field)
     {
-        if (_scopedCellBurst?.PurchasePair is { } pair &&
-            (row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary || !pair.AllowsNext(row.Id, field))) return false;
+        if (_scopedCellBurst is { PurchasePair: { } pair } groupBurst &&
+            (row.IsVirtual || row.IsSub || row.IsSystem || row.IsAreaSummary ||
+                !pair.AllowsNext(row.Id, field) && !HasIndependentPairNumberSource(groupBurst, pair, row, field))) return false;
         if (field is "name" or "unit") return CanEditIdentityCell(row, field);
         if (CanEditIdentityCell(row, field) || CanEditFinancialCell(row, field)) return true;
         if (_estimate is not { } estimate || estimate.Locked && field != "purchase_price" ||

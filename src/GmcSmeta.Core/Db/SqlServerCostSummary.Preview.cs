@@ -164,17 +164,40 @@ public static partial class SqlServerCostSummary
 
     // Only the prepared native value decides membership, never what was typed in the editor.
     internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummaryTextRows(CostSummaryData data,
-        IReadOnlyList<SqlWriteChange> changes)
+        IReadOnlyList<SqlWriteChange> changes, SqlEstimateIdentityCommand? identity = null,
+        SummarySupplierWitness? vacant = null, CancellationToken token = default)
     {
         if (changes is not [{ Target: { Entity: SqlWriteEntity.Position, Field: "name" or "unit" } target } c] ||
             c.Expected.Value is not (null or string) || c.Desired.Value is not (null or string) ||
-            !CostRowPreview.TryGetUniqueById(data.Rows, target.Id, PreviewRowId, out var row) || row is null)
+            !CostRowPreview.TryGetUniqueById(data.Rows, target.Id, PreviewRowId, out var row, token) || row is null)
             return null;
         var name = target.Field == "name";
         var value = (string?)c.Desired.Value ?? "";
-        if ((name ? row.Name : row.Unit) != ((string?)c.Expected.Value ?? "") ||
-            name && EstimateStatistics.IsWorkName(value) != row.Work) return null;
-        return new Dictionary<long, CostSummaryRow> { [row.Id] = name ? row with { Name = value } : row with { Unit = value } };
+        if ((name ? row.Name : row.Unit) != ((string?)c.Expected.Value ?? "")) return null;
+        var work = name ? EstimateStatistics.IsWorkName(value) : row.Work;
+        if (work != row.Work)
+        {
+            // Only the admitted ordinary cost-tab root writer owns this rename and catalog
+            // assignment. SQL fences children, stage/act references and the catalog receipt.
+            // Neither the four Summary columns nor contractual Totals depend on this label.
+            if (!work || EstimateStatistics.IsWorkName(row.Name) || identity is not { IsCostTabRootText: true } ||
+                !ReferenceEquals(identity.Intent.Changes, changes) || row is not { ProcurementIdentityKnown: true,
+                    NativeProcurementId: null, Fact: false, FactPrice: null, Supplier.Length: 0, Kids: false, ComponentCost: 0m } ||
+                row.UCost != row.Plan || vacant is not { IsProcurementAbsent: true, NativeInvoiceFact: null, SupplierId: null,
+                    SupplierName: null, Source.Length: 0, Form: "" or "kp" } || vacant.SystemId != row.SystemId ||
+                vacant.PositionName != row.Name || vacant.Unit != row.Unit || data.DocumentTotals is not { Kind: "kp" } totals ||
+                data.Origin?.ContractId != totals.Id || totals.Form != vacant.Form || totals.Smr != data.SmrContract) return null;
+            bool Witness(SqlWriteEntity entity, long id, string field, object? expected) =>
+                identity.Intent.Expectations.Any(e => e.Target.Entity == entity && e.Target.Id == id &&
+                    e.Target.Field == field && e.Expected.MatchesNative(expected));
+            if (!Witness(SqlWriteEntity.Contract, totals.Id, "object_id", vacant.ObjectId) ||
+                !Witness(SqlWriteEntity.Contract, totals.Id, "form", vacant.Form) ||
+                !Witness(SqlWriteEntity.Contract, totals.Id, "company_id", null) ||
+                !Witness(SqlWriteEntity.Position, row.Id, "unit", vacant.Unit) ||
+                !Witness(SqlWriteEntity.Position, row.Id, "system_id", vacant.SystemId) ||
+                !Witness(SqlWriteEntity.Position, row.Id, "catalog_item_id", vacant.CatalogId)) return null;
+        }
+        return new Dictionary<long, CostSummaryRow> { [row.Id] = name ? row with { Name = value, Work = work } : row with { Unit = value } };
     }
 
     internal static IReadOnlyDictionary<long, CostSummaryRow>? PreparedSummarySupplierRows(CostSummaryData data,

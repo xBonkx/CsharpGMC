@@ -224,6 +224,7 @@ public partial class EstimateView
 
     private void ResetCellMoneyPreview()
     {
+        _clearScopedDiscountDisplay?.Invoke();
         ++_cellMoneyGeneration;
         _cellMoneyCalculation.Cancel();
         if (_cellMoneyPreviewActive)

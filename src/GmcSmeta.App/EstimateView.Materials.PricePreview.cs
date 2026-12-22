@@ -382,6 +382,16 @@ public partial class EstimateView
     private Action<PendingCellOutcome>? BeginMaterialQuantityMoney(MaterialsRow row, IReadOnlyList<long> ids, SqlWritePreparedCommand prepared)
     {
         if (PreparedMaterialMoneyRow(row, ids, prepared, "qty") is not { } display) return null;
+        if (display.PreparedMoneyBatch is { } batch && row.IsSub && !row.HasChildren &&
+            row.Source is { ParentId: long parent, IsAreaSummary: false, Work: false } child &&
+            row.Parent?.Source is { ParentId: null, IsAreaSummary: false, Work: false } root &&
+            root.Id == parent && root.SystemId == child.SystemId && parent is > 0 and <= int.MaxValue &&
+            child.Id is > 0 and <= int.MaxValue && ids is [var id] && id == child.Id &&
+            prepared.Adapter is SqlPurchasePriceKeyCommand { Field: SqlPositionNumericField.Quantity,
+                RequiresOwnedFormulaCreationJournalProof: true, ComponentPositionIds: [var nativeChild] } &&
+            nativeChild == child.Id && prepared.Intent.Expectations.Any(e =>
+                e.Target == new SqlWriteTarget(SqlWriteEntity.Position, child.Id, "parent_id") && e.Expected.MatchesNative(parent)))
+            batch.DirectComponent = ((int)child.Id, (int)parent);
         var owner = new MaterialPaintOwner(_materialsFeedVisit, _contractId, _scopedReadNonce, _materialsData);
         return PaintMaterialsCell(row, display.MarkupText, MaterialDisplayCell.Markup, owner, display);
     }
