@@ -9,14 +9,15 @@ public static partial class SqlServerCostSummary
 {
     // One network command, five ordered result sets. Keep the SELECT
     // projections and row order identical to the separate reads.
-    private const string SummarySystemsSql =
-        "SELECT id,name,parent_id FROM dbo.systems WHERE contract_id=@id ORDER BY [order],id";
+    private const string SummarySystemsFrom = " FROM dbo.systems WHERE contract_id=@id ORDER BY [order],id";
+    private const string SummarySystemsSql = "SELECT id,name,parent_id" + SummarySystemsFrom;
 
-    private const string SummaryPositionColumns =
+    private const string SummaryPositionPrefix =
         "SELECT p.id, p.system_id, p.name, p.unit, p.qty, p.price, p.purchase_price, " +
         "p.work_cost, p.work_sell, p.out_of_kp, p.parent_id, " +
-        "pr.cost_price, sup.name, " +
-        "c.smr_mode, p.cost_color, p.cost_note";
+        "pr.cost_price, sup.name, ";
+    private const string SummaryPositionTail = ", p.cost_color, p.cost_note";
+    private const string SummaryPositionColumns = SummaryPositionPrefix + "c.smr_mode" + SummaryPositionTail;
     private const string SummaryPositionFromSql =
         " FROM dbo.positions p " +
         "JOIN dbo.systems sy ON sy.id=p.system_id " +
@@ -29,21 +30,22 @@ public static partial class SqlServerCostSummary
     private const string FinancialPositionsSelectSql = SummaryPositionColumns + ", pr.id" + SummaryPositionFromSql;
     // Extra columns only in the owned supplier read. The existing joins,
     // command count, result sets, ordering and public/legacy shape stay intact.
-    private const string SupplierPositionsSelectSql = SummaryPositionColumns +
+    private const string SupplierEvidenceColumns =
         ", pr.id, pr.supplier_id, pr.source, c.object_id, c.form, p.catalog_item_id, " +
-        "CASE WHEN c.kind=N'kp' AND c.locked=0 AND p.stage_src IS NULL THEN 1 ELSE 0 END" +
-        SummaryPositionFromSql;
+        "CASE WHEN c.kind=N'kp' AND c.locked=0 AND p.stage_src IS NULL THEN 1 ELSE 0 END";
+    private const string SupplierPositionsSelectSql = SummaryPositionColumns + SupplierEvidenceColumns + SummaryPositionFromSql;
     private const string SummaryPositionsOrderSql = " ORDER BY sy.[order], sy.id, p.[order], p.id";
     private const string SummaryPositionsSql = SummaryPositionsSelectSql + SummaryPositionsOrderSql;
 
-    private const string SummaryComponentsSelectSql =
-        "SELECT p.parent_id, p.system_id, p.qty, p.price, p.purchase_price, p.out_of_kp, pr.cost_price " +
+    private const string SummaryComponentPrefix = "SELECT p.parent_id, p.system_id, p.qty, ";
+    private const string SummaryComponentTail = ", p.purchase_price, p.out_of_kp, pr.cost_price " +
         "FROM dbo.positions p " +
         "JOIN dbo.systems sy ON sy.id=p.system_id " +
         "JOIN dbo.contracts c ON c.id=sy.contract_id " +
         "LEFT JOIN dbo.procurement pr ON pr.position_id=p.id " +
         "WHERE sy.contract_id=@id " +
         "AND (p.parent_id IS NOT NULL OR ISNULL(p.out_of_kp,0)=1)";
+    private const string SummaryComponentsSelectSql = SummaryComponentPrefix + "p.price" + SummaryComponentTail;
     private const string SummaryComponentsOrderSql = " ORDER BY p.[order], p.id";
     private const string SummaryComponentsSql = SummaryComponentsSelectSql + SummaryComponentsOrderSql;
 
@@ -71,6 +73,63 @@ public static partial class SqlServerCostSummary
     private const string SupplierSummaryReadBatchSql =
         SummarySystemsSql + ";" + SupplierPositionsSelectSql + SummaryPositionsOrderSql + ";" +
         SummaryComponentsSql + ";" + SummaryExpensesSql + ";" + SummaryTransportSql + ";";
+
+    // Two unused display slots carry the original work price and physical component ID.
+    // Supplier ordinals (including the plain shape's ABSENCE of procurement identity)
+    // are unchanged. Only the complete owned opening uses these projections.
+    internal static string OpeningSummaryBatch(bool suppliers, bool procurement) =>
+        "SELECT id,name,parent_id,smr_amount" + SummarySystemsFrom + ";" +
+        SummaryPositionPrefix + "p.work_price" + SummaryPositionTail +
+        (suppliers ? SupplierEvidenceColumns : procurement ? ", pr.id" : "") +
+        SummaryPositionFromSql + SummaryPositionsOrderSql + ";" +
+        SummaryComponentPrefix + "p.id" + SummaryComponentTail + SummaryComponentsOrderSql + ";" +
+        SummaryExpensesSql + ";" + SummaryTransportSql + ";" + Totals.OwnedContractTermsSql;
+
+    internal sealed class OpeningClientInputs
+    {
+        private readonly Dictionary<int, decimal> _systems = new();
+        private Dictionary<long, decimal>? _workPrices;
+        private long? _lastComponent;
+        private int _componentCount;
+        private bool _incomplete;
+
+        internal void System(int id, decimal smr)
+        {
+            if (!_systems.TryAdd(id, smr)) _incomplete = true;
+        }
+
+        internal void Root(CostSummaryRow row, decimal workPrice)
+        {
+            if (!_systems.ContainsKey(checked((int)row.SystemId))) _incomplete = true;
+            if (workPrice != 0m) (_workPrices ??= new()).Add(row.Id, workPrice);
+        }
+
+        internal void Component(long? id)
+        {
+            if (id is null) { _incomplete = true; return; }
+            // ORDER BY p.[order],p.id: even for several procurement matches all
+            // occurrences of one physical position are contiguous. Costs still
+            // consume every joined row; COUNT(*) in canonical Totals does not.
+            if (_lastComponent != id) _componentCount = checked(_componentCount + 1);
+            _lastComponent = id;
+        }
+
+        internal ContractTotals? Finish(int contract, TotalsContract? header, TagRules rules,
+            IReadOnlyList<CostSummaryRow> roots, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_incomplete || header is not { } terms || terms.Id != contract) return null;
+            // Canonical Totals order is system ID, then native position order/ID.
+            // Summary groups by display section order, but each section's rows already
+            // have exactly the latter ordering. Never use planning UWsell as work_price.
+            return Totals.CalculateOneFromRows(rules, terms,
+                _systems.OrderBy(p => p.Key).Select(p => new TotalsSystem(p.Key, p.Value)),
+                roots, static r => checked((int)r.SystemId), static _ => true,
+                r => new TotalsPosition(checked((int)r.SystemId), r.Qty, r.UPrice,
+                    _workPrices?.GetValueOrDefault(r.Id) ?? 0m, false, false),
+                checked(roots.Count + _componentCount), token);
+        }
+    }
 
     internal sealed record SummarySupplierWitness(long ProcurementId, long? SupplierId, string Source,
         string? SupplierName, long SystemId, long ObjectId, string? PositionName, string? Unit, string? Form, long? CatalogId)
@@ -200,7 +259,9 @@ public static partial class SqlServerCostSummary
         var batch = supplierWitnesses is not null ? SupplierSummaryReadBatchSql :
             totalsMetadata is not null ? OwnedTotalsSummaryReadBatchSql :
             financialProcurements is null && !includeProcurementIdentity ? CostSummaryReadBatchSql : FinancialSummaryReadBatchSql;
-        using var command = new SqlCommand(openingSummary ? batch + Totals.OwnedContractBatchSql : batch, conn);
+        var client = openingSummary ? new OpeningClientInputs() : null;
+        using var command = new SqlCommand(openingSummary ? OpeningSummaryBatch(supplierWitnesses is not null,
+            financialProcurements is not null || includeProcurementIdentity) : batch, conn);
         var supplierBudgetExceeded = false;
         // A large set of missing rows must not revoke previously admitted
         // existing-row edits. Budget the opt-in additional evidence separately.
@@ -229,6 +290,7 @@ public static partial class SqlServerCostSummary
                 token.ThrowIfCancellationRequested();
                 var id = Convert.ToInt64(r.GetValue(0), CultureInfo.InvariantCulture);
                 var isSub = !r.IsDBNull(2);
+                client?.System(checked((int)id), Totals.ReadClientAmount(r, 3));
                 systems.Add((id, r.IsDBNull(1) ? "" : r.GetString(1), isSub));
                 if (isSub) systemParents[id] = Convert.ToInt64(r.GetValue(2), CultureInfo.InvariantCulture);
             }
@@ -279,6 +341,7 @@ public static partial class SqlServerCostSummary
                         r.IsDBNull(21) ? null : SqlInteger.ReadInt64(r, 21)));
                 }
                 if (!rootIds.Add(row.Id)) throw new ArgumentException($"Повторяющийся ID строки Сводной: {row.Id}.");
+                client?.Root(row, Totals.ReadClientAmount(r, 13));
                 rows.Add(row);
             }
         }
@@ -292,6 +355,7 @@ public static partial class SqlServerCostSummary
             while (r.Read())
             {
                 token.ThrowIfCancellationRequested();
+                client?.Component(r.IsDBNull(3) ? null : SqlInteger.ReadInt64(r, 3));
                 var isOutOfKp = !r.IsDBNull(5) && Convert.ToBoolean(r.GetValue(5), CultureInfo.InvariantCulture);
                 // Even a component without money (or one marked outside KP)
                 // keeps its root out of the first independent supplier route.
@@ -366,7 +430,16 @@ public static partial class SqlServerCostSummary
         // СМР документа — из проверенного Totals (Contract.stats()["smr"] эталона).
         // The owned Totals batch already has the contract inputs on this reader.
         // Consume them before Close; no second command and no MARS required.
-        if (totalsMetadata is not null || openingSummary)
+        TotalsContract? header = null;
+        if (client is not null)
+        {
+            Next();
+            rules = TagRules.Read(r);
+            Next();
+            header = Totals.ReadOwnedContractTerms(r);
+            documentTotals = null;
+        }
+        else if (totalsMetadata is not null)
         {
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
             Next();
@@ -380,10 +453,15 @@ public static partial class SqlServerCostSummary
         // This list has not been published or shared. Replace its entries by
         // index, retaining the public pure projection for borrowed collections.
         // Consume and close the reader before the CPU-only finalization.
+        if (client is not null)
+        {
+            using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
+            documentTotals = client.Finish(contractId, header, rules, rows, token);
+        }
         using (StartupTrace.Measure("cost_summary_financial_projection"))
             FinalizePrivateSummaryRows(rows, token, components);
         token.ThrowIfCancellationRequested();
-        if (totalsMetadata is null && !openingSummary && contractId > 0)
+        if (totalsMetadata is null && (!openingSummary || documentTotals is null) && contractId > 0)
         {
             using var elapsed = StartupTrace.Measure("cost_summary_contract_totals");
             documentTotals = Totals.ReadSqlBatch(conn, new ContractReadScope(new[] { contractId }), out rules,

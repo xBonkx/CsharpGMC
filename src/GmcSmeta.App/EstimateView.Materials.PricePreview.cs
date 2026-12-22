@@ -379,6 +379,60 @@ public partial class EstimateView
         return ProjectMaterialsMoney(prepared.Intent.Changes, field, sources, [row]).GetValueOrDefault(row);
     }
 
+    private bool MaterialsComponentBurstReady(MaterialsRow row)
+    {
+        if (_materialsMode != "kp" || _visibleEstimateMode != "materials" || !MaterialsPanel.IsVisible ||
+            !OrdinaryEstimateMoneyOwner || _materialsFilterDeferred || row.IsGroup || !row.IsSub || row.HasChildren ||
+            row.Source is not { IsAreaSummary: false, Work: false, ParentId: long parent } leaf ||
+            row.Parent?.Source is not { ParentId: null, IsAreaSummary: false, Work: false } root ||
+            row.PositionId != leaf.Id || root.Id != parent || root.SystemId != leaf.SystemId ||
+            !_materialsById.TryGetValue(leaf.Id, out var shown) || !ReferenceEquals(shown, leaf) ||
+            !_materialsById.TryGetValue(parent, out var shownRoot) || !ReferenceEquals(shownRoot, root) ||
+            _scopedCursor is not { IsPartial: false } owner || _scopedMaterialsCursor is not { IsPartial: false } cursor ||
+            !ReferenceEquals(cursor, _materialsFeedBasis) || !cursor.IsCompletedContinuationOf(owner) || cursor.Version != owner.Version ||
+            _materialsFeedObserved is not { } observed || !observed.IsCompletedContinuationOf(cursor) || observed.Version != cursor.Version ||
+            _scopedMaterialsCells is not { } basis || !basis.Numbers.TryGetValue((leaf.Id, "qty"), out var cell) ||
+            cell.Identity is not { ComponentNumeric: true, StageSourceId: null } || cell.Identity.ParentId != parent ||
+            cell.Identity.ProtocolEpoch != cursor.ProtocolEpoch || cell.ContractId != _contractId || cell.FormulaEvidence.Value is not null ||
+            _materialsFeedKinds?.Contains(SqlSchema32NoteCommand.CommandKind) != true ||
+            _materialsFeedKinds?.Contains(SqlPurchasePriceKeyCommand.FixtureKind) != true) return false;
+        if (_scopedCellBurst is not { } burst) return ScopedEstimateReady(_estimate!);
+        return ScopedCellBurstCurrent(burst, "materials") && burst.Accepted is [var first] && first.ConfirmedReceipt is null &&
+            first.PricePreview is not null && burst.Pending.Contains((first.Id, "qty")) && first.Command.Adapter is SqlPurchasePriceKeyCommand number &&
+            SqlServerCostSummary.LiteralMaterialComponent(number) is { } prior && prior.Child != leaf.Id &&
+            prior.Parent != parent && prior.Parent != leaf.Id && prior.Child != parent;
+    }
+
+    private void InvalidateMaterialsComponentBurstMoney(ScopedCellBurst burst)
+    {
+        if (_visibleEstimateMode == "materials" && burst.CostTabOwner is not null &&
+            burst.Accepted.Any(a => a.Command.Adapter is SqlPurchasePriceKeyCommand number &&
+                SqlServerCostSummary.LiteralMaterialComponent(number) is not null))
+            ResetMaterialsAggregate(restoreTiles: true);
+    }
+
+    private bool MaterialsComponentIntentReady(MaterialsRow row, SqlWritePreparedCommand prepared) =>
+        prepared.Adapter is SqlPurchasePriceKeyCommand number && SqlServerCostSummary.LiteralMaterialComponent(number) is { } key &&
+        key.Child == row.PositionId && key.Parent == row.Source?.ParentId &&
+        (_scopedCellBurst is null || _scopedCellBurst.Accepted is [var first] &&
+            SqlServerCostSummary.IndependentMaterialComponents(first.Command, prepared));
+
+    // The full estimate Snapshot normally has no component quantity originals. Request only
+    // these exact confirmed children; VerifyScopedFinancialReadback still checks each receipt.
+    private static long[]? MaterialsComponentReadbackIds(IEnumerable<(ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)> receipts)
+    {
+        List<long> ids = [];
+        foreach (var (adapter, receipt) in receipts)
+        {
+            if (ids.Count >= 2 || adapter is not SqlPurchasePriceKeyCommand number ||
+                SqlServerCostSummary.LiteralMaterialComponent(number) is not { } pair ||
+                receipt.OperationId != number.Intent.OperationId || receipt.ClientSessionId != number.Intent.ClientSessionId ||
+                receipt.RequestFingerprint != number.Intent.RequestFingerprint || ids.Contains(pair.Child)) return null;
+            ids.Add(pair.Child);
+        }
+        return ids.Count > 0 ? ids.ToArray() : null;
+    }
+
     private Action<PendingCellOutcome>? BeginMaterialQuantityMoney(MaterialsRow row, IReadOnlyList<long> ids, SqlWritePreparedCommand prepared)
     {
         if (PreparedMaterialMoneyRow(row, ids, prepared, "qty") is not { } display) return null;

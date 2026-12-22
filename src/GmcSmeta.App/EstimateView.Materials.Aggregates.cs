@@ -174,7 +174,8 @@ public partial class EstimateView
         }
         try
         {
-            if (pending.Length == 0 || pending.Any(v => v.Batch is null || v.Uncertain || v.SupersededFinancial))
+            if (_serverConflict || _scopedUnresolved is not null || pending.Length == 0 ||
+                pending.Any(v => v.Batch is null || v.Uncertain || v.SupersededFinancial))
             {
                 if (_materialsAggregatePainted) Paint(null);
                 return;

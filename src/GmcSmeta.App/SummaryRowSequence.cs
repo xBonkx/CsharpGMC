@@ -61,11 +61,40 @@ internal static class SummaryRowSequence
         return order;
     }
 
+    // A folded КП header retains the native IDs of *all* its filtered members.
+    // Prove the detached tree on the worker, not by inspecting the live selection:
+    // each expanded leaf appears in its own group and every match is accounted for once.
+    internal static IReadOnlySet<long>? NonmatchingFoldedOwners(IReadOnlyList<Row> rows, int matches,
+        IReadOnlySet<long> folded, IReadOnlySet<long> held, CancellationToken token)
+    {
+        if (rows.Count == 0 || !rows[^1].IsTotalRow) return null;
+        var members = new HashSet<long>();
+        var sections = new HashSet<long>();
+        var outside = held.ToHashSet();
+        for (var i = 0; i < rows.Count - 1;)
+        {
+            var header = rows[i++];
+            if (!header.IsSystemHeader || header.SupplierGroupKey is not null || header.SystemId <= 0 ||
+                header.MemberIds.Length == 0 || !sections.Add(header.SystemId)) return null;
+            var hidden = folded.Contains(header.SystemId);
+            foreach (var id in header.MemberIds)
+            {
+                token.ThrowIfCancellationRequested();
+                if (id <= 0 || !members.Add(id)) return null;
+                outside.Remove(id);
+                if (hidden) continue;
+                if (i >= rows.Count - 1 || rows[i++] is not { IsPositionRow: true, MemberIds: [var member] } leaf ||
+                    member != id || leaf.PositionId != id || leaf.SystemId != header.SystemId) return null;
+            }
+        }
+        return members.Count == matches ? outside : null;
+    }
+
     // The FIFO keeps exact row references, not just IDs. A proven nonmatch in
-    // an expanded КП view stays outside the matching groups until readback.
+    // a КП view stays outside the matching groups until readback.
     // No speculative row replaces a command owner, even transiently.
     internal static int? RetainBurstOwners(IReadOnlyList<Row> original, List<Row> order,
-        IEnumerable<long> held, bool allowOutsideFilter)
+        IEnumerable<long> held, bool allowOutsideFilter, IReadOnlySet<long>? provenOutside = null)
     {
         var ids = held.ToHashSet();
         if (ids.Count == 0) return 0;
@@ -87,6 +116,7 @@ internal static class SummaryRowSequence
         // This label has no IDs, no selection key and no write route. The
         // filtered totals therefore never imply that these positions matched.
         var pinned = owners.Where(pair => !present.Contains(pair.Key)).Select(pair => pair.Value).ToList();
+        if (provenOutside is not null && pinned.Any(row => !provenOutside.Contains(row.PositionId))) return null;
         var tail = order.Count - 1;
         order.Insert(tail, new Row { Kind = "pending", Name = "Вне фильтра до сверки" });
         order.InsertRange(tail + 1, pinned);

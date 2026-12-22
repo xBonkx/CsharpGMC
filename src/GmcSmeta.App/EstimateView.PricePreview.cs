@@ -12,7 +12,7 @@ public partial class EstimateView
     private static bool IsScopedGroupPreviewPrice(string field) => field is "price" or "purchase_price" or "work_price";
 
     private Action<PendingCellOutcome>? BeginScopedPricePreview(EditableEstimateRow row, string field, string input,
-        decimal? preparedGroupPurchase = null)
+        decimal? preparedGroupPrice = null, decimal? groupAmount = null)
     {
         bool RowCurrent() => row.IsGroup ? EstimateGrid.Items.Contains(row) : _rows.Contains(row);
         if (field is not ("price" or "purchase_price" or "work_price" or "qty") ||
@@ -28,20 +28,27 @@ public partial class EstimateView
         // the reader only for an ordinary root with independent quantities.
         decimal? native = !row.IsGroup && !row.IsAreaSummary && value.HasValue
             ? Money.FromDouble((double)value.Value) : null;
-        var text = preparedGroupPurchase is decimal purchase ? EstimateVisualPolicy.Money(purchase) : field == "qty"
+        var text = preparedGroupPrice is decimal common
+            ? field == "price" && common == 0m ? "—" : EstimateVisualPolicy.Money(common) : field == "qty"
             ? EstimateVisualPolicy.Quantity(value ?? 0m)
             : value is > 0m ? EstimateVisualPolicy.Money(value) : "—";
         var complete = row.BeginNumericPreview(field, text, native);
         // Expanded members bind their own rows. Mark those same bounded originals
         // too, without enumerating the grid or treating a preview as a receipt.
         var rows = _rows;
-        var members = preparedGroupPurchase.HasValue && row.IsGroup && field == "purchase_price"
-            ? row.GroupMemberIds.Select(id => RowViewIndex.ByPositionId[(int)id].BeginNumericPreview(field, text)).ToArray()
+        var members = preparedGroupPrice.HasValue && row.IsGroup && field is ("purchase_price" or "price")
+            ? row.GroupMemberIds.Select(id => RowViewIndex.ByPositionId[(int)id].BeginNumericPreview(field, text, preparedGroupPrice)).ToArray()
             : null;
+        if (groupAmount.HasValue) row.SetEditAmountPreview(false, groupAmount);
         return outcome =>
         {
             if (visit != _scopedEstimateVisit || !ReferenceEquals(document, _estimate)) return;
-            if (RowCurrent()) complete(outcome);
+            if (RowCurrent())
+            {
+                complete(outcome);
+                if (groupAmount.HasValue && outcome != PendingCellOutcome.Confirmed)
+                    row.SetEditAmountPreview(outcome == PendingCellOutcome.Uncertain);
+            }
             if (members is not null && ReferenceEquals(rows, _rows))
                 foreach (var settle in members) NotifyPendingCellOutcome(settle, outcome);
         };

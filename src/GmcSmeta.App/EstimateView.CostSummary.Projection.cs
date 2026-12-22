@@ -20,6 +20,8 @@ public partial class EstimateView
         IReadOnlyDictionary<long, SummaryKpGroupProjection>? KpGroups = null)
     {
         internal CostSummaryAmounts Amounts => AmountSnapshot.Amounts;
+        // Physical native rows, separate from Shown (all filter matches, including folded sections).
+        internal int? FoldedVisible { get; init; }
     }
 
     private sealed record SummaryProjectionOptions(string Search, string Mode, string Sort,
@@ -467,6 +469,7 @@ public partial class EstimateView
         });
 
         token.ThrowIfCancellationRequested();
-        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count, amountSnapshot, kpGroups);
+        return new(built, totMCost, totMSell, totWCost, totWSell, filtered, rows.Count, amountSnapshot, kpGroups)
+        { FoldedVisible = input.Mode == "kp" && filtered && input.CollapsedSystems.Count != 0 ? stripe : null };
     }
 }

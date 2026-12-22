@@ -57,6 +57,69 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         catch (SqlWriteDependencyException) { return null; }
     }
 
+    internal sealed record LeafMoney(EstimateDocument Money, int? Parent, decimal? ParentAmount, decimal LeafAmount);
+
+    // Display only. The caller has already proved which leaf the copy/inverse owns.
+    // The full confirmed document must reproduce the native totals. A copy duplicates
+    // exactly the leaf's positions, not other children under its parent. In systems
+    // SMR mode a copied native system rate is needed too: leave that to SQL.
+    internal static LeafMoney? PreviewLeafMoney(EstimateDocument source, int system, bool remove)
+    {
+        if (source.RoundRows is not bool round || source.Locked || source.MoneyFromStages ||
+            source.Totals.Id != source.ContractId || source.Totals.Kind != "kp" ||
+            source.SmrMode is not ("" or "sum" or "pos" or "percent") ||
+            source.NativePositionOrders is not { } native || native.Count != source.Positions ||
+            source.Totals.Positions != source.Positions ||
+            source.NativeSectionOrders is not { } sections || sections.Count != source.Systems ||
+            system <= 0 || !SupportsPlainSystem(source, system)) return null;
+        var positions = source.Rows.Where(r => !r.IsSystem).ToArray();
+        var headers = source.Rows.Where(r => r.IsSystem).ToArray();
+        if (positions.Length != native.Count || !positions.SequenceEqual(source.PositionsInOrder) ||
+            positions.Select(r => r.Id).Distinct().Count() != native.Count ||
+            !sections.Keys.ToHashSet().SetEquals(headers.Select(r => r.SystemId)) || headers.Length != sections.Count ||
+            headers.Any(r => r.SystemId <= 0) ||
+            positions.Any(r => r.Id <= 0 || !native.TryGetValue(r.Id, out var n) ||
+                n.SystemId != r.SystemId || n.ParentId != r.ParentPositionId || n.StageSource is not null ||
+                !sections.ContainsKey(r.SystemId) || r.IsSub != n.ParentId.HasValue || r.OutOfKp != (n.Outside == true) ||
+                r.IsAreaSummary || !string.IsNullOrWhiteSpace(r.Formulas) && r.Formulas.Trim() != "{}")) return null;
+        var members = positions.Where(r => r.SystemId == system).ToArray();
+        if (!IsDirectPositionGraph(members.Select(r => new Position(r.Id, r.ParentPositionId, 0)).ToArray()))
+            return null;
+        try
+        {
+            var before = EstimateDeletePreview.Calculate(source, source.Rows, round);
+            if (source.Totals != before.Totals || source.Statistics != before.Statistics ||
+                !headers.Select(r => r.Amount).SequenceEqual(before.Rows.Where(r => r.IsSystem).Select(r => r.Amount)))
+                return null;
+            var header = headers.Single(r => r.SystemId == system);
+            IReadOnlyList<EstimateRow> after;
+            if (remove)
+                after = source.Rows.Where(r => r.SystemId != system).ToArray();
+            else
+            {
+                // SQL copies native money unchanged. Local identities are private to
+                // this calculation, including the component -> copied root linkage.
+                var local = members.Select((r,i) => (r.Id, draft: -2-i)).ToDictionary(x => x.Id, x => x.draft);
+                var rows = new List<EstimateRow>(source.Rows.Count + members.Length + 1);
+                rows.AddRange(source.Rows);
+                rows.Add(header with { Id = -1, SystemId = -1 });
+                rows.AddRange(members.Select(r => r with { Id = local[r.Id], SystemId = -1,
+                    ParentPositionId = r.ParentPositionId is int parent ? local[parent] : null }));
+                after = rows;
+            }
+            var projected = EstimateDeletePreview.Calculate(source, after, round);
+            var parentId = header.ParentSystemId;
+            var parentAmount = parentId is int id
+                ? projected.Rows.SingleOrDefault(r => r.IsSystem && r.SystemId == id)?.Amount : null;
+            if (parentId is not null && parentAmount is null) return null;
+            // Never hand the display model a native layout belonging to its preimage.
+            return new(projected with { Systems = source.Systems + (remove ? -1 : 1),
+                NativeSectionOrders = null, NativeSectionSources = null, NativePositionOrders = null },
+                parentId, parentAmount, header.Amount);
+        }
+        catch (OverflowException) { return null; }
+    }
+
     internal bool MatchesOwnCreatedCopy(long id, Guid session, SqlWriteExecutionResult result)
     {
         if (IsUndo || !SqlWriteReceipt.IsConfirmed(session, Intent, result) ||

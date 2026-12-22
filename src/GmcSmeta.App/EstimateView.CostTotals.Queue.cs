@@ -133,7 +133,9 @@ public partial class EstimateView
         var batch = pending.Batch!;
         // A second input retires the single-receipt shortcut for the whole burst.
         pending.Expense = null;
-        var basis = column == "cost" && batch.Count == 0 && _totalsPublishedRead is { } read &&
+        var read = _totalsPublishedRead;
+        var eligible = column == "cost" || column == "sell" && transport.Article is (SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount);
+        var basis = eligible && batch.Count == 0 && read is not null &&
             ReferenceEquals(read.Cursor, _totalsPublishedCursor) && ReferenceEquals(read.Totals, _costTotalsData) &&
             ReferenceEquals(read.Original, transport.Original) ? read.Totals : null;
         var published = _totalsPublishedCursor;
@@ -164,7 +166,7 @@ public partial class EstimateView
                     accepted.Completion.Result is {Saved:true,UnknownCommit:false,ScopedResult:{ } result} direct &&
                     !direct.RequiresScopedReconciliation(session,command.Intent) && SqlWriteReceipt.IsConfirmed(session,command.Intent,result) &&
                     ReferenceEquals(result.Receipt,accepted.ConfirmedReceipt))
-                    pending.Expense = (connection,visit,new(basis,transport.Original,published,kinds,command,result,session));
+                    pending.Expense = (connection,visit,new(basis,transport.Original,published,kinds,command,result,session) { Document = read!.Document });
                 return;
             }
             item.Row.SetPendingDisplay(column, outcome == PendingCellOutcome.Uncertain ? display + " ?" : null);

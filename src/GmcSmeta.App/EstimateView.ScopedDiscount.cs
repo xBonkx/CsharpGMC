@@ -119,6 +119,7 @@ public partial class EstimateView
             .Select(w => ((SqlEstimateIdentityCommand)w.Adapter, w.Receipt)).ToArray();
         var planningReceipts = _scopedCellReadbacks.Values.Where(w =>
             w.Adapter is SqlPurchasePriceKeyCommand { RequiresOwnedSummaryWorkJournalProof: true }).ToArray();
+        var componentReadbacks = MaterialsComponentReadbackIds(_scopedCellReadbacks.Values);
         return SqlFeedSnapshot.RunOwnedSchema32Async(_sqlConnectionString, nonce, (conn, tx, ct) =>
         {
             // Even a confirmed no-op cell has native evidence to reconcile.
@@ -161,7 +162,7 @@ public partial class EstimateView
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
             {
-                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback);
+                sparseCells = ReadCellOriginals(conn, tx, nonce, sparse, cursor.ProtocolEpoch, ct, out var ids, out materialNoteReadback, purchasePair?.Sale);
                 if (sparseCells is not null)
                     document = EstimateReader.ReadSparseSqlAsync(conn, _contractId, sparse.Document, ids, ct, tx)
                         .GetAwaiter().GetResult();
@@ -252,7 +253,7 @@ public partial class EstimateView
                     includeCostNote: pending?.Intent.Changes.Any(c => c.Target.Field == "cost_note" ||
                         c.Target.Field == "cost_color" && pending.Adapter is not SqlSchema32NoteCommand { IsEstimateColorSelection: true }) == true,
                     expectedEpoch: cursor.ProtocolEpoch, noteOnly: metadata.Kind != "kp" || metadata.IsStage,
-                    componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds,
+                    componentNumericIds: (pending?.Adapter as SqlPurchasePriceKeyCommand)?.ComponentPositionIds ?? componentReadbacks,
                     includeEstimateColor: !metadata.IsStage && !cursor.IsPartial,
                     noteAdapterEnabled: enabled.Contains(SqlSchema32NoteCommand.CommandKind),
                     materialNoteReadbackIds: pending?.Adapter is SqlSchema32NoteCommand
@@ -398,7 +399,8 @@ public partial class EstimateView
                 SystemCopyReadbackOperation: systemCopyReadback, IdentityBurstProof: identityBurstProof,
                 // The exact sparse owned-only window cannot change the confirmed membership.
                 // A full fallback must resolve the key against every visible and hidden root.
-                EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document))
+                EstimatePurchasePairProof: purchasePair is not null && (sparseCells is not null || purchasePair.Matches(document)) &&
+                    (purchasePair.Sale is null || purchasePair.Sale.Matches(cells))
                     ? purchasePair.Operation : null,
                 Area: ReadScopedAreaProjection(conn, tx, nonce, document, cursor, enabled,
                     ordinaryKp: metadata is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false },

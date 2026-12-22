@@ -56,10 +56,13 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
     // Larger selections still use the existing background financial preparation.
     internal const int MaxInteractivePurchaseMembers = 8;
 
-    internal bool TryGetInteractiveEstimatePurchase(out decimal price)
+    internal bool TryGetInteractiveEstimatePurchase(out decimal price) =>
+        TryGetInteractiveEstimatePrice(SqlPositionNumericField.PurchasePrice, out price);
+
+    internal bool TryGetInteractiveEstimatePrice(SqlPositionNumericField field, out decimal price)
     {
         price = 0m;
-        if (Field != SqlPositionNumericField.PurchasePrice || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
+        if (field is not (SqlPositionNumericField.PurchasePrice or SqlPositionNumericField.SalePrice) || Field != field || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
             originals.Length is < 2 or > MaxInteractivePurchaseMembers || Intent.AtomicGroupId is null ||
             !RequiresInEstimate || FixtureNonce is null) return false;
         for (var i = 0; i < originals.Length; i++)
@@ -72,6 +75,26 @@ public sealed partial class SqlPurchasePriceKeyCommand : ISqlWriteAdapter
             var displayed = Money.FromDouble(native);
             if (i != 0 && displayed != price) return false;
             price = displayed;
+        }
+        return true;
+    }
+
+    // Quantity is a display dependency, not an extra write or an Undo target.
+    // Compare every frozen native quantity/key before publishing the group amount.
+    internal bool MatchesSaleGroupQuantities(IReadOnlyList<SqlScopedNumericCell> frozen,
+        IReadOnlyDictionary<(long Id, string Field), SqlScopedNumericCell> current)
+    {
+        if (Field != SqlPositionNumericField.SalePrice || displayGroup?.Mode != SqlCostGroupMode.EstimateSame ||
+            originals.Length is < 2 or > MaxInteractivePurchaseMembers || frozen.Count != originals.Length) return false;
+        for (var i = 0; i < frozen.Count; i++)
+        {
+            var qty = frozen[i];
+            if (qty.Field != SqlPositionNumericField.Quantity || qty.FormulaEvidence.Value is not null ||
+                qty.Value.Value is not double q || !double.IsFinite(q) || q < 0 ||
+                !SqlPlainPositionRead.SameIdentity(originals[i].Identity,qty.Identity) ||
+                !current.TryGetValue((qty.PositionId,"qty"), out var observed) || observed.Field != qty.Field ||
+                !SqlPlainPositionRead.SameIdentity(qty.Identity,observed.Identity) ||
+                !qty.Value.Equals(observed.Value) || !qty.FormulaEvidence.Equals(observed.FormulaEvidence)) return false;
         }
         return true;
     }

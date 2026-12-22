@@ -80,9 +80,9 @@ public partial class EstimateView
     }
 
     private bool TryShowSummaryMoneyShape(SummaryProjection result, bool fixedDocument,
-        Func<bool> current, out int shown)
+        IReadOnlySet<long>? outsideFolded, Func<bool> current, out int shown)
     {
-        shown = result.Shown;
+        shown = result.FoldedVisible ?? result.Shown;
         if (SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> source || !current() ||
             HasGridEdit(SummaryGrid) || GridEditInteraction.EditingCellContent(SummaryGrid) is not null) return false;
         var originals = _summaryConfirmedOrder ?? source.ToList();
@@ -90,11 +90,11 @@ public partial class EstimateView
         if (order is null || !sameCohort && !fixedDocument) return false;
         if (!sameCohort && _scopedCellBurst is { } burst)
         {
-            // Keep the exact owner objects. Only expanded КП can separate nonmatches
-            // from the filtered tree without misrepresenting a merged or collapsed group.
+            // A hidden match still belongs to its folded group, never to the nonmatch tail.
             var pinned = SummaryRowSequence.RetainBurstOwners(originals, order, burst.Accepted.Select(c => c.Id),
-                allowOutsideFilter: result.Filtered && _summaryMode == "kp" && _collapsedSummarySystems.Count == 0 &&
-                    result.Rows.Count(r => r.IsPositionRow) == result.Shown);
+                allowOutsideFilter: result.Filtered && _summaryMode == "kp" &&
+                    (outsideFolded is not null || result.FoldedVisible is null && result.Rows.Count(r => r.IsPositionRow) == result.Shown),
+                provenOutside: outsideFolded);
             if (pinned is null) return false;
             shown += pinned.Value;
         }
@@ -261,7 +261,8 @@ public partial class EstimateView
     {
         SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, result.AmountSnapshot.Data,
             result.Amounts, result.Filtered, missing.CountAny(CostMissingPrice.MaterialCost),
-            _summaryDraftShown ?? result.Shown, result.AmountSnapshot.Data.Rows.Count, matches);
+            _summaryDraftShown ?? result.FoldedVisible ?? result.Shown, result.AmountSnapshot.Data.Rows.Count,
+            matches ?? (result.FoldedVisible.HasValue ? result.Shown : null));
     }
 
     private void ShowSummaryMissingCaption() => SummaryUpdateMissingCounts(SummaryMissingSelected().Aggregate(
@@ -327,7 +328,10 @@ public partial class EstimateView
             var combined = _summaryCombinedPrices.Values.ToArray();
             var stableDocument = drafts.All(d => d.FixedDocument);
             var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null);
-            var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups, bool SameMembers, ContractTotals? Contract)>(() =>
+            var held = options.Mode == "kp" && options.CollapsedSystems.Count != 0
+                ? _scopedCellBurst?.Accepted.Select(c => c.Id).ToHashSet() : null;
+            var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups,
+                bool SameMembers, ContractTotals? Contract, IReadOnlySet<long>? OutsideFolded)>(() =>
             {
                 var rowImages = new List<IReadOnlyDictionary<long, CostSummaryRow>>(combined);
                 foreach (var draft in singles)
@@ -350,7 +354,10 @@ public partial class EstimateView
                 var groups = projected.Result.Rows.Where(r => r.IsTotalRow ||
                     (r.IsSystemHeader || r.IsMerged) && r.MemberIds.Any(touched.Contains))
                     .ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
-                return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract);
+                var outside = held is { Count: > 0 } && projected.Result.FoldedVisible.HasValue
+                    ? SummaryRowSequence.NonmatchingFoldedOwners(projected.Result.Rows, projected.Result.Shown,
+                        options.CollapsedSystems, held, token) : null;
+                return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract, OutsideFolded: outside);
             }, token);
             if (!request.IsCurrent) return;
             Apply(afterIdle: false);
@@ -377,7 +384,7 @@ public partial class EstimateView
                             draft.FinishIdleRow?.Invoke();
                             if (!HasGridEdit(grid!)) break;
                         }
-                    var layoutApplied = TryShowSummaryMoneyShape(view.Result, knownDocument, Current, out var shown);
+                    var layoutApplied = TryShowSummaryMoneyShape(view.Result, knownDocument, computed.OutsideFolded, Current, out var shown);
                     cohortShown = layoutApplied || computed.SameMembers && !textMoved && !_summaryReadOnlyShape;
                     if (layoutApplied) _summaryDraftShown = shown;
                     else if (Current())

@@ -71,16 +71,17 @@ public sealed class FinancialReadRoundtripTests
         Assert.All(statements.Where(q => !q.Contains("FROM tags")), q => Assert.Contains("@id", q));
         Assert.Contains("ORDER BY p.system_id,p.[order],p.id", statements[^2]);
         var read = Source("Db/SqlServerCostSummary.Read.cs");
-        Assert.Contains("if (totalsMetadata is null && !openingSummary && contractId > 0)", read);
+        Assert.Contains("if (totalsMetadata is null && (!openingSummary || documentTotals is null) && contractId > 0)", read);
         Assert.Contains("Totals.ReadSqlResultSets(r, out rules, schema31: true, token)", read);
     }
 
     [Fact]
-    public void OpeningSummaryReusesTheCanonicalClientBatchForEveryDisplayShape()
+    public void OpeningSummaryReusesItsOwnedDisplayInputsWithCanonicalFallback()
     {
         var read = Source("Db/SqlServerCostSummary.Read.cs");
-        Assert.Contains("openingSummary ? batch + Totals.OwnedContractBatchSql : batch", read);
-        Assert.Contains("if (totalsMetadata is not null || openingSummary)", read);
+        Assert.Contains("openingSummary ? OpeningSummaryBatch(supplierWitnesses is not null", read);
+        Assert.Contains("Totals.ReadOwnedContractTerms(r)", read);
+        Assert.Contains("else if (totalsMetadata is not null)", read);
         Assert.Contains("if (openingSummary && (transaction is null || rehearsalSchema != 32 || contractId <= 0", read);
         Assert.Contains("clientCapture is not null || totalsMetadata is not null", read);
     }

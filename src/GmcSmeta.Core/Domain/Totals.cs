@@ -110,15 +110,29 @@ public static partial class Totals
     // batch to its cost read. Both execute in one validated Snapshot.
     internal static readonly string OwnedContractBatchSql = SqlBatchText(column => column + "=@id", true, false);
 
+    private static string TagsSql(TagRules? knownSnapshotRules) =>
+        knownSnapshotRules is null ? "SELECT [key], rules FROM tags;" : "";
+    private static string ContractTermsSql(string where, bool schema31) =>
+        "SELECT id, kind, form, vat_rate, smr_mode, smr_amount, smr_percent, transport_amount, pnr_amount" +
+        (schema31 ? ", discount_percent " : " ") + "FROM contracts" + where + " ORDER BY id;";
+
+    internal static readonly string OwnedContractTermsSql = TagsSql(null) + ContractTermsSql(" WHERE id=@id", true);
+
+    internal static TotalsContract? ReadOwnedContractTerms(DbDataReader reader)
+    {
+        if (ReadContractRows(reader, schema31: true) is not [var h]) return null;
+        return new(h.Id, h.Kind, h.Form, h.VatRate, h.SmrMode, h.SmrAmount, h.SmrPercent,
+            h.Transport, h.Pnr, h.DiscountPercent);
+    }
+
+    internal static decimal ReadClientAmount(DbDataReader reader, int ordinal) => Dec(reader, ordinal);
+
     private static string SqlBatchText(Func<string, string>? predicate, bool schema31,
         bool includeClientId, TagRules? knownSnapshotRules = null)
     {
         string Where(string column) => predicate is null ? "" : " WHERE " + predicate(column);
         string And(string column) => predicate is null ? "" : " AND " + predicate(column);
-        return (knownSnapshotRules is null ? "SELECT [key], rules FROM tags;" : "") +
-            "SELECT id, kind, form, vat_rate, smr_mode, smr_amount, smr_percent, transport_amount, pnr_amount" +
-            (schema31 ? ", discount_percent " : " ") +
-            "FROM contracts" + Where("id") + " ORDER BY id;" +
+        return TagsSql(knownSnapshotRules) + ContractTermsSql(Where("id"), schema31) +
             "SELECT id, contract_id, smr_amount FROM systems" + Where("contract_id") + " ORDER BY id;" +
             "SELECT p.system_id,p.qty,p.price,p.work_price" + (includeClientId ? ",p.id" : "") + " FROM positions p " +
             "JOIN systems sy ON sy.id=p.system_id WHERE p.parent_id IS NULL " +
@@ -319,16 +333,25 @@ public static partial class Totals
             _ => c.SmrAmount,
         };
 
-        var net = materials + smr + c.Transport + c.Pnr;
-        var beforeDiscount = vatTop ? Money.Round2(net + Money.Round2(net * c.VatRate / 100m)) : net;
-        var total = DiscountPolicy.Payable(beforeDiscount, c.DiscountPercent);
-        var vat = vatTop
-            ? Money.Round2(net * c.VatRate / 100m)
-            : Money.VatIncluded(total, c.VatRate);   // как в Python: без округления, его делает показ
+        return FinishClientArticles(c.Id, c.Kind, c.Form, c.VatRate, materials, smr, c.Transport, c.Pnr,
+            positionCount, c.DiscountPercent, vatTop);
+    }
 
-        return new ContractTotals(c.Id, c.Kind, c.Form, c.VatRate,
-            materials, smr, net, total, vat, positionCount, c.Transport, c.Pnr,
-            c.DiscountPercent, DiscountPolicy.Amount(beforeDiscount, c.DiscountPercent));
+    // Only the two direct client articles changed. Materials and SMR already
+    // came from the complete canonical document, not from formatted grid rows.
+    internal static ContractTotals WithClientArticles(ContractTotals basis, bool vatTop, decimal transport, decimal pnr) =>
+        FinishClientArticles(basis.Id, basis.Kind, basis.Form, basis.VatRate, basis.Materials, basis.Smr,
+            transport, pnr, basis.Positions, basis.DiscountPercent, vatTop);
+
+    private static ContractTotals FinishClientArticles(int id, string kind, string form, decimal rate,
+        decimal materials, decimal smr, decimal transport, decimal pnr, int positionCount, decimal discount, bool vatTop)
+    {
+        var net = materials + smr + transport + pnr;
+        var beforeDiscount = vatTop ? Money.Round2(net + Money.Round2(net * rate / 100m)) : net;
+        var total = DiscountPolicy.Payable(beforeDiscount, discount);
+        var vat = vatTop ? Money.Round2(net * rate / 100m) : Money.VatIncluded(total, rate);
+        return new ContractTotals(id, kind, form, rate, materials, smr, net, total, vat, positionCount,
+            transport, pnr, discount, DiscountPolicy.Amount(beforeDiscount, discount));
     }
 
     private readonly record struct SystemRow(int Id, decimal SmrAmount);

@@ -31,6 +31,39 @@ public static partial class SqlServerCostSummary
 
     internal readonly record struct MaterialsComponentInput(int Child, int Parent, IReadOnlyList<SqlWriteChange> Changes);
 
+    // Display/FIFO eligibility only. The native writer, scope and receipt remain unchanged.
+    internal static (int Child, int Parent)? LiteralMaterialComponent(SqlPurchasePriceKeyCommand number)
+    {
+        if (number is not { Field: SqlPositionNumericField.Quantity, HasDisplayedGroup: false,
+                RequiresOwnedFormulaCreationJournalProof: true, ComponentPositionIds: [var child] } ||
+            child is <= 0 or > int.MaxValue || number.Intent.AtomicGroupId is not null ||
+            number.Intent.Changes.Count != 2 || number.FixtureNonce is null) return null;
+        var parent = number.Intent.Expectations.SingleOrDefault(e =>
+            e.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "parent_id"))?.Expected.Value;
+        if (parent is not long owner || owner is <= 0 or > int.MaxValue || owner == child ||
+            !number.Intent.Changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty") &&
+                c.Expected.Value is null or double && c.Desired.Value is double && !c.Expected.Equals(c.Desired)) ||
+            !number.Intent.Changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty") &&
+                c.Expected.Value is null && c.Desired.Value is null)) return null;
+        return ((int)child, (int)owner);
+    }
+
+    internal static bool IndependentMaterialComponents(SqlWritePreparedCommand a, SqlWritePreparedCommand b)
+    {
+        if (a.Adapter is not SqlPurchasePriceKeyCommand first || b.Adapter is not SqlPurchasePriceKeyCommand next ||
+            !ReferenceEquals(a.Intent, first.Intent) || !ReferenceEquals(b.Intent, next.Intent) ||
+            LiteralMaterialComponent(first) is not { } x || LiteralMaterialComponent(next) is not { } y ||
+            x.Child == y.Child || x.Parent == y.Parent || x.Child == y.Parent || x.Parent == y.Child ||
+            a.FixtureNonce != b.FixtureNonce || a.Intent.ClientSessionId != b.Intent.ClientSessionId ||
+            a.Intent.ProtocolEpoch != b.Intent.ProtocolEpoch || a.Intent.OperationId == b.Intent.OperationId) return false;
+        // The two parents are different but the contract/system may be shared for reading.
+        // Include physical formula-map locks as well as native scalar/structural dependencies.
+        return a.Intent.Expectations.Any(e => e.Target.Entity == SqlWriteEntity.Contract && e.Target.Field == "locked" &&
+                e.Expected.Value is false && b.Intent.Expectations.Contains(e)) &&
+            !a.DomainScope.Requests.Any(p => b.DomainScope.Requests.Any(q => p.Key == q.Key &&
+                (p.Mode == SqlWriteLockMode.Exclusive || q.Mode == SqlWriteLockMode.Exclusive)));
+    }
+
     // Every edit has its own admitted writer and exact native parent. The family is taken
     // from the two complete snapshots, not the visible rows or the edit selection.
     internal static ContractTotals? PreviewMaterialsComponentFamily(EstimateDocument estimate, CostMaterialsData materials,
@@ -39,14 +72,16 @@ public static partial class SqlServerCostSummary
         token.ThrowIfCancellationRequested();
         if (materials.Locked || materials.TransportAmount != estimate.Totals.Transport || estimate.Locked ||
             estimate.MoneyFromStages || estimate.Totals.Kind != "kp" || estimate.Totals.Id != estimate.ContractId) return null;
-        int? parent = null;
+        var parents = new HashSet<long>();
+        var owners = new Dictionary<int, int>();
         var beforeQty = new Dictionary<int, decimal>();
         var edits = new List<EstimateEditPreview.Edit>();
         foreach (var (child, owner, changes) in inputs)
         {
             token.ThrowIfCancellationRequested();
-            parent ??= owner;
-            if (owner <= 0 || owner != parent || child <= 0 || child == owner || changes.Count != 2 || edits.Count >= 10_000) return null;
+            parents.Add(owner);
+            if (parents.Count > 2 || owner <= 0 || child <= 0 || child == owner || changes.Count != 2 ||
+                edits.Count >= 10_000 || !owners.TryAdd(child, owner)) return null;
             var qty = changes.FirstOrDefault(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "qty"));
             if (qty is null || !changes.Any(c => c.Target == new SqlWriteTarget(SqlWriteEntity.Position, child, "formula_qty") &&
                 c.Expected.Equals(c.Desired)) || qty.Expected.Equals(qty.Desired) ||
@@ -54,22 +89,22 @@ public static partial class SqlServerCostSummary
                 !beforeQty.TryAdd(child, before)) return null;
             edits.Add(new(child, "qty", after.ToString(CultureInfo.InvariantCulture)));
         }
-        if (parent is not int parentId) return null;
+        if (parents.Count == 0) return null;
         var family = new Dictionary<long, CostMaterialsPosition>();
         foreach (var p in materials.Positions)
         {
             token.ThrowIfCancellationRequested();
-            if (p.Id != parentId && p.ParentId != parentId) continue;
+            if (!parents.Contains(p.Id) && !(p.ParentId is long owner && parents.Contains(owner))) continue;
             if (p.Id is <= 0 or > int.MaxValue || p.IsAreaSummary || p.Work ||
-                (p.Id == parentId && p.ParentId is not null) || !family.TryAdd(p.Id, p)) return null;
+                (parents.Contains(p.Id) && p.ParentId is not null) || !family.TryAdd(p.Id, p)) return null;
         }
-        if (!family.TryGetValue(parentId, out var root)) return null;
+        if (parents.Any(parent => !family.ContainsKey(parent))) return null;
         foreach (var (child, before) in beforeQty)
-            if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != parentId || leaf.Qty != before) return null;
+            if (!family.TryGetValue(child, out var leaf) || leaf.ParentId != owners[child] || leaf.Qty != before) return null;
         foreach (var p in materials.Positions)
         {
             token.ThrowIfCancellationRequested();
-            if (p.ParentId is long owner && owner != parentId && family.ContainsKey(owner) ||
+            if (p.ParentId is long owner && !parents.Contains(owner) && family.ContainsKey(owner) ||
                 family.TryGetValue(p.Id, out var member) && !ReferenceEquals(member, p)) return null;
         }
 
@@ -81,20 +116,20 @@ public static partial class SqlServerCostSummary
         {
             token.ThrowIfCancellationRequested();
             if (row.IsSystem) continue;
-            if (row.ParentPositionId is int owner && owner != parentId && family.ContainsKey(owner)) return null;
+            if (row.ParentPositionId is int owner && !parents.Contains(owner) && family.ContainsKey(owner)) return null;
             if (!family.TryGetValue(row.Id, out var material))
             {
-                if (row.ParentPositionId == parentId) return null;
+                if (row.ParentPositionId is int target && parents.Contains(target)) return null;
                 continue;
             }
-            if (!seen.Add(row.Id) || material.SystemId != root.SystemId ||
+            if (!seen.Add(row.Id) || material.ParentId is long root && material.SystemId != family[root].SystemId ||
                 row.ParentPositionId != material.ParentId || row.IsSub != material.ParentId.HasValue ||
                 row.IsAreaSummary || row.OutOfKp || row.SystemId != material.SystemId || row.Qty != material.Qty ||
                 row.Price != material.Price || row.PurchasePrice != material.Plan ||
                 row.Name != material.Name || row.Unit != material.Unit) return null;
         }
         if (seen.Count != family.Count) return null;
-        var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, parentId, token);
+        var projected = EstimateEditPreview.TryComponentQuantities(estimate, edits, owners, token);
         return projected?.Totals == estimate.Totals ? estimate.Totals : null;
     }
 

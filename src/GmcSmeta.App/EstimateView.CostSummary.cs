@@ -511,7 +511,8 @@ public partial class EstimateView
         if (continuePublication?.Invoke(true) == false) return;
         SummaryFillTiles(result.MCost, result.MSell, result.WCost, result.WSell, input.Data, result.Amounts, result.Filtered,
             nNocost: _summaryMissingIndex.CountAny(CostMissingPrice.MaterialCost),
-            shownRows: result.Shown, totalRows: input.Data.Rows.Count);
+            shownRows: result.FoldedVisible ?? result.Shown, totalRows: input.Data.Rows.Count,
+            matchingRows: result.FoldedVisible.HasValue ? result.Shown : null);
         if (_scopedReadNonce is not null && continuePublication?.Invoke(true) != false) _summaryAggregateBaseline = result with { Rows = [], KpGroups = null };
         SummaryUpdateTransferButton();
     }
@@ -791,7 +792,7 @@ public partial class EstimateView
                 notes.Add($"розница работ по позициям {Money.Format(wSell)}, а СМР по договору " +
                           $"{Money.Format(smrContract)}");
         }
-        var what = matchingRows is int matches && matches != shownRows
+        var what = matchingRows is int matches && (filtered || matches != shownRows)
             ? $"Под фильтр подходит: {matches} поз. из {totalRows}; сейчас в таблице: {shownRows}. "
             : filtered
             ? $"Показано по фильтру: {shownRows} поз. из {totalRows}; транспорт и прочие затраты не входят. "

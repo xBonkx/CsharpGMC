@@ -1,0 +1,89 @@
+using System.Data;
+using GmcSmeta.Core.Db;
+using GmcSmeta.Core.Domain;
+
+namespace GmcSmeta.Core.Tests;
+
+public sealed class SummaryOpeningSingleSourceTests
+{
+    [Theory]
+    [InlineData(false, false, 16)]
+    [InlineData(false, true, 17)]
+    [InlineData(true, false, 23)]
+    [InlineData(true, true, 23)]
+    public void OneSourcePerDisplaySetWithoutMovingProcurementOrdinals(bool suppliers, bool procurement, int columns)
+    {
+        var sql = SqlServerCostSummary.OpeningSummaryBatch(suppliers, procurement);
+        var sets = sql.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(7, sets.Length);
+        Assert.Contains("id,name,parent_id,smr_amount", sets[0]);
+        Assert.Contains("p.parent_id IS NULL AND ISNULL(p.out_of_kp,0)=0", sets[1]);
+        Assert.EndsWith("ORDER BY sy.[order], sy.id, p.[order], p.id", sets[1]);
+        var root = sets[1][..sets[1].IndexOf(" FROM dbo.positions", StringComparison.Ordinal)].Split(',');
+        Assert.Equal(columns, root.Length);
+        Assert.Equal("p.work_price", root[13].Trim());
+        if (columns > 16) Assert.Equal("pr.id", root[16].Trim());
+        if (suppliers) Assert.Contains("c.locked=0 AND p.stage_src IS NULL", root[22]);
+        Assert.StartsWith("SELECT p.parent_id, p.system_id, p.qty, p.id,", sets[2]);
+        Assert.Contains("p.parent_id IS NOT NULL OR ISNULL(p.out_of_kp,0)=1", sets[2]);
+        Assert.EndsWith("ORDER BY p.[order], p.id", sets[2]);
+        Assert.EndsWith(Totals.OwnedContractTermsSql, sql);
+        Assert.DoesNotContain("COUNT(*)", sql);
+        Assert.Equal(2, sets.Count(q => q.Contains("FROM dbo.positions")));
+    }
+
+    private static CostSummaryRow Row(long id, int system, decimal qty, decimal price) =>
+        new(id, system, "", "", qty, "", 0, 0, 0, 0, false, false, false, false,
+            null, price, 333m, 999m, false, null, false, false);
+
+    [Theory]
+    [InlineData("sum", true)]
+    [InlineData("systems", false)]
+    [InlineData("percent", true)]
+    [InlineData("pos", false)]
+    [InlineData("pos", true)]
+    public void MatchesIndependentFullClientReader(string mode, bool roundRows)
+    {
+        static DataTable Table(params object[] first)
+        {
+            var t = new DataTable();
+            for (var i = 0; i < first.Length; i++) t.Columns.Add("c" + i, first[i].GetType());
+            t.Rows.Add(first);
+            return t;
+        }
+        var tags = Table("q", roundRows ? "{\"round_rows\":true,\"vat_top\":true}" : "{}");
+        var head = Table(7L, "kp", "q", 20d, mode, 11d, 15d, -3d, 2d, 7d);
+        var systems = Table(10L, 7L, 4d); systems.Rows.Add(20L, 7L, -5d); systems.Rows.Add(30L, 7L, 7d);
+        var positions = Table(10L, 1.5d, 1.005d, -7.005d);
+        positions.Rows.Add(10L, -1d, 1.005d, DBNull.Value); positions.Rows.Add(20L, 1d, 2.005d, 8.005d);
+        using var canonical = new DataTableReader([tags, head, systems, positions, Table(7L, 6L)]);
+        var expected = Assert.Single(Totals.ReadSqlResultSets(canonical, out var tagsRead, true, default));
+        using var header = head.CreateDataReader();
+        var terms = Totals.ReadOwnedContractTerms(header);
+
+        var inputs = new SqlServerCostSummary.OpeningClientInputs();
+        inputs.System(20, -5); inputs.System(30, 7); inputs.System(10, 4);
+        var rows = new[] { Row(5, 20, 1, 2.005m), Row(9, 10, 1.5m, 1.005m), Row(3, 10, -1, 1.005m) };
+        inputs.Root(rows[0], 8.005m); inputs.Root(rows[1], -7.005m); inputs.Root(rows[2], 0);
+        // Includes unpriced and outside positions; duplicate procurement joins are not positions.
+        foreach (var id in new long[] { 70, 70, 41, 12, 12 }) inputs.Component(id);
+        Assert.Equal(expected, inputs.Finish(7, terms, tagsRead, rows, default));
+        Assert.Null(inputs.Finish(8, terms, tagsRead, rows, default));
+        Assert.Null(inputs.Finish(7, null, tagsRead, rows, default));
+        Assert.Throws<OperationCanceledException>(() => inputs.Finish(7, terms, tagsRead, rows, new(true)));
+        inputs.Component(null);
+        Assert.Null(inputs.Finish(7, terms, tagsRead, rows, default));
+    }
+
+    [Fact]
+    public void EmptyDocumentIsExactButMissingSystemRequiresFullRead()
+    {
+        var header = new TotalsContract(1, "kp", "", 0, "pos", 0, 0, 0, 0);
+        var rules = new TagRules();
+        var inputs = new SqlServerCostSummary.OpeningClientInputs();
+        Assert.Equal(Totals.CalculateOne(rules, header, [], [], 0), inputs.Finish(1, header, rules, [], default));
+        var orphan = Row(1, 200, 1, 2);
+        inputs.Root(orphan, 1);
+        Assert.Null(inputs.Finish(1, header, rules, [orphan], default));
+    }
+}

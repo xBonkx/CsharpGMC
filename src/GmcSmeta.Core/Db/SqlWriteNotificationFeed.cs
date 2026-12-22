@@ -78,14 +78,15 @@ public sealed record SqlWriteFeedPage
     // Every visible change must belong to this editor's confirmed receipts.
     // Unchanged formula witnesses are omitted by SqlWriteNotificationCodec.
     internal bool ProvesCellWrites(SqlWriteFeedCursor basis, IReadOnlyList<SqlWriteReceipt> receipts,
-        bool singleMaterialNote = false, bool singleInternalArticle = false)
+        bool singleMaterialNote = false, SqlTotalsArticle? singleArticle = null)
     {
         if (basis.IsPartial || MoreInWindow || !HasValidContinuationFrom(basis) ||
             receipts.Count == 0 || Notifications.Count != receipts.Count) return false;
         var costNote = singleMaterialNote && receipts is [{ Changes: [{ Target: { Entity: SqlWriteEntity.Position, Field: "cost_note" } }] }];
-        bool AcceptedTarget(SqlWriteTarget t) => singleInternalArticle
+        bool AcceptedTarget(SqlWriteTarget t) => singleArticle is { } article
             ? receipts.Count == 1 && receipts[0].Changes.Count == 1 && t.Entity == SqlWriteEntity.Contract &&
-              SqlTotalsArticlePolicy.TryFind(t.Field, out var article) && !SqlTotalsArticlePolicy.IsClient(article)
+              t.Field == SqlTotalsArticlePolicy.Column(article) && (!SqlTotalsArticlePolicy.IsClient(article) ||
+                article is SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount)
             : t.Entity == SqlWriteEntity.Position && (t.Field is "price" or "qty" or "purchase_price" or
               "work_price" or "work_cost" or "work_sell" or "note" || costNote && t.Field == "cost_note");
         var pending = new Dictionary<Guid, SqlWriteReceipt>();

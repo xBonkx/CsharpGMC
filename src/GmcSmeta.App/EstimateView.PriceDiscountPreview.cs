@@ -15,7 +15,18 @@ public partial class EstimateView
         !HasActiveEstimateEdit() && !HasNestedCacheActivity;
 
     private (Action Begin, Action<PendingCellOutcome> Complete) ScopedPriceDiscountDisplay(EstimateDocument source,
-        SqlFinancialGraphCommand.DiscountPriceDisplay? projection, Func<bool> owner)
+        SqlFinancialGraphCommand.DiscountPriceDisplay? projection, Func<bool> owner) =>
+        ScopedDocumentMoneyDisplay(source, projection?.Money, owner, row =>
+        {
+            var section = projection!.Money.Rows[row.SortKey];
+            return section.IsSystem && section.SystemId == row.Source.SystemId ? section.Amount : null;
+        }, projection?.Prices);
+
+    // One lifecycle for confirmed-base financial projections. Structural commands
+    // supply only a changed existing section; draft rows never acquire real IDs.
+    private (Action Begin, Action<PendingCellOutcome> Complete) ScopedDocumentMoneyDisplay(EstimateDocument source,
+        EstimateDocument? money, Func<bool> owner, Func<EditableEstimateRow, decimal?> sectionAmount,
+        IReadOnlyDictionary<int, decimal>? prices = null)
     {
         var tokens = new Dictionary<DataGridRow, (EditableEstimateRow Row, Action<PendingCellOutcome> Settle)>();
         var confirmed = false;
@@ -28,16 +39,15 @@ public partial class EstimateView
                 tokens.Remove(container);
                 NotifyPendingCellOutcome(previous.Settle, PendingCellOutcome.Rejected);
             }
-            if (!active || projection is null || container.Item is not EditableEstimateRow row || row.IsVirtual || !owner() ||
+            if (!active || money is null || container.Item is not EditableEstimateRow row || row.IsVirtual || !owner() ||
                 row.SortKey < 0 || row.SortKey >= source.Rows.Count || row.Source != source.Rows[row.SortKey]) return;
             if (row.IsSystem)
             {
-                var section = projection.Money.Rows[row.SortKey];
-                if (!section.IsSystem || section.SystemId != row.Source.SystemId || section.Amount == row.Source.Amount) return;
+                if (sectionAmount(row) is not decimal amount || amount == row.Source.Amount) return;
                 tokens.Add(container, (row, outcome => { if (outcome != PendingCellOutcome.Confirmed) row.SetEditAmountPreview(false); }));
-                row.SetEditAmountPreview(false, section.Amount);
+                row.SetEditAmountPreview(false, amount);
             }
-            else if (projection.Prices.TryGetValue(row.Id, out var price))
+            else if (prices is not null && prices.TryGetValue(row.Id, out var price))
             {
                 var token = row.BeginPricePreview(price == 0m ? "—" : EstimateVisualPolicy.Money(price), price);
                 // A notification can synchronously hide the tab or recycle this row.
@@ -76,7 +86,7 @@ public partial class EstimateView
         }
         void Begin()
         {
-            if (projection is null || !owner() || !CanShowScopedPriceDiscount) return;
+            if (money is null || !owner() || !CanShowScopedPriceDiscount) return;
             active = true;
             _clearScopedDiscountDisplay = Clear;
             EstimateGrid.LoadingRow += Loading;
@@ -88,7 +98,7 @@ public partial class EstimateView
             foreach (var container in GridViewportOffsets.RealizedRows(EstimateGrid).ToArray())
                 Paint(container);
             if (!active || !owner()) return;
-            PublishEstimateMoney(projection.Money);
+            PublishEstimateMoney(money);
             SourceCheckChip.Visibility = Visibility.Collapsed;
             TotalCaption.Text += " (предварительно)";
             TotalsSummary.Text += " · Сверка с SQL Server…";

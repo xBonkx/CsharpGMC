@@ -46,11 +46,15 @@ public sealed record CostTotalsData(
             ? line with { Cost = CostArticleProjection.DisplayCost(value) } : line).ToArray()
     };
 
+    internal CostTotalsData WithClientLine(string key, decimal? value) => this with
+    {
+        Lines = Lines.Select(line => line.Key == key ? line with { Sell = value ?? 0m } : line).ToArray()
+    };
+
     public CostTotalsData PreviewLine(string key, string column, decimal? value)
     {
         if (column == "cost") return WithExpense(key, value);
-        var lines = Lines.Select(line => line.Key == key ? line with { Sell = value ?? 0m } : line).ToArray();
-        var next = this with { Lines = lines };
+        var next = WithClientLine(key, value);
         var net = next.ArticleSubtotals().Sell;
         var vat = VatTop ? Money.Round2(net * VatRate / 100m) : 0m;
         var gross = VatTop ? Money.Round2(net + vat) : net;
@@ -103,7 +107,10 @@ public static class SqlServerCostTotals
     // Always read the canonical projection, including protected documents.
     // The optional writer original is independently admitted in this Snapshot.
     internal sealed record OwnedTotals(CostTotalsData Totals, SqlTotalsArticleOriginal? Original,
-        SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds, bool HistoryLost);
+        SqlWriteFeedCursor Cursor, IReadOnlySet<string> EnabledKinds, bool HistoryLost)
+    {
+        internal ContractTotals? Document { get; init; }
+    }
 
     internal sealed record OwnedSummarySource(CostSummaryAmounts.Snapshot Summary, TagRules Rules,
         SqlWriteFeedCursor Published, SqlWriteFeedCursor Observed, IReadOnlySet<string> EnabledKinds)
@@ -113,12 +120,17 @@ public static class SqlServerCostTotals
             Summary.Data.DocumentTotals?.Id == contract && CostSummaryOrigin.Matches(Summary.Data, connection, contract);
     }
 
-    // Retain the completed, unfiltered Totals data from before a direct expense edit.
+    // Retain the completed, unfiltered Totals data from before a single direct article edit.
     // No predicted cell/tile values cross the readback boundary.
     internal sealed record OwnExpense(CostTotalsData Data, SqlTotalsArticleOriginal Before,
         SqlWriteFeedCursor Published, IReadOnlySet<string> Kinds, SqlTotalsArticleCommand Command,
         SqlWriteExecutionResult Result, Guid Session)
     {
+        internal ContractTotals? Document { get; init; }
+
+        private bool Supports(SqlTotalsArticle article) => !SqlTotalsArticlePolicy.IsClient(article) ||
+            Document is not null && article is (SqlTotalsArticle.TransportAmount or SqlTotalsArticle.PnrAmount);
+
         internal bool CanProbe(string nonce, int contract, SqlWriteFeedCursor? published, SqlWriteFeedCursor? observed) =>
             nonce == Command.FixtureNonce && contract == Before.ContractId && ReferenceEquals(Published, published) &&
             observed?.IsCompletedContinuationOf(Published) == true && Published.ProtocolEpoch == Command.Intent.ProtocolEpoch &&
@@ -132,29 +144,54 @@ public static class SqlServerCostTotals
                 !checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind) ||
                 !DirectReceipt ||
                 Result.Receipt!.Changes is not [var delta] || !Command.IsIndependentArticle(delta.Target.Field) ||
-                !SqlTotalsArticlePolicy.TryFind(delta.Target.Field, out var article) || SqlTotalsArticlePolicy.IsClient(article) ||
+                !SqlTotalsArticlePolicy.TryFind(delta.Target.Field, out var article) || !Supports(article) ||
                 delta.Target != Before.Target(article) || !delta.Before.Equals(Before.Value(article)) ||
                 !Command.MatchesReadbackOwner(Before) || Before.Locked.Value is not false ||
                 checkpoint.Window is not { } page || !ReferenceEquals(page.Cursor, checkpoint.Cursor) ||
-                !page.ProvesCellWrites(Published, [Result.Receipt], singleInternalArticle: true)) return null;
+                !page.ProvesCellWrites(Published, [Result.Receipt], singleArticle: article)) return null;
             return delta.Target.Field;
         }
 
-        internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh)
+        internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh) => Project(field, fresh, out _);
+
+        internal CostTotalsData? Project(string field, SqlTotalsArticleOriginal fresh, out ContractTotals? document)
         {
+            document = Document;
             if (!DirectReceipt || !Command.MatchesIndependentArticle(Result.Receipt!, fresh) || !Before.SameIdentity(fresh) ||
                 !Before.Locked.Equals(fresh.Locked) || !Before.SmrMode.Equals(fresh.SmrMode) ||
                 Result.Receipt!.Changes is not [var delta] || delta.Target.Field != field ||
-                !SqlTotalsArticlePolicy.TryFind(field,out var selected) || SqlTotalsArticlePolicy.IsClient(selected) ||
+                !SqlTotalsArticlePolicy.TryFind(field,out var selected) || !Supports(selected) ||
                 SqlTotalsArticlePolicy.Articles.Any(a => a!=selected && !Before.Value(a).Equals(fresh.Value(a)))) return null;
             var key = selected switch
             {
-                SqlTotalsArticle.PnrCost => "pnr", SqlTotalsArticle.TransportCost => "trans",
+                SqlTotalsArticle.PnrCost or SqlTotalsArticle.PnrAmount => "pnr",
+                SqlTotalsArticle.TransportCost or SqlTotalsArticle.TransportAmount => "trans",
                 SqlTotalsArticle.ConsumablesCost => "consumables", SqlTotalsArticle.OtherCost => "other",
                 SqlTotalsArticle.ReserveCost => "reserve", _ => null
             };
-            if (key is null || Data.Locked || !Data.MatchesShownArticle(key,"cost",delta.Before)) return null;
-            return Data.WithExpense(key, fresh.Value(selected).Value is double n ? Money.FromDouble(n) : null);
+            if (key is null || Data.Locked || fresh.Value(selected).Value is not (null or double)) return null;
+            decimal? value = fresh.Value(selected).Value is double n ? Money.FromDouble(n) : null;
+            if (!SqlTotalsArticlePolicy.IsClient(selected))
+                return Data.MatchesShownArticle(key, "cost", delta.Before) ? Data.WithExpense(key, value) : null;
+
+            // Both the stored scalar and the client subtotal have an exact native
+            // witness. Nothing in this window can change the material/SMR basis,
+            // tags, discount, VAT rate, form, or any of the other articles.
+            decimal NativeBefore(SqlTotalsArticle a) => Before.Value(a).Value is double d ? Money.FromDouble(d) : 0m;
+            if (document is not { Kind: "kp" } basis || basis.Id != Before.ContractId ||
+                Before.Form.Value is not string form || basis.Form != form || basis.DiscountPercent != Data.DiscountPercent ||
+                basis.VatRate != Data.VatRate || basis.Total != Data.Total || DisplayVat(basis, Data.VatTop) != Data.Vat ||
+                Before.Value(SqlTotalsArticle.PnrAmount).Value is not (null or double) ||
+                Before.Value(SqlTotalsArticle.TransportAmount).Value is not (null or double) ||
+                basis.Pnr != NativeBefore(SqlTotalsArticle.PnrAmount) || basis.Transport != NativeBefore(SqlTotalsArticle.TransportAmount) ||
+                Data.Lines is not [{ Key: "mat" } mat, { Key: "smr" } smr, { Key: "pnr" } pnr, { Key: "trans" } trans, ..] ||
+                mat.Sell != basis.Materials || smr.Sell != basis.Smr || pnr.Sell != basis.Pnr || trans.Sell != basis.Transport ||
+                GmcSmeta.Core.Domain.Totals.WithClientArticles(basis, Data.VatTop, basis.Transport, basis.Pnr) != basis)
+                return null;
+            document = GmcSmeta.Core.Domain.Totals.WithClientArticles(basis, Data.VatTop,
+                selected == SqlTotalsArticle.TransportAmount ? value ?? 0m : basis.Transport,
+                selected == SqlTotalsArticle.PnrAmount ? value ?? 0m : basis.Pnr);
+            return Data.WithClientLine(key, value) with { Vat = DisplayVat(document, Data.VatTop), Total = document.Total };
         }
     }
 
@@ -174,8 +211,8 @@ public static class SqlServerCostTotals
             try
             {
                 var fresh=SqlTotalsArticleOriginal.Read(conn,tx,contract,ct,schema32Fixture:true);
-                if (expense.Project(field,fresh) is { } data)
-                    return (checkpoint,new OwnedTotals(data,fresh,checkpoint.Cursor,checkpoint.EnabledKinds,false));
+                if (expense.Project(field, fresh, out var document) is { } data)
+                    return (checkpoint, new OwnedTotals(data, fresh, checkpoint.Cursor, checkpoint.EnabledKinds, false) { Document = document });
             }
             catch (Exception ex) when (ex is SqlWriteDependencyException or OverflowException)
             { /* no longer a representable plain direct article */ }
@@ -244,23 +281,23 @@ public static class SqlServerCostTotals
         var totals = BuildTotalsFromMetadata(summary, document, rules, metadata, ct);
         // Keep the existing guard fast path for stages; neither route reuses
         // a writer original from a different tab or older SQL Snapshot.
-        return CompleteOwnedTotals(conn, tx, contractId, document.Kind, totals, checkpoint, ct,
+        return CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
             stageGroupHint: metadata.StageOf is not null || metadata.FromStages);
     }
 
     private static OwnedTotals CompleteOwnedTotals(SqlConnection conn, SqlTransaction tx, int contractId,
-        string documentKind, CostTotalsData totals, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
+        ContractTotals document, CostTotalsData totals, SqlFeedSnapshot.OwnedProjectionCheckpoint checkpoint,
         CancellationToken ct, bool stageGroupHint = false)
     {
         SqlTotalsArticleOriginal? original = null;
         if (checkpoint.EnabledKinds.Contains(SqlTotalsArticleCommand.FixtureKind))
         {
-            try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, documentKind, ct,
+            try { original = SqlTotalsArticleOriginal.ReadDirectOwned(conn, tx, contractId, document.Kind, ct,
                 stageGroupHint: stageGroupHint); }
             catch (SqlWriteDependencyException) { /* canonical read-only projection; no writer fallback */ }
         }
         ct.ThrowIfCancellationRequested();
-        return new OwnedTotals(totals, original, checkpoint.Cursor, checkpoint.EnabledKinds, checkpoint.HistoryLost);
+        return new OwnedTotals(totals, original, checkpoint.Cursor, checkpoint.EnabledKinds, checkpoint.HistoryLost) { Document = document };
     }
 
     // Caller supplies the summary from the same revision-checked read.
@@ -290,7 +327,7 @@ public static class SqlServerCostTotals
             metadata = ReadTotalsMetadata(conn, contractId, ct, tx);
             totals = BuildTotalsFromMetadata(summary, document, source.Rules, metadata, ct, source.Summary);
         }
-        return CompleteOwnedTotals(conn, tx, contractId, document.Kind, totals, checkpoint, ct,
+        return CompleteOwnedTotals(conn, tx, contractId, document, totals, checkpoint, ct,
             stageGroupHint: metadata.StageOf is not null || metadata.FromStages);
     }
 

@@ -442,6 +442,9 @@ public partial class EstimateView
     // FIFO. The ordinary target planner still proves the displayed value and ID.
     private bool MaterialsBurstScalarReady(MaterialsRow row, string field)
     {
+        if (row.IsSub && field == "qty") return MaterialsComponentBurstReady(row);
+        if (_scopedCellBurst?.Accepted.Any(a => a.Command.Adapter is SqlPurchasePriceKeyCommand number &&
+            SqlServerCostSummary.LiteralMaterialComponent(number) is not null) == true) return false;
         if (field is "name" or "unit")
             return !_materialsFilterDeferred && MaterialsPanel.IsVisible && _scopedMaterialsCursor is { } visible &&
                 (_materialsMode != "sup" || row.Parent is { } header && GridSelectionScope.IsCurrentRow(MaterialsGrid, header)) &&
@@ -486,7 +489,8 @@ public partial class EstimateView
             ReferenceEquals(editor.Cursor, _scopedMaterialsCursor) && ReferenceEquals(observed, _materialsFeedObserved) &&
             ReferenceEquals(original, row.Source) && ReferenceEquals(grid, MaterialsGrid) && ReferenceEquals(source, grid.ItemsSource) &&
             order == _materialsOrderVersion && load == _materialsLoadVersion && GridSelectionScope.IsCurrentRow(grid, row);
-        if (!Owns()) return false;
+        if (!Owns() || row.IsSub && (!MaterialsComponentBurstReady(row) ||
+            !MaterialsComponentIntentReady(row, prepared))) return false;
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, owner, editor.Nonce, _sqlConnectionString, null) { CostTabOwner = Owns };
         if (!CostRowPriceIntentReady(burst, id, prepared, () => CanComposeMaterialsPricePreview(row, prepared))) return false;
         return EnqueueScopedBurstInput(burst, id, editor.Field, input, "Материалы: " + row.Name, prepared,
@@ -561,7 +565,8 @@ public partial class EstimateView
                 return true;
             }
             var prepared = PrepareScopedMaterialsEdit(originals, nonce, field, ids, input, row.IsGroup ? [row] : [], markupRow: row);
-            if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field))
+            if (MaterialsBurstScalarReady(row, field) && IsDirectCostBurstScalarCommand(prepared, row.PositionId, field) &&
+                (!row.IsSub || MaterialsComponentIntentReady(row, prepared)))
                 return AcceptMaterialsScalar(editor, prepared, input);
             if (_scopedCellBurst?.CostTabOwner is not null) return false;
             if (field == "qty" && !row.IsSub && !row.IsGroup && ids is [var position] && position == row.PositionId)

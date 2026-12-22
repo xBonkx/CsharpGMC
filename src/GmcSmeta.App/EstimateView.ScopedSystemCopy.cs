@@ -65,15 +65,53 @@ public partial class EstimateView
                 try { display.Begin(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             }
             if (!OwnerCurrent()) return;
+            // Run the canonical calculation alongside the native snapshot proof;
+            // it does not hold a writer, mutate a draft ID, or block the dispatcher.
+            var projectMoney = drafts.HasValue && CanShowScopedPriceDiscount;
+            var calculating = projectMoney
+                ? Task.Run(() => SqlSystemCopyCommand.PreviewLeafMoney(snapshot, sourceId, remove: false))
+                : Task.FromResult<SqlSystemCopyCommand.LeafMoney?>(null);
             var basis = await SqlSystemCopyCommand.CaptureAsync(connection, nonce, owner, shape, cursor);
             if (!OwnerCurrent() || !ScopedStructureContextReady(snapshot)) return;
-            var command = SqlSystemCopyCommand.Create(nonce, basis, name, Guid.NewGuid(), session);
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(command.Intent, command),
+            var prepared = await Task.Run(() =>
+            {
+                var command = SqlSystemCopyCommand.Create(nonce, basis, name, Guid.NewGuid(), session);
+                return SqlWriteExecutor.Prepare(command.Intent, command);
+            });
+            var money = await calculating;
+            if (!OwnerCurrent() || !ScopedStructureContextReady(snapshot)) return;
+            var displayMoney = ScopedCopyMoneyDisplay(snapshot, cursor, money, drafts?.Rows[0]);
+            await SubmitScopedEstimateAsync(prepared,
                 "Копирование системы", SqlSystemCopyCommand.CopyField, name, ownerBeforeAdmission: OwnerCurrent,
-                cellOutcome: result => outcome = result);
+                cellOutcome: result => { outcome = result; displayMoney.Complete(result); }, displayAccepted: displayMoney.Begin);
         }
         catch (Exception ex) { if (OwnerCurrent()) SetStatus(ex.Message, true); }
         finally { _scopedSystemCopyPreparing = false; NotifyPendingCellOutcome(settle, outcome); }
+    }
+
+    private (Action Begin, Action<PendingCellOutcome> Complete) ScopedCopyMoneyDisplay(EstimateDocument source,
+        SqlWriteFeedCursor cursor, SqlSystemCopyCommand.LeafMoney? money, EditableEstimateRow? draft)
+    {
+        var visit = _scopedEstimateVisit;
+        var session = _scopedSession;
+        var nonce = _scopedReadNonce;
+        var connection = _sqlConnectionString;
+        bool DisplayOwner() => !_detached && IsLoaded && IsVisible && visit == _scopedEstimateVisit &&
+            session == _scopedSession && nonce == _scopedReadNonce && connection == _sqlConnectionString &&
+            ReferenceEquals(source, _estimate) && ReferenceEquals(cursor, _scopedCursor) &&
+            _scopedFeedCursor?.IsCompletedContinuationOf(cursor) == true && _scopedFeedCursor.Version == cursor.Version &&
+            _visibleEstimateMode == "estimate" && EstimateTablePanel.IsVisible && !_serverConflict &&
+            _publishedEstimateRevision == _serverRevision;
+        var display = ScopedDocumentMoneyDisplay(source, money?.Money, DisplayOwner, row =>
+            money is not null && money.Parent == row.Source.SystemId ? money.ParentAmount : null);
+        return (Begin, display.Complete);
+        void Begin()
+        {
+            if (money is null || !DisplayOwner() || !CanShowScopedPriceDiscount) return;
+            display.Begin();
+            if (draft is { IsSystem: true, IsPendingInsert: true } && DisplayOwner())
+                draft.SetEditAmountPreview(false, money.LeafAmount);
+        }
     }
 
     private (Action Begin, Action<PendingCellOutcome> Settle) ScopedSystemCopyDisplay(
@@ -187,6 +225,8 @@ public partial class EstimateView
         if (!Current() || snapshot is null || cursor is null || !ScopedStructureContextReady(snapshot)) return true;
         if (_scopedSystemCopyPreparing) return true;
         Action<PendingCellOutcome>? redoSettle = null;
+        EditableEstimateRow? redoHeading = null;
+        int? redoSource = null;
         _scopedSystemCopyPreparing = true;
         try
         {
@@ -204,6 +244,8 @@ public partial class EstimateView
                 {
                     var display = ScopedSystemCopyDisplay(Current, anchor, seed, hideParts, copy.Block);
                     redoSettle = display.Settle;
+                    redoHeading = copy.Block.Rows[0];
+                    redoSource = copy.Source;
                     try { display.Begin(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
                 }
             }
@@ -228,8 +270,15 @@ public partial class EstimateView
             }, default);
             if (!Current() || !ScopedStructureContextReady(snapshot)) return;
             if (expectedRemovedCopy is long id && !next.RemovesCopyWithId(id)) throw SqlSystemCopyCommand.Changed();
-            var removed = undo ? await Task.Run(() => next.DisplayedRemoval(snapshot)) : null;
+            var projectMoney = CanShowScopedPriceDiscount;
+            var (removed, money, prepared) = await Task.Run(() =>
+            {
+                var removal = undo ? next.DisplayedRemoval(snapshot) : null;
+                return (removal, projectMoney && (removal ?? redoSource) is int leaf
+                    ? SqlSystemCopyCommand.PreviewLeafMoney(snapshot, leaf, remove: undo) : null, SqlWriteExecutor.Prepare(next.Intent, next));
+            });
             if (!Current() || !ScopedStructureContextReady(snapshot)) return;
+            var displayMoney = ScopedCopyMoneyDisplay(snapshot, cursor, money, redoHeading);
             var grid = EstimateGrid;
             var selected = grid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
             var primary = grid.SelectedItem as EditableEstimateRow;
@@ -243,15 +292,21 @@ public partial class EstimateView
             {
                 // Admission has pinned the confirmed selected copy; only now may the view
                 // remove its selected row. The DB checks/undo still use the receipt, not the grid.
+                if (!undo) { displayMoney.Begin(); return; }
                 if (removed is not int id || visible is null || !DisplayCurrent() ||
                     !ReferenceEquals(visible, grid.ItemsSource) || !visible.Any(r => r.IsSystem && r.Source.SystemId == id))
                     return;
                 kept = visible.Where(r => r.Source.SystemId != id).ToList();
                 if (EstimateGridRowUpdates.PublishFull(grid, kept, reuseSource: true, preserveViewport: true,
-                    preserveAllSelection: true)) published = grid.ItemsSource;
+                    preserveAllSelection: true))
+                {
+                    published = grid.ItemsSource;
+                    displayMoney.Begin();
+                }
             }
             void RestoreOwnCopy(PendingCellOutcome result)
             {
+                displayMoney.Complete(result);
                 NotifyPendingCellOutcome(redoSettle, result);
                 redoSettle = null;
                 if (result == PendingCellOutcome.Confirmed || kept is null || !DisplayCurrent() ||
@@ -264,7 +319,7 @@ public partial class EstimateView
                     GridSelectionScope.RestoreResolvedRows(grid, selected, primary, current.Item as EditableEstimateRow,
                         current.Column, DisplayCurrent);
             }
-            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(next.Intent, next),
+            await SubmitScopedEstimateAsync(prepared,
                 undo ? "Отмена копирования системы" : "Повтор копирования системы",
                 SqlSystemCopyCommand.CopyField, "Проверенная собственная копия", undo ? -1 : 1, ownerBeforeAdmission: Current,
                 displayAccepted: HideOwnCopy, cellOutcome: RestoreOwnCopy);

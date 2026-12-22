@@ -22,15 +22,16 @@ public static class EstimateEditPreview
     // Private to the checked Materials component-quantity projection. Normal estimate edits,
     // groups, drafts and writes cannot opt into dependent existing positions.
     internal static EstimateDocument? TryComponentQuantity(EstimateDocument source, Edit quantity,
-        int parent, CancellationToken token) => TryComponentQuantities(source, [quantity], parent, token);
+        int parent, CancellationToken token) => TryComponentQuantities(source, [quantity],
+            new Dictionary<int, int> { [quantity.PositionId] = parent }, token);
 
     internal static EstimateDocument? TryComponentQuantities(EstimateDocument source, IReadOnlyList<Edit> edits,
-        int parent, CancellationToken token) => parent > 0 && edits.Count is > 0 and <= 10_000 &&
-            edits.All(e => e.Field == "qty" && e.PositionId > 0)
-                ? TryCreateCore(source, [], edits, null, token, parent) : null;
+        IReadOnlyDictionary<int, int> owners, CancellationToken token) => edits.Count == owners.Count &&
+            edits.Count is > 0 and <= 10_000 && edits.All(e => e.Field == "qty" && e.PositionId > 0)
+                ? TryCreateCore(source, [], edits, null, token, owners) : null;
 
     private static EstimateDocument? TryCreateCore(EstimateDocument source, IReadOnlyList<EstimateRow> drafts,
-        IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, int? componentParent)
+        IReadOnlyList<Edit> edits, IReadOnlySet<int>? deletedDraftIds, CancellationToken token, IReadOnlyDictionary<int, int>? componentParents)
     {
         token.ThrowIfCancellationRequested();
         if (source.RoundRows is not bool roundRows || source.MoneyFromStages || source.Locked ||
@@ -101,9 +102,10 @@ public static class EstimateEditPreview
                 // Default to rejecting dependent existing rows. Only the checked Materials
                 // path supplies a parent, and only for a quantity on that exact direct child.
                 if (row.IsAreaSummary) return null;
-                if (componentParent is int parentId)
+                if (componentParents is not null)
                 {
-                    if (!row.IsSub || row.ParentPositionId != parentId || row.OutOfKp || edit.Field != "qty" ||
+                    if (!componentParents.TryGetValue(row.Id, out var parentId) || !row.IsSub ||
+                        row.ParentPositionId != parentId || row.OutOfKp || edit.Field != "qty" ||
                         !byId.TryGetValue(parentId, out var owner) || owner.IsSub || owner.ParentPositionId is not null ||
                         owner.IsAreaSummary || owner.OutOfKp || owner.SystemId != row.SystemId) return null;
                 }
