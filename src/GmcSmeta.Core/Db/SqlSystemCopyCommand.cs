@@ -41,6 +41,22 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
         catch (SqlWriteDependencyException) { return null; }
     }
 
+    // Display only, after our own confirmed removal. Use today's displayed source
+    // values, never the removed destination or its SQL IDs. CreateHistory and
+    // ApplyAndRecord still prove the removal, native digest and current order.
+    internal (int Source, string Name)? DisplayedRedo(EstimateDocument snapshot, Guid session,
+        SqlWriteExecutionResult result)
+    {
+        if (!IsUndo || snapshot.ContractId != original.Owner.ContractId || original.Source is <= 0 or > int.MaxValue ||
+            !SqlWriteReceipt.IsConfirmed(session, Intent, result)) return null;
+        try
+        {
+            return CaptureDisplayed(snapshot, original.Source).Matches(original)
+                ? ((int)original.Source, name) : null;
+        }
+        catch (SqlWriteDependencyException) { return null; }
+    }
+
     internal bool MatchesOwnCreatedCopy(long id, Guid session, SqlWriteExecutionResult result)
     {
         if (IsUndo || !SqlWriteReceipt.IsConfirmed(session, Intent, result) ||
@@ -78,7 +94,11 @@ internal sealed class SqlSystemCopyCommand : ISqlWriteAdapter
                 r.SystemId == source && (r.OutOfKp || r.IsAreaSummary));
     }
 
-    internal sealed record DisplayedShape(long Source, IReadOnlyList<Entry> Order, IReadOnlyList<Position> Positions);
+    internal sealed record DisplayedShape(long Source, IReadOnlyList<Entry> Order, IReadOnlyList<Position> Positions)
+    {
+        internal bool Matches(Basis basis) => Source == basis.Source &&
+            Order.SequenceEqual(basis.Order) && Positions.SequenceEqual(basis.Positions);
+    }
 
     // One immutable shape for the provisional rows and the existing SQL proof.
     internal static DisplayedShape CaptureDisplayed(EstimateDocument snapshot, long source)

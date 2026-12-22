@@ -22,6 +22,7 @@ internal static class MaterialsPrewarmChecks
 
     internal static void Run()
     {
+        MaterialsCollapsedOpeningChecks.Run();
         Require(EstimateView.MaterialsLoadVisitMatches(7, 7, false, false), "The original visit remains valid");
         Require(EstimateView.MaterialsLoadVisitMatches(7, 8, true, true), "The first visible visit can take over its preparation");
         Require(!EstimateView.MaterialsLoadVisitMatches(7, 8, false, true), "A normal read cannot cross visits");

@@ -301,24 +301,34 @@ internal sealed partial class SqlActQuantityCommand : ISqlWriteAdapter
 
     // Current native editor originals freshly read in the receipt-validation Snapshot, never
     // the queued command's old graph or the optimistic sheet. All other shapes use SQL.
-    internal bool ProvesSingleReadback(long contractId,long actId,SqlWriteReceipt receipt,
+    internal bool ProvesPlainQuantityReadback(long contractId,long actId,SqlWriteReceipt receipt,
         IReadOnlyDictionary<long,Original> fresh)
     {
         if(original.FullFormulaScope || RequiresTerminalGraph || original.Header.Identity is not {Signed:false,Form:"",DocumentKind:"main"} ||
-            original.Rows is not [var before] ||
-            before.HistoricalPrice.HasValue || before.HistoricalWorkPrice.HasValue ||
+            original.Rows.Length is <1 or >MaxSelectionRows || original.Header.ActId!=actId || contractId!=original.Header.Identity.ContractId ||
             receipt.OperationId!=Intent.OperationId || receipt.ClientSessionId!=Intent.ClientSessionId ||
-            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes is not [var change] ||
-            change.Target!=before.Target || actId!=before.ActId || contractId!=original.Header.Identity.ContractId ||
-            !fresh.TryGetValue(before.PositionId,out var basis) || basis.Header.ActId!=actId ||
-            !basis.Header.Identity.SameNative(original.Header.Identity) || basis.Rows is not [var row] ||
-            row.Target!=change.Target || row.SystemId!=before.SystemId || !row.Quantity.Equals(change.After))
+            receipt.RequestFingerprint!=Intent.RequestFingerprint || receipt.Changes.Count!=original.Rows.Length)
             return false;
-        // A missing physical line is encoded as logical NULL. For a present line
-        // ReadRows retains the exact historical rates when different from the source.
-        return row.Quantity.Value is null ||
-            before.Price.Equals(row.HistoricalPrice.HasValue ? SqlWriteValue.From(row.HistoricalPrice) : row.Price) &&
-            before.WorkPrice.Equals(row.HistoricalWorkPrice.HasValue ? SqlWriteValue.From(row.HistoricalWorkPrice) : row.WorkPrice);
+        // The atomic group succeeds as a whole. Receipt order is canonical, not necessarily
+        // grid or selection order. The prepared plain selection contains distinct position IDs.
+        foreach(var before in original.Rows)
+        {
+            if(before.ActId!=actId || before.HistoricalPrice.HasValue || before.HistoricalWorkPrice.HasValue ||
+                !fresh.TryGetValue(before.PositionId,out var basis) || basis.Header.ActId!=actId ||
+                !basis.Header.Identity.SameNative(original.Header.Identity) || basis.Rows is not [var row] ||
+                row.Target!=before.Target || row.SystemId!=before.SystemId || row.Formula.Length!=0)
+                return false;
+            var index=SqlWriteReceipt.FindTarget(Intent,before.Target);
+            if(index<0 || receipt.Changes[index].Target!=row.Target || !row.Quantity.Equals(receipt.Changes[index].After))
+                return false;
+            // Absent line = logical NULL, not zero. For surviving/inserted lines compare
+            // both native rates (ReadRows retains a historical rate when it differs).
+            if(row.Quantity.Value is not null &&
+                (!before.Price.Equals(row.HistoricalPrice.HasValue ? SqlWriteValue.From(row.HistoricalPrice) : row.Price) ||
+                 !before.WorkPrice.Equals(row.HistoricalWorkPrice.HasValue ? SqlWriteValue.From(row.HistoricalWorkPrice) : row.WorkPrice)))
+                return false;
+        }
+        return true;
     }
 
     internal decimal? PreviewMaterials(SqlServerActs.ActInfo act,SqlServerActs.ActSheetData? sheet)

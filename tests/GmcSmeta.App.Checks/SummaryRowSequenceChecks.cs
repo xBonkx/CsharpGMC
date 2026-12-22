@@ -7,6 +7,7 @@ internal static class SummaryRowSequenceChecks
 {
     internal static void CheckPendingOrder()
     {
+        SummaryPinnedOwnerChecks.Run();
         var a = new Row { PositionId = 1, MemberIds = [1], CostUnitRaw = "7.125" };
         var b = new Row { PositionId = 2, MemberIds = [2] };
         var group = new Row { Kind = "system", SystemId = 4, MemberIds = [1, 2] };

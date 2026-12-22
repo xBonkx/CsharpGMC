@@ -33,7 +33,7 @@ public sealed class KsPendingFinancialTotalsTests
         var receipt=Receipt(command);
         var after=before with { Quantity=receipt.Changes.Single().After };
         bool Matches(SqlActQuantityCommand.Row row,SqlWriteReceipt? evidence=null,SqlActQuantityCommand.Original? basis=null)=>
-            command.ProvesSingleReadback(41,51,evidence??receipt,new Dictionary<long,SqlActQuantityCommand.Original>
+            command.ProvesPlainQuantityReadback(41,51,evidence??receipt,new Dictionary<long,SqlActQuantityCommand.Original>
                 {[61]=basis??(original with {Rows=[row]})});
         Assert.True(Matches(after));
         Assert.False(Matches(after with {Quantity=before.Quantity}));

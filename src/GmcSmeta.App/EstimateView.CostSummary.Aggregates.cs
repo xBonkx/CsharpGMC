@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using GmcSmeta.Core;
 using GmcSmeta.Core.Domain;
 using GmcSmeta.Core.Db;
 using System.Runtime.CompilerServices;
@@ -78,17 +79,24 @@ public partial class EstimateView
     }
 
     private bool TryShowSummaryMoneyShape(SummaryProjection result, bool fixedDocument,
-        Func<bool> current)
+        Func<bool> current, out int shown)
     {
+        shown = result.Shown;
         if (SummaryGrid.ItemsSource is not ObservableCollection<SummaryRow> source || !current() ||
             HasGridEdit(SummaryGrid) || GridEditInteraction.EditingCellContent(SummaryGrid) is not null) return false;
         var originals = _summaryConfirmedOrder ?? source.ToList();
         var order = SummaryRowSequence.PreviewOrder(originals, result.Rows, out var sameCohort);
-        // A running burst owns its original visible row. Removing it (even just from
-        // the WPF collection view) would silently invalidate the next independent input.
-        if (order is null || !sameCohort && (!fixedDocument ||
-            _scopedCellBurst is { } burst && !SummaryRowSequence.KeepsBurstOwners(originals, order,
-                burst.Accepted.Select(c => c.Id)))) return false;
+        if (order is null || !sameCohort && !fixedDocument) return false;
+        if (!sameCohort && _scopedCellBurst is { } burst)
+        {
+            // Keep the exact owner objects. Only expanded КП can separate nonmatches
+            // from the filtered tree without misrepresenting a merged or collapsed group.
+            var pinned = SummaryRowSequence.RetainBurstOwners(originals, order, burst.Accepted.Select(c => c.Id),
+                allowOutsideFilter: result.Filtered && _summaryMode == "kp" && _collapsedSummarySystems.Count == 0 &&
+                    result.Rows.Count(r => r.IsPositionRow) == result.Shown);
+            if (pinned is null) return false;
+            shown += pinned.Value;
+        }
         if (source.SequenceEqual(order, ReferenceEqualityComparer.Instance)) return true;
         _summaryConfirmedOrder ??= originals;
         if (!sameCohort) _summaryPreFilterSelection ??= CaptureSummaryView(SummaryGrid);
@@ -168,7 +176,7 @@ public partial class EstimateView
     {
         rows ??= new Dictionary<long, CostSummaryRow>();
         var complete = SqlServerCostSummary.CompleteSummaryMoneyScope(prepared.Intent.Changes, rows, out var fixedDocument);
-        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: priceOwner is null ? null : prepared.Intent.Changes));
+        return WithSummaryDraft(cell, prepared, new(rows, complete, fixedDocument, PriceOwner: priceOwner, Inputs: prepared.Intent.Changes));
     }
 
     private Action<PendingCellOutcome>? WithSummaryText(Action<PendingCellOutcome>? cell, SqlWritePreparedCommand prepared)
@@ -196,6 +204,12 @@ public partial class EstimateView
                     ReferenceEquals(baseline, _summaryAggregateBaseline))
                 {
                     if (draft.PriceOwner is { } owner) UpdateSummaryCombinedPrice(owner, baseline.AmountSnapshot.Data);
+                    RefreshSummaryMoneyDrafts(baseline, discardPrevious: true);
+                }
+                else if (outcome == PendingCellOutcome.Uncertain && _summaryMoneyDrafts.TryGetValue(id, out var uncertain) &&
+                    ReferenceEquals(baseline, _summaryAggregateBaseline))
+                {
+                    _summaryMoneyDrafts[id] = uncertain with { Complete = false };
                     RefreshSummaryMoneyDrafts(baseline, discardPrevious: true);
                 }
                 else ScheduleSummaryDeferredFrame();
@@ -251,6 +265,19 @@ public partial class EstimateView
         var visit = _summaryFeedVisit;
         var filter = _summaryTransportFilterVersion;
         var observed = _summaryFeedObserved;
+        var estimate = _estimate;
+        var owner = _scopedCursor;
+        var summaryCursor = _scopedSummaryCursor;
+        // A later Summary snapshot may be perfectly usable on its own, but cannot supply
+        // a missing contract total using an estimate from an earlier journal window.
+        bool SameContractBasis() => estimate is not null && !_doc.IsStage && !_doc.StageRest &&
+            !_serverConflict && _scopedUnresolved is null && _saveError is null &&
+            _scopedReadNonce is not null && _publishedEstimateRevision == _serverRevision &&
+            _summaryRevision == _serverRevision && ReferenceEquals(estimate, _estimate) &&
+            ReferenceEquals(owner, _scopedCursor) && ReferenceEquals(owner, _scopedSummaryOwner) &&
+            ReferenceEquals(summaryCursor, _scopedSummaryCursor) && summaryCursor is not null &&
+            summaryCursor.IsCompletedContinuationOf(owner) && summaryCursor.Version == owner!.Version &&
+            (observed is null || observed.IsCompletedContinuationOf(owner) && observed.Version == owner.Version);
         bool Current() => version == _summaryDraftGeneration && !_detached && source is not null &&
             _visibleEstimateMode == "summary" && visit == _summaryFeedVisit && filter == _summaryTransportFilterVersion &&
             ReferenceEquals(grid, SummaryGrid) && ReferenceEquals(source, grid!.ItemsSource) &&
@@ -274,18 +301,24 @@ public partial class EstimateView
             var cache = CaptureSummaryPreparationCache();
             var rowImages = drafts.Where(d => d.PriceOwner is null || !_summaryCombinedPrices.ContainsKey(d.PriceOwner))
                 .Select(d => d.Rows).Concat(_summaryCombinedPrices.Values).ToArray();
-            var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups, bool SameMembers)>(() =>
+            var stableDocument = drafts.All(d => d.FixedDocument);
+            var projectContract = !stableDocument && SameContractBasis() && drafts.All(d => d.Inputs is not null);
+            var computed = await Task.Run<(PreparedSummaryProjection? View, Dictionary<string, SummaryRow>? Groups, bool SameMembers, ContractTotals? Contract)>(() =>
             {
                 var next = SqlServerCostSummary.OverlaySummaryMoney(data, rowImages, options.MissingMask,
                     out var sameMembers, token);
                 if (next is null) return default;
+                var contract = projectContract ? SqlServerCostSummary.PreviewContract(estimate!, data,
+                    drafts.Select(d => d.Inputs!), token) : null;
+                if (contract is not null)
+                    next = next with { DocumentTotals = contract, SmrContract = contract.Smr, Origin = null };
                 var projected = PrepareSummaryProjection(next, options, token, cache);
                 // Only monetary labels from the detached projection; never publish its editors, positions or cursors.
                 var touched = drafts.SelectMany(d => d.Rows.Keys).ToHashSet();
                 var groups = projected.Result.Rows.Where(r => r.IsTotalRow ||
                     (r.IsSystemHeader || r.IsMerged) && r.MemberIds.Any(touched.Contains))
                     .ToDictionary(SummaryRowSequence.Identity, StringComparer.Ordinal);
-                return (View: projected, Groups: groups, SameMembers: sameMembers);
+                return (View: projected, Groups: groups, SameMembers: sameMembers, Contract: contract);
             }, token);
             if (!request.IsCurrent) return;
             Apply(afterIdle: false);
@@ -294,7 +327,12 @@ public partial class EstimateView
                 if (!Current() || !SameSummaryProjectionOptions(CaptureSummaryProjectionOptions(), options)) return;
                 ClearSummaryAggregateLabels();
                 if (!Current()) return;
-                var stableDocument = drafts.All(d => d.FixedDocument);
+                if (computed.Contract is not null && !SameContractBasis())
+                {
+                    PaintSummaryTileValues(baseline, _summaryMissingIndex);
+                    return;
+                }
+                var knownDocument = stableDocument || computed.Contract is not null;
                 var textMoved = drafts.Any(d => d.Text);
                 bool cohortShown = computed.SameMembers && !textMoved;
                 if (computed.View is { } view && (textMoved || !computed.SameMembers || _summaryConfirmedOrder is not null ||
@@ -307,9 +345,9 @@ public partial class EstimateView
                             draft.FinishIdleRow?.Invoke();
                             if (!HasGridEdit(grid!)) break;
                         }
-                    var layoutApplied = TryShowSummaryMoneyShape(view.Result, stableDocument, Current);
+                    var layoutApplied = TryShowSummaryMoneyShape(view.Result, stableDocument, Current, out var shown);
                     cohortShown = layoutApplied || computed.SameMembers && !textMoved && !_summaryReadOnlyShape;
-                    if (layoutApplied) _summaryDraftShown = view.Result.Shown;
+                    if (layoutApplied) _summaryDraftShown = shown;
                     else if (Current())
                     {
                         _summaryRetryFrame = () => Apply(afterIdle: true);
@@ -317,7 +355,7 @@ public partial class EstimateView
                     }
                 }
                 var showTotal = computed.View is not null && cohortShown &&
-                    (computed.View.Result.Filtered || stableDocument);
+                    (computed.View.Result.Filtered || knownDocument);
                 if (computed.Groups is not null)
                     foreach (var row in grid!.Items.OfType<SummaryRow>())
                     {
@@ -331,7 +369,16 @@ public partial class EstimateView
                 if (!Current()) return;
                 var missing = _summaryDisplayMissing = computed.View?.Missing ?? _summaryMissingIndex;
                 // Never quote totals for a different cohort or a guessed contractual sale/SMR.
-                if (showTotal && stableDocument) PaintSummaryTileValues(computed.View!.Result, missing);
+                if (showTotal && knownDocument)
+                {
+                    PaintSummaryTileValues(computed.View!.Result, missing, computed.View.Result.Shown);
+                    if (Current() && !computed.View.Result.Filtered && computed.Contract is { } contract && SummaryView is { } panel)
+                    {
+                        panel.SummaryTileSellDetail.Text = $"К оплате: {Money.Format(contract.Total)} · предварительно";
+                        panel.SummaryTileSell.ToolTip = $"Предварительно до сверки: к оплате {Money.Format(contract.Total)} ₽, " +
+                            $"НДС {Money.Format(contract.Vat)} ₽, скидка {Money.Format(contract.DiscountAmount)} ₽, СМР {Money.Format(contract.Smr)} ₽.";
+                    }
+                }
                 else PaintSummaryTileValues(baseline, _summaryMissingIndex, computed.View?.Result.Shown);
                 if (Current()) ShowSummaryMissingCaption();
             }

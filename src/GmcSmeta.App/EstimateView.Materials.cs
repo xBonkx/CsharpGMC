@@ -1358,6 +1358,11 @@ public partial class EstimateView
         token.ThrowIfCancellationRequested();
         var children = data.Positions.Where(p => p.ParentId is not null)
             .ToLookup(p => p.ParentId!.Value);
+        // Keep the canonical order but do not format hidden children in front of the first screen.
+        // Slots are private to this builder; the passive callback receives copied opening values only.
+        List<(int Start, MaterialsRow Parent)>? deferred = null;
+        MaterialsRow Child(CostMaterialsPosition kid, MaterialsRow parent) =>
+            MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), parent);
         var topBySystem = top.ToLookup(p => p.SystemId);
         var num = 1;
         foreach (var (id, name, isSub, _) in data.Systems)
@@ -1373,11 +1378,23 @@ public partial class EstimateView
                 token.ThrowIfCancellationRequested();
                 var position = MaterialsPositionRow(p, num.ToString(Ru), labels.GetValueOrDefault(p.SystemId), header);
                 Add(position);
-                foreach (var kid in children[p.Id])
+                var kids = children[p.Id];
+                if (opening is not null && !position.IsExpanded)
                 {
-                    token.ThrowIfCancellationRequested();
-                    Add(MaterialsPositionRow(kid, "", labels.GetValueOrDefault(kid.SystemId), position),
-                        visible: position.IsExpanded);
+                    var count = kids.Count();
+                    if (count != 0)
+                    {
+                        (deferred ??= []).Add((rows.Count, position));
+                        rows.AddRange(Enumerable.Repeat(position, count));
+                    }
+                }
+                else
+                {
+                    foreach (var kid in kids)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Add(Child(kid, position), visible: position.IsExpanded);
+                    }
                 }
                 num++;
             }
@@ -1386,6 +1403,18 @@ public partial class EstimateView
         {
             token.ThrowIfCancellationRequested();
             openingViewport!(opening.AsReadOnly());
+        }
+        if (deferred is not null)
+        {
+            foreach (var (start, parent) in deferred)
+            {
+                var i = start;
+                foreach (var kid in children[parent.PositionId])
+                {
+                    token.ThrowIfCancellationRequested();
+                    rows[i++] = Child(kid, parent);
+                }
+            }
         }
         return rows;
     }

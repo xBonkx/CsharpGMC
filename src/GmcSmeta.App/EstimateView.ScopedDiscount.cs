@@ -156,7 +156,7 @@ public partial class EstimateView
             ScopedCells? sparseCells = null;
             Guid? materialNoteReadback = null;
             if (checkCells && sparse is not null && !checkpoint.HistoryLost && enabled.SetEquals(probeKinds!) &&
-                checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Writes.Select(w => w.Receipt).ToArray(),
+                checkpoint.Window?.ProvesCellWrites(requiredDisplayed!, sparse.Journal ?? sparse.Writes.Select(w => w.Receipt).ToArray(),
                     singleMaterialNote: sparse.Writes is [(SqlSchema32NoteCommand { IsSingleMaterialNote: true }, var noteReceipt)] &&
                         ReferenceEquals(noteReceipt, pendingReadback?.Receipt) && enabled.Contains(SqlSchema32NoteCommand.CommandKind)) == true)
             {

@@ -60,17 +60,7 @@ public partial class EstimateView
             if (!OwnerCurrent() || !ScopedStructureContextReady(snapshot)) return;
             if (drafts is { } block)
             {
-                // CaptureDisplayed proves a leaf section; the native insertion is always
-                // immediately after that source section, including a leaf subsection.
-                var display = ScopedInsertBlockDisplay(OwnerCurrent, visible =>
-                {
-                    if (_nextPendingInsertId != seed || hideParts != _ordinaryComponentsCollapsed ||
-                        !visible.Contains(source)) return null;
-                    var at = PendingInsertIndex(visible, sourceId, null);
-                    if (at < 0) return null;
-                    _nextPendingInsertId = block.Next;
-                    return (at, block.Rows);
-                });
+                var display = ScopedSystemCopyDisplay(OwnerCurrent, source, seed, hideParts, block);
                 settle = display.Settle;
                 try { display.Begin(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
             }
@@ -85,6 +75,19 @@ public partial class EstimateView
         catch (Exception ex) { if (OwnerCurrent()) SetStatus(ex.Message, true); }
         finally { _scopedSystemCopyPreparing = false; NotifyPendingCellOutcome(settle, outcome); }
     }
+
+    private (Action Begin, Action<PendingCellOutcome> Settle) ScopedSystemCopyDisplay(
+        Func<bool> owner, EditableEstimateRow source, int seed, bool hideParts, (List<EditableEstimateRow> Rows, int Next) block) =>
+        ScopedInsertBlockDisplay(owner, visible =>
+        {
+            // The native copy is immediately after its source leaf, including a leaf subsection.
+            if (_nextPendingInsertId != seed || hideParts != _ordinaryComponentsCollapsed ||
+                !EstimateTablePanel.IsVisible || !visible.Contains(source)) return null;
+            var at = PendingInsertIndex(visible, source.Source.SystemId, null);
+            if (at < 0) return null;
+            _nextPendingInsertId = block.Next;
+            return (at, block.Rows);
+        });
 
     // Only the already-admitted leaf graph is mirrored. Generated headings and numbering are
     // deliberately not guessed. All draft IDs, including component-parent links, stay local.
@@ -182,52 +185,89 @@ public partial class EstimateView
             !_detached && IsLoaded && IsVisible && IsEnabled && _visibleEstimateMode == "estimate" &&
             !_inlineStagesOn && !HasActiveEstimateEdit() && !HasNestedCacheActivity;
         if (!Current() || snapshot is null || cursor is null || !ScopedStructureContextReady(snapshot)) return true;
-        var next = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, command.FixtureNonce, (conn, tx, token) =>
+        if (_scopedSystemCopyPreparing) return true;
+        Action<PendingCellOutcome>? redoSettle = null;
+        _scopedSystemCopyPreparing = true;
+        try
         {
-            var live = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, cursor);
-            if (!live.IsCompletedContinuationOf(cursor)) throw SqlSystemCopyCommand.Changed();
-            return command.CreateHistory(conn, tx, session, previous.Result, Guid.NewGuid(), token);
-        }, default);
-        if (!Current() || !ScopedStructureContextReady(snapshot)) return true;
-        if (expectedRemovedCopy is long id && !next.RemovesCopyWithId(id)) throw SqlSystemCopyCommand.Changed();
-        var removed = undo ? await Task.Run(() => next.DisplayedRemoval(snapshot)) : null;
-        if (!Current() || !ScopedStructureContextReady(snapshot)) return true;
-        var grid = EstimateGrid;
-        var selected = grid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
-        var primary = grid.SelectedItem as EditableEstimateRow;
-        var current = grid.CurrentCell;
-        var visible = grid.ItemsSource as IList<EditableEstimateRow>;
-        List<EditableEstimateRow>? kept = null;
-        object? published = null;
-        bool DisplayCurrent() => !_detached && visit == _scopedEstimateVisit && ReferenceEquals(snapshot, _estimate) &&
-            session == _scopedSession && EstimateTablePanel.IsVisible && CanShowPendingInsert;
-        void HideOwnCopy()
-        {
-            // Admission has pinned the confirmed selected copy; only now may the view
-            // remove its selected row. The DB checks/undo still use the receipt, not the grid.
-            if (removed is not int id || visible is null || !DisplayCurrent() ||
-                !ReferenceEquals(visible, grid.ItemsSource) || !visible.Any(r => r.IsSystem && r.Source.SystemId == id))
-                return;
-            kept = visible.Where(r => r.Source.SystemId != id).ToList();
-            if (EstimateGridRowUpdates.PublishFull(grid, kept, reuseSource: true, preserveViewport: true,
-                preserveAllSelection: true)) published = grid.ItemsSource;
+            if (!undo && CanShowPendingInsert && EstimateTablePanel.IsVisible)
+            {
+                var seed = _nextPendingInsertId;
+                var hideParts = _ordinaryComponentsCollapsed;
+                var draft = await Task.Run<(int Source, (List<EditableEstimateRow> Rows, int Next) Block)?>(() =>
+                    command.DisplayedRedo(snapshot, session, previous.Result) is { } source &&
+                    SystemCopyDraftRows(snapshot.Rows, source.Source, source.Name, seed, hideParts) is { } block
+                        ? (source.Source, block) : null);
+                if (!Current() || !ScopedStructureContextReady(snapshot)) return true;
+                if (draft is { } copy && _rows.FirstOrDefault(r => r.IsSystem &&
+                        r.Source.SystemId == copy.Source) is { } anchor)
+                {
+                    var display = ScopedSystemCopyDisplay(Current, anchor, seed, hideParts, copy.Block);
+                    redoSettle = display.Settle;
+                    try { display.Begin(); } catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+                }
+            }
+            if (Current() && ScopedStructureContextReady(snapshot))
+                await RunHistoryAsync();
         }
-        void RestoreOwnCopy(PendingCellOutcome result)
+        finally
         {
-            if (result == PendingCellOutcome.Confirmed || kept is null || !DisplayCurrent() ||
-                !ReferenceEquals(published, grid.ItemsSource) || grid.ItemsSource is not IList<EditableEstimateRow> shown ||
-                !GridRowSequence.SameReferences(shown, kept)) return;
-            // Do not steal a selection made by the operator during SQL. Use current
-            // authoritative rows/filters, never restore an old document into a new tab.
-            var restoreSelection = grid.SelectedItems.Count == 0;
-            if (ApplyFilter(deleteReadback: true) && restoreSelection && grid.SelectedItems.Count == 0)
-                GridSelectionScope.RestoreResolvedRows(grid, selected, primary, current.Item as EditableEstimateRow,
-                    current.Column, DisplayCurrent);
+            _scopedSystemCopyPreparing = false;
+            // A pre-admission refusal or SQL proof failure may not call cellOutcome.
+            NotifyPendingCellOutcome(redoSettle, PendingCellOutcome.Rejected);
         }
-        await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(next.Intent, next),
-            undo ? "Отмена копирования системы" : "Повтор копирования системы",
-            SqlSystemCopyCommand.CopyField, "Проверенная собственная копия", undo ? -1 : 1, ownerBeforeAdmission: Current,
-            displayAccepted: HideOwnCopy, cellOutcome: RestoreOwnCopy);
         return true;
+
+        async Task RunHistoryAsync()
+        {
+            var next = await SqlFeedSnapshot.RunOwnedSchema32Async(connection, command.FixtureNonce, (conn, tx, token) =>
+            {
+                var live = SqlFeedSnapshot.CaptureSchema32ReadCursor(conn, tx, token, cursor);
+                if (!live.IsCompletedContinuationOf(cursor)) throw SqlSystemCopyCommand.Changed();
+                return command.CreateHistory(conn, tx, session, previous.Result, Guid.NewGuid(), token);
+            }, default);
+            if (!Current() || !ScopedStructureContextReady(snapshot)) return;
+            if (expectedRemovedCopy is long id && !next.RemovesCopyWithId(id)) throw SqlSystemCopyCommand.Changed();
+            var removed = undo ? await Task.Run(() => next.DisplayedRemoval(snapshot)) : null;
+            if (!Current() || !ScopedStructureContextReady(snapshot)) return;
+            var grid = EstimateGrid;
+            var selected = grid.SelectedItems.OfType<EditableEstimateRow>().ToArray();
+            var primary = grid.SelectedItem as EditableEstimateRow;
+            var current = grid.CurrentCell;
+            var visible = grid.ItemsSource as IList<EditableEstimateRow>;
+            List<EditableEstimateRow>? kept = null;
+            object? published = null;
+            bool DisplayCurrent() => !_detached && visit == _scopedEstimateVisit && ReferenceEquals(snapshot, _estimate) &&
+                session == _scopedSession && EstimateTablePanel.IsVisible && CanShowPendingInsert;
+            void HideOwnCopy()
+            {
+                // Admission has pinned the confirmed selected copy; only now may the view
+                // remove its selected row. The DB checks/undo still use the receipt, not the grid.
+                if (removed is not int id || visible is null || !DisplayCurrent() ||
+                    !ReferenceEquals(visible, grid.ItemsSource) || !visible.Any(r => r.IsSystem && r.Source.SystemId == id))
+                    return;
+                kept = visible.Where(r => r.Source.SystemId != id).ToList();
+                if (EstimateGridRowUpdates.PublishFull(grid, kept, reuseSource: true, preserveViewport: true,
+                    preserveAllSelection: true)) published = grid.ItemsSource;
+            }
+            void RestoreOwnCopy(PendingCellOutcome result)
+            {
+                NotifyPendingCellOutcome(redoSettle, result);
+                redoSettle = null;
+                if (result == PendingCellOutcome.Confirmed || kept is null || !DisplayCurrent() ||
+                    !ReferenceEquals(published, grid.ItemsSource) || grid.ItemsSource is not IList<EditableEstimateRow> shown ||
+                    !GridRowSequence.SameReferences(shown, kept)) return;
+                // Do not steal a selection made by the operator during SQL. Use current
+                // authoritative rows/filters, never restore an old document into a new tab.
+                var restoreSelection = grid.SelectedItems.Count == 0;
+                if (ApplyFilter(deleteReadback: true) && restoreSelection && grid.SelectedItems.Count == 0)
+                    GridSelectionScope.RestoreResolvedRows(grid, selected, primary, current.Item as EditableEstimateRow,
+                        current.Column, DisplayCurrent);
+            }
+            await SubmitScopedEstimateAsync(SqlWriteExecutor.Prepare(next.Intent, next),
+                undo ? "Отмена копирования системы" : "Повтор копирования системы",
+                SqlSystemCopyCommand.CopyField, "Проверенная собственная копия", undo ? -1 : 1, ownerBeforeAdmission: Current,
+                displayAccepted: HideOwnCopy, cellOutcome: RestoreOwnCopy);
+        }
     }
 }

@@ -22,7 +22,7 @@ internal static class SqlActReceiptReadback
             !command.DomainScope.TryGetMode(new(SqlWriteEntity.Contract,contractId,SqlWriteScopeRole.State),out _))
             return false;
         if(createdActId==0 && createdPositionId==0 && freshQuantities is not null &&
-            command.Adapter is SqlActQuantityCommand single && single.ProvesSingleReadback(contractId,actId,receipt,freshQuantities))
+            command.Adapter is SqlActQuantityCommand plain && plain.ProvesPlainQuantityReadback(contractId,actId,receipt,freshQuantities))
             return true;
         if(command.Adapter is SqlActLifecycleCommand membership && membership.ReceiptContractId!=contractId)
             return false;

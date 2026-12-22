@@ -51,6 +51,7 @@ public partial class EstimateView
         CellEditRecoveryLedger.Attempt Recovery, Task<ContractCellSaveQueue.Receipt> Completion)
     {
         internal Action<PendingCellOutcome>? PricePreview { get; set; }
+        internal SqlWriteReceipt? ConfirmedReceipt { get; set; }
     }
 
     private sealed class ScopedCellBurst(EstimateDocument document, SqlWriteFeedCursor cursor,
@@ -72,12 +73,13 @@ public partial class EstimateView
         internal int Next { get; set; }
         internal int Bytes { get; set; }
         internal bool Running { get; set; }
+        internal bool CanProjectEstimateMoney { get; set; } = true;
     }
 
     private ScopedCellBurst? _scopedCellBurst;
 
     private sealed record CellReadback(EstimateDocument Document, ScopedCells Cells,
-        (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes);
+        (ISqlWriteAdapter Adapter, SqlWriteReceipt Receipt)[] Writes, SqlWriteReceipt[]? Journal = null);
 
     // Freeze the displayed owner before leaving the dispatcher. Group edits,
     // paste and cost tabs use the single-command receipt rather than a burst.
@@ -95,13 +97,22 @@ public partial class EstimateView
                 note.Intent.Changes[0].Target.Field == "note"))
             return new(document, cells, [(single.Command.Adapter, single.Receipt)]);
         if (_scopedCellBurst is not { Running: false } burst || _scopedConfirmedReadback is not null ||
-            _scopedCellReadbacks.Count == 0 || _scopedCellReadbacks.Count != burst.Accepted.Count ||
+            _scopedCellReadbacks.Count == 0 ||
             _scopedCellReadbackEpoch != cursor.ProtocolEpoch || !ReferenceEquals(burst.Document, document) ||
             !ReferenceEquals(burst.Cursor, cursor) || burst.Nonce != _scopedReadNonce ||
             burst.Connection != _sqlConnectionString) return null;
         // Contract articles require their native financial postimage, not position cells.
         if (_scopedCellReadbacks.Values.Any(w => w.Adapter is SqlTotalsArticleCommand or SqlEstimateIdentityCommand)) return null;
-        return new(document, cells, _scopedCellReadbacks.Values.ToArray());
+        var latest = _scopedCellReadbacks.Values.ToArray();
+        if (latest.Length == burst.Accepted.Count) return new(document, cells, latest);
+        // Final native values cannot prove the intermediate operations. Preserve the
+        // complete confirmed FIFO for the feed fence and read only its terminal cells.
+        if (burst.CostTabOwner is not null || !OrdinaryEstimateMoneyOwner ||
+            burst.Accepted.Any(a => a.Command.Adapter is not SqlPurchasePriceKeyCommand ||
+                a.ConfirmedReceipt is null || a.Command.Intent.AtomicGroupId is not null)) return null;
+        var journal = burst.Accepted.Select(a => a.ConfirmedReceipt!).ToArray();
+        return SqlWriteReceiptSeries.MatchesDirectEstimateNumbers(_scopedSession, journal, latest.Select(w => w.Receipt))
+            ? new(document, cells, latest, journal) : null;
     }
 
     private ScopedCells? ReadCellOriginals(SqlConnection conn, SqlTransaction tx, string nonce,
@@ -220,7 +231,7 @@ public partial class EstimateView
         var burst = _scopedCellBurst ?? new ScopedCellBurst(document, cursor, nonce, _sqlConnectionString,
             _inlineStagesOn ? _inlineStagesData : null);
         return EnqueueScopedBurstInput(burst, row.Id, field, input, row.Source.Name, prepared,
-            () => BeginScopedPricePreview(row, field, input));
+            () => BeginScopedPricePreview(row, field, input), estimateRow: row);
     }
 
     // Before opening the next editor only its frozen source is known. Before
@@ -245,7 +256,8 @@ public partial class EstimateView
     }
 
     private bool EnqueueScopedBurstInput(ScopedCellBurst burst, long id, string field, string input, string name,
-        SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null)
+        SqlWritePreparedCommand prepared, Func<Action<PendingCellOutcome>?> beginPreview, Action? finishIdleRow = null,
+        EditableEstimateRow? estimateRow = null)
     {
         if (prepared.Intent.EncodedPayloadBytes > SqlWriteBinaryCodec.MaxPayloadBytes - burst.Bytes)
         {
@@ -289,10 +301,33 @@ public partial class EstimateView
             InvalidateSparseReadback();
             _ = CollectScopedCellReceiptsAsync(burst, queue);
         }
-        try { accepted.PricePreview = beginPreview(); }
+        try
+        {
+            if (burst.CostTabOwner is null && EstimateEditPreview.AffectsMoney(field))
+            {
+                burst.CanProjectEstimateMoney &= ScopedCellBurstCurrent(burst) && OrdinaryEstimateMoneyOwner && estimateRow is
+                    { IsGroup: false, IsVirtual: false, IsSub: false, IsAreaSummary: false, OutOfKp: false } &&
+                    prepared.Adapter is SqlPurchasePriceKeyCommand && field is ("qty" or "price" or "work_price");
+                if (burst.CanProjectEstimateMoney)
+                    TrackCellMoneyEdit(estimateRow!.Id, field, input);
+                else InvalidateScopedBurstMoney(burst);
+            }
+            accepted.PricePreview = beginPreview();
+        }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         SetStatus("Сохранение ячеек…", false);
         return true;
+    }
+
+    private bool OrdinaryEstimateMoneyOwner => !_inlineStagesOn &&
+        _doc is { Kind: "kp", IsStage: false, StageRest: false, IsKpArchived: false, BaseContractId: null } &&
+        _estimate is { Locked: false, MoneyFromStages: false, RoundRows: not null };
+
+    private void InvalidateScopedBurstMoney(ScopedCellBurst burst)
+    {
+        if (burst.CostTabOwner is null && ReferenceEquals(burst.Document, _estimate) && !_detached &&
+            _visibleEstimateMode == "estimate" && _cellMoneyPreviewActive && !_cellMoneyUnknown)
+            InvalidateCellMoneyPreview();
     }
 
     private async Task CollectScopedCellReceiptsAsync(ScopedCellBurst burst, ContractCellSaveQueue queue)
@@ -313,6 +348,7 @@ public partial class EstimateView
                         // Only the exact operation, after the accepted FIFO
                         // prefix has reached its fence. No replay.
                         _serverConflict = true;
+                        InvalidateScopedBurstMoney(burst);
                         await queue.SealScopedAndDrainAsync();
                         try
                         {
@@ -330,6 +366,7 @@ public partial class EstimateView
                     if (saved && confirmed is not null)
                     {
                         RecordScopedFinancialHistory(item.Command, confirmed, 0, cellBurst: true);
+                        item.ConfirmedReceipt = confirmed.Receipt;
                         // Only own exact receipt advances this single logical
                         // original. A later same-cell input never rebases from SQL.
                         try
@@ -351,6 +388,8 @@ public partial class EstimateView
                         _saveError ??= receipt.Error ?? "Ячейка не подтверждена SQL Server.";
                         if (!unknown) _cellRecovery.RecordFailure(item.Recovery, false, _saveError);
                     }
+                    // Do not leave a rejected/uncertain series displayed as a monetary prediction.
+                    if (_serverConflict) InvalidateScopedBurstMoney(burst);
                     // Definite skipped/rejected receipts are not lost COMMITs.
                     burst.Pending.Remove((item.Id, item.Field));
                     NotifyPendingCellOutcome(item.PricePreview, unknown ? PendingCellOutcome.Uncertain :

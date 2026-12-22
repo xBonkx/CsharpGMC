@@ -61,17 +61,36 @@ internal static class SummaryRowSequence
         return order;
     }
 
-    internal static bool KeepsBurstOwners(IReadOnlyList<Row> original, IReadOnlyList<Row> order, IEnumerable<long> held)
+    // The FIFO keeps exact row references, not just IDs. A proven nonmatch in
+    // an expanded КП view stays outside the matching groups until readback.
+    // No speculative row replaces a command owner, even transiently.
+    internal static int? RetainBurstOwners(IReadOnlyList<Row> original, List<Row> order,
+        IEnumerable<long> held, bool allowOutsideFilter)
     {
         var ids = held.ToHashSet();
-        var visible = order.ToHashSet(ReferenceEqualityComparer.Instance);
+        if (ids.Count == 0) return 0;
+        var owners = new Dictionary<long, Row>();
         foreach (var row in original)
-            if (row.Kind == "pos" && row.MemberIds is [var id] && ids.Contains(id))
-            {
-                if (!visible.Contains(row) || id != row.PositionId) return false;
-                ids.Remove(id);
-            }
-        return ids.Count == 0;
+            if (row.Kind == "pos" && row.MemberIds is [var id] && ids.Contains(id) &&
+                (id <= 0 || id != row.PositionId || !owners.TryAdd(id, row))) return null;
+        if (owners.Count != ids.Count) return null;
+
+        var present = new HashSet<long>();
+        foreach (var row in order)
+            if (row.Kind == "pos")
+                foreach (var id in row.MemberIds)
+                    if (owners.TryGetValue(id, out var owner) &&
+                        (!ReferenceEquals(row, owner) || !present.Add(id))) return null;
+        if (present.Count == owners.Count) return 0;
+        if (!allowOutsideFilter || order.Count == 0 || !order[^1].IsTotalRow) return null;
+
+        // This label has no IDs, no selection key and no write route. The
+        // filtered totals therefore never imply that these positions matched.
+        var pinned = owners.Where(pair => !present.Contains(pair.Key)).Select(pair => pair.Value).ToList();
+        var tail = order.Count - 1;
+        order.Insert(tail, new Row { Kind = "pending", Name = "Вне фильтра до сверки" });
+        order.InsertRange(tail + 1, pinned);
+        return pinned.Count;
     }
 
     // Ordinary cell edits leave the row identities in the same order. Prove
